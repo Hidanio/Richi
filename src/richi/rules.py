@@ -132,6 +132,9 @@ def _argument_entries(value):
     return int(value)
 
 
+_argument_entries.bounds = (1, MAX_LOG)
+
+
 def add_check_options(parser, *, update=False):
     options = parser.add_argument_group("branch check (choose one)")
     options.add_argument("--forbid-branch-prefix", metavar="PREFIX", help="Reject branch names starting with this literal prefix")
