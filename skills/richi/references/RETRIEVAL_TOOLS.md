@@ -9,10 +9,12 @@ Search remains limited and lexical: use `query` for complete metadata counts,
 existence and paginated inventories. A known ref goes straight to get/fetch.
 
 ```sh
-richi --compact-json --project-path /work/example discover 'pool sizing' --project example
+richi --compact-json --project-path /work/example discover 'pool sizing' --also 'connection limit' --project example
 richi --compact-json --project-path /work/example fetch \
   --ref entry:experiment:pool-sizing --ref entity:concept:connection-pool --max-chars 16000
 ```
+
+Use up to three `--also` options to search for other wordings in the same call. Read the full records behind relevant `candidates` with `fetch`.
 
 `discover` is a small routing view: default eight results, 8000 characters;
 `--limit` 1–200, `--max-chars` 2000–100000. It uses the same ranking, issue-key

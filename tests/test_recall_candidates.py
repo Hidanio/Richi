@@ -355,7 +355,9 @@ class RecallCandidateTests(unittest.TestCase):
             scored_ids = [call.args[0]["id"] for call in score.call_args_list if call.args[4] == "entry"]
             self.assertEqual(scored_ids, ["target"])
             self.assertEqual(audit.full_entry_ids, ["target"])
-            self.assertEqual(sum("entries_fts MATCH" in sql for sql in audit.statements), 1)
+            # One ranked shortlist search; coverage IDF adds at most one aggregate count.
+            self.assertEqual(sum("ORDER BY bm25" in sql for sql in audit.statements), 1)
+            self.assertLessEqual(sum("entries_fts MATCH" in sql for sql in audit.statements), 2)
             counts = value["explain"]["counts"]
             self.assertEqual(counts["entries_scanned"], total + 1)
             self.assertEqual(counts["entries_prefiltered"], total)
@@ -381,7 +383,9 @@ class RecallCandidateTests(unittest.TestCase):
         self.assertEqual(explained["explain"]["counts"]["entries_scored"], 1)
         self.assertCountEqual([call.args[0]["id"] for call in score.call_args_list], ["hit", "expected-miss"])
         self.assertCountEqual(audit.full_entry_ids, ["hit", "expected-miss"])
-        self.assertEqual(sum("entries_fts MATCH" in sql for sql in audit.statements), 1)
+        # One ranked shortlist search; coverage IDF adds at most one aggregate count.
+        self.assertEqual(sum("ORDER BY bm25" in sql for sql in audit.statements), 1)
+        self.assertLessEqual(sum("entries_fts MATCH" in sql for sql in audit.statements), 2)
 
     def test_scan_fallback_still_scores_full_corpus_and_preserves_unicode_matches(self):
         self.entry("unicode", title="ёлочный источник")

@@ -114,6 +114,38 @@ affect both sides. Comparing results across runs requires matching fixture hashe
 and evaluator semantics. End-task decisions and ordinary project search need a
 separate blinded comparison on equal budgets.
 
+## Semantic recall measurement
+
+`evaluate_semantic_recall.py` ranks 177 bilingual questions over a synthetic
+corpus (`semantic_recall_cases.json`) and reports hit@1, MRR, recall@8/30,
+nDCG@8, no-answer false positives and the weak-candidate tier per `dev`/`holdout`
+split, group and class.
+It is a measurement, not an acceptance gate: lexical recall is expected to miss
+paraphrase and cross-lingual questions. The fixture validator rejects
+paraphrase and cross-lingual questions that share a word with their answer.
+
+```sh
+python evals/evaluate_semantic_recall.py --validate-only
+python evals/evaluate_semantic_recall.py --output /tmp/richi-semantic-lexical.json
+python evals/evaluate_semantic_recall.py --compare BASE.json NEW.json
+```
+
+`--case-args FILE` adds recall arguments to individual cases (for example
+agent-supplied query variants). A private holdout belongs outside committed
+source, for example under the git-ignored `work/`; run it with `--cases FILE
+--summary-only --output FILE` so that stdout shows aggregates only.
+
+`semantic_recall_scale_cases.json` extends the fixture to 296 entries and 241
+questions with near-topic distractors (`--cases evals/semantic_recall_scale_cases.json`).
+To measure semantic candidates, start a local embeddings endpoint and add
+`--prepare "semantic-index build --endpoint http://127.0.0.1:1234/v1 --model MODEL"`;
+reports then include `semantic_hit_at_5` and `semantic_output`.
+
+The same isolation rules apply: a disposable database, an empty explicit config,
+and cleared `RICHI_*` settings. `--compare` exits 1 when an exact, scope, state,
+dense or graph question regresses. See [semantic recall evaluation](../docs/SEMANTIC_RECALL_EVAL.md)
+for classes, labels, the lexical baseline and the proposed decision rule.
+
 ## Memory growth measurements
 
 `evaluate_memory_growth.py` measures the effect of growing a synthetic corpus

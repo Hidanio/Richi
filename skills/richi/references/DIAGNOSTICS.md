@@ -57,7 +57,9 @@ tested `weak_lexical`, `subject_guard`, `short_subject_guard`, `jira_guard` or
 does not add the record to candidates or change ranking; possible inclusion
 through the graph is reported separately. Missing or state-filtered targets do
 not receive an additional full probe. `filtered_where` marks an expected record
-excluded by the strict composed filter.
+excluded by the strict composed filter. `coverage_guard` marks a candidate that
+passed the lexical guards but covered too little of the question; it may appear
+in `weak_candidates` instead of `results`.
 
 New diagnostic fields consume the shared `--max-chars` budget. With a tight
 budget, they may be omitted with `details_omitted_for_budget`, or the number of

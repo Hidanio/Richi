@@ -120,6 +120,39 @@ GitHub Actions публикует сводку Markdown и хранит `ranking
 решения и сравнения с поиском по проекту нужен отдельный слепой прогон с равными
 бюджетами.
 
+<a id="semantic-recall-measurement"></a>
+## Замер смыслового поиска
+
+`evaluate_semantic_recall.py` ранжирует 177 вопросов на двух языках по
+синтетическому корпусу (`semantic_recall_cases.json`) и выдаёт hit@1, MRR,
+recall@8/30, nDCG@8, ложные срабатывания на вопросах без ответа и уровень слабых
+кандидатов отдельно по частям `dev`/`holdout`, группам и классам. Это замер, а не приёмочная проверка:
+лексический recall и должен пропускать перефразировки и межъязыковые вопросы.
+Валидатор фикстуры отклоняет такие вопросы, если у них есть общее слово с ответом.
+
+```sh
+python evals/evaluate_semantic_recall.py --validate-only
+python evals/evaluate_semantic_recall.py --output /tmp/richi-semantic-lexical.json
+python evals/evaluate_semantic_recall.py --compare BASE.json NEW.json
+```
+
+`--case-args FILE` добавляет аргументы recall отдельным вопросам (например,
+варианты запроса от агента). Закрытый holdout хранится вне коммитов, например в
+исключённом из git `work/`; запускайте его с `--cases FILE --summary-only --output FILE`,
+чтобы в stdout попадали только агрегаты.
+
+`semantic_recall_scale_cases.json` расширяет фикстуру до 296 записей и 241 вопроса
+с похожими отвлекающими карточками (`--cases evals/semantic_recall_scale_cases.json`).
+Чтобы измерить смысловых кандидатов, запустите локальный эндпоинт embeddings и добавьте
+`--prepare "semantic-index build --endpoint http://127.0.0.1:1234/v1 --model MODEL"`;
+в отчётах появятся `semantic_hit_at_5` и `semantic_output`.
+
+Правила изоляции те же: временная база, пустой явный config и очищенные
+переменные `RICHI_*`. `--compare` завершается с кодом 1, если ухудшился вопрос
+класса exact, scope, state, dense или graph. Классы, метки, лексическая базовая
+линия и предложенное правило решения описаны в
+[оценке смыслового поиска](../docs/SEMANTIC_RECALL_EVAL.ru.md).
+
 <a id="memory-growth-measurements"></a>
 ## Измерения роста памяти
 

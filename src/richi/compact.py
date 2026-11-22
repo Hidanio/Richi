@@ -6,6 +6,7 @@ import re
 from .output import rendered
 
 
+OPTIONAL_TIERS = ("weak_candidates", "candidates")
 EXCERPT_NOTE = "Partial verbatim excerpt; limitations may be omitted. Read the full record before drawing a conclusion."
 CAUTION = re.compile(r"\b(?:not|no|never|only|failed|without|limit\w*|caveat\w*|unverified|historical|unknown|не|нет|только|без|огранич\w*|неудач\w*|историчес\w*|неподтверж\w*|неизвест\w*)\b", re.I)
 
@@ -109,7 +110,11 @@ def fit_response(response, maximum):
     original_entry = value.get("entry") is not None
     original_omitted = value.get("omitted_results", max(0, value.get("candidate_count", original_results) - original_results))
     original_ambiguity = copy.deepcopy(value.get("ambiguity"))
+    # Optional labelled tiers, in the order they are given up under a tight budget.
+    original_tiers = {tier: len(value.get(tier, [])) for tier in OPTIONAL_TIERS if value.get(tier)}
     value["budget"] = {"max_chars": maximum, "output_chars": 0, "omitted_results": 0, "omitted_edges": 0}
+    for tier in original_tiers:
+        value["budget"]["omitted_" + tier] = 0
     value["truncated"] = bool(value.get("truncated") or original_omitted)
 
     def cards():
@@ -141,7 +146,10 @@ def fit_response(response, maximum):
         prune_connections()
         value["budget"]["omitted_results"] = original_omitted + original_results - len(value.get("results", []))
         value["budget"]["omitted_edges"] = original_edges - len(value.get("edges", []))
+        for tier, count in original_tiers.items():
+            value["budget"]["omitted_" + tier] = count - len(value.get(tier, []))
         value["truncated"] = bool(value["truncated"] or value.get("query_is_excerpt") or
+                                  any(value["budget"]["omitted_" + tier] for tier in original_tiers) or
                                   value["budget"]["omitted_results"] or value["budget"]["omitted_edges"] or
                                   any(c.get("is_excerpt") or partial_sources(c) or c.get("title_truncated") or c.get("project_ids_omitted") for c in cards()) or
                                   any(edge.get("description_is_excerpt") or partial_sources(edge)
@@ -177,6 +185,10 @@ def fit_response(response, maximum):
         if len(item.get("sources", [])) > 1:
             item["sources"] = item["sources"][:1]
             item["sources_omitted"] = item.get("source_count", 1) - 1
+    # Weak candidates are labelled non-answers: the first thing to give up.
+    for tier in OPTIONAL_TIERS:
+        while value.get(tier) and measure() > maximum:
+            value[tier].pop()
     # Ambiguity survives even when the requested result limit is one. Extra
     # alternatives can be omitted explicitly without choosing a single meaning.
     while len(value.get("ambiguity", {}).get("candidates", [])) > 2 and measure() > maximum:

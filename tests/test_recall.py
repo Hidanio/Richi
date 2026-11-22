@@ -327,6 +327,29 @@ class RecallTests(unittest.TestCase):
         self.assertEqual(result["results"], [])
         self.assertEqual(result["edges"], [])
 
+    def test_token_shaped_like_a_key_is_an_ordinary_term_outside_its_key_family(self):
+        self.put("entry", [
+            self.entry("socket-leak", title="ResourceWarning при закрытии сокета", summary="Сокет не закрывался в тестах."),
+            self.entry("image-build", title="Сборка образа", summary="Образ собирается на python3 и sqlite3."),
+            self.entry("pull-request", title="Правка в PR-545", summary="Исправление отправлено на проверку."),
+        ])
+        # python3 names no issue: the other word of the question still finds its card.
+        result = self.recall("python3 ResourceWarning")
+        self.assertEqual(result["results"][0]["id"], "socket-leak")
+        self.assertEqual(result["selection"]["jira_keys"], [])
+        self.assertNotIn("jira_mode", result["selection"])
+        # Outside a declared series the two spellings are distinct lexical terms.
+        self.assertTrue(self.recall("PR545")["no_match"])
+        self.assertEqual(self.recall("PR-545")["results"][0]["id"], "pull-request")
+        # The compact spelling is an issue key where its family is recorded.
+        self.put("entry", self.entry("task:DEMO-42", kind="task", jira_key="DEMO-42", title="DEMO-42: первое ускорение"))
+        result = self.recall("DEMO42")
+        self.assertEqual(result["selection"]["jira_mode"], "required_whole_key")
+        self.assertEqual(result["results"][0]["id"], "task:DEMO-42")
+        self.assertTrue(self.recall("DEMO999 ускорение")["no_match"])
+        # A hyphen alone does not declare the OPS series.
+        self.assertEqual(self.recall("OPS-512 ResourceWarning")["selection"]["jira_keys"], [])
+
     def test_unmatched_technical_subject_does_not_match_only_generic_verbs(self):
         self.put("entry", self.entry(
             "redis-pool-attempt", kind="experiment", title="Пул соединений Redis",

@@ -148,6 +148,8 @@ shared repositories and settings.
   strict `--where` filters and explicit construction of a derived index.
 - [Token and context measurements](docs/AGENT_WORKFLOW_EVAL.md): comparing built-in
   operations with card reads and working Python scripts.
+- [Semantic recall evaluation](docs/SEMANTIC_RECALL_EVAL.md): held-out results for multiple query formulations,
+  local embeddings and stored questions.
 - [Storage growth and index maintenance](docs/STORAGE.md): current records,
   history and files; preview and backup before optimization.
 

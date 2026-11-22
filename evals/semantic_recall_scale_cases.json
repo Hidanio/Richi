@@ -1,0 +1,5268 @@
+{
+ "description": "Entirely synthetic bilingual (RU/EN) engineering knowledge for ranked recall measurement. Projects, people, tickets and numbers are fictional; sources are example.test references that are never fetched. Tune only on the dev split; report holdout separately. Scale round: 242 extra cards across six projects, 64 extra questions; acceptable refs added after a label review.",
+ "defaults": {
+  "source_base": "https://example.test/semantic/",
+  "verified_at": "2026-01-15",
+  "knowledge_state": "confirmed"
+ },
+ "project": [
+  {
+   "id": "atlas",
+   "name": "Atlas payments API"
+  },
+  {
+   "id": "beacon",
+   "name": "Beacon notifications"
+  },
+  {
+   "id": "comet",
+   "name": "Comet data pipeline"
+  },
+  {
+   "id": "delta",
+   "name": "Delta mobile backend"
+  },
+  {
+   "id": "ember",
+   "name": "Ember search and recommendations"
+  },
+  {
+   "id": "forge",
+   "name": "Forge delivery platform"
+  }
+ ],
+ "entry": [
+  {
+   "id": "decision:atlas-idempotency-keys",
+   "kind": "decision",
+   "project_ids": [
+    "atlas"
+   ],
+   "tags": [
+    "payments"
+   ],
+   "title": "Idempotency keys for payment creation",
+   "summary": "Clients send an Idempotency-Key header with every payment request. The API stores the first response for 24 hours and replays it for any duplicate with the same key. Chosen over a database unique constraint because a retried call can land in a different region."
+  },
+  {
+   "id": "investigation:atlas-double-charge",
+   "kind": "investigation",
+   "project_ids": [
+    "atlas"
+   ],
+   "jira_key": "ATL-214",
+   "work_state": "done",
+   "title": "Двойные списания при повторной отправке формы",
+   "summary": "Причина: мобильный клиент повторял POST после таймаута в 5 секунд, а сервер к тому моменту уже провёл оплату. Исправлено ключами идемпотентности, см. decision:atlas-idempotency-keys."
+  },
+  {
+   "id": "fact:atlas-db-pool",
+   "kind": "fact",
+   "project_ids": [
+    "atlas"
+   ],
+   "title": "Postgres pool size for the payments API",
+   "summary": "Each API pod keeps at most 20 database connections. The database accepts 400, so the deployment must stay at or below 18 pods to leave room for migrations and admin sessions."
+  },
+  {
+   "id": "experiment:atlas-pooled-connections",
+   "kind": "experiment",
+   "project_ids": [
+    "atlas"
+   ],
+   "work_state": "done",
+   "title": "Пул подключений к Postgres",
+   "summary": "После профилирования перестали создавать TCP-сессию на любое обращение и включили пул: p99 снизился с 480 до 120 мс."
+  },
+  {
+   "id": "decision:atlas-minor-units",
+   "kind": "decision",
+   "project_ids": [
+    "atlas"
+   ],
+   "title": "Store amounts as integer minor units",
+   "summary": "Amounts are stored as integers in the smallest currency unit (cents, kopecks). Floating point caused rounding drift in partial refunds."
+  },
+  {
+   "id": "fact:atlas-refund-window",
+   "kind": "fact",
+   "project_ids": [
+    "atlas"
+   ],
+   "title": "Окно возврата 30 дней",
+   "summary": "Возврат через API разрешён в течение 30 дней после оплаты; позже только вручную через поддержку."
+  },
+  {
+   "id": "task:ATL-301",
+   "kind": "task",
+   "project_ids": [
+    "atlas"
+   ],
+   "jira_key": "ATL-301",
+   "work_state": "implemented",
+   "title": "ATL-301 webhook signature verification",
+   "summary": "Merchants verify webhooks with HMAC-SHA256 over the raw request body. Implemented; production release has not been verified."
+  },
+  {
+   "id": "task:ATL-310",
+   "kind": "task",
+   "project_ids": [
+    "atlas"
+   ],
+   "jira_key": "ATL-310",
+   "work_state": "done",
+   "title": "ATL-310 webhook retry schedule",
+   "summary": "Failed webhook deliveries are retried after 1 minute, 5 minutes, 30 minutes and 2 hours; then delivery stops and the endpoint is flagged for the merchant."
+  },
+  {
+   "id": "task:ATL-3010",
+   "kind": "task",
+   "project_ids": [
+    "atlas"
+   ],
+   "jira_key": "ATL-3010",
+   "work_state": "planned",
+   "title": "ATL-3010 webhook delivery dashboard",
+   "summary": "Planned merchant-facing page that lists recent webhook deliveries and their status codes."
+  },
+  {
+   "id": "decision:atlas-no-saga-orchestrator",
+   "kind": "decision",
+   "project_ids": [
+    "atlas"
+   ],
+   "title": "Отказались от оркестратора саг",
+   "summary": "Отклонили выделенный оркестратор: для двух шагов (резерв и списание) хватает таблицы outbox и ручной компенсации. Пересмотреть, если шагов станет больше трёх."
+  },
+  {
+   "id": "fact:atlas-outbox",
+   "kind": "fact",
+   "project_ids": [
+    "atlas"
+   ],
+   "title": "Transactional outbox for payment events",
+   "summary": "Payment events are written to an outbox table in the same transaction and published by the relay every 200 ms. Consumers must tolerate duplicates."
+  },
+  {
+   "id": "fact:atlas-rate-limit-v1",
+   "kind": "fact",
+   "project_ids": [
+    "atlas"
+   ],
+   "knowledge_state": "superseded",
+   "title": "Merchant API rate limit 100 rps",
+   "summary": "Historical limit before the capacity test: 100 requests per second per merchant."
+  },
+  {
+   "id": "fact:atlas-rate-limit",
+   "kind": "fact",
+   "project_ids": [
+    "atlas"
+   ],
+   "title": "Merchant API rate limit 300 rps",
+   "summary": "Raised from 100 after the capacity test: each merchant may send 300 requests per second, with bursts up to 600 for 10 seconds."
+  },
+  {
+   "id": "investigation:atlas-fraud-threshold",
+   "kind": "investigation",
+   "project_ids": [
+    "atlas"
+   ],
+   "knowledge_state": "hypothesis",
+   "title": "Гипотеза: порог антифрода отсекает легитимные платежи",
+   "summary": "Доля отклонённых платежей выросла после снижения порога риска до 0.6; часть отказов приходится на постоянных покупателей. Не подтверждено: нужна выборка с ручной разметкой."
+  },
+  {
+   "id": "procedure:atlas-vault-key-rotation",
+   "kind": "procedure",
+   "project_ids": [
+    "atlas"
+   ],
+   "title": "Rotating the card-vault encryption key",
+   "summary": "1. Generate a new key version in the key manager and mark it pending. 2. Deploy the vault service with both versions loaded; new writes use the pending version. 3. Run the re-encryption job in batches of 10,000 records; it is resumable and logs the last processed id. 4. Compare record counts per key version on the admin page; the old version must reach zero. 5. Keep the old version in decrypt-only mode for 7 days, then disable it. 6. Announce completion in the payments channel with the job report. Monitoring: watch decryption errors and job lag on the vault dashboard; pause the job if errors exceed 0.1%. Exception: never rotate on the first business day of a month, because the settlement run caches the old key for its whole duration and fails on records already re-encrypted."
+  },
+  {
+   "id": "fact:atlas-client-retries",
+   "kind": "fact",
+   "project_ids": [
+    "atlas"
+   ],
+   "title": "Политика повторов для клиентов API",
+   "summary": "SDK повторяет только идемпотентные запросы, не больше 3 раз, с экспоненциальной паузой от 200 мс."
+  },
+  {
+   "id": "decision:beacon-push-fallback",
+   "kind": "decision",
+   "project_ids": [
+    "beacon"
+   ],
+   "title": "Резервный провайдер пушей",
+   "summary": "Если основной провайдер отвечает ошибками дольше 2 минут, переключаемся на запасной. Обратное переключение — вручную, после проверки дежурным."
+  },
+  {
+   "id": "investigation:beacon-duplicate-emails",
+   "kind": "investigation",
+   "project_ids": [
+    "beacon"
+   ],
+   "work_state": "done",
+   "title": "Duplicate emails after worker restarts",
+   "summary": "Workers acknowledged the queue message only after sending, so a restart mid-send redelivered it. Fixed by storing a send receipt keyed by message id before the acknowledgement."
+  },
+  {
+   "id": "fact:beacon-quiet-hours",
+   "kind": "fact",
+   "project_ids": [
+    "beacon"
+   ],
+   "title": "Тихие часы для уведомлений",
+   "summary": "Маркетинговые пуши не отправляются с 22:00 до 9:00 по местному времени получателя; транзакционные уходят всегда."
+  },
+  {
+   "id": "fact:beacon-queue-alert",
+   "kind": "fact",
+   "project_ids": [
+    "beacon"
+   ],
+   "title": "Queue depth alert threshold",
+   "summary": "Page on-call when the notification queue holds more than 50k messages for 10 minutes."
+  },
+  {
+   "id": "experiment:beacon-sms-batching",
+   "kind": "experiment",
+   "project_ids": [
+    "beacon"
+   ],
+   "work_state": "done",
+   "title": "Batching SMS sends",
+   "summary": "Sending SMS in batches of 100 cut provider cost by 18% but added up to 4 seconds of latency. Kept for marketing traffic, never for one-time login codes."
+  },
+  {
+   "id": "decision:beacon-mjml-templates",
+   "kind": "decision",
+   "project_ids": [
+    "beacon"
+   ],
+   "title": "Шаблоны писем на MJML",
+   "summary": "Выбрали MJML вместо самописных HTML-таблиц: письма корректно выглядят в Outlook. Сборка шаблонов выполняется в CI."
+  },
+  {
+   "id": "task:BCN-88",
+   "kind": "task",
+   "project_ids": [
+    "beacon"
+   ],
+   "jira_key": "BCN-88",
+   "work_state": "implemented",
+   "title": "BCN-88 отписка в один клик",
+   "summary": "Добавили заголовок List-Unsubscribe-Post в рассылки. Реализовано; выкладка в прод не проверена."
+  },
+  {
+   "id": "fact:beacon-log-retention",
+   "kind": "fact",
+   "project_ids": [
+    "beacon"
+   ],
+   "title": "Delivery log retention: 90 days",
+   "summary": "Notification delivery logs are kept for 90 days and then deleted. Legal asked not to keep recipient phone numbers any longer."
+  },
+  {
+   "id": "fact:beacon-log-retention-v1",
+   "kind": "fact",
+   "project_ids": [
+    "beacon"
+   ],
+   "knowledge_state": "superseded",
+   "title": "Delivery log retention: 1 year",
+   "summary": "Earlier policy kept notification delivery logs for one year."
+  },
+  {
+   "id": "investigation:beacon-timezone-drift",
+   "kind": "investigation",
+   "project_ids": [
+    "beacon"
+   ],
+   "work_state": "done",
+   "title": "Пуши приходили ночью части пользователей",
+   "summary": "Часовой пояс брали из настроек устройства в момент регистрации; после переезда он устаревал. Теперь пояс обновляется при каждом входе в приложение."
+  },
+  {
+   "id": "investigation:beacon-duplicate-push",
+   "kind": "investigation",
+   "project_ids": [
+    "beacon"
+   ],
+   "work_state": "done",
+   "title": "Дубли пушей при повторной отправке",
+   "summary": "Провайдер возвращал таймаут, хотя уведомление уже было доставлено, и повтор давал дубль. Теперь передаём collapse-id, и устройство схлопывает повтор."
+  },
+  {
+   "id": "procedure:beacon-sms-vendor-migration",
+   "kind": "procedure",
+   "project_ids": [
+    "beacon"
+   ],
+   "title": "Переезд на нового SMS-провайдера",
+   "summary": "1. Завести отправителя и шаблоны у нового провайдера, согласовать имя отправителя с операторами. 2. Включить двойную отправку для 1% маркетингового трафика и сравнить долю доставленных за неделю. 3. Если доля не ниже 97%, поднимать долю нового провайдера шагами 10%, 50%, 100% с паузой в сутки. 4. Отчёты о доставке от нового провайдера приходят вебхуком; проверить подпись и идемпотентную обработку. 5. Старый договор не расторгать до конца квартала. Мониторинг: доля доставленных, задержка доставки, стоимость тысячи сообщений. Исключение: коды входа на нового провайдера не переводим до конца пилота — в часы пик его задержка доходит до 40 секунд, а код живёт 5 минут."
+  },
+  {
+   "id": "decision:comet-daily-partitions",
+   "kind": "decision",
+   "project_ids": [
+    "comet"
+   ],
+   "title": "Partition the events table by day",
+   "summary": "Daily partitions keep backfills cheap; hourly partitions produced too many small files in object storage."
+  },
+  {
+   "id": "investigation:comet-late-events",
+   "kind": "investigation",
+   "project_ids": [
+    "comet"
+   ],
+   "work_state": "done",
+   "title": "Поздние события ломали дневные отчёты",
+   "summary": "Мобильные клиенты присылают события с опозданием до трёх суток. Отчёт за день пересчитываем ещё трижды: через 1, 2 и 3 дня."
+  },
+  {
+   "id": "fact:comet-dedup-key",
+   "kind": "fact",
+   "project_ids": [
+    "comet"
+   ],
+   "title": "Event deduplication key",
+   "summary": "Events are deduplicated by (device_id, client_seq); server timestamps are not unique enough."
+  },
+  {
+   "id": "experiment:comet-parquet",
+   "kind": "experiment",
+   "project_ids": [
+    "comet"
+   ],
+   "work_state": "done",
+   "title": "Перешли на Parquet",
+   "summary": "Перевод сырых событий из JSON в Parquet сократил объём в 7 раз и ускорил дневную сборку с 3 часов до 40 минут."
+  },
+  {
+   "id": "procedure:comet-backfill",
+   "kind": "procedure",
+   "project_ids": [
+    "comet"
+   ],
+   "title": "Backfilling a broken day",
+   "summary": "1. Find the first broken partition with the freshness report and confirm the upstream export is complete. 2. Pause the scheduled daily job for the affected tables so it does not race the backfill. 3. Start the backfill with the day range and the --replace flag; it rewrites whole partitions. 4. Check row counts against the export manifest and run the reconciliation query from the runbook. 5. Resume the scheduled job and leave a note in the data channel with the range and the reason. Exception: never backfill more than 7 days in one run, because the warehouse quota resets daily and a larger run starves the morning dashboards."
+  },
+  {
+   "id": "fact:comet-pii-masking",
+   "kind": "fact",
+   "project_ids": [
+    "comet"
+   ],
+   "title": "Маскирование персональных данных",
+   "summary": "Email и телефон хешируются с солью до загрузки в хранилище; соль лежит только в секретах пайплайна."
+  },
+  {
+   "id": "task:CMT-12",
+   "kind": "task",
+   "project_ids": [
+    "comet"
+   ],
+   "jira_key": "CMT-12",
+   "work_state": "done",
+   "title": "CMT-12 schema registry for producers",
+   "summary": "Producers register Avro schemas; incompatible changes are rejected at publish time."
+  },
+  {
+   "id": "decision:comet-retry-policy",
+   "kind": "decision",
+   "project_ids": [
+    "comet"
+   ],
+   "title": "Политика повторов в пайплайне",
+   "summary": "Упавшая задача повторяется 3 раза с паузой 10 минут, затем помечается как сбойная и будит дежурного утром, а не ночью."
+  },
+  {
+   "id": "investigation:comet-join-skew",
+   "kind": "investigation",
+   "project_ids": [
+    "comet"
+   ],
+   "knowledge_state": "hypothesis",
+   "title": "Hypothesis: join skew from a few huge customers",
+   "summary": "The nightly join spends 70% of its time on three tenants. Unconfirmed: salting the join key has not been tested."
+  },
+  {
+   "id": "fact:comet-raw-retention",
+   "kind": "fact",
+   "project_ids": [
+    "comet"
+   ],
+   "title": "Raw event retention: 2 years",
+   "summary": "Raw events are kept for 2 years for reprocessing; aggregated tables are kept indefinitely."
+  },
+  {
+   "id": "fact:comet-worker-pool",
+   "kind": "fact",
+   "project_ids": [
+    "comet"
+   ],
+   "title": "Worker pool size for ingestion",
+   "summary": "Ingestion runs 32 workers; more workers exceed the warehouse connection quota."
+  },
+  {
+   "id": "decision:delta-refresh-rotation",
+   "kind": "decision",
+   "project_ids": [
+    "delta"
+   ],
+   "title": "Rotating refresh tokens",
+   "summary": "Each refresh returns a new refresh token and invalidates the previous one. Reuse of an old token revokes the whole session family."
+  },
+  {
+   "id": "fact:delta-token-ttl",
+   "kind": "fact",
+   "project_ids": [
+    "delta"
+   ],
+   "title": "Время жизни access-токена — 15 минут",
+   "summary": "Access-токен живёт 15 минут; refresh-токен — 30 дней и продлевается при каждом использовании."
+  },
+  {
+   "id": "investigation:delta-clock-drift",
+   "kind": "investigation",
+   "project_ids": [
+    "delta"
+   ],
+   "work_state": "done",
+   "title": "Mass logouts after the clock drift incident",
+   "summary": "One node's clock ran 6 minutes ahead, so tokens it issued looked expired on other nodes. Fixed by allowing 60 seconds of leeway and alerting on NTP offset."
+  },
+  {
+   "id": "decision:delta-passwordless",
+   "kind": "decision",
+   "project_ids": [
+    "delta"
+   ],
+   "title": "Вход по одноразовому коду вместо пароля",
+   "summary": "В мобильном приложении оставили только вход по коду из SMS или почты; пароли убрали, чтобы не хранить их хеши."
+  },
+  {
+   "id": "fact:delta-otp-limits",
+   "kind": "fact",
+   "project_ids": [
+    "delta"
+   ],
+   "title": "One-time code limits",
+   "summary": "A code is valid for 5 minutes with at most 5 attempts; after that the phone number cannot request new codes for 1 hour."
+  },
+  {
+   "id": "task:DLT-45",
+   "kind": "task",
+   "project_ids": [
+    "delta"
+   ],
+   "jira_key": "DLT-45",
+   "work_state": "implemented",
+   "title": "DLT-45 вход через Apple",
+   "summary": "Добавили Sign in with Apple для iOS-клиента. Реализовано; релиз не проверен."
+  },
+  {
+   "id": "experiment:delta-cold-start",
+   "kind": "experiment",
+   "project_ids": [
+    "delta"
+   ],
+   "work_state": "done",
+   "title": "Reducing app cold start",
+   "summary": "Deferring analytics SDK init until the first screen rendered cut cold start from 2.8 s to 1.9 s on mid-range Android phones."
+  },
+  {
+   "id": "fact:delta-api-versions",
+   "kind": "fact",
+   "project_ids": [
+    "delta"
+   ],
+   "title": "Версионирование мобильного API",
+   "summary": "Старые версии API поддерживаем 6 месяцев после выхода новой; клиенты ниже минимальной версии видят экран обязательного обновления."
+  },
+  {
+   "id": "fact:delta-login-rate-limit",
+   "kind": "fact",
+   "project_ids": [
+    "delta"
+   ],
+   "title": "Login rate limit",
+   "summary": "At most 10 login attempts per IP address per minute; exceeding it returns 429 with a Retry-After header."
+  },
+  {
+   "id": "procedure:release-checklist",
+   "kind": "procedure",
+   "title": "Чеклист релиза",
+   "summary": "Перед выкладкой: миграции обратно совместимы, фичефлаг выключен, дежурный предупреждён."
+  },
+  {
+   "id": "decision:single-repository",
+   "kind": "decision",
+   "title": "Keep the four services in one repository",
+   "summary": "One repository with shared CI templates; each service keeps its own deploy pipeline."
+  },
+  {
+   "id": "fact:oncall-rotation",
+   "kind": "fact",
+   "title": "Дежурства по неделям",
+   "summary": "Смена дежурного — по понедельникам в 11:00; передача через короткую заметку в канале команды."
+  },
+  {
+   "id": "note:postmortem-template",
+   "kind": "note",
+   "title": "Postmortem template",
+   "summary": "Timeline, impact, root cause, what went well and action items with owners and due dates."
+  },
+  {
+   "id": "decision:server-side-flags",
+   "kind": "decision",
+   "title": "Feature flags are evaluated server-side",
+   "summary": "Client apps receive a resolved snapshot of flags at startup and never evaluate rules locally."
+  },
+  {
+   "id": "fact:staging-data",
+   "kind": "fact",
+   "title": "Данные на стейдже",
+   "summary": "На стейдже только синтетические данные; копировать продовые записи запрещено."
+  },
+  {
+   "id": "decision:atlas-weekly-payouts",
+   "kind": "decision",
+   "project_ids": [
+    "atlas"
+   ],
+   "title": "Выплаты мерчантам раз в неделю для малого оборота",
+   "summary": "Мерчантам с оборотом меньше 500 тыс. рублей в месяц выплаты идут раз в неделю по средам, крупным — ежедневно. Банковская комиссия за переводы снизилась на 31%."
+  },
+  {
+   "id": "fact:atlas-payout-cutoff",
+   "kind": "fact",
+   "project_ids": [
+    "atlas"
+   ],
+   "title": "Payout cutoff time",
+   "summary": "Payout batches close at 16:00 Moscow time; transfers created later move to the next business day. Bank holidays follow the central bank calendar published each December."
+  },
+  {
+   "id": "investigation:atlas-payout-resent",
+   "kind": "investigation",
+   "project_ids": [
+    "atlas"
+   ],
+   "title": "Повторная выплата мерчантам в марте",
+   "summary": "Перезапуск batch-джобы после падения ноды отправил 14 выплат второй раз. Теперь выплата получает статус sent до вызова банка, а джоба пропускает записи в этом статусе."
+  },
+  {
+   "id": "procedure:atlas-payout-return",
+   "kind": "procedure",
+   "project_ids": [
+    "atlas"
+   ],
+   "title": "Handling a returned payout",
+   "summary": "1. Mark the payout returned when the bank sends a return file. 2. Freeze further payouts to that account. 3. Ask the merchant to confirm bank details in the dashboard. 4. Resend only after a test transfer of one ruble succeeds."
+  },
+  {
+   "id": "fact:atlas-payout-minimum",
+   "kind": "fact",
+   "project_ids": [
+    "atlas"
+   ],
+   "title": "Минимальная сумма выплаты",
+   "summary": "Выплата создаётся, только если баланс мерчанта не меньше 1000 рублей; остаток переносится на следующий цикл. При закрытии договора порог не применяется."
+  },
+  {
+   "id": "decision:atlas-settlement-csv",
+   "kind": "decision",
+   "project_ids": [
+    "atlas"
+   ],
+   "title": "Settlement reports stay in CSV",
+   "summary": "Merchants asked for XLSX, but the accounting software most of them use imports CSV. We ship CSV with a semicolon delimiter and offer XLSX only as a dashboard export."
+  },
+  {
+   "id": "fact:atlas-settlement-report-time",
+   "kind": "fact",
+   "project_ids": [
+    "atlas"
+   ],
+   "title": "Когда готов отчёт о взаиморасчётах",
+   "summary": "Ежедневный отчёт о взаиморасчётах формируется к 06:00 и покрывает операции предыдущих суток по UTC+3. Исправленный отчёт получает новую версию и не заменяет исходный."
+  },
+  {
+   "id": "investigation:atlas-report-rounding",
+   "kind": "investigation",
+   "project_ids": [
+    "atlas"
+   ],
+   "title": "Settlement report totals off by a kopeck",
+   "summary": "Totals were rounded per line and again per report, so long reports drifted by up to four kopecks. Only line amounts are rounded now, and the total is their exact sum."
+  },
+  {
+   "id": "note:atlas-report-columns",
+   "kind": "note",
+   "project_ids": [
+    "atlas"
+   ],
+   "title": "Колонки отчёта для бухгалтерии",
+   "summary": "Бухгалтерии мерчантов нужны номер заказа, дата операции, сумма, комиссия и сумма к выплате. Поле с маской карты убрали после замечания юристов."
+  },
+  {
+   "id": "decision:atlas-fx-daily-rate",
+   "kind": "decision",
+   "project_ids": [
+    "atlas"
+   ],
+   "title": "One exchange-rate snapshot per day",
+   "summary": "Currency conversion uses one rate snapshot taken at 00:05 UTC for the whole day, so a reversal converts back at a known rate. Intraday rates were rejected because merchants could not reconcile them."
+  },
+  {
+   "id": "fact:atlas-fx-markup",
+   "kind": "fact",
+   "project_ids": [
+    "atlas"
+   ],
+   "title": "Наценка на конвертацию валют",
+   "summary": "К курсу поставщика добавляется 1,5% для карт иностранных банков; для карт российских банков конвертации нет. Наценка показывается покупателю до оплаты."
+  },
+  {
+   "id": "investigation:atlas-fx-stale-rate",
+   "kind": "investigation",
+   "project_ids": [
+    "atlas"
+   ],
+   "title": "Stale exchange rate after provider outage",
+   "summary": "The rate provider returned the previous day's snapshot for six hours without an error. A freshness check now rejects snapshots older than 26 hours and pages the team."
+  },
+  {
+   "id": "experiment:atlas-dual-currency",
+   "kind": "experiment",
+   "project_ids": [
+    "atlas"
+   ],
+   "title": "Сумма в двух валютах на странице оплаты",
+   "summary": "Показ суммы одновременно в рублях и в валюте карты снизил отказы на странице оплаты на 3,2% у иностранных покупателей; у остальных изменений не было."
+  },
+  {
+   "id": "fact:atlas-3ds-timeout",
+   "kind": "fact",
+   "project_ids": [
+    "atlas"
+   ],
+   "title": "3-D Secure challenge timeout",
+   "summary": "The issuer challenge page gets ten minutes; after that the payment fails with reason 3ds_timeout and the buyer can start a new attempt."
+  },
+  {
+   "id": "decision:atlas-3ds-frictionless",
+   "kind": "decision",
+   "project_ids": [
+    "atlas"
+   ],
+   "title": "Frictionless-сценарий 3-D Secure для сохранённых карт",
+   "summary": "Для сохранённых карт передаём эмитенту историю покупок, чтобы он чаще пропускал покупателя без кода. Решение приняли, когда челлендж стал главной причиной брошенных корзин на мобильных."
+  },
+  {
+   "id": "investigation:atlas-3ds-safari",
+   "kind": "investigation",
+   "project_ids": [
+    "atlas"
+   ],
+   "title": "3-D Secure page blank in Safari",
+   "summary": "Safari blocked third-party cookies inside the challenge iframe, so the issuer page rendered empty. On Safari the challenge now opens as a top-level redirect."
+  },
+  {
+   "id": "decision:atlas-psp-routing",
+   "kind": "decision",
+   "project_ids": [
+    "atlas"
+   ],
+   "title": "Маршрутизация платежей между двумя PSP",
+   "summary": "Карты одного банка-эмитента направляются к тому PSP, у которого за последние 7 дней выше доля одобрений; при равенстве выбирается более дешёвый."
+  },
+  {
+   "id": "fact:atlas-psp-failover",
+   "kind": "fact",
+   "project_ids": [
+    "atlas"
+   ],
+   "title": "Payment processor failover trigger",
+   "summary": "If the primary processor returns more than 5% technical errors over three minutes, new payments go to the secondary. Payments already in flight are never moved between processors."
+  },
+  {
+   "id": "investigation:atlas-mcc-declines",
+   "kind": "investigation",
+   "project_ids": [
+    "atlas"
+   ],
+   "title": "Всплеск отказов эмитентов после смены MCC",
+   "summary": "После смены MCC-кода у одного PSP доля отказов выросла с 6% до 19% для карт двух банков. Вернули прежний код и теперь согласуем такие изменения с банками заранее."
+  },
+  {
+   "id": "note:atlas-psp-fee-table",
+   "kind": "note",
+   "project_ids": [
+    "atlas"
+   ],
+   "title": "Processor fee table used for routing",
+   "summary": "Processor contracts live with finance; engineering keeps only the fee table used by routing. Finance updates it every quarter."
+  },
+  {
+   "id": "fact:atlas-card-attempts",
+   "kind": "fact",
+   "project_ids": [
+    "atlas"
+   ],
+   "title": "Ограничение неуспешных оплат одной картой",
+   "summary": "С одной карты разрешено не больше пяти неуспешных попыток оплаты за час; после этого карта блокируется на сутки у всех мерчантов."
+  },
+  {
+   "id": "decision:atlas-manual-review",
+   "kind": "decision",
+   "project_ids": [
+    "atlas"
+   ],
+   "title": "Manual review for large first payments",
+   "summary": "A first payment above 50,000 rubles from a new card goes to manual review. If analysts do not decide within 30 minutes, the payment is released automatically."
+  },
+  {
+   "id": "experiment:atlas-device-fingerprint",
+   "kind": "experiment",
+   "project_ids": [
+    "atlas"
+   ],
+   "title": "Отпечаток устройства в правилах против мошенничества",
+   "summary": "Добавление отпечатка браузера к правилам сократило долю мошеннических платежей на 22% без роста ложных отказов. Хранится только хэш отпечатка."
+  },
+  {
+   "id": "fact:atlas-double-entry",
+   "kind": "fact",
+   "project_ids": [
+    "atlas"
+   ],
+   "title": "Ledger uses double-entry postings",
+   "summary": "Every money movement is two postings that sum to zero: buyer funds, merchant balance, fees and payouts have separate accounts. A nightly check fails if any account set does not net to zero."
+  },
+  {
+   "id": "decision:atlas-ledger-immutable",
+   "kind": "decision",
+   "project_ids": [
+    "atlas"
+   ],
+   "title": "Проводки в леджере не редактируются",
+   "summary": "Ошибочную проводку не правят, а компенсируют обратной, чтобы аудит видел всю историю. Корректировки делает только сервис коррекций со ссылкой на тикет."
+  },
+  {
+   "id": "investigation:atlas-negative-balance",
+   "kind": "investigation",
+   "project_ids": [
+    "atlas"
+   ],
+   "title": "Merchant balance went negative",
+   "summary": "A fee posting arrived before the payment posting because two services wrote to the ledger out of order. Postings now carry the payment sequence number, and the ledger holds out-of-order ones for up to 60 seconds."
+  },
+  {
+   "id": "procedure:atlas-month-close",
+   "kind": "procedure",
+   "project_ids": [
+    "atlas"
+   ],
+   "title": "Закрытие месяца в леджере",
+   "summary": "1. В первый рабочий день месяца заморозить ручные корректировки до 12:00. 2. Сверить обороты леджера с выписками обоих PSP. 3. Расхождения больше 100 рублей завести тикетами на финансы. 4. Сформировать отчёт о комиссиях и выгрузить его в бухгалтерию. 5. Снять заморозку. Исключение: если в этот день ещё идёт ежемесячная сверка балансов мерчантов, заморозку продлевают до её окончания."
+  },
+  {
+   "id": "fact:atlas-card-tokens",
+   "kind": "fact",
+   "project_ids": [
+    "atlas"
+   ],
+   "title": "Card numbers are tokenized at the edge",
+   "summary": "The checkout page sends card data straight to the vault; other services see only a token and the last four digits, which keeps them out of PCI DSS scope."
+  },
+  {
+   "id": "decision:atlas-pci-scope",
+   "kind": "decision",
+   "project_ids": [
+    "atlas"
+   ],
+   "title": "PCI-зона сужена до двух сервисов",
+   "summary": "В PCI DSS scope оставили только vault и страницу ввода карты, остальные сервисы перевели на токены. Ежегодный аудит сократился с девяти недель до трёх."
+  },
+  {
+   "id": "note:atlas-vault-access",
+   "kind": "note",
+   "project_ids": [
+    "atlas"
+   ],
+   "title": "Production access to the card vault",
+   "summary": "Only the vault service account and two named security engineers have production access to the vault. Every access is logged and reviewed weekly."
+  },
+  {
+   "id": "procedure:atlas-merchant-kyc",
+   "kind": "procedure",
+   "project_ids": [
+    "atlas"
+   ],
+   "title": "Проверка нового мерчанта (KYC)",
+   "summary": "1. Получить ИНН и выписку из ЕГРЮЛ. 2. Проверить мерчанта по санкционным спискам. 3. Подтвердить расчётный счёт тестовым переводом. 4. Включить приём платежей с лимитом 300 тыс. рублей в месяц на первые 60 дней."
+  },
+  {
+   "id": "investigation:atlas-kyc-backlog",
+   "kind": "investigation",
+   "project_ids": [
+    "atlas"
+   ],
+   "title": "KYC backlog during the spring campaign",
+   "summary": "Manual KYC checks grew to a four-day backlog when 1,800 merchants signed up in one week. Automating the sanctions screening step brought the backlog under one day."
+  },
+  {
+   "id": "fact:atlas-new-merchant-limits",
+   "kind": "fact",
+   "project_ids": [
+    "atlas"
+   ],
+   "title": "Лимиты нового мерчанта",
+   "summary": "Первые 60 дней мерчант принимает не больше 300 тыс. рублей в месяц и не больше 50 тыс. за одну операцию. Лимиты снимает риск-менеджер после проверки истории."
+  },
+  {
+   "id": "decision:atlas-fiscal-operator",
+   "kind": "decision",
+   "project_ids": [
+    "atlas"
+   ],
+   "title": "Fiscal receipts through one fiscal data operator",
+   "summary": "All fiscal receipts go through a single fiscal data operator integration; merchants with their own cash registers can switch receipts off per shop."
+  },
+  {
+   "id": "investigation:atlas-receipt-delay",
+   "kind": "investigation",
+   "project_ids": [
+    "atlas"
+   ],
+   "title": "Чеки приходили покупателям с опозданием на сутки",
+   "summary": "Очередь отправки чеков оператору копилась из-за одного мерчанта с 40 тыс. чеков в час. Ввели отдельную очередь на мерчанта с ограничением параллельности."
+  },
+  {
+   "id": "fact:atlas-payment-link-expiry",
+   "kind": "fact",
+   "project_ids": [
+    "atlas"
+   ],
+   "title": "Payment links expire after seven days",
+   "summary": "A payment link created in the dashboard is valid for seven days by default; merchants can choose from one to thirty days, and a paid link cannot be reused."
+  },
+  {
+   "id": "experiment:atlas-link-by-sms",
+   "kind": "experiment",
+   "project_ids": [
+    "atlas"
+   ],
+   "title": "Платёжная ссылка по SMS вместо email",
+   "summary": "Отправка ссылки по SMS подняла долю оплаченных ссылок с 41% до 58%, но у мерчантов с маленьким чеком стоимость отправки съела треть выигрыша."
+  },
+  {
+   "id": "decision:atlas-merchant-api-dates",
+   "kind": "decision",
+   "project_ids": [
+    "atlas"
+   ],
+   "title": "Date-based versions for the merchant API",
+   "summary": "Merchants pin an API version by date in a request header. Breaking changes ship under a new date, and old dates keep working for at least 18 months."
+  },
+  {
+   "id": "fact:atlas-merchant-sdks",
+   "kind": "fact",
+   "project_ids": [
+    "atlas"
+   ],
+   "title": "Официальные SDK для мерчантов",
+   "summary": "Поддерживаем SDK для PHP, Java, Go и Node.js. Новые версии выходят в течение двух недель после изменения API, SDK старше года не обновляются."
+  },
+  {
+   "id": "investigation:atlas-sdk-timeout",
+   "kind": "investigation",
+   "project_ids": [
+    "atlas"
+   ],
+   "title": "SDK timeout shorter than slow issuer responses",
+   "summary": "The PHP SDK used a 10-second timeout, so merchants saw errors for payments that later succeeded. The default is now 60 seconds, and the docs describe status polling."
+  },
+  {
+   "id": "fact:atlas-auth-rate-alert",
+   "kind": "fact",
+   "project_ids": [
+    "atlas"
+   ],
+   "title": "Алерт на падение доли успешных авторизаций",
+   "summary": "Дежурного поднимаем, если доля успешных авторизаций ниже 85% в течение 10 минут при объёме больше 200 платежей. Ночью порог тот же."
+  },
+  {
+   "id": "note:atlas-health-dashboard",
+   "kind": "note",
+   "project_ids": [
+    "atlas"
+   ],
+   "title": "Payments health dashboard",
+   "summary": "The payments health dashboard shows authorization rate by issuer, processor latency and the share of 3-D Secure challenges. It is the first link in the payments runbook."
+  },
+  {
+   "id": "decision:atlas-recurring-consent",
+   "kind": "decision",
+   "project_ids": [
+    "atlas"
+   ],
+   "title": "Рекуррентные списания только с согласием покупателя",
+   "summary": "Списание по подписке разрешено только по картам, где покупатель отметил согласие на странице оплаты. При отказе повторяем не чаще раза в сутки и не больше трёх раз."
+  },
+  {
+   "id": "investigation:atlas-recurring-expired",
+   "kind": "investigation",
+   "project_ids": [
+    "atlas"
+   ],
+   "title": "Subscription charges failing on expired cards",
+   "summary": "About 8% of recurring charges failed each month because cards had expired. The processors' card updater now refreshes expiry dates before the billing day."
+  },
+  {
+   "id": "fact:atlas-sandbox-cards",
+   "kind": "fact",
+   "project_ids": [
+    "atlas"
+   ],
+   "title": "Тестовые карты в sandbox",
+   "summary": "В sandbox работают тестовые карты с заданными ответами: одобрение, отказ, челлендж 3-D Secure и таймаут. Деньги не списываются, уведомления мерчанту отправляются как в проде."
+  },
+  {
+   "id": "task:ATL-415",
+   "kind": "task",
+   "project_ids": [
+    "atlas"
+   ],
+   "jira_key": "ATL-415",
+   "work_state": "in_progress",
+   "title": "ATL-415 payout status page for merchants",
+   "summary": "Merchants will see each payout with its bank status and expected arrival date. Backend is done; the dashboard page is in review."
+  },
+  {
+   "id": "fact:beacon-dkim-keys",
+   "kind": "fact",
+   "project_ids": [
+    "beacon"
+   ],
+   "title": "DKIM keys for transactional email",
+   "summary": "Transactional email is signed with a 2048-bit DKIM key per sending domain. Keys rotate every six months with a two-week overlap."
+  },
+  {
+   "id": "investigation:beacon-gmail-spam",
+   "kind": "investigation",
+   "project_ids": [
+    "beacon"
+   ],
+   "title": "Письма уходили в спам у Gmail",
+   "summary": "После запуска новой рассылки доля жалоб превысила 0,3%, и Gmail начал класть письма в спам. Разделили транзакционные и маркетинговые письма по поддоменам и три недели прогревали новый IP."
+  },
+  {
+   "id": "decision:beacon-bounce-suppression",
+   "kind": "decision",
+   "project_ids": [
+    "beacon"
+   ],
+   "title": "Hard bounces suppress the address immediately",
+   "summary": "One hard bounce adds the address to the suppression list; soft bounces suppress it after three failures within 72 hours. Users lift suppression by confirming the address again."
+  },
+  {
+   "id": "fact:beacon-sending-domains",
+   "kind": "fact",
+   "project_ids": [
+    "beacon"
+   ],
+   "title": "Домены отправки писем",
+   "summary": "Транзакционные письма уходят с mail.example.test, маркетинговые — с news.example.test. У каждого домена свои SPF и DMARC с политикой quarantine."
+  },
+  {
+   "id": "procedure:beacon-ip-warmup",
+   "kind": "procedure",
+   "project_ids": [
+    "beacon"
+   ],
+   "title": "Warming up a new sending IP",
+   "summary": "1. Start with 5,000 messages a day to the most engaged recipients. 2. Double the volume every two days while complaints stay below 0.1%. 3. Hold the volume if bounces exceed 2%. 4. Full volume is reached in about three weeks."
+  },
+  {
+   "id": "fact:beacon-stale-push-tokens",
+   "kind": "fact",
+   "project_ids": [
+    "beacon"
+   ],
+   "title": "Удаление устаревших push-токенов",
+   "summary": "Токен устройства удаляется, если провайдер вернул ошибку unregistered или приложение не открывали 270 дней."
+  },
+  {
+   "id": "investigation:beacon-token-reinstall",
+   "kind": "investigation",
+   "project_ids": [
+    "beacon"
+   ],
+   "title": "Push tokens multiplied after app reinstall",
+   "summary": "Each reinstall registered a new token while the old one stayed active, so some users received the same push three times. Registration now replaces tokens that share the installation ID."
+  },
+  {
+   "id": "decision:beacon-inbox-retention",
+   "kind": "decision",
+   "project_ids": [
+    "beacon"
+   ],
+   "title": "Входящие в приложении хранятся 60 дней",
+   "summary": "Каждое уведомление дублируется во входящие внутри приложения и хранится там 60 дней; прочитанные не удаляются раньше срока."
+  },
+  {
+   "id": "fact:beacon-inbox-badge",
+   "kind": "fact",
+   "project_ids": [
+    "beacon"
+   ],
+   "title": "Inbox badge counts unread transactional items only",
+   "summary": "The app badge counts unread transactional notifications only; marketing items appear in the inbox but never raise the counter."
+  },
+  {
+   "id": "experiment:beacon-inbox-grouping",
+   "kind": "experiment",
+   "project_ids": [
+    "beacon"
+   ],
+   "title": "Группировка однотипных уведомлений во входящих",
+   "summary": "Объединение однотипных уведомлений за сутки в одну карточку сократило отключения push на 9%, а число открытий входящих не изменилось."
+  },
+  {
+   "id": "procedure:beacon-template-translation",
+   "kind": "procedure",
+   "project_ids": [
+    "beacon"
+   ],
+   "title": "Translating notification templates",
+   "summary": "1. Add new keys in Russian and English in the template repository. 2. Translators receive a weekly export. 3. Missing translations fall back to English, never to an empty string. 4. A CI check fails when a placeholder differs between languages."
+  },
+  {
+   "id": "fact:beacon-locale-choice",
+   "kind": "fact",
+   "project_ids": [
+    "beacon"
+   ],
+   "title": "Как выбирается язык уведомления",
+   "summary": "Язык берётся из настроек аккаунта, а если он не задан — из языка устройства при последнем входе. Для писем всегда используется язык аккаунта."
+  },
+  {
+   "id": "investigation:beacon-plural-forms",
+   "kind": "investigation",
+   "project_ids": [
+    "beacon"
+   ],
+   "title": "Wrong Russian plural forms in pushes",
+   "summary": "Templates used one word form for every number and produced text like '5 заказ'. They now use ICU plural rules with the three Russian forms."
+  },
+  {
+   "id": "decision:beacon-marketing-cap",
+   "kind": "decision",
+   "project_ids": [
+    "beacon"
+   ],
+   "title": "Ограничение частоты маркетинговых уведомлений",
+   "summary": "Пользователь получает не больше двух маркетинговых push в сутки и одного маркетингового письма в три дня. Транзакционные уведомления под ограничение не попадают."
+  },
+  {
+   "id": "investigation:beacon-cap-per-device",
+   "kind": "investigation",
+   "project_ids": [
+    "beacon"
+   ],
+   "title": "Frequency cap counted per device instead of per user",
+   "summary": "Users with three devices received up to six marketing pushes a day. The counter now keys on the user ID."
+  },
+  {
+   "id": "fact:beacon-preference-center",
+   "kind": "fact",
+   "project_ids": [
+    "beacon"
+   ],
+   "title": "Центр настроек уведомлений",
+   "summary": "Пользователь может отключить каждую категорию уведомлений отдельно по каналу; сообщения об оплате и безопасности отключить нельзя."
+  },
+  {
+   "id": "decision:beacon-weekly-digest",
+   "kind": "decision",
+   "project_ids": [
+    "beacon"
+   ],
+   "title": "Weekly digest for low-activity users",
+   "summary": "Users who opened fewer than two emails in a month get a weekly digest instead of daily emails. Unsubscribes in that group fell by 14%."
+  },
+  {
+   "id": "investigation:beacon-empty-digest",
+   "kind": "investigation",
+   "project_ids": [
+    "beacon"
+   ],
+   "title": "Пустые еженедельные дайджесты",
+   "summary": "Дайджест уходил, даже если в нём не было новых позиций. Теперь сборка отменяется, если новых позиций меньше трёх."
+  },
+  {
+   "id": "fact:beacon-sms-sender-name",
+   "kind": "fact",
+   "project_ids": [
+    "beacon"
+   ],
+   "title": "SMS sender name registration",
+   "summary": "Each SMS sender name must be registered with every mobile operator. Registration takes up to ten business days, and unregistered names are replaced by a short number."
+  },
+  {
+   "id": "decision:beacon-otp-sms-queue",
+   "kind": "decision",
+   "project_ids": [
+    "beacon"
+   ],
+   "title": "Отдельная очередь для SMS с кодами",
+   "summary": "SMS с одноразовыми кодами идут через отдельную очередь с приоритетом выше маркетинговых, чтобы крупная рассылка их не задерживала."
+  },
+  {
+   "id": "fact:beacon-sms-segments",
+   "kind": "fact",
+   "project_ids": [
+    "beacon"
+   ],
+   "title": "SMS length and encoding",
+   "summary": "A Cyrillic SMS fits 70 characters per segment and a Latin one 160. Templates longer than two segments are rejected at review."
+  },
+  {
+   "id": "investigation:beacon-sms-encoding",
+   "kind": "investigation",
+   "project_ids": [
+    "beacon"
+   ],
+   "title": "SMS приходили вопросительными знаками",
+   "summary": "Один оператор не поддерживал UCS-2 для коротких номеров, и кириллица превращалась в вопросительные знаки. Для этого оператора отправляем через буквенное имя отправителя."
+  },
+  {
+   "id": "decision:beacon-dead-letter",
+   "kind": "decision",
+   "project_ids": [
+    "beacon"
+   ],
+   "title": "Dead-letter queue for undeliverable notifications",
+   "summary": "A message that fails five delivery attempts moves to a dead-letter queue kept for 14 days. The duty engineer replays it after fixing the cause."
+  },
+  {
+   "id": "fact:beacon-send-backoff",
+   "kind": "fact",
+   "project_ids": [
+    "beacon"
+   ],
+   "title": "Интервалы повторной отправки уведомлений",
+   "summary": "Неудачная отправка повторяется через 30 секунд, 2 минуты и 10 минут; после пятой неудачи сообщение уходит в dead-letter queue."
+  },
+  {
+   "id": "investigation:beacon-replay-throttle",
+   "kind": "investigation",
+   "project_ids": [
+    "beacon"
+   ],
+   "title": "Dead-letter replay tripped the provider limit",
+   "summary": "A two-hour email provider outage pushed 380,000 messages into the dead-letter queue, and replaying them at full speed hit the provider's limit. Replays are now throttled to 200 messages per second."
+  },
+  {
+   "id": "fact:beacon-open-tracking",
+   "kind": "fact",
+   "project_ids": [
+    "beacon"
+   ],
+   "title": "Как считаются открытия писем",
+   "summary": "Открытие фиксируется по загрузке пикселя. Почтовые клиенты предзагружают картинки и завышают открытия, поэтому основной метрикой писем считаем клики."
+  },
+  {
+   "id": "decision:beacon-click-redirect",
+   "kind": "decision",
+   "project_ids": [
+    "beacon"
+   ],
+   "title": "Click tracking through a redirect domain",
+   "summary": "Links in emails pass through a redirect on a separate domain that records the click. Links in password reset emails are never wrapped."
+  },
+  {
+   "id": "experiment:beacon-subject-length",
+   "kind": "experiment",
+   "project_ids": [
+    "beacon"
+   ],
+   "title": "Короткие темы писем",
+   "summary": "Темы до 40 символов дали на 6% больше открытий в мобильных почтовых клиентах; на десктопе разницы не было."
+  },
+  {
+   "id": "fact:beacon-cost-dashboard",
+   "kind": "fact",
+   "project_ids": [
+    "beacon"
+   ],
+   "title": "Notification spend dashboard",
+   "summary": "The spend dashboard splits monthly notification costs by channel and by sending team. Finance uses it to charge teams back each quarter."
+  },
+  {
+   "id": "decision:beacon-email-backup",
+   "kind": "decision",
+   "project_ids": [
+    "beacon"
+   ],
+   "title": "Резервный провайдер email переключаем вручную",
+   "summary": "Держим основного и резервного провайдера писем. Переключение ручное, потому что прогретые IP-адреса есть только у основного."
+  },
+  {
+   "id": "investigation:beacon-dst-shift",
+   "kind": "investigation",
+   "project_ids": [
+    "beacon"
+   ],
+   "title": "Scheduled notifications shifted by an hour",
+   "summary": "Notifications scheduled in local time fired an hour early after a daylight saving change because the scheduler cached offsets. The offset is now resolved at send time from the IANA zone name."
+  },
+  {
+   "id": "fact:beacon-campaign-window",
+   "kind": "fact",
+   "project_ids": [
+    "beacon"
+   ],
+   "title": "Окно отправки запланированной рассылки",
+   "summary": "Запланированная рассылка стартует в указанное время и должна завершиться за два часа; оставшиеся получатели переносятся на следующий день в то же время."
+  },
+  {
+   "id": "procedure:beacon-campaign-launch",
+   "kind": "procedure",
+   "project_ids": [
+    "beacon"
+   ],
+   "title": "Launching a marketing campaign",
+   "summary": "1. Build the segment and compare its size with the expected audience. 2. Send a test to the internal seed list in both languages. 3. Schedule within the allowed hours and check the frequency cap. 4. Watch complaint and bounce rates for the first 30 minutes. 5. Pause automatically if complaints exceed 0.2%. Exception: users who opted in less than 24 hours ago are excluded, because early complaints damage sender reputation the most."
+  },
+  {
+   "id": "decision:beacon-segment-snapshot",
+   "kind": "decision",
+   "project_ids": [
+    "beacon"
+   ],
+   "title": "Сегмент рассылки собирается заранее",
+   "summary": "Сегмент материализуется за час до старта; пользователи, отписавшиеся за этот час, отфильтровываются в момент отправки."
+  },
+  {
+   "id": "investigation:beacon-deleted-accounts",
+   "kind": "investigation",
+   "project_ids": [
+    "beacon"
+   ],
+   "title": "Campaign reached users who had deleted their accounts",
+   "summary": "The segment snapshot came from a replica lagging six hours behind. Account deletions are now checked against the primary at send time."
+  },
+  {
+   "id": "fact:beacon-delivery-statuses",
+   "kind": "fact",
+   "project_ids": [
+    "beacon"
+   ],
+   "title": "Статусы доставки от провайдеров",
+   "summary": "Провайдеры присылают статусы доставки асинхронно, иногда через 30 минут. До получения статуса сообщение считается отправленным, а не доставленным."
+  },
+  {
+   "id": "decision:beacon-priority-queues",
+   "kind": "decision",
+   "project_ids": [
+    "beacon"
+   ],
+   "title": "Separate queues for transactional and marketing traffic",
+   "summary": "Transactional notifications have their own queue and workers, so a large campaign cannot delay a payment receipt or a login code."
+  },
+  {
+   "id": "investigation:beacon-worker-oom",
+   "kind": "investigation",
+   "project_ids": [
+    "beacon"
+   ],
+   "title": "Воркеры уведомлений падали по памяти",
+   "summary": "Воркер загружал весь сегмент рассылки в память и падал на сегментах больше 2 млн получателей. Перешли на постраничное чтение по 10 тыс."
+  },
+  {
+   "id": "fact:beacon-template-review",
+   "kind": "fact",
+   "project_ids": [
+    "beacon"
+   ],
+   "title": "Review rules for notification templates",
+   "summary": "A template change needs one review from the owning team and one from the copy editor. Legal reviews only templates that mention prices or promotions."
+  },
+  {
+   "id": "note:beacon-campaign-sent-twice",
+   "kind": "note",
+   "project_ids": [
+    "beacon"
+   ],
+   "title": "Разбор: рассылка ушла дважды",
+   "summary": "Ретрай планировщика запустил одну кампанию повторно, и 1,2 млн писем ушли второй раз. Теперь запуск атомарно меняет статус кампании до начала отправки."
+  },
+  {
+   "id": "decision:beacon-no-amp",
+   "kind": "decision",
+   "project_ids": [
+    "beacon"
+   ],
+   "title": "No AMP emails",
+   "summary": "We decided against AMP email: few clients render it, and every template would need a second version with its own review."
+  },
+  {
+   "id": "investigation:beacon-outlook-images",
+   "kind": "investigation",
+   "project_ids": [
+    "beacon"
+   ],
+   "title": "Картинки не загружались в корпоративном Outlook",
+   "summary": "Корпоративные клиенты блокировали внешние картинки, и письма без текстовой части выглядели пустыми. Во все шаблоны добавили alt-текст и текстовую версию."
+  },
+  {
+   "id": "fact:beacon-unsubscribe-latency",
+   "kind": "fact",
+   "project_ids": [
+    "beacon"
+   ],
+   "title": "Unsubscribes apply within ten minutes",
+   "summary": "An unsubscribe from any channel reaches the preference store within ten minutes; a campaign already sending re-checks preferences every 1,000 recipients."
+  },
+  {
+   "id": "decision:beacon-email-after-sms",
+   "kind": "decision",
+   "project_ids": [
+    "beacon"
+   ],
+   "title": "Письмо вместо недоставленного SMS",
+   "summary": "Если транзакционное SMS не доставлено за пять минут, пользователь получает письмо с тем же текстом; для кодов входа это отключено."
+  },
+  {
+   "id": "experiment:beacon-push-images",
+   "kind": "experiment",
+   "project_ids": [
+    "beacon"
+   ],
+   "title": "Images in promotional pushes",
+   "summary": "Adding an image to promotional pushes raised opens by 11% on Android and had no effect on iOS, where the image appears only after a long press."
+  },
+  {
+   "id": "task:BCN-91",
+   "kind": "task",
+   "project_ids": [
+    "beacon"
+   ],
+   "jira_key": "BCN-91",
+   "work_state": "planned",
+   "title": "BCN-91 перенос шаблонов SMS в общий репозиторий",
+   "summary": "Шаблоны SMS переносятся в репозиторий шаблонов писем и push, чтобы проходить одну проверку перевода и плейсхолдеров."
+  },
+  {
+   "id": "fact:comet-sdk-batching",
+   "kind": "fact",
+   "project_ids": [
+    "comet"
+   ],
+   "title": "Client SDK sends events in batches",
+   "summary": "The mobile SDK buffers events and sends a batch every 30 seconds or every 50 events, whichever comes first. Offline batches stay on disk for up to seven days."
+  },
+  {
+   "id": "investigation:comet-future-timestamps",
+   "kind": "investigation",
+   "project_ids": [
+    "comet"
+   ],
+   "title": "События с датой из будущего",
+   "summary": "Устройства с неправильными часами присылали события с датой на годы вперёд. Теперь рядом с клиентским временем хранится серверное время приёма, а события из будущего больше чем на сутки получают серверное время."
+  },
+  {
+   "id": "decision:comet-event-naming",
+   "kind": "decision",
+   "project_ids": [
+    "comet"
+   ],
+   "title": "Event names use object_action",
+   "summary": "Event names follow object_action in snake case, such as order_paid. A lint step in the tracking plan rejects other forms."
+  },
+  {
+   "id": "fact:comet-tracking-plan",
+   "kind": "fact",
+   "project_ids": [
+    "comet"
+   ],
+   "title": "Трекинг-план как источник правды",
+   "summary": "Каждое событие и его поля описаны в трекинг-плане. Событие без описания принимается, но попадает в карантинную таблицу и не доходит до витрин."
+  },
+  {
+   "id": "decision:comet-schema-backward",
+   "kind": "decision",
+   "project_ids": [
+    "comet"
+   ],
+   "title": "Backward compatibility mode for event schemas",
+   "summary": "Schemas are checked in backward mode: new fields must be optional and fields are never renamed. A rename ships as a new event version."
+  },
+  {
+   "id": "investigation:comet-amount-string",
+   "kind": "investigation",
+   "project_ids": [
+    "comet"
+   ],
+   "title": "Поле amount сменило тип на строку",
+   "summary": "Один продюсер начал отправлять amount строкой, и дневная сборка упала на приведении типов. Регистрация схемы теперь запрещает смену типа поля."
+  },
+  {
+   "id": "fact:comet-row-count-checks",
+   "kind": "fact",
+   "project_ids": [
+    "comet"
+   ],
+   "title": "Row count checks between layers",
+   "summary": "After every load the pipeline compares row counts between the raw and cleaned layers. A difference above 0.5% blocks publication of the day."
+  },
+  {
+   "id": "decision:comet-freshness-checks",
+   "kind": "decision",
+   "project_ids": [
+    "comet"
+   ],
+   "title": "Проверка свежести витрин",
+   "summary": "Каждая витрина объявляет допустимое отставание. Если данные старше, дашборды показывают предупреждение вместо цифр."
+  },
+  {
+   "id": "investigation:comet-null-user-ids",
+   "kind": "investigation",
+   "project_ids": [
+    "comet"
+   ],
+   "title": "Spike of null user IDs",
+   "summary": "A web tracker release dropped user_id on logged-out pages, and null IDs jumped from 2% to 31%. A null-share check now alerts when the share moves by more than five points in a day."
+  },
+  {
+   "id": "procedure:comet-dq-incident",
+   "kind": "procedure",
+   "project_ids": [
+    "comet"
+   ],
+   "title": "Разбор инцидента качества данных",
+   "summary": "1. Остановить публикацию затронутых витрин. 2. Найти первую сломанную партицию. 3. Сообщить владельцам дашбордов в канале данных. 4. Исправить источник и перезалить данные по процедуре бэкфилла. 5. Записать разбор с причиной и сроком исправления."
+  },
+  {
+   "id": "decision:comet-star-schema",
+   "kind": "decision",
+   "project_ids": [
+    "comet"
+   ],
+   "title": "Star schema for product marts",
+   "summary": "Product marts use a star schema with one fact table per business process and shared dimensions for users, products and dates. Wide denormalized tables are allowed only behind dashboards."
+  },
+  {
+   "id": "fact:comet-scd2-users",
+   "kind": "fact",
+   "project_ids": [
+    "comet"
+   ],
+   "title": "История атрибутов пользователя",
+   "summary": "Изменения города, тарифа и языка пользователя хранятся как SCD2 с датами начала и конца действия; текущая версия помечена флагом is_current."
+  },
+  {
+   "id": "investigation:comet-user-dim-duplicates",
+   "kind": "investigation",
+   "project_ids": [
+    "comet"
+   ],
+   "title": "Duplicate rows in the user dimension",
+   "summary": "Two loads ran concurrently after a scheduler restart and inserted the same user versions twice. Loads into dimensions now take a table lock."
+  },
+  {
+   "id": "fact:comet-calendar-table",
+   "kind": "fact",
+   "project_ids": [
+    "comet"
+   ],
+   "title": "Календарная таблица",
+   "summary": "Календарная таблица содержит рабочие и праздничные дни, недели ISO и отчётные периоды; праздники обновляются вручную раз в год."
+  },
+  {
+   "id": "decision:comet-account-deletion",
+   "kind": "decision",
+   "project_ids": [
+    "comet"
+   ],
+   "title": "Account deletion reaches the warehouse within 30 days",
+   "summary": "When a user deletes the account, their rows are removed from raw and mart tables within 30 days. Aggregates keep only counts that cannot identify the person."
+  },
+  {
+   "id": "procedure:comet-deletion-request",
+   "kind": "procedure",
+   "project_ids": [
+    "comet"
+   ],
+   "title": "Обработка запроса на удаление данных",
+   "summary": "1. Получить ID пользователя из сервиса аккаунтов. 2. Добавить его в таблицу удалений. 3. Еженедельная джоба удаляет строки во всех таблицах из реестра персональных полей. 4. Отчёт об удалении хранится год."
+  },
+  {
+   "id": "investigation:comet-deletion-missed",
+   "kind": "investigation",
+   "project_ids": [
+    "comet"
+   ],
+   "title": "Deletion job missed a new table",
+   "summary": "A table added in spring was missing from the personal data registry, so deletions skipped it for three months. New tables with a user_id column now fail review until they are registered."
+  },
+  {
+   "id": "decision:comet-session-timeout",
+   "kind": "decision",
+   "project_ids": [
+    "comet"
+   ],
+   "title": "Сессия заканчивается после 30 минут бездействия",
+   "summary": "Сессия пользователя закрывается после 30 минут без событий или в полночь по местному времени; переход между сайтом и приложением открывает новую сессию."
+  },
+  {
+   "id": "investigation:comet-session-inflation",
+   "kind": "investigation",
+   "project_ids": [
+    "comet"
+   ],
+   "title": "Session count doubled after an app release",
+   "summary": "A background refresh in the new app version sent events while the app was closed and started extra sessions. Background events are now excluded from sessionization."
+  },
+  {
+   "id": "decision:comet-attribution-window",
+   "kind": "decision",
+   "project_ids": [
+    "comet"
+   ],
+   "title": "Окно атрибуции 7 дней",
+   "summary": "Покупка приписывается последнему рекламному касанию за 7 дней; органические визиты внутри окна атрибуцию не прерывают."
+  },
+  {
+   "id": "experiment:comet-data-driven-attribution",
+   "kind": "experiment",
+   "project_ids": [
+    "comet"
+   ],
+   "title": "Data-driven attribution trial",
+   "summary": "A data-driven attribution model moved 12% of credit from search ads to display, but marketing kept last-touch because the new model could not be explained to partners."
+  },
+  {
+   "id": "fact:comet-attribution-sources",
+   "kind": "fact",
+   "project_ids": [
+    "comet"
+   ],
+   "title": "Источники для атрибуции",
+   "summary": "Для атрибуции используются UTM-метки, рекламные идентификаторы устройств и промокоды; при конфликте приоритет у промокода."
+  },
+  {
+   "id": "decision:comet-dag-per-domain",
+   "kind": "decision",
+   "project_ids": [
+    "comet"
+   ],
+   "title": "One orchestration DAG per data domain",
+   "summary": "Each data domain owns one DAG with its own schedule and alerts. Cross-domain dependencies go through published tables, never through task-level links."
+  },
+  {
+   "id": "fact:comet-task-timeouts",
+   "kind": "fact",
+   "project_ids": [
+    "comet"
+   ],
+   "title": "Таймауты задач в оркестраторе",
+   "summary": "У каждой задачи оркестратора есть таймаут, по умолчанию два часа; задача, превысившая его, помечается упавшей и не блокирует соседние домены."
+  },
+  {
+   "id": "investigation:comet-holiday-backlog",
+   "kind": "investigation",
+   "project_ids": [
+    "comet"
+   ],
+   "title": "Scheduler backlog after a long holiday",
+   "summary": "After a long holiday 400 runs were queued at once, and the scheduler sat at its concurrency limit for six hours. Catch-up runs are now limited to two per DAG."
+  },
+  {
+   "id": "procedure:comet-new-mart",
+   "kind": "procedure",
+   "project_ids": [
+    "comet"
+   ],
+   "title": "Как завести новую витрину",
+   "summary": "1. Описать витрину и владельца в каталоге данных. 2. Добавить проверки строк и свежести. 3. Настроить расписание в DAG своего домена. 4. Получить ревью от дежурного по данным. 5. Открыть доступ через роль витрины, а не персонально."
+  },
+  {
+   "id": "decision:comet-streaming-orders",
+   "kind": "decision",
+   "project_ids": [
+    "comet"
+   ],
+   "title": "Orders stream in near real time, everything else is batch",
+   "summary": "Only order events are processed as a stream with a five-minute delay for the operations dashboard. Other events stay in hourly and daily batches to keep costs down."
+  },
+  {
+   "id": "investigation:comet-hot-key-lag",
+   "kind": "investigation",
+   "project_ids": [
+    "comet"
+   ],
+   "title": "Отставание потока заказов на полчаса",
+   "summary": "Потоковая обработка заказов отстала на 30 минут из-за одного горячего ключа партиционирования. Ключ заменили на хэш от ID заказа."
+  },
+  {
+   "id": "fact:comet-ops-dashboard-delay",
+   "kind": "fact",
+   "project_ids": [
+    "comet"
+   ],
+   "title": "Operations dashboard delay",
+   "summary": "The operations dashboard shows orders about five minutes late; finance figures on it are preliminary until the daily batch closes."
+  },
+  {
+   "id": "fact:comet-data-catalog",
+   "kind": "fact",
+   "project_ids": [
+    "comet"
+   ],
+   "title": "Каталог данных",
+   "summary": "В каталоге у каждой таблицы указаны владелец, описание полей, уровень чувствительности и допустимое отставание; таблица без владельца не публикуется."
+  },
+  {
+   "id": "decision:comet-team-ownership",
+   "kind": "decision",
+   "project_ids": [
+    "comet"
+   ],
+   "title": "Every published table has a team owner",
+   "summary": "Ownership belongs to a team, not a person, so vacations and departures do not orphan tables. The catalog rejects personal owners."
+  },
+  {
+   "id": "investigation:comet-orphan-tables",
+   "kind": "investigation",
+   "project_ids": [
+    "comet"
+   ],
+   "title": "Таблицы без владельцев после реорганизации",
+   "summary": "После смены структуры команд 120 таблиц остались без владельца. Их пометили устаревшими, а через 60 дней удалили те, что никто не читал."
+  },
+  {
+   "id": "decision:comet-no-raw-sampling",
+   "kind": "decision",
+   "project_ids": [
+    "comet"
+   ],
+   "title": "No sampling in raw events",
+   "summary": "Raw events are never sampled. Sampling is allowed only in exploratory notebooks, and sampled results must be labeled on charts."
+  },
+  {
+   "id": "experiment:comet-sampled-funnels",
+   "kind": "experiment",
+   "project_ids": [
+    "comet"
+   ],
+   "title": "Воронки на 10% выборке",
+   "summary": "Расчёт воронок на 10% выборке ускорил запросы в 8 раз, а ошибка конверсии не превысила 0,3 п.п. для шагов с больше чем 10 тыс. пользователей."
+  },
+  {
+   "id": "decision:comet-cdc",
+   "kind": "decision",
+   "project_ids": [
+    "comet"
+   ],
+   "title": "Change data capture from service databases",
+   "summary": "Service databases reach the warehouse through change data capture from the write-ahead log instead of nightly dumps, so tables lag by minutes rather than a day."
+  },
+  {
+   "id": "investigation:comet-replication-slot",
+   "kind": "investigation",
+   "project_ids": [
+    "comet"
+   ],
+   "title": "Диск базы заполнился из-за слота репликации",
+   "summary": "Коннектор CDC остановился на выходных, слот репликации удерживал WAL, и диск базы заполнился до 92%. Добавили алерт на объём удерживаемого WAL."
+  },
+  {
+   "id": "fact:comet-replication-manifest",
+   "kind": "fact",
+   "project_ids": [
+    "comet"
+   ],
+   "title": "Which service tables are replicated",
+   "summary": "Only tables listed in the replication manifest are captured; tables with card or password data are excluded at the source."
+  },
+  {
+   "id": "fact:comet-query-limits",
+   "kind": "fact",
+   "project_ids": [
+    "comet"
+   ],
+   "title": "Ограничения на запросы аналитиков",
+   "summary": "Запрос аналитика к хранилищу прерывается через 30 минут или после сканирования 5 ТБ; длинные расчёты переносятся в задачи оркестратора."
+  },
+  {
+   "id": "decision:comet-notebooks",
+   "kind": "decision",
+   "project_ids": [
+    "comet"
+   ],
+   "title": "Shared notebook environment for analysts",
+   "summary": "Analysts use a shared notebook service with read access to marts only. Raw tables with personal data are granted on request for 30 days."
+  },
+  {
+   "id": "investigation:comet-currency-mix",
+   "kind": "investigation",
+   "project_ids": [
+    "comet"
+   ],
+   "title": "Выручка складывала рубли и тенге",
+   "summary": "После запуска в Казахстане выручка суммировалась без конвертации. Теперь витрина хранит сумму в валюте операции и в рублях по курсу дня."
+  },
+  {
+   "id": "fact:comet-mart-history",
+   "kind": "fact",
+   "project_ids": [
+    "comet"
+   ],
+   "title": "How long product marts keep history",
+   "summary": "Product marts keep five years of history, while event-level marts keep 13 months, enough for year-over-year comparisons."
+  },
+  {
+   "id": "experiment:comet-zstd",
+   "kind": "experiment",
+   "project_ids": [
+    "comet"
+   ],
+   "title": "Сжатие zstd для сырых событий",
+   "summary": "Переход со Snappy на zstd уменьшил объём сырых событий ещё на 28% при росте времени записи на 9%."
+  },
+  {
+   "id": "fact:comet-file-size-target",
+   "kind": "fact",
+   "project_ids": [
+    "comet"
+   ],
+   "title": "Target file size in object storage",
+   "summary": "Writers compact files to 256–512 MB; files under 32 MB are merged by a nightly compaction job."
+  },
+  {
+   "id": "investigation:comet-small-files",
+   "kind": "investigation",
+   "project_ids": [
+    "comet"
+   ],
+   "title": "Миллионы мелких файлов от потоковой записи",
+   "summary": "Потоковая запись создавала файл на каждую минуту и партицию, и листинг каталога занимал 20 минут. Добавили ежечасное слияние файлов."
+  },
+  {
+   "id": "task:CMT-27",
+   "kind": "task",
+   "project_ids": [
+    "comet"
+   ],
+   "jira_key": "CMT-27",
+   "work_state": "in_progress",
+   "title": "CMT-27 data contract tests in producer CI",
+   "summary": "Producers will run schema and sample-data contract tests in their CI before publishing events. The pilot covers the orders and payments domains."
+  },
+  {
+   "id": "decision:delta-offline-cart",
+   "kind": "decision",
+   "project_ids": [
+    "delta"
+   ],
+   "title": "Корзина работает офлайн",
+   "summary": "Изменения корзины сохраняются на устройстве и отправляются при появлении сети; при конфликте побеждает более позднее изменение по серверному времени."
+  },
+  {
+   "id": "investigation:delta-sync-conflict",
+   "kind": "investigation",
+   "project_ids": [
+    "delta"
+   ],
+   "title": "Lost cart items after offline edits on two devices",
+   "summary": "Offline edits on a phone and a tablet overwrote each other because the merge compared device timestamps. The merge now uses per-item version counters."
+  },
+  {
+   "id": "fact:delta-sync-interval",
+   "kind": "fact",
+   "project_ids": [
+    "delta"
+   ],
+   "title": "Частота фоновой синхронизации",
+   "summary": "Приложение синхронизирует избранное и корзину раз в 15 минут в фоне и сразу после открытия; на слабом сигнале синхронизация откладывается."
+  },
+  {
+   "id": "procedure:delta-sync-reset",
+   "kind": "procedure",
+   "project_ids": [
+    "delta"
+   ],
+   "title": "Resetting a stuck sync for a user",
+   "summary": "1. Check the sync cursor in the admin tool. 2. Clear the device cursor so that the next sync downloads a full snapshot. 3. Ask the user to reopen the app. 4. If it fails again, collect the client log from the support screen."
+  },
+  {
+   "id": "decision:delta-signed-uploads",
+   "kind": "decision",
+   "project_ids": [
+    "delta"
+   ],
+   "title": "Фото загружаются по подписанной ссылке",
+   "summary": "Фото загружаются прямо в объектное хранилище по подписанной ссылке, действующей 10 минут, а отдаются через CDN с ресайзом на лету."
+  },
+  {
+   "id": "fact:delta-photo-limits",
+   "kind": "fact",
+   "project_ids": [
+    "delta"
+   ],
+   "title": "Photo upload limits",
+   "summary": "A photo can be up to 20 MB and 8,000 pixels on the longer side. HEIC files are converted to JPEG on the server."
+  },
+  {
+   "id": "investigation:delta-photo-rotation",
+   "kind": "investigation",
+   "project_ids": [
+    "delta"
+   ],
+   "title": "Фото с iPhone отображались повёрнутыми",
+   "summary": "Сервер отбрасывал EXIF при ресайзе, и ориентация терялась. Теперь поворот применяется к пикселям до удаления метаданных."
+  },
+  {
+   "id": "experiment:delta-webp",
+   "kind": "experiment",
+   "project_ids": [
+    "delta"
+   ],
+   "title": "Serving WebP to Android",
+   "summary": "Serving WebP instead of JPEG to Android cut image bytes by 34% and made the catalog screen 280 ms faster on median devices."
+  },
+  {
+   "id": "decision:delta-universal-links",
+   "kind": "decision",
+   "project_ids": [
+    "delta"
+   ],
+   "title": "Универсальные ссылки вместо своей схемы",
+   "summary": "Ссылки из писем и SMS открываются как universal links и App Links; собственная схема осталась только для старых версий приложения."
+  },
+  {
+   "id": "investigation:delta-deeplink-after-login",
+   "kind": "investigation",
+   "project_ids": [
+    "delta"
+   ],
+   "title": "Deep links lost after login",
+   "summary": "Opening a deep link while logged out sent users to the home screen after login. The app now keeps the pending link and opens it after authentication."
+  },
+  {
+   "id": "fact:delta-deeplink-no-app",
+   "kind": "fact",
+   "project_ids": [
+    "delta"
+   ],
+   "title": "Ссылка без установленного приложения",
+   "summary": "Если приложение не установлено, ссылка открывает мобильную версию сайта с баннером установки; после установки ссылка не восстанавливается."
+  },
+  {
+   "id": "decision:delta-remote-config",
+   "kind": "decision",
+   "project_ids": [
+    "delta"
+   ],
+   "title": "Remote config fetched at app launch",
+   "summary": "The app fetches a remote config at launch with a five-second timeout and falls back to the last cached copy. Config values are typed and validated on the server."
+  },
+  {
+   "id": "investigation:delta-config-white-screen",
+   "kind": "investigation",
+   "project_ids": [
+    "delta"
+   ],
+   "title": "Белый экран при недоступном конфиге",
+   "summary": "Когда сервис конфигурации был недоступен, приложение ждало ответа 30 секунд на белом экране. Таймаут уменьшили до 5 секунд и показываем закэшированную версию."
+  },
+  {
+   "id": "fact:delta-crash-free-gate",
+   "kind": "fact",
+   "project_ids": [
+    "delta"
+   ],
+   "title": "Crash-free gate for releases",
+   "summary": "A rollout continues only if 99.6% of sessions are crash-free during the first 48 hours on 5% of users."
+  },
+  {
+   "id": "investigation:delta-sdk-crash-offline",
+   "kind": "investigation",
+   "project_ids": [
+    "delta"
+   ],
+   "title": "Падения при запуске без сети после обновления SDK",
+   "summary": "Новая версия аналитического SDK падала при запуске без сети на части Android-устройств. SDK откатили и добавили проверку сети перед его инициализацией."
+  },
+  {
+   "id": "procedure:delta-staged-rollout",
+   "kind": "procedure",
+   "project_ids": [
+    "delta"
+   ],
+   "title": "Staged rollout of a mobile release",
+   "summary": "1. Release to 1% and watch crashes for 24 hours. 2. Move to 5%, 20% and 50% while the crash-free gate holds. 3. Halt on any new top-5 crash. 4. Release fully after 72 hours without regressions."
+  },
+  {
+   "id": "fact:delta-string-translations",
+   "kind": "fact",
+   "project_ids": [
+    "delta"
+   ],
+   "title": "Переводы строк приложения",
+   "summary": "Строки приложения хранятся в общем сервисе переводов и подтягиваются при сборке; новые языки подключаются без релиза только для серверных экранов."
+  },
+  {
+   "id": "decision:delta-in-app-deletion",
+   "kind": "decision",
+   "project_ids": [
+    "delta"
+   ],
+   "title": "Account deletion from inside the app",
+   "summary": "Users can delete their account in settings. The account is locked at once and erased after a 14-day grace period, during which logging in restores it."
+  },
+  {
+   "id": "investigation:delta-deletion-active-orders",
+   "kind": "investigation",
+   "project_ids": [
+    "delta"
+   ],
+   "title": "Удаление аккаунта с заказом в доставке",
+   "summary": "Пользователи удаляли аккаунт с заказом в доставке, и курьер не мог с ними связаться. Теперь удаление недоступно, пока есть активные заказы."
+  },
+  {
+   "id": "decision:delta-rooted-devices",
+   "kind": "decision",
+   "project_ids": [
+    "delta"
+   ],
+   "title": "Rooted devices get limited payments",
+   "summary": "On rooted or jailbroken devices the app still works, but saved cards are hidden and every payment requires 3-D Secure."
+  },
+  {
+   "id": "fact:delta-device-key",
+   "kind": "fact",
+   "project_ids": [
+    "delta"
+   ],
+   "title": "Привязка устройства к аккаунту",
+   "summary": "При входе устройство получает ключ в защищённом хранилище; запросы на смену телефона и почты подписываются этим ключом."
+  },
+  {
+   "id": "investigation:delta-backup-restore-logout",
+   "kind": "investigation",
+   "project_ids": [
+    "delta"
+   ],
+   "title": "Users logged out after restoring a phone backup",
+   "summary": "Restoring a phone from backup copied app data but not the hardware-backed key, so device-bound requests failed. The app now detects the missing key and asks the user to log in again."
+  },
+  {
+   "id": "decision:delta-biometric-login",
+   "kind": "decision",
+   "project_ids": [
+    "delta"
+   ],
+   "title": "Вход по биометрии после входа по коду",
+   "summary": "После входа по коду пользователь может включить вход по отпечатку или Face ID; биометрия разблокирует сохранённый refresh-токен и не заменяет его."
+  },
+  {
+   "id": "fact:delta-biometric-fallback",
+   "kind": "fact",
+   "project_ids": [
+    "delta"
+   ],
+   "title": "Biometric login fallback",
+   "summary": "After three failed biometric attempts the app asks for a one-time code. Changing biometrics on the device disables biometric login until the next code login."
+  },
+  {
+   "id": "fact:delta-suggest-throttle",
+   "kind": "fact",
+   "project_ids": [
+    "delta"
+   ],
+   "title": "Ограничение частоты поисковых подсказок",
+   "summary": "Поисковые подсказки ограничены 20 запросами в секунду на устройство; при превышении приложение показывает результаты из кэша."
+  },
+  {
+   "id": "decision:delta-bff",
+   "kind": "decision",
+   "project_ids": [
+    "delta"
+   ],
+   "title": "Backend-for-frontend for the mobile app",
+   "summary": "The app talks to one backend-for-frontend that aggregates catalog, cart and profile calls, so the home screen needs one request instead of seven."
+  },
+  {
+   "id": "investigation:delta-bff-slowest-service",
+   "kind": "investigation",
+   "project_ids": [
+    "delta"
+   ],
+   "title": "Главный экран ждал самый медленный сервис",
+   "summary": "BFF ждал ответа всех семи сервисов, и p95 главного экрана был 2,4 с. Теперь блоки без ответа за 400 мс приходят пустыми и догружаются отдельно."
+  },
+  {
+   "id": "fact:delta-bff-cache",
+   "kind": "fact",
+   "project_ids": [
+    "delta"
+   ],
+   "title": "BFF response caching",
+   "summary": "Catalog blocks are cached in the BFF for 60 seconds per region; personal blocks are never cached."
+  },
+  {
+   "id": "decision:delta-deprecation-headers",
+   "kind": "decision",
+   "project_ids": [
+    "delta"
+   ],
+   "title": "Заголовки об устаревании эндпоинтов",
+   "summary": "Устаревшие эндпоинты возвращают заголовки Deprecation и Sunset с датой отключения; приложение логирует их, чтобы видеть, какие сборки ещё вызывают старые методы."
+  },
+  {
+   "id": "fact:delta-unsafe-version-screen",
+   "kind": "fact",
+   "project_ids": [
+    "delta"
+   ],
+   "title": "Blocking update screen for unsafe versions",
+   "summary": "The app shows a blocking update screen when the server marks its version as unsafe, for example after a security fix. Other outdated versions see only a dismissible banner."
+  },
+  {
+   "id": "investigation:delta-background-battery",
+   "kind": "investigation",
+   "project_ids": [
+    "delta"
+   ],
+   "title": "Фоновое обновление разряжало батарею",
+   "summary": "Фоновое обновление каталога каждые 15 минут попало в топ потребления батареи на Android. Обновление перенесли на время зарядки и Wi-Fi."
+  },
+  {
+   "id": "fact:delta-push-token-registration",
+   "kind": "fact",
+   "project_ids": [
+    "delta"
+   ],
+   "title": "Push token registration",
+   "summary": "The app registers its push token after login and after every token refresh from the OS. The backend stores the token with the installation ID and app version."
+  },
+  {
+   "id": "decision:delta-guest-checkout",
+   "kind": "decision",
+   "project_ids": [
+    "delta"
+   ],
+   "title": "Оформление заказа без регистрации",
+   "summary": "Гость может оформить заказ по номеру телефона с кодом подтверждения; аккаунт создаётся автоматически после первой оплаты."
+  },
+  {
+   "id": "investigation:delta-otp-autofill",
+   "kind": "investigation",
+   "project_ids": [
+    "delta"
+   ],
+   "title": "SMS code autofill stopped working on Android",
+   "summary": "The SMS text changed and no longer matched the app hash required by the SMS Retriever API, so codes were not filled in automatically. Code templates are now tested against the hash in CI."
+  },
+  {
+   "id": "fact:delta-active-devices",
+   "kind": "fact",
+   "project_ids": [
+    "delta"
+   ],
+   "title": "Список активных устройств",
+   "summary": "В настройках показан список устройств с активными сессиями; завершение сессии на устройстве отзывает его refresh-токен."
+  },
+  {
+   "id": "decision:delta-cursor-pagination",
+   "kind": "decision",
+   "project_ids": [
+    "delta"
+   ],
+   "title": "Cursor pagination in mobile APIs",
+   "summary": "List endpoints use opaque cursors instead of page numbers, so new items do not shift pages. A cursor expires after 24 hours."
+  },
+  {
+   "id": "investigation:delta-feed-repeats",
+   "kind": "investigation",
+   "project_ids": [
+    "delta"
+   ],
+   "title": "Одни и те же товары дважды в ленте",
+   "summary": "При выдаче по номеру страницы новые товары сдвигали ленту, и пользователи видели одни и те же карточки дважды. Перешли на курсоры."
+  },
+  {
+   "id": "fact:delta-download-size",
+   "kind": "fact",
+   "project_ids": [
+    "delta"
+   ],
+   "title": "App download size budget",
+   "summary": "The Android download must stay under 40 MB and the iOS one under 60 MB. A CI check fails the build when a change adds more than 1 MB."
+  },
+  {
+   "id": "experiment:delta-onboarding-skip",
+   "kind": "experiment",
+   "project_ids": [
+    "delta"
+   ],
+   "title": "Кнопка пропуска онбординга",
+   "summary": "Кнопка «Пропустить» на онбординге подняла долю дошедших до каталога с 71% до 83%, а удержание через неделю не изменилось."
+  },
+  {
+   "id": "decision:delta-analytics-consent",
+   "kind": "decision",
+   "project_ids": [
+    "delta"
+   ],
+   "title": "Analytics starts only after consent",
+   "summary": "The analytics SDK starts only after the user accepts tracking; before that, only crash reports without identifiers are sent."
+  },
+  {
+   "id": "fact:delta-crash-symbols",
+   "kind": "fact",
+   "project_ids": [
+    "delta"
+   ],
+   "title": "Символы для отчётов о падениях",
+   "summary": "Файлы символов iOS и маппинги ProGuard загружаются в сервис отчётов о падениях при каждой релизной сборке; без них стек-трейсы не читаются."
+  },
+  {
+   "id": "investigation:delta-price-format",
+   "kind": "investigation",
+   "project_ids": [
+    "delta"
+   ],
+   "title": "Prices showed the wrong decimal separator",
+   "summary": "The app formatted prices with the device locale but the account currency, producing 1,234.00 ₽ for Russian users. Formatting now uses the account locale for both."
+  },
+  {
+   "id": "decision:delta-order-websocket",
+   "kind": "decision",
+   "project_ids": [
+    "delta"
+   ],
+   "title": "Статус заказа через WebSocket",
+   "summary": "Экран заказа получает изменения статуса через WebSocket, а при обрыве соединения опрашивает сервер раз в 30 секунд."
+  },
+  {
+   "id": "fact:delta-maintenance-flag",
+   "kind": "fact",
+   "project_ids": [
+    "delta"
+   ],
+   "title": "Maintenance mode in the app",
+   "summary": "During planned maintenance the BFF returns a maintenance flag, and the app shows a static screen with the expected end time instead of errors."
+  },
+  {
+   "id": "task:DLT-60",
+   "kind": "task",
+   "project_ids": [
+    "delta"
+   ],
+   "jira_key": "DLT-60",
+   "work_state": "planned",
+   "title": "DLT-60 вход по passkey",
+   "summary": "Добавить вход по passkey на iOS и Android. Прототип готов; ждём решения по восстановлению доступа при потере устройства."
+  },
+  {
+   "id": "decision:ember-index-rebuild",
+   "kind": "decision",
+   "project_ids": [
+    "ember"
+   ],
+   "title": "Search index rebuilt nightly, updated incrementally",
+   "summary": "The product index is rebuilt from scratch every night and updated incrementally from change events during the day. A full rebuild takes about 40 minutes."
+  },
+  {
+   "id": "investigation:ember-stale-prices",
+   "kind": "investigation",
+   "project_ids": [
+    "ember"
+   ],
+   "title": "Поиск показывал старые цены",
+   "summary": "Инкрементальные обновления пропускали изменения цен, пришедшие пачкой из прайс-листа. Теперь массовые изменения цен запускают частичную переиндексацию затронутых товаров."
+  },
+  {
+   "id": "fact:ember-indexed-fields",
+   "kind": "fact",
+   "project_ids": [
+    "ember"
+   ],
+   "title": "Fields indexed for product search",
+   "summary": "Product search indexes the title, brand, category path and attributes. Descriptions are indexed only up to 500 characters to keep the index small."
+  },
+  {
+   "id": "decision:ember-typo-tolerance",
+   "kind": "decision",
+   "project_ids": [
+    "ember"
+   ],
+   "title": "Исправление опечаток в поиске товаров",
+   "summary": "Для запросов длиннее четырёх символов допускается одна опечатка, длиннее восьми — две; артикулы и модели ищутся только точно."
+  },
+  {
+   "id": "investigation:ember-model-numbers",
+   "kind": "investigation",
+   "project_ids": [
+    "ember"
+   ],
+   "title": "Typo tolerance broke model number search",
+   "summary": "Typo tolerance turned a search for model X100 into results for X10 and X1000. Tokens containing digits are now matched exactly."
+  },
+  {
+   "id": "fact:ember-synonym-dictionary",
+   "kind": "fact",
+   "project_ids": [
+    "ember"
+   ],
+   "title": "Словарь синонимов поиска",
+   "summary": "Словарь синонимов ведут категорийные менеджеры; изменения проходят ревью и попадают в индекс при ночной пересборке."
+  },
+  {
+   "id": "decision:ember-brand-transliteration",
+   "kind": "decision",
+   "project_ids": [
+    "ember"
+   ],
+   "title": "Transliteration for brand names",
+   "summary": "Cyrillic queries match Latin brand names through a curated transliteration table, so 'айфон' finds iPhone. The table is maintained by hand, not generated."
+  },
+  {
+   "id": "fact:ember-ranking-signals",
+   "kind": "fact",
+   "project_ids": [
+    "ember"
+   ],
+   "title": "Признаки ранжирования поиска",
+   "summary": "Ранжирование учитывает текстовую релевантность, конверсию товара за 30 дней, наличие на складе и рейтинг продавца; товары без остатка опускаются вниз."
+  },
+  {
+   "id": "experiment:ember-learning-to-rank",
+   "kind": "experiment",
+   "project_ids": [
+    "ember"
+   ],
+   "title": "Learning-to-rank trial",
+   "summary": "A gradient-boosted ranking model raised search conversion by 4.1% over the hand-tuned formula. It ships behind a flag while the team builds monitoring for feature drift."
+  },
+  {
+   "id": "investigation:ember-popularity-loop",
+   "kind": "investigation",
+   "project_ids": [
+    "ember"
+   ],
+   "title": "Топ поиска застревал на одних товарах",
+   "summary": "Конверсия как признак ранжирования поднимала уже популярные товары, и новинки не попадали в топ. Добавили бонус новизны на первые 14 дней."
+  },
+  {
+   "id": "decision:ember-new-user-recs",
+   "kind": "decision",
+   "project_ids": [
+    "ember"
+   ],
+   "title": "Recommendations for new users",
+   "summary": "New users without history get popular items in their region and in the category of the landing page. Personal recommendations start after five product views."
+  },
+  {
+   "id": "fact:ember-recs-refresh",
+   "kind": "fact",
+   "project_ids": [
+    "ember"
+   ],
+   "title": "Обновление персональных рекомендаций",
+   "summary": "Персональные рекомендации пересчитываются раз в сутки, а блок «Вы смотрели» обновляется сразу после просмотра."
+  },
+  {
+   "id": "investigation:ember-recs-out-of-stock",
+   "kind": "investigation",
+   "project_ids": [
+    "ember"
+   ],
+   "title": "Recommendations showed out-of-stock items",
+   "summary": "The daily recommendation batch did not see stock changes during the day. Items are now filtered by current stock at request time."
+  },
+  {
+   "id": "experiment:ember-recs-diversity",
+   "kind": "experiment",
+   "project_ids": [
+    "ember"
+   ],
+   "title": "Разнообразие в блоке рекомендаций",
+   "summary": "Ограничение до двух товаров одной категории в блоке из десяти подняло клики на 7%, а выручку с блока не изменило."
+  },
+  {
+   "id": "fact:ember-latency-budget",
+   "kind": "fact",
+   "project_ids": [
+    "ember"
+   ],
+   "title": "Search latency budget",
+   "summary": "Search must answer within 150 ms at p95 inside the data center; the app adds a 300 ms budget for rendering and network."
+  },
+  {
+   "id": "investigation:ember-slow-facets",
+   "kind": "investigation",
+   "project_ids": [
+    "ember"
+   ],
+   "title": "Медленные фасеты в больших категориях",
+   "summary": "Подсчёт фасетов в категориях с миллионом товаров занимал до 900 мс. Для таких категорий фасеты считаются по выборке и помечаются как приблизительные."
+  },
+  {
+   "id": "decision:ember-query-cache",
+   "kind": "decision",
+   "project_ids": [
+    "ember"
+   ],
+   "title": "Caching popular search queries",
+   "summary": "The top 5,000 queries per region are cached for two minutes; personalized parts of the result page are added after the cache."
+  },
+  {
+   "id": "fact:ember-query-log",
+   "kind": "fact",
+   "project_ids": [
+    "ember"
+   ],
+   "title": "Журнал поисковых запросов",
+   "summary": "Поисковые запросы логируются без идентификатора пользователя и хранятся 180 дней для анализа и подбора синонимов."
+  },
+  {
+   "id": "investigation:ember-zero-results",
+   "kind": "investigation",
+   "project_ids": [
+    "ember"
+   ],
+   "title": "Zero-result searches after a catalog migration",
+   "summary": "Category paths changed during a catalog migration, and 6% of searches returned nothing. A zero-results dashboard now alerts when the share stays above 3% for an hour."
+  },
+  {
+   "id": "procedure:ember-full-reindex",
+   "kind": "procedure",
+   "project_ids": [
+    "ember"
+   ],
+   "title": "Полная переиндексация поиска",
+   "summary": "1. Собрать новый индекс рядом с текущим. 2. Прогнать контрольный набор из 500 запросов и сравнить выдачу. 3. Переключить алиас индекса. 4. Держать старый индекс сутки для отката. Исключение: в дни распродаж переключение запрещено, и переиндексацию переносят на следующую ночь."
+  },
+  {
+   "id": "decision:ember-vector-long-queries",
+   "kind": "decision",
+   "project_ids": [
+    "ember"
+   ],
+   "title": "Vector retrieval only for long queries",
+   "summary": "Vector retrieval is added for queries of four or more words, where keyword search misses paraphrases. Short queries stay keyword-only because they are mostly brand or model names."
+  },
+  {
+   "id": "fact:ember-product-embeddings",
+   "kind": "fact",
+   "project_ids": [
+    "ember"
+   ],
+   "title": "Пересчёт эмбеддингов товаров",
+   "summary": "Эмбеддинги товаров пересчитываются при изменении названия или описания; полная пересборка нужна только при смене модели."
+  },
+  {
+   "id": "investigation:ember-cross-market",
+   "kind": "investigation",
+   "project_ids": [
+    "ember"
+   ],
+   "title": "Vector search mixed markets",
+   "summary": "English queries returned listings from another market with a similar meaning but different products. Results are now filtered to the query's market before ranking."
+  },
+  {
+   "id": "fact:ember-search-metrics",
+   "kind": "fact",
+   "project_ids": [
+    "ember"
+   ],
+   "title": "Метрики поиска",
+   "summary": "Основные метрики поиска: доля запросов с кликом, доля пустых выдач и конверсия в покупку в течение сессии."
+  },
+  {
+   "id": "decision:ember-sponsored-slots",
+   "kind": "decision",
+   "project_ids": [
+    "ember"
+   ],
+   "title": "Sponsored items in search results",
+   "summary": "At most two sponsored items appear in the first ten results, and each must pass the same relevance threshold as organic results."
+  },
+  {
+   "id": "investigation:ember-sponsored-twice",
+   "kind": "investigation",
+   "project_ids": [
+    "ember"
+   ],
+   "title": "Один товар дважды в выдаче",
+   "summary": "Спонсорский товар показывался ещё и как органический в той же выдаче. Теперь органическая позиция удаляется, если товар уже есть среди спонсорских."
+  },
+  {
+   "id": "fact:ember-autocomplete",
+   "kind": "fact",
+   "project_ids": [
+    "ember"
+   ],
+   "title": "Autocomplete sources",
+   "summary": "Autocomplete suggests popular queries, categories and brands. Suggestions searched fewer than 20 times a week are dropped so that rare personal queries do not leak."
+  },
+  {
+   "id": "experiment:ember-suggest-images",
+   "kind": "experiment",
+   "project_ids": [
+    "ember"
+   ],
+   "title": "Картинки в поисковых подсказках",
+   "summary": "Картинки товаров в подсказках подняли переходы из подсказок на 9% на мобильных и не повлияли на десктоп."
+  },
+  {
+   "id": "task:EMB-5",
+   "kind": "task",
+   "project_ids": [
+    "ember"
+   ],
+   "jira_key": "EMB-5",
+   "work_state": "planned",
+   "title": "EMB-5 voice search prototype",
+   "summary": "A prototype converts speech to text on the device and sends the text to normal search. It is limited to Russian for now."
+  },
+  {
+   "id": "note:ember-relevance-review",
+   "kind": "note",
+   "project_ids": [
+    "ember"
+   ],
+   "title": "Еженедельный разбор релевантности",
+   "summary": "Каждую неделю команда разбирает 50 случайных запросов с низкой конверсией и заводит задачи на синонимы, ранжирование или данные каталога."
+  },
+  {
+   "id": "decision:forge-trunk-based",
+   "kind": "decision",
+   "project_ids": [
+    "forge"
+   ],
+   "title": "Trunk-based development with short-lived branches",
+   "summary": "Branches live at most two days, and unfinished work merges behind feature flags. Long-lived release branches were dropped in favor of tagging main."
+  },
+  {
+   "id": "fact:forge-pipeline-stages",
+   "kind": "fact",
+   "project_ids": [
+    "forge"
+   ],
+   "title": "Стадии пайплайна сборки",
+   "summary": "Пайплайн состоит из линтеров, юнит-тестов, сборки образа, интеграционных тестов и деплоя на стейдж; в прод выкатывается только тег."
+  },
+  {
+   "id": "investigation:forge-slow-pipeline",
+   "kind": "investigation",
+   "project_ids": [
+    "forge"
+   ],
+   "title": "Pipeline took 40 minutes",
+   "summary": "Integration tests ran sequentially and pulled fresh base images every time. Parallel shards and a shared image cache cut the pipeline to 14 minutes."
+  },
+  {
+   "id": "decision:forge-build-cache",
+   "kind": "decision",
+   "project_ids": [
+    "forge"
+   ],
+   "title": "Общий кэш сборки",
+   "summary": "Кэш зависимостей и слоёв образов общий для всех веток и чистится раз в неделю; ключ кэша включает хэш lock-файла."
+  },
+  {
+   "id": "investigation:forge-stale-cache",
+   "kind": "investigation",
+   "project_ids": [
+    "forge"
+   ],
+   "title": "Build cache served a stale dependency",
+   "summary": "A cache key did not include the lock file of a sub-project, so builds reused an old library version for a week. Cache keys now hash every lock file in the repository."
+  },
+  {
+   "id": "fact:forge-flaky-quarantine",
+   "kind": "fact",
+   "project_ids": [
+    "forge"
+   ],
+   "title": "Карантин нестабильных тестов",
+   "summary": "Тест, который трижды за неделю упал и прошёл на одном коммите, автоматически уходит в карантин; такие тесты не блокируют merge, а владелец получает задачу."
+  },
+  {
+   "id": "experiment:forge-impacted-tests",
+   "kind": "experiment",
+   "project_ids": [
+    "forge"
+   ],
+   "title": "Running only impacted tests on pull requests",
+   "summary": "Selecting tests by changed files cut median pull request checks from 18 to 7 minutes. The full suite still runs on main after merge."
+  },
+  {
+   "id": "decision:forge-canary",
+   "kind": "decision",
+   "project_ids": [
+    "forge"
+   ],
+   "title": "Канареечная выкладка сервисов",
+   "summary": "Новая версия сначала получает 5% трафика на 15 минут; если доля ошибок и задержка не хуже текущей версии, трафик переключается полностью."
+  },
+  {
+   "id": "investigation:forge-canary-blind-spot",
+   "kind": "investigation",
+   "project_ids": [
+    "forge"
+   ],
+   "title": "Canary missed an error in a rare endpoint",
+   "summary": "The canary compared only overall error rates, so a broken endpoint used by 0.2% of traffic passed. Analysis now also checks the five worst endpoints."
+  },
+  {
+   "id": "procedure:forge-rollback",
+   "kind": "procedure",
+   "project_ids": [
+    "forge"
+   ],
+   "title": "Откат релиза сервиса",
+   "summary": "1. Нажать откат в панели деплоя: он возвращает предыдущий образ. 2. Проверить, что миграции базы обратно совместимы; если нет, откат запрещён и нужен фикс вперёд. 3. Сообщить в канал инцидентов. 4. Завести разбор, если откат случился после 50% трафика."
+  },
+  {
+   "id": "fact:forge-deploy-freeze",
+   "kind": "fact",
+   "project_ids": [
+    "forge"
+   ],
+   "title": "Deploy freeze periods",
+   "summary": "Production deploys are frozen during the last two weeks of December and during major sales. Urgent fixes need approval from the duty manager."
+  },
+  {
+   "id": "decision:forge-secret-store",
+   "kind": "decision",
+   "project_ids": [
+    "forge"
+   ],
+   "title": "Секреты только из хранилища секретов",
+   "summary": "Сервисы получают секреты при старте из хранилища секретов по короткоживущему токену; секреты в переменных окружения CI запрещены линтером."
+  },
+  {
+   "id": "investigation:forge-token-in-logs",
+   "kind": "investigation",
+   "project_ids": [
+    "forge"
+   ],
+   "title": "A registry token leaked into build logs",
+   "summary": "A debug flag printed environment variables during a failed build and exposed a registry token. The token was revoked, and the log scrubber now masks values that come from the secret store."
+  },
+  {
+   "id": "fact:forge-base-images",
+   "kind": "fact",
+   "project_ids": [
+    "forge"
+   ],
+   "title": "Базовые образы",
+   "summary": "Все сервисы собираются на трёх базовых образах платформы; образы пересобираются еженедельно с обновлениями безопасности."
+  },
+  {
+   "id": "decision:forge-dependency-bot",
+   "kind": "decision",
+   "project_ids": [
+    "forge"
+   ],
+   "title": "Automated dependency updates",
+   "summary": "A bot opens grouped dependency update pull requests every week. Security updates are opened immediately and merged automatically when tests pass."
+  },
+  {
+   "id": "investigation:forge-date-format-break",
+   "kind": "investigation",
+   "project_ids": [
+    "forge"
+   ],
+   "title": "Автообновление сломало сериализацию дат",
+   "summary": "Минорное обновление JSON-библиотеки изменило формат дат, и два сервиса перестали понимать друг друга. Автослияние теперь разрешено только для патч-версий."
+  },
+  {
+   "id": "fact:forge-cost-tags",
+   "kind": "fact",
+   "project_ids": [
+    "forge"
+   ],
+   "title": "Every cloud resource carries a team tag",
+   "summary": "Resources without team and service tags are flagged daily and deleted after 14 days. Monthly costs are reported per team from these tags."
+  },
+  {
+   "id": "experiment:forge-preemptible-runners",
+   "kind": "experiment",
+   "project_ids": [
+    "forge"
+   ],
+   "title": "Сборки на прерываемых машинах",
+   "summary": "Перевод раннеров сборки на прерываемые машины снизил стоимость сборок на 58%; доля перезапусков из-за прерываний выросла до 3%."
+  },
+  {
+   "id": "decision:forge-severity-levels",
+   "kind": "decision",
+   "project_ids": [
+    "forge"
+   ],
+   "title": "Incident severity levels",
+   "summary": "SEV1 is a full outage or data loss, SEV2 a degraded core flow and SEV3 a minor feature. SEV1 and SEV2 require a postmortem within five business days."
+  },
+  {
+   "id": "fact:forge-status-page",
+   "kind": "fact",
+   "project_ids": [
+    "forge"
+   ],
+   "title": "Статус-страница для партнёров",
+   "summary": "О SEV1 и SEV2 сообщаем на статус-странице в течение 15 минут; текст публикует дежурный менеджер по шаблону."
+  },
+  {
+   "id": "investigation:forge-dns-ttl",
+   "kind": "investigation",
+   "project_ids": [
+    "forge"
+   ],
+   "title": "Failover slowed by a long DNS TTL",
+   "summary": "A database failover took 20 minutes to reach all clients because the DNS record had a one-hour TTL. Service discovery records now use 30 seconds."
+  },
+  {
+   "id": "decision:forge-observability",
+   "kind": "decision",
+   "project_ids": [
+    "forge"
+   ],
+   "title": "Единый стек наблюдаемости",
+   "summary": "Метрики, логи и трейсы собираются одним агентом и связаны через trace_id; сервис без трейсинга не проходит ревью продакшен-готовности."
+  },
+  {
+   "id": "fact:forge-log-levels",
+   "kind": "fact",
+   "project_ids": [
+    "forge"
+   ],
+   "title": "Log level policy",
+   "summary": "Production services log at INFO. DEBUG can be enabled for one hour per service through the admin panel and switches off automatically."
+  },
+  {
+   "id": "investigation:forge-trace-drops",
+   "kind": "investigation",
+   "project_ids": [
+    "forge"
+   ],
+   "title": "Трейсы терялись при пиковой нагрузке",
+   "summary": "Агент отбрасывал трейсы при заполнении буфера, и пропадали самые медленные запросы. Включили tail-based sampling: медленные и ошибочные трейсы сохраняются всегда."
+  },
+  {
+   "id": "procedure:forge-new-service",
+   "kind": "procedure",
+   "project_ids": [
+    "forge"
+   ],
+   "title": "Launching a new service",
+   "summary": "1. Create the repository from the service template. 2. Register the service and its owning team in the catalog. 3. Add dashboards and alerts from the standard pack. 4. Pass the production readiness review. 5. Request the first production deploy. Exception: services that handle card data must also pass a security review before step 5, because they enter the PCI scope."
+  },
+  {
+   "id": "fact:forge-readiness-review",
+   "kind": "fact",
+   "project_ids": [
+    "forge"
+   ],
+   "title": "Ревью продакшен-готовности",
+   "summary": "Ревью проверяет алерты, дашборды, runbook, лимиты ресурсов и план отката; без runbook сервис не получает доступ к продакшену."
+  },
+  {
+   "id": "decision:forge-resource-limits",
+   "kind": "decision",
+   "project_ids": [
+    "forge"
+   ],
+   "title": "Mandatory resource limits",
+   "summary": "Every container must declare CPU and memory requests and limits; a deploy without them is rejected by the admission check."
+  },
+  {
+   "id": "investigation:forge-noisy-neighbor",
+   "kind": "investigation",
+   "project_ids": [
+    "forge"
+   ],
+   "title": "Шумный сосед на общих нодах",
+   "summary": "Пакетная задача без лимитов съедала CPU на общих нодах, и задержка API выросла вдвое. Пакетные задачи вынесли в отдельный пул машин."
+  },
+  {
+   "id": "task:FRG-12",
+   "kind": "task",
+   "project_ids": [
+    "forge"
+   ],
+   "jira_key": "FRG-12",
+   "work_state": "in_progress",
+   "title": "FRG-12 preview environments per pull request",
+   "summary": "Each pull request gets a temporary environment with seeded data, deleted after merge. The pilot runs for two teams."
+  },
+  {
+   "id": "note:forge-office-hours",
+   "kind": "note",
+   "project_ids": [
+    "forge"
+   ],
+   "title": "Офисные часы платформы",
+   "summary": "Команда платформы проводит офисные часы по вторникам и четвергам; вопросы вне них идут через тикет, срочные — через дежурного платформы."
+  }
+ ],
+ "entity": [
+  {
+   "id": "concept:settlement-run",
+   "kind": "concept",
+   "aliases": [
+    "settlement run",
+    "расчётный прогон"
+   ],
+   "title": "Settlement run",
+   "summary": "Monthly job on the first business day that reconciles merchant balances and caches the active vault key."
+  },
+  {
+   "id": "concept:session-family",
+   "kind": "concept",
+   "aliases": [
+    "session family"
+   ],
+   "title": "Session family",
+   "summary": "All refresh tokens derived from one login; revoked together when an old token is reused."
+  },
+  {
+   "id": "component:outbox-relay",
+   "kind": "component",
+   "aliases": [
+    "outbox relay"
+   ],
+   "title": "Outbox relay",
+   "summary": "Process that publishes outbox rows to the event bus every 200 ms."
+  },
+  {
+   "id": "metric:delivery-rate",
+   "kind": "metric",
+   "title": "Доля доставленных уведомлений",
+   "summary": "Доставленные / отправленные за сутки по всем каналам; цель — не ниже 97%."
+  }
+ ],
+ "edge": [
+  {
+   "id": "double-charge-informs-idempotency",
+   "from_ref": "entry:investigation:atlas-double-charge",
+   "to_ref": "entry:decision:atlas-idempotency-keys",
+   "kind": "informs",
+   "description": "The incident motivated idempotency keys."
+  },
+  {
+   "id": "pooled-connections-inform-pool-size",
+   "from_ref": "entry:experiment:atlas-pooled-connections",
+   "to_ref": "entry:fact:atlas-db-pool",
+   "kind": "informs",
+   "description": "The experiment set the per-pod pool size."
+  },
+  {
+   "id": "outbox-implemented-by-relay",
+   "from_ref": "entry:fact:atlas-outbox",
+   "to_ref": "entity:component:outbox-relay",
+   "kind": "implemented_by",
+   "description": "The relay publishes outbox rows."
+  },
+  {
+   "id": "late-events-inform-backfill",
+   "from_ref": "entry:investigation:comet-late-events",
+   "to_ref": "entry:procedure:comet-backfill",
+   "kind": "informs",
+   "description": "Late events are one reason for backfills."
+  },
+  {
+   "id": "clock-drift-affects-refresh",
+   "from_ref": "entry:investigation:delta-clock-drift",
+   "to_ref": "entry:decision:delta-refresh-rotation",
+   "kind": "affects",
+   "description": "Drifted clocks made rotated tokens look expired."
+  },
+  {
+   "id": "settlement-constrains-rotation",
+   "from_ref": "entity:concept:settlement-run",
+   "to_ref": "entry:procedure:atlas-vault-key-rotation",
+   "kind": "constrains",
+   "description": "Key rotation must avoid the settlement run."
+  },
+  {
+   "id": "settlement-used-in-atlas",
+   "from_ref": "entity:concept:settlement-run",
+   "to_ref": "project:atlas",
+   "kind": "used_in"
+  },
+  {
+   "id": "session-family-used-in-delta",
+   "from_ref": "entity:concept:session-family",
+   "to_ref": "project:delta",
+   "kind": "used_in"
+  },
+  {
+   "id": "relay-used-in-atlas",
+   "from_ref": "entity:component:outbox-relay",
+   "to_ref": "project:atlas",
+   "kind": "used_in"
+  },
+  {
+   "id": "delivery-rate-used-in-beacon",
+   "from_ref": "entity:metric:delivery-rate",
+   "to_ref": "project:beacon",
+   "kind": "used_in"
+  }
+ ],
+ "cases": [
+  {
+   "id": "exact-atl-301",
+   "class": "exact",
+   "split": "dev",
+   "lang": "id",
+   "query": "ATL-301",
+   "expected_refs": [
+    "entry:task:ATL-301"
+   ],
+   "expected_first": "entry:task:ATL-301",
+   "excluded_refs": [
+    "entry:task:ATL-3010"
+   ]
+  },
+  {
+   "id": "exact-atl-3010",
+   "class": "exact",
+   "split": "holdout",
+   "lang": "id",
+   "query": "ATL-3010",
+   "expected_refs": [
+    "entry:task:ATL-3010"
+   ],
+   "expected_first": "entry:task:ATL-3010",
+   "excluded_refs": [
+    "entry:task:ATL-301"
+   ]
+  },
+  {
+   "id": "exact-qualified-entry",
+   "class": "exact",
+   "split": "dev",
+   "lang": "id",
+   "query": "entry:fact:atlas-db-pool",
+   "expected_refs": [
+    "entry:fact:atlas-db-pool"
+   ],
+   "expected_first": "entry:fact:atlas-db-pool"
+  },
+  {
+   "id": "exact-native-id",
+   "class": "exact",
+   "split": "holdout",
+   "lang": "id",
+   "query": "decision:delta-refresh-rotation",
+   "expected_refs": [
+    "entry:decision:delta-refresh-rotation"
+   ],
+   "expected_first": "entry:decision:delta-refresh-rotation"
+  },
+  {
+   "id": "exact-bcn-88",
+   "class": "exact",
+   "split": "dev",
+   "lang": "id",
+   "query": "BCN-88",
+   "expected_refs": [
+    "entry:task:BCN-88"
+   ],
+   "expected_first": "entry:task:BCN-88"
+  },
+  {
+   "id": "exact-undashed-key",
+   "class": "exact",
+   "split": "holdout",
+   "lang": "ru",
+   "query": "DLT45 статус",
+   "expected_refs": [
+    "entry:task:DLT-45"
+   ],
+   "expected_first": "entry:task:DLT-45"
+  },
+  {
+   "id": "exact-key-with-words",
+   "class": "exact",
+   "split": "dev",
+   "lang": "en",
+   "query": "CMT-12 schema registry",
+   "expected_refs": [
+    "entry:task:CMT-12"
+   ],
+   "expected_first": "entry:task:CMT-12"
+  },
+  {
+   "id": "exact-investigation-key",
+   "class": "exact",
+   "split": "holdout",
+   "lang": "id",
+   "query": "ATL-214",
+   "expected_refs": [
+    "entry:investigation:atlas-double-charge"
+   ],
+   "expected_first": "entry:investigation:atlas-double-charge"
+  },
+  {
+   "id": "exact-ru-alias",
+   "class": "exact",
+   "split": "dev",
+   "lang": "ru",
+   "query": "расчётный прогон",
+   "expected_refs": [
+    "entity:concept:settlement-run"
+   ],
+   "expected_first": "entity:concept:settlement-run"
+  },
+  {
+   "id": "exact-en-alias",
+   "class": "exact",
+   "split": "holdout",
+   "lang": "en",
+   "query": "session family",
+   "expected_refs": [
+    "entity:concept:session-family"
+   ],
+   "expected_first": "entity:concept:session-family"
+  },
+  {
+   "id": "exact-qualified-entity",
+   "class": "exact",
+   "split": "dev",
+   "lang": "id",
+   "query": "entity:component:outbox-relay",
+   "expected_refs": [
+    "entity:component:outbox-relay"
+   ],
+   "expected_first": "entity:component:outbox-relay"
+  },
+  {
+   "id": "exact-sibling-key",
+   "class": "exact",
+   "split": "holdout",
+   "lang": "en",
+   "query": "ATL-310 retry schedule",
+   "expected_refs": [
+    "entry:task:ATL-310"
+   ],
+   "expected_first": "entry:task:ATL-310",
+   "excluded_refs": [
+    "entry:task:ATL-3010"
+   ]
+  },
+  {
+   "id": "morph-double-charge",
+   "class": "morphology",
+   "split": "dev",
+   "lang": "ru",
+   "query": "двойными списаниями",
+   "expected_refs": [
+    "entry:investigation:atlas-double-charge"
+   ]
+  },
+  {
+   "id": "morph-quiet-hours",
+   "class": "morphology",
+   "split": "holdout",
+   "lang": "ru",
+   "query": "тихих часах",
+   "expected_refs": [
+    "entry:fact:beacon-quiet-hours"
+   ]
+  },
+  {
+   "id": "morph-masking",
+   "class": "morphology",
+   "split": "holdout",
+   "lang": "ru",
+   "query": "что с маскированием персональной информации",
+   "expected_refs": [
+    "entry:fact:comet-pii-masking"
+   ]
+  },
+  {
+   "id": "morph-idempotency-typo",
+   "class": "morphology",
+   "split": "dev",
+   "lang": "en",
+   "query": "idempotancy keys",
+   "expected_refs": [
+    "entry:decision:atlas-idempotency-keys"
+   ]
+  },
+  {
+   "id": "morph-one-time-codes",
+   "class": "morphology",
+   "split": "holdout",
+   "lang": "ru",
+   "query": "одноразовыми кодами",
+   "expected_refs": [
+    "entry:decision:delta-passwordless"
+   ],
+   "acceptable_refs": [
+    "entry:decision:beacon-otp-sms-queue",
+    "entry:fact:delta-otp-limits"
+   ]
+  },
+  {
+   "id": "morph-partitioned",
+   "class": "morphology",
+   "split": "dev",
+   "lang": "en",
+   "query": "partitioned by days",
+   "expected_refs": [
+    "entry:decision:comet-daily-partitions"
+   ]
+  },
+  {
+   "id": "morph-late-events",
+   "class": "morphology",
+   "split": "dev",
+   "lang": "ru",
+   "query": "поздними событиями",
+   "expected_refs": [
+    "entry:investigation:comet-late-events"
+   ]
+  },
+  {
+   "id": "morph-push-fallback-typo",
+   "class": "morphology",
+   "split": "holdout",
+   "lang": "ru",
+   "query": "резервного провайдера пушэй",
+   "expected_refs": [
+    "entry:decision:beacon-push-fallback"
+   ]
+  },
+  {
+   "id": "morph-api-versioning",
+   "class": "morphology",
+   "split": "dev",
+   "lang": "ru",
+   "query": "версионированием мобильного API",
+   "expected_refs": [
+    "entry:fact:delta-api-versions"
+   ]
+  },
+  {
+   "id": "morph-refresh-typo",
+   "class": "morphology",
+   "split": "holdout",
+   "lang": "en",
+   "query": "refrsh token rotation",
+   "expected_refs": [
+    "entry:decision:delta-refresh-rotation"
+   ]
+  },
+  {
+   "id": "morph-refund-window",
+   "class": "morphology",
+   "split": "dev",
+   "lang": "ru",
+   "query": "окна возврата",
+   "expected_refs": [
+    "entry:fact:atlas-refund-window"
+   ]
+  },
+  {
+   "id": "morph-deduplicating",
+   "class": "morphology",
+   "split": "holdout",
+   "lang": "en",
+   "query": "deduplicating events",
+   "expected_refs": [
+    "entry:fact:comet-dedup-key"
+   ]
+  },
+  {
+   "id": "morph-email-templates",
+   "class": "morphology",
+   "split": "dev",
+   "lang": "ru",
+   "query": "шаблонами писем",
+   "expected_refs": [
+    "entry:decision:beacon-mjml-templates"
+   ],
+   "acceptable_refs": [
+    "entry:task:BCN-91"
+   ]
+  },
+  {
+   "id": "morph-oncall",
+   "class": "morphology",
+   "split": "holdout",
+   "lang": "ru",
+   "query": "дежурствами",
+   "expected_refs": [
+    "entry:fact:oncall-rotation"
+   ]
+  },
+  {
+   "id": "para-ru-double-charge",
+   "class": "paraphrase",
+   "split": "dev",
+   "lang": "ru",
+   "query": "почему у покупателей деньги ушли два раза за одну покупку?",
+   "expected_refs": [
+    "entry:investigation:atlas-double-charge"
+   ],
+   "acceptable_refs": [
+    "entry:decision:atlas-idempotency-keys"
+   ]
+  },
+  {
+   "id": "para-ru-pooled-connections",
+   "class": "paraphrase",
+   "split": "holdout",
+   "lang": "ru",
+   "query": "как удалось ускорить ответы, если раньше коннект к БД поднимался заново для каждого вызова?",
+   "expected_refs": [
+    "entry:experiment:atlas-pooled-connections"
+   ],
+   "acceptable_refs": [
+    "entry:fact:atlas-db-pool"
+   ]
+  },
+  {
+   "id": "para-ru-quiet-hours",
+   "class": "paraphrase",
+   "split": "dev",
+   "lang": "ru",
+   "query": "можно ли слать рекламу людям ночью?",
+   "expected_refs": [
+    "entry:fact:beacon-quiet-hours"
+   ]
+  },
+  {
+   "id": "para-ru-timezone",
+   "class": "paraphrase",
+   "split": "holdout",
+   "lang": "ru",
+   "query": "почему оповещения будили клиентов, сменивших город проживания?",
+   "expected_refs": [
+    "entry:investigation:beacon-timezone-drift"
+   ]
+  },
+  {
+   "id": "para-ru-late-events",
+   "class": "paraphrase",
+   "split": "dev",
+   "lang": "ru",
+   "query": "телефоны досылают данные с большой задержкой — как не испортить итоговые цифры?",
+   "expected_refs": [
+    "entry:investigation:comet-late-events"
+   ]
+  },
+  {
+   "id": "para-ru-parquet",
+   "class": "paraphrase",
+   "split": "holdout",
+   "lang": "ru",
+   "query": "насколько уменьшился размер хранилища после смены формата на колоночный?",
+   "expected_refs": [
+    "entry:experiment:comet-parquet"
+   ]
+  },
+  {
+   "id": "para-ru-pii",
+   "class": "paraphrase",
+   "split": "dev",
+   "lang": "ru",
+   "query": "как прячем почтовые адреса и мобильные номера клиентов в аналитике?",
+   "expected_refs": [
+    "entry:fact:comet-pii-masking"
+   ]
+  },
+  {
+   "id": "para-ru-passwordless",
+   "class": "paraphrase",
+   "split": "holdout",
+   "lang": "ru",
+   "query": "почему пользователи больше не могут задать секретное слово для логина?",
+   "expected_refs": [
+    "entry:decision:delta-passwordless"
+   ]
+  },
+  {
+   "id": "para-ru-api-versions",
+   "class": "paraphrase",
+   "split": "dev",
+   "lang": "ru",
+   "query": "сколько живут устаревшие ревизии интерфейса для телефонов?",
+   "expected_refs": [
+    "entry:fact:delta-api-versions"
+   ]
+  },
+  {
+   "id": "para-ru-mjml",
+   "class": "paraphrase",
+   "split": "holdout",
+   "lang": "ru",
+   "query": "почему рассылки перестали разъезжаться в корпоративной почтовой программе?",
+   "expected_refs": [
+    "entry:decision:beacon-mjml-templates"
+   ]
+  },
+  {
+   "id": "para-ru-release-checklist",
+   "class": "paraphrase",
+   "split": "dev",
+   "lang": "ru",
+   "query": "в чём нужно убедиться до того, как катим новую сборку?",
+   "expected_refs": [
+    "entry:procedure:release-checklist"
+   ],
+   "acceptable_refs": [
+    "entry:fact:forge-pipeline-stages",
+    "entry:fact:forge-readiness-review"
+   ]
+  },
+  {
+   "id": "para-ru-saga",
+   "class": "paraphrase",
+   "split": "holdout",
+   "lang": "ru",
+   "query": "почему не завели специальный сервис-координатор распределённых транзакций?",
+   "expected_refs": [
+    "entry:decision:atlas-no-saga-orchestrator"
+   ]
+  },
+  {
+   "id": "para-en-idempotency",
+   "class": "paraphrase",
+   "split": "dev",
+   "lang": "en",
+   "query": "how do we make sure a resubmitted purchase does not bill the buyer twice?",
+   "expected_refs": [
+    "entry:decision:atlas-idempotency-keys"
+   ],
+   "acceptable_refs": [
+    "entry:investigation:atlas-double-charge"
+   ]
+  },
+  {
+   "id": "para-en-minor-units",
+   "class": "paraphrase",
+   "split": "holdout",
+   "lang": "en",
+   "query": "why don't we keep money values as decimals with fractions?",
+   "expected_refs": [
+    "entry:decision:atlas-minor-units"
+   ]
+  },
+  {
+   "id": "para-en-outbox",
+   "class": "paraphrase",
+   "split": "dev",
+   "lang": "en",
+   "query": "how do we guarantee a message leaves exactly when the purchase record commits?",
+   "expected_refs": [
+    "entry:fact:atlas-outbox"
+   ],
+   "acceptable_refs": [
+    "entity:component:outbox-relay"
+   ]
+  },
+  {
+   "id": "para-en-duplicate-emails",
+   "class": "paraphrase",
+   "split": "holdout",
+   "lang": "en",
+   "query": "why were identical letters landing in inboxes twice when we shipped a new build?",
+   "expected_refs": [
+    "entry:investigation:beacon-duplicate-emails"
+   ]
+  },
+  {
+   "id": "para-en-queue-alert",
+   "class": "paraphrase",
+   "split": "dev",
+   "lang": "en",
+   "query": "at what backlog size do we wake the duty engineer?",
+   "expected_refs": [
+    "entry:fact:beacon-queue-alert"
+   ]
+  },
+  {
+   "id": "para-en-sms-batching",
+   "class": "paraphrase",
+   "split": "holdout",
+   "lang": "en",
+   "query": "did grouping text messages to the carrier save money?",
+   "expected_refs": [
+    "entry:experiment:beacon-sms-batching"
+   ]
+  },
+  {
+   "id": "para-en-partitions",
+   "class": "paraphrase",
+   "split": "dev",
+   "lang": "en",
+   "query": "why is the clickstream warehouse sliced per calendar date instead of finer intervals?",
+   "expected_refs": [
+    "entry:decision:comet-daily-partitions"
+   ]
+  },
+  {
+   "id": "para-en-dedup-key",
+   "class": "paraphrase",
+   "split": "holdout",
+   "lang": "en",
+   "query": "which fields identify a repeated tracking record?",
+   "expected_refs": [
+    "entry:fact:comet-dedup-key"
+   ]
+  },
+  {
+   "id": "para-en-refresh-reuse",
+   "class": "paraphrase",
+   "split": "dev",
+   "lang": "en",
+   "query": "what happens if someone replays a stolen renewal credential?",
+   "expected_refs": [
+    "entry:decision:delta-refresh-rotation"
+   ],
+   "acceptable_refs": [
+    "entity:concept:session-family"
+   ]
+  },
+  {
+   "id": "para-en-clock-drift",
+   "class": "paraphrase",
+   "split": "holdout",
+   "lang": "en",
+   "query": "why were users signed out in bulk when a single machine had the wrong time?",
+   "expected_refs": [
+    "entry:investigation:delta-clock-drift"
+   ]
+  },
+  {
+   "id": "para-en-cold-start",
+   "class": "paraphrase",
+   "split": "dev",
+   "lang": "en",
+   "query": "how did the mobile client become quicker to become usable after tapping its icon?",
+   "expected_refs": [
+    "entry:experiment:delta-cold-start"
+   ],
+   "acceptable_refs": [
+    "entry:decision:delta-bff"
+   ]
+  },
+  {
+   "id": "para-en-feature-flags",
+   "class": "paraphrase",
+   "split": "holdout",
+   "lang": "en",
+   "query": "where are toggles for unfinished functionality decided, on the device or the backend?",
+   "expected_refs": [
+    "entry:decision:server-side-flags"
+   ]
+  },
+  {
+   "id": "cross-ru-idempotency",
+   "class": "cross_lingual",
+   "split": "dev",
+   "lang": "ru",
+   "query": "как не взять деньги дважды, если покупатель снова нажал «оплатить»?",
+   "expected_refs": [
+    "entry:decision:atlas-idempotency-keys"
+   ],
+   "acceptable_refs": [
+    "entry:investigation:atlas-double-charge"
+   ]
+  },
+  {
+   "id": "cross-ru-db-pool",
+   "class": "cross_lingual",
+   "split": "holdout",
+   "lang": "ru",
+   "query": "сколько подов платёжного сервиса можно поднять, не упёршись в лимит подключений к базе?",
+   "expected_refs": [
+    "entry:fact:atlas-db-pool"
+   ],
+   "acceptable_refs": [
+    "entry:experiment:atlas-pooled-connections"
+   ]
+  },
+  {
+   "id": "cross-ru-rate-limit",
+   "class": "cross_lingual",
+   "split": "dev",
+   "lang": "ru",
+   "query": "какой предел запросов в секунду для одного мерчанта?",
+   "expected_refs": [
+    "entry:fact:atlas-rate-limit"
+   ],
+   "excluded_refs": [
+    "entry:fact:atlas-rate-limit-v1"
+   ]
+  },
+  {
+   "id": "cross-ru-vault-rotation",
+   "class": "cross_lingual",
+   "split": "holdout",
+   "lang": "ru",
+   "query": "как менять ключ шифрования хранилища карт?",
+   "expected_refs": [
+    "entry:procedure:atlas-vault-key-rotation"
+   ]
+  },
+  {
+   "id": "cross-ru-duplicate-emails",
+   "class": "cross_lingual",
+   "split": "dev",
+   "lang": "ru",
+   "query": "почему письма дублировались после перезапуска воркеров?",
+   "expected_refs": [
+    "entry:investigation:beacon-duplicate-emails"
+   ],
+   "acceptable_refs": [
+    "entry:investigation:beacon-duplicate-push"
+   ]
+  },
+  {
+   "id": "cross-ru-queue-alert",
+   "class": "cross_lingual",
+   "split": "holdout",
+   "lang": "ru",
+   "query": "при каком размере очереди будим дежурного?",
+   "expected_refs": [
+    "entry:fact:beacon-queue-alert"
+   ]
+  },
+  {
+   "id": "cross-ru-log-retention",
+   "class": "cross_lingual",
+   "split": "dev",
+   "lang": "ru",
+   "query": "сколько храним журналы доставки?",
+   "expected_refs": [
+    "entry:fact:beacon-log-retention"
+   ],
+   "excluded_refs": [
+    "entry:fact:beacon-log-retention-v1"
+   ]
+  },
+  {
+   "id": "cross-ru-partitions",
+   "class": "cross_lingual",
+   "split": "holdout",
+   "lang": "ru",
+   "query": "почему таблицу событий режем по дням, а не по часам?",
+   "expected_refs": [
+    "entry:decision:comet-daily-partitions"
+   ]
+  },
+  {
+   "id": "cross-ru-backfill",
+   "class": "cross_lingual",
+   "split": "dev",
+   "lang": "ru",
+   "query": "как перезалить данные за сломанный день?",
+   "expected_refs": [
+    "entry:procedure:comet-backfill"
+   ],
+   "acceptable_refs": [
+    "entry:procedure:comet-dq-incident"
+   ]
+  },
+  {
+   "id": "cross-ru-refresh-reuse",
+   "class": "cross_lingual",
+   "split": "holdout",
+   "lang": "ru",
+   "query": "что будет, если украденный токен обновления использовать повторно?",
+   "expected_refs": [
+    "entry:decision:delta-refresh-rotation"
+   ],
+   "acceptable_refs": [
+    "entity:concept:session-family"
+   ]
+  },
+  {
+   "id": "cross-ru-clock-drift",
+   "class": "cross_lingual",
+   "split": "dev",
+   "lang": "ru",
+   "query": "почему всех разлогинило, когда на одном узле убежали часы?",
+   "expected_refs": [
+    "entry:investigation:delta-clock-drift"
+   ]
+  },
+  {
+   "id": "cross-ru-otp-limits",
+   "class": "cross_lingual",
+   "split": "holdout",
+   "lang": "ru",
+   "query": "сколько попыток ввода кода из смс и на сколько блокируем номер?",
+   "expected_refs": [
+    "entry:fact:delta-otp-limits"
+   ],
+   "acceptable_refs": [
+    "entry:decision:delta-passwordless"
+   ]
+  },
+  {
+   "id": "cross-en-double-charge",
+   "class": "cross_lingual",
+   "split": "dev",
+   "lang": "en",
+   "query": "why were some customers billed twice when they resubmitted the payment form?",
+   "expected_refs": [
+    "entry:investigation:atlas-double-charge"
+   ],
+   "acceptable_refs": [
+    "entry:decision:atlas-idempotency-keys"
+   ]
+  },
+  {
+   "id": "cross-en-pooled-connections",
+   "class": "cross_lingual",
+   "split": "holdout",
+   "lang": "en",
+   "query": "how much did reusing database sessions improve tail latency?",
+   "expected_refs": [
+    "entry:experiment:atlas-pooled-connections"
+   ],
+   "acceptable_refs": [
+    "entry:fact:atlas-db-pool"
+   ]
+  },
+  {
+   "id": "cross-en-refund-window",
+   "class": "cross_lingual",
+   "split": "dev",
+   "lang": "en",
+   "query": "how long after a purchase can money be returned automatically?",
+   "expected_refs": [
+    "entry:fact:atlas-refund-window"
+   ]
+  },
+  {
+   "id": "cross-en-saga",
+   "class": "cross_lingual",
+   "split": "holdout",
+   "lang": "en",
+   "query": "why did we reject a dedicated coordinator for multi-step payments?",
+   "expected_refs": [
+    "entry:decision:atlas-no-saga-orchestrator"
+   ]
+  },
+  {
+   "id": "cross-en-push-fallback",
+   "class": "cross_lingual",
+   "split": "dev",
+   "lang": "en",
+   "query": "when do we switch to the backup notification vendor?",
+   "expected_refs": [
+    "entry:decision:beacon-push-fallback"
+   ]
+  },
+  {
+   "id": "cross-en-quiet-hours",
+   "class": "cross_lingual",
+   "split": "holdout",
+   "lang": "en",
+   "query": "are marketing notifications sent at night?",
+   "expected_refs": [
+    "entry:fact:beacon-quiet-hours"
+   ]
+  },
+  {
+   "id": "cross-en-timezone",
+   "class": "cross_lingual",
+   "split": "dev",
+   "lang": "en",
+   "query": "why did people get notifications in the middle of the night after moving?",
+   "expected_refs": [
+    "entry:investigation:beacon-timezone-drift"
+   ]
+  },
+  {
+   "id": "cross-en-late-events",
+   "class": "cross_lingual",
+   "split": "holdout",
+   "lang": "en",
+   "query": "how do daily reports handle data that arrives days after it happened?",
+   "expected_refs": [
+    "entry:investigation:comet-late-events"
+   ]
+  },
+  {
+   "id": "cross-en-parquet",
+   "class": "cross_lingual",
+   "split": "dev",
+   "lang": "en",
+   "query": "how much smaller did raw data get after switching to a columnar format?",
+   "expected_refs": [
+    "entry:experiment:comet-parquet"
+   ]
+  },
+  {
+   "id": "cross-en-pii",
+   "class": "cross_lingual",
+   "split": "holdout",
+   "lang": "en",
+   "query": "how are customer contact details anonymized before loading into the warehouse?",
+   "expected_refs": [
+    "entry:fact:comet-pii-masking"
+   ]
+  },
+  {
+   "id": "cross-en-passwordless",
+   "class": "cross_lingual",
+   "split": "dev",
+   "lang": "en",
+   "query": "why did the mobile app stop asking users for a secret word?",
+   "expected_refs": [
+    "entry:decision:delta-passwordless"
+   ]
+  },
+  {
+   "id": "cross-en-api-versions",
+   "class": "cross_lingual",
+   "split": "holdout",
+   "lang": "en",
+   "query": "how long do we keep supporting outdated app releases?",
+   "expected_refs": [
+    "entry:fact:delta-api-versions"
+   ]
+  },
+  {
+   "id": "scope-rate-limit-atlas",
+   "class": "scope",
+   "split": "dev",
+   "lang": "en",
+   "query": "rate limit",
+   "project": "atlas",
+   "expected_refs": [
+    "entry:fact:atlas-rate-limit"
+   ],
+   "expected_first": "entry:fact:atlas-rate-limit"
+  },
+  {
+   "id": "scope-rate-limit-delta",
+   "class": "scope",
+   "split": "holdout",
+   "lang": "en",
+   "query": "rate limit",
+   "project": "delta",
+   "expected_refs": [
+    "entry:fact:delta-login-rate-limit"
+   ],
+   "expected_first": "entry:fact:delta-login-rate-limit"
+  },
+  {
+   "id": "scope-retention-beacon",
+   "class": "scope",
+   "split": "dev",
+   "lang": "en",
+   "query": "retention",
+   "project": "beacon",
+   "expected_refs": [
+    "entry:fact:beacon-log-retention"
+   ],
+   "expected_first": "entry:fact:beacon-log-retention"
+  },
+  {
+   "id": "scope-retention-comet",
+   "class": "scope",
+   "split": "holdout",
+   "lang": "en",
+   "query": "retention",
+   "project": "comet",
+   "expected_refs": [
+    "entry:fact:comet-raw-retention"
+   ],
+   "expected_first": "entry:fact:comet-raw-retention"
+  },
+  {
+   "id": "scope-retries-comet",
+   "class": "scope",
+   "split": "dev",
+   "lang": "ru",
+   "query": "политика повторов",
+   "project": "comet",
+   "expected_refs": [
+    "entry:decision:comet-retry-policy"
+   ],
+   "expected_first": "entry:decision:comet-retry-policy"
+  },
+  {
+   "id": "scope-retries-atlas",
+   "class": "scope",
+   "split": "holdout",
+   "lang": "ru",
+   "query": "политика повторов",
+   "project": "atlas",
+   "expected_refs": [
+    "entry:fact:atlas-client-retries"
+   ],
+   "expected_first": "entry:fact:atlas-client-retries"
+  },
+  {
+   "id": "scope-duplicate-beacon",
+   "class": "scope",
+   "split": "dev",
+   "lang": "en",
+   "query": "duplicate",
+   "project": "beacon",
+   "expected_refs": [
+    "entry:investigation:beacon-duplicate-emails"
+   ],
+   "expected_first": "entry:investigation:beacon-duplicate-emails"
+  },
+  {
+   "id": "scope-pool-atlas",
+   "class": "scope",
+   "split": "holdout",
+   "lang": "en",
+   "query": "pool size",
+   "project": "atlas",
+   "expected_refs": [
+    "entry:fact:atlas-db-pool"
+   ],
+   "expected_first": "entry:fact:atlas-db-pool"
+  },
+  {
+   "id": "scope-pool-comet",
+   "class": "scope",
+   "split": "dev",
+   "lang": "en",
+   "query": "pool size",
+   "project": "comet",
+   "expected_refs": [
+    "entry:fact:comet-worker-pool"
+   ],
+   "expected_first": "entry:fact:comet-worker-pool"
+  },
+  {
+   "id": "scope-retry-atlas",
+   "class": "scope",
+   "split": "holdout",
+   "lang": "en",
+   "query": "retry",
+   "project": "atlas",
+   "expected_refs": [
+    "entry:task:ATL-310"
+   ],
+   "expected_first": "entry:task:ATL-310"
+  },
+  {
+   "id": "state-current-rate-limit",
+   "class": "state",
+   "split": "dev",
+   "lang": "en",
+   "query": "merchant API rate limit",
+   "expected_refs": [
+    "entry:fact:atlas-rate-limit"
+   ],
+   "expected_first": "entry:fact:atlas-rate-limit",
+   "excluded_refs": [
+    "entry:fact:atlas-rate-limit-v1"
+   ]
+  },
+  {
+   "id": "state-current-retention",
+   "class": "state",
+   "split": "holdout",
+   "lang": "en",
+   "query": "notification delivery log retention",
+   "expected_refs": [
+    "entry:fact:beacon-log-retention"
+   ],
+   "expected_first": "entry:fact:beacon-log-retention",
+   "excluded_refs": [
+    "entry:fact:beacon-log-retention-v1"
+   ]
+  },
+  {
+   "id": "state-hypothesis-included",
+   "class": "state",
+   "split": "dev",
+   "lang": "ru",
+   "query": "порог антифрода",
+   "include_hypotheses": true,
+   "expected_refs": [
+    "entry:investigation:atlas-fraud-threshold"
+   ],
+   "expected_first": "entry:investigation:atlas-fraud-threshold"
+  },
+  {
+   "id": "state-hypothesis-default",
+   "class": "state",
+   "split": "holdout",
+   "lang": "ru",
+   "query": "порог антифрода",
+   "expected_no_match": true,
+   "excluded_refs": [
+    "entry:investigation:atlas-fraud-threshold"
+   ]
+  },
+  {
+   "id": "state-hypothesis-en-included",
+   "class": "state",
+   "split": "dev",
+   "lang": "en",
+   "query": "join skew",
+   "include_hypotheses": true,
+   "expected_refs": [
+    "entry:investigation:comet-join-skew"
+   ],
+   "expected_first": "entry:investigation:comet-join-skew"
+  },
+  {
+   "id": "state-hypothesis-en-default",
+   "class": "state",
+   "split": "holdout",
+   "lang": "en",
+   "query": "join skew",
+   "expected_no_match": true,
+   "excluded_refs": [
+    "entry:investigation:comet-join-skew"
+   ]
+  },
+  {
+   "id": "state-paraphrased-rate-limit",
+   "class": "state",
+   "split": "dev",
+   "lang": "en",
+   "query": "how many requests per second may one merchant send?",
+   "expected_refs": [
+    "entry:fact:atlas-rate-limit"
+   ],
+   "excluded_refs": [
+    "entry:fact:atlas-rate-limit-v1"
+   ]
+  },
+  {
+   "id": "state-paraphrased-retention",
+   "class": "state",
+   "split": "holdout",
+   "lang": "en",
+   "query": "how long do we keep delivery logs?",
+   "expected_refs": [
+    "entry:fact:beacon-log-retention"
+   ],
+   "excluded_refs": [
+    "entry:fact:beacon-log-retention-v1"
+   ]
+  },
+  {
+   "id": "state-ru-retention",
+   "class": "state",
+   "split": "dev",
+   "lang": "ru",
+   "query": "сколько хранятся логи уведомлений",
+   "expected_refs": [
+    "entry:fact:beacon-log-retention"
+   ],
+   "excluded_refs": [
+    "entry:fact:beacon-log-retention-v1"
+   ]
+  },
+  {
+   "id": "state-superseded-included",
+   "class": "state",
+   "split": "holdout",
+   "lang": "en",
+   "query": "historical merchant rate limit",
+   "include_superseded": true,
+   "expected_refs": [
+    "entry:fact:atlas-rate-limit",
+    "entry:fact:atlas-rate-limit-v1"
+   ]
+  },
+  {
+   "id": "none-kafka",
+   "class": "no_answer",
+   "split": "dev",
+   "lang": "en",
+   "query": "how do we rebalance Kafka consumer partitions?",
+   "expected_no_match": true
+  },
+  {
+   "id": "none-geocoding-sla",
+   "class": "no_answer",
+   "split": "dev",
+   "lang": "ru",
+   "query": "какой SLA у сервиса геокодирования?",
+   "expected_no_match": true
+  },
+  {
+   "id": "none-graphql",
+   "class": "no_answer",
+   "split": "dev",
+   "lang": "en",
+   "query": "why did we choose GraphQL for the mobile API?",
+   "expected_no_match": true
+  },
+  {
+   "id": "none-payments-backup",
+   "class": "no_answer",
+   "split": "holdout",
+   "lang": "ru",
+   "query": "как настроен бэкап базы платежей?",
+   "expected_no_match": true
+  },
+  {
+   "id": "none-open-rate",
+   "class": "no_answer",
+   "split": "dev",
+   "lang": "en",
+   "query": "what is the push notification open rate target?",
+   "expected_no_match": true
+  },
+  {
+   "id": "none-sms-price",
+   "class": "no_answer",
+   "split": "dev",
+   "lang": "ru",
+   "query": "сколько стоит одна SMS у провайдера?",
+   "expected_no_match": true
+  },
+  {
+   "id": "none-chargebacks",
+   "class": "no_answer",
+   "split": "dev",
+   "lang": "en",
+   "query": "how do we handle chargebacks from card networks?",
+   "expected_no_match": true
+  },
+  {
+   "id": "none-redis-sessions",
+   "class": "no_answer",
+   "split": "holdout",
+   "lang": "ru",
+   "query": "почему отказались от Redis для сессий?",
+   "expected_no_match": true
+  },
+  {
+   "id": "none-ios-minimum",
+   "class": "no_answer",
+   "split": "holdout",
+   "lang": "en",
+   "query": "what is the minimum supported iOS version?",
+   "expected_no_match": true
+  },
+  {
+   "id": "none-kubernetes",
+   "class": "no_answer",
+   "split": "dev",
+   "lang": "ru",
+   "query": "как мы мигрировали на Kubernetes?",
+   "expected_no_match": true
+  },
+  {
+   "id": "none-refund-approval",
+   "class": "no_answer",
+   "split": "holdout",
+   "lang": "en",
+   "query": "who approves refunds above 1000 euros?",
+   "expected_no_match": true
+  },
+  {
+   "id": "none-analyst-quota",
+   "class": "no_answer",
+   "split": "holdout",
+   "lang": "ru",
+   "query": "какая квота хранилища у аналитиков?",
+   "expected_no_match": true
+  },
+  {
+   "id": "none-ab-tests",
+   "class": "no_answer",
+   "split": "holdout",
+   "lang": "en",
+   "query": "how are A/B tests assigned to users?",
+   "expected_no_match": true
+  },
+  {
+   "id": "none-log-cost",
+   "class": "no_answer",
+   "split": "dev",
+   "lang": "ru",
+   "query": "сколько стоит хранение логов в облаке?",
+   "expected_no_match": true
+  },
+  {
+   "id": "none-e2e-encryption",
+   "class": "no_answer",
+   "split": "holdout",
+   "lang": "en",
+   "query": "do we encrypt notification payloads end to end?",
+   "expected_no_match": true
+  },
+  {
+   "id": "none-oncall-pay",
+   "class": "no_answer",
+   "split": "holdout",
+   "lang": "ru",
+   "query": "сколько дежурный получает за ночную смену?",
+   "expected_no_match": true
+  },
+  {
+   "id": "none-x-rotate-postgres-password",
+   "class": "no_answer",
+   "split": "dev",
+   "lang": "en",
+   "query": "how do we rotate the Postgres superuser password?",
+   "expected_no_match": true
+  },
+  {
+   "id": "none-x-webhook-payload-limit",
+   "class": "no_answer",
+   "split": "dev",
+   "lang": "en",
+   "query": "what is the webhook payload size limit?",
+   "expected_no_match": true
+  },
+  {
+   "id": "none-x-mobile-request-signing",
+   "class": "no_answer",
+   "split": "dev",
+   "lang": "en",
+   "query": "which HMAC algorithm do mobile clients use for request signing?",
+   "expected_no_match": true
+  },
+  {
+   "id": "none-x-notification-replicas",
+   "class": "no_answer",
+   "split": "dev",
+   "lang": "en",
+   "query": "how many replicas does the notification worker deployment run?",
+   "expected_no_match": true
+  },
+  {
+   "id": "none-x-merchant-p99-target",
+   "class": "no_answer",
+   "split": "dev",
+   "lang": "en",
+   "query": "what is the p99 latency target for the merchant API?",
+   "expected_no_match": true
+  },
+  {
+   "id": "none-x-parquet-archive",
+   "class": "no_answer",
+   "split": "dev",
+   "lang": "en",
+   "query": "how do we archive Parquet files older than two years?",
+   "expected_no_match": true
+  },
+  {
+   "id": "none-x-webhook-tls",
+   "class": "no_answer",
+   "split": "dev",
+   "lang": "en",
+   "query": "what TLS version do we require for webhook endpoints?",
+   "expected_no_match": true
+  },
+  {
+   "id": "none-x-avro-registry-backup",
+   "class": "no_answer",
+   "split": "dev",
+   "lang": "en",
+   "query": "how is the Avro schema registry backed up?",
+   "expected_no_match": true
+  },
+  {
+   "id": "none-x-android-min-sdk",
+   "class": "no_answer",
+   "split": "dev",
+   "lang": "en",
+   "query": "what Android minimum SDK level do we support?",
+   "expected_no_match": true
+  },
+  {
+   "id": "none-x-relay-owner",
+   "class": "no_answer",
+   "split": "dev",
+   "lang": "en",
+   "query": "who owns the outbox relay on call?",
+   "expected_no_match": true
+  },
+  {
+   "id": "none-x-refresh-load-test",
+   "class": "no_answer",
+   "split": "dev",
+   "lang": "en",
+   "query": "how do we load test the refresh token endpoint?",
+   "expected_no_match": true
+  },
+  {
+   "id": "none-x-sms-international-price",
+   "class": "no_answer",
+   "split": "dev",
+   "lang": "en",
+   "query": "how do we price international SMS for merchants?",
+   "expected_no_match": true
+  },
+  {
+   "id": "none-x-payment-events-topic",
+   "class": "no_answer",
+   "split": "dev",
+   "lang": "en",
+   "query": "what Kafka topic stores payment events?",
+   "expected_no_match": true
+  },
+  {
+   "id": "none-x-partition-key-migration",
+   "class": "no_answer",
+   "split": "dev",
+   "lang": "en",
+   "query": "how do we migrate the events table to a new partition key?",
+   "expected_no_match": true
+  },
+  {
+   "id": "none-x-otp-error-budget",
+   "class": "no_answer",
+   "split": "dev",
+   "lang": "en",
+   "query": "what is the error budget for one-time code delivery?",
+   "expected_no_match": true
+  },
+  {
+   "id": "none-x-morning-dashboards-list",
+   "class": "no_answer",
+   "split": "dev",
+   "lang": "en",
+   "query": "which dashboards does the morning data report feed?",
+   "expected_no_match": true
+  },
+  {
+   "id": "none-x-merchant-key-revocation",
+   "class": "no_answer",
+   "split": "dev",
+   "lang": "en",
+   "query": "how do we revoke a merchant API key?",
+   "expected_no_match": true
+  },
+  {
+   "id": "none-x-flag-cache",
+   "class": "no_answer",
+   "split": "dev",
+   "lang": "en",
+   "query": "what happens to the cache when a feature flag changes?",
+   "expected_no_match": true
+  },
+  {
+   "id": "none-x-oncall-headcount",
+   "class": "no_answer",
+   "split": "dev",
+   "lang": "en",
+   "query": "how many engineers are in the on-call rotation?",
+   "expected_no_match": true
+  },
+  {
+   "id": "none-x-ci-provider",
+   "class": "no_answer",
+   "split": "dev",
+   "lang": "en",
+   "query": "what CI provider runs the shared templates?",
+   "expected_no_match": true
+  },
+  {
+   "id": "none-x-mjml-dark-mode",
+   "class": "no_answer",
+   "split": "dev",
+   "lang": "en",
+   "query": "how do we test MJML templates in dark mode?",
+   "expected_no_match": true
+  },
+  {
+   "id": "none-x-phone-unblock",
+   "class": "no_answer",
+   "split": "dev",
+   "lang": "en",
+   "query": "how do we unblock a phone number blocked by mistake?",
+   "expected_no_match": true
+  },
+  {
+   "id": "none-x-webhook-key-rotation",
+   "class": "no_answer",
+   "split": "dev",
+   "lang": "ru",
+   "query": "как часто ротируем ключи подписи вебхуков?",
+   "expected_no_match": true
+  },
+  {
+   "id": "none-x-parquet-monthly-cost",
+   "class": "no_answer",
+   "split": "dev",
+   "lang": "ru",
+   "query": "сколько стоит хранение событий в Parquet за месяц?",
+   "expected_no_match": true
+  },
+  {
+   "id": "none-x-sdk-retry-approval",
+   "class": "no_answer",
+   "split": "dev",
+   "lang": "ru",
+   "query": "кто согласует изменение политики повторов SDK?",
+   "expected_no_match": true
+  },
+  {
+   "id": "none-x-email-size-limit",
+   "class": "no_answer",
+   "split": "dev",
+   "lang": "ru",
+   "query": "какой лимит на размер письма в рассылке?",
+   "expected_no_match": true
+  },
+  {
+   "id": "none-x-pool-recovery",
+   "class": "no_answer",
+   "split": "dev",
+   "lang": "ru",
+   "query": "как восстановить пул подключений после падения Postgres?",
+   "expected_no_match": true
+  },
+  {
+   "id": "none-x-weekend-oncall",
+   "class": "no_answer",
+   "split": "dev",
+   "lang": "ru",
+   "query": "сколько дежурных нужно на выходных?",
+   "expected_no_match": true
+  },
+  {
+   "id": "none-x-push-fallback-sla",
+   "class": "no_answer",
+   "split": "dev",
+   "lang": "ru",
+   "query": "какой SLA у резервного провайдера пушей?",
+   "expected_no_match": true
+  },
+  {
+   "id": "none-x-storage-backup-encryption",
+   "class": "no_answer",
+   "split": "dev",
+   "lang": "ru",
+   "query": "как мы шифруем бэкапы хранилища?",
+   "expected_no_match": true
+  },
+  {
+   "id": "none-x-graphql-mobile",
+   "class": "no_answer",
+   "split": "dev",
+   "lang": "ru",
+   "query": "почему отказались от GraphQL в мобильном API?",
+   "expected_no_match": true
+  },
+  {
+   "id": "none-x-quarter-recount",
+   "class": "no_answer",
+   "split": "dev",
+   "lang": "ru",
+   "query": "сколько времени занимает пересчёт отчётов за квартал?",
+   "expected_no_match": true
+  },
+  {
+   "id": "none-x-team-report-timezone",
+   "class": "no_answer",
+   "split": "dev",
+   "lang": "ru",
+   "query": "как выбрать часовой пояс для отчётов команды?",
+   "expected_no_match": true
+  },
+  {
+   "id": "none-x-worker-log-format",
+   "class": "no_answer",
+   "split": "dev",
+   "lang": "ru",
+   "query": "какой формат логов у воркеров уведомлений?",
+   "expected_no_match": true
+  },
+  {
+   "id": "none-x-compensation-steps",
+   "class": "no_answer",
+   "split": "dev",
+   "lang": "ru",
+   "query": "сколько шагов в компенсации списания при отмене заказа?",
+   "expected_no_match": true
+  },
+  {
+   "id": "none-x-merchant-web-session",
+   "class": "no_answer",
+   "split": "dev",
+   "lang": "ru",
+   "query": "как долго живёт сессия в веб-кабинете мерчанта?",
+   "expected_no_match": true
+  },
+  {
+   "id": "none-x-three-ds-share",
+   "class": "no_answer",
+   "split": "dev",
+   "lang": "ru",
+   "query": "какой процент платежей проходит 3-D Secure?",
+   "expected_no_match": true
+  },
+  {
+   "id": "none-x-salt-leak",
+   "class": "no_answer",
+   "split": "dev",
+   "lang": "ru",
+   "query": "что делать, если соль для хеширования утекла?",
+   "expected_no_match": true
+  },
+  {
+   "id": "none-x-settlement-cost",
+   "class": "no_answer",
+   "split": "dev",
+   "lang": "ru",
+   "query": "сколько стоит один прогон расчётов по мерчантам?",
+   "expected_no_match": true
+  },
+  {
+   "id": "none-x-sms-latency-alert",
+   "class": "no_answer",
+   "split": "dev",
+   "lang": "ru",
+   "query": "какой порог алерта на задержку доставки SMS?",
+   "expected_no_match": true
+  },
+  {
+   "id": "none-x-checklist-updates",
+   "class": "no_answer",
+   "split": "dev",
+   "lang": "ru",
+   "query": "как часто обновляется чеклист релиза?",
+   "expected_no_match": true
+  },
+  {
+   "id": "none-x-pipeline-python",
+   "class": "no_answer",
+   "split": "dev",
+   "lang": "ru",
+   "query": "какая версия Python в пайплайне данных?",
+   "expected_no_match": true
+  },
+  {
+   "id": "none-x-apple-signin-cost",
+   "class": "no_answer",
+   "split": "dev",
+   "lang": "ru",
+   "query": "сколько стоит Sign in with Apple для компании?",
+   "expected_no_match": true
+  },
+  {
+   "id": "none-x-device-clock-monitoring",
+   "class": "no_answer",
+   "split": "dev",
+   "lang": "ru",
+   "query": "как мониторим дрейф часов на мобильных устройствах?",
+   "expected_no_match": true
+  },
+  {
+   "id": "none-x-nightly-build-timezone",
+   "class": "no_answer",
+   "split": "dev",
+   "lang": "ru",
+   "query": "в каком часовом поясе запускается ночная сборка?",
+   "expected_no_match": true
+  },
+  {
+   "id": "dense-hmac",
+   "class": "dense",
+   "split": "dev",
+   "lang": "en",
+   "query": "which webhook issue covered HMAC verification?",
+   "expected_refs": [
+    "entry:task:ATL-301"
+   ],
+   "expected_first": "entry:task:ATL-301"
+  },
+  {
+   "id": "dense-webhook-backoff",
+   "class": "dense",
+   "split": "holdout",
+   "lang": "en",
+   "query": "webhook backoff 1 minute 5 minutes 30 minutes",
+   "expected_refs": [
+    "entry:task:ATL-310"
+   ],
+   "expected_first": "entry:task:ATL-310"
+  },
+  {
+   "id": "dense-duplicate-push",
+   "class": "dense",
+   "split": "dev",
+   "lang": "ru",
+   "query": "дубли пушей после таймаута провайдера",
+   "expected_refs": [
+    "entry:investigation:beacon-duplicate-push"
+   ],
+   "expected_first": "entry:investigation:beacon-duplicate-push"
+  },
+  {
+   "id": "dense-duplicate-email",
+   "class": "dense",
+   "split": "holdout",
+   "lang": "en",
+   "query": "duplicate emails when a worker restarts mid-send",
+   "expected_refs": [
+    "entry:investigation:beacon-duplicate-emails"
+   ],
+   "expected_first": "entry:investigation:beacon-duplicate-emails"
+  },
+  {
+   "id": "dense-access-ttl",
+   "class": "dense",
+   "split": "dev",
+   "lang": "en",
+   "query": "how long is an access token valid?",
+   "expected_refs": [
+    "entry:fact:delta-token-ttl"
+   ],
+   "expected_first": "entry:fact:delta-token-ttl"
+  },
+  {
+   "id": "dense-otp-validity",
+   "class": "dense",
+   "split": "holdout",
+   "lang": "en",
+   "query": "how long is a one-time code valid?",
+   "expected_refs": [
+    "entry:fact:delta-otp-limits"
+   ],
+   "expected_first": "entry:fact:delta-otp-limits"
+  },
+  {
+   "id": "dense-recount-schedule",
+   "class": "dense",
+   "split": "dev",
+   "lang": "ru",
+   "query": "через сколько дней пересчитываем отчёт за день?",
+   "expected_refs": [
+    "entry:investigation:comet-late-events"
+   ],
+   "expected_first": "entry:investigation:comet-late-events"
+  },
+  {
+   "id": "dense-dedup-fields",
+   "class": "dense",
+   "split": "holdout",
+   "lang": "en",
+   "query": "dedup by device and client sequence",
+   "expected_refs": [
+    "entry:fact:comet-dedup-key"
+   ],
+   "expected_first": "entry:fact:comet-dedup-key"
+  },
+  {
+   "id": "dense-no-password",
+   "class": "dense",
+   "split": "dev",
+   "lang": "ru",
+   "query": "вход без пароля",
+   "expected_refs": [
+    "entry:decision:delta-passwordless"
+   ],
+   "expected_first": "entry:decision:delta-passwordless",
+   "acceptable_refs": [
+    "entry:decision:delta-biometric-login"
+   ]
+  },
+  {
+   "id": "dense-refresh-lifetime",
+   "class": "dense",
+   "split": "holdout",
+   "lang": "en",
+   "query": "refresh token lifetime in days",
+   "expected_refs": [
+    "entry:fact:delta-token-ttl"
+   ],
+   "expected_first": "entry:fact:delta-token-ttl"
+  },
+  {
+   "id": "long-vault-tail-en",
+   "class": "long_text",
+   "split": "dev",
+   "lang": "en",
+   "query": "can we rotate the vault key on the first business day of the month?",
+   "expected_refs": [
+    "entry:procedure:atlas-vault-key-rotation"
+   ],
+   "acceptable_refs": [
+    "entity:concept:settlement-run"
+   ]
+  },
+  {
+   "id": "long-vault-tail-ru",
+   "class": "long_text",
+   "split": "holdout",
+   "lang": "ru",
+   "query": "почему нельзя менять ключ в день расчётов с мерчантами?",
+   "expected_refs": [
+    "entry:procedure:atlas-vault-key-rotation"
+   ],
+   "acceptable_refs": [
+    "entity:concept:settlement-run"
+   ]
+  },
+  {
+   "id": "long-backfill-tail-en",
+   "class": "long_text",
+   "split": "dev",
+   "lang": "en",
+   "query": "how many days can one backfill run cover?",
+   "expected_refs": [
+    "entry:procedure:comet-backfill"
+   ]
+  },
+  {
+   "id": "long-backfill-tail-ru",
+   "class": "long_text",
+   "split": "holdout",
+   "lang": "ru",
+   "query": "почему нельзя перезаливать больше недели за раз?",
+   "expected_refs": [
+    "entry:procedure:comet-backfill"
+   ]
+  },
+  {
+   "id": "long-sms-vendor-tail-ru",
+   "class": "long_text",
+   "split": "dev",
+   "lang": "ru",
+   "query": "переводим ли коды входа на нового провайдера?",
+   "expected_refs": [
+    "entry:procedure:beacon-sms-vendor-migration"
+   ]
+  },
+  {
+   "id": "long-sms-vendor-tail-en",
+   "class": "long_text",
+   "split": "holdout",
+   "lang": "en",
+   "query": "is the new SMS vendor used for login codes yet?",
+   "expected_refs": [
+    "entry:procedure:beacon-sms-vendor-migration"
+   ]
+  },
+  {
+   "id": "graph-double-charge",
+   "class": "graph",
+   "split": "dev",
+   "lang": "ru",
+   "query": "двойные списания",
+   "expected_refs": [
+    "entry:investigation:atlas-double-charge",
+    "entry:decision:atlas-idempotency-keys"
+   ],
+   "expected_first": "entry:investigation:atlas-double-charge"
+  },
+  {
+   "id": "graph-late-events",
+   "class": "graph",
+   "split": "holdout",
+   "lang": "ru",
+   "query": "поздние события",
+   "expected_refs": [
+    "entry:investigation:comet-late-events",
+    "entry:procedure:comet-backfill"
+   ],
+   "expected_first": "entry:investigation:comet-late-events"
+  },
+  {
+   "id": "graph-outbox-relay",
+   "class": "graph",
+   "split": "dev",
+   "lang": "en",
+   "query": "outbox relay",
+   "expected_refs": [
+    "entity:component:outbox-relay",
+    "entry:fact:atlas-outbox"
+   ],
+   "expected_first": "entity:component:outbox-relay"
+  },
+  {
+   "id": "graph-clock-drift",
+   "class": "graph",
+   "split": "holdout",
+   "lang": "en",
+   "query": "clock drift",
+   "expected_refs": [
+    "entry:investigation:delta-clock-drift",
+    "entry:decision:delta-refresh-rotation"
+   ],
+   "expected_first": "entry:investigation:delta-clock-drift"
+  },
+  {
+   "id": "graph-settlement",
+   "class": "graph",
+   "split": "dev",
+   "lang": "en",
+   "query": "settlement run",
+   "expected_refs": [
+    "entity:concept:settlement-run",
+    "entry:procedure:atlas-vault-key-rotation"
+   ],
+   "expected_first": "entity:concept:settlement-run"
+  },
+  {
+   "id": "graph-pooled-connections",
+   "class": "graph",
+   "split": "holdout",
+   "lang": "ru",
+   "query": "пул подключений",
+   "expected_refs": [
+    "entry:experiment:atlas-pooled-connections",
+    "entry:fact:atlas-db-pool"
+   ],
+   "expected_first": "entry:experiment:atlas-pooled-connections"
+  },
+  {
+   "id": "s-para-ru-weekly-payouts",
+   "class": "paraphrase",
+   "split": "dev",
+   "lang": "ru",
+   "query": "как часто небольшие магазины получают свои деньги?",
+   "expected_refs": [
+    "entry:decision:atlas-weekly-payouts"
+   ]
+  },
+  {
+   "id": "s-para-ru-inbox",
+   "class": "paraphrase",
+   "split": "holdout",
+   "lang": "ru",
+   "query": "как долго держим оповещения в почтовом ящике мобильной программы?",
+   "expected_refs": [
+    "entry:decision:beacon-inbox-retention"
+   ]
+  },
+  {
+   "id": "s-para-ru-session",
+   "class": "paraphrase",
+   "split": "dev",
+   "lang": "ru",
+   "query": "когда визит считается завершённым, если человек ничего не делает?",
+   "expected_refs": [
+    "entry:decision:comet-session-timeout"
+   ]
+  },
+  {
+   "id": "s-para-ru-offline-cart",
+   "class": "paraphrase",
+   "split": "holdout",
+   "lang": "ru",
+   "query": "что будет с покупками, если пропал интернет в метро?",
+   "expected_refs": [
+    "entry:decision:delta-offline-cart"
+   ]
+  },
+  {
+   "id": "s-para-ru-flaky",
+   "class": "paraphrase",
+   "split": "dev",
+   "lang": "ru",
+   "query": "как поступаем с проверками, что то проходят, то падают?",
+   "expected_refs": [
+    "entry:fact:forge-flaky-quarantine"
+   ]
+  },
+  {
+   "id": "s-para-ru-typos",
+   "class": "paraphrase",
+   "split": "holdout",
+   "lang": "ru",
+   "query": "найдёт ли каталог вещь, если покупатель ошибся в слове?",
+   "expected_refs": [
+    "entry:decision:ember-typo-tolerance"
+   ]
+  },
+  {
+   "id": "s-para-ru-pci",
+   "class": "paraphrase",
+   "split": "dev",
+   "lang": "ru",
+   "query": "почему проверка по стандарту карточной безопасности стала короче?",
+   "expected_refs": [
+    "entry:decision:atlas-pci-scope"
+   ]
+  },
+  {
+   "id": "s-para-ru-marketing-cap",
+   "class": "paraphrase",
+   "split": "holdout",
+   "lang": "ru",
+   "query": "сколько рекламных оповещений максимум прилетает человеку за день?",
+   "expected_refs": [
+    "entry:decision:beacon-marketing-cap"
+   ],
+   "acceptable_refs": [
+    "entry:investigation:beacon-cap-per-device"
+   ]
+  },
+  {
+   "id": "s-para-en-cutoff",
+   "class": "paraphrase",
+   "split": "dev",
+   "lang": "en",
+   "query": "until what hour can money for sellers still leave today?",
+   "expected_refs": [
+    "entry:fact:atlas-payout-cutoff"
+   ]
+  },
+  {
+   "id": "s-para-en-bounces",
+   "class": "paraphrase",
+   "split": "holdout",
+   "lang": "en",
+   "query": "what happens to a mailbox that rejects our letters permanently?",
+   "expected_refs": [
+    "entry:decision:beacon-bounce-suppression"
+   ]
+  },
+  {
+   "id": "s-para-en-row-counts",
+   "class": "paraphrase",
+   "split": "dev",
+   "lang": "en",
+   "query": "what stops yesterday's numbers from being released if records vanish during processing?",
+   "expected_refs": [
+    "entry:fact:comet-row-count-checks"
+   ]
+  },
+  {
+   "id": "s-para-en-photo-limits",
+   "class": "paraphrase",
+   "split": "holdout",
+   "lang": "en",
+   "query": "how large an image may a user attach?",
+   "expected_refs": [
+    "entry:fact:delta-photo-limits"
+   ]
+  },
+  {
+   "id": "s-para-en-new-users",
+   "class": "paraphrase",
+   "split": "dev",
+   "lang": "en",
+   "query": "what do first-time visitors see as suggestions before we know their taste?",
+   "expected_refs": [
+    "entry:decision:ember-new-user-recs"
+   ]
+  },
+  {
+   "id": "s-para-en-dns",
+   "class": "paraphrase",
+   "split": "holdout",
+   "lang": "en",
+   "query": "why did promoting the replica take ages to become visible to applications?",
+   "expected_refs": [
+    "entry:investigation:forge-dns-ttl"
+   ]
+  },
+  {
+   "id": "s-para-en-trunk",
+   "class": "paraphrase",
+   "split": "dev",
+   "lang": "en",
+   "query": "how old may a git topic copy get before folding it back?",
+   "expected_refs": [
+    "entry:decision:forge-trunk-based"
+   ]
+  },
+  {
+   "id": "s-para-en-api-dates",
+   "class": "paraphrase",
+   "split": "holdout",
+   "lang": "en",
+   "query": "for how long can a shop's integration rely on an outdated interface?",
+   "expected_refs": [
+    "entry:decision:atlas-merchant-api-dates"
+   ]
+  },
+  {
+   "id": "s-cross-ru-fx",
+   "class": "cross_lingual",
+   "split": "dev",
+   "lang": "ru",
+   "query": "по какому курсу пересчитываем валюту в течение суток?",
+   "expected_refs": [
+    "entry:decision:atlas-fx-daily-rate"
+   ]
+  },
+  {
+   "id": "s-cross-ru-dkim",
+   "class": "cross_lingual",
+   "split": "holdout",
+   "lang": "ru",
+   "query": "как часто меняем ключи подписи писем?",
+   "expected_refs": [
+    "entry:fact:beacon-dkim-keys"
+   ]
+  },
+  {
+   "id": "s-cross-ru-null-ids",
+   "class": "cross_lingual",
+   "split": "dev",
+   "lang": "ru",
+   "query": "почему у трети событий пропал идентификатор посетителя?",
+   "expected_refs": [
+    "entry:investigation:comet-null-user-ids"
+   ]
+  },
+  {
+   "id": "s-cross-ru-backup-restore",
+   "class": "cross_lingual",
+   "split": "holdout",
+   "lang": "ru",
+   "query": "почему после восстановления телефона из резервной копии приложение просит войти заново?",
+   "expected_refs": [
+    "entry:investigation:delta-backup-restore-logout"
+   ]
+  },
+  {
+   "id": "s-cross-ru-model-numbers",
+   "class": "cross_lingual",
+   "split": "dev",
+   "lang": "ru",
+   "query": "почему поиск по номеру модели выдавал похожие, но чужие товары?",
+   "expected_refs": [
+    "entry:investigation:ember-model-numbers"
+   ]
+  },
+  {
+   "id": "s-cross-ru-canary",
+   "class": "cross_lingual",
+   "split": "holdout",
+   "lang": "ru",
+   "query": "как пробная выкладка пропустила поломку редкого метода?",
+   "expected_refs": [
+    "entry:investigation:forge-canary-blind-spot"
+   ]
+  },
+  {
+   "id": "s-cross-ru-3ds-safari",
+   "class": "cross_lingual",
+   "split": "dev",
+   "lang": "ru",
+   "query": "почему у покупателей на айфонах страница банка с кодом была пустой?",
+   "expected_refs": [
+    "entry:investigation:atlas-3ds-safari"
+   ]
+  },
+  {
+   "id": "s-cross-ru-replay",
+   "class": "cross_lingual",
+   "split": "holdout",
+   "lang": "ru",
+   "query": "почему повторная отправка застрявших писем упёрлась в лимит почтового сервиса?",
+   "expected_refs": [
+    "entry:investigation:beacon-replay-throttle"
+   ]
+  },
+  {
+   "id": "s-cross-en-card-attempts",
+   "class": "cross_lingual",
+   "split": "dev",
+   "lang": "en",
+   "query": "how many unsuccessful payment tries before the plastic gets locked?",
+   "expected_refs": [
+    "entry:fact:atlas-card-attempts"
+   ]
+  },
+  {
+   "id": "s-cross-en-otp-queue",
+   "class": "cross_lingual",
+   "split": "holdout",
+   "lang": "en",
+   "query": "how do we keep a big campaign from delaying one-time code messages?",
+   "expected_refs": [
+    "entry:decision:beacon-otp-sms-queue"
+   ],
+   "acceptable_refs": [
+    "entry:decision:beacon-priority-queues"
+   ]
+  },
+  {
+   "id": "s-cross-en-replication-slot",
+   "class": "cross_lingual",
+   "split": "dev",
+   "lang": "en",
+   "query": "why did the database disk fill up over a weekend?",
+   "expected_refs": [
+    "entry:investigation:comet-replication-slot"
+   ]
+  },
+  {
+   "id": "s-cross-en-home-screen",
+   "class": "cross_lingual",
+   "split": "holdout",
+   "lang": "en",
+   "query": "why did the main page of the app wait for the laziest backend call?",
+   "expected_refs": [
+    "entry:investigation:delta-bff-slowest-service"
+   ],
+   "acceptable_refs": [
+    "entry:decision:delta-bff"
+   ]
+  },
+  {
+   "id": "s-cross-en-stale-prices",
+   "class": "cross_lingual",
+   "split": "dev",
+   "lang": "en",
+   "query": "why did search show outdated costs after bulk catalog uploads?",
+   "expected_refs": [
+    "entry:investigation:ember-stale-prices"
+   ]
+  },
+  {
+   "id": "s-cross-en-date-format",
+   "class": "cross_lingual",
+   "split": "holdout",
+   "lang": "en",
+   "query": "which automatic library upgrade broke timestamp handling between services?",
+   "expected_refs": [
+    "entry:investigation:forge-date-format-break"
+   ]
+  },
+  {
+   "id": "s-cross-en-currency-mix",
+   "class": "cross_lingual",
+   "split": "dev",
+   "lang": "en",
+   "query": "why did revenue add up rubles and tenge without conversion?",
+   "expected_refs": [
+    "entry:investigation:comet-currency-mix"
+   ]
+  },
+  {
+   "id": "s-cross-en-feed-repeats",
+   "class": "cross_lingual",
+   "split": "holdout",
+   "lang": "en",
+   "query": "why did users see the same products twice while scrolling the listing?",
+   "expected_refs": [
+    "entry:investigation:delta-feed-repeats"
+   ],
+   "acceptable_refs": [
+    "entry:investigation:ember-sponsored-twice"
+   ]
+  },
+  {
+   "id": "s-none-payout-fee",
+   "class": "no_answer",
+   "split": "dev",
+   "lang": "en",
+   "query": "what payout fee do we charge merchants per transfer?",
+   "expected_no_match": true
+  },
+  {
+   "id": "s-none-payout-bank",
+   "class": "no_answer",
+   "split": "holdout",
+   "lang": "en",
+   "query": "which bank processes our payouts?",
+   "expected_no_match": true
+  },
+  {
+   "id": "s-none-search-volume",
+   "class": "no_answer",
+   "split": "dev",
+   "lang": "en",
+   "query": "how many search queries per day does product search handle?",
+   "expected_no_match": true
+  },
+  {
+   "id": "s-none-dependency-bot-name",
+   "class": "no_answer",
+   "split": "holdout",
+   "lang": "en",
+   "query": "which dependency update bot do we use and who configured it?",
+   "expected_no_match": true
+  },
+  {
+   "id": "s-none-preview-lifetime",
+   "class": "no_answer",
+   "split": "dev",
+   "lang": "en",
+   "query": "how long are preview environments kept while a pull request stays open?",
+   "expected_no_match": true
+  },
+  {
+   "id": "s-none-biometric-share",
+   "class": "no_answer",
+   "split": "holdout",
+   "lang": "en",
+   "query": "what percentage of users enable biometric login?",
+   "expected_no_match": true
+  },
+  {
+   "id": "s-none-ltr-cost",
+   "class": "no_answer",
+   "split": "dev",
+   "lang": "en",
+   "query": "how much does training the learning-to-rank model cost?",
+   "expected_no_match": true
+  },
+  {
+   "id": "s-none-sender-countries",
+   "class": "no_answer",
+   "split": "holdout",
+   "lang": "en",
+   "query": "which countries does SMS sender name registration cover?",
+   "expected_no_match": true
+  },
+  {
+   "id": "s-none-warmup-cost",
+   "class": "no_answer",
+   "split": "dev",
+   "lang": "ru",
+   "query": "сколько стоит прогрев нового IP для рассылок?",
+   "expected_no_match": true
+  },
+  {
+   "id": "s-none-synonym-count",
+   "class": "no_answer",
+   "split": "holdout",
+   "lang": "ru",
+   "query": "сколько слов в словаре синонимов поиска?",
+   "expected_no_match": true
+  },
+  {
+   "id": "s-none-manual-review-share",
+   "class": "no_answer",
+   "split": "dev",
+   "lang": "ru",
+   "query": "какая доля платежей уходит на ручную проверку антифрода?",
+   "expected_no_match": true
+  },
+  {
+   "id": "s-none-cache-size",
+   "class": "no_answer",
+   "split": "holdout",
+   "lang": "ru",
+   "query": "какой размер у кэша сборки?",
+   "expected_no_match": true
+  },
+  {
+   "id": "s-none-seller-deletion",
+   "class": "no_answer",
+   "split": "dev",
+   "lang": "ru",
+   "query": "сколько времени занимает удаление аккаунта у партнёров-продавцов?",
+   "expected_no_match": true
+  },
+  {
+   "id": "s-none-status-owner",
+   "class": "no_answer",
+   "split": "holdout",
+   "lang": "ru",
+   "query": "кто отвечает за доступность статус-страницы?",
+   "expected_no_match": true
+  },
+  {
+   "id": "s-none-crash-format",
+   "class": "no_answer",
+   "split": "dev",
+   "lang": "ru",
+   "query": "в каком формате хранятся отчёты о падениях приложения?",
+   "expected_no_match": true
+  },
+  {
+   "id": "s-none-query-log-cost",
+   "class": "no_answer",
+   "split": "holdout",
+   "lang": "ru",
+   "query": "сколько стоит хранение журнала поисковых запросов?",
+   "expected_no_match": true
+  },
+  {
+   "id": "s-morph-quarantine",
+   "class": "morphology",
+   "split": "dev",
+   "lang": "ru",
+   "query": "карантином нестабильного теста",
+   "expected_refs": [
+    "entry:fact:forge-flaky-quarantine"
+   ]
+  },
+  {
+   "id": "s-morph-synonyms",
+   "class": "morphology",
+   "split": "holdout",
+   "lang": "ru",
+   "query": "словарём синонимов",
+   "expected_refs": [
+    "entry:fact:ember-synonym-dictionary"
+   ]
+  },
+  {
+   "id": "s-morph-canary-ru",
+   "class": "morphology",
+   "split": "dev",
+   "lang": "ru",
+   "query": "канареечной выкладкой",
+   "expected_refs": [
+    "entry:decision:forge-canary"
+   ]
+  },
+  {
+   "id": "s-morph-battery",
+   "class": "morphology",
+   "split": "holdout",
+   "lang": "ru",
+   "query": "фоновыми обновлениями батареи",
+   "expected_refs": [
+    "entry:investigation:delta-background-battery"
+   ]
+  },
+  {
+   "id": "s-morph-tracking-plan",
+   "class": "morphology",
+   "split": "dev",
+   "lang": "ru",
+   "query": "трекинг-планом событий",
+   "expected_refs": [
+    "entry:fact:comet-tracking-plan"
+   ],
+   "acceptable_refs": [
+    "entry:decision:comet-event-naming"
+   ]
+  },
+  {
+   "id": "s-morph-digests",
+   "class": "morphology",
+   "split": "holdout",
+   "lang": "ru",
+   "query": "пустыми дайджестами",
+   "expected_refs": [
+    "entry:investigation:beacon-empty-digest"
+   ]
+  },
+  {
+   "id": "s-morph-dependancy",
+   "class": "morphology",
+   "split": "dev",
+   "lang": "en",
+   "query": "dependancy updates bot",
+   "expected_refs": [
+    "entry:decision:forge-dependency-bot"
+   ]
+  },
+  {
+   "id": "s-morph-canaries",
+   "class": "morphology",
+   "split": "holdout",
+   "lang": "en",
+   "query": "canaries missed errors",
+   "expected_refs": [
+    "entry:investigation:forge-canary-blind-spot"
+   ],
+   "acceptable_refs": [
+    "entry:decision:forge-canary"
+   ]
+  },
+  {
+   "id": "s-exact-atl-415",
+   "class": "exact",
+   "split": "dev",
+   "lang": "id",
+   "query": "ATL-415",
+   "expected_refs": [
+    "entry:task:ATL-415"
+   ],
+   "expected_first": "entry:task:ATL-415"
+  },
+  {
+   "id": "s-exact-bcn91",
+   "class": "exact",
+   "split": "holdout",
+   "lang": "id",
+   "query": "BCN91",
+   "expected_refs": [
+    "entry:task:BCN-91"
+   ],
+   "expected_first": "entry:task:BCN-91"
+  },
+  {
+   "id": "s-exact-frg-12",
+   "class": "exact",
+   "split": "dev",
+   "lang": "en",
+   "query": "FRG-12 status",
+   "expected_refs": [
+    "entry:task:FRG-12"
+   ],
+   "expected_first": "entry:task:FRG-12"
+  },
+  {
+   "id": "s-exact-native-id",
+   "class": "exact",
+   "split": "holdout",
+   "lang": "id",
+   "query": "entry:fact:ember-latency-budget",
+   "expected_refs": [
+    "entry:fact:ember-latency-budget"
+   ],
+   "expected_first": "entry:fact:ember-latency-budget"
+  },
+  {
+   "id": "s-dense-payouts-twice",
+   "class": "dense",
+   "split": "dev",
+   "lang": "en",
+   "query": "payouts sent twice after a job restart",
+   "expected_refs": [
+    "entry:investigation:atlas-payout-resent"
+   ],
+   "expected_first": "entry:investigation:atlas-payout-resent"
+  },
+  {
+   "id": "s-dense-campaign-twice",
+   "class": "dense",
+   "split": "holdout",
+   "lang": "ru",
+   "query": "кампания ушла повторно из-за ретрая планировщика",
+   "expected_refs": [
+    "entry:note:beacon-campaign-sent-twice"
+   ],
+   "expected_first": "entry:note:beacon-campaign-sent-twice"
+  },
+  {
+   "id": "s-dense-email-backup",
+   "class": "dense",
+   "split": "dev",
+   "lang": "en",
+   "query": "backup provider for email",
+   "expected_refs": [
+    "entry:decision:beacon-email-backup"
+   ],
+   "expected_first": "entry:decision:beacon-email-backup"
+  },
+  {
+   "id": "s-dense-token-270",
+   "class": "dense",
+   "split": "holdout",
+   "lang": "ru",
+   "query": "токен удаляется через 270 дней",
+   "expected_refs": [
+    "entry:fact:beacon-stale-push-tokens"
+   ],
+   "expected_first": "entry:fact:beacon-stale-push-tokens"
+  }
+ ]
+}
