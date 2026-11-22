@@ -1151,6 +1151,18 @@ def _recall(conn, args, api, *, bounded=True, additional_matches=None):
         if trace and trace.expected and trace.expected["direct_stage"] == "not_evaluated":
             if not selection_filter.matches_ref(conn, trace.expected["ref"]):
                 trace.expected["direct_stage"] = "filtered_where"
+    from . import read_order, semantic_index
+    endpoint = getattr(args, "read_order", None)
+    model = getattr(args, "rerank_model", None)
+    if model is not None and endpoint is None:
+        raise api.MemoryError("--rerank-model requires --read-order")
+    passages = None
+    if endpoint is not None:
+        if getattr(args, "no_semantic", False):
+            raise api.MemoryError("--read-order requires semantic recall; remove --no-semantic")
+        endpoint = semantic_index.check_endpoint(endpoint, api)
+        model = api.string(model, "rerank_model") if model is not None else read_order.DEFAULT_MODEL
+        passages = {}
     also = other_formulations(args, api, query)
     terms, question_text, keys = _routed_terms(conn, query)
     observation_query = measurements.MeasurementQuery(question_text) if additional_matches is not None else None
@@ -1176,8 +1188,7 @@ def _recall(conn, args, api, *, bounded=True, additional_matches=None):
     wants_order = bool(direct) and not exact_query and len(terms) >= EVIDENCE_MIN_TERMS
     ranked = semantic_info = None
     if (wants_leads or wants_order) and not getattr(args, "no_semantic", False):
-        from . import semantic_index
-        ranked, semantic_info = semantic_index.rank(conn, [query] + also, states, selection_filter, api)
+        ranked, semantic_info = semantic_index.rank(conn, [query] + also, states, selection_filter, api, passages=passages)
     reordered = bool(ranked) and wants_order
     if reordered:
         direct = evidence_order(direct, ranked, max(args.limit, 8))
@@ -1281,6 +1292,18 @@ def _recall(conn, args, api, *, bounded=True, additional_matches=None):
     if leads:
         response["candidates"] = leads
         response["candidates_note"] = CANDIDATES_NOTE
+    if endpoint is not None:
+        if not wants_leads:
+            info = {"status": "protected_lookup"}
+        elif not ranked:
+            info = {"status": "no_indexed_candidates" if semantic_info and semantic_info["status"] == "ok"
+                    else "semantic_unavailable"}
+        else:
+            visible = compact.fit_response(response, args.max_chars)
+            order, info = read_order.suggest(query, visible, ranked, passages, endpoint, model, args.limit)
+            if order:
+                response["read_order"] = order
+        response["selection"]["read_order"] = info
     if not bounded:
         # In-process composition applies its own single output budget. Selection,
         # guards and excerpts are exactly the same as for standalone recall.

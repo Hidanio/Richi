@@ -105,6 +105,18 @@ richi semantic-index questions --ref entry:decision:payment-retries
   card raised the share of held-out questions without shared words whose card
   is among the first eight positions from 20% to 41% for a single question.
 
+## Optional reading order
+
+With a built semantic index and a local reranker serving `POST /v1/rerank`, ask for a reading order:
+
+```sh
+richi recall "How long can a stopped export wait?" --read-order http://127.0.0.1:1234/v1
+```
+
+The default reranking model is `bge-reranker-v2-m3`. Use `--rerank-model NAME` for another served name. Richi alternates between visible recall cards and the semantic ranking until it has eight distinct indexed cards, or runs out. It sends the original query, each title and its best body fragment to the loopback endpoint. The reranker orders these sources. `--limit` bounds the number displayed.
+
+Read `read_order[0].passages` for up to two verbatim slices of the first card’s summary. Offsets count Unicode characters, with an exclusive end. `found_in` records each source’s retrieval channel. Check the text for the fact you need and fetch the full record when necessary. A suggested source can appear even when `no_match` is true. `--where` restricts eligible sources. Exact lookups skip the second pass. Inspect `selection.read_order.status` for unavailable services and `budget` for omitted passages or sources.
+
 ## What recall returns
 
 When the index exists, `recall` and `discover` embed the question and every

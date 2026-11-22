@@ -43,11 +43,16 @@ class FakeEmbeddings(BaseHTTPRequestHandler):
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         FakeEmbeddings.calls.append(body)
-        if self.path != "/v1/embeddings":
+        if self.path == "/v1/rerank":
+            payload = {"results": [{"index": i, "relevance_score": i - 10}
+                                   for i in reversed(range(len(body["documents"])))]}
+        elif self.path == "/v1/embeddings":
+            payload = {"data": [{"index": i, "embedding": fake_vector(text)} for i, text in enumerate(body["input"])],
+                       "model": body["model"]}
+        else:
             self.send_error(404)
             return
-        payload = {"data": [{"index": index, "embedding": fake_vector(text)} for index, text in enumerate(body["input"])],
-                   "model": body["model"]}
+
         data = json.dumps(payload).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
@@ -145,6 +150,83 @@ class SemanticIndexTests(unittest.TestCase):
         self.assertEqual(top["found_by"], ["meaning"])
         self.assertIn("Unverified", value["candidates_note"])
         self.assertEqual(value["selection"]["semantic"]["status"], "ok")
+
+    def test_read_order_scores_scoped_sources_and_returns_verbatim_passages(self):
+        self.build()
+        value = self.cli("recall", "quiet night", "--where", "project = 'beta'",
+                         "--read-order", self.endpoint, "--rerank-model", "scorer")
+        self.assertEqual(value["selection"]["read_order"], {"status": "ok", "model": "scorer", "scored": 1})
+        top, = value["read_order"]
+        self.assertEqual(top["ref"], "entry:fact:n3")
+        text = "Ночью рассылки не отправляются."
+        self.assertEqual(top["passages"], [{"start": 0, "end": len(text), "text": text}])
+        self.assertEqual(FakeEmbeddings.calls[-1]["documents"], ["Тихие часы\n" + text])
+        self.assertEqual(value["no_match"], not value["results"])
+
+    def test_read_order_skips_stale_sources_and_obeys_output_budget(self):
+        self.build()
+        self.put("entry", self.entry("fact:n1", title="Повторы вызовов", summary="Unindexed replacement"))
+        result = self.recall("how often do we retry?", read_order=self.endpoint, max_chars=2000)
+        self.assertNotIn("entry:fact:n1", [r["ref"] for r in result.get("read_order", [])])
+        self.assertFalse(any("Unindexed replacement" in s for s in FakeEmbeddings.calls[-1]["documents"]))
+        self.assertFalse(any("Старое списание" in s for s in FakeEmbeddings.calls[-1]["documents"]))
+        one = self.recall("how often do we retry?", read_order=self.endpoint, limit=1)
+        self.assertEqual(len(one["read_order"]), 1)
+        self.assertGreater(one["selection"]["read_order"]["scored"], 1)
+        self.assertFalse(one["results"])
+
+    def test_read_order_protected_and_unavailable_paths(self):
+        q = "how often do we retry?"
+        self.assertEqual(self.recall(q, read_order=self.endpoint)["selection"]["read_order"]["status"],
+                         "semantic_unavailable")
+        self.build()
+        count = len(FakeEmbeddings.calls)
+        exact = self.recall("fact:n1", read_order=self.endpoint)
+        self.assertEqual(exact["selection"]["read_order"]["status"], "protected_lookup")
+        self.assertEqual(len(FakeEmbeddings.calls), count)
+        expected = self.recall(q)
+        fallback = self.recall(q, read_order=self.endpoint + "/missing")
+        self.assertEqual(fallback["selection"]["read_order"]["status"], "unavailable")
+        self.assertEqual(fallback["results"], expected["results"])
+        self.assertNotIn("read_order", fallback)
+        for invalid in ({"read_order": "https://example.org/v1"}, {"rerank_model": "unused"},
+                        {"read_order": self.endpoint, "no_semantic": True}):
+            with self.assertRaises(memory.MemoryError):
+                self.recall(q, **invalid)
+
+    def test_read_order_validates_all_scores_and_breaks_ties_by_pool_position(self):
+        from richi.read_order import ordered_indices
+        def response(*pairs):
+            return {"results": [{"index": i, "relevance_score": s} for i, s in pairs]}
+        self.assertEqual(ordered_indices(response((1, -3), (0, -3)), 2), [0, 1])
+        for bad in ({}, response((0, 1)), response((True, 1), (0, 0)), response((0, 1), (0, 2)),
+                    response((2, 1), (0, 0)), response((0, float("nan")), (1, 1)),
+                    response((0, 1), (1, True))):
+            with self.assertRaises(semantic_index.Unavailable):
+                ordered_indices(bad, 2)
+
+    def test_read_order_exposes_best_body_windows_for_long_cards(self):
+        body = "Обычный факт. " * 180 + " Бэкап носителя ночью. " * 30
+        self.put("entry", self.entry("fact:backup", title="Архив", summary=body, project_ids=["gamma"]))
+        self.build()
+        result = self.recall("backup", where="project = 'gamma'", read_order=self.endpoint)
+        top, = result["read_order"]
+        self.assertEqual(top["ref"], "entry:fact:backup")
+        self.assertEqual(len(top["passages"]), 2)
+        self.assertGreater(top["passages"][0]["start"], 0)
+        for item in top["passages"]:
+            self.assertEqual(body[item["start"]:item["end"]], item["text"])
+        self.assertEqual(FakeEmbeddings.calls[-1]["documents"], ["Архив\n" + top["passages"][0]["text"]])
+
+    def test_read_order_keeps_shared_concept_alias_ambiguous(self):
+        for name in ("one", "two"):
+            self.put("entity", fixtures.RecallTests.entity(self, "concept:" + name, aliases=["cold path"]))
+        self.build()
+        before = len(FakeEmbeddings.calls)
+        result = self.recall("cold path", read_order=self.endpoint, limit=1)
+        self.assertEqual(result["ambiguity"]["concept_count"], 2)
+        self.assertEqual(result["selection"]["read_order"]["status"], "protected_lookup")
+        self.assertEqual(len(FakeEmbeddings.calls), before)
 
     def test_fragments_cover_the_summary_with_overlap(self):
         size, step = semantic_index.FRAGMENT_CHARS, semantic_index.FRAGMENT_STEP

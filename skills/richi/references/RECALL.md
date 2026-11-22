@@ -97,6 +97,8 @@ When nothing passes the coverage check, `no_match` is true, `selection.abstentio
 
 <a id="понятия-и-неоднозначные-термины"></a>
 
+With a local reranker, `recall --read-order URL` returns suggested sources in reading order. The first card includes up to two passages with character offsets. See the [semantic recall guide](SEMANTIC.md).
+
 ## Concepts and ambiguous terms
 
 For a definition, use `recall 'Что такое Y?' --project PROJECT_ID`.

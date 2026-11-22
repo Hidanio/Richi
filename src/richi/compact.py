@@ -112,6 +112,8 @@ def fit_response(response, maximum):
     original_ambiguity = copy.deepcopy(value.get("ambiguity"))
     # Optional labelled tiers, in the order they are given up under a tight budget.
     original_tiers = {tier: len(value.get(tier, [])) for tier in OPTIONAL_TIERS if value.get(tier)}
+    if value.get("read_order"):
+        original_tiers["read_order"] = len(value["read_order"])
     value["budget"] = {"max_chars": maximum, "output_chars": 0, "omitted_results": 0, "omitted_edges": 0}
     for tier in original_tiers:
         value["budget"]["omitted_" + tier] = 0
@@ -197,6 +199,13 @@ def fit_response(response, maximum):
         value["edges"].pop()
     while len(value.get("results", [])) > 1 and measure() > maximum:
         value["results"].pop()
+    if value.get("read_order"):
+        passages = value["read_order"][0]["passages"]
+        while passages and measure() > maximum:
+            passages.pop()
+            value["budget"]["omitted_passages"] = value["budget"].get("omitted_passages", 0) + 1
+        while value["read_order"] and measure() > maximum:
+            value["read_order"].pop()
     while value.get("ambiguity", {}).get("candidates") and measure() > maximum:
         value["ambiguity"]["candidates"].pop()
     if measure() <= maximum:
@@ -220,6 +229,9 @@ def fit_response(response, maximum):
                         "omitted_results": original_omitted + original_results, "omitted_edges": original_edges}}
     if response.get("selection", {}).get("filter_applied"):
         value["selection"] = {"filter_applied": True}
+    if response.get("selection", {}).get("read_order"):
+        value.setdefault("selection", {})["read_order"] = {"status": "omitted_for_budget"}
+        value["budget"]["omitted_read_order"] = original_tiers.get("read_order", 0)
     if original_entry:
         value["entry"] = None
         value["entry_omitted"] = True

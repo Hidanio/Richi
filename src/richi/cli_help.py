@@ -260,6 +260,9 @@ DETAILS = {
         up to three times for key terms, a translation or a paraphrase. Extra
         matches appear under candidates. Read a candidate before citing it. --project
         boosts that project without hiding others; use --where for a strict scope.
+        --read-order takes the base URL of a local reranker. With a semantic index,
+        it scores up to eight sources and returns a reading order with passages
+        from the first card. Check each passage for support before answering.
 
         The JSON response fits --max-chars and contains excerpts. Check
         is_excerpt, truncated and sources_omitted, and follow read_more for whole
@@ -267,6 +270,7 @@ DETAILS = {
         never happened.""",
         examples=(("Ask within a project", 'richi recall "why did we choose a local cache" --project service-example'),
                   ("Try two wordings in one call", 'richi recall "how long are backups kept?" --also "backup retention"'),
+                  ("Read the closest sources first", 'richi recall "backup retention" --read-order http://127.0.0.1:1234/v1'),
                   ("Only decisions and experiments",
                    "richi recall \"connection pool\" --where \"kind IN ('decision', 'experiment')\""),
                   ("Why is a known record not found?", 'richi recall "cache" --expect entry:decision:local-cache')),

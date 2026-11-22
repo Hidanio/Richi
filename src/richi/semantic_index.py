@@ -156,19 +156,29 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+def local_request(endpoint, route, payload, timeout, *, maximum=None):
+    """POST JSON directly to a validated loopback endpoint without redirects."""
+    request = urllib.request.Request(endpoint + route, data=json.dumps(payload).encode("utf-8"),
+                                     headers={"Content-Type": "application/json"})
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
+    try:
+        with opener.open(request, timeout=timeout) as response:
+            data = response.read(maximum + 1) if maximum is not None else response.read()
+        if maximum is not None and len(data) > maximum:
+            raise Unavailable("endpoint response is too large")
+        return json.loads(data.decode("utf-8"))
+    except (urllib.error.URLError, socket.timeout, HTTPException, OSError, ValueError) as exc:
+        raise Unavailable(str(exc)[:200] or type(exc).__name__) from exc
+
+
 def embed(endpoint, model, texts, timeout):
     """Return one L2-normalized vector per text, or raise Unavailable."""
-    body = json.dumps({"model": model, "input": list(texts)}).encode("utf-8")
-    request = urllib.request.Request(endpoint + "/embeddings", data=body, headers={"Content-Type": "application/json"})
+    payload = local_request(endpoint, "/embeddings", {"model": model, "input": list(texts)}, timeout)
     try:
-        # Keep requests to the chosen local service even when a proxy is configured.
-        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
-        with opener.open(request, timeout=timeout) as response:
-            payload = json.loads(response.read().decode("utf-8"))
         items = sorted(payload["data"], key=lambda item: item["index"])
         vectors = [item["embedding"] for item in items]
-    except (urllib.error.URLError, socket.timeout, HTTPException, OSError, ValueError, KeyError, TypeError) as exc:
-        raise Unavailable(str(exc)[:200] or type(exc).__name__) from exc
+    except (KeyError, TypeError, ValueError) as exc:
+        raise Unavailable("endpoint returned an unexpected embedding payload") from exc
     if len(vectors) != len(texts) or not vectors or any(not isinstance(vector, list) or not vector for vector in vectors):
         raise Unavailable("endpoint returned an unexpected embedding payload")
     result = []
@@ -448,7 +458,7 @@ def run(conn, args, api):
         return status(conn)
 
 
-def rank(conn, queries, states, selection_filter, api, depth=RANK_DEPTH):
+def rank(conn, queries, states, selection_filter, api, depth=RANK_DEPTH, *, passages=None):
     """The admissible cards nearest to any of the queries, best first, or (None, None) without an index.
 
     A card is as near as its best fragment or stored question under the best
@@ -490,13 +500,18 @@ def rank(conn, queries, states, selection_filter, api, depth=RANK_DEPTH):
                 stale += 1
                 continue
             best, best_start = -2.0, 0
+            fragment_ranks = [] if passages is not None else None
             for start, blob in hit[1]:
                 vector = array.array("f")
                 vector.frombytes(blob)
-                for query_vector in query_vectors:
-                    score = _dot(query_vector, vector)
-                    if score > best:
-                        best, best_start = score, start
+                fragment_score = max(_dot(query_vector, vector) for query_vector in query_vectors)
+                if fragment_score > best:
+                    best, best_start = fragment_score, start
+                if fragment_ranks is not None:
+                    fragment_ranks.append((-fragment_score, start))
+            if passages is not None:
+                starts = [start for _, start in sorted(fragment_ranks)[:2]]
+                passages[ref] = (record["title"], record["summary"], starts)
             compared += len(hit[1])
             matched = None
             for _, text, digest, blob in questions.get(ref, ()):

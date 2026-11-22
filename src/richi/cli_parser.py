@@ -148,6 +148,10 @@ def build_parser(parser_class, *, limit, positive_int, scan_depth, bounded):
     recall_cmd.add_argument("--expect", metavar="REF", help="Diagnose one expected entry:<id> or entity:<id>; implies --explain")
     recall_cmd.add_argument("--also", action="append", metavar="TEXT",
                             help="Another wording of the same question: key terms, synonyms or the other language; up to three. Its matches are unverified candidates, never results")
+    recall_cmd.add_argument("--read-order", metavar="URL",
+                            help="Suggest sources to read using an eight-card shortlist and a local /v1 reranker")
+    recall_cmd.add_argument("--rerank-model", metavar="NAME",
+                            help="Model served by --read-order (default: bge-reranker-v2-m3)")
     recall_cmd.add_argument("--no-semantic", action="store_true",
                             help="Do not consult the semantic index even when it exists")
     index_cmd = commands.add_parser("search-index", help="Build or inspect the optional derived lookup index")
