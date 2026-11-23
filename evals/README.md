@@ -97,6 +97,8 @@ no-match signal, excluded results, ambiguity, returned states, recheck flags
 and the serialized character budget. Equivalent ordering among equally relevant
 records is accepted. Quality and output size are reported separately.
 
+The report distinguishes failed candidate requirements from changes since the baseline. An ambiguity, state or no-match violation shared by both builds fails the gate with status `failed` and counts as zero regressions. A new violation also counts as a regression. Bootstrap reports have no paired changes.
+
 GitHub Actions publishes the Markdown summary and retains `ranking.json` and
 `ranking.md` as a run artifact for 90 days, including failed comparisons.
 The JSON records the revisions, installed runtime identities, fixture SHA-256

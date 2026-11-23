@@ -86,6 +86,42 @@ class RankingReportTests(unittest.TestCase):
             self.assertIn("REGRESSION", rendered)
             self.assertIn("`entry:a` 1 → 2", rendered)
 
+    def test_existing_pretty_contract_failure_is_distinct_from_a_regression(self):
+        fixture = {"entry": [{"id": "a"}],
+                   "cases": [{"id": "clay", "query": "clay", "expected_refs": ["entry:a"]}]}
+        violation = "incorrect ambiguity"
+        runtime = {"version": "test", "identity": "example", "mode": "release"}
+        for old, new, paired, status, regressed, improved in [
+            (True, True, True, "failed", 0, 0), (False, True, True, "regression", 1, 0),
+            (True, False, True, "passed", 0, 1), (False, True, False, "failed", 0, 0),
+        ]:
+            with self.subTest(old=old, new=new, paired=paired), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                (root / "fixture.json").write_text(json.dumps(fixture))
+
+                def observe(db, python, *args, **kwargs):
+                    invalid = old if python == Path("old") else new
+                    return dict(observation({"entry:a": 1}), violations=[violation] if invalid else [])
+
+                baseline = ["--baseline-python", "old"] if paired else ["--bootstrap"]
+                with patch.object(ranking, "HERE", root), patch.object(ranking, "seed"), \
+                        patch.object(ranking, "cli", return_value=("", {"runtime": runtime})), \
+                        patch.object(ranking, "observe", side_effect=observe), \
+                        patch.object(ranking, "SUITES", {"fixture.json": [("brief", 4000)]}):
+                    code = ranking.main([*baseline, "--candidate-python", "new", "--output-dir", str(root / "out")])
+                report = json.loads((root / "out/ranking.json").read_text())
+                row, = report["cases"]
+                stats = report["summary"]["brief / 4000"]
+                self.assertEqual((code, report["status"]), (int(new), status))
+                self.assertEqual((stats["regressed"], stats["improved"], stats["acceptance_failed"]),
+                                 (regressed, improved, int(new)))
+                self.assertEqual(row["relative_losses"], [violation] if regressed else [])
+                self.assertEqual(row["acceptance_failures"], [violation] if new else [])
+                rendered = (root / "out/ranking.md").read_text()
+                self.assertIn("Regressions | Failed requirements", rendered)
+                if old and new:
+                    self.assertIn("| — | — | incorrect ambiguity |", rendered)
+
     def compact_report(self, candidate="ab", baseline="ab", missing_evidence=(), probe_error=None):
         phrase = "Release only after inspection."
         case = {"id": "release", "query": "release", "expected_refs": ["entry:a", "entry:b"],

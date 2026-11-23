@@ -201,17 +201,18 @@ def evaluate(report, runtimes, fixtures):
                         seen = observe(db, runtimes[arm], case, catalog, command, budget, compact_json=compact_json)
                         seen["scores"] = scores(seen["positions"])
                         row[arm] = seen
-                    gains, losses = compare(case, row.get("baseline"), row["candidate"])
-                    if compact_json:
-                        if "baseline" in row:
-                            _, acceptance = compare(case, None, row["candidate"])
-                            row["relative_losses"] = [loss for loss in losses if loss not in row["baseline"]["violations"]]
-                        else:
-                            acceptance = losses
-                            row["relative_losses"] = []
-                        row["acceptance_failures"] = acceptance
-                        losses = list(dict.fromkeys(losses + acceptance))
-                    row.update(gains=gains, losses=losses)
+                    baseline = row.get("baseline")
+                    candidate = row["candidate"]
+                    gains, losses = compare(case, baseline, candidate)
+                    relative = [loss for loss in losses if loss not in baseline["violations"]] if baseline else []
+                    if baseline is None:
+                        acceptance = losses
+                    elif compact_json:
+                        _, acceptance = compare(case, None, candidate)
+                    else:
+                        acceptance = candidate["violations"]
+                    row.update(gains=gains, losses=list(dict.fromkeys(losses + acceptance)),
+                               relative_losses=relative, acceptance_failures=acceptance)
                     report["cases"].append(row)
 
 
@@ -229,9 +230,8 @@ def summarize(report):
         result[key] = {"cases": len(rows),
                        "positive": sum(bool(r["candidate"]["positions"]) for r in rows),
                        "improved": sum(bool(r["gains"]) for r in rows),
-                       "regressed": sum(bool(r.get("relative_losses", r["losses"])) for r in rows)}
-        if rows[0]["output_format"] == "compact":
-            result[key]["acceptance_failed"] = sum(bool(r["acceptance_failures"]) for r in rows)
+                       "regressed": sum(bool(r["relative_losses"]) for r in rows),
+                       "acceptance_failed": sum(bool(r["acceptance_failures"]) for r in rows)}
         for arm in report["builds"]:
             if arm not in rows[0]:
                 continue
@@ -275,7 +275,7 @@ def markdown(report):
     changes = [r for r in report["cases"] if r["gains"] or r["losses"]]
     lines += ["", "## Changes by question", ""]
     if changes:
-        lines.extend(["| Case | Operation / budget | Changed positions | Cards | Gains | Regressions or failures |", "|---|---|---|---:|---|---|"])
+        lines.extend(["| Case | Operation / budget | Changed positions | Cards | Gains | Regressions | Failed requirements |", "|---|---|---|---:|---|---|---|"])
         for r in changes:
             positions = []
             counts = str(len(r["candidate"]["refs"]))
@@ -286,7 +286,8 @@ def markdown(report):
                     if rank != previous:
                         positions.append(f"`{ref}` {previous or '∅'} → {rank or '∅'}")
             lines.append(f"| {r['id']} | {mode_label(r)} | {', '.join(positions) or '—'} | {counts} | "
-                         f"{', '.join(r['gains']) or '—'} | {', '.join(r['losses']) or '—'} |")
+                         f"{', '.join(r['gains']) or '—'} | {', '.join(r['relative_losses']) or '—'} | "
+                         f"{', '.join(r['acceptance_failures']) or '—'} |")
     else:
         if report["status"] == "error":
             lines.append("Comparison incomplete.")
@@ -321,7 +322,7 @@ def main(argv=None):
         evaluate(report, runtimes, HERE)
         failures = [row for row in report["cases"] if row["losses"]]
         if failures:
-            regressed = any("baseline" in row and row.get("relative_losses", row["losses"]) for row in failures)
+            regressed = any(row["relative_losses"] for row in failures)
             report["status"] = "regression" if regressed else "failed"
         else:
             report["status"] = "bootstrap" if args.bootstrap else "passed"
