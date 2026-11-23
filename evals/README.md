@@ -79,8 +79,13 @@ on its labelled card. The lacquer question allows a repeated label reading,
 requires the register's caveat about the missing drying time, and excludes the
 unconfirmed estimate. The evaluator checks the serialized compact JSON and
 the reported character count. These two cases can fail with unchanged ranks.
-They have their own compact group in the report and run even when a baseline
-predates the flag. The 49 comparisons above keep their default pretty output.
+When the baseline supports compact JSON, the report also compares the two
+rankings and evidence visibility at the same budget. Moving both required
+records from positions 1 and 2 to 3 and 4 fails that comparison even if their
+evidence stays visible. If the baseline explicitly rejects the flag as unknown,
+the report records the reason and runs the compact checks against the candidate
+alone. Other baseline errors fail the job. The 49 comparisons above use default
+pretty output.
 
 Positive queries contribute to macro Recall@5 (fraction of required refs),
 MRR@5 (reciprocal rank of the first required ref) and binary nDCG@5 (rank
@@ -265,5 +270,11 @@ python evals/score_context_patches.py manifest.json \
 ```
 
 Each log directory contains `INSTANCE_ID/test_output.txt`. Strict scoring reads both phases and checks every expected ID against the grader's outcome. Missing the same named regression test in both phases can produce a false win. So can an inert patch when all fix tests already pass before the change. In either case strict scoring records `inconclusive_tests`, explains the evidence gap in `test_evidence_issues`, marks the pair incomplete and exits nonzero. Omitting `--test-logs` compares the reported verdicts without this verification.
+
+A strict `resolved` verdict requires at least one named `FAIL_TO_PASS` test
+to fail before the patch and every named fix test to pass afterward. Other
+fix tests may have passed or skipped before the patch. For `PASS_TO_PASS`,
+the upstream grader accepts a pass after the patch or an unchanged observed
+status, including `FAILED` in both phases or `SKIPPED` in both phases.
 
 Per-arm states distinguish `resolved`, `unresolved`, `invalid_patch` and `evaluation_error`. Optional `--baseline-submissions` and `--richi-submissions` take JSON arrays of submitted IDs to distinguish `missing_grade` from `unsubmitted`. Without that list an absent target has state `unknown`. Pair counts retain the complete manifest denominator.

@@ -2,6 +2,7 @@
 import importlib
 import json
 import math
+import subprocess
 from pathlib import Path
 import sys
 import tempfile
@@ -85,43 +86,94 @@ class RankingReportTests(unittest.TestCase):
             self.assertIn("REGRESSION", rendered)
             self.assertIn("`entry:a` 1 → 2", rendered)
 
-    def test_compact_candidate_uses_its_own_card_for_evidence(self):
+    def compact_report(self, candidate="ab", baseline="ab", missing_evidence=(), probe_error=None):
         phrase = "Release only after inspection."
         case = {"id": "release", "query": "release", "expected_refs": ["entry:a", "entry:b"],
                 "evidence": {"entry:b": phrase}}
-        records = [{"id": ref, "knowledge_state": "confirmed", "summary": phrase} for ref in ("a", "b")]
-        fixture = {"entry": records, "cases": [case]}
-        cards = [dict(record, ref="entry:" + record["id"], summary_excerpt=excerpt)
-                 for record, excerpt in zip(records, (phrase, "Partial excerpt."))]
-        response = {"results": cards, "budget": {"output_chars": 0}, "no_match": False}
+        records = {ref: {"id": ref, "knowledge_state": "confirmed", "summary": phrase} for ref in "abcd"}
+        fixture = {"entry": list(records.values()), "cases": [case]}
 
-        def compact_cli(database, *args, python):
-            self.assertEqual(python, Path("candidate"))
-            if args == ("config", "show"):
-                return "", {"runtime": {"version": "test", "identity": "test", "mode": "release"}}
-            self.assertEqual(args, ("--compact-json", "brief", "release", "--max-chars", "8000"))
-            while True:
-                raw = json.dumps(response, separators=(",", ":")) + "\n"
-                if response["budget"]["output_chars"] == len(raw):
-                    return raw, response
-                response["budget"]["output_chars"] = len(raw)
+        def command(argv, **kwargs):
+            arm = argv[0]
+            args = argv[argv.index("--db") + 2:]
+            if args == ["config", "show"]:
+                result = {"runtime": {"version": "test", "identity": arm, "mode": "release"}}
+            elif args == ["--compact-json", "check"]:
+                self.assertEqual(arm, "baseline")
+                if probe_error is not None:
+                    return subprocess.CompletedProcess(argv, 1, "", json.dumps({"error": probe_error}))
+                result = {"status": "ok"}
+            else:
+                self.assertEqual(args, ["--compact-json", "brief", "release", "--max-chars", "8000"])
+                if arm == "baseline":
+                    self.assertIsNone(probe_error, "A legacy baseline must skip only compact queries.")
+                order = baseline if arm == "baseline" else candidate
+                cards = []
+                for ref in order:
+                    excerpt = "Partial excerpt." if ref == "b" and arm in missing_evidence else phrase
+                    cards.append(dict(records[ref], ref="entry:" + ref, summary_excerpt=excerpt))
+                result = {"results": cards, "budget": {"output_chars": 0}, "no_match": False}
+                while True:
+                    size = len(json.dumps(result, separators=(",", ":")) + "\n")
+                    if size == result["budget"]["output_chars"]:
+                        break
+                    result["budget"]["output_chars"] = size
+            return subprocess.CompletedProcess(argv, 0, json.dumps(result, separators=(",", ":")) + "\n", "")
 
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             (root / ranking.COMPACT_ACCEPTANCE).write_text(json.dumps(fixture))
             with patch.object(ranking, "HERE", root), patch.object(ranking, "seed"), \
-                    patch.object(ranking, "cli", side_effect=compact_cli), \
+                    patch.object(ranking.subprocess, "run", side_effect=command), \
                     patch.object(ranking, "SUITES", {ranking.COMPACT_ACCEPTANCE: [("brief", 8000)]}):
-                code = ranking.main(["--baseline-python", "old", "--candidate-python", "candidate",
+                code = ranking.main(["--baseline-python", "baseline", "--candidate-python", "candidate",
                                      "--output-dir", str(root / "report")])
             report = json.loads((root / "report/ranking.json").read_text())
-            self.assertEqual((code, report["status"]), (1, "failed"))
-            row, = report["cases"]
-            self.assertNotIn("baseline", row)
-            self.assertEqual(row["output_format"], "compact")
-            self.assertEqual(row["losses"], ["missing evidence entry:b"])
-            self.assertIn("entry:b", row["candidate"]["refs"])
-            self.assertIn("compact JSON, candidate acceptance", (root / "report/ranking.md").read_text())
+            return code, report, (root / "report/ranking.md").read_text()
+
+    def test_compact_relative_regression_with_all_refs_and_evidence_visible(self):
+        code, report, rendered = self.compact_report(candidate="cdab")
+        self.assertEqual((code, report["status"]), (1, "regression"))
+        row, = report["cases"]
+        self.assertEqual(row["acceptance_failures"], [])
+        self.assertEqual(row["relative_losses"], ["reciprocal_rank_at_5", "ndcg_at_5"])
+        self.assertTrue(row["candidate"]["evidence"]["entry:b"])
+        self.assertEqual(row["candidate"]["positions"], {"entry:a": 3, "entry:b": 4})
+        self.assertIn("Paired compact rankings", rendered)
+        self.assertIn("`entry:a` 1 → 3", rendered)
+
+    def test_compact_absolute_evidence_still_required_when_both_arms_miss_it(self):
+        code, report, _ = self.compact_report(missing_evidence=("baseline", "candidate"))
+        self.assertEqual((code, report["status"]), (1, "failed"))
+        row, = report["cases"]
+        self.assertEqual(row["relative_losses"], [])
+        self.assertEqual(row["losses"], ["missing evidence entry:b"])
+        summary = report["summary"]["brief / 8000 (compact JSON)"]
+        self.assertEqual((summary["regressed"], summary["acceptance_failed"]), (0, 1))
+
+    def test_compact_relative_evidence_loss_with_flat_ranks(self):
+        code, report, _ = self.compact_report(missing_evidence=("candidate",))
+        self.assertEqual((code, report["status"]), (1, "regression"))
+        row, = report["cases"]
+        self.assertEqual(row["relative_losses"], ["evidence entry:b"])
+        self.assertEqual(row["acceptance_failures"], ["missing evidence entry:b"])
+
+    def test_compact_probe_skips_only_an_explicitly_unsupported_baseline(self):
+        error = "unrecognized arguments: --compact-json"
+        for missing, expected in (((), (0, "passed")), (("candidate",), (1, "failed"))):
+            with self.subTest(missing=missing):
+                code, report, rendered = self.compact_report(probe_error=error, missing_evidence=missing)
+                self.assertEqual((code, report["status"]), expected)
+                row, = report["cases"]
+                self.assertNotIn("baseline", row)
+                self.assertEqual(row["candidate"]["evidence"]["entry:b"], not missing)
+                self.assertIn(error, report["compact_comparison"])
+                self.assertIn(error, rendered)
+        other = error + " --some-other-flag"
+        code, report, rendered = self.compact_report(probe_error=other)
+        self.assertEqual((code, report["status"]), (1, "error"))
+        self.assertIn(other, report["error"])
+        self.assertIn("Comparison incomplete.", rendered)
 
     def test_compact_mode_rejects_pretty_stdout(self):
         response = {"results": []}

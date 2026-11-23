@@ -26,6 +26,10 @@ SUITES = {
 METRICS = ("recall_at_5", "reciprocal_rank_at_5", "ndcg_at_5")
 
 
+class UnsupportedCompactFlag(ValueError):
+    """The pre-compact Richi parser rejected the global flag."""
+
+
 def cli(database, *args, payload=None, timeout=30, python=sys.executable):
     """Run an installed CLI with this fixture's database, configuration and home."""
     home = database.parent / "home"
@@ -41,6 +45,11 @@ def cli(database, *args, payload=None, timeout=30, python=sys.executable):
         capture_output=True, text=True, encoding="utf-8", timeout=timeout, env=env,
     )
     if result.returncode:
+        # The runtime predating compact JSON emits this exact parser error on stderr.
+        unsupported = "unrecognized arguments: --compact-json"
+        if (args[:1] == ("--compact-json",) and result.returncode == 1
+                and result.stderr.strip() == json.dumps({"error": unsupported})):
+            raise UnsupportedCompactFlag(unsupported)
         raise ValueError(result.stderr.strip() or "Richi returned an error")
     return result.stdout, json.loads(result.stdout)
 
@@ -154,8 +163,6 @@ def compare(case, before, after):
 def evaluate(report, runtimes, fixtures):
     for filename, modes in SUITES.items():
         compact_json = filename == COMPACT_ACCEPTANCE
-        # The compact contract is absolute, including when the base predates the flag.
-        builds = {"candidate": runtimes["candidate"]} if compact_json else runtimes
         data = (fixtures / filename).read_bytes()
         document = json.loads(data)
         catalog = validate(document)
@@ -166,7 +173,7 @@ def evaluate(report, runtimes, fixtures):
         report["fixtures"][filename] = hashlib.sha256(data).hexdigest()
         with tempfile.TemporaryDirectory(prefix="richi-ranking-") as temporary:
             stores = {}
-            for arm, python in builds.items():
+            for arm, python in runtimes.items():
                 home = Path(temporary) / arm
                 home.mkdir()
                 db = home / "fixture.sqlite3"
@@ -175,23 +182,42 @@ def evaluate(report, runtimes, fixtures):
                 if "runtime" not in report["builds"][arm]:
                     runtime = cli(db, "config", "show", python=python)[1]["runtime"]
                     report["builds"][arm]["runtime"] = {key: runtime[key] for key in ("version", "identity", "mode")}
+            if compact_json:
+                if "baseline" in stores:
+                    try:
+                        cli(stores["baseline"], "--compact-json", "check", python=runtimes["baseline"])
+                        report["compact_comparison"] = "Paired compact rankings and absolute candidate checks."
+                    except UnsupportedCompactFlag as exc:
+                        del stores["baseline"]
+                        report["compact_comparison"] = f"Candidate-only compact checks. Baseline reported: {exc}."
+                else:
+                    report["compact_comparison"] = "Candidate-only compact checks for a bootstrap with no baseline."
             for command, budget in modes:
                 for case in document["cases"]:
                     row = {"id": filename + "/" + case["id"], "query": case["query"], "command": command,
                            "budget": budget, "output_format": "compact" if compact_json else "pretty",
                            "primary": case.get("expected_first")}
-                    for arm, python in builds.items():
-                        seen = observe(stores[arm], python, case, catalog, command, budget, compact_json=compact_json)
+                    for arm, db in stores.items():
+                        seen = observe(db, runtimes[arm], case, catalog, command, budget, compact_json=compact_json)
                         seen["scores"] = scores(seen["positions"])
                         row[arm] = seen
                     gains, losses = compare(case, row.get("baseline"), row["candidate"])
+                    if compact_json:
+                        if "baseline" in row:
+                            _, acceptance = compare(case, None, row["candidate"])
+                            row["relative_losses"] = [loss for loss in losses if loss not in row["baseline"]["violations"]]
+                        else:
+                            acceptance = losses
+                            row["relative_losses"] = []
+                        row["acceptance_failures"] = acceptance
+                        losses = list(dict.fromkeys(losses + acceptance))
                     row.update(gains=gains, losses=losses)
                     report["cases"].append(row)
 
 
 def mode_label(row):
     label = f"{row['command']} / {row['budget']}"
-    return label + " (compact JSON, candidate acceptance)" if row["output_format"] == "compact" else label
+    return label + " (compact JSON)" if row["output_format"] == "compact" else label
 
 
 def summarize(report):
@@ -203,7 +229,9 @@ def summarize(report):
         result[key] = {"cases": len(rows),
                        "positive": sum(bool(r["candidate"]["positions"]) for r in rows),
                        "improved": sum(bool(r["gains"]) for r in rows),
-                       "regressed": sum(bool(r["losses"]) for r in rows)}
+                       "regressed": sum(bool(r.get("relative_losses", r["losses"])) for r in rows)}
+        if rows[0]["output_format"] == "compact":
+            result[key]["acceptance_failed"] = sum(bool(r["acceptance_failures"]) for r in rows)
         for arm in report["builds"]:
             if arm not in rows[0]:
                 continue
@@ -227,6 +255,8 @@ def markdown(report):
         lines.extend(["", f"Baseline `{report['builds']['baseline']['revision']}` ({report['baseline_source']})"])
     else:
         lines.extend(["", "Candidate-only bootstrap. There is no baseline comparison."])
+    if "compact_comparison" in report:
+        lines.extend(["", report["compact_comparison"]])
     if report.get("error"):
         lines.extend(["", "Evaluation error", "", "    " + report["error"].replace("\n", "\n    ")])
     if report.get("fixture_set_sha256"):
@@ -291,7 +321,8 @@ def main(argv=None):
         evaluate(report, runtimes, HERE)
         failures = [row for row in report["cases"] if row["losses"]]
         if failures:
-            report["status"] = "regression" if any("baseline" in row for row in failures) else "failed"
+            regressed = any("baseline" in row and row.get("relative_losses", row["losses"]) for row in failures)
+            report["status"] = "regression" if regressed else "failed"
         else:
             report["status"] = "bootstrap" if args.bootstrap else "passed"
     except (OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired) as exc:
