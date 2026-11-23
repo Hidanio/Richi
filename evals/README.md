@@ -45,6 +45,63 @@ checks, not a blind benchmark or a claim about production recall accuracy.
 Historical private datasets remain outside this repository; this fixture does
 not replace them or reproduce their results.
 
+## Ranking regression gate
+
+The `ranking` job runs on pushes and pull requests. It installs the PR base and
+the tested merge commit, or the previous and current push revisions, into two
+fresh environments. A new branch uses the first parent of its tip when available.
+A root commit has a labelled candidate-only bootstrap with absolute checks.
+If a specified base cannot be fetched or installed, the job reports an error.
+The candidate's evaluator runs both installations, including when the base
+predates the evaluator. Reproduce it with two normally installed checkouts and a
+new report directory.
+
+```sh
+python evals/evaluate_ranking.py \
+  --baseline-python /tmp/richi-base/bin/python --baseline-revision "$BASE_SHA" \
+  --candidate-python /tmp/richi-candidate/bin/python --candidate-revision "$CANDIDATE_SHA" \
+  --output-dir /tmp/richi-ranking-report
+```
+
+In the paired comparison, both builds run the same questions against separately
+seeded, disposable stores.
+The three recall fixtures cover 29 queries at a 16,000-character budget and an
+explicit limit of eight. The seven shared retrieval questions and three questions
+in `ranking_brief_cases.json` also run through `brief` at 4,000 and 16,000
+characters with the limit omitted. The latter fixture labels a budget-sensitive
+primary record, two independent preconditions, and an explicit no-match.
+The shared exact-ref case also judges whether a targeted brief uses one card.
+
+The same job runs two absolute acceptance cases against the candidate with
+`richi --compact-json brief` at 8,000 characters. The glaze transfer question
+requires a shelf instruction and a separate witness tile condition, each quoted
+on its labelled card. The lacquer question allows a repeated label reading,
+requires the register's caveat about the missing drying time, and excludes the
+unconfirmed estimate. The evaluator checks the serialized compact JSON and
+the reported character count. These two cases can fail with unchanged ranks.
+They have their own compact group in the report and run even when a baseline
+predates the flag. The 49 comparisons above keep their default pretty output.
+
+Positive queries contribute to macro Recall@5 (fraction of required refs),
+MRR@5 (reciprocal rank of the first required ref) and binary nDCG@5 (rank
+discount across required refs). Negative queries have a separate abstention
+count. Each query fails independently if a metric drops, a required ref leaves
+the top five, the designated primary slips within that window, or an annotated
+evidence phrase disappears from its card. The gate also checks the expected
+no-match signal, excluded results, ambiguity, returned states, recheck flags
+and the serialized character budget. Equivalent ordering among equally relevant
+records is accepted. Quality and output size are reported separately.
+
+GitHub Actions publishes the Markdown summary and retains `ranking.json` and
+`ranking.md` as a run artifact for 90 days, including failed comparisons.
+The JSON records the revisions, installed runtime identities, fixture SHA-256
+hashes, returned order, available retrieval scores, judged positions, evidence
+visibility and per-query changes. Both arms use the candidate's fixtures. Review
+removed questions and changes to expected answers separately because these edits
+affect both sides. Comparing results across runs requires matching fixture hashes
+and evaluator semantics. End-task decisions and ordinary project search need a
+separate blinded comparison on equal budgets.
+
 ## Memory growth measurements
 
 `evaluate_memory_growth.py` measures the effect of growing a synthetic corpus

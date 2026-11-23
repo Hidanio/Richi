@@ -1,0 +1,145 @@
+{
+  "description": "Public synthetic brief ranking cases. The three long citations model ordinary response budget pressure. The indirectly related record puts pressure on the primary at 4,000 characters.",
+  "project": [
+    {
+      "id": "relay",
+      "name": "Relay",
+      "source": "Public synthetic fixture"
+    }
+  ],
+  "entry": [
+    {
+      "id": "primary",
+      "kind": "fact",
+      "title": "Archive checkpoint",
+      "summary": "The archive checkpoint needs both receipt signatures before replay.",
+      "project_ids": [
+        "relay"
+      ],
+      "sources": [
+        {
+          "type": "synthetic",
+          "reference": "https://example.invalid/run/aqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq"
+        }
+      ],
+      "knowledge_state": "confirmed",
+      "work_state": "done",
+      "verified_at": "2020-01-01"
+    },
+    {
+      "id": "side",
+      "kind": "fact",
+      "title": "Tuning the standby",
+      "summary": "The archive checkpoint informs the storage investigation.",
+      "project_ids": [
+        "relay"
+      ],
+      "sources": [
+        {
+          "type": "synthetic",
+          "reference": "https://example.invalid/run/bqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq"
+        }
+      ],
+      "knowledge_state": "confirmed",
+      "work_state": "done",
+      "verified_at": "2020-01-01"
+    },
+    {
+      "id": "side-detail",
+      "kind": "fact",
+      "title": "Recorder detail",
+      "summary": "The standby needs a reserved identifier during renewal.",
+      "project_ids": [
+        "relay"
+      ],
+      "sources": [
+        {
+          "type": "synthetic",
+          "reference": "https://example.invalid/run/cqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq"
+        }
+      ],
+      "knowledge_state": "confirmed",
+      "work_state": "done",
+      "verified_at": "2020-01-01"
+    },
+    {
+      "id": "journal",
+      "kind": "fact",
+      "title": "Journal throttle preflight",
+      "summary": "Both the throttle mode and the journal cursor must be recorded.",
+      "project_ids": [
+        "relay"
+      ],
+      "sources": [
+        {
+          "reference": "https://example.invalid/check/epoch"
+        }
+      ],
+      "knowledge_state": "confirmed",
+      "work_state": "done",
+      "verified_at": "2020-01-01"
+    },
+    {
+      "id": "epoch",
+      "kind": "fact",
+      "title": "Journal throttle timing",
+      "summary": "The clock must remain inside the same test epoch.",
+      "project_ids": [
+        "relay"
+      ],
+      "sources": [
+        {
+          "reference": "https://example.invalid/check/clock"
+        }
+      ],
+      "knowledge_state": "confirmed",
+      "work_state": "done",
+      "verified_at": "2020-01-01"
+    }
+  ],
+  "edge": [
+    {
+      "id": "investigation-detail",
+      "kind": "informs",
+      "from_ref": "entry:side",
+      "to_ref": "entry:side-detail",
+      "description": "Pointer to the standby renewal observation.",
+      "knowledge_state": "confirmed",
+      "sources": [
+        {
+          "reference": "https://example.invalid/path"
+        }
+      ]
+    }
+  ],
+  "cases": [
+    {
+      "id": "checkpoint-primary",
+      "query": "archive checkpoint",
+      "expected_refs": [
+        "entry:primary"
+      ],
+      "expected_first": "entry:primary",
+      "evidence": {
+        "entry:primary": "both receipt signatures before replay"
+      }
+    },
+    {
+      "id": "independent-preconditions",
+      "query": "journal throttle",
+      "expected_refs": [
+        "entry:journal",
+        "entry:epoch"
+      ],
+      "evidence": {
+        "entry:journal": "Both the throttle mode and the journal cursor must be recorded.",
+        "entry:epoch": "The clock must remain inside the same test epoch."
+      }
+    },
+    {
+      "id": "no-observations",
+      "query": "xylophonic-triangulation",
+      "expected_no_match": true
+    }
+  ]
+}

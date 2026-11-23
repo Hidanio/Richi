@@ -231,6 +231,7 @@
     {
       "id": "qualified-reference",
       "query": "entry:fact:budget",
+      "brief_max_cards": 1,
       "expected_refs": [
         "entry:fact:budget"
       ],
