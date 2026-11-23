@@ -185,3 +185,33 @@ rowid и результатов recall после явного обслужив�
 | Вызовы инструментов и видимый контекст в полном рабочем сценарии | `evaluate_agent_workflows.py` | [Рабочие сценарии агента](../docs/AGENT_WORKFLOW_EVAL.ru.md) |
 | Задержка поиска, строгие фильтры и разброс времени CLI | `evaluate_indexed_filters.py`, `diagnose_cli_latency.py` | [Индексированный поиск и фильтры](../docs/INDEXED_FILTERS_EVAL.ru.md) |
 | Объём хранения и время поиска для двух структур производного индекса | `evaluate_index_layout.py` | [Сравнение структур индекса](../docs/INDEX_LAYOUT_EVAL.ru.md) |
+
+<a id="paired-patch-evaluation"></a>
+## Парная оценка патчей
+
+Скрипт `evals/score_context_patches.py` сравнивает два отчёта SWE-ContextBench v2. До оценки зафиксируйте манифест версии 1. Для каждой задачи перечислите полные идентификаторы тестов исправления и регрессии. В синтетическом примере одна задача.
+
+```json
+{
+  "version": 1,
+  "dataset_revision": "example-data-v1",
+  "harness_revision": "example-harness-v1",
+  "instance_ids": ["sample__project-1"],
+  "expected_tests": {
+    "sample__project-1": {
+      "FAIL_TO_PASS": ["test_parser.py::test_empty"],
+      "PASS_TO_PASS": ["test_parser.py::test_value"]
+    }
+  }
+}
+```
+
+```sh
+python evals/score_context_patches.py manifest.json \
+  --baseline baseline-report.json --richi richi-report.json \
+  --test-logs baseline-logs richi-logs
+```
+
+Каждый каталог журналов содержит `INSTANCE_ID/test_output.txt`. Строгая оценка читает результаты до и после патча и сверяет каждый ожидаемый ID с вердиктом оценщика. Пропуск одного и того же регрессионного теста в обеих фазах может дать ложную победу. Другой пример — бесполезная правка, когда все тесты исправления проходили до неё. В обоих случаях строгая оценка указывает `inconclusive_tests`, поясняет пробел в `test_evidence_issues`, отмечает пару как неполную и завершается с ненулевым кодом. Без `--test-logs` сравниваются вердикты исходных отчётов без этой проверки.
+
+Для каждого варианта различаются состояния `resolved`, `unresolved`, `invalid_patch` и `evaluation_error`. Необязательные `--baseline-submissions` и `--richi-submissions` принимают JSON-массивы поданных ID и позволяют отличить `missing_grade` от `unsubmitted`. Без такого списка для отсутствующей задачи указывается `unknown`. При подсчёте пар сохраняется полный знаменатель манифеста.

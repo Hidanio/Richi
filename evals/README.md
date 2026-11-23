@@ -181,3 +181,32 @@ index maintenance.
 | Tool calls and visible context for complete workflows | `evaluate_agent_workflows.py` | [Agent workflows](../docs/AGENT_WORKFLOW_EVAL.md) |
 | Retrieval latency, strict filters and CLI timing variability | `evaluate_indexed_filters.py`, `diagnose_cli_latency.py` | [Indexed filters](../docs/INDEXED_FILTERS_EVAL.md) |
 | Storage and lookup costs of two derived index layouts | `evaluate_index_layout.py` | [Index layout comparison](../docs/INDEX_LAYOUT_EVAL.md) |
+
+## Paired patch evaluation
+
+Use `evals/score_context_patches.py` to compare two SWE-ContextBench v2 reports. Freeze a version-1 manifest before scoring. For each target, record the complete named fix and regression test lists. This synthetic example has one target.
+
+```json
+{
+  "version": 1,
+  "dataset_revision": "example-data-v1",
+  "harness_revision": "example-harness-v1",
+  "instance_ids": ["sample__project-1"],
+  "expected_tests": {
+    "sample__project-1": {
+      "FAIL_TO_PASS": ["test_parser.py::test_empty"],
+      "PASS_TO_PASS": ["test_parser.py::test_value"]
+    }
+  }
+}
+```
+
+```sh
+python evals/score_context_patches.py manifest.json \
+  --baseline baseline-report.json --richi richi-report.json \
+  --test-logs baseline-logs richi-logs
+```
+
+Each log directory contains `INSTANCE_ID/test_output.txt`. Strict scoring reads both phases and checks every expected ID against the grader's outcome. Missing the same named regression test in both phases can produce a false win. So can an inert patch when all fix tests already pass before the change. In either case strict scoring records `inconclusive_tests`, explains the evidence gap in `test_evidence_issues`, marks the pair incomplete and exits nonzero. Omitting `--test-logs` compares the reported verdicts without this verification.
+
+Per-arm states distinguish `resolved`, `unresolved`, `invalid_patch` and `evaluation_error`. Optional `--baseline-submissions` and `--richi-submissions` take JSON arrays of submitted IDs to distinguish `missing_grade` from `unsubmitted`. Without that list an absent target has state `unknown`. Pair counts retain the complete manifest denominator.
