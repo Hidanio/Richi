@@ -122,6 +122,8 @@ An empty budget-limited result is not necessarily `no_match`. Cite sources;
 check changing code, PR/release and deployment state against authoritative evidence.
 `verified_at` is a check date, not a release date; absence of `needs_recheck`
 does not prove freshness.
+When planning verification from a `brief`, give one check that distinguishes current
+from intended behavior. Name its trigger and expected observable result, or state which fact is missing.
 
 ## Record rules only at the user's request
 
