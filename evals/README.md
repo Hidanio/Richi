@@ -45,6 +45,75 @@ checks, not a blind benchmark or a claim about production recall accuracy.
 Historical private datasets remain outside this repository; this fixture does
 not replace them or reproduce their results.
 
+## Ranking regression gate
+
+The `ranking` job runs on pushes and pull requests. It installs the PR base and
+the tested merge commit, or the previous and current push revisions, into two
+fresh environments. A new branch uses the first parent of its tip when available.
+A root commit has a labelled candidate-only bootstrap with absolute checks.
+If a specified base cannot be fetched or installed, the job reports an error.
+The candidate's evaluator runs both installations, including when the base
+predates the evaluator. Reproduce it with two normally installed checkouts and a
+new report directory.
+
+```sh
+python evals/evaluate_ranking.py \
+  --baseline-python /tmp/richi-base/bin/python --baseline-revision "$BASE_SHA" \
+  --candidate-python /tmp/richi-candidate/bin/python --candidate-revision "$CANDIDATE_SHA" \
+  --output-dir /tmp/richi-ranking-report
+```
+
+In the paired comparison, both builds run the same questions against separately
+seeded, disposable stores.
+The three recall fixtures cover 29 queries at a 16,000-character budget and an
+explicit limit of eight. The seven shared retrieval questions and three questions
+in `ranking_brief_cases.json` also run through `brief` at 4,000 and 16,000
+characters with the limit omitted. The latter fixture labels a budget-sensitive
+primary record, two independent preconditions, and an explicit no-match.
+The shared exact-ref case also judges whether a targeted brief uses one card.
+
+The same job runs two absolute acceptance cases against the candidate with
+`richi --compact-json brief` at 8,000 characters. The glaze transfer question
+requires a shelf instruction and a separate witness tile condition, each quoted
+on its labelled card. The lacquer question allows a repeated label reading,
+requires the register's caveat about the missing drying time, and excludes the
+unconfirmed estimate. The evaluator checks the serialized compact JSON and
+the reported character count. These two cases can fail with unchanged ranks.
+When the baseline supports compact JSON, the report also compares the two
+rankings and evidence visibility at the same budget. Moving both required
+records from positions 1 and 2 to 3 and 4 fails that comparison even if their
+evidence stays visible. If the baseline explicitly rejects the flag as unknown,
+the report records the reason and runs the compact checks against the candidate
+alone. Other errors from this capability check fail the job. The 49 comparisons above use default
+pretty output.
+
+Positive queries contribute to macro Recall@5 (fraction of required refs),
+MRR@5 (reciprocal rank of the first required ref) and binary nDCG@5 (rank
+discount across required refs). Negative queries have a separate abstention
+count. Each query fails independently if a metric drops, a required ref leaves
+the top five, the designated primary slips within that window, or an annotated
+evidence phrase disappears from its card. The gate also checks the expected
+no-match signal, excluded results, ambiguity, returned states, recheck flags
+and the serialized character budget. Equivalent ordering among equally relevant
+records is accepted. Quality and output size are reported separately.
+
+For each arm, `output_chars` records the measured length including the final newline,
+and `declared_output_chars` records the CLI's integer count. An inaccurate count
+on an otherwise valid response within budget is a per-arm violation. Fixing it
+is reported as a gain. Invalid JSON or output exceeding the budget stops comparison.
+
+The report distinguishes failed candidate requirements from changes since the baseline. An ambiguity, state or no-match violation shared by both builds fails the gate with status `failed` and counts as zero regressions. A new violation also counts as a regression. Bootstrap reports have no paired changes.
+
+GitHub Actions publishes the Markdown summary and retains `ranking.json` and
+`ranking.md` as a run artifact for 90 days, including failed comparisons.
+The JSON records the revisions, installed runtime identities, fixture SHA-256
+hashes, returned order, available retrieval scores, judged positions, evidence
+visibility and per-query changes. Both arms use the candidate's fixtures. Review
+removed questions and changes to expected answers separately because these edits
+affect both sides. Comparing results across runs requires matching fixture hashes
+and evaluator semantics. End-task decisions and ordinary project search need a
+separate blinded comparison on equal budgets.
+
 ## Memory growth measurements
 
 `evaluate_memory_growth.py` measures the effect of growing a synthetic corpus
@@ -181,3 +250,44 @@ index maintenance.
 | Tool calls and visible context for complete workflows | `evaluate_agent_workflows.py` | [Agent workflows](../docs/AGENT_WORKFLOW_EVAL.md) |
 | Retrieval latency, strict filters and CLI timing variability | `evaluate_indexed_filters.py`, `diagnose_cli_latency.py` | [Indexed filters](../docs/INDEXED_FILTERS_EVAL.md) |
 | Storage and lookup costs of two derived index layouts | `evaluate_index_layout.py` | [Index layout comparison](../docs/INDEX_LAYOUT_EVAL.md) |
+
+## Paired patch evaluation
+
+Use `evals/score_context_patches.py` to compare two SWE-ContextBench v2 reports. Freeze a version-1 manifest before scoring. For each target, record the complete named fix and regression test lists. This synthetic example has one target.
+
+```json
+{
+  "version": 1,
+  "dataset_revision": "example-data-v1",
+  "harness_revision": "example-harness-v1",
+  "instance_ids": ["sample__project-1"],
+  "expected_tests": {
+    "sample__project-1": {
+      "FAIL_TO_PASS": ["test_parser.py::test_empty"],
+      "PASS_TO_PASS": ["test_parser.py::test_value"]
+    }
+  }
+}
+```
+
+```sh
+python evals/score_context_patches.py manifest.json \
+  --baseline baseline-report.json --richi richi-report.json \
+  --test-logs baseline-logs richi-logs
+```
+
+Each log directory contains `INSTANCE_ID/test_output.txt`. Strict scoring reads both phases and checks every expected ID against the grader's outcome. Missing the same named regression test in both phases can produce a false win. So can an inert patch when all fix tests already pass before the change. In either case strict scoring records `inconclusive_tests`, explains the evidence gap in `test_evidence_issues`, marks the pair incomplete and exits nonzero. Omitting `--test-logs` compares the reported verdicts without this verification.
+
+A strict `resolved` verdict requires at least one named `FAIL_TO_PASS` test
+to fail before the patch and every named fix test to pass afterward. Other
+fix tests may have passed or skipped before the patch. For `PASS_TO_PASS`,
+the upstream grader accepts a pass after the patch or an unchanged observed
+status, including `FAILED` in both phases or `SKIPPED` in both phases.
+
+When both arms reach a test verdict, strict scoring compares their BEFORE statuses for every named test. A difference leaves each individual verdict intact and makes the pair incomplete. The report lists the affected tests and both statuses in `pair_before_mismatches`.
+
+An explicit `No patch` counts as an invalid submission. The grader also uses `Patch failed` for container and setup failures. Strict scoring reads `INSTANCE_ID/run_instance.log` for the apply exit code and `INSTANCE_ID/test_output.txt` for Git's rejection in the model patch stage. A confirmed rejected hunk or malformed patch counts as `invalid_patch`. Container launch failures with codes 125–127 count as `evaluation_error`. Ambiguous and missing receipts leave the pair incomplete.
+
+A verified Git rejection retains its individual verdict. Its pre-application BEFORE observations must also be complete and comparable for a strict pair involving an attempted patch.
+
+Optional `--baseline-submissions` and `--richi-submissions` take JSON arrays of submitted IDs to distinguish `missing_grade` from `unsubmitted`. Without that list an absent target has state `unknown`. All scored IDs must belong to the frozen roster. The grader's input dataset may include additional targets with no predictions. Pair counts retain the complete manifest denominator.

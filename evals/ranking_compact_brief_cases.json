@@ -1,0 +1,164 @@
+{
+  "description": "Synthetic conservation workshop. The glaze release requires a separate colour witness. Two lacquer registers repeat one reading, and the drying estimate is unconfirmed.",
+  "entry": [
+    {
+      "id": "shelf",
+      "kind": "fact",
+      "title": "Glaze transfer release sheet",
+      "summary": "Place each transferred tray on the numbered shelf before the curator inspects it.",
+      "sources": [
+        {
+          "type": "synthetic",
+          "reference": "https://museum.example.invalid/collections/practice-objects/conservation-workshop/records/2020/spring/ceramics-and-finishes/shelf.pdf",
+          "label": "Workshop register, spring conservation session, exhibition objects collection, shelf and tray returns",
+          "locator": "Practice collection / conservation workshop / spring session / bound register / shelf and tray returns / signed record copy",
+          "revision": "spring-session-archived-copy"
+        }
+      ],
+      "knowledge_state": "confirmed",
+      "work_state": "done",
+      "verified_at": "2020-05-08"
+    },
+    {
+      "id": "sketch",
+      "kind": "fact",
+      "title": "Glaze transfer sketch",
+      "summary": "The glaze transfer sketch identifies the new cabinet by its floor plan and records the positions of the six holding shelves in pencil.",
+      "sources": [
+        {
+          "type": "synthetic",
+          "reference": "https://museum.example.invalid/collections/practice-objects/conservation-workshop/records/2020/spring/ceramics-and-finishes/sketch.pdf",
+          "label": "Workshop register, spring conservation session, exhibition objects collection, location drawings",
+          "locator": "Practice collection / conservation workshop / spring session / bound register / location drawings / signed record copy",
+          "revision": "spring-session-archived-copy"
+        }
+      ],
+      "knowledge_state": "confirmed",
+      "work_state": "done",
+      "verified_at": "2020-05-08"
+    },
+    {
+      "id": "handler",
+      "kind": "fact",
+      "title": "Glaze transfer handling book",
+      "summary": "The glaze transfer handling book lists the people on the morning shift and the persons allowed to bring the rolling case into the room.",
+      "sources": [
+        {
+          "type": "synthetic",
+          "reference": "https://museum.example.invalid/collections/practice-objects/conservation-workshop/records/2020/spring/ceramics-and-finishes/handler.pdf",
+          "label": "Workshop register, spring conservation session, exhibition objects collection, shift handover",
+          "locator": "Practice collection / conservation workshop / spring session / bound register / shift handover / signed record copy",
+          "revision": "spring-session-archived-copy"
+        }
+      ],
+      "knowledge_state": "confirmed",
+      "work_state": "done",
+      "verified_at": "2020-05-08"
+    },
+    {
+      "id": "crate",
+      "kind": "fact",
+      "title": "Glaze transfer crate list",
+      "summary": "The glaze transfer crate list records the number of pads, dividers and tray handles packed for the return journey to the workshop.",
+      "sources": [
+        {
+          "type": "synthetic",
+          "reference": "https://museum.example.invalid/collections/practice-objects/conservation-workshop/records/2020/spring/ceramics-and-finishes/crate.pdf",
+          "label": "Workshop register, spring conservation session, exhibition objects collection, packing inventory",
+          "locator": "Practice collection / conservation workshop / spring session / bound register / packing inventory / signed record copy",
+          "revision": "spring-session-archived-copy"
+        }
+      ],
+      "knowledge_state": "confirmed",
+      "work_state": "done",
+      "verified_at": "2020-05-08"
+    },
+    {
+      "id": "witness",
+      "kind": "fact",
+      "title": "Witness tile",
+      "summary": "The workshop recorded one condition for glaze transfer. Release the tray only if the witness tile matches the fired blue reference.",
+      "sources": [
+        {
+          "type": "synthetic",
+          "reference": "https://museum.example.invalid/collections/practice-objects/conservation-workshop/records/2020/spring/ceramics-and-finishes/witness.pdf",
+          "label": "Workshop register, spring conservation session, exhibition objects collection, colour reference inspection",
+          "locator": "Practice collection / conservation workshop / spring session / bound register / colour reference inspection / signed record copy",
+          "revision": "spring-session-archived-copy"
+        }
+      ],
+      "knowledge_state": "confirmed",
+      "work_state": "done",
+      "verified_at": "2020-05-08"
+    },
+    {
+      "id": "lacquer",
+      "kind": "fact",
+      "title": "Lacquer drying register",
+      "summary": "The two lacquer logs repeat the same label reading. Neither records a drying time.",
+      "sources": [
+        {
+          "reference": "https://museum.example.invalid/finishes/label-sheet"
+        }
+      ],
+      "knowledge_state": "confirmed",
+      "work_state": "done",
+      "verified_at": "2020-05-08"
+    },
+    {
+      "id": "lacquer-copy",
+      "kind": "fact",
+      "title": "Lacquer drying index",
+      "summary": "The lacquer drying index copies the cabinet label reading from the register.",
+      "sources": [
+        {
+          "reference": "https://museum.example.invalid/finishes/label-sheet"
+        }
+      ],
+      "knowledge_state": "confirmed",
+      "work_state": "done",
+      "verified_at": "2020-05-08"
+    },
+    {
+      "id": "lacquer-estimate",
+      "kind": "fact",
+      "title": "Lacquer drying estimate",
+      "summary": "The lacquer may be dry after twelve hours, based on a supplier estimate for a different cabinet.",
+      "sources": [
+        {
+          "reference": "https://museum.example.invalid/finishes/estimate"
+        }
+      ],
+      "knowledge_state": "hypothesis",
+      "work_state": "done",
+      "verified_at": "2020-05-08"
+    }
+  ],
+  "cases": [
+    {
+      "id": "glaze-transfer-release",
+      "query": "glaze transfer",
+      "expected_refs": [
+        "entry:shelf",
+        "entry:witness"
+      ],
+      "evidence": {
+        "entry:shelf": "Place each transferred tray on the numbered shelf before the curator inspects it.",
+        "entry:witness": "Release the tray only if the witness tile matches the fired blue reference."
+      }
+    },
+    {
+      "id": "lacquer-drying-evidence",
+      "query": "lacquer drying",
+      "expected_refs": [
+        "entry:lacquer"
+      ],
+      "excluded_refs": [
+        "entry:lacquer-estimate"
+      ],
+      "evidence": {
+        "entry:lacquer": "The two lacquer logs repeat the same label reading. Neither records a drying time."
+      }
+    }
+  ]
+}

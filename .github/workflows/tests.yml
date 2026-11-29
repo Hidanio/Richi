@@ -5,6 +5,68 @@ on:
 permissions:
   contents: read
 jobs:
+  ranking:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Compare public rankings across installed revisions
+        env:
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PREVIOUS_SHA: ${{ github.event.before }}
+        run: |
+          set -eu
+          candidate=$(git rev-parse HEAD)
+          base="$PR_BASE_SHA"
+          source="pull request base"
+          if [ -z "$base" ]; then
+            base="$PREVIOUS_SHA"
+            source="previous push revision"
+          fi
+          if [ -z "$base" ] || [ "$base" = 0000000000000000000000000000000000000000 ]; then
+            base=$(git rev-parse --verify 'HEAD^' 2>/dev/null || true)
+            source="first parent on new ref"
+          fi
+          python -m venv "$RUNNER_TEMP/ranking-candidate"
+          "$RUNNER_TEMP/ranking-candidate/bin/python" -m pip install --upgrade pip
+          "$RUNNER_TEMP/ranking-candidate/bin/python" -m pip install .
+          if [ -n "$base" ]; then
+            if ! git cat-file -e "$base^{commit}" 2>/dev/null; then
+              git fetch --no-tags origin "$base"
+            fi
+            git worktree add --detach "$RUNNER_TEMP/ranking-source" "$base"
+            python -m venv "$RUNNER_TEMP/ranking-baseline"
+            "$RUNNER_TEMP/ranking-baseline/bin/python" -m pip install --upgrade pip
+            "$RUNNER_TEMP/ranking-baseline/bin/python" -m pip install "$RUNNER_TEMP/ranking-source"
+            set -- --baseline-python "$RUNNER_TEMP/ranking-baseline/bin/python" --baseline-revision "$base" --baseline-source "$source"
+          else
+            set -- --bootstrap
+          fi
+          python evals/evaluate_ranking.py "$@" --candidate-python "$RUNNER_TEMP/ranking-candidate/bin/python" \
+            --candidate-revision "$candidate" --output-dir "$RUNNER_TEMP/ranking-report"
+      - name: Publish ranking summary
+        if: ${{ !cancelled() }}
+        run: |
+          report="$RUNNER_TEMP/ranking-report"
+          if [ ! -f "$report/ranking.md" ]; then
+            mkdir -p "$report"
+            echo 'Ranking comparison unavailable. Check installation and baseline preparation in the job log.' > "$report/ranking.md"
+            echo '{"status":"error","error":"Comparison did not produce a report; see job log."}' > "$report/ranking.json"
+          fi
+          cat "$report/ranking.md" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: ranking-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/ranking-report/
+          if-no-files-found: error
+          retention-days: 90
+
   tests:
     strategy:
       fail-fast: false
