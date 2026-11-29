@@ -956,6 +956,34 @@ class MapRulesAPITests(unittest.TestCase):
         self.assertEqual(self.request("POST", path, {"index": "search"}, headers)[0], 202)
         self.assertEqual(self.wait_for_build(path, headers), {"index": "search", "state": "done"})
 
+    def test_closing_map_reaps_its_index_worker_and_rolls_back_an_unfinished_write(self):
+        headers = {map_access.HEADER: self.secret()}
+        self.server.daemon_threads = False  # As in the running map: closing waits for request threads.
+        ready = self.root / "worker-ready"
+        command = [sys.executable, "-I", "-c", """
+import os, sqlite3, sys, time
+from pathlib import Path
+conn = sqlite3.connect(sys.argv[1])
+conn.execute("UPDATE projects SET name = 'unfinished' WHERE id = 'service'")
+os.close(1)
+os.close(2)
+Path(sys.argv[2]).touch()
+time.sleep(10)
+conn.commit()
+""", str(self.database), str(ready)]
+        with mock.patch.object(serve, "runtime_command", return_value=command):
+            self.assertEqual(self.request("POST", "/api/search-indexes/build", {"index": "search"}, headers)[0], 202)
+            deadline = time.monotonic() + 5
+            while not ready.exists() and time.monotonic() < deadline:
+                time.sleep(0.02)
+            self.assertTrue(ready.is_file(), "The owned worker did not acquire its write transaction")
+            self.server.shutdown()
+            started = time.monotonic()
+            self.server.server_close()
+            self.assertLess(time.monotonic() - started, 5)
+        with closing(memory.connect(self.database, timeout=1)) as conn, memory.transaction(conn):
+            self.assertEqual(conn.execute("SELECT name FROM projects WHERE id = 'service'").fetchone()[0], "Service")
+
     def test_rules_change_only_with_the_edit_secret(self):
         empty = self.listed()
         self.assertEqual((empty["rules"], empty["editing"]), ([], False))

@@ -48,6 +48,9 @@ class MatchingHelperTests(unittest.TestCase):
         self.assertIn("соединен", recall.search_prefixes("соединениями"))
         self.assertIn("retr", recall.search_prefixes("retried"))
         self.assertEqual(recall.search_prefixes("30"), ["30"])
+        prefixes = recall.search_prefixes("переклеенный")
+        for spelling in ("переклеённый", "пёрёклёённый"):
+            self.assertTrue(any(spelling.startswith(prefix) for prefix in prefixes))
 
 
 class CoverageRecallTests(unittest.TestCase):
@@ -89,15 +92,37 @@ class CoverageRecallTests(unittest.TestCase):
 
     def test_word_forms_and_yo_reach_cards_through_the_shortlist(self):
         self.seed()
+        self.put("entry", self.entry("fact:vehicle", title="Трёхколёсный транспорт"))
         self.assertEqual(self.refs(self.recall("соединениями"))[:1], ["entry:fact:pool"])
         self.assertEqual(self.refs(self.recall("отчеты"))[:1], ["entry:fact:report"])
         self.assertEqual(self.refs(self.recall("поздними событиями"))[:1], ["entry:fact:report"])
+        self.assertEqual(self.refs(self.recall("трехколесный"))[:1], ["entry:fact:vehicle"])
+
+    def test_short_english_stem_families_survive_entry_and_entity_shortlists(self):
+        pairs = (("die", "dying"), ("sky", "skies"), ("aging", "aged"), ("cry", "cries"))
+        self.put("entry", [self.entry("note-" + str(i), title=word) for i, (_, word) in enumerate(pairs)])
+        self.put("entity", [self.entity("term-" + str(i), title=word) for i, (_, word) in enumerate(pairs)])
+        for indexed in (False, True):
+            if indexed:
+                self.cli("search-index", "build")
+            for i, (query, _) in enumerate(pairs):
+                with self.subTest(indexed=indexed, query=query):
+                    self.assertEqual(set(self.refs(self.recall(query))), {"entry:note-" + str(i), "entity:term-" + str(i)})
 
     def test_number_in_question_does_not_score_issue_ids(self):
         self.seed()
         value = self.recall("30 webhook")
         card = next(item for item in value["results"] if item["ref"] == "entry:task:ATL-3010")
         self.assertNotIn("30", next(reason for reason in card["match_reasons"] if reason.startswith("keywords:")))
+
+    def test_numeric_frequency_uses_whole_tokens_in_the_coverage_gate(self):
+        self.put("entry", [self.entry("delay-" + str(i), title="300 seconds") for i in range(20)] +
+                          [self.entry("quota-" + str(i), title="Quota") for i in range(5)])
+        for number in ("30", "31"):
+            value = self.recall(number + " quota")
+            self.assertTrue(value["no_match"])
+            self.assertIn(number, value["selection"]["absent_terms"])
+            self.assertEqual(value["selection"]["abstention_reason"], "below_coverage_threshold")
 
     def test_incidental_word_becomes_a_labelled_weak_candidate(self):
         self.seed()
@@ -120,7 +145,25 @@ class CoverageRecallTests(unittest.TestCase):
         self.assertEqual(self.refs(value)[:1], ["entry:fact:push"])
         self.assertTrue(any(reason.startswith("coverage:") for reason in value["results"][0]["match_reasons"]))
         self.assertNotIn("weak_candidates", value)
-        self.assertEqual(value["selection"]["coverage_gate"]["threshold"], recall.COVERAGE_THRESHOLD)
+        self.assertEqual(value["selection"]["coverage_gate"]["min_matched_terms"], 2)
+
+    def test_reported_gate_matches_the_rule_used_at_the_small_store_boundary(self):
+        titles = ["quasar"] + ["harbor"] * 9 + ["forest"] * 9
+        self.put("entry", [self.entry("card-" + str(i), title=title) for i, title in enumerate(titles)])
+        query = "quasar harbor forest"
+        small = self.recall(query)
+        self.assertTrue(small["no_match"])
+        self.assertEqual(small["selection"]["coverage_gate"], {"min_matched_terms": 2, "below_threshold": 19})
+        rare = next(card for card in small["weak_candidates"] if card["ref"] == "entry:card-0")
+        self.assertGreater(rare["coverage"], recall.COVERAGE_THRESHOLD)
+        self.assertEqual((rare["min_matched_terms"], rare["matched_terms"]), (2, ["quasar"]))
+        self.assertNotIn("threshold", rare)
+
+        self.put("entry", self.entry("card-19", title="forest"))
+        large = self.recall(query)
+        self.assertEqual(large["selection"]["coverage_gate"], {"threshold": recall.COVERAGE_THRESHOLD,
+                                                              "below_threshold": 19})
+        self.assertEqual(self.refs(large), ["entry:card-0"])
 
     def test_exact_routes_bypass_the_gate(self):
         self.seed()

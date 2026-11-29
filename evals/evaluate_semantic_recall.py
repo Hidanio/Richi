@@ -50,14 +50,21 @@ LIMITATIONS = [
 
 
 def cli(database, *args, payload=None, timeout=30):
-    """Every invocation has an explicit database; user configuration is never read."""
+    """Run as a terminal inside the disposable store's own home and registry."""
+    home = database.parent / "home"
+    environment = {key: value for key, value in os.environ.items()
+                   if not key.startswith("RICHI_") and key not in {
+                       "CODEX_THREAD_ID", "CODEX_SESSION_ID", "CODEX_HOME", "CLAUDECODE", "CLAUDE_CONFIG_DIR",
+                       "CURSOR_AGENT", "ANTIGRAVITY_AGENT", "ANTIGRAVITY_CONVERSATION_ID", "ANTIGRAVITY_APP_DATA_DIR",
+                   }}
+    environment.update(HOME=str(home), XDG_CONFIG_HOME=str(home / ".config"),
+                       XDG_DATA_HOME=str(home / ".local" / "share"))
     result = subprocess.run(
         [sys.executable, "-B", "-m", "richi", "--config", str(database.parent / "config.json"),
          "--db", str(database), *args],
         input=None if payload is None else json.dumps(payload, ensure_ascii=False),
         capture_output=True, text=True, encoding="utf-8", timeout=timeout,
-        env={key: value for key, value in os.environ.items()
-             if not key.startswith("RICHI_") and key not in {"CODEX_THREAD_ID", "CURSOR_AGENT", "CLAUDECODE"}},
+        env=environment,
     )
     if result.returncode:
         raise ValueError(result.stderr.strip() or "Richi returned an error")

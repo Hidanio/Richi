@@ -220,7 +220,8 @@ class SemanticRunTests(unittest.TestCase):
             database.write_bytes(original)
             config = root / "user-config.json"
             config.write_text("deliberately invalid user config")
-            env = cli_environment(root, RICHI_DB=str(database), RICHI_CONFIG=str(config))
+            env = cli_environment(root, RICHI_DB=str(database), RICHI_CONFIG=str(config),
+                                  ANTIGRAVITY_AGENT="1", ANTIGRAVITY_CONVERSATION_ID="synthetic-eval-chat")
 
             base_path, new_path = root / "base.json", root / "new.json"
             result = self.run_eval("--cases", str(cases), "--output", str(base_path), env=env)

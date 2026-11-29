@@ -151,6 +151,22 @@ class SemanticIndexTests(unittest.TestCase):
         self.assertIn("Unverified", value["candidates_note"])
         self.assertEqual(value["selection"]["semantic"]["status"], "ok")
 
+    def test_semantic_candidates_preserve_concept_and_tool_projects(self):
+        records = fixtures.RecallTests()
+        self.put("entity", [records.entity("symbol"), records.entity("utility", kind="tool")])
+        self.put("entry", self.entry("trial", knowledge_state="hypothesis", project_ids=["gamma"]))
+        self.put("edge", [records.edge("scope", "entity:symbol", "project:beta", kind="used_in"),
+                          records.edge("use", "entry:trial", "entity:utility", kind="uses_tool")])
+        self.build()
+
+        def scopes(**options):
+            leads = self.recall("paraphrase", **options)["candidates"]
+            return {lead["ref"]: lead["project_ids"] for lead in leads}
+
+        self.assertEqual(scopes(where="project = 'beta'")["entity:symbol"], ["beta"])
+        self.assertEqual(scopes()["entity:utility"], [])
+        self.assertEqual(scopes(include_hypotheses=True)["entity:utility"], ["gamma"])
+
     def test_read_order_scores_scoped_sources_and_returns_verbatim_passages(self):
         self.build()
         value = self.cli("recall", "quiet night", "--where", "project = 'beta'",
@@ -452,7 +468,7 @@ class SemanticIndexTests(unittest.TestCase):
     def test_meaning_reorders_results_without_changing_their_set(self):
         direct = [{"ref": ref, "reasons": []} for ref in ("entry:a", "entry:b", "entry:c", "entry:d")]
         ranked = [{"ref": "entry:c"}, {"ref": "entry:x"}, {"ref": "entry:b"}]
-        ordered = recall.evidence_order(direct, ranked, 3)
+        ordered = recall.evidence_order(direct, ranked)
         self.assertEqual([item["ref"] for item in ordered], ["entry:c", "entry:b", "entry:a", "entry:d"])
         self.assertEqual([item["reasons"] for item in ordered], [["semantic_rank:1"], ["semantic_rank:3"], [], []])
         self.build()
@@ -464,6 +480,43 @@ class SemanticIndexTests(unittest.TestCase):
         short = self.recall("Прогрев кэша")
         self.assertNotIn("order", short["selection"])
         self.assertFalse(any(reason.startswith("semantic_rank") for reason in short["results"][0]["match_reasons"]))
+
+    def test_meaning_preserves_lexical_graph_seeds_and_result_limit(self):
+        query = "widget queue ledger"
+        self.put("entry", [self.entry("source-" + str(n), title=query, summary="Generic fact.")
+                           for n in range(4)] + [self.entry("edge-only", title="Zucchini", summary="Orchard diagram.")])
+        self.put("edge", fixtures.RecallTests.edge(self, "link", "entry:source-3", "entry:edge-only"))
+        self.build()
+        rank = semantic_index.rank
+
+        def favor_fourth(*args, **kwargs):
+            rows, info = rank(*args, **kwargs)
+            return [item for item in rows if item["ref"] == "entry:source-3"], info
+
+        for limit in (1, 15):
+            with self.subTest(limit=limit), patch.object(semantic_index, "rank", side_effect=favor_fourth):
+                lexical = self.recall(query, no_semantic=True, limit=limit, max_chars=100000)
+                semantic = self.recall(query, limit=limit, max_chars=100000)
+                self.assertEqual(lexical["candidate_count"], 4)
+                self.assertEqual(semantic["candidate_count"], lexical["candidate_count"])
+                self.assertEqual(semantic["edges"], lexical["edges"])
+                self.assertEqual({r["ref"] for r in semantic["results"]}, {r["ref"] for r in lexical["results"]})
+                if limit == 15:
+                    self.assertEqual(semantic["results"][0]["ref"], "entry:source-3")
+
+    def test_embedding_response_indices_are_a_permutation_before_publication(self):
+        def response(indices):
+            return {"data": [{"index": index, "embedding": [1, n + 1]} for n, index in enumerate(indices)]}
+
+        for indices in ([0, 0, 2, 3], [1, 2, 3, 4], [False, 1, 2, 3]):
+            with self.subTest(indices=indices), patch.object(semantic_index, "local_request", return_value=response(indices)):
+                with self.assertRaisesRegex(memory.MemoryError, "each input index exactly once"):
+                    self.build()
+                self.assertFalse(self.run_semantic("status")["available"])
+        with patch.object(semantic_index, "local_request", return_value=response([1, 0])):
+            first, second = semantic_index.embed(self.endpoint, "test", ["one", "two"], 1)
+            self.assertAlmostEqual(first[1] / first[0], 2)
+            self.assertAlmostEqual(second[1] / second[0], 1)
 
     def test_cli_build_and_recall_do_not_write_during_recall(self):
         built = self.cli("semantic-index", "build", "--endpoint", self.endpoint, "--model", "fake-embed")

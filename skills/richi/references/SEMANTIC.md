@@ -23,7 +23,9 @@ richi search-index build
 ```
 
 The map links to an offline setup guide with terminal commands scoped to its
-own store. Refresh the settings after a build. The semantic status reports how
+own store. A build continues if you close the browser tab. Stopping or reloading
+the map interrupts an active build. Reopen settings to check the status and retry.
+The semantic status reports how
 many cards have current vectors. It describes stored data even if the local
 model server is stopped.
 
@@ -141,10 +143,10 @@ Read `read_order[0].passages` for up to two verbatim slices of the first card’
 When the index exists, `recall` and `discover` embed the question and every
 `--also` formulation in one request.
 
-**Order of results.** `results` still holds only cards that match the words of
-the question as asked. Their order combines the lexical rank with the rank by
-meaning, so a card that both channels support comes first. The set of cards does
-not change. `selection.order` is then `words_and_meaning`, and a result that is
+**Order of results.** Richi selects lexical matches and their graph evidence
+within `--limit`, then uses semantic rank to reorder the selected lexical cards.
+The graph connections stay with their lexical sources. A tight output budget can
+shorten either list. `selection.order` is then `words_and_meaning`, and a lexical result that is
 among the twenty nearest by meaning carries `semantic_rank:N` in `match_reasons`.
 A lookup of one or two words keeps the lexical order, where an exact title or
 alias match leads.

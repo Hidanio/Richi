@@ -176,6 +176,9 @@ def embed(endpoint, model, texts, timeout):
     payload = local_request(endpoint, "/embeddings", {"model": model, "input": list(texts)}, timeout)
     try:
         items = sorted(payload["data"], key=lambda item: item["index"])
+        if len(items) != len(texts) or any(type(item["index"]) is not int or item["index"] != index
+                                           for index, item in enumerate(items)):
+            raise Unavailable("endpoint must return each input index exactly once")
         vectors = [item["embedding"] for item in items]
     except (KeyError, TypeError, ValueError) as exc:
         raise Unavailable("endpoint returned an unexpected embedding payload") from exc
@@ -214,13 +217,17 @@ def _stored(conn):
     return {row[0]: row[1] for row in conn.execute("SELECT ref, content_hash FROM " + TABLE + " WHERE position = 0")}
 
 
-def _questions(conn):
-    """ref -> [(position, text, content_hash, vector or None)] in the order they were given."""
+def _questions(conn, *, vectors=False, ref=None):
+    """Read question metadata in position order. Only scoring and preserving vectors need the bytes."""
     result = {}
     if _table_exists(conn, QUESTIONS):
-        for ref, position, text, digest, blob in conn.execute(
-                "SELECT ref, position, text, content_hash, vector FROM " + QUESTIONS + " ORDER BY ref, position"):
-            result.setdefault(ref, []).append((position, text, digest, blob))
+        column = "vector" if vectors else "length(vector)"
+        sql = "SELECT ref, position, text, content_hash, " + column + " FROM " + QUESTIONS
+        if ref is not None:
+            sql += " WHERE ref = ?"
+        for card, position, text, digest, vector in conn.execute(
+                sql + " ORDER BY ref, position", (ref,) if ref is not None else ()):
+            result.setdefault(card, []).append((position, text, digest, vector))
     return result
 
 
@@ -418,9 +425,9 @@ def questions_put(conn, items, api):
             raise api.MemoryError("Unknown card: " + missing[0] + "; use entry:<id> or entity:<id>")
         conn.execute("CREATE TABLE IF NOT EXISTS " + QUESTIONS + " (ref TEXT NOT NULL, position INTEGER NOT NULL, "
                      "text TEXT NOT NULL, content_hash TEXT, vector BLOB, PRIMARY KEY (ref, position)) WITHOUT ROWID")
-        before = _questions(conn)
         for ref, questions in cleaned:
             # A question whose text is unchanged keeps its vector.
+            before = _questions(conn, vectors=True, ref=ref)
             kept = {text: (digest, blob) for _, text, digest, blob in before.get(ref, [])}
             conn.execute("DELETE FROM " + QUESTIONS + " WHERE ref = ?", (ref,))
             conn.executemany("INSERT INTO " + QUESTIONS + " (ref, position, text, content_hash, vector) VALUES (?, ?, ?, ?, ?)",
@@ -493,7 +500,7 @@ def rank(conn, queries, states, selection_filter, api, depth=RANK_DEPTH, *, pass
     for ref, start, digest, blob in conn.execute("SELECT ref, start, content_hash, vector FROM " + TABLE +
                                                   " ORDER BY ref, position"):
         stored.setdefault(ref, (digest, []))[1].append((start, blob))
-    questions = _questions(conn)
+    questions = _questions(conn, vectors=True)
     scored, stale, compared, asked = [], 0, 0, 0
     families = (("entries", "entry"),) + ((("entities", "entity"),) if _table_exists(conn, "entities") else ())
     for table, family in families:
@@ -550,15 +557,19 @@ def fragment_excerpt(summary, start):
     return ("[…] " if start and text else "") + text, partial
 
 
-def view(conn, ref, record, found_by, score=None, start=0, question=None):
+def view(conn, ref, record, found_by, states, score=None, start=0, question=None):
     """A labelled lead: enough to decide whether to read the record, never a result card."""
     summary = record.get("summary", "")
     excerpt, partial = fragment_excerpt(summary, start)
     family = ref.partition(":")[0]
     projects = record.get("project_ids")
     if projects is None:
-        projects = ([row[0] for row in conn.execute("SELECT project_id FROM entry_projects WHERE entry_id = ? ORDER BY project_id",
-                                                    (record["id"],))] if family == "entry" else [])
+        if family == "entry":
+            projects = [row[0] for row in conn.execute("SELECT project_id FROM entry_projects WHERE entry_id = ? ORDER BY project_id",
+                                                       (record["id"],))]
+        else:
+            from . import recall
+            projects = recall.entity_projects(conn, ref, record["kind"], states)
     result = {"ref": ref, "kind": record.get("kind"), "title": record["title"][:200], "found_by": found_by,
               "summary_excerpt": excerpt, "is_excerpt": partial,
               "fragment_start": start, "summary_chars": len(summary),

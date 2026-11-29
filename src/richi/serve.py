@@ -189,7 +189,13 @@ class LoopbackHTTPServer(ThreadingHTTPServer):
 
     def __init__(self, address, handler, listener=None):
         self.listener = listener
+        self.closing = threading.Event()
         super().__init__(address, handler)
+
+    def server_close(self):
+        # Release long-running index workers before waiting for their request threads.
+        self.closing.set()
+        super().server_close()
 
     def handle_error(self, request, client_address):
         # A client that gave up, for example while the map re-executed and its
@@ -364,7 +370,7 @@ class WorkerOutputLimit(ValueError):
     """The child produced more output than the caller can buffer."""
 
 
-def _read_worker_output(process, *, label, timeout, maximum, request=None):
+def _read_worker_output(process, *, label, timeout, maximum, request=None, cancel=None):
     """Feed the request and drain both pipes within one budget, and always reap the owned worker."""
     selector = selectors.DefaultSelector()
     output, size = {"stdout": [], "stderr": []}, 0
@@ -380,7 +386,10 @@ def _read_worker_output(process, *, label, timeout, maximum, request=None):
             process.stdin.close()
         selector.register(process.stdout, selectors.EVENT_READ, "stdout")
         selector.register(process.stderr, selectors.EVENT_READ, "stderr")
-        while selector.get_map():
+        # A child may close its pipes before exiting. Keep cancellation effective then too.
+        while selector.get_map() or (cancel is not None and process.poll() is None):
+            if cancel is not None and cancel.is_set():
+                raise InterruptedError(label + " cancelled while closing the map")
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise TimeoutError(label + " timed out")
@@ -601,13 +610,16 @@ def _index_operation(body):
     return operation
 
 
-def _build_index(database, operation, runtime, config_file, workspace, config_required):
+def _build_index(database, operation, runtime, config_file, workspace, config_required, closing):
     """Use the same transactional build and pinned runtime as the CLI."""
+    if closing.is_set():
+        raise InterruptedError("Index build cancelled while closing the map")
     arguments = ["--compact-json", *config_arguments(config_file, config_required), "--db", str(database), *operation]
     process = subprocess.Popen(runtime_command(runtime, arguments), stdin=subprocess.DEVNULL,
                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, pass_fds=lease_fds(),
                                env=worker_environment(config_file, workspace, config_required))
-    code, output, error = _read_worker_output(process, label="Index build", timeout=3600, maximum=65536)
+    code, output, error = _read_worker_output(process, label="Index build", timeout=3600, maximum=65536,
+                                              cancel=closing)
     if code:
         try:
             message = json.loads(error).get("error")
@@ -1025,13 +1037,14 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
             if busy:
                 return self.send_data(409, {"error": "Сборка уже выполняется.", "code": "busy"})
             # Finish in this accepted request's thread, even if the browser closes.
-            # The map drains these threads before handing its store to a new runtime.
+            # Stopping or reloading the map cancels and reaps its own build worker.
             try:
                 self.send_data(202, current)
             finally:
                 result = {"state": "failed", "error": "Не удалось завершить сборку."}
                 try:
-                    _build_index(database, operation, runtime, config_file, workspace, config_required)
+                    _build_index(database, operation, runtime, config_file, workspace, config_required,
+                                 self.server.closing)
                     result = {"state": "done"}
                 except (TimeoutError, subprocess.TimeoutExpired):
                     result["error"] = "Истекло время ожидания сборки."
