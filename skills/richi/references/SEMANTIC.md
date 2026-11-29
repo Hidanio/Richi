@@ -12,7 +12,7 @@ optional semantic index compares meaning instead. It does two things:
 
 ## Opting in
 
-In the knowledge map, open **Настройки** (Settings) to inspect the two optional
+In the top-right corner of the knowledge map, open **Настройки** (the gear) to inspect the two optional
 indexes for the workspace shown in the header. The exact-search index speeds up
 lookups and filters without a model. Ordinary text search works before either
 index is built.

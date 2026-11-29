@@ -215,8 +215,22 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
 .rule-confirm{font-size:13px;line-height:1.7}
 .rule-quote{margin:0;border-left:3px solid var(--line);padding:6px 0 6px 12px;color:var(--muted);font-size:12px;line-height:1.65;white-space:pre-wrap;overflow-wrap:anywhere}
 @media(max-width:760px){.rules-totals{width:100%}.rules-totals>*{flex:1;min-width:0}.rule-templates{grid-template-columns:minmax(0,1fr)}.rule-dialog{width:calc(100vw - 16px);max-height:calc(100dvh - 16px);border-radius:11px}.rule-dialog-body,.rule-dialog-head,.rule-dialog-foot{padding-left:16px;padding-right:16px}.rule-agent-skill{grid-template-columns:minmax(0,1fr);gap:4px}.rule-agent-name{line-height:1.4}.agents-layout{grid-template-columns:minmax(0,1fr)}.agent-detail{padding:16px}.agent-source{grid-template-columns:auto minmax(0,1fr) auto;row-gap:4px}.agent-source-count{grid-column:2}}
-.workspace.settings-mode>.toolbar,.workspace.settings-mode .notice{display:none}
+.header-actions #refresh,.settings-link{min-height:40px;white-space:nowrap}
+.settings-link{display:inline-flex;align-items:center;justify-content:center;gap:8px;padding:0 12px;border:1px solid var(--line);border-radius:8px;background:var(--panel);color:var(--ink);font-weight:600;text-decoration:none}
+.settings-link svg{width:18px;height:18px;flex:none}
+.settings-link:hover{color:var(--accent);border-color:var(--muted)}
+.settings-link[aria-current=page]{color:var(--accent);background:var(--accent-soft);border-color:var(--accent)}
+.settings-link:focus-visible{outline:3px solid var(--accent);outline-offset:3px}
+@media(max-width:760px){
+  header{gap:12px}.brand,.brand>div:last-child{min-width:0}.brand-mark{flex:none}#workspace-name{overflow-wrap:anywhere}
+  .header-actions{display:grid;grid-template-columns:auto 44px;gap:4px 6px;align-items:center;flex:none}
+  .header-actions .timestamp{grid-column:1/-1;grid-row:2;max-width:145px}
+  .header-actions #refresh,.settings-link{min-height:44px}.settings-link{padding:0}.settings-link span{display:none}
+}
+.workspace.settings-mode>.mode-tabs,.workspace.settings-mode>.toolbar,.workspace.settings-mode .notice{display:none}
 .index-settings{max-width:820px;margin:0 auto}
+.settings-back{display:inline-flex;align-items:center;gap:6px;border:0;padding:6px 2px;margin-bottom:14px;font-size:13px;color:var(--muted);background:transparent}
+.settings-back:hover{color:var(--accent);background:transparent}
 .index-settings>p{margin:8px 0 22px;color:var(--muted)}
 .index-settings .tools-panel{margin:12px 0}
 .index-heading{display:flex;align-items:baseline;justify-content:space-between;gap:12px;flex-wrap:wrap}
@@ -228,7 +242,14 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
 <body>
 <header>
   <div class="brand"><div class="brand-mark" aria-hidden="true"><svg width="25" height="25" viewBox="0 0 25 25" fill="none"><path d="M6 6L19 9L10 20L6 6M6 6L10 20" stroke="currentColor" stroke-width="1.4"/><circle cx="6" cy="6" r="3.5" fill="currentColor"/><circle cx="19" cy="9" r="3" fill="currentColor"/><circle cx="10" cy="20" r="3" fill="currentColor"/></svg></div><div><h1>Карта знаний</h1><p class="subtitle">Проекты, решения и связи с источниками</p><p class="subtitle" id="workspace-name" aria-live="polite">Workspace: …</p></div></div>
-  <div class="header-actions"><div class="timestamp" id="updated-at">Данные ещё не загружены</div><button type="button" id="refresh">↻ Обновить</button></div>
+  <div class="header-actions">
+    <div class="timestamp" id="updated-at">Данные ещё не загружены</div>
+    <button type="button" id="refresh">↻ Обновить</button>
+    <a class="settings-link" id="settings-link" href="#settings" aria-label="Настройки" title="Настройки" aria-controls="settings-panel">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9.5 3-.5 2a8 8 0 0 0-2 1.2l-2-.6-2 3.5 1.5 1.4a8 8 0 0 0 0 3L3 14.9l2 3.5 2-.6A8 8 0 0 0 9 19l.5 2h5l.5-2a8 8 0 0 0 2-1.2l2 .6 2-3.5-1.5-1.4a8 8 0 0 0 0-3L21 9.1l-2-3.5-2 .6A8 8 0 0 0 15 5l-.5-2z"/><circle cx="12" cy="12" r="3"/></svg>
+      <span>Настройки</span>
+    </a>
+  </div>
 </header>
 <div class="shell"><div class="workspace">
   <div class="mode-tabs" role="tablist" aria-label="Представление знаний">
@@ -237,7 +258,6 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
     <button class="mode-tab" id="tools-tab" type="button" role="tab" aria-selected="false" aria-controls="tool-catalog" tabindex="-1">Инструменты</button>
     <button class="mode-tab" id="rules-tab" type="button" role="tab" aria-selected="false" aria-controls="rules-panel" tabindex="-1">Правила</button>
     <button class="mode-tab" id="agents-tab" type="button" role="tab" aria-selected="false" aria-controls="agents-panel" tabindex="-1">Агенты</button>
-    <button class="mode-tab" id="settings-tab" type="button" role="tab" aria-selected="false" aria-controls="settings-panel" tabindex="-1">Настройки</button>
   </div>
   <div class="toolbar">
     <div class="field search-wrap"><label class="field-label" id="search-label" for="search">Найти в памяти</label><div class="input-wrap"><svg width="17" height="17" viewBox="0 0 20 20" aria-hidden="true"><circle cx="8" cy="8" r="5.5" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M12 12L17 17" stroke="currentColor" stroke-width="1.6"/></svg><input id="search" type="search" placeholder="Проект, задача, решение, тег…" autocomplete="off" aria-controls="search-results" aria-expanded="false"></div><div class="results" id="search-results" hidden aria-label="Результаты поиска"></div></div>
@@ -264,9 +284,10 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
     <section class="tools" id="tool-catalog" role="tabpanel" aria-labelledby="tools-tab" hidden><div class="tools-inner" id="tools-content"></div></section>
     <section class="tools rules" id="rules-panel" role="tabpanel" aria-labelledby="rules-tab" hidden><div class="tools-inner" id="rules-content"></div></section>
     <section class="tools rules agents" id="agents-panel" role="tabpanel" aria-labelledby="agents-tab" hidden><div class="tools-inner" id="agents-content"></div></section>
-    <section class="tools" id="settings-panel" role="tabpanel" aria-labelledby="settings-tab" hidden>
+    <section class="tools" id="settings-panel" aria-labelledby="settings-heading" hidden>
       <div class="index-settings">
-        <h2>Индексы поиска</h2>
+        <button type="button" class="settings-back" id="settings-back"><span aria-hidden="true">←</span> <span id="settings-back-label">К карте</span></button>
+        <h2 id="settings-heading" tabindex="-1">Индексы поиска</h2>
         <p>Обычный поиск работает сразу. Дополнительные индексы настраиваются отдельно для каждого workspace.</p>
         <div id="index-status" aria-live="polite"></div>
         <a href="/guides/search-indexes">Как включить и обновить индексы поиска →</a>
@@ -785,10 +806,10 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
     else if(location.hash==='#rules'){if(state.mode!=='rules')setMode('rules',false);}
     else if(location.hash==='#agents'){if(state.mode!=='agents')setMode('agents',false);}
     else if(location.hash==='#settings'){if(state.mode!=='settings')setMode('settings',false);}
-    else if(['tools','rules','agents','settings'].includes(state.mode)&&['#map','#encyclopedia',''].includes(location.hash))setMode(location.hash==='#encyclopedia'?'encyclopedia':'map',false);
+    else if(['#map','#encyclopedia',''].includes(location.hash))setMode(location.hash==='#encyclopedia'?'encyclopedia':'map',false);
   }
   function setMode(mode,updateLocation=true){
-    if(!viewModes.includes(mode)||mode===state.mode)return;
+    if(mode===state.mode||(mode!=='settings'&&!viewModes.includes(mode)))return;
     rulesState.outcome='';
     const queryKey={map:'mapQuery',encyclopedia:'conceptQuery',tools:'toolQuery',rules:'ruleQuery',agents:'agentQuery'};
     if(queryKey[state.mode])state[queryKey[state.mode]]=$('search').value;
@@ -798,15 +819,22 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
     $('search-label').textContent=agents?'Найти агента':rules?'Найти правило':tools?'Найти инструмент':encyclopedia?'Найти понятие':'Найти в памяти';$('project-label').textContent=rules?'Область':tools?'Применялся в проекте':encyclopedia?'Область применения':'Вокруг проекта';
     $('search').placeholder=agents?'Имя, ID или папка…':rules?'ID, текст или скилл…':tools?'Название, назначение, тема…':encyclopedia?'Термин, синоним, определение…':'Проект, задача, решение, тег…';$('search').value=state[queryKey[mode]]||'';
     $('view-hint').textContent=agents?'Агент → источники скиллов → правила':rules?'Агенты загружают правила в начале чата и после сжатия контекста':tools?'Инструмент → проект → задачи':encyclopedia?'Выберите определение, чтобы открыть полную карточку':'Перетаскивайте карту и узлы · колесо — масштаб';$('data-note').textContent=agents?agentsNote():rules?rulesNote():state.dataNote||'Локальная память · только чтение';renderProjectOptions();
-    if(settings){closeToolRecord();loadIndexes();if(updateLocation&&location.hash!=='#settings')history.pushState(null,'','#settings');}
+    if(settings){
+      closeToolRecord();
+      if(updateLocation)history.pushState({fromRichiView:true},'','#settings');
+      $('settings-link').setAttribute('aria-current','page');
+      $('settings-back-label').textContent=history.state?.fromRichiView?'Назад':'К карте';
+      loadIndexes();
+    }
     else if(tools){closeToolRecord();renderTools();if((!state.toolsData||state.toolsFlags!==toolsFilterKey())&&(!state.toolsLoading||state.toolsRequestedFlags!==toolsFilterKey()))loadTools();ensureToolDetail();if(updateLocation)writeToolsLocation();}
     else if(rules){closeToolRecord();rulesState.query=$('search').value;renderRules();if(!rulesState.loading)loadRules();if(updateLocation&&location.hash!=='#rules')history.pushState(null,'','#rules');}
     else if(agents){closeToolRecord();agentsState.query=$('search').value;renderAgents();if(!agentsState.loading)loadAgents();if(!rulesState.data&&!rulesState.loading)loadRules();if(updateLocation&&location.hash!=='#agents')history.pushState(null,'','#agents');}
     else{
-      if(updateLocation&&(location.hash.startsWith('#tools')||['#rules','#agents','#settings'].includes(location.hash)))history.pushState(null,'','#'+mode);
+      if(updateLocation&&location.hash!=='#'+mode)history.pushState(null,'','#'+mode);
       if(encyclopedia){renderEncyclopedia();if(state.selection?.type==='node'&&kindFor(state.nodeMap.get(state.selection.id))==='concept')renderNodeDetail(state.nodeMap.get(state.selection.id));else{state.selection=null;showIntro();}}
       else{renderGraph(true);if(state.selection?.type==='node')renderNodeDetail(state.nodeMap.get(state.selection.id));else if(state.selection?.type==='edge')renderEdgeDetail(state.edgeMap.get(state.selection.id));else showIntro();}
     }
+    if(!settings)$('settings-link').removeAttribute('aria-current');
     announce(settings?'Настройки поиска':agents?'Агенты и их скиллы':rules?'Правила агентов':tools?'Каталог инструментов':encyclopedia?'Энциклопедия понятий':'Карта знаний');
   }
 
@@ -844,7 +872,7 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
   $('close-details').addEventListener('click',()=>{if(state.mode==='tools'){closeToolRecord();$('tools-content').querySelector('.tool-detail-heading')?.focus({preventScroll:true});return;}state.sidebarOpen=false;$('main').classList.add('sidebar-closed');$('open-details').hidden=false;});$('open-details').addEventListener('click',openSidebar);
   let resizeTimer;new ResizeObserver(()=>{clearTimeout(resizeTimer);resizeTimer=setTimeout(()=>{if(state.loaded)fitGraph();},80);}).observe($('canvas'));
   // Standing rules (richi rules): the user's instructions agents load at the start of a chat.
-  const viewModes=['map','encyclopedia','tools','rules','agents','settings'];
+  const viewModes=['map','encyclopedia','tools','rules','agents'];
   let readingIndexes=false;
   function indexCard(title,status,detail){
     const card=make('article','tools-panel'),heading=make('div','index-heading');
@@ -1865,6 +1893,16 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
     if(selected)layout.append(renderAgentDetail(selected));
     root.append(layout);
   }
+  $('settings-link').addEventListener('click',event=>{
+    if(event.button!==0||event.ctrlKey||event.metaKey||event.shiftKey||event.altKey)return;
+    event.preventDefault();
+    setMode('settings');
+    $('settings-heading').focus();
+  });
+  $('settings-back').addEventListener('click',()=>{
+    if(history.state?.fromRichiView)history.back();else setMode('map');
+    $('settings-link').focus();
+  });
   for(const mode of viewModes){const tab=$(mode+'-tab');tab.addEventListener('click',()=>setMode(mode));tab.addEventListener('keydown',event=>{
     if(!['ArrowLeft','ArrowRight','Home','End'].includes(event.key))return;event.preventDefault();const index=viewModes.indexOf(mode),next=event.key==='Home'?0:event.key==='End'?viewModes.length-1:(index+(event.key==='ArrowLeft'?-1:1)+viewModes.length)%viewModes.length;setMode(viewModes[next]);$(viewModes[next]+'-tab').focus();
   });}
