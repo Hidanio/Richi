@@ -79,12 +79,18 @@ def observe(database, python, case, catalog, command, budget, *, compact_json=Fa
         raise ValueError("Expected compact JSON output for " + case["id"])
     cards = response["results"]
     refs = [card["ref"] for card in cards]
-    if len(raw) > budget or response["budget"]["output_chars"] != len(raw):
-        raise ValueError("Incorrect serialized output budget for " + case["id"])
+    output_chars = len(raw)
+    if output_chars > budget:
+        raise ValueError("Serialized output exceeds budget for " + case["id"])
+    declared_chars = response["budget"]["output_chars"]
+    if type(declared_chars) is not int:
+        raise ValueError("Expected an integer budget.output_chars for " + case["id"])
     if len(refs) != len(set(refs)):
         raise ValueError("Duplicate returned ref for " + case["id"])
 
     violations = []
+    if declared_chars != output_chars:
+        violations.append("incorrect declared output_chars")
     if case.get("expected_no_match"):
         if refs or response["no_match"] is not True:
             violations.append("expected explicit no-match and empty results")
@@ -109,7 +115,8 @@ def observe(database, python, case, catalog, command, budget, *, compact_json=Fa
     return {"refs": refs, "width_ok": len(refs) <= width_limit if width_limit is not None else None,
             "retrieval_scores": {card["ref"]: card["retrieval_score"] for card in cards if "retrieval_score" in card},
             "positions": {ref: refs.index(ref) + 1 if ref in refs else None for ref in case.get("expected_refs", [])},
-            "evidence": evidence, "violations": violations, "output_chars": len(raw),
+            "evidence": evidence, "violations": violations, "output_chars": output_chars,
+            "declared_output_chars": declared_chars,
             "no_match": response["no_match"]}
 
 

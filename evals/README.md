@@ -84,7 +84,7 @@ rankings and evidence visibility at the same budget. Moving both required
 records from positions 1 and 2 to 3 and 4 fails that comparison even if their
 evidence stays visible. If the baseline explicitly rejects the flag as unknown,
 the report records the reason and runs the compact checks against the candidate
-alone. Other baseline errors fail the job. The 49 comparisons above use default
+alone. Other errors from this capability check fail the job. The 49 comparisons above use default
 pretty output.
 
 Positive queries contribute to macro Recall@5 (fraction of required refs),
@@ -96,6 +96,11 @@ evidence phrase disappears from its card. The gate also checks the expected
 no-match signal, excluded results, ambiguity, returned states, recheck flags
 and the serialized character budget. Equivalent ordering among equally relevant
 records is accepted. Quality and output size are reported separately.
+
+For each arm, `output_chars` records the measured length including the final newline,
+and `declared_output_chars` records the CLI's integer count. An inaccurate count
+on an otherwise valid response within budget is a per-arm violation. Fixing it
+is reported as a gain. Invalid JSON or output exceeding the budget stops comparison.
 
 The report distinguishes failed candidate requirements from changes since the baseline. An ambiguity, state or no-match violation shared by both builds fails the gate with status `failed` and counts as zero regressions. A new violation also counts as a regression. Bootstrap reports have no paired changes.
 
@@ -279,4 +284,10 @@ fix tests may have passed or skipped before the patch. For `PASS_TO_PASS`,
 the upstream grader accepts a pass after the patch or an unchanged observed
 status, including `FAILED` in both phases or `SKIPPED` in both phases.
 
-Per-arm states distinguish `resolved`, `unresolved`, `invalid_patch` and `evaluation_error`. Optional `--baseline-submissions` and `--richi-submissions` take JSON arrays of submitted IDs to distinguish `missing_grade` from `unsubmitted`. Without that list an absent target has state `unknown`. Pair counts retain the complete manifest denominator.
+When both arms reach a test verdict, strict scoring compares their BEFORE statuses for every named test. A difference leaves each individual verdict intact and makes the pair incomplete. The report lists the affected tests and both statuses in `pair_before_mismatches`.
+
+An explicit `No patch` counts as an invalid submission. The grader also uses `Patch failed` for container and setup failures. Strict scoring reads `INSTANCE_ID/run_instance.log` for the apply exit code and `INSTANCE_ID/test_output.txt` for Git's rejection in the model patch stage. A confirmed rejected hunk or malformed patch counts as `invalid_patch`. Container launch failures with codes 125–127 count as `evaluation_error`. Ambiguous and missing receipts leave the pair incomplete.
+
+A verified Git rejection retains its individual verdict. Its pre-application BEFORE observations must also be complete and comparable for a strict pair involving an attempted patch.
+
+Optional `--baseline-submissions` and `--richi-submissions` take JSON arrays of submitted IDs to distinguish `missing_grade` from `unsubmitted`. Without that list an absent target has state `unknown`. All scored IDs must belong to the frozen roster. The grader's input dataset may include additional targets with no predictions. Pair counts retain the complete manifest denominator.

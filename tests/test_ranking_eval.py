@@ -122,7 +122,8 @@ class RankingReportTests(unittest.TestCase):
                 if old and new:
                     self.assertIn("| — | — | incorrect ambiguity |", rendered)
 
-    def compact_report(self, candidate="ab", baseline="ab", missing_evidence=(), probe_error=None):
+    def compact_report(self, candidate="ab", baseline="ab", missing_evidence=(), probe_error=None,
+                       change_output=None):
         phrase = "Release only after inspection."
         case = {"id": "release", "query": "release", "expected_refs": ["entry:a", "entry:b"],
                 "evidence": {"entry:b": phrase}}
@@ -154,7 +155,10 @@ class RankingReportTests(unittest.TestCase):
                     if size == result["budget"]["output_chars"]:
                         break
                     result["budget"]["output_chars"] = size
-            return subprocess.CompletedProcess(argv, 0, json.dumps(result, separators=(",", ":")) + "\n", "")
+            raw = json.dumps(result, separators=(",", ":")) + "\n"
+            if change_output and "results" in result:
+                raw = change_output(arm, raw)
+            return subprocess.CompletedProcess(argv, 0, raw, "")
 
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -166,6 +170,36 @@ class RankingReportTests(unittest.TestCase):
                                      "--output-dir", str(root / "report")])
             report = json.loads((root / "report/ranking.json").read_text())
             return code, report, (root / "report/ranking.md").read_text()
+
+    def test_declared_length_repair_shared_failure_and_regression(self):
+        violation = "incorrect declared output_chars"
+        for old_offset, new_offset, status in [(-1, 0, "passed"), (-1, 2, "failed"), (0, 2, "regression")]:
+            with self.subTest(status=status):
+                def change_output(arm, raw):
+                    response = json.loads(raw)
+                    response["budget"]["output_chars"] += old_offset if arm == "baseline" else new_offset
+                    return json.dumps(response, separators=(",", ":")) + "\n"
+
+                code, report, markdown = self.compact_report(change_output=change_output)
+                self.assertEqual((code, report["status"]), (int(bool(new_offset)), status))
+                row, = report["cases"]
+                for arm, offset in (("baseline", old_offset), ("candidate", new_offset)):
+                    self.assertEqual(row[arm]["declared_output_chars"], row[arm]["output_chars"] + offset)
+                self.assertEqual(row["gains"], ["fixed: " + violation] if status == "passed" else [])
+                self.assertEqual(row["relative_losses"], [violation] if status == "regression" else [])
+                self.assertEqual(row["acceptance_failures"], [violation] if new_offset else [])
+                self.assertIn(violation, markdown)
+
+    def test_excess_output_and_unreadable_responses_prevent_comparison(self):
+        for raw, message in [
+                ("{", "Expecting"),
+                ('{"results":[],"budget":{"output_chars":"12"}}\n', "Expected an integer"),
+                (json.dumps({"results": [], "budget": {"output_chars": 10}, "padding": "x" * 8000},
+                            separators=(",", ":")) + "\n", "exceeds budget")]:
+            with self.subTest(message=message):
+                code, report, _ = self.compact_report(change_output=lambda arm, text: raw)
+                self.assertEqual((code, report["status"], report["cases"]), (1, "error", []))
+                self.assertIn(message, report["error"])
 
     def test_compact_relative_regression_with_all_refs_and_evidence_visible(self):
         code, report, rendered = self.compact_report(candidate="cdab")

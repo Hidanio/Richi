@@ -75,6 +75,15 @@ class ContextPatchScoresTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             scorer.score(manifest("alpha"), {"baseline": dict(empty, completed_instances=1), "richi": empty}, {})
 
+    def test_full_dataset_can_contain_targets_outside_the_prediction_subset(self):
+        report = dict(official_report(alpha="resolved"), total_instances=2)
+        result = scorer.score(manifest("alpha"), dict.fromkeys(scorer.ARMS, report), {})
+        self.assertEqual((result["targets"], result["pairs"]), (1, {"both_resolved": 1}))
+        for bad in (dict(report, total_instances=0), dict(report, total_instances=True),
+                    official_report(alpha="resolved", elsewhere="unresolved")):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                scorer.score(manifest("alpha"), {"baseline": report, "richi": bad}, {})
+
 
 class TestEvidenceTests(unittest.TestCase):
     def setUp(self):
@@ -104,6 +113,14 @@ class TestEvidenceTests(unittest.TestCase):
 
     def paired(self):
         return scorer.score(self.manifest, self.reports, {}, self.logs)
+
+    def write_apply_failure(self, arm, before, code, output):
+        directory = self.logs[arm] / "alpha"
+        path = self.write_log(arm, before, [])
+        start = path.read_text().split("Tests AFTER model patch")[0]
+        (directory / "run_instance.log").write_text(f"ERROR: Model patch failed to apply (code {code})\n")
+        path.write_text(start + f"Applying model patch\n{'=' * 60}\n{output}\nERROR: Patch failed to apply\n")
+        return path
 
     def test_same_missing_test_in_both_phases_cannot_produce_a_win(self):
         for absent in ("absent", "MISSING", "TIMEOUT", "ERROR"):
@@ -145,16 +162,89 @@ class TestEvidenceTests(unittest.TestCase):
         self.write_log("baseline", self.before, self.after)
         self.assertEqual(self.paired()["pairs"], {"incomplete": 1})  # Another arm's log
 
-    def test_missing_receipts_leave_invalid_patch_and_infrastructure_labels_intact(self):
-        for arm in self.logs:
-            (self.logs[arm] / "alpha" / "test_output.txt").unlink()
+    def test_incompatible_starts_are_incomplete_in_either_direction(self):
+        stable = "stable[one: two]"
+        final = [self.after[0], (stable, "FAILED")]
+        for winner in scorer.ARMS:
+            for arm in scorer.ARMS:
+                wins = arm == winner
+                self.reports[arm] = official_report(alpha="resolved" if wins else "unresolved")
+                self.reports[arm]["alpha"]["tests_status"] = {
+                    "FAIL_TO_PASS": {"success": ["example"], "failure": []},
+                    "PASS_TO_PASS": {"success": [stable] if wins else [], "failure": [] if wins else [stable]}}
+                self.write_log(arm, [self.before[0], (stable, "FAILED" if wins else "PASSED")], final)
+            result = self.paired()
+            self.assertEqual(result["pairs"], {"incomplete": 1})
+            self.assertEqual(result["cases"]["alpha"][winner], "resolved")
+            self.assertEqual(result["pair_before_mismatches"], {"alpha": {stable: {
+                arm: "FAILED" if arm == winner else "PASSED" for arm in scorer.ARMS}}})
+
+    def test_fix_test_start_differences_also_exclude_a_pair_with_matching_verdicts(self):
+        self.manifest["expected_tests"]["alpha"]["FAIL_TO_PASS"].append("another")
+        for arm in scorer.ARMS:
+            self.reports[arm]["alpha"]["tests_status"]["FAIL_TO_PASS"]["success"].append("another")
+            self.write_log(arm, self.before + [("another", "PASSED" if arm == "baseline" else "SKIPPED")],
+                           self.after + [("another", "PASSED")])
+        result = self.paired()
+        self.assertEqual(result["pairs"], {"incomplete": 1})
+        self.assertEqual(result["pair_before_mismatches"]["alpha"]["another"],
+                         {"baseline": "PASSED", "richi": "SKIPPED"})
+
+    def test_strict_patch_rejections_require_model_application_receipts(self):
+        directory = self.logs["baseline"] / "alpha"
+        self.reports["baseline"] = official_report(alpha="unresolved")
+        self.reports["baseline"]["alpha"].update(error="Patch failed", patch_applied=False)
+        self.assertEqual(self.paired()["pairs"], {"incomplete": 1})  # Missing run log
+        apply = "ENSURE_PATCH_STAGE=reset_before_model\nENSURE_PATCH_STAGE=apply_model_patch\n"
+        rejection = "error: module.py: patch does not apply"
+        for code, output, state in [
+            (125, "docker: Cannot connect to the Docker daemon.", "evaluation_error"),
+            (125, rejection, "evaluation_error"),
+            (1, "Unknown error", "inconclusive_tests"),
+            (128, "fatal: unable to create .git/index.lock", "inconclusive_tests"),
+            (1, apply + "ENSURE_PATCH_STAGE=apply_official_test_patch\n" + rejection, "inconclusive_tests"),
+            (1, apply + rejection, "invalid_patch"),
+            (1, rejection, "invalid_patch"),
+            (128, "error: corrupt patch at line 3", "invalid_patch"),
+        ]:
+            with self.subTest(code=code, output=output):
+                self.write_apply_failure("baseline", self.before, code, output)
+                result = self.paired()
+                self.assertEqual(result["cases"]["alpha"]["baseline"], state)
+                self.assertEqual(result["pairs"], {"richi_only" if state == "invalid_patch" else "incomplete": 1})
+        self.reports["baseline"]["alpha"]["error"] = "No patch"
+        (directory / "run_instance.log").unlink()
+        (directory / "test_output.txt").unlink()
+        self.assertEqual(self.paired()["pairs"], {"richi_only": 1})
+        self.reports["baseline"] = official_report(alpha="evaluation_error")
         self.assertEqual(self.paired()["pairs"], {"incomplete": 1})
-        for error in ("No patch", "Patch failed"):
-            self.reports["baseline"] = official_report(alpha="unresolved")
-            self.reports["baseline"]["alpha"].update(error=error, patch_applied=False)
-            self.reports["richi"] = official_report(alpha="evaluation_error")
-            self.assertEqual(self.paired()["cases"]["alpha"], {"baseline": "invalid_patch", "richi": "evaluation_error"})
-            self.assertFalse(self.paired()["test_evidence_issues"])
+
+    def test_verified_rejected_patch_needs_comparable_before_for_a_paired_verdict(self):
+        stable = "stable[one: two]"
+        for rejected, other in (("baseline", "richi"), ("richi", "baseline")):
+            self.reports[other] = official_report(alpha="resolved")
+            self.reports[other]["alpha"]["tests_status"]["PASS_TO_PASS"]["success"] = [stable]
+            self.write_log(other, self.before, self.after)
+            self.reports[rejected] = official_report(alpha="unresolved")
+            self.reports[rejected]["alpha"].update(error="Patch failed", patch_applied=False)
+            for initial, expected in [("PASSED", other + "_only"), ("FAILED", "incomplete"),
+                                      ("MISSING", "incomplete"), ("broken header", "incomplete"),
+                                      ("no BEFORE", "incomplete")]:
+                with self.subTest(rejected=rejected, initial=initial):
+                    path = self.write_apply_failure(rejected, [self.before[0], (stable, initial)], 1,
+                                                    "error: module.py: patch does not apply")
+                    if initial == "broken header":
+                        path.write_text(path.read_text().replace("Collected 2 test(s)", "Collected 3 test(s)"))
+                    elif initial == "no BEFORE":
+                        path.write_text("Applying model patch" + path.read_text().split("Applying model patch")[1])
+                    result = self.paired()
+                    self.assertEqual(result["cases"]["alpha"], {other: "resolved", rejected: "invalid_patch"})
+                    self.assertEqual(result["pairs"], {expected: 1})
+                    if initial == "FAILED":
+                        self.assertEqual(result["pair_before_mismatches"]["alpha"][stable],
+                                         {rejected: "FAILED", other: "PASSED"})
+                    elif expected == "incomplete":
+                        self.assertIn(rejected, result["test_evidence_issues"]["alpha"])
 
     def test_cli_uses_frozen_manifest_and_rejects_ambiguous_ids(self):
         args = [sys.executable, str(SCRIPT), str(self.root / "manifest.json")]
