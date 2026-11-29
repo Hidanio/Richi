@@ -2,12 +2,11 @@
 
 English | [Русский](SEMANTIC_RECALL_EVAL.ru.md)
 
-This is the measurement that comes before vector search (roadmap R2). It fixes the
-corpus, question classes and metrics, so that every retrieval change is compared
-with the previous one on the same data. It records two lexical states: the
-original recall, and stage 1 (Russian/English stemming plus an IDF coverage gate
-with labelled weak candidates). No embedding model, provider or vector index
-exists in Richi yet.
+This evaluation began before Richi added vector search (roadmap R2). Each paired
+comparison uses the same corpus and questions for both retrieval modes. The first two measurements
+used lexical retrieval alone. Stage 1 added Russian and English stemming and an
+IDF coverage gate with labelled weak candidates. Later stages in this report
+evaluate the optional local embedding model and vector index on the same tasks.
 
 ## Corpus
 
