@@ -1,10 +1,12 @@
 """Explicit configuration must survive both detached map and graph workers."""
 from contextlib import closing, redirect_stdout
 import http.client
+import html
 import io
 import json
 import os
 from pathlib import Path
+import shlex
 import sqlite3
 import subprocess
 import sys
@@ -113,6 +115,23 @@ class MapConfigTests(unittest.TestCase):
                     graph = json.loads(graph_response.read())
                     self.assertEqual(graph_response.status, 200, graph)
                     self.assertEqual([node["id"] for node in graph["nodes"]], ["project:demo"])
+                    for expected in ("absent", "ready"):
+                        connection.request("GET", "/api/search-indexes")
+                        response = connection.getresponse()
+                        indexes = json.loads(response.read())
+                        self.assertEqual(response.status, 200, indexes)
+                        self.assertEqual(indexes["search"]["status"], expected)
+                        self.assertEqual(indexes["semantic"]["status"], "absent")
+                        if expected == "absent":
+                            subprocess.run(command + ["search-index", "build"], env=environment,
+                                           capture_output=True, timeout=15, check=True)
+                    connection.request("GET", "/guides/search-indexes")
+                    response = connection.getresponse()
+                    guide = html.unescape(response.read().decode())
+                    self.assertEqual(response.status, 200)
+                    prefix = shlex.join(["richi", *health["store_arguments"]])
+                    self.assertIn(prefix + " semantic-index build --endpoint", guide)
+                    self.assertIn(prefix + " search-index status", guide)
                 finally:
                     connection.close()
                 self.assertEqual(bad_config.read_text(), "this deliberately is not JSON")

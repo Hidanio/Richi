@@ -23,6 +23,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import re
 import selectors
+import shlex
 import signal
 import socket
 from socketserver import TCPServer
@@ -93,7 +94,7 @@ def handoff_supported():
 # default action of that signal would terminate it.
 CAPABILITIES = (["git_source_viewer", "legacy_git_source_viewer", "standalone_runtime",
                  "runtime_selection", "runtime_reload", "workspace_selection", "tool_catalog", "rules_editor",
-                 "agents_editor"]
+                 "agents_editor", "search_index_status"]
                 + ([maps.HANDOFF_CAPABILITY] if handoff_supported() else []))
 
 
@@ -538,6 +539,34 @@ def _rules_list_worker(database, workspace):
     return 0
 
 
+def _index_status_worker(database):
+    """Read both optional indexes from one snapshot of the map's store."""
+    from . import memory, search_index, semantic_index
+
+    with closing(memory.connect(Path(database), readonly=True)) as conn, memory.transaction(conn, write=False):
+        memory.backend(conn)
+        report = {"search": search_index.status(conn), "semantic": semantic_index.status(conn)}
+    print(json.dumps(report))
+    return 0
+
+
+def _run_index_status(database, runtime, config_file, workspace, config_required):
+    try:
+        process = subprocess.Popen(
+            runtime_command(runtime, ["_index_status", str(database)], action="serve"),
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, pass_fds=lease_fds(),
+            env=worker_environment(config_file, workspace, config_required))
+        status, output, _ = _read_worker_output(process, label="Search index status",
+                                                timeout=GRAPH_WORKER_TIMEOUT, maximum=65536)
+        if not status:
+            return 200, output
+    except (TimeoutError, subprocess.TimeoutExpired):
+        return 503, {"error": "Reading index status timed out", "code": "timeout"}
+    except (OSError, ValueError):
+        pass
+    return 503, {"error": "Could not read index status", "code": "unavailable"}
+
+
 def _run_rules_request(database, operation, runtime, config_file=None, workspace=None, config_required=False,
                        stdin=None):
     """Run a rules command for the map; its answer, or its error with a matching HTTP status."""
@@ -616,6 +645,7 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
     capabilities = list(CAPABILITIES) if capabilities is None else capabilities
     export_lock = threading.Lock()
     tools_lock = threading.Lock()
+    index_lock = threading.Lock()
     git_lock = threading.Lock()
     # Readings take turns among themselves and changes among themselves. Any client of the port
     # may read, so a change, which only the user's page makes, never waits behind readings.
@@ -713,6 +743,23 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
                     return self.send_data(503, {"error": "map.html is unavailable"})
             if url.path == "/favicon.ico":
                 return self.send_data(204, b"", "image/x-icon")
+            if url.path == "/guides/search-indexes" and not url.query:
+                from html import escape
+                try:
+                    guide = (BASE / "search-guide.html").read_text(encoding="utf-8")
+                except OSError:
+                    return self.send_data(503, {"error": "Search guide is unavailable"})
+                command = escape(shlex.join(["richi", *store]))
+                return self.send_data(200, guide.replace("{{richi}}", command).encode("utf-8"),
+                                      "text/html; charset=utf-8")
+            if url.path == "/api/search-indexes" and not url.query:
+                if not index_lock.acquire(blocking=False):
+                    return self.send_data(503, {"error": "Index status is being read", "code": "busy"})
+                try:
+                    status, payload = _run_index_status(database, runtime, config_file, workspace, config_required)
+                    return self.send_data(status, payload)
+                finally:
+                    index_lock.release()
             if url.path == "/api/health" and not url.query:
                 return self.send_data(200, {"application": "project-memory-map", "database": str(database),
                                             "api_version": API_VERSION, "capabilities": list(capabilities),
@@ -1340,6 +1387,8 @@ def _main(argv=None):
 
 def main(argv=None):
     try:
+        if argv and argv[0] == "_index_status" and len(argv) == 2:
+            return _index_status_worker(argv[1])
         if argv and argv[0] == "_rules_list" and len(argv) == 3:
             return _rules_list_worker(argv[1], argv[2] or None)
         return _main(argv) or 0

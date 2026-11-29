@@ -144,6 +144,7 @@ shared repositories and settings.
   short `discover` cards and complete records through `fetch`.
 - [Metadata without loading cards](skills/richi/references/QUERY_TOOLS.md):
   `query count`, `exists`, `facets`, `select`; operation catalog: `capabilities list`.
+- [Search index setup](skills/richi/references/SEMANTIC.md#opting-in). Open Settings in the map to check this workspace’s exact-search and semantic indexes and read the offline setup guide.
 - [Composed filters and indexed search](skills/richi/references/FILTERS.md):
   strict `--where` filters and explicit construction of a derived index.
 - [Token and context measurements](docs/AGENT_WORKFLOW_EVAL.md): comparing built-in

@@ -12,9 +12,28 @@ optional semantic index compares meaning instead. It does two things:
 
 ## Opting in
 
+In the knowledge map, open **Настройки** (Settings) to inspect the two optional
+indexes for the workspace shown in the header. The exact-search index speeds up
+lookups and filters without a model. Ordinary text search works before either
+index is built.
+
+```sh
+richi search-index status
+richi search-index build
+```
+
+The map links to an offline setup guide with terminal commands scoped to its
+own store. Refresh the settings after a build. The semantic status reports how
+many cards have current vectors. It describes stored data even if the local
+model server is stopped.
+
 The index is off until a workspace builds it explicitly. It needs a local
 OpenAI-compatible embeddings endpoint, such as LM Studio, Ollama or a llama.cpp
-server, with an embedding model loaded:
+server, with an embedding model loaded.
+
+Download an embedding model in your local server, load it, and start its API.
+Replace the example URL and model identifier below with the values shown by
+the server. Keep it running during indexing and semantic queries.
 
 ```sh
 richi semantic-index build --endpoint http://127.0.0.1:1234/v1 --model text-embedding-bge-m3

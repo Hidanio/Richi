@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Как настроить индексы поиска · Richi</title>
+  <style>
+    :root{color-scheme:light dark;font:16px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;color:#182334;background:#f3f5f8}
+    main{max-width:46rem;margin:auto;padding:2rem clamp(1rem,4vw,3rem) 4rem;background:#fff}
+    h1,h2{line-height:1.2}h1{margin:1.5rem 0 .75rem}h2{margin:2rem 0 .5rem;font-size:1.25rem}
+    a{color:#3455bd}pre{padding:.8rem 1rem;background:#f3f5f8;border-radius:.5rem;white-space:pre-wrap;overflow-wrap:anywhere}
+    code{font-size:.89em}li+li{margin-top:.4rem}
+    @media(prefers-color-scheme:dark){:root,pre{background:#101722;color:#e3e9f3}main{background:#182130}a{color:#a5b7ff}}
+  </style>
+</head>
+<body><main>
+  <a href="/#settings">← Настройки поиска</a>
+  <h1>Как настроить индексы поиска</h1>
+  <p>Для обычного поиска по тексту, названиям и идентификаторам достаточно установить Richi. Оба индекса ниже дополнительные. Примеры команд уже указывают на хранилище этой карты. Выполняйте их в терминале.</p>
+  <h2>Ускорить точный поиск без модели</h2>
+  <p>Индекс точного поиска помогает при запросах по ключам задач, алиасам и фильтрам. Сначала можно посмотреть его состояние, затем при необходимости построить.</p>
+  <pre><code>{{richi}} search-index status
+{{richi}} search-index build</code></pre>
+  <p>При статусе «Построен не полностью» или «Нужно перестроить» повторите сборку. Записи, для которых нет актуальных ключей, Richi читает напрямую. Крупные записи могут оставаться на прямом чтении и после сборки.</p>
+  <h2>Включить поиск по смыслу</h2>
+  <ol>
+    <li>Загрузите модель эмбеддингов, например BGE-M3, в локальный сервер моделей. Подойдёт сервер с OpenAI-совместимым методом <code>/v1/embeddings</code>, например LM Studio или llama.cpp.</li>
+    <li>Загрузите модель в память сервера и включите локальный API. Скопируйте из сервера адрес с <code>/v1</code> и идентификатор загруженной модели. Richi принимает локальные адреса, включая <code>127.0.0.1</code> и <code>localhost</code>.</li>
+    <li>Убедитесь, что в workspace есть хотя бы одна карточка. Подставьте адрес и идентификатор модели в команду первой сборки. В примере сервер слушает порт 1234.</li>
+  </ol>
+  <pre><code>{{richi}} semantic-index build --endpoint http://127.0.0.1:1234/v1 --model text-embedding-bge-m3</code></pre>
+  <p>После сборки откройте «Настройки» и нажмите «Обновить» или проверьте состояние в терминале. При обычном запросе Richi сам использует готовый индекс.</p>
+  <pre><code>{{richi}} semantic-index status
+{{richi}} recall "Почему мы выбрали локальный кеш?"</code></pre>
+  <h2>Когда обновлять</h2>
+  <p>После добавления или редактирования карточек и вопросов запустите команду ниже. Richi помнит модель и адрес и вычислит недостающие векторы. Для сборки и для поиска по смыслу сервер модели должен работать.</p>
+  <pre><code>{{richi}} semantic-index build</code></pre>
+  <p>Состояние «Построен» описывает сохранённый индекс. Доступность сервера проверяется при поиске. Если сервер выключен, остаётся поиск по тексту. Если Richi сообщает о несовместимой версии индекса, запустите полную пересборку. Для смены модели также укажите её новый идентификатор.</p>
+  <pre><code>{{richi}} semantic-index build --rebuild --endpoint http://127.0.0.1:1234/v1 --model text-embedding-bge-m3</code></pre>
+  <p>Для одного запроса можно явно выбрать обычный поиск. Дополнительная модель повторного ранжирования нужна только при использовании <code>--read-order</code>.</p>
+  <pre><code>{{richi}} recall "Почему мы выбрали локальный кеш?" --no-semantic</code></pre>
+</main></body>
+</html>

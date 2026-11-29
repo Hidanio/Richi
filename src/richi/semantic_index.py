@@ -226,12 +226,17 @@ def _questions(conn):
 
 def _question_counts(conn, current, records):
     """(cards with questions, questions, questions without a current vector)."""
+    if current is None:
+        if not _table_exists(conn, QUESTIONS):
+            return 0, 0, 0
+        cards, total = conn.execute("SELECT count(DISTINCT ref), count(*) FROM " + QUESTIONS).fetchone()
+        return cards, total, total
     stored = _questions(conn)
     pending = 0
     for ref, rows in stored.items():
         title = records.get(ref, {}).get("title")
         for _, text, digest, blob in rows:
-            fresh = (current is not None and title is not None and blob is not None and
+            fresh = (title is not None and blob is not None and
                      digest == question_hash(current["template"], current["model"], title, text))
             pending += not fresh
     return len(stored), sum(len(rows) for rows in stored.values()), pending
@@ -240,7 +245,7 @@ def _question_counts(conn, current, records):
 def status(conn):
     """Coverage report; never creates or repairs anything."""
     current = settings(conn)
-    records = _records(conn)
+    records = _records(conn) if current is not None else {}
     cards, questions, pending = _question_counts(conn, current, records)
     hints = {"cards_with_questions": cards, "questions": questions, "questions_without_vector": pending}
     if current is None:
