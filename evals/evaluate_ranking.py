@@ -35,7 +35,8 @@ def cli(database, *args, payload=None, timeout=30, python=sys.executable):
     home = database.parent / "home"
     env = {key: value for key, value in os.environ.items()
            if not key.startswith(("RICHI_", "PYTHON")) and key not in
-           {"CODEX_THREAD_ID", "CURSOR_AGENT", "CLAUDECODE", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "ZDOTDIR"}}
+           {"CODEX_THREAD_ID", "CURSOR_AGENT", "CLAUDECODE", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "ZDOTDIR",
+            "ANTIGRAVITY_AGENT", "ANTIGRAVITY_CONVERSATION_ID", "ANTIGRAVITY_APP_DATA_DIR"}}
     env.update(HOME=str(home), XDG_CONFIG_HOME=str(home / ".config"),
                XDG_DATA_HOME=str(home / ".local" / "share"))
     result = subprocess.run(
