@@ -191,6 +191,29 @@ class SemanticIndexTests(unittest.TestCase):
         self.assertGreater(one["selection"]["read_order"]["scored"], 1)
         self.assertFalse(one["results"])
 
+    def test_minimum_budget_fallback_counts_all_omitted_leads_and_passages(self):
+        project_ids = ["p" * 199 + str(i) for i in range(8)]
+        self.put("project", [{"id": p, "name": p, "source": "fixture"} for p in project_ids], action="upsert")
+        self.put("entry", self.entry("q" * 200, title="Quasar", project_ids=project_ids,
+                                     sources=[{"reference": "https://example.test/" + "r" * 8000}]))
+        self.build()
+        for command, options in (("recall", ["--read-order", self.endpoint]), ("discover", [])):
+            with self.subTest(command=command):
+                args = (command, "quasar", *options)
+                full = self.cli(*args, "--max-chars", "100000")
+                raw = self.process(*args, "--max-chars", "2000").stdout
+                small = json.loads(raw)
+                budget = small["budget"]
+                self.assertEqual(budget["output_chars"], len(raw))
+                self.assertLessEqual(len(raw), 2000)
+                self.assertFalse(small["no_match"])
+                self.assertEqual(small["results"], [])
+                self.assertGreater(len(full["candidates"]), 0)
+                self.assertEqual(budget["omitted_candidates"], len(full["candidates"]))
+                if command == "recall":
+                    self.assertEqual(budget["omitted_read_order"], len(full["read_order"]))
+                    self.assertEqual(budget["omitted_passages"], 1)
+
     def test_read_order_protected_and_unavailable_paths(self):
         q = "how often do we retry?"
         self.assertEqual(self.recall(q, read_order=self.endpoint)["selection"]["read_order"]["status"],

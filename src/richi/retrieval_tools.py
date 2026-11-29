@@ -137,6 +137,8 @@ def discover(conn, args, api):
                 "read_more": [_pointer(results[0]["ref"])] if selected_count else [],
                 "budget": {"max_chars": args.max_chars, "output_chars": 0,
                            "omitted_results": response["candidate_count"], "omitted_edges": edge_count}}
+    for tier, count in tier_counts.items():
+        fallback["budget"]["omitted_" + tier] = count
     if response.get("selection", {}).get("filter_applied"):
         fallback["selection"] = {"filter_applied": True}
     if response.get("coverage_note"):

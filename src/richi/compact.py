@@ -229,9 +229,13 @@ def fit_response(response, maximum):
                         "omitted_results": original_omitted + original_results, "omitted_edges": original_edges}}
     if response.get("selection", {}).get("filter_applied"):
         value["selection"] = {"filter_applied": True}
+    for tier, count in original_tiers.items():
+        value["budget"]["omitted_" + tier] = count
     if response.get("selection", {}).get("read_order"):
         value.setdefault("selection", {})["read_order"] = {"status": "omitted_for_budget"}
-        value["budget"]["omitted_read_order"] = original_tiers.get("read_order", 0)
+        value["budget"].setdefault("omitted_read_order", 0)
+        if response.get("read_order"):
+            value["budget"]["omitted_passages"] = len(response["read_order"][0]["passages"])
     if original_entry:
         value["entry"] = None
         value["entry_omitted"] = True
