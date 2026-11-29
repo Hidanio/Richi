@@ -34,7 +34,7 @@ GROUPS = (
     ("code evidence (Git)", ("sources",)),
     ("projects, workspaces and chats", ("project", "workspace", "use", "chat", "rules", "skill-sources")),
     ("configuration and updates", ("config", "update")),
-    ("maintenance", ("check", "backup", "storage", "search-index", "migrate")),
+    ("maintenance", ("check", "backup", "storage", "search-index", "semantic-index", "migrate")),
     ("help", ("help", "capabilities")),
 )
 
@@ -255,15 +255,22 @@ DETAILS = {
         see=("workspace create", "check", "migrate"), guide="CLI.md"),
     "recall": dict(about="""
         Searches IDs, titles, summaries, issue keys, tags and aliases of entries and
-        entities, then adds one hop of explicit graph links. Matching is lexical:
-        try other words or the other language when a paraphrase misses. --project
+        entities, then adds one hop of explicit graph links. With a local semantic
+        index, meaning also contributes to the order of results. Repeat --also
+        up to three times for key terms, a translation or a paraphrase. Extra
+        matches appear under candidates. Read a candidate before citing it. --project
         boosts that project without hiding others; use --where for a strict scope.
+        --read-order takes the base URL of a local reranker. With a semantic index,
+        it scores up to eight sources and returns a reading order with passages
+        from the first card. Check each passage for support before answering.
 
         The JSON response fits --max-chars and contains excerpts. Check
         is_excerpt, truncated and sources_omitted, and follow read_more for whole
         records before relying on details. No match does not prove that work
         never happened.""",
         examples=(("Ask within a project", 'richi recall "why did we choose a local cache" --project service-example'),
+                  ("Try two wordings in one call", 'richi recall "how long are backups kept?" --also "backup retention"'),
+                  ("Read the closest sources first", 'richi recall "backup retention" --read-order http://127.0.0.1:1234/v1'),
                   ("Only decisions and experiments",
                    "richi recall \"connection pool\" --where \"kind IN ('decision', 'experiment')\""),
                   ("Why is a known record not found?", 'richi recall "cache" --expect entry:decision:local-cache')),
@@ -285,6 +292,7 @@ DETAILS = {
         excerpt, no sources), so many candidates fit a small budget. Cards are
         routing hints, not evidence: read the chosen records with fetch.""",
         examples=(("", 'richi discover "pool sizing" --project service-example'),
+                  ("Try a translation", 'richi discover "срок хранения копий" --also "backup retention"'),
                   ("Then read the chosen ones",
                    "richi fetch --ref entry:experiment:pool-sizing --ref entity:concept:connection-pool")),
         see=("fetch", "recall", "filters")),
@@ -738,6 +746,30 @@ DETAILS = {
         Without --apply it only shows the maintenance plan. --apply writes to the
         whole workspace after a verified backup.""",
         examples=(("Preview", "richi storage optimize"), ("Apply after reading the preview", "richi storage optimize --apply"))),
+    "semantic-index": dict(about="""
+        Manage the optional workspace index of card fragments and questions.
+        The first build sends titles and text to a local embedding endpoint.""",
+        examples=(("", "richi semantic-index status"),), guide="SEMANTIC.md"),
+    "semantic-index status": dict(examples=(("", "richi semantic-index status"),)),
+    "semantic-index build": dict(about="""
+        Supply the endpoint and model on the first build. Later builds reuse
+        those settings and embed changed fragments and pending questions.""",
+        examples=(("First build", "richi semantic-index build --endpoint http://127.0.0.1:1234/v1 --model bge-m3"),
+                  ("Refresh", "richi semantic-index build"))),
+    "semantic-index questions": dict(about="""
+        Read the questions for a card with --ref, or replace them with --json.
+        Each JSON object has a ref (entry:<id> or entity:<id>) and a questions
+        array of up to eight strings of at most 300 characters each. An empty
+        array clears that card's hints. Use semantic-index build to embed new
+        questions. The hints guide retrieval and are stored separately from
+        the card and its history.""",
+        examples=(("Read a card's questions", "richi semantic-index questions --ref entry:decision:payment-retries"),
+                  ("Load and index questions", ("richi semantic-index questions --json questions.json",
+                                                "richi semantic-index build"))),
+        see=("semantic-index build", "recall")),
+    "semantic-index drop": dict(about="""
+        Remove the vectors and model settings. Stored question texts are kept.""",
+        examples=(("", "richi semantic-index drop"),)),
     "search-index": dict(about="""
         An optional index of lookup keys and filter fields that speeds up recall and
         filters. It is derived data: building it never changes knowledge or

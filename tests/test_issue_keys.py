@@ -274,7 +274,17 @@ class IssueKeyTests(unittest.TestCase):
             self.words(conn, "backup restored", ["task:backup", "restore"])
             self.words(conn, "internal tooling", ["placeholder", "named"])
             # A bare number is never an issue key, or "top 17" and "30 days" would be issues.
-            self.words(conn, "backup 17 30", ["task:backup", "restore", "task:30"])
+            query = "backup 17 30"
+            value = self.ask(conn, query)
+            self.assertEqual(value["selection"]["jira_keys"], [])
+            self.assertNotIn("jira_mode", value["selection"])
+            self.assertEqual(value["selection"]["terms"], ["backup", "17", "30"])
+            # Each card covers only one term. They stay lexical leads below the coverage gate.
+            self.assertTrue(value["no_match"])
+            self.assertEqual(value["results"], [])
+            self.assertEqual(value["selection"]["abstention_reason"], "below_coverage_threshold")
+            self.assertCountEqual([card["ref"] for card in value["weak_candidates"]],
+                                  ["entry:task:backup", "entry:restore", "entry:task:30"])
             self.words(conn, "item 17", ["numbered", "task:30"])
 
         self.each_layout(check, entries, entities)

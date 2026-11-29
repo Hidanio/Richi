@@ -1,12 +1,13 @@
-"""Bounded, explainable recall over existing records; no writes or network calls."""
+"""Bounded, explainable recall over existing records; read-only with an optional local embedding endpoint."""
 
 import bisect
 import functools
 import itertools
 import json
+import math
 import re
 
-from . import compact, measurements
+from . import compact, measurements, stemming
 
 
 STOPWORDS = set("""
@@ -314,6 +315,164 @@ def key_variants(key):
     return (key, compact) if compact != key and canonical_key(compact) == key else (key,)
 
 
+def search_prefixes(term):
+    """Prefixes that admit every record lexical() can match for term.
+
+    The stem admits other word forms (соединениями -> соединен*). English stems
+    may end in an inserted i/e (retry -> retri, hoping -> hope), so the shortlist
+    prefix drops that letter. FTS unicode61 does not fold ё, while normalize()
+    does, so each е position also gets an ё variant.
+    """
+    prefixes = [term]
+    stem = term_stem(term)
+    if stem is not None:
+        prefix = stem[:-1] if term.isascii() and stem[-1] in "ie" else stem
+        if len(prefix) >= stemming.MIN_LENGTH:
+            prefixes.append(prefix)
+        else:
+            # A two-letter prefix such as us* would fill the bounded shortlist
+            # with unrelated words. Spell the short stem and its changed ending.
+            prefixes.extend((stem, prefix + ("y" if stem.endswith("i") else "ing")))
+        if term.isascii():
+            prefixes.extend(word for word, exceptional_stem in stemming.EN_EXCEPTIONS.items()
+                            if exceptional_stem == stem and not any(word.startswith(p) for p in prefixes))
+    spellings = []
+    for prefix in dict.fromkeys(prefixes):
+        positions = [index for index, char in enumerate(prefix) if char == "е"]
+        # Cover every spelling of the first three е's. If there are more,
+        # route by the shared beginning and let lexical() check the whole term.
+        variants = [prefix[:positions[3]] if len(positions) > 3 else prefix]
+        for index in positions[:3]:
+            variants += [word[:index] + "ё" + word[index + 1:] for word in variants]
+        spellings.extend(variants)
+    return list(dict.fromkeys(spellings))
+
+
+def fts_expression(terms):
+    expressions = []
+    for term in terms:
+        # Numbers and technical tokens with digits are whole-token matches in
+        # both the shortlist and the frequency counts for the coverage gate.
+        whole = any(char.isdigit() for char in term)
+        for prefix in search_prefixes(term):
+            suffix = '"' if whole and len(prefix) == len(term) else '"*'
+            expressions.append('"' + prefix.replace('"', '""') + suffix)
+    return " OR ".join(expressions)
+
+
+COVERAGE_THRESHOLD = 0.40
+# Below this many admissible entries IDF is unstable (every word is either in all
+# records or in none), so the gate falls back to counting matched query terms.
+COVERAGE_MIN_ENTRIES = 20
+COVERAGE_EXEMPT = {"decision_card", "measurement", "exact_id", "exact_jira_key", "canonical_issue_record", "exact_alias", "alias_phrase",
+                   "exact_concept_alias"}
+# The whole query names one record, so nothing is searched by meaning.
+EXACT_QUERY_ROUTES = {"exact_id", "exact_alias", "exact_concept_alias"}
+ALSO_LIMIT = 3
+# Unverified leads shown after the results, and how many of each formulation's word matches feed them.
+CANDIDATES = 8
+FORMULATION_MATCHES = 8
+# Reciprocal rank fusion. Measured on real cards: counting meaning twice against
+# each other formulation's word matches put the right card among the leads most often.
+RRF_K = 60
+MEANING_WEIGHT = 2.0
+# A lookup of one or two words keeps the lexical order, where an exact title or
+# alias match leads: so short a text is a poor sample of meaning.
+EVIDENCE_MIN_TERMS = 3
+CANDIDATES_NOTE = ("Unverified leads: similar by meaning or matched by another formulation of the question. They are not answers. "
+                   "The excerpt is the start of the best-matching fragment. Read the full record and confirm that it states "
+                   "the asked detail before relying on it; if none does, report that it is not recorded.")
+
+
+def term_weights(conn, terms, states, has_fts):
+    """BM25-style IDF of each query term over admissible entries; entities are not counted.
+
+    A term no entry contains gets the largest weight, so a card that matches only
+    incidental words of a question about something unrecorded stays below the gate.
+    With FTS this is one aggregate statement, separate from the ranked shortlist.
+    """
+    states_sql = ",".join("?" for _ in states)
+    admissible = "e.knowledge_state IN (" + states_sql + ")"
+    if has_fts:
+        subqueries = ["(SELECT count(*) FROM entries e JOIN entries_fts ON entries_fts.rowid = e.rowid "
+                      "WHERE 1=1 AND entries_fts MATCH ? AND " + admissible + ")" for _ in terms]
+        values = list(states)
+        for term in terms:
+            values += [fts_expression([term])] + states
+        row = conn.execute("SELECT (SELECT count(*) FROM entries e WHERE 1=1 AND " + admissible + "), " +
+                           ", ".join(subqueries), values).fetchone()
+        total, counts = row[0], dict(zip(terms, row[1:]))
+    else:
+        total, counts = 0, dict.fromkeys(terms, 0)
+        for row in conn.execute("SELECT id, title, summary, tags, aliases FROM entries e WHERE 1=1 AND " +
+                                admissible, states):
+            total += 1
+            fields = record_fields(decode(row, ("tags", "aliases")))
+            for term in terms:
+                counts[term] += bool(term_points(term, fields))
+    weights = {term: math.log(1 + (total - count + 0.5) / (count + 0.5)) for term, count in counts.items()}
+    return weights, [term for term in terms if not counts[term]], total
+
+
+def coverage_exempt(item):
+    return any(reason in COVERAGE_EXEMPT or reason.startswith("concept_alias:") for reason in item["reasons"])
+
+
+def coverage_gate(conn, direct, terms, keys, states, has_fts, trace=None):
+    """Split ranked direct candidates into confident and weak by IDF-weighted query coverage.
+
+    Coverage is the share of the query's informative weight that a card matches.
+    Brief matches against structured decisions and measurements have their own
+    evidence checks. Exact IDs, issue keys and curated aliases are exempt; Jira-key queries keep
+    their whole-key guard instead. In a store with fewer than COVERAGE_MIN_ENTRIES
+    entries a card needs two matched terms when the query has three or more.
+    Returns (confident, weak, absent_terms, rule). The rule is absent when
+    every candidate bypasses the gate.
+    """
+    if keys or not terms or all(coverage_exempt(item) for item in direct):
+        return direct, [], [], None
+    weights, absent, entries = term_weights(conn, terms, states, has_fts)
+    total = sum(weights.values())
+    minimum_terms = 2 if len(terms) >= 3 else 1
+    small = entries < COVERAGE_MIN_ENTRIES
+    rule = {"min_matched_terms": minimum_terms} if small else {"threshold": COVERAGE_THRESHOLD}
+    confident, weak = [], []
+    for item in direct:
+        if coverage_exempt(item):
+            confident.append(item)
+            continue
+        fields = item.get("fields") or record_fields(item["record"])
+        matched = [term for term in terms if term_points(term, fields)]
+        value = sum(weights[term] for term in matched) / total if total else 0.0
+        if small:
+            passed = len(matched) >= minimum_terms
+        else:
+            passed = value >= COVERAGE_THRESHOLD
+        if passed:
+            item["reasons"].append("coverage:%.2f" % value)
+            confident.append(item)
+            continue
+        item.update(coverage=value, matched_terms=matched, unmatched_terms=[term for term in terms if term not in matched])
+        weak.append(item)
+        if trace:
+            trace.direct(item["ref"], "coverage_guard")
+    return confident, weak, absent, rule
+
+
+def weak_view(item, rule):
+    """A labelled non-answer: enough to judge relevance, never a result card."""
+    record = item["record"]
+    family = item["ref"].partition(":")[0]
+    view = {"ref": item["ref"], "kind": record.get("kind"), "title": record["title"][:200],
+            "knowledge_state": record.get("knowledge_state"), "coverage": round(item["coverage"], 3),
+            **rule, "matched_terms": [term[:64] for term in item["matched_terms"][:8]],
+            "unmatched_terms": [term[:64] for term in item["unmatched_terms"][:8]],
+            "read_more": {"command": family + " get", "id": record["id"]}}
+    if len(record["title"]) > 200:
+        view["title_truncated"] = True
+    return view
+
+
 def decode(row, arrays=("sources", "tags", "aliases")):
     result = dict(row)
     for field in arrays:
@@ -350,8 +509,16 @@ def matches_term(term, text):
     # A meaningful term must start at a lexical boundary. Prefix matching keeps
     # the same recall affordance as FTS without accepting arbitrary infixes.
     # Terms with digits are whole tokens: 30 must not match ATL-3010 or 300.
-    end = r"(?![^\W_])" if any(char.isdigit() for char in term) else ""
-    return bool(re.search(r"(?<![^\W_])" + re.escape(term) + end, text))
+    # Plain string search: this runs for every term, field and candidate.
+    whole = any(char.isdigit() for char in term)
+    start = text.find(term)
+    while start != -1:
+        if not (start and text[start - 1].isalnum()):
+            end = start + len(term)
+            if not whole or end == len(text) or not text[end].isalnum():
+                return True
+        start = text.find(term, start + 1)
+    return False
 
 
 def technical_subjects(query):
@@ -373,7 +540,8 @@ def matches_subject(record, subjects):
         return True
     texts = [record.get(field, "") for field in ("id", "title", "summary")]
     texts += record.get("aliases", []) + record.get("tags", [])
-    return any(matches_term(subject, normalize(text)) for subject in subjects for text in texts)
+    texts = [normalize(text) for text in texts]
+    return any(matches_term(subject, text) for subject in subjects for text in texts)
 
 
 def short_subjects(query):
@@ -416,6 +584,15 @@ def concept_projects(conn, node_ref):
     return sorted({row[0] for row in rows if json.loads(row[1])})
 
 
+def entity_projects(conn, node_ref, kind, states):
+    if kind == "concept":
+        return concept_projects(conn, node_ref)
+    if kind == "tool":
+        from . import tool_catalog
+        return tool_catalog.project_ids(conn, node_ref, states)
+    return []
+
+
 def project_match_reason(conn, ref, record, states, project):
     if not project:
         return None
@@ -435,7 +612,68 @@ def project_match_reason(conn, ref, record, states, project):
             return "explicit_project_link"
 
 
-def lexical(record, query, terms, keys, family):
+FIELD_POINTS = (("title", 12), ("aliases", 8), ("tags", 6), ("summary", 2), ("identity", 4))
+STEM_WEIGHT = 0.75
+
+
+def word_stems(texts):
+    """Stems of every plain word, including the parts of compounds such as access-токен."""
+    result = set()
+    for text in texts:
+        for token in WORDS.findall(text):
+            for part in re.split(r"[-_.:/]", token):
+                value = stemming.stem(part)
+                if len(value) >= stemming.MIN_LENGTH:
+                    result.add(value)
+    return result
+
+
+def lexical_fields(title, aliases, tags, summary, identity):
+    """Normalized field texts with lazily computed stems, shared by scoring and coverage.
+
+    "points" remembers what each query term scored in this record, so the
+    coverage gate does not match the same term against the same texts again.
+    """
+    texts = {"title": [title], "aliases": aliases, "tags": tags, "summary": [summary], "identity": [identity]}
+    fields = {name: {"texts": values, "stems": None} for name, values in texts.items()}
+    fields["points"] = {}
+    return fields
+
+
+def term_stem(term):
+    """The stem used for equality matching, or None for IDs, numbers and short words."""
+    if not term.isalpha():
+        return None
+    value = stemming.stem(term)
+    return value if len(value) >= stemming.MIN_LENGTH else None
+
+
+def term_points(term, fields):
+    """Prefix match at a word boundary scores fully; an equal stem scores STEM_WEIGHT."""
+    known = fields["points"].get(term)
+    if known is not None:
+        return known
+    stem, points = term_stem(term), 0.0
+    for name, weight in FIELD_POINTS:
+        field = fields[name]
+        if any(matches_term(term, text) for text in field["texts"]):
+            points += weight
+        elif stem is not None:
+            if field["stems"] is None:
+                field["stems"] = word_stems(field["texts"])
+            if stem in field["stems"]:
+                points += weight * STEM_WEIGHT
+    fields["points"][term] = points
+    return points
+
+
+def record_fields(record):
+    return lexical_fields(normalize(record["title"]), [phrase(value) for value in record.get("aliases", [])],
+                          [normalize(value) for value in record.get("tags", [])], normalize(record["summary"]),
+                          normalize(record["id"]))
+
+
+def lexical(record, query, terms, keys, family, fields=None):
     reasons, score = [], 0.0
     if not matches_key(record, keys):
         return score, reasons
@@ -453,10 +691,10 @@ def lexical(record, query, terms, keys, family):
         if canonical_identity:
             score += 150
             reasons.append("canonical_issue_record")
-    title = normalize(record["title"])
-    summary = normalize(record["summary"])
-    aliases = [phrase(value) for value in record.get("aliases", [])]
-    tags = [normalize(value) for value in record.get("tags", [])]
+    if fields is None:
+        fields = record_fields(record)
+    title, summary = fields["title"]["texts"][0], fields["summary"]["texts"][0]
+    aliases = fields["aliases"]["texts"]
     query_phrase = phrase(query)
     exact_aliases = [alias for alias in aliases if alias and alias == query_phrase]
     if exact_aliases:
@@ -478,17 +716,7 @@ def lexical(record, query, terms, keys, family):
         reasons.extend("concept_alias:" + alias[:64] for alias in concept_aliases[:8])
     matched = []
     for term in terms:
-        points = 0
-        if matches_term(term, title):
-            points += 12
-        if any(matches_term(term, alias) for alias in aliases):
-            points += 8
-        if any(matches_term(term, tag) for tag in tags):
-            points += 6
-        if matches_term(term, summary):
-            points += 2
-        if matches_term(term, identity):
-            points += 4
+        points = term_points(term, fields)
         if points:
             score += points
             matched.append(term)
@@ -613,12 +841,9 @@ def candidates(conn, query, terms, keys, states, project, api, trace=None, selec
     fts_truncated = False
     clause, values = selection_filter.sql("entry") if selection_filter else ("1", [])
     if has_fts and (terms or keys):
-        expression = " OR ".join('"' + word.replace('"', '""') + '"*' for word in terms)
+        expression = fts_expression(terms)
         key_expressions = ['"' + variant.replace('"', '""') + '"' for key in keys for variant in key_variants(key)]
         expression = " OR ".join(key_expressions) if keys else expression
-        # A term with a digit matches whole tokens only (matches_term). Without its
-        # prefix star, rows that merely start with it cannot fill the shortlist.
-        expression = re.sub(r'("[^"]*\d[^"]*")\*', r"\1", expression)
 
         def shortlist(columns, limit):
             return conn.execute("""
@@ -657,7 +882,8 @@ def candidates(conn, query, terms, keys, states, project, api, trace=None, selec
         node_ref = "entry:" + record["id"]
         if trace and not probe:
             trace.counts["entries_scored"] += 1
-        score, reasons = lexical(record, query, terms, keys, "entry")
+        fields = record_fields(record)
+        score, reasons = lexical(record, query, terms, keys, "entry", fields)
         rank = fts_ranks.get(record["id"])
         # FTS rank and project proximity can rank evidence, but cannot turn an
         # absent substantive lexical anchor into evidence for the question.
@@ -686,7 +912,7 @@ def candidates(conn, query, terms, keys, states, project, api, trace=None, selec
         if project and project in record["project_ids"]:
             score += 18
             reasons.append("project_match")
-        candidates_by_ref[node_ref] = {"record": record, "ref": node_ref, "score": score, "reasons": reasons}
+        candidates_by_ref[node_ref] = {"record": record, "ref": node_ref, "score": score, "reasons": reasons, "fields": fields}
         if trace:
             trace.direct(node_ref, "candidate")
 
@@ -700,25 +926,21 @@ def candidates(conn, query, terms, keys, states, project, api, trace=None, selec
             node_ref = "entity:" + record["id"]
             if trace:
                 trace.counts["entities_scanned"] += 1
-            score, reasons = lexical(record, query, terms, keys, "entity")
+            fields = record_fields(record)
+            score, reasons = lexical(record, query, terms, keys, "entity", fields)
             rejection = lexical_rejection(record, score, reasons, keys, subjects, symbols)
             if rejection:
                 if trace:
                     trace.direct(node_ref, rejection)
                 continue
-            record.update(project_ids=[], work_state=None)
-            if record["kind"] == "concept":
-                record["project_ids"] = concept_projects(conn, node_ref)
-            elif record["kind"] == "tool":
-                from . import tool_catalog
-                record["project_ids"] = tool_catalog.project_ids(conn, node_ref, states)
+            record.update(project_ids=entity_projects(conn, node_ref, record["kind"], states), work_state=None)
             reason = project_match_reason(conn, node_ref, record, states, project)
             if reason:
                 score += 18
                 reasons.append(reason)
             reasons.append("entity_lexical")
             candidates_by_ref[node_ref] = {"record": record, "ref": node_ref, "score": score, "reasons": reasons,
-                                           "concept_aliases": concept_alias_matches(record, query)}
+                                           "fields": fields, "concept_aliases": concept_alias_matches(record, query)}
             if trace:
                 trace.direct(node_ref, "candidate")
     return candidates_by_ref, fts_truncated, "fts5" if has_fts else "scan", discarded_weak
@@ -733,12 +955,7 @@ def load_node(conn, node_ref, states, api, *, counts_only=False):
         record = decode(row) if row else None
         if record:
             measurements.restore(conn, family, record, counts_only=counts_only)
-            record.update(project_ids=[], work_state=None)
-            if record["kind"] == "concept":
-                record["project_ids"] = concept_projects(conn, node_ref)
-            elif record["kind"] == "tool":
-                from . import tool_catalog
-                record["project_ids"] = tool_catalog.project_ids(conn, node_ref, states)
+            record.update(project_ids=entity_projects(conn, node_ref, record["kind"], states), work_state=None)
     else:
         return None
     return record if record and record["knowledge_state"] in states else None
@@ -841,6 +1058,73 @@ def concept_ambiguity(direct):
             "note": "Several recorded concepts share the queried alias. Project context ranks scopes; it does not establish a single meaning."}
 
 
+def other_formulations(args, api, query):
+    """Extra wordings of the same question given with --also; repeats of the query are dropped."""
+    values = getattr(args, "also", None) or []
+    if len(values) > ALSO_LIMIT:
+        raise api.MemoryError("At most %d --also formulations are allowed" % ALSO_LIMIT)
+    result, seen = [], {normalize(query).strip()}
+    for value in values:
+        text = api.string(value, "also").strip()
+        if len(text) > 2000:
+            raise api.MemoryError("An --also formulation must be at most 2000 characters")
+        if normalize(text) not in seen:
+            seen.add(normalize(text))
+            result.append(text)
+    return result
+
+
+def evidence_order(direct, ranked):
+    """Order the selected lexical cards by words and meaning together.
+
+    Reciprocal rank fusion of the lexical order with the semantic ranking. The
+    set of cards is unchanged: meaning only moves a card the words already found.
+    """
+    nearest = {item["ref"]: index + 1 for index, item in enumerate(ranked)}
+    place = {item["ref"]: index + 1 for index, item in enumerate(direct)}
+
+    def fused(item):
+        near = nearest.get(item["ref"])
+        return 1 / (RRF_K + place[item["ref"]]) + (1 / (RRF_K + near) if near else 0)
+
+    for item in direct:
+        if item["ref"] in nearest:
+            item["reasons"].append("semantic_rank:%d" % nearest[item["ref"]])
+    return sorted(direct, key=lambda item: (-fused(item), place[item["ref"]]))
+
+
+def formulation_matches(conn, text, states, project, api, options):
+    """Confident lexical matches of another formulation of the question, best first."""
+    terms, keys = terms_for(conn, text)
+    by_ref, _, backend, _ = candidates(conn, text, terms, keys, states, project, api, None, **options)
+    direct, _, _, _ = coverage_gate(conn, rank(by_ref.values()), terms, keys, states, backend == "fts5")
+    return direct[:FORMULATION_MATCHES]
+
+
+def fused_leads(conn, sources, shown, limit, states):
+    """Unverified leads from several ranked lists; a card that several lists agree on rises.
+
+    sources: (label, weight, items). Cards already shown as results are skipped
+    after fusion, so a result does not change the order of the rest.
+    """
+    from . import semantic_index
+    score, found, meaning, words = {}, {}, {}, {}
+    for label, weight, rows in sources:
+        for index, item in enumerate(rows):
+            ref = item["ref"]
+            score[ref] = score.get(ref, 0.0) + weight / (RRF_K + index + 1)
+            found.setdefault(ref, []).append(label)
+            (meaning if label == "meaning" else words).setdefault(ref, item)
+    views = []
+    for ref in sorted((ref for ref in score if ref not in shown), key=lambda ref: (-score[ref], ref))[:limit]:
+        near = meaning.get(ref)
+        if near:
+            views.append(semantic_index.view(conn, ref, near["record"], found[ref], states, near["score"], near["start"], near["question"]))
+        else:
+            views.append(semantic_index.view(conn, ref, words[ref]["record"], found[ref], states))
+    return views
+
+
 def recall(conn, args, api, *, bounded=True, additional_matches=None):
     response, _ = recall_with_terms(conn, args, api, bounded=bounded, additional_matches=additional_matches)
     return response
@@ -882,6 +1166,19 @@ def _recall(conn, args, api, *, bounded=True, additional_matches=None):
         if trace and trace.expected and trace.expected["direct_stage"] == "not_evaluated":
             if not selection_filter.matches_ref(conn, trace.expected["ref"]):
                 trace.expected["direct_stage"] = "filtered_where"
+    from . import read_order, semantic_index
+    endpoint = getattr(args, "read_order", None)
+    model = getattr(args, "rerank_model", None)
+    if model is not None and endpoint is None:
+        raise api.MemoryError("--rerank-model requires --read-order")
+    passages = None
+    if endpoint is not None:
+        if getattr(args, "no_semantic", False):
+            raise api.MemoryError("--read-order requires semantic recall; remove --no-semantic")
+        endpoint = semantic_index.check_endpoint(endpoint, api)
+        model = api.string(model, "rerank_model") if model is not None else read_order.DEFAULT_MODEL
+        passages = {}
+    also = other_formulations(args, api, query)
     terms, question_text, keys = _routed_terms(conn, query)
     observation_query = measurements.MeasurementQuery(question_text) if additional_matches is not None else None
     options = {"selection_filter": selection_filter} if selection_filter else {}
@@ -895,7 +1192,20 @@ def _recall(conn, args, api, *, bounded=True, additional_matches=None):
             else:
                 existing["score"] = max(existing["score"], item["score"])
                 existing["reasons"].extend(reason for reason in item["reasons"] if reason not in existing["reasons"])
-    direct = rank(direct_by_ref.values())
+    # Weak cards never seed the graph and never count as candidates or answers.
+    direct, weak, absent_terms, coverage_rule = coverage_gate(conn, rank(direct_by_ref.values()), terms, keys, states,
+                                                             backend == "fts5", trace)
+    # Meaning orders what the words found and proposes unverified leads. It is not
+    # consulted when the query names a record exactly or is only an issue key.
+    exact_query = any(reason in EXACT_QUERY_ROUTES for item in direct[:args.limit] for reason in item["reasons"])
+    # A bare issue key or a short lookup with one is scoped to that issue; a
+    # question that merely mentions a key still gets leads beyond its cards.
+    wants_leads = not exact_query and (not keys or len(terms) >= EVIDENCE_MIN_TERMS)
+    wants_order = bool(direct) and not exact_query and len(terms) >= EVIDENCE_MIN_TERMS
+    ranked = semantic_info = None
+    if (wants_leads or wants_order) and not getattr(args, "no_semantic", False):
+        ranked, semantic_info = semantic_index.rank(conn, [query] + also, states, selection_filter, api, passages=passages)
+    reordered = bool(ranked) and wants_order
     graph_by_ref, edges_by_id, graph_truncated = graph_candidates(conn, direct, states, api, keys, trace, **options)
     # Reserve at most two places for connected evidence; keep exact/lexical hits first.
     graph_only = rank(item for node_ref, item in graph_by_ref.items() if node_ref not in {x["ref"] for x in direct[:args.limit]})
@@ -912,7 +1222,10 @@ def _recall(conn, args, api, *, bounded=True, additional_matches=None):
         if len(eligible) >= count:
             additions = eligible[:count]
             break
-    chosen = direct[:max(0, args.limit - len(additions))] + additions
+    selected_direct = direct[:args.limit - len(additions)]
+    if reordered:
+        selected_direct = evidence_order(selected_direct, ranked)
+    chosen = selected_direct + additions
     if trace:
         trace.selection(direct, graph_by_ref, chosen, fts_truncated, graph_truncated)
     selected = {item["ref"] for item in chosen}
@@ -939,7 +1252,7 @@ def _recall(conn, args, api, *, bounded=True, additional_matches=None):
     response = {
         "query": query[:500], "query_is_excerpt": len(query) > 500, "project": project, "results": results,
         "edges": [edge for edge in edges_by_id.values() if edge["from_ref"] in selected and edge["to_ref"] in selected],
-        "no_match": not bool(results), "candidate_count": len(set(direct_by_ref) | set(graph_by_ref)),
+        "no_match": not bool(results), "candidate_count": len({item["ref"] for item in direct} | set(graph_by_ref)),
         "truncated": fts_truncated or graph_truncated,
         "selection": {"method": "weighted_lexical_then_explicit_1hop",
                       "search_backend": backend, "terms": [term[:64] for term in terms[:16]], "jira_keys": keys[:20],
@@ -962,9 +1275,52 @@ def _recall(conn, args, api, *, bounded=True, additional_matches=None):
         response["selection"]["discarded_weak_matches"] = discarded_weak
     if keys:
         response["selection"]["jira_mode"] = "required_whole_key"
+    response["selection"]["stemming"] = stemming.VERSION
+    if coverage_rule is not None:
+        response["selection"]["coverage_gate"] = {**coverage_rule, "below_threshold": len(weak)}
+    if absent_terms:
+        response["selection"]["absent_terms"] = [term[:64] for term in absent_terms[:8]]
+    # Unverified leads: nearest by meaning, and what the other formulations match by words.
+    # Never for an issue key or an exact route, and never mixed into results.
+    leads = []
+    if wants_leads:
+        sources = [("meaning", MEANING_WEIGHT, ranked)] if ranked else []
+        for index, text in enumerate(also, 1):
+            sources.append(("also:%d" % index, 1.0, formulation_matches(conn, text, states, project, api, options)))
+        leads = fused_leads(conn, sources, selected, CANDIDATES, states)
+    if semantic_info is not None:
+        semantic_info["candidates"] = sum("meaning" in lead["found_by"] for lead in leads)
+        response["selection"]["semantic"] = semantic_info
+    if reordered and results:
+        response["selection"]["order"] = "words_and_meaning"
+    if also:
+        response["selection"]["formulations"] = 1 + len(also)
     if not results:
         response["coverage_note"] = "No indexed record found; this does not prove that the work never happened."
         response["selection"]["abstention_reason"] = "no_matching_issue_key" if keys else "no_meaningful_lexical_anchor"
+        if weak:
+            response["selection"]["abstention_reason"] = "below_coverage_threshold"
+            shown = {lead["ref"] for lead in leads}
+            views = [weak_view(item, coverage_rule) for item in rank(weak) if item["ref"] not in shown][:3]
+            if views:
+                response["weak_candidates"] = views
+                response["weak_candidates_note"] = ("Weak lexical matches below the coverage threshold. They are not answers; "
+                                                    "read one only to confirm that nothing relevant is recorded.")
+    if leads:
+        response["candidates"] = leads
+        response["candidates_note"] = CANDIDATES_NOTE
+    if endpoint is not None:
+        if not wants_leads:
+            info = {"status": "protected_lookup"}
+        elif not ranked:
+            info = {"status": "no_indexed_candidates" if semantic_info and semantic_info["status"] == "ok"
+                    else "semantic_unavailable"}
+        else:
+            visible = compact.fit_response(response, args.max_chars)
+            order, info = read_order.suggest(query, visible, ranked, passages, endpoint, model, args.limit)
+            if order:
+                response["read_order"] = order
+        response["selection"]["read_order"] = info
     if not bounded:
         # In-process composition applies its own single output budget. Selection,
         # guards and excerpts are exactly the same as for standalone recall.

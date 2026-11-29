@@ -11,10 +11,12 @@ Search остаётся ограниченным лексическим поис
 проверки существования и постраничных перечней используй `query`. Известный ref сразу направляется в get/fetch.
 
 ```sh
-richi --compact-json --project-path /work/example discover 'pool sizing' --project example
+richi --compact-json --project-path /work/example discover 'pool sizing' --also 'connection limit' --project example
 richi --compact-json --project-path /work/example fetch \
   --ref entry:experiment:pool-sizing --ref entity:concept:connection-pool --max-chars 16000
 ```
+
+Укажи до трёх дополнительных формулировок через `--also`, чтобы выполнить поиск за один вызов. Полные записи для подходящих `candidates` прочитай через `fetch`.
 
 `discover` — компактное представление для маршрутизации: по умолчанию восемь результатов, 8000 символов;
 `--limit` 1–200, `--max-chars` 2000–100000. Используются те же ранжирование, проверки ключей задач,

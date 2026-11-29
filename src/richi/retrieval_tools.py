@@ -12,6 +12,10 @@ def add_commands(commands, api):
     discover_cmd.add_argument("--max-chars", type=api.compact.max_chars, default=8000)
     discover_cmd.add_argument("--include-hypotheses", action="store_true")
     discover_cmd.add_argument("--include-superseded", action="store_true")
+    discover_cmd.add_argument("--also", action="append", metavar="TEXT",
+                              help="Another wording of the same question; up to three. Its matches are unverified candidates, never results")
+    discover_cmd.add_argument("--no-semantic", action="store_true",
+                              help="Do not consult the semantic index even when it exists")
     fetch_cmd = commands.add_parser("fetch", help="Read up to 32 whole records by exact reference")
     fetch_cmd.add_argument("--ref", dest="refs", action="append", required=True,
                            help="Exact entry:<id>, entity:<id>, edge:<id> or project:<id>; repeatable, at most 32 unique refs")
@@ -82,17 +86,23 @@ def discover(conn, args, api):
     response.update(view="discovery", full_records=False, results=results, edges=edges,
                     notice="Routing cards only. Sources and conditions are omitted; fetch relevant full records before conclusions or updates.")
     selected_count, edge_count = len(results), len(edges)
+    tier_counts = {tier: len(response.get(tier, [])) for tier in api.compact.OPTIONAL_TIERS if response.get(tier)}
     response["budget"] = {"max_chars": args.max_chars, "output_chars": 0,
                           "omitted_results": 0, "omitted_edges": 0}
+    for tier in tier_counts:
+        response["budget"]["omitted_" + tier] = 0
 
     def measure():
         response["budget"]["omitted_results"] = response["candidate_count"] - len(response["results"])
         response["budget"]["omitted_edges"] = edge_count - len(response["edges"])
+        for tier, count in tier_counts.items():
+            response["budget"]["omitted_" + tier] = count - len(response[tier])
         ambiguity = response.get("ambiguity")
         if ambiguity:
             ambiguity["omitted_candidates"] = ambiguity["concept_count"] - len(ambiguity["candidates"])
         response["truncated"] = bool(response["budget"]["omitted_results"] or
                                       response["budget"]["omitted_edges"] or
+                                      any(response["budget"]["omitted_" + tier] for tier in tier_counts) or
                                       any(c["is_excerpt"] or c["sources_omitted"] or c.get("title_truncated") or
                                           c.get("project_ids_omitted") or c["match_reasons_omitted"]
                                           for c in response["results"]) or
@@ -105,6 +115,9 @@ def discover(conn, args, api):
         if item["summary_excerpt"]:
             item["summary_excerpt"] = ""
             item["is_excerpt"] = True
+    for tier in api.compact.OPTIONAL_TIERS:
+        while response.get(tier) and measure() > args.max_chars:
+            response[tier].pop()
     while response["edges"] and measure() > args.max_chars:
         response["edges"].pop()
     while len(response["results"]) > 1 and measure() > args.max_chars:
@@ -124,6 +137,8 @@ def discover(conn, args, api):
                 "read_more": [_pointer(results[0]["ref"])] if selected_count else [],
                 "budget": {"max_chars": args.max_chars, "output_chars": 0,
                            "omitted_results": response["candidate_count"], "omitted_edges": edge_count}}
+    for tier, count in tier_counts.items():
+        fallback["budget"]["omitted_" + tier] = count
     if response.get("selection", {}).get("filter_applied"):
         fallback["selection"] = {"filter_applied": True}
     if response.get("coverage_note"):

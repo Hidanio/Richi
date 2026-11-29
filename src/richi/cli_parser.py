@@ -146,10 +146,33 @@ def build_parser(parser_class, *, limit, positive_int, scan_depth, bounded):
     recall_cmd.add_argument("--include-superseded", action="store_true")
     recall_cmd.add_argument("--explain", action="store_true", help="Explain the actual retrieval stages within the output budget")
     recall_cmd.add_argument("--expect", metavar="REF", help="Diagnose one expected entry:<id> or entity:<id>; implies --explain")
+    recall_cmd.add_argument("--also", action="append", metavar="TEXT",
+                            help="Another wording of the same question: key terms, synonyms or the other language; up to three. Its matches are unverified candidates, never results")
+    recall_cmd.add_argument("--read-order", metavar="URL",
+                            help="Suggest sources to read using an eight-card shortlist and a local /v1 reranker")
+    recall_cmd.add_argument("--rerank-model", metavar="NAME",
+                            help="Model served by --read-order (default: bge-reranker-v2-m3)")
+    recall_cmd.add_argument("--no-semantic", action="store_true",
+                            help="Do not consult the semantic index even when it exists")
     index_cmd = commands.add_parser("search-index", help="Build or inspect the optional derived lookup index")
     index_actions = index_cmd.add_subparsers(dest="action", required=True)
     index_actions.add_parser("build", help="Build or rebuild lookup keys and filter indexes atomically")
     index_actions.add_parser("status", help="Report index availability and fallback records without writes")
+    from . import semantic_index
+    semantic_cmd = commands.add_parser("semantic-index", help="Optional local embedding index for labelled semantic candidates; never changes knowledge")
+    semantic_actions = semantic_cmd.add_subparsers(dest="action", required=True)
+    semantic_build = semantic_actions.add_parser("build", help="Embed fragments of new and changed cards through a local endpoint; first build opts in")
+    semantic_build.add_argument("--endpoint", help="Local OpenAI-compatible base URL, e.g. http://127.0.0.1:1234/v1 (default: the recorded one)")
+    semantic_build.add_argument("--model", help="Embedding model name at the endpoint (default: the recorded one)")
+    semantic_build.add_argument("--template", choices=sorted(semantic_index.TEMPLATES),
+                                help="Query/document prompt format for the model (default: recorded, else plain)")
+    semantic_build.add_argument("--rebuild", action="store_true", help="Replace every vector, e.g. after changing the model or for an index built by an earlier version")
+    semantic_actions.add_parser("status", help="Report semantic index settings and coverage without writes")
+    semantic_questions = semantic_actions.add_parser("questions", help="Store or show the questions a card answers; they are search hints, not knowledge")
+    question_mode = semantic_questions.add_mutually_exclusive_group(required=True)
+    question_mode.add_argument("--json", help="UTF-8 JSON file, or - for stdin: objects with ref and questions; replaces the questions of each listed card")
+    question_mode.add_argument("--ref", dest="refs", action="append", help="Show the stored questions of entry:<id> or entity:<id>; repeatable")
+    semantic_actions.add_parser("drop", help="Remove the semantic index and its settings; knowledge is untouched")
     brief_cmd = commands.add_parser("brief", help="Collect task context: knowledge, changed files, source checks")
     brief_cmd.add_argument("query", help="The task or question to collect context for")
     brief_cmd.add_argument("--project", help="Recall project boost; scopes optional Git source checks and identifies a diff repository")

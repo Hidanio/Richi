@@ -17,7 +17,8 @@ manager, updates again and covers the rollback edges; the other updates with
 home updates the oldest source through every intermediate release to the
 candidate. After each step the version, every connected agent's `setup --status`,
 the chat binding and the store schema are checked; recall/search/read/get results
-must equal the source's first answers apart from generation timestamps; and the
+must equal the source's first answers after checking the recall format of each
+release and excluding generation timestamps; and the
 map started on the source keeps its URL and serves whatever each update to the
 candidate and each rollback activates, without manual steps. Managers up to 1.1.0
 cannot hand maps off, so the candidate must: its maps follow by themselves, and a
@@ -111,6 +112,7 @@ class Release:
         with zipfile.ZipFile(self.wheel) as archive:
             archive.extractall(unpacked)
             self.hands_off_maps = MAP_HANDOFF_MODULE in archive.namelist()
+            self.stemmed_recall = "richi/stemming.py" in archive.namelist()
             self.skill = archive.read("richi_launcher/agent_skill/SKILL.md")
         self.schemas = json.loads(run([sys.executable, "-I", "-B", "-c", SCHEMAS, unpacked]).stdout)
         self.feed = self._feed(work)
@@ -241,6 +243,22 @@ def knowledge(value):
     return value
 
 
+def check_recall_format(name, answer, stdout_chars, stemmed):
+    """Check this release's recall diagnostics, then compare the same fixture evidence across releases."""
+    budget = answer["budget"]
+    assert budget.pop("output_chars") == stdout_chars <= budget["max_chars"], (name, budget, stdout_chars)
+    if stemmed:
+        selection = answer["selection"]
+        assert selection.pop("stemming") == "1", (name, selection)
+        gate = selection.pop("coverage_gate")
+        assert gate == {"min_matched_terms": 2, "below_threshold": int(name == "recall_hypotheses")}, (name, gate)
+        for card in answer["results"]:
+            card["match_reasons"].remove("coverage:1.00")
+            if name == "recall" and card["ref"] == "entry:task:DEMO-7":
+                # "idempotency" now also matches "idempotently" in this title (12 points × 0.75).
+                card["retrieval_score"] = round(card["retrieval_score"] - 9, 3)
+
+
 class Home:
     """One synthetic user with a release installed by its own installer."""
 
@@ -312,11 +330,18 @@ class Home:
         self.cli("--chat", CHAT, "chat", "bind", "alpha")
         self.schema = store_schema(self.store)
 
-    def observe(self):
+    def observe(self, release):
         """Every query through the chat; they only read, so they run side by side."""
+        def answer(item):
+            name, query = item
+            raw = self.cli("--chat", CHAT, *query).stdout
+            value = json.loads(raw)
+            if name in {"recall", "recall_hypotheses"}:
+                check_recall_format(name, value, len(raw), release.stemmed_recall)
+            return name, knowledge(value)
+
         with ThreadPoolExecutor(max_workers=8) as pool:
-            answers = pool.map(lambda query: json.loads(self.cli("--chat", CHAT, *query).stdout), QUERIES.values())
-            return knowledge(dict(zip(QUERIES, answers)))
+            return dict(pool.map(answer, QUERIES.items()))
 
     def verify(self, release):
         """The active release, its agents, the chat binding and unchanged knowledge."""
@@ -330,7 +355,7 @@ class Home:
         current = self.json("--chat", CHAT, "chat", "current")
         assert current["workspace"] == "alpha", (self.name, current)
         assert store_schema(self.store) == self.schema, (self.name, store_schema(self.store), self.schema)
-        observed = self.observe()
+        observed = self.observe(release)
         if self.baseline is None:
             self.baseline = observed
         elif observed != self.baseline:

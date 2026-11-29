@@ -1,10 +1,8 @@
 #!/usr/bin/env python3
 """Loopback viewer for project memory. Python standard library only.
 
-Knowledge is served read-only. The only changes the map accepts are to the
-user's standing rules and to the user's agent settings (which agents there
-are and where each finds skills), and only from a page opened by `richi map`
-(map_access).
+Knowledge is served read-only. A page opened by `richi map` (map_access)
+can build derived indexes and change the user's standing rules and agent settings.
 
 Like the knowledge itself, the rules, the agents with their skill folders (as
 the user wrote them, under the home directory as ~/...) and the names and
@@ -23,6 +21,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import re
 import selectors
+import shlex
 import signal
 import socket
 from socketserver import TCPServer
@@ -93,7 +92,7 @@ def handoff_supported():
 # default action of that signal would terminate it.
 CAPABILITIES = (["git_source_viewer", "legacy_git_source_viewer", "standalone_runtime",
                  "runtime_selection", "runtime_reload", "workspace_selection", "tool_catalog", "rules_editor",
-                 "agents_editor"]
+                 "agents_editor", "search_index_status", "search_index_build"]
                 + ([maps.HANDOFF_CAPABILITY] if handoff_supported() else []))
 
 
@@ -157,7 +156,7 @@ CHANGE_ERROR_STATUS = {"not_found": 404, "conflict": 409, "exists": 409, "settin
 # How long a request waits for its turn: reading for another reading, a change for another change.
 TURN_TIMEOUT = RULES_WORKER_TIMEOUT + 5
 RULES_SOURCE = "richi map"
-CHANGES_ONLY = "The map changes only standing rules and agent settings"
+CHANGES_ONLY = "The map changes only standing rules, agent settings and search indexes"
 # What a page that may not edit is told about agent settings that cannot be used: the full text names the file.
 SETTINGS_PROBLEM = "The agent settings cannot be used now"
 # No change the page sends nests deeper; a deeper body is refused before anything else reads it.
@@ -190,7 +189,13 @@ class LoopbackHTTPServer(ThreadingHTTPServer):
 
     def __init__(self, address, handler, listener=None):
         self.listener = listener
+        self.closing = threading.Event()
         super().__init__(address, handler)
+
+    def server_close(self):
+        # Release long-running index workers before waiting for their request threads.
+        self.closing.set()
+        super().server_close()
 
     def handle_error(self, request, client_address):
         # A client that gave up, for example while the map re-executed and its
@@ -365,7 +370,7 @@ class WorkerOutputLimit(ValueError):
     """The child produced more output than the caller can buffer."""
 
 
-def _read_worker_output(process, *, label, timeout, maximum, request=None):
+def _read_worker_output(process, *, label, timeout, maximum, request=None, cancel=None):
     """Feed the request and drain both pipes within one budget, and always reap the owned worker."""
     selector = selectors.DefaultSelector()
     output, size = {"stdout": [], "stderr": []}, 0
@@ -381,7 +386,10 @@ def _read_worker_output(process, *, label, timeout, maximum, request=None):
             process.stdin.close()
         selector.register(process.stdout, selectors.EVENT_READ, "stdout")
         selector.register(process.stderr, selectors.EVENT_READ, "stderr")
-        while selector.get_map():
+        # A child may close its pipes before exiting. Keep cancellation effective then too.
+        while selector.get_map() or (cancel is not None and process.poll() is None):
+            if cancel is not None and cancel.is_set():
+                raise InterruptedError(label + " cancelled while closing the map")
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise TimeoutError(label + " timed out")
@@ -538,6 +546,95 @@ def _rules_list_worker(database, workspace):
     return 0
 
 
+def _index_status_worker(database):
+    """Read both optional indexes from one snapshot of the map's store."""
+    from . import memory, search_index, semantic_index
+
+    with closing(memory.connect(Path(database), readonly=True)) as conn, memory.transaction(conn, write=False):
+        memory.backend(conn)
+        report = {"search": search_index.status(conn), "semantic": semantic_index.status(conn)}
+    print(json.dumps(report))
+    return 0
+
+
+def _run_index_status(database, runtime, config_file, workspace, config_required):
+    try:
+        process = subprocess.Popen(
+            runtime_command(runtime, ["_index_status", str(database)], action="serve"),
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, pass_fds=lease_fds(),
+            env=worker_environment(config_file, workspace, config_required))
+        status, output, _ = _read_worker_output(process, label="Search index status",
+                                                timeout=GRAPH_WORKER_TIMEOUT, maximum=65536)
+        if not status:
+            return 200, output
+    except (TimeoutError, subprocess.TimeoutExpired):
+        return 503, {"error": "Reading index status timed out", "code": "timeout"}
+    except (OSError, ValueError):
+        pass
+    return 503, {"error": "Could not read index status", "code": "unavailable"}
+
+
+def _index_operation(body):
+    """Translate the form into one fixed CLI operation for the server-selected database."""
+    from . import memory, semantic_index
+
+    if body == {"index": "search"}:
+        return ["search-index", "build"]
+    if (not isinstance(body, dict) or body.get("index") != "semantic"
+            or set(body) - {"index", "endpoint", "model", "template", "rebuild"}):
+        raise ValueError("Неизвестные параметры индекса.")
+    operation = ["semantic-index", "build"]
+    for field, limit in (("endpoint", 2048), ("model", 512), ("template", 32)):
+        if field not in body:
+            continue
+        value = body[field]
+        if not isinstance(value, str) or not value.strip() or len(value) > limit or not value.isprintable():
+            raise ValueError("Проверьте поле " + field + ".")
+        value = value.strip()
+        if field == "endpoint":
+            try:
+                address = urlsplit(value)
+                if (address.username is not None or address.query or address.fragment or address.port == 0
+                        or "\\" in value or any(c.isspace() for c in value)):
+                    raise ValueError()
+                semantic_index.check_endpoint(value, memory)
+            except (ValueError, MemoryError):
+                raise ValueError("Укажите локальный HTTP(S)-адрес сервера эмбеддингов, например http://127.0.0.1:1234/v1.")
+        if field == "template" and value not in semantic_index.TEMPLATES:
+            raise ValueError("Неизвестный формат модели.")
+        operation.append("--" + field + "=" + value)
+    if not isinstance(body.get("rebuild", False), bool):
+        raise ValueError("Некорректный режим пересборки.")
+    if body.get("rebuild"):
+        operation.append("--rebuild")
+    return operation
+
+
+def _build_index(database, operation, runtime, config_file, workspace, config_required, closing):
+    """Use the same transactional build and pinned runtime as the CLI."""
+    if closing.is_set():
+        raise InterruptedError("Index build cancelled while closing the map")
+    arguments = ["--compact-json", *config_arguments(config_file, config_required), "--db", str(database), *operation]
+    process = subprocess.Popen(runtime_command(runtime, arguments), stdin=subprocess.DEVNULL,
+                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, pass_fds=lease_fds(),
+                               env=worker_environment(config_file, workspace, config_required))
+    code, output, error = _read_worker_output(process, label="Index build", timeout=3600, maximum=65536,
+                                              cancel=closing)
+    if code:
+        try:
+            message = json.loads(error).get("error")
+        except (ValueError, AttributeError):
+            message = None
+        message = str(message or "Не удалось построить индекс.")
+        if message.startswith("Embedding endpoint failed"):
+            message = "Проверьте адрес сервера и убедитесь, что модель загружена. " + message
+        elif message == "There are no cards to embed yet":
+            message = "В workspace ещё нет карточек для смыслового индекса."
+        raise ValueError(message[:1000])
+    if json.loads(output).get("status") != "ready":
+        raise ValueError("Сборка завершилась без готового индекса. Проверьте его состояние.")
+
+
 def _run_rules_request(database, operation, runtime, config_file=None, workspace=None, config_required=False,
                        stdin=None):
     """Run a rules command for the map; its answer, or its error with a matching HTTP status."""
@@ -616,6 +713,9 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
     capabilities = list(CAPABILITIES) if capabilities is None else capabilities
     export_lock = threading.Lock()
     tools_lock = threading.Lock()
+    index_lock = threading.Lock()
+    build_lock = threading.Lock()
+    build = {"state": "idle"}
     git_lock = threading.Lock()
     # Readings take turns among themselves and changes among themselves. Any client of the port
     # may read, so a change, which only the user's page makes, never waits behind readings.
@@ -667,7 +767,7 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
         def require_edit_key(self):
             editing = self.edit_key()
             if editing is False:
-                self.send_data(403, {"error": "Open the map with richi map to change rules or agents here",
+                self.send_data(403, {"error": "Open the map with richi map to edit here",
                                      "code": "not_editing"})
             return editing is True
 
@@ -713,6 +813,36 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
                     return self.send_data(503, {"error": "map.html is unavailable"})
             if url.path == "/favicon.ico":
                 return self.send_data(204, b"", "image/x-icon")
+            if url.path == "/guides/search-indexes" and not url.query:
+                from html import escape
+                try:
+                    guide = (BASE / "search-guide.html").read_text(encoding="utf-8")
+                except OSError:
+                    return self.send_data(503, {"error": "Search guide is unavailable"})
+                command = escape(shlex.join(["richi", *store]))
+                return self.send_data(200, guide.replace("{{richi}}", command).encode("utf-8"),
+                                      "text/html; charset=utf-8")
+            if url.path == "/api/search-indexes" and not url.query:
+                editing = self.edit_key()
+                if editing is None:
+                    return
+                if not index_lock.acquire(blocking=False):
+                    return self.send_data(503, {"error": "Index status is being read", "code": "busy"})
+                try:
+                    status, payload = _run_index_status(database, runtime, config_file, workspace, config_required)
+                    if status == 200:
+                        payload = json.loads(payload)
+                        with build_lock:
+                            payload.update(editing=editing, build=build.copy() if editing else None)
+                    return self.send_data(status, payload)
+                finally:
+                    index_lock.release()
+            if url.path == "/api/search-indexes/build" and not url.query:
+                if self.require_edit_key():
+                    with build_lock:
+                        current = build.copy()
+                    self.send_data(200, current)
+                return
             if url.path == "/api/health" and not url.query:
                 return self.send_data(200, {"application": "project-memory-map", "database": str(database),
                                             "api_version": API_VERSION, "capabilities": list(capabilities),
@@ -811,7 +941,7 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
             if (not self.allowed_origin()
                     or self.headers.get("Origin") not in {"http://127.0.0.1:%d" % port, "http://localhost:%d" % port}
                     or self.headers.get("Sec-Fetch-Site") not in (None, "same-origin")):
-                self.send_data(403, {"error": "Only same-origin pages of this map may change rules or agents"})
+                self.send_data(403, {"error": "Only same-origin pages of this map may make changes"})
                 return None
             if self.headers.get_content_type() != "application/json":
                 self.send_data(415, {"error": "Send application/json"})
@@ -843,7 +973,7 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
 
         def post(self):
             path = urlsplit(self.path)
-            if path.path not in {"/api/session", "/api/rules", "/api/agents"} or path.query:
+            if path.path not in {"/api/session", "/api/rules", "/api/agents", "/api/search-indexes/build"} or path.query:
                 return self.send_data(405, {"error": CHANGES_ONLY})
             raw = self.read_change()
             if raw is None:
@@ -868,6 +998,8 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
             body = self.parse_change(raw)
             if body is INVALID:
                 return None
+            if path.path == "/api/search-indexes/build":
+                return self.build_index(body)
             agent_request = path.path == "/api/agents"
             if not agent_request:
                 change = rules_change(body)
@@ -890,6 +1022,37 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
             finally:
                 lock.release()
             return self.send_data(status, payload)
+
+        def build_index(self, body):
+            try:
+                operation = _index_operation(body)
+            except ValueError as exc:
+                return self.send_data(400, {"error": str(exc), "code": "invalid_request"})
+            with build_lock:
+                busy = build["state"] == "running"
+                if not busy:
+                    build.clear()
+                    build.update(state="running", index=body["index"])
+                current = build.copy()
+            if busy:
+                return self.send_data(409, {"error": "Сборка уже выполняется.", "code": "busy"})
+            # Finish in this accepted request's thread, even if the browser closes.
+            # Stopping or reloading the map cancels and reaps its own build worker.
+            try:
+                self.send_data(202, current)
+            finally:
+                result = {"state": "failed", "error": "Не удалось завершить сборку."}
+                try:
+                    _build_index(database, operation, runtime, config_file, workspace, config_required,
+                                 self.server.closing)
+                    result = {"state": "done"}
+                except (TimeoutError, subprocess.TimeoutExpired):
+                    result["error"] = "Истекло время ожидания сборки."
+                except (OSError, ValueError) as exc:
+                    result["error"] = str(exc)[:1000]
+                finally:
+                    with build_lock:
+                        build.update(result)
 
         def refuse(self):
             self.send_data(405, {"error": CHANGES_ONLY})
@@ -1265,7 +1428,7 @@ def _main(argv=None):
     print("Project memory map: " + address, flush=True)
     if listener is not None:
         print("Took over the listening socket of the previous map process.", flush=True)
-    print("Local viewer: knowledge is read-only; standing rules and agent settings change only from a page "
+    print("Local viewer: knowledge is read-only; rules, agents and search indexes change only from a page "
           "opened by richi map. Press Ctrl+C to stop.", flush=True)
     if args.open:
         # In a thread: the page can redeem its edit ticket only once the server below answers.
@@ -1340,6 +1503,8 @@ def _main(argv=None):
 
 def main(argv=None):
     try:
+        if argv and argv[0] == "_index_status" and len(argv) == 2:
+            return _index_status_worker(argv[1])
         if argv and argv[0] == "_rules_list" and len(argv) == 3:
             return _rules_list_worker(argv[1], argv[2] or None)
         return _main(argv) or 0

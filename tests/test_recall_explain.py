@@ -131,7 +131,9 @@ class RecallExplainTests(unittest.TestCase):
         self.assertEqual(counts["fts_shortlisted"], 160)
         self.assertEqual(counts["entries_scanned"], 161)
         self.assertEqual(counts["direct_candidates"], 160)
-        self.assertEqual(sum("entries_fts MATCH" in sql for sql in statements), 1)
+        # One ranked shortlist search; coverage IDF adds at most one aggregate count.
+        self.assertEqual(sum("ORDER BY bm25" in sql for sql in statements), 1)
+        self.assertLessEqual(sum("entries_fts MATCH" in sql for sql in statements), 2)
 
     def test_rank_limit_is_distinct_from_budget(self):
         self.put("entry", [self.entry(identity, aliases=["rankingneedle"])

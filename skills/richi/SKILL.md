@@ -90,12 +90,25 @@ run `capabilities list`, select one `--group`, then `capabilities describe "COMM
 Load only the relevant command contract; do not load the entire catalog or all manuals.
 
 For unknown records, start with
-`richi --compact-json --project-path PATH recall "question" --project PROJECT_ID --limit 8 --max-chars 16000`.
+`richi --compact-json --project-path PATH recall "question" --also "key terms" --also "question in the other language" --project PROJECT_ID --limit 8 --max-chars 16000`.
 Omit project/path only when genuinely unknown or deliberately workspace-wide.
-Project boosts relevance; it is not a strict filter. Search is lexical plus
-explicit graph links; try observed RU/EN terms or aliases when a paraphrase misses.
+Project boosts relevance; it is not a strict filter. `results` match the words of
+the question as asked (with Russian/English word forms) plus explicit graph
+links, so a question in other words or in the other language can miss there.
+Give up to three `--also` formulations of the same question in the same call:
+3-6 key terms the card would probably contain, the question in the other
+language (Russian/English), and a rewording with synonyms. What they match, and
+what is similar by meaning if the workspace built a semantic index, comes back as
+`candidates`: unverified leads, never answers. Read a relevant one in full and
+cite it only if it states the asked detail; `found_by` and `matched_question`
+show why it was proposed, and its excerpt starts at the card's best-matching
+fragment. If neither `results` nor `candidates` state the detail, try one more
+call with different formulations, then say it is not recorded.
+`weak_candidates` are labelled non-answers that cover too little of the
+question: never cite them as the answer.
 No match does not prove work never happened. Confirmed knowledge is the default;
-include hypotheses/superseded records deliberately. Details: [RECALL.md](references/RECALL.md).
+include hypotheses/superseded records deliberately. Details:
+[RECALL.md](references/RECALL.md) and [SEMANTIC.md](references/SEMANTIC.md).
 
 When a lexical query and strict filters already identify a small entry set,
 use `search QUERY --where EXPR` for full matches directly; see [FILTERS.md](references/FILTERS.md).
@@ -162,6 +175,12 @@ Every entry/entity/edge `put` replaces the payload. Full `get` first; remove
 On conflict reread and reconcile; verify successful writes by full get.
 Use transactional CLI writes, not direct SQL, and report unavailable saves.
 
+In a workspace with a semantic index, after creating a card or changing what it
+states, store two or three questions the card answers, each in Russian and in
+English, with `richi semantic-index questions --json FILE`, then run
+`richi semantic-index build`. The questions are search hints, not knowledge:
+[SEMANTIC.md](references/SEMANTIC.md#вопросы-к-карточке).
+
 Sources and revision/hash anchors must describe evidence actually checked.
 Keep event/measurement dates distinct from verification dates; editing text does
 not refresh verification. An observed failure may be confirmed; an unchecked
@@ -187,6 +206,7 @@ only when its specific operation or contract is needed.
 | Explain a missing known record | [RECALL_DEBUG.md](references/RECALL_DEBUG.md) |
 | Exact counts, existence, grouped counts or metadata pages | [QUERY_TOOLS.md](references/QUERY_TOOLS.md) |
 | Strict composed search filters or lookup indexes | [FILTERS.md](references/FILTERS.md) |
+| Optional semantic candidates and their local index | [SEMANTIC.md](references/SEMANTIC.md) |
 | Audit selected records or find cleanup candidates | [MEMORY_AUDIT.md](references/MEMORY_AUDIT.md) |
 | Apply consolidation or split a task | [MAINTENANCE.md](references/MAINTENANCE.md); back up before live mutations |
 | Combined question/change context | [BRIEF.md](references/BRIEF.md); known diff only: [IMPACT.md](references/IMPACT.md) |

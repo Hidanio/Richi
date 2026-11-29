@@ -934,6 +934,8 @@ def global_option_rules(path, apply=False):
         rules["--project-path"] = "Rule history belongs to the whole workspace; omit --project-path to clear it."
     elif command == "skill-sources":
         rules["--project-path"] = "Agents are described for this computer, not for a project; omit --project-path."
+    elif command == "semantic-index":
+        rules["--project-path"] = "The semantic index covers the whole workspace; omit --project-path."
     return rules
 
 
@@ -973,10 +975,12 @@ def run(args, cli=None):
     storage_apply = (args.command == "storage" and args.action == "optimize"
                      and args.apply)
     building_index = args.command == "search-index" and args.action == "build"
+    semantic_write = args.command == "semantic-index" and (args.action in {"build", "drop"} or
+                                                            (args.action == "questions" and args.json is not None))
     from . import rules
     writing_rules = rules.writes(args)
     project_path = getattr(args, "project_path", None)
-    writing = args.command in {"init", "migrate"} or getattr(args, "action", None) in {"put", "upsert"} or source_attach or adding_project or applying_scan or storage_apply or building_index or writing_rules
+    writing = args.command in {"init", "migrate"} or getattr(args, "action", None) in {"put", "upsert"} or source_attach or adding_project or applying_scan or storage_apply or building_index or writing_rules or semantic_write
     conn = connect(database, create=args.command == "init", readonly=not writing)
     try:
         if args.command == "init":
@@ -996,6 +1000,10 @@ def run(args, cli=None):
                     ensure_project_context(conn, project_path)
             args.storage_workspace = settings.workspace
             return storage.run(conn, args, sys.modules[__name__], database)
+        if args.command == "semantic-index":
+            # Manages its own transactions: embeddings are computed without holding a write lock.
+            from . import semantic_index
+            return semantic_index.run(conn, args, sys.modules[__name__])
         writing = getattr(args, "action", None) in {"put", "upsert"}
         items = payload(args.json) if writing else None
         # Like a payload, a rule change is read before the store is locked: it may wait for stdin.

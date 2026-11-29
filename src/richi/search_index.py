@@ -441,7 +441,9 @@ def entity_ids(conn, query, terms, keys):
         return None
     normalized_query, words = parts
     result = _routing_ids(conn, normalized_query, keys, "entity", words)
-    prefixes = set(terms)
+    # Stem prefixes keep this a superset of lexical() matches; index keys are
+    # normalized, so the ё variants among them are harmless extra lookups.
+    prefixes = {prefix for term in terms for prefix in recall.search_prefixes(term)}
     prefixes.update(variant for key in keys for variant in recall.key_variants(key))
     for prefix in prefixes:
         result.update(_prefix_ids(conn, "entity", prefix))

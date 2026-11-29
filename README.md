@@ -144,10 +144,13 @@ shared repositories and settings.
   short `discover` cards and complete records through `fetch`.
 - [Metadata without loading cards](skills/richi/references/QUERY_TOOLS.md):
   `query count`, `exists`, `facets`, `select`; operation catalog: `capabilities list`.
+- [Search index setup](skills/richi/references/SEMANTIC.md#opting-in). Open the gear in the top-right corner of the map to build or refresh this workspace’s exact-search and semantic indexes.
 - [Composed filters and indexed search](skills/richi/references/FILTERS.md):
   strict `--where` filters and explicit construction of a derived index.
 - [Token and context measurements](docs/AGENT_WORKFLOW_EVAL.md): comparing built-in
   operations with card reads and working Python scripts.
+- [Semantic recall evaluation](docs/SEMANTIC_RECALL_EVAL.md): held-out results for multiple query formulations,
+  local embeddings and stored questions.
 - [Storage growth and index maintenance](docs/STORAGE.md): current records,
   history and files; preview and backup before optimization.
 
