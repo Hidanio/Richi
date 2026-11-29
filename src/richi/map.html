@@ -236,6 +236,13 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
 .index-heading{display:flex;align-items:baseline;justify-content:space-between;gap:12px;flex-wrap:wrap}
 .index-status{font-size:13px;font-weight:600;color:var(--accent)}
 .index-detail{color:var(--muted);margin-top:8px;overflow-wrap:anywhere}
+.index-form{border:0;padding:0;margin:0;min-width:0}
+.index-form button{margin-top:14px;min-height:38px}
+.index-form details{margin-top:12px}.index-form summary{cursor:pointer;color:var(--accent);width:fit-content}
+.index-fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(195px,100%),1fr));gap:12px;margin:12px 0}
+.index-fields label{display:grid;gap:5px;color:var(--muted);font-size:12px}
+.index-fields input,.index-fields select{width:100%;min-width:0;max-width:none;padding:8px;border:1px solid var(--line);border-radius:7px;background:var(--panel);color:var(--ink);font:inherit;font-size:14px}
+.index-feedback{color:var(--ink);margin:10px 0;overflow-wrap:anywhere}.index-feedback:empty{display:none}
 .index-settings>a{display:inline-block;margin-top:8px}
 </style>
 </head>
@@ -289,7 +296,32 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
         <button type="button" class="settings-back" id="settings-back"><span aria-hidden="true">←</span> <span id="settings-back-label">К карте</span></button>
         <h2 id="settings-heading" tabindex="-1">Индексы поиска</h2>
         <p>Обычный поиск работает сразу. Дополнительные индексы настраиваются отдельно для каждого workspace.</p>
-        <div id="index-status" aria-live="polite"></div>
+        <p id="index-access" class="index-detail" hidden></p>
+        <div id="index-status">
+          <form id="search-form" class="tools-panel">
+            <div class="index-heading"><h3>Индекс точного поиска</h3><span id="search-status" class="index-status"></span></div>
+            <p class="index-detail">Ускоряет поиск по идентификаторам и фильтрам. После первой сборки Richi сам обновляет ключи при сохранении карточек. Модель не требуется.</p>
+            <p id="search-detail" class="index-detail"></p>
+            <fieldset id="search-actions" class="index-form" disabled><button id="search-build" type="submit">Построить индекс</button></fieldset>
+          </form>
+          <form id="semantic-form" class="tools-panel">
+            <div class="index-heading"><h3>Смысловой индекс</h3><span id="semantic-status" class="index-status"></span></div>
+            <p id="semantic-detail" class="index-detail"></p>
+            <fieldset id="semantic-actions" class="index-form" disabled>
+              <details id="semantic-connection" open><summary>Параметры модели</summary>
+                <div class="index-fields">
+                  <label>Адрес локального сервера<input id="semantic-endpoint" type="url" required maxlength="2048" placeholder="http://127.0.0.1:1234/v1" spellcheck="false"></label>
+                  <label>Модель эмбеддингов<input id="semantic-model" required maxlength="512" placeholder="Идентификатор из сервера" spellcheck="false"></label>
+                  <label>Формат модели<select id="semantic-template"><option value="plain">Обычный (BGE-M3)</option><option value="gemma">EmbeddingGemma</option><option value="nomic">Nomic</option><option value="qwen3">Qwen3</option></select></label>
+                </div>
+              </details>
+              <p id="semantic-rebuild-note" class="index-detail" hidden>Полная пересборка заново вычислит векторы всех карточек.</p>
+              <button id="semantic-build" type="submit">Построить индекс</button>
+            </fieldset>
+          </form>
+        </div>
+        <p id="index-feedback" class="index-feedback" role="status"></p>
+        <button type="button" id="index-retry" hidden>Повторить проверку</button>
         <a href="/guides/search-indexes">Как включить и обновить индексы поиска →</a>
       </div>
     </section>
@@ -873,43 +905,134 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
   let resizeTimer;new ResizeObserver(()=>{clearTimeout(resizeTimer);resizeTimer=setTimeout(()=>{if(state.loaded)fitGraph();},80);}).observe($('canvas'));
   // Standing rules (richi rules): the user's instructions agents load at the start of a chat.
   const viewModes=['map','encyclopedia','tools','rules','agents'];
-  let readingIndexes=false;
-  function indexCard(title,status,detail){
-    const card=make('article','tools-panel'),heading=make('div','index-heading');
-    heading.append(make('h3','',title),make('span','index-status',status));
-    card.append(heading,make('p','index-detail',detail));
-    return card;
+  let indexData=null,indexJob=null,indexRequest=0,indexPoll=0,startingIndex=false,modelDraft=false;
+  const indexLabels={absent:'Не построен',ready:'Построен',unsupported:'Несовместимая версия',incomplete:'Построен не полностью'};
+  function modelSettings(){
+    return {endpoint:$('semantic-endpoint').value.trim(),model:$('semantic-model').value.trim(),template:$('semantic-template').value};
   }
-  function renderIndexes(search,semantic){
-    const labels={ready:'Построен',absent:'Не построен',unsupported:'Нужно перестроить',incomplete:'Построен не полностью'};
+  function needsRebuild(){
+    const saved=indexData.semantic,form=modelSettings();
+    return saved.status==='unsupported'||(saved.status==='ready'&&
+      (form.model!==saved.model||form.template!==saved.template||form.endpoint.replace(/\/+$/,'')!==saved.endpoint));
+  }
+  function indexActions(){
+    const busy=startingIndex||indexJob?.state==='running',editing=indexData?.editing;
+    $('search-actions').disabled=!editing||busy;
+    $('semantic-actions').disabled=!editing||busy;
+    if(!indexData)return;
+    const search=indexData.search,semantic=indexData.semantic;
+    $('search-build').disabled=search.status==='unsupported'&&search.version!=='1';
+    $('search-build').textContent=search.status==='absent'?'Построить индекс':'Обновить индекс';
+    const rebuild=needsRebuild();
+    $('semantic-rebuild-note').hidden=!rebuild;
+    $('semantic-build').textContent=rebuild?'Перестроить индекс':semantic.status==='ready'?'Обновить индекс':'Построить индекс';
+  }
+  function renderIndexes(data){
+    const previous=indexData?.semantic;
+    if(indexJob?.state==='running'&&data.build?.state==='done'&&data.build.index==='semantic')modelDraft=false;
+    indexData=data;
+    const {search,semantic}=data;
     const dirty=Object.values(search.dirty).reduce((sum,n)=>sum+n,0);
-    let exact='Ускоряет поиск по идентификаторам и фильтрам. Работает без модели.';
-    if(dirty)exact+=' Записей для прямого чтения в обход индекса: '+dirty+'.';
+    $('search-status').textContent=indexLabels[search.status];
+    $('search-detail').textContent=dirty?'Записей для прямого чтения: '+dirty+'. Крупные записи могут остаться на прямом чтении после обновления.':
+      search.status==='incomplete'?'Обновите индекс, чтобы восстановить его.':
+      search.status==='unsupported'&&search.version!=='1'?'Этой версии Richi недоступна пересборка данного индекса.':'';
     const pending=semantic.stale_or_missing||semantic.questions_without_vector||semantic.orphaned_vectors;
-    let meaning='Для поиска по смыслу нужен локальный сервер с моделью эмбеддингов.';
+    $('semantic-status').textContent=semantic.status==='ready'&&pending?'Нужно обновить':indexLabels[semantic.status];
+    let detail='Запустите локальный сервер с загруженной моделью и укажите её идентификатор.';
     if(semantic.status==='ready'){
-      meaning='Модель: '+semantic.model+'. Актуальные карточки: '+semantic.indexed+' из '+semantic.records+'.';
-      if(semantic.questions_without_vector)meaning+=' Вопросов для обновления: '+semantic.questions_without_vector+'.';
-      if(semantic.orphaned_vectors)meaning+=' Карточек, удалённых после сборки: '+semantic.orphaned_vectors+'.';
-    }else if(semantic.status==='unsupported')meaning='Запустите полную пересборку индекса для текущей версии Richi.';
-    $('index-status').replaceChildren(
-      indexCard('Индекс точного поиска',labels[search.status]||'Статус неизвестен',exact),
-      indexCard('Смысловой индекс',semantic.status==='ready'&&pending?'Нужно обновить':labels[semantic.status]||'Статус неизвестен',meaning));
+      detail='Модель: '+semantic.model+'. Актуальные карточки: '+semantic.indexed+' из '+semantic.records+'.';
+      if(semantic.questions_without_vector)detail+=' Вопросов для обновления: '+semantic.questions_without_vector+'.';
+      if(semantic.orphaned_vectors)detail+=' Удалённых карточек в индексе: '+semantic.orphaned_vectors+'.';
+    }
+    $('semantic-detail').textContent=detail;
+    if(!modelDraft){
+      $('semantic-endpoint').value=semantic.endpoint||'http://127.0.0.1:1234/v1';
+      $('semantic-model').value=semantic.model||'';
+      $('semantic-template').value=semantic.template||'plain';
+      if(previous?.status!==semantic.status)$('semantic-connection').open=semantic.status!=='ready';
+    }
+    $('index-access').hidden=data.editing;
+    if(!data.editing){
+      $('index-access').textContent='Карта открыта для просмотра. Для сборки откройте этот workspace через Richi с правом редактирования.';
+      if(state.mapStore?.length)$('index-access').append(' ',make('code','',['richi',...state.mapStore,'map'].map(shellQuote).join(' ')));
+    }
+    showIndexJob(data.build);
+  }
+  function showIndexJob(job){
+    indexJob=job;
+    for(const index of ['search','semantic']){
+      const running=job?.index===index&&job.state==='running';
+      $(index+'-form').setAttribute('aria-busy',String(running));
+      if(running)$(index+'-status').textContent='Строится…';
+    }
+    const name=job?.index==='semantic'?'Смысловой индекс':'Индекс точного поиска';
+    $('index-feedback').textContent=job?.state==='running'?name+' строится… Можно перейти в другой раздел.':
+      job?.state==='done'?name+' обновлён.':job?.state==='failed'?name+'. Ошибка сборки: '+job.error:'';
+    indexActions();
+  }
+  async function readIndexData(path){
+    const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),25000);
+    try{
+      const response=await fetch(path,{cache:'no-store',headers:{[RULE_HEADER]:ruleSecret},signal:controller.signal});
+      if(!response.ok)throw new Error('HTTP '+response.status);
+      return await response.json();
+    }finally{clearTimeout(timer);}
+  }
+  function indexReadError(){
+    indexData=null;
+    $('index-feedback').textContent='Не удалось проверить состояние. Повторите проверку перед новой сборкой.';
+    $('index-retry').hidden=false;
+    $('search-actions').disabled=true;$('semantic-actions').disabled=true;
+  }
+  function pollIndexBuild(request){
+    clearTimeout(indexPoll);
+    indexPoll=setTimeout(async()=>{
+      if(request!==indexRequest||state.mode!=='settings')return;
+      try{
+        const job=await readIndexData('/api/search-indexes/build');
+        if(request!==indexRequest)return;
+        if(job.state==='running')pollIndexBuild(request);else loadIndexes();
+      }catch(_error){if(request===indexRequest)indexReadError();}
+    },1200);
   }
   async function loadIndexes(){
-    if(readingIndexes)return;
-    readingIndexes=true;
-    const root=$('index-status'),controller=new AbortController();
-    const timer=setTimeout(()=>controller.abort(),25000);
-    root.textContent='Проверяем индексы…';root.setAttribute('aria-busy','true');
+    const request=++indexRequest,sent=ruleSecret;
+    clearTimeout(indexPoll);$('index-retry').hidden=true;
     try{
-      const response=await fetch('/api/search-indexes',{cache:'no-store',signal:controller.signal});
-      if(!response.ok)throw new Error();
-      const data=await response.json();renderIndexes(data.search,data.semantic);
-    }catch(_error){
-      root.replaceChildren(make('p','index-detail','Не удалось прочитать состояние индексов.'),toolButton('Повторить',loadIndexes));
-    }finally{clearTimeout(timer);root.setAttribute('aria-busy','false');readingIndexes=false;}
+      const data=await readIndexData('/api/search-indexes');
+      if(request!==indexRequest)return;
+      if(sent!==ruleSecret)return loadIndexes();
+      renderIndexes(data);
+      if(data.build?.state==='running')pollIndexBuild(request);
+    }catch(_error){if(request===indexRequest)indexReadError();}
   }
+  async function startIndexBuild(event){
+    event.preventDefault();
+    if(!indexData?.editing||startingIndex||indexJob?.state==='running')return;
+    const index=event.currentTarget.id==='search-form'?'search':'semantic';
+    const change={index};
+    if(index==='semantic'){
+      Object.assign(change,modelSettings());
+      change.rebuild=needsRebuild();
+    }
+    startingIndex=true;indexActions();
+    ++indexRequest;clearTimeout(indexPoll);
+    try{
+      const job=await sendMapChange('/api/search-indexes/build',change);
+      showIndexJob(job);
+      pollIndexBuild(indexRequest);
+    }catch(error){
+      if(error.code==='busy'){await loadIndexes();return;}
+      const problem=editKeyProblem(error)||error.message;
+      if(error.code==='not_editing'||error.code==='offline'||error.code==='unreadable'||error.name==='AbortError')await loadIndexes();
+      $('index-feedback').textContent=problem;$('index-retry').hidden=false;
+    }finally{startingIndex=false;indexActions();}
+  }
+  for(const id of ['search-form','semantic-form'])$(id).addEventListener('submit',startIndexBuild);
+  $('semantic-form').addEventListener('input',()=>{modelDraft=true;indexActions();});
+  $('semantic-form').addEventListener('invalid',()=>{$('semantic-connection').open=true;},true);
+  $('index-retry').addEventListener('click',loadIndexes);
   const RULE_SECRET_KEY='richi-map-edit-secret',RULE_HEADER='X-Richi-Map-Secret',RULE_SOURCE='richi map';
   // rules-agents-pure: begin. No DOM here: tests/test_map_rules_ui.py runs these lines under Node.
   // Agents as the server last listed them (a rules, skills or agents answer). A rule may also
@@ -1259,7 +1382,7 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
     const match=/^#ticket=([0-9a-f]{64})$/.exec(location.hash);if(!match)return;
     const request=++ticketRequest,controller=new AbortController(),timeout=setTimeout(()=>controller.abort(),20000);
     // The ticket works once; it never stays in the address bar or history entry.
-    history.replaceState(null,'',location.pathname+location.search);
+    history.replaceState(null,'',location.pathname+location.search+(state.mode==='settings'?'#settings':''));
     try{
       const response=await fetch('/api/session',{method:'POST',cache:'no-store',headers:{'Content-Type':'application/json'},body:JSON.stringify({ticket:match[1]}),signal:controller.signal});
       let data=null;try{data=await response.json();}catch{}
@@ -1269,7 +1392,7 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
     }catch{if(request===ticketRequest)rulesState.notice='unavailable';}
     finally{
       clearTimeout(timeout);
-      if(request===ticketRequest){if(state.mode==='rules'||rulesState.data)loadRules();if(state.mode==='agents'||agentsState.data)loadAgents();}
+      if(request===ticketRequest){if(state.mode==='rules'||rulesState.data)loadRules();if(state.mode==='agents'||agentsState.data)loadAgents();if(state.mode==='settings')loadIndexes();}
     }
   }
   const sendRuleChange=change=>sendMapChange('/api/rules',change);

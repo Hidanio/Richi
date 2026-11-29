@@ -15,7 +15,7 @@ optional semantic index compares meaning instead. It does two things:
 In the top-right corner of the knowledge map, open **Настройки** (the gear) to inspect the two optional
 indexes for the workspace shown in the header. The exact-search index speeds up
 lookups and filters without a model. Ordinary text search works before either
-index is built.
+index is built. In a map opened for editing, choose **Построить индекс** (Build index). Normal Richi writes maintain the exact-search keys automatically. For semantic search, enter the local endpoint, model ID and input format. Choose **Обновить индекс** (Update index) after editing cards or questions. Changing the server, model or format offers a full rebuild.
 
 ```sh
 richi search-index status

@@ -143,7 +143,7 @@ richi use
   короткие карточки `discover` и полные записи через `fetch`.
 - [Метаданные без выгрузки карточек](skills/richi/references/QUERY_TOOLS.ru.md):
   `query count`, `exists`, `facets`, `select`; каталог операций — `capabilities list`.
-- [Настройка индексов поиска](skills/richi/references/SEMANTIC.ru.md#как-включить). Шестерёнка в правом верхнем углу карты открывает состояние индексов текущего workspace и инструкцию по их сборке.
+- [Настройка индексов поиска](skills/richi/references/SEMANTIC.ru.md#как-включить). Шестерёнка в правом верхнем углу карты открывает состояние индексов текущего workspace и кнопки их сборки и обновления.
 - [Составные фильтры и индексированный поиск](skills/richi/references/FILTERS.ru.md):
   строгий `--where` и явное построение производного индекса.
 - [Замеры токенов и контекста](docs/AGENT_WORKFLOW_EVAL.ru.md): сравнение встроенных

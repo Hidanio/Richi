@@ -908,6 +908,54 @@ class MapRulesAPITests(unittest.TestCase):
         self.change(secret, action="update", id="branch", expected_updated_at=edited["updated_at"], check=None)
         self.assertIsNone(self.listed()["rules"][0]["check"])
 
+    def wait_for_build(self, path, headers):
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            status, job = self.request("GET", path, headers=headers)
+            self.assertEqual(status, 200)
+            if job["state"] != "running":
+                return job
+            time.sleep(.025)
+        self.fail("Index build did not finish")
+
+    def test_index_build_uses_the_maps_store_and_existing_edit_access(self):
+        path = "/api/search-indexes/build"
+        headers = {map_access.HEADER: self.secret()}
+        self.assertEqual(self.request("POST", path, {"index": "search"})[0], 403)
+        self.assertEqual(self.request("GET", path)[0], 403)
+        for body in ({"index": "search", "database": "/tmp/other"},
+                     {"index": "semantic", "endpoint": "https://example.com/v1"},
+                     {"index": "semantic", "template": ["plain"]}, {"index": "semantic", "rebuild": "yes"}):
+            self.assertEqual(self.request("POST", path, body, headers)[0], 400)
+        self.assertEqual(self.request("POST", path, {"index": "search"}, headers)[0], 202)
+        self.assertEqual(self.wait_for_build(path, headers)["state"], "done")
+        status, data = self.request("GET", "/api/search-indexes", headers=headers)
+        self.assertEqual((status, data["editing"], data["search"]["status"]), (200, True, "ready"))
+        self.assertIsNone(self.request("GET", "/api/search-indexes")[1]["build"])
+
+    def test_index_build_survives_the_request_and_allows_retry_after_failure(self):
+        path = "/api/search-indexes/build"
+        headers = {map_access.HEADER: self.secret()}
+        body = {"index": "semantic", "endpoint": "http://localhost:1234/v1", "model": "fake"}
+        release = threading.Event()
+
+        def fail(*args):
+            release.wait(5)
+            raise ValueError("Model offline")
+
+        with mock.patch.object(serve, "_build_index", side_effect=fail) as worker:
+            try:
+                self.assertEqual(self.request("POST", path, body, headers)[0], 202)
+                self.assertEqual(self.request("POST", path, body, headers)[0], 409)
+                self.assertEqual(self.request("GET", path, headers=headers)[1]["state"], "running")
+            finally:
+                release.set()
+            self.assertEqual(self.wait_for_build(path, headers)["error"], "Model offline")
+            self.assertEqual(worker.call_args.args[:2], (self.database, ["semantic-index", "build",
+                             "--endpoint=http://localhost:1234/v1", "--model=fake"]))
+        self.assertEqual(self.request("POST", path, {"index": "search"}, headers)[0], 202)
+        self.assertEqual(self.wait_for_build(path, headers), {"index": "search", "state": "done"})
+
     def test_rules_change_only_with_the_edit_secret(self):
         empty = self.listed()
         self.assertEqual((empty["rules"], empty["editing"]), ([], False))
