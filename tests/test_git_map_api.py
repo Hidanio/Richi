@@ -13,6 +13,7 @@ import unittest
 from unittest.mock import patch
 from urllib.parse import urlencode
 
+from cli_environment import isolate_cli
 from richi import git_evidence
 from richi import git_sources
 from richi import graph
@@ -25,6 +26,7 @@ class GitMapAPITests(unittest.TestCase):
         temp = tempfile.TemporaryDirectory(prefix="git-map-api-")
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name).resolve()
+        isolate_cli(self, self.root)
         self.repo = self.root / "repository with spaces"
         self.repo.mkdir()
         self.git("init", "-q")
