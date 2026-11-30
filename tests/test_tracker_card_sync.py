@@ -11,7 +11,7 @@ class TrackerBrowserFixture:
     def run_page(self, checks):
         source = (serve.BASE / "tracker.html").read_text(encoding="utf-8")
         route = source[source.index("function setUrl("):source.index("function projectOptions(")]
-        loader = source[source.index("function backToList("):source.index("function openEditor(")]
+        loader = source[source.index("function switchView("):source.index("function openEditor(")]
         poll = source[source.index("function refreshBoard("):source.index("window.addEventListener('focus',refreshBoard)")]
         script = """
 const assert=require('node:assert/strict');
@@ -27,12 +27,15 @@ const elements=new Map(),$=id=>{
   return elements.get(id);
 };
 const stages=['planned','in_progress','done'],pageSize=12;
-const headers=()=>({}),isProjectView=()=>false,stored=()=>null,t=k=>k;
+const headers=()=>({}),isProjectView=()=>false,t=k=>k;
+const storage=new Map(),stored=key=>storage.get(key)??null;
+const persist=(key,value)=>value===null?storage.delete(key):storage.set(key,value);
 const button=(text,click)=>({...node('button',text),click});let draw=()=>{};
 let view='backlog',cardRef='entry:a',project='demo',originTask='',sourceFilter='',offset=0,columnOffsets={};
 let data=null,editing=false,reading=false,busy=false,readNumber=0,pending=null,pendingKey=null;
 let readTarget='',lastReadAt=null,staleRead=false,pollRead=false;
 let readError=null,navigationVersion=0;
+let activeDraftKey='',draftDestination='';
 let activeItem=null,lookupNumber=0,transitionIntent=null;
 const replies=[],requests=[];
 global.fetch=async (url,options)=>{
@@ -53,6 +56,20 @@ const board={columns:Object.fromEntries(stages.map(s=>[s,{items:[]}])),projects:
 
 @unittest.skipUnless(shutil.which("node"), "Node.js is needed for browser-script regressions")
 class TrackerSyncTests(TrackerBrowserFixture, unittest.TestCase):
+    def test_selecting_all_from_a_sticker_list_removes_the_source_filter(self):
+        self.run_page("""
+view='all';cardRef='';sourceFilter='entry:origin';setUrl();
+const filteredUrl=location.href;
+replies.push(respond({items:[],projects:[],store_id:'demo'}));
+switchView('all',project,'');await new Promise(setImmediate);
+assert.equal(priorUrls.at(-1),filteredUrl);
+for(const url of [location.href,requests[0].url]){
+  const query=new URL(url,location.href).searchParams;
+  assert.equal(query.get('view'),'all');assert.equal(query.get('project'),project);
+  assert.equal(query.has('source_ref'),false);
+}
+""")
+
     def test_planning_from_a_sticker_filtered_card_preserves_only_the_list_history(self):
         self.run_page("""
 global.persist=global.message=global.pageUrl=global.link=()=>{};

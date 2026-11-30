@@ -289,7 +289,7 @@ def list_items(conn, project=None, view="todos", query=None, limit=50, offset=0,
         else:
             clauses.append("ti.role = 'task' AND (e.work_state IS NULL OR e.work_state = 'planned')")
     elif view in tracker_board.STAGES:
-        clauses.append("b.stage = ?")
+        clauses.append("ti.role = 'task' AND b.stage = ?")
         values.append(view)
     elif view == "tasks":
         clauses.append("e.kind = 'task'")
@@ -305,7 +305,9 @@ def list_items(conn, project=None, view="todos", query=None, limit=50, offset=0,
     board_join = ""
     if version >= 5:
         board_fields = "max(b.stage) AS board_stage, max(b.owner) AS owner, max(b.revision) AS revision, max(b.result) AS result"
-        board_join = "LEFT JOIN tracker_board b ON b.task_id = ti.entry_id AND ti.role = 'task'"
+        # Assignment follows the canonical task. Board columns and actions also
+        # require a tracker membership in the selected project.
+        board_join = "LEFT JOIN tracker_board b ON b.task_id = e.id AND e.kind = 'task'"
     sql = """SELECT e.id, e.title, e.summary, e.work_state, e.knowledge_state, e.created_at, e.updated_at,
                     coalesce(min(ti.project_id), min(ep.project_id)) AS project,
                     coalesce(max(ti.role), 'task') AS role, max(ti.state) AS state,

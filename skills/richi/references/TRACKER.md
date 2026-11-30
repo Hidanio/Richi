@@ -47,6 +47,8 @@ richi --project-path /work/demo entry get task:EXAMPLE-17 --history
 
 The board uses schema 5. A project has three columns: Planned, In progress and Done. The project and workspace lists use one task ID, owner and board revision, including for a task that belongs to several projects. The backlog also shows the tasks selected for Planned. The board stage tracks a work assignment. A task's technical work state can independently record implementation, merge or release.
 
+The `tasks` and `all` views show the current assignment in every project the task belongs to. To claim it or change its stage, use a project whose board includes it.
+
 When asked to pick up a board task, read the planned queue and run `tracker claim` before starting work. A successful claim assigns your chat and moves the card to In progress in the same operation. On conflict, read the current assignment and leave an occupied task to its owner. A successful `tracker finish` with a result moves the card to Done. Use `tracker release` to return it to Planned. If an idea comes up during the work, pass the current task reference to `tracker capture --source`. The idea appears in the project's to-do list with its task context.
 
 ```sh

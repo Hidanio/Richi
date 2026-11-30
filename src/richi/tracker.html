@@ -87,7 +87,7 @@ nav{border-bottom:1px solid var(--line);gap:4px;align-items:stretch}nav button{d
     </div>
   </div>
 </div>
-<form class="box" id="capture" hidden>
+<form class="box" id="capture" autocomplete="off" hidden>
   <div class="row"><label class="field expand"><span data-t="idea">Новая мысль</span><input id="idea" required maxlength="2000" autocomplete="off"></label><label class="field" id="capture-target"><span data-t="project">Проект</span><select id="capture-project" required></select></label><button class="primary" data-t="saveIdea">Записать</button></div>
   <details id="source-details"><summary data-t="optionalSource">Источник (необязательно)</summary><label class="field"><span data-t="source">ID узла или ссылка</span><input id="source" maxlength="2048" placeholder="entry:task:… / https://…"></label></details>
 </form>
@@ -195,9 +195,9 @@ let offset=pageOffset(params,'offset'),data=null,editing=false,busy=false,pendin
 let columnOffsets=boardOffsets(params),transitionIntent=null,reading=false;
 let readTarget='',lastReadAt=null,staleRead=false,pollRead=false;
 let readError=null,navigationVersion=0;
+let activeDraftKey='',draftDestination='';
 const headers=()=>({'X-Richi-Map-Secret':stored('richi-map-edit-secret')||''});
 $('query').value=params.get('query')||'';
-$('source').value=params.get('source')||'';$('source-details').open=Boolean($('source').value);
 function node(tag,text,cls){const el=document.createElement(tag);if(text!==undefined)el.textContent=text;if(cls)el.className=cls;return el;}
 function button(label,click){const b=node('button',label,'action');b.type='button';b.addEventListener('click',click);return b;}
 function localize(){
@@ -255,7 +255,7 @@ function controls(){
   const choices=knownProjects.map(p=>[p.id,p.name||p.id]);
   if(project&&!choices.some(([id])=>id===project))choices.push([project,project]);
   projectPicker.update(isProjectView()?choices:[['',t('allProjects')],...choices],project);
-  const captureTarget=project||$('capture-project').value||(data?.projects?.length===1?data.projects[0].id:'');
+  const captureTarget=project||draftDestination||(data?.projects?.length===1?data.projects[0].id:'');
   projectOptions($('capture-project'),t('choose'),captureTarget);
   $('capture-target').hidden=Boolean(project);$('capture-project').required=!project;
   const nav=$('views');nav.replaceChildren();
@@ -654,13 +654,45 @@ function draw(){
   else list.append(node('p',$('query').value?t('unmatched'):t('empty'),'empty'));
 }
 function switchView(nextView,nextProject,query,taskId=''){
-  if(nextView!==view||nextProject!==project)sourceFilter='';
+  sourceFilter='';
   if(nextView!==view){category='all';kind='';hyp=false;}
+  if(nextView!=='todos'||project!==nextProject)params.delete('source');
   view=projectViews.includes(nextView)&&!nextProject?'backlog':nextView;project=nextProject;
-  if(nextView!=='todos'||(params.get('project')||'')!==nextProject){params.delete('source');$('source').value='';$('source-details').open=false;}
   cardRef='';originTask=taskId;$('query').value=query;offset=0;columnOffsets={};setUrl(true);load();
 }
 function backToList(){cardRef='';setUrl(true);load();}
+function captureDraft(){
+  return {text:$('idea').value,source:$('source').value,project:project||$('capture-project').value};
+}
+function readDraft(key){
+  try{
+    const draft=JSON.parse(stored(key));
+    if(draft&&['text','source','project'].every(field=>typeof draft[field]==='string'))return draft;
+  }catch{}
+  return null;
+}
+function rememberDraft(){
+  if(!activeDraftKey||!editing||view!=='todos'||cardRef)return;
+  const draft=captureDraft();draftDestination=draft.project;
+  const hasDraft=draft.text||draft.source!==(params.get('source')||'')||(!project&&draft.project);
+  persist(activeDraftKey,hasDraft?JSON.stringify(draft):null);
+}
+function restoreDraft(){
+  const origin=params.get('source')||'';
+  const key=editing&&!cardRef&&view==='todos'?pendingKey+':draft:'+JSON.stringify([project,origin]):'';
+  if(key===activeDraftKey)return;
+  activeDraftKey=key;
+  const draft=key?readDraft(key):null;
+  draftDestination=draft?.project||'';$('idea').value=draft?.text||'';
+  $('source').value=draft?.source??origin;$('source-details').open=Boolean($('source').value);
+}
+function clearCapturedDraft(key,cmd,resetOrigin){
+  const matches=draft=>draft&&draft.project===cmd.project&&draft.text.trim()===cmd.text&&draft.source.trim()===(cmd.source||'');
+  if(key&&matches(readDraft(key)))persist(key,null);
+  if(key!==activeDraftKey||!matches(captureDraft()))return;
+  if(resetOrigin)params.delete('source');
+  $('idea').value='';$('source').value=params.get('source')||'';$('source-details').open=Boolean($('source').value);
+}
 function drawRead(quiet){
   const active=document.activeElement,region=quiet&&active?.closest('#items,#views');
   if(!region){draw();return;}
@@ -735,6 +767,7 @@ async function load(quiet=false){
     data=result;editing=result.editing===true;
     const key='richi-tracker-pending:'+result.store_id;
     if(key!==pendingKey){pendingKey=key;try{pending=JSON.parse(stored(key))||null;}catch{pending=null;}}
+    restoreDraft();
     if(data.items&&offset&&!data.items.length){offset=0;setUrl();return load();}
     if(data.columns&&stages.some(s=>columnOffsets[s]&&!data.columns[s].items.length)){
       for(const s of stages)if(!data.columns[s].items.length)columnOffsets[s]=0;
@@ -752,8 +785,14 @@ function setPending(value){pending=value;if(pendingKey)persist(pendingKey,value?
 async function submitIntent(values,replay=false){
   if(!editing||busy||(!replay&&pending))return;
   if(!values.project){message(t('selectProject'),true);return;}
-  if(!replay)setPending({...values,request_id:crypto.randomUUID()});
-  const cmd=pending,submittedOn=navigationVersion;
+  const draftPrefix=pendingKey+':draft:';
+  if(!replay){
+    const captureContext=values.action==='capture'&&activeDraftKey.startsWith(draftPrefix)?activeDraftKey.slice(draftPrefix.length):'';
+    setPending({...values,request_id:crypto.randomUUID(),...(captureContext?{captureContext}:{})});
+  }
+  // The form context belongs to the browser. The server receives the original command on every retry.
+  const {captureContext,...cmd}=pending,submittedOn=navigationVersion;
+  const submittedDraft=captureContext?draftPrefix+captureContext:activeDraftKey;
   busy=true;draw();$('editor').inert=true;$('transition-form').inert=true;$('form-error').textContent='';$('transition-error').textContent='';message('');
   try{
     const result=await jsonRequest('/api/tracker',{method:'POST',headers:{...headers(),'Content-Type':'application/json'},body:JSON.stringify(cmd)});
@@ -762,11 +801,8 @@ async function submitIntent(values,replay=false){
     // A historical claim receipt cannot replace the capability for a newer assignment.
     if(action==='claim'&&result.claim_id)persist(assignmentKey(cmd.task_id,result.revision),result.claim_id);
     if(['finish','release','requeue'].includes(action))persist(assignmentKey(cmd.task_id,cmd.revision),null);
+    if(action==='capture')clearCapturedDraft(submittedDraft,cmd,navigationVersion===submittedOn);
     if(navigationVersion===submittedOn){
-      if(action==='capture'){
-        const sameDraft=(project||$('capture-project').value)===cmd.project&&$('idea').value.trim()===cmd.text&&$('source').value.trim()===(cmd.source||'');
-        if(!replay||sameDraft){$('idea').value='';$('source').value='';$('source-details').open=false;params.delete('source');}
-      }
       if((action==='promote'||action==='add')&&!replay){
         $('dialog').close();view=action==='promote'?'promoted':'backlog';cardRef='';sourceFilter='';project=result.project;$('query').value='';offset=0;
       }
@@ -827,8 +863,9 @@ $('editor').onsubmit=e=>{
   }else submitIntent({action:'add',project:$('target-project').value,text:$('task-title').value.trim(),outcome:$('outcome').value.trim()});
 };
 $('capture').onsubmit=e=>{
-  e.preventDefault();const source=$('source').value.trim();submitIntent({action:'capture',project:project||$('capture-project').value,text:$('idea').value.trim(),...(source?{source}:{})});
+  e.preventDefault();rememberDraft();const source=$('source').value.trim();submitIntent({action:'capture',project:project||$('capture-project').value,text:$('idea').value.trim(),...(source?{source}:{})});
 };
+$('capture').oninput=rememberDraft;$('capture-project').onchange=rememberDraft;
 $('add').onclick=()=>openEditor();$('cancel').onclick=()=>$('dialog').close();$('method').onchange=showMethod;
 $('transition-cancel').onclick=()=>$('transition').close();
 $('transition-form').onsubmit=e=>{e.preventDefault();if(transitionIntent)submitIntent({...transitionIntent,...(transitionIntent.action==='finish'?{result:$('result').value.trim()}:{})});};
@@ -841,11 +878,13 @@ window.addEventListener('popstate',()=>{
   navigationChanged();
   const url=new URL(location.href);project=url.searchParams.get('project')||'';
   const source=url.searchParams.get('source')||'';if(source)params.set('source',source);else params.delete('source');
-  $('source').value=source;$('source-details').open=Boolean(source);
   view=url.searchParams.get('view')||initialView();$('query').value=url.searchParams.get('query')||'';
   sourceFilter=url.searchParams.get('source_ref')||'';category=url.searchParams.get('category')||'all';kind=url.searchParams.get('kind')||'';hyp=url.searchParams.get('hypothesis')==='1';
   cardRef=url.searchParams.get('ref')||'';originTask=url.searchParams.get('task_id')||'';
   offset=pageOffset(url.searchParams,'offset');columnOffsets=boardOffsets(url.searchParams);load();
+});
+window.addEventListener('pageshow',event=>{
+  if(event.persisted&&!cardRef&&view==='todos'){activeDraftKey='';pendingKey=null;load();}
 });
 function refreshBoard(){if(!document.hidden&&pollRead)return load(true);}
 window.addEventListener('focus',refreshBoard);document.addEventListener('visibilitychange',refreshBoard);setInterval(refreshBoard,5000);

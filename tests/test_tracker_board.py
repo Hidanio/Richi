@@ -77,7 +77,36 @@ class TrackerBoardTests(unittest.TestCase):
         self.assertIsNone(tracker.board_card(self.conn, task, "c"))
         with self.assertRaises(memory.NotFoundError):
             self.write("claim", "wrong-project", project="c", task_id=task, actor="chat:t", revision=1)
-        self.assertEqual(self.items("tasks", "c")[0]["board_stage"], None)
+        self.assertEqual(self.items("tasks", "c")[0]["board_stage"], "planned")
+
+    def test_public_assignment_follows_shared_task_but_work_queues_require_enrollment(self):
+        task = self.shared()
+        def check_public(stage, owner, revision, result):
+            for scope in (None, "a", "b", "c"):
+                for view in ("tasks", "all"):
+                    with self.subTest(stage=stage, scope=scope, view=view):
+                        [row] = [r for r in self.items(view, scope) if r["id"] == task]
+                        self.assertEqual((row["board_stage"], row["owner"], row["revision"], row["result"]),
+                                         (stage, owner, revision, result))
+                        self.assertEqual(row["state"], None if scope == "c" else "backlog")
+                        self.assertNotIn("claim_id", row)
+            if stage:
+                self.assertEqual(self.items(stage, "c"), [])
+                for scope in ("a", "b", None):
+                    self.assertEqual([r["id"] for r in self.items(stage, scope)], [task])
+
+        check_public(None, None, None, None)
+        self.write("plan", "plan-shared", task_id=task)
+        claim = self.write("claim", "claim-shared", task_id=task, actor="chat:a", revision=1)
+        check_public("in_progress", "chat:a", 2, None)
+        [origin] = self.items("promoted", "a")
+        self.assertEqual((origin["task_id"], origin["board_stage"], origin["owner"]), (task, None, None))
+        with self.assertRaises(memory.NotFoundError):
+            self.write("finish", "finish-c", project="c", task_id=task, actor="chat:a", revision=2,
+                       claim_id=claim["claim_id"], result="Done")
+        self.write("finish", "finish-a", task_id=task, actor="chat:a", revision=2,
+                   claim_id=claim["claim_id"], result="Done")
+        check_public("done", "chat:a", 3, "Done")
 
     def test_global_projection_prefers_an_enrolled_project(self):
         with memory.transaction(self.conn):
@@ -209,6 +238,9 @@ class TrackerBoardTests(unittest.TestCase):
         self.conn.execute("PRAGMA user_version = 4")
         task = self.direct()
         self.assertEqual(self.items("backlog")[0]["id"], task)
+        for view in ("tasks", "all"):
+            [row] = self.items(view, "a")
+            self.assertEqual((row["board_stage"], row["owner"], row["revision"], row["result"]), (None,) * 4)
         self.assertEqual(tracker.history(self.conn, task, project="a")["items"][0]["action"], "add")
         with self.assertRaises(tracker.MigrationRequired):
             self.items("planned")

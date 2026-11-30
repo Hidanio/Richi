@@ -13,11 +13,11 @@ class TrackerFormNavigationTests(fixture.TrackerBrowserFixture, unittest.TestCas
         source = (serve.BASE / "tracker.html").read_text(encoding="utf-8")
         draw_items = source[source.index("function draw(){"):source.index("function switchView(")]
         offsets = source[source.index("function pageOffset("):source.index("let offset=pageOffset(")]
-        submit_form = source[source.index("$('editor').onsubmit="):source.index("$('capture').onsubmit=")]
+        submit_form = source[source.index("$('editor').onsubmit="):source.index("$('add').onclick=")]
         history_handler = source[source.index("window.addEventListener('popstate'"):source.index("function refreshBoard(")]
         setup = """
 const controls=()=>{},events={},window={addEventListener(key,handler){events[key]=handler}};
-global.message=text=>{$('feedback').textContent=text};global.persist=()=>{};
+global.message=text=>{$('feedback').textContent=text};
 if(!global.crypto)global.crypto=require('crypto').webcrypto;
 const page={projects:[],items:[],editing:true,store_id:'sandbox'};
 const uiTurn=()=>new Promise(setImmediate);
@@ -86,4 +86,69 @@ assert.equal($('source').value,'entry:taskB');assert.equal(params.get('source'),
 assert.equal(pending,null);
 const sent=requests.filter(r=>r.method==='POST').map(r=>JSON.parse(r.body));
 assert.equal(sent.length,2);assert.deepEqual(sent[0],sent[1]);
+""")
+
+    def test_back_forward_restore_only_the_draft_for_this_store_project_and_origin(self):
+        self.run_form("""
+async function visit(scope,source,store='sandbox'){
+  const q=new URLSearchParams({view:'todos',project:scope});if(source)q.set('source',source);
+  location.href='http://localhost/tracker?'+q;
+  replies.push(respond({...page,store_id:store}));events.popstate();await uiTurn();
+}
+await visit('a','entry:one');$('idea').value='For A';$('source').value='edited source A';$('capture').oninput();
+await visit('b','');assert.equal($('idea').value,'');assert.equal($('source').value,'');
+$('idea').value='For B';$('capture').oninput();
+await visit('a','entry:one');assert.equal($('idea').value,'For A');assert.equal($('source').value,'edited source A');
+await visit('a','entry:two');assert.equal($('idea').value,'');assert.equal($('source').value,'entry:two');
+await visit('b','','other store');assert.equal($('idea').value,'');
+await visit('b','');assert.equal($('idea').value,'For B');assert.equal($('source').value,'');
+// A cached document can return after another page in this tab saved the draft.
+storage.delete(activeDraftKey);replies.push(respond(page));events.pageshow({persisted:true});await uiTurn();
+assert.equal($('idea').value,'');
+""")
+
+    def test_workspace_destination_is_editable_without_displacing_a_project_draft(self):
+        self.run_form("""
+cardRef='';project='';view='todos';replies.push(respond(page));await load();
+$('idea').value='Workspace draft';$('capture').oninput();
+$('capture-project').value='b';$('capture-project').onchange();
+assert.equal($('idea').value,'Workspace draft');assert.equal(draftDestination,'b');
+project='b';replies.push(respond(page));await load();assert.equal($('idea').value,'');
+project='';replies.push(respond(page));await load();assert.equal($('idea').value,'Workspace draft');assert.equal(draftDestination,'b');
+""")
+
+    def test_late_capture_receipt_clears_its_offscreen_origin_without_touching_another_draft(self):
+        self.run_form("""
+cardRef='';view='todos';project='a';params.set('source','entry:origin');
+replies.push(respond(page));await load();
+$('idea').value='Alpha thought';$('capture').oninput();const firstKey=activeDraftKey;
+let ack;replies.push(new Promise(resolve=>{ack=resolve}));
+const write=submitIntent({action:'capture',project,text:$('idea').value,source:$('source').value});
+location.href='http://localhost/tracker?project=b&view=todos';
+replies.push(respond(page));events.popstate();await uiTurn();
+$('idea').value='Beta draft';$('capture').oninput();
+ack(respond({action:'capture',project:'a',id:'saved'}));await write;
+assert.equal(stored(firstKey),null);assert.equal($('idea').value,'Beta draft');
+location.href='http://localhost/tracker?project=a&view=todos&source=entry%3Aorigin';
+replies.push(respond(page));events.popstate();await uiTurn();
+assert.equal($('idea').value,'');assert.equal($('source').value,'entry:origin');
+assert.equal(requests.filter(r=>r.method==='POST').length,1);
+assert.equal(JSON.parse(requests.find(r=>r.method==='POST').body).captureContext,undefined);
+""")
+
+    def test_saving_a_task_thought_preserves_the_general_draft_during_read_failure_and_read_only_mode(self):
+        self.run_form("""
+project='a';cardRef='';view='todos';
+replies.push(respond(page));await load();
+$('idea').value='General idea';$('capture').oninput();const general=activeDraftKey;
+location.href='http://localhost/tracker?project=a&view=todos&source=entry%3Aorigin';
+replies.push(respond(page));events.popstate();await uiTurn();
+$('idea').value='Task-specific idea';$('capture').oninput();const specific=activeDraftKey;
+replies.push(respond({action:'capture',project,id:'saved'}),unavailable);
+await submitIntent({action:'capture',project,text:$('idea').value,source:$('source').value});
+assert.equal(stored(specific),null);assert.equal(readDraft(general).text,'General idea');
+replies.push(respond({...page,editing:false}));await load();
+assert.equal($('idea').value,'');$('capture').oninput();assert.equal(readDraft(general).text,'General idea');
+replies.push(respond(page));await load();
+assert.equal($('idea').value,'General idea');assert.equal($('source').value,'');
 """)
