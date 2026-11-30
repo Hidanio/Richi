@@ -167,7 +167,10 @@ def command(argv, selectors, chat_id, project_path=None):
     if diagnostics["database"].get("status") == "missing":
         report["next_actions"].append({"code": "initialize", "argv": prefix + ["init"],
                                        "message": "Initialize the selected workspace if this is a new store."})
-    elif diagnostics.get("project") and diagnostics["project"].get("status") != "matched":
+    elif diagnostics["database"].get("phase") == "pending":
+        report["next_actions"].append({"code": "restore_pending", "argv": prefix + ["help", "artifact", "restore"],
+                                       "message": "Continue the pending restore using its bundle or attempt UUID."})
+    elif diagnostics["database"].get("status") == "ready" and diagnostics.get("project") and diagnostics["project"].get("status") != "matched":
         report["next_actions"].append({"code": "review_projects", "argv": prefix + ["project", "list"],
                                        "message": "Review registration in the selected workspace before accessing project memory."})
     return report

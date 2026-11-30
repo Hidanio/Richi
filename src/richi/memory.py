@@ -323,8 +323,8 @@ def backend(conn):
     return row[0]
 
 
-def initialize(conn, path, store_uuid=None):
-    # Validate before changing even the journal mode of an existing database.
+def check_initializable(conn):
+    """Refuse incompatible stores before reserving an identity or changing the journal mode."""
     version = conn.execute("PRAGMA user_version").fetchone()[0]
     if 0 < version < SCHEMA:
         raise MemoryError("Existing schema {} requires an explicit migrate command, which backs up the store first".format(version))
@@ -335,6 +335,10 @@ def initialize(conn, path, store_uuid=None):
         raise MemoryError("Refusing to initialize a nonempty database with an unknown schema")
     if version == SCHEMA:
         backend(conn)
+
+
+def initialize(conn, path, store_uuid=None):
+    check_initializable(conn)
     conn.execute("PRAGMA journal_mode = WAL")
     with transaction(conn):
         version = conn.execute("PRAGMA user_version").fetchone()[0]

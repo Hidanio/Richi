@@ -61,7 +61,9 @@ CREATE TABLE artifact_file_links (
     FOREIGN KEY(src_id,src_version_uid,src_path) REFERENCES artifact_files(entity_id,version_uid,path),
     FOREIGN KEY(dst_id,dst_version_uid,dst_path) REFERENCES artifact_files(entity_id,version_uid,path)
 );
-CREATE INDEX artifact_file_links_incoming ON artifact_file_links(dst_id,dst_version_uid,dst_path);
+CREATE INDEX artifact_file_links_incoming ON artifact_file_links(
+    dst_id,dst_version_uid,dst_path,relation,src_id,src_version_uid,src_path
+);
 CREATE TRIGGER artifact_task_kind BEFORE UPDATE OF kind ON entries
 WHEN NEW.kind != 'task' AND EXISTS(SELECT 1 FROM artifact_tasks WHERE task_id=OLD.id)
 BEGIN
@@ -139,25 +141,6 @@ BEGIN
     SELECT RAISE(ABORT,'Artifact catalog records are append-only');
 END;
 
-CREATE VIEW artifact_projected_links AS
-WITH facts AS (
-    SELECT 'entity:' || p.entity_id AS a, 'project:' || p.project_id AS p,
-           NULL AS t, NULL AS role, p.project_id, e.knowledge_state
-    FROM artifact_projects p JOIN entities e ON e.id=p.entity_id
-    UNION ALL
-    SELECT DISTINCT 'entity:' || f.entity_id, 'project:' || f.project_id,
-           'entry:' || f.task_id, f.role, f.project_id, e.knowledge_state
-    FROM artifact_tasks f JOIN entities e ON e.id=f.entity_id
-), keys AS (
-    SELECT *, length(a)||':'||a AS ka, length(p)||':'||p AS kp,
-              length(t)||':'||t AS kt, length(role)||':'||role AS kr FROM facts
-)
-SELECT CASE WHEN t IS NULL THEN 'artifact-project:'||ka||kp
-            ELSE 'artifact-task:'||kt||ka||kp||kr END AS id,
-       coalesce(t,a) AS from_ref, CASE WHEN t IS NULL THEN p ELSE a END AS to_ref,
-       CASE WHEN t IS NULL THEN 'belongs_to_project' ELSE role||'_artifact' END AS kind,
-       knowledge_state, CASE WHEN t IS NULL THEN 'artifact_project' ELSE 'artifact_task' END AS origin,
-       project_id FROM keys;
 CREATE TRIGGER artifact_version_parent BEFORE INSERT ON artifact_versions
 WHEN NEW.closed!=0 OR NEW.version!=coalesce((SELECT max(version) FROM artifact_versions WHERE entity_id=NEW.entity_id),0)+1
 OR NEW.parent_uid IS NOT (SELECT version_uid FROM artifact_versions WHERE entity_id=NEW.entity_id AND closed=1 ORDER BY version DESC LIMIT 1)

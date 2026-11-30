@@ -2,6 +2,8 @@
 
 from collections import deque
 from contextlib import closing
+from functools import lru_cache
+from pathlib import Path
 import json
 import sqlite3
 
@@ -196,6 +198,9 @@ def put(conn, obj, kind, api, *, publishing=False, settings=None):
             raise api.MemoryError("Artifact fields are managed by artifact put")
         if "expected_updated_at" not in obj:
             raise api.MemoryError("Renaming an artifact requires expected_updated_at")
+        from .artifacts import validate_title
+
+        validate_title(record["title"])
     if kind == "edge" and record["kind"] in {"belongs_to_project", "produced_artifact", "used_artifact"}:
         if any(
             conn.execute(
@@ -319,20 +324,81 @@ def in_project(conn, row, neighbor, project):
     return True
 
 
+@lru_cache(maxsize=32)
+def artifact_projection_sql(memberships="1", tasks="1"):
+    """Use the same projection for the stored view and index-scoped graph reads."""
+    template = Path(__file__).with_name("artifact_projection.sql").read_text(encoding="utf-8")
+    return template.format(memberships=memberships, tasks=tasks)
+
+
+def legacy_link_view(conn):
+    return "artifact_legacy_links" if conn.execute("PRAGMA user_version").fetchone()[0] >= 4 else "graph_links"
+
+
+def links_at(conn, legacy_view, start, project, origin=None):
+    """Return outgoing links of one origin, or all incident links in BFS order."""
+    family, _, native = start.partition(":")
+    params = {"start": start, "origin": origin, "native": native, "project": project}
+    queries = []
+    if origin in (None, "explicit", "entry_project", "project_relation"):
+        predicate = "(from_ref=:start OR to_ref=:start)" if origin is None else "from_ref=:start AND origin=:origin"
+        queries.append("SELECT *, NULL AS project_id FROM " + legacy_view + " WHERE " + predicate)
+
+    if legacy_view == "artifact_legacy_links":
+        memberships = tasks = "0"
+        if family == "entity" and origin in (None, "artifact_project"):
+            memberships = "p.entity_id=:native"
+        if family == "project" and origin is None:
+            memberships = "p.project_id=:native"
+        if family == "entry" and origin in (None, "artifact_task"):
+            tasks = "f.task_id=:native"
+        if family == "entity" and origin is None:
+            tasks = "f.entity_id=:native"
+        if memberships != "0" or tasks != "0":
+            if project is not None:
+                memberships += " AND p.project_id=:project"
+                tasks += " AND f.project_id=:project"
+            projection = artifact_projection_sql(memberships, tasks)
+            queries.append("SELECT id, id AS native_id, from_ref, to_ref, kind, knowledge_state, origin, project_id "
+                           "FROM (" + projection + ")")
+    if not queries:
+        return ()
+    return conn.execute(" UNION ALL ".join(queries) + " ORDER BY id", params)
+
+
+def selected_links(conn, selected, states, project=None):
+    """Keep the public origin / selection / edge-ID order for both graph views."""
+    selected_set = set(selected)
+    result = []
+    legacy = legacy_link_view(conn)
+    origins = ["entry_project", "project_relation", "explicit"]
+    if legacy == "artifact_legacy_links":
+        origins.extend(["artifact_project", "artifact_task"])
+    for origin in origins:
+        for start in selected:
+            for row in links_at(conn, legacy, start, project, origin):
+                if row["to_ref"] not in selected_set or row["knowledge_state"] not in states:
+                    continue
+                if len(result) == MAX_EDGES:
+                    return result, True
+                result.append(row)
+    return result, False
+
+
 def traverse(conn, seed, states, depth, cap, project=None):
     if project and not in_project(conn, {"origin": "explicit"}, seed, project):
         raise ValueError("Graph node is outside the selected project")
     if node_state(conn, seed) not in states:
         return [], False
     selected, visited, queue = [seed], {seed}, deque([(seed, 0)])
-    placeholders = ",".join("?" for _ in states)
+    legacy = legacy_link_view(conn)
     while queue:
         current, distance = queue.popleft()
         if depth is not None and distance >= depth:
             continue
-        rows = conn.execute("SELECT * FROM graph_links WHERE 1=1 AND (from_ref = ? OR to_ref = ?) AND knowledge_state IN (" + placeholders + ") ORDER BY id",
-                            [current, current] + states)
-        for row in rows:
+        for row in links_at(conn, legacy, current, project):
+            if row["knowledge_state"] not in states:
+                continue
             neighbor = row["to_ref"] if row["from_ref"] == current else row["from_ref"]
             if project and not in_project(conn, row, neighbor, project):
                 continue
@@ -380,28 +446,8 @@ def export(conn, args, api):
         selected = [row[0] for row in rows[:cap]]
         truncated = len(rows) > cap
     nodes = {item: node(conn, item, api) for item in selected}
-    result_edges, seen_ids = [], set()
-    edges_truncated = False
-    # Walk outgoing links of selected nodes only; cap output, never emit dangling edges.
-    for origin in ("entry_project", "project_relation", "explicit", "artifact_project", "artifact_task"):
-        for start in selected:
-            links = conn.execute("SELECT * FROM graph_links WHERE 1=1 AND from_ref = ? AND origin = ? ORDER BY id", (start, origin))
-            for link in links:
-                if link["to_ref"] not in nodes or link["knowledge_state"] not in states or link["id"] in seen_ids:
-                    continue
-                if getattr(args, "project", None) and not in_project(
-                    conn, link, link["to_ref"], args.project
-                ):
-                    continue
-                if len(result_edges) >= MAX_EDGES:
-                    edges_truncated = True
-                    break
-                seen_ids.add(link["id"])
-                result_edges.append(edge(conn, link, api, owner=nodes[start]))
-            if edges_truncated:
-                break
-        if edges_truncated:
-            break
+    links, edges_truncated = selected_links(conn, selected, states, getattr(args, "project", None))
+    result_edges = [edge(conn, link, api, owner=nodes[link["from_ref"]]) for link in links]
     return {"schema_version": MAP_SCHEMA_VERSION, "generated_at": api.now(), "nodes": list(nodes.values()),
             "edges": result_edges, "truncated": truncated or edges_truncated,
             "limits": {"max_nodes": cap, "max_edges": MAX_EDGES, "nodes_truncated": truncated, "edges_truncated": edges_truncated},

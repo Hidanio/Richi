@@ -3,7 +3,6 @@
 from contextlib import closing
 import errno
 import os
-import sqlite3
 from pathlib import Path
 
 from . import artifact_objects as objects, artifact_workspace as workspace, artifacts, output
@@ -43,7 +42,7 @@ def add_commands(commands, limit, bounded):
         default=[],
         nargs=2,
         metavar=("SOURCE_PATH", "TARGET_URI"),
-        help="Link a submitted file to an exact existing file URI",
+        help="Link a manifest file to an exact file URI (use ./-name for a leading hyphen)",
     )
     put.add_argument("--entry-path", help="Default file to open in this version")
     put.add_argument("--repo-project", help="Repository project for the measured commit")
@@ -122,23 +121,30 @@ def destination(value, blocked):
     path = objects.fullpath(value)
     if any(p == path or p in path.parents or path in p.parents for p in blocked):
         raise ArtifactError("invalid_path", "Destination intersects a managed workspace path")
-    with objects.directory_fd(path.parent):
-        pass
+    try:
+        with objects.directory_fd(path.parent):
+            pass
+    except (FileNotFoundError, NotADirectoryError) as exc:
+        raise ArtifactError("invalid_path", "Destination parent must be an existing directory") from exc
     if os.path.lexists(path):
         raise ArtifactError("destination_exists", "Destination already exists")
     return path
+
+
+def read_published(catalog, file, **options):
+    try:
+        return objects.verified(
+            objects.blob_path(catalog.root, file["sha256"]), file["sha256"], file["size_bytes"], **options
+        )
+    except FileNotFoundError as exc:
+        raise ArtifactError("integrity_error", "Published object is missing") from exc
 
 
 def cat(catalog, args):
     version, file = catalog.lookup(args.uri)
     if not file:
         raise ArtifactError("invalid_reference", "cat requires a file URI")
-    preview = objects.verified(
-        objects.blob_path(catalog.root, file["sha256"]),
-        file["sha256"],
-        file["size_bytes"],
-        preview=args.max_bytes,
-    )
+    preview = read_published(catalog, file, preview=args.max_bytes)
     result = dict(status="ok", binary=preview is None, size_bytes=file["size_bytes"], sha256=file["sha256"])
     if preview is None:
         result["read_more"] = {"args": ["artifact", "export", catalog.uri(version, file["path"]), "NEW_PATH"]}
@@ -167,8 +173,8 @@ def export(catalog, args, blocked):
     else:
         count, size = catalog.conn.execute(
             """SELECT count(*),sum(size_bytes) FROM artifact_files JOIN artifact_blobs USING(sha256)
-               WHERE version_uid=?""",
-            (version["version_uid"],),
+               WHERE entity_id=? AND version_uid=?""",
+            (version["entity_id"], version["version_uid"]),
         ).fetchone()
     result = destination_receipt(
         dict(status="ok", path=str(path), file_count=count, size_bytes=size), args.max_chars
@@ -182,12 +188,7 @@ def export(catalog, args, blocked):
                     with objects.subtree(tree_fd, parts[:-1]) as parent:
                         fd = os.open(parts[-1], os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600, dir_fd=parent)
                         with os.fdopen(fd, "wb") as stream:
-                            objects.verified(
-                                objects.blob_path(catalog.root, row["sha256"]),
-                                row["sha256"],
-                                row["size_bytes"],
-                                sink=stream,
-                            )
+                            read_published(catalog, row, sink=stream)
                             stream.flush()
                             os.fsync(stream.fileno())
                         os.fsync(parent)
@@ -310,8 +311,6 @@ def run(settings, args, api):
         try:
             with workspace.operation_lock(settings, inventory=True, create=True):
                 return artifact_backup.restore(settings, args, api)
-        except (ValueError, UnicodeError, sqlite3.DatabaseError, FileNotFoundError) as exc:
-            raise ArtifactError("invalid_bundle", "A restore file is missing or malformed") from exc
         except OSError as exc:
             raise ArtifactError("io_error", str(exc)) from exc
     workspace.check_pending(settings)
@@ -366,8 +365,8 @@ def run(settings, args, api):
             raise
         raise ArtifactError("invalid_reference", str(exc)) from exc
     except FileNotFoundError as exc:
-        if args.action in ("cat", "export"):
-            raise ArtifactError("integrity_error", "Published object is missing") from exc
+        if args.action == "export":
+            raise ArtifactError("invalid_path", "Export destination is unavailable") from exc
         raise ArtifactError("not_found", "Requested file or object is missing") from exc
     except OSError as exc:
         raise ArtifactError("io_error", str(exc)) from exc

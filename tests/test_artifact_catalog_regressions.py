@@ -1,0 +1,223 @@
+"""Regression cases for publication preconditions and seekable artifact pages."""
+
+from contextlib import closing, redirect_stderr, redirect_stdout
+import io
+import json
+import subprocess
+import unittest
+from unittest.mock import patch
+
+import test_artifact_storage
+from richi import artifact_objects, artifacts, memory
+
+
+class CatalogRegressionTests(unittest.TestCase):
+    def setUp(self):
+        self.store = test_artifact_storage.ArtifactTests()
+        self.addCleanup(self.store.doCleanups)
+        self.store.setUp()
+
+    def create_args(self, identity, path=None):
+        return ["put", path or self.store.metrics, "--id", identity, "--base", "0",
+                "--title", identity, "--type", "report", "--project", "search",
+                "--request-id", identity]
+
+    def test_checkout_is_rechecked_in_the_publishing_transaction(self):
+        store = self.store
+        install = artifact_objects.Staging.install
+
+        def reassign(staging, root):
+            install(staging, root)
+            store.sqlwrite("project", {"id": "search", "name": "Search"})
+            store.sqlwrite("project", {"id": "other", "name": "Other", "repo_path": str(store.root / "repo")})
+
+        with patch.object(artifact_objects.Staging, "install", reassign):
+            store.assertCode("project_mismatch", store.run_cli, "--project-path", store.root / "repo",
+                             "artifact", *self.create_args("wrong"))
+        store.assertCode("not_found", store.art, "receipt", "wrong")
+        self.assertEqual(store.art("list")["rows"], [])
+
+    def test_existing_graph_entity_refuses_input_before_installation(self):
+        store = self.store
+        store.sqlwrite("entity", dict(id="artifact:occupied", kind="concept", title="Existing", summary="Kept"))
+        before = store.art("verify")
+        with patch.object(artifact_objects.Staging, "install", side_effect=AssertionError("bytes installed")):
+            store.assertCode("version_conflict", store.art, *self.create_args("occupied"))
+        self.assertEqual(store.art("verify"), before)
+        store.assertCode("not_found", store.art, "receipt", "occupied")
+
+    def test_title_limit_counts_stored_whitespace(self):
+        store = self.store
+        for length in (512, 513):
+            args = self.create_args(str(length))
+            title = " " + "A" * (length - 2) + " "
+            args[args.index("--title") + 1] = title
+            if length == 512:
+                store.art(*args)
+                self.assertEqual(store.art("list")["rows"][0]["title"], title)
+            else:
+                store.assertCode("invalid_reference", store.art, *args)
+                store.assertCode("not_found", store.art, "receipt", str(length))
+        self.assertFalse(store.art("list", "--id", "")["rows"])
+
+    def test_oversized_historical_title_preserves_the_original_and_catalog_continuation(self):
+        store = self.store
+        with patch.object(artifacts, "validate_title"):
+            args = self.create_args("aaa")
+            args[args.index("--title") + 1] = "A" * 100001
+            store.art(*args)
+        store.art(*self.create_args("bbb"))
+        first = store.art("list", "--limit", 1, "--max-chars", 2000)
+        row = first["rows"][0]
+        self.assertTrue(row["title_truncated"])
+        self.assertEqual(row["title"], "A" * 512)
+        self.assertEqual(store.run_cli(*row["read_more"]["args"])["title"], "A" * 100001)
+        self.assertEqual(store.art("list", "--after", first["next_after"])["rows"][0]["artifact_id"], "bbb")
+
+    def test_file_pages_seek_without_rebuilding_prior_descriptors(self):
+        store = self.store
+        for i in range(128):
+            (store.source / ("sample-%03d" % i)).touch()
+        publication = store.publish()
+        uri = publication["version_uri"]
+        expected = sorted(p.name for p in store.source.iterdir())
+        count = 0
+        rows = artifacts.Catalog.file_rows
+
+        def counted(catalog, version, after=None):
+            nonlocal count
+            for item in rows(catalog, version, after):
+                count += 1
+                yield item
+
+        with patch.object(artifacts.Catalog, "file_rows", counted):
+            paths = []
+            flags = []
+            while True:
+                page = store.art("show", uri, "--limit", 1, *flags)
+                paths.extend(f["path"] for f in page["files"])
+                if not page["has_more"]:
+                    break
+                flags = ["--after", page["next_after"]]
+            self.assertEqual(paths, expected)
+            self.assertLessEqual(count, 2 * len(paths))
+
+        with closing(memory.connect(store.db, readonly=True)) as db:
+            queries = []
+            db.set_trace_callback(queries.append)
+            catalog = artifacts.Catalog(db, {"uuid": uri.split("/")[3], "data_dir": str(store.root)}, None, memory)
+            version, _ = catalog.lookup(uri)
+            old_scope = artifacts.digest([catalog.uid, catalog.generation, None, [uri, "files"]])
+            old_cursor = old_scope + "." + artifacts.digest(catalog.uri(version, expected[2]))
+            next(catalog.file_rows(version, {"path": expected[60]}))
+            statement = next(q for q in queries if "AS file_id" in q)
+            plan = " ".join(r[3] for r in db.execute("EXPLAIN QUERY PLAN " + statement)).upper()
+            self.assertIn("PATH>?", plan)
+            self.assertNotIn("USE TEMP B-TREE FOR ORDER BY", plan)
+
+        legacy_page = store.art("show", uri, "--after", old_cursor, "--limit", 1)
+        self.assertEqual(legacy_page["files"][0]["path"], expected[3])
+        self.assertFalse(legacy_page["next_after"].startswith(old_scope + "."))
+        continuation = store.art("show", uri, "--after", publication["next_after"], "--limit", 1)
+        self.assertEqual(continuation["files"][0]["path"], expected[len(publication["files"])])
+
+    def test_histories_lists_and_file_links_resume_in_sorted_order(self):
+        store = self.store
+        first = store.publish()
+        other = store.art(*self.create_args("zzz"))
+        second = store.art("put", store.source, "--id", "bench", "--base", first["version_uid"],
+                           "--project", "search", "--request-id", "second")
+        targets = [f["uri"] for f in first["files"]]
+        args = self.create_args("report", store.source)
+        for path in ("metrics.json", "run.log"):
+            for target in targets:
+                args.extend(["--uses", path, target])
+        report = store.art(*args)
+
+        def collect(command, section, field):
+            flags = []
+            result = []
+            while True:
+                page = store.art(*command, "--limit", "1", *flags)
+                result.extend(row[field] for row in page[section])
+                if not page["has_more"]:
+                    return result
+                flags = ["--after", page["next_after"]]
+
+        self.assertEqual(collect(["list"], "rows", "artifact_id"), ["bench", "report", "zzz"])
+        self.assertEqual(collect(["list", "--all-versions"], "rows", "matched_version_uri"),
+                         [first["version_uri"], second["version_uri"], report["version_uri"], other["version_uri"]])
+        self.assertEqual(collect(["show", first["version_uri"], "--section", "versions"], "versions", "version"),
+                         [1, 2])
+        self.assertEqual(collect(["show", report["files"][0]["uri"], "--section", "outgoing"],
+                                 "outgoing", "target_uri"), targets)
+        self.assertEqual(collect(["show", targets[0], "--section", "incoming"], "incoming", "source_uri"),
+                         [f["uri"] for f in report["files"]])
+
+        start = store.art("list", "--limit", 1)["next_after"]
+        store.art("put", store.source, "--id", "bench", "--base", second["version_uid"],
+                  "--project", "search", "--request-id", "third")
+        self.assertEqual(store.art("list", "--after", start, "--limit", 1)["rows"][0]["artifact_id"], "report")
+        store.assertCode("invalid_cursor", store.art, "list", "--all-versions", "--after", start)
+
+    def test_file_evidence_with_legacy_artifact_type_can_be_edited(self):
+        store = self.store
+        legacy = store.root / "old.sqlite3"
+        with closing(memory.connect(legacy, create=True)) as conn:
+            memory.execute_script(conn, (memory.BASE / "schema.sql").read_text())
+            memory.execute_script(conn, (memory.BASE / "graph_schema.sql").read_text().replace(", 'artifact'", ""))
+            conn.execute("INSERT INTO metadata VALUES('search_backend','scan')")
+            conn.execute("PRAGMA user_version=3")
+            memory.project_put(conn, dict(id="p", name="P"))
+        note = dict(id="files", kind="note", title="Reports", summary="Local evidence", project_ids=["p"])
+        specs = [("first", False), ("second", False), ("third", True), ("fourth", False)]
+        for name, migrate in specs:
+            if migrate:
+                store.run_cli("migrate", db=legacy)
+            source = dict(type="artifact", reference="reports/" + name + ".md")
+            payload = store.root / "input.json"
+            payload.write_text(json.dumps(dict(note, sources=[source])))
+            store.run_cli("entry", "put", "--json", payload, db=legacy)
+            self.assertEqual(store.run_cli("entry", "get", "files", db=legacy)["sources"], [source])
+
+    def test_measured_git_anchor_after_restore_and_structured_rejection(self):
+        store = self.store
+        repo = store.root / "repo"
+
+        def git(*args):
+            return subprocess.check_output(["git", "-C", str(repo), "-c", "user.name=Fixture",
+                                            "-c", "user.email=fixture@example.test", *args], text=True).strip()
+
+        git("init", "-q")
+        measured = []
+        for index in range(2):
+            git("commit", "--allow-empty", "-qm", str(index))
+            oid = git("rev-parse", "HEAD")
+            args = (self.create_args("trial") if not measured else
+                    ["put", store.metrics, "--id", "trial", "--base", measured[-1][0]["version_uid"],
+                     "--request-id", "next", "--project", "search"])
+            receipt = store.art(*args, "--repo-project", "search", "--commit", oid)
+            measured.append((receipt, oid))
+        unknown = store.art(*self.create_args("unmeasured"))
+        bundle = store.root / "bundle"
+        store.art("backup", "--output", bundle)
+        store.lose_db()
+        store.art("restore", bundle)
+        for receipt, oid in measured:
+            show = store.art("show", receipt["version_uri"])
+            self.assertEqual((show["repo_project"], show["commit_oid"]), ("search", oid))
+        history = store.art("show", measured[1][0]["version_uri"], "--section", "versions")["versions"]
+        self.assertEqual([(v["repo_project"], v["commit_oid"]) for v in history],
+                         [("search", oid) for _, oid in measured])
+        show = store.art("show", unknown["version_uri"])
+        self.assertEqual((show["repo_project"], show["commit_oid"]), (None, None))
+
+        stderr = io.StringIO()
+        stdout = io.StringIO()
+        args = ["--db", store.db, "artifact", *self.create_args("unknown"),
+                "--repo-project", "search", "--commit", "0" * 40]
+        with redirect_stderr(stderr), redirect_stdout(stdout):
+            self.assertEqual(memory.main(list(map(str, args))), 1)
+        self.assertEqual(json.loads(stderr.getvalue())["code"], "invalid_reference")
+        self.assertEqual(stdout.getvalue(), "")
+        store.assertCode("not_found", store.art, "receipt", "unknown")

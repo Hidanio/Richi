@@ -9,6 +9,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+from cli_environment import isolate_cli
 from richi import git_evidence, memory, status
 
 
@@ -17,6 +18,7 @@ class StatusDiagnosticsTests(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory(prefix="richi-status-")
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name).resolve()
+        isolate_cli(self, self.root)
         self.db = self.store("alpha")
 
     def store(self, name):

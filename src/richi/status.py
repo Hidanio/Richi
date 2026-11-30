@@ -1,11 +1,13 @@
 """Bounded, read-only workspace metadata and local project-path diagnostics."""
 from collections import Counter, defaultdict
+from contextlib import ExitStack
 from pathlib import Path
 import sqlite3
 import stat
 import time
 
 from . import git_evidence, memory, projects
+from .artifact_workspace import ArtifactError
 
 
 OPERATION_SECONDS = 10
@@ -176,11 +178,6 @@ def _target(registry, path, project_id):
 
 
 def inspect(database, project_path=None, project_id=None, all_projects=False, limit=50):
-    with memory.database_guard(database):
-        return _inspect(database, project_path, project_id, all_projects, limit)
-
-
-def _inspect(database, project_path=None, project_id=None, all_projects=False, limit=50):
     """Inspect one selected store; never create it or examine knowledge tables.
 
     ``limit`` bounds returned project items, not identity checking. Aggregate
@@ -200,11 +197,16 @@ def _inspect(database, project_path=None, project_id=None, all_projects=False, l
     if project_path is not None:
         report["project"] = {"path": str(project_path), "status": "unknown", "project": None,
                              "reason": "database_unavailable"}
-    conn = None
+    resources = ExitStack()
     try:
         try:
+            resources.enter_context(memory.database_guard(database))
             mode = database.stat().st_mode
-        except FileNotFoundError:
+        except (FileNotFoundError, ArtifactError) as exc:
+            if isinstance(exc, ArtifactError) and exc.code != "not_found":
+                report["database"].update(status=exc.code, **exc.details)
+                report["issues"].append(dict(_issue(exc.code, str(exc), path=str(database)), **exc.details))
+                return report
             report["database"]["status"] = "missing"
             report["issues"].append(_issue("database_missing", "Workspace database is not initialized.",
                                            path=str(database), suggestion="Initialize this workspace explicitly with richi init."))
@@ -212,6 +214,7 @@ def _inspect(database, project_path=None, project_id=None, all_projects=False, l
         if not stat.S_ISREG(mode):
             raise ValueError("Database path is not a regular file")
         conn = memory.connect(database, readonly=True, timeout=1)
+        resources.callback(conn.close)
         conn.set_progress_handler(lambda: int(time.monotonic() >= deadline), 1000)
         version = conn.execute("PRAGMA user_version").fetchone()[0]
         report["database"]["schema_version"] = version
@@ -276,6 +279,5 @@ def _inspect(database, project_path=None, project_id=None, all_projects=False, l
         report["issues"].append(_issue("database_unavailable", "Cannot inspect workspace metadata: " + (str(exc) or "time limit exceeded"),
                                        severity="error", path=str(database)))
     finally:
-        if conn is not None:
-            conn.close()
+        resources.close()
     return report

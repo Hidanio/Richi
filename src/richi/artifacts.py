@@ -20,6 +20,11 @@ def digest(value):
     return hashlib.sha256(canonical(value)).hexdigest()
 
 
+def validate_title(title):
+    if not title.strip() or len(title) > 512:
+        raise ArtifactError("invalid_reference", "An artifact title must contain 1–512 characters")
+
+
 def projects(conn, entity):
     return [
         r[0]
@@ -78,8 +83,8 @@ class Catalog:
             raise ArtifactError("not_found", "Publication receipt not found")
         n, size = self.conn.execute(
             """SELECT count(*),sum(size_bytes) FROM artifact_files JOIN artifact_blobs USING(sha256)
-            WHERE version_uid=?""",
-            (version["version_uid"],),
+            WHERE entity_id=? AND version_uid=?""",
+            (version["entity_id"], version["version_uid"]),
         ).fetchone()
         return dict(
             status=status,
@@ -95,13 +100,22 @@ class Catalog:
     def uri(self, version, path=None):
         return objects.address(self.uid, version["entity_id"], version["version_uid"], path)
 
+    def file_rows(self, version, after=None):
+        rows = self.conn.execute(
+            """SELECT f.rowid AS file_id,f.path,f.mime,f.sha256,b.size_bytes
+               FROM artifact_files f JOIN artifact_blobs b USING(sha256)
+               WHERE f.entity_id=? AND f.version_uid=? AND f.path>? ORDER BY f.path""",
+            (version["entity_id"], version["version_uid"], after["path"] if after else ""),
+        )
+        for row in rows:
+            file = dict(row)
+            file_id = file.pop("file_id")
+            file["uri"] = self.uri(version, file["path"])
+            yield file_id, file
+
     def files(self, version):
-        for row in self.conn.execute(
-            """SELECT path,mime,sha256,size_bytes FROM artifact_files JOIN artifact_blobs USING(sha256)
-            WHERE version_uid=? ORDER BY path""",
-            (version["version_uid"],),
-        ):
-            yield dict(row, uri=self.uri(version, row["path"]))
+        for _, file in self.file_rows(version):
+            yield file
 
     @staticmethod
     def bounded(result, args):
@@ -110,50 +124,69 @@ class Catalog:
             raise ArtifactError("budget_too_small", "Increase --max-chars", required_chars=required)
         return result
 
-    def page(self, result, section, rows, args, scope, *, allow_empty=False):
+    def cursor(self, args, scope, *, file_key):
         scope_key = digest([self.uid, self.generation, self.project, scope])
         after = getattr(args, "after", None)
-        if after and (len(after) != 129 or not after.startswith(scope_key + ".")):
+        if after is None:
+            return scope_key, None
+        key, _, checksum = after.partition(".")
+        if key == scope_key and re.fullmatch(r"[0-9a-f]{64}", checksum):
+            # Older runtimes issued scope + a one-way hash of the sort key.
+            # That first continuation must locate the old row once.
+            return scope_key, None
+        valid_key = bool(re.fullmatch(r"[1-9][0-9]{0,18}", key)) if file_key else objects.valid_uuid(key)
+        if not valid_key or checksum != digest([scope_key, key]):
             raise ArtifactError("invalid_cursor", "Cursor does not match this catalog query")
-        limit, maximum = getattr(args, "limit", 50), args.max_chars
+        # A row id keeps arbitrarily long UTF-8 file paths out of the token. Both
+        # lookups address a unique immutable row in this generation of the store.
+        if file_key:
+            row = self.conn.execute(
+                "SELECT entity_id,version_uid,path FROM artifact_files WHERE rowid=?", (key,)
+            ).fetchone()
+        else:
+            row = self.conn.execute(
+                "SELECT entity_id,version FROM artifact_versions WHERE version_uid=? AND closed=1", (key,)
+            ).fetchone()
+        if not row:
+            raise ArtifactError("invalid_cursor", "Cursor does not identify a result")
+        return scope_key, row
+
+    def page(self, result, section, rows, args, scope_key, *, allow_empty=False):
+        limit = getattr(args, "limit", 50)
+        rows = iter(rows)
+        after = getattr(args, "after", None)
+        if after and after.startswith(scope_key + "."):
+            if section == "rows":
+                field = "matched_version_uri" if args.all_versions else "artifact_id"
+            else:
+                field = {"files": "uri", "versions": "version_uri",
+                         "outgoing": "target_uri", "incoming": "source_uri"}[section]
+            last_digest = after.partition(".")[2]
+            for _, row in rows:
+                if digest(row[field]) == last_digest:
+                    break
+            else:
+                raise ArtifactError("invalid_cursor", "Cursor does not identify a result")
         page = []
         result.update({section: page, "has_more": False, "next_after": None})
-        previous = None
-        rows = iter(rows)
-        waiting = bool(after)
-        for row in rows:
-            key = digest(
-                row.get("uri")
-                or row.get("version_uri")
-                or row.get("matched_version_uri")
-                or row.get("source_uri")
-                or row["target_uri"]
-            )
-            if section == "rows" and not args.all_versions:
-                key = digest(row["artifact_id"])
-            token = scope_key + "." + key
-            if waiting:
-                waiting = after != token
-                continue
+        current = next(rows, None)
+        while current is not None:
+            key, row = current
+            following = next(rows, None)
+            previous = result["next_after"]
+            token = str(key) + "." + digest([scope_key, str(key)]) if following else None
             page.append(row)
-            result.update(has_more=True, next_after=token)
+            result.update(has_more=following is not None, next_after=token)
             length = len(output.rendered(result))
-            if len(page) > limit or length > maximum:
-                # The final row needs no continuation token.
-                if len(page) <= limit and next(rows, None) is None:
-                    result.update(has_more=False, next_after=None)
-                    length = len(output.rendered(result))
-                    if length <= maximum:
-                        return result
+            if length > args.max_chars:
                 page.pop()
                 if not page and not allow_empty:
                     raise ArtifactError("budget_too_small", "Increase --max-chars", required_chars=length)
                 result.update(has_more=True, next_after=previous)
-                return result
-            previous = token
-        if waiting:
-            raise ArtifactError("invalid_cursor", "Cursor does not identify a result")
-        result.update(has_more=False, next_after=None)
+                break
+            if len(page) == limit:
+                break
+            current = following
         return self.bounded(result, args)
 
     def show(self, args):
@@ -166,6 +199,8 @@ class Catalog:
             version_uid=version["version_uid"],
             version_uri=self.uri(version),
             entry_path=version["entry_path"],
+            repo_project=version["repo_project"],
+            commit_oid=version["commit_oid"],
         )
         if file:
             result["file"] = dict(file, uri=self.uri(version, file["path"]))
@@ -177,46 +212,53 @@ class Catalog:
                 return self.bounded(result, args)
             if section not in {"incoming", "outgoing"}:
                 raise ArtifactError("invalid_reference", "File sections are incoming and outgoing")
-            rows = self.relations(version, file["path"], section)
+        elif section not in {"files", "versions"}:
+            raise ArtifactError("invalid_reference", "Version sections are files and versions")
+
+        scope = [self.uri(version, file["path"] if file else None), section]
+        scope_key, after = self.cursor(args, scope, file_key=section != "versions")
+        if file:
+            rows = self.relations(version, file["path"], section, after)
         elif section == "files":
-            rows = self.files(version)
-        elif section == "versions":
+            rows = self.file_rows(version, after)
+        else:
             rows = (
-                dict(
+                (r["version_uid"], dict(
                     version=r["version"],
                     version_uid=r["version_uid"],
                     version_uri=self.uri(r),
                     parent_uid=r["parent_uid"],
-                )
+                    repo_project=r["repo_project"],
+                    commit_oid=r["commit_oid"],
+                ))
                 for r in self.conn.execute(
-                    "SELECT * FROM artifact_versions WHERE entity_id=? AND closed=1 ORDER BY version",
-                    (version["entity_id"],),
+                    """SELECT * FROM artifact_versions WHERE entity_id=? AND version>? AND closed=1
+                       ORDER BY version""", (version["entity_id"], after["version"] if after else 0)
                 )
             )
-        else:
-            raise ArtifactError("invalid_reference", "Version sections are files and versions")
-        return self.page(
-            result, section, rows, args, [self.uri(version, file["path"] if file else None), section]
-        )
+        return self.page(result, section, rows, args, scope_key)
 
-    def relations(self, version, path, direction):
+    def relations(self, version, path, direction, after):
         near, far = ("src", "dst") if direction == "outgoing" else ("dst", "src")
-        sql = """SELECT f.entity_id,f.version_uid,f.path,f.sha256 FROM artifact_file_links l JOIN artifact_files f
-            ON (f.entity_id,f.version_uid,f.path)=(l.{far}_id,l.{far}_version_uid,l.{far}_path)
-            WHERE (l.{near}_id,l.{near}_version_uid,l.{near}_path)=(?,?,?) ORDER BY f.entity_id,f.version_uid,f.path"""
-        for row in self.conn.execute(
-            sql.format(near=near, far=far), (version["entity_id"], version["version_uid"], path)
-        ):
-            visible = self.visible(row["entity_id"])
-            if not visible and direction == "incoming":
-                continue
+        # Order the link index itself, then fetch only the far file's descriptor.
+        far_key = f"l.{far}_id,l.{far}_version_uid,l.{far}_path"
+        near_key = f"l.{near}_id,l.{near}_version_uid,l.{near}_path"
+        sql = f"""SELECT f.rowid AS file_id,f.entity_id,f.version_uid,f.path,f.sha256
+            FROM artifact_file_links l JOIN artifact_files f ON (f.entity_id,f.version_uid,f.path)=({far_key})
+            WHERE ({near_key})=(?,?,?) AND l.relation='uses' AND ({far_key})>(?,?,?)"""
+        lower = (after["entity_id"], after["version_uid"], after["path"]) if after else ("", "", "")
+        params = (version["entity_id"], version["version_uid"], path, *lower)
+        if self.project and direction == "incoming":
+            sql += " AND EXISTS(SELECT 1 FROM artifact_projects p WHERE p.entity_id=l.src_id AND p.project_id=?)"
+            params += (self.project,)
+        for row in self.conn.execute(sql + " ORDER BY " + far_key, params):
             field = "source_uri" if direction == "incoming" else "target_uri"
             link = {"relation": "uses", field: self.uri(row, row["path"])}
-            if visible:
+            if direction == "incoming" or self.visible(row["entity_id"]):
                 link["sha256"] = row["sha256"]
             else:
                 link["external_project"] = True
-            yield link
+            yield row["file_id"], link
 
     def listing(self, args):
         project = self.project or args.project
@@ -225,28 +267,61 @@ class Catalog:
         filters = dict(
             project=project, task=args.task, role=args.role, kind=args.type, id=args.id, all=args.all_versions
         )
-        sql = """WITH matched AS (
-            SELECT v.*,e.title,c.artifact_type,
-            row_number() OVER (PARTITION BY v.entity_id ORDER BY v.version DESC) AS ranking
-            FROM artifact_versions v JOIN artifact_catalog c USING(entity_id) JOIN entities e ON e.id=v.entity_id
-            WHERE v.closed=1 AND (:id IS NULL OR v.entity_id='artifact:'||:id)
-            AND (:kind IS NULL OR c.artifact_type=:kind)
-            AND (:project IS NULL OR EXISTS(SELECT 1 FROM artifact_projects p WHERE p.entity_id=v.entity_id AND p.project_id=:project))
-            AND (:task IS NULL OR EXISTS(SELECT 1 FROM artifact_tasks t WHERE t.version_uid=v.version_uid AND t.task_id=:task
-                AND (:project IS NULL OR t.project_id=:project) AND (:role IS NULL OR t.role=:role))))
-            SELECT *, (SELECT version_uid FROM artifact_versions h WHERE h.entity_id=m.entity_id AND h.closed=1
-                       ORDER BY version DESC LIMIT 1) head FROM matched m WHERE ranking=1 OR :all ORDER BY entity_id,version"""
-        rows = (
-            dict(
-                artifact_id=r["entity_id"][9:],
-                title=r["title"],
-                artifact_type=r["artifact_type"],
-                matched_version_uri=self.uri(r),
-                latest_version_uri=objects.address(self.uid, r["entity_id"], r["head"]),
-            )
-            for r in self.conn.execute(sql, filters)
+        scope_key, after = self.cursor(args, ["list", filters], file_key=False)
+        params = dict(
+            filters,
+            entity_after=after["entity_id"] if after else "",
+            version_after=after["version"] if after else 0,
         )
-        return self.page({"status": "ok"}, "rows", rows, args, ["list", filters])
+        # Seek by the same keys the page orders by. The single-card form can
+        # skip its last card even if that card has since acquired a new head.
+        if args.all_versions:
+            selection = "FROM artifact_versions v JOIN artifact_catalog c USING(entity_id)"
+            predicate = "(v.entity_id,v.version)>(:entity_after,:version_after)"
+        else:
+            selection = "FROM artifact_catalog c JOIN artifact_versions v USING(entity_id)"
+            predicate = "c.entity_id>:entity_after"
+        if args.task is not None:
+            participation = """ AND EXISTS(SELECT 1 FROM artifact_tasks t
+                WHERE t.entity_id=v.entity_id AND t.version_uid=v.version_uid AND t.task_id=:task AND (:project IS NULL OR t.project_id=:project)
+                AND (:role IS NULL OR t.role=:role))"""
+        else:
+            participation = ""
+        if args.all_versions:
+            predicate += participation
+            order = "v.entity_id,v.version"
+        else:
+            predicate += """ AND v.version_uid=(SELECT v.version_uid FROM artifact_versions v
+                WHERE v.entity_id=c.entity_id AND v.closed=1""" + participation + " ORDER BY v.version DESC LIMIT 1)"
+            order = "c.entity_id"
+        if args.id is not None:
+            predicate += " AND c.entity_id='artifact:'||:id"
+        if args.type is not None:
+            predicate += " AND c.artifact_type=:kind"
+        if project is not None:
+            predicate += """ AND EXISTS(SELECT 1 FROM artifact_projects p
+                            WHERE p.entity_id=c.entity_id AND p.project_id=:project)"""
+        sql = f"""SELECT v.entity_id,v.version_uid,substr(e.title,1,512) AS title,
+            length(e.title)>512 AS long_title,c.artifact_type,
+            (SELECT version_uid FROM artifact_versions h WHERE h.entity_id=c.entity_id AND h.closed=1
+             ORDER BY version DESC LIMIT 1) AS head
+            {selection} JOIN entities e ON e.id=c.entity_id
+            WHERE v.closed=1 AND {predicate} ORDER BY {order}"""
+        def rows():
+            for r in self.conn.execute(sql, params):
+                card = dict(
+                    artifact_id=r["entity_id"][9:],
+                    title=r["title"],
+                    artifact_type=r["artifact_type"],
+                    matched_version_uri=self.uri(r),
+                    latest_version_uri=objects.address(self.uid, r["entity_id"], r["head"]),
+                )
+                if r["long_title"]:
+                    # Previously accepted titles can exceed the entire public page budget.
+                    card.update(title_truncated=True, read_more={"args": ["entity", "get", r["entity_id"]]})
+                yield r["version_uid"], card
+
+        return self.page({"status": "ok"}, "rows", rows(), args, scope_key)
 
     def link(self, args):
         self.api.require_project(self.conn, args.project)
@@ -280,10 +355,11 @@ class Catalog:
         if (
             not args.request_id.isprintable()
             or not 1 <= len(args.request_id) <= 200
-            or (args.title is not None and not 1 <= len(args.title.strip()) <= 512)
             or (args.type is not None and not re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", args.type))
         ):
             raise ArtifactError("invalid_reference", "Invalid publication metadata")
+        if args.title is not None:
+            validate_title(args.title)
         if bool(args.repo_project) != bool(args.commit) or (
             args.commit and not re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", args.commit)
         ):
@@ -322,6 +398,8 @@ class Catalog:
             target, uid, path = objects.parse(uri, self.uid)
             if path is None:
                 raise ArtifactError("invalid_reference", "A uses dependency needs a file URI")
+            if source.startswith("./-"):
+                source = source[2:]
             uses.add((objects.relative(source), objects.address(self.uid, target, uid, path)))
         if len(uses) > 1000:
             raise ArtifactError("limit_exceeded", "Too many file dependencies")
@@ -363,6 +441,15 @@ class Catalog:
             fingerprint = digest(request)
 
             def check():
+                if getattr(args, "project_path", None):
+                    from .projects import ensure_project_context
+
+                    try:
+                        ensure_project_context(self.conn, args.project_path, expected_id=project)
+                    except self.api.MemoryError as exc:
+                        raise ArtifactError(
+                            "project_mismatch", "Checkout no longer identifies the publication project"
+                        ) from exc
                 existing = self.publication(args.request_id)
                 if existing:
                     if existing["project_id"] != project:
@@ -384,6 +471,8 @@ class Catalog:
                 ).fetchone()
                 if head and project not in projects(self.conn, entity):
                     raise ArtifactError("project_mismatch", "First link the artifact to this project")
+                if not head and self.conn.execute("SELECT 1 FROM entities WHERE id=?", (entity,)).fetchone():
+                    raise ArtifactError("version_conflict", "Entity ID is already in use")
                 actual = head["version_uid"] if head else "0"
                 if actual != args.base:
                     raise ArtifactError(
@@ -416,8 +505,14 @@ class Catalog:
                 if args.repo_project:
                     from . import git_sources, git_evidence
 
-                    repo = git_sources._repository(self.conn, args.repo_project, None, self.api)
-                    if git_evidence._resolve(repo, args.commit) != args.commit:
+                    try:
+                        repo = git_sources._repository(self.conn, args.repo_project, None, self.api)
+                        measured = git_evidence._resolve(repo, args.commit)
+                    except git_evidence.GitEvidenceError as exc:
+                        raise ArtifactError(
+                            "invalid_reference", "Cannot resolve the measured Git commit: " + str(exc)
+                        ) from exc
+                    if measured != args.commit:
                         raise ArtifactError(
                             "invalid_reference", "Measured commit does not match the supplied OID"
                         )
@@ -428,9 +523,8 @@ class Catalog:
                         self.publish(args, entity, project, fingerprint, stage, uses)
             version = self.publication(args.request_id)
             receipt = self.receipt(version, "replayed" if existing else "created")
-            return self.page(
-                receipt, "files", self.files(version), args, [self.uri(version), "files"], allow_empty=True
-            )
+            scope_key, _ = self.cursor(args, [self.uri(version), "files"], file_key=True)
+            return self.page(receipt, "files", self.file_rows(version), args, scope_key, allow_empty=True)
 
     def publish(self, args, entity, project, fingerprint, stage, uses):
         uid = str(uuid.uuid4())
@@ -438,8 +532,6 @@ class Catalog:
             "SELECT max(version) FROM artifact_versions WHERE entity_id=?", (entity,)
         ).fetchone()[0]
         if not head:
-            if self.conn.execute("SELECT 1 FROM entities WHERE id=?", (entity,)).fetchone():
-                raise ArtifactError("version_conflict", "Entity ID is already in use")
             self.api.graph.put(
                 self.conn,
                 dict(
@@ -494,7 +586,7 @@ def validate_sources(conn, sources, old, settings=None):
     """Unchanged historical source payloads retain their original interpretation."""
     for source in sources:
         uri = source["reference"]
-        if not (source.get("type") == "artifact" or uri.startswith("richi://artifact/")):
+        if not uri.startswith("richi://artifact/"):
             continue
         if old and source in old["sources"]:
             continue

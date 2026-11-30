@@ -149,10 +149,13 @@ def regular(path):
     path = fullpath(path)
     with directory_fd(path.parent) as parent:
         fd = os.open(path.name, READ, dir_fd=parent)
-        with os.fdopen(fd, "rb") as stream:
+        try:
             if not stat.S_ISREG(os.fstat(fd).st_mode):
                 raise ArtifactError("invalid_path", "Expected a regular file")
-            yield stream
+            with os.fdopen(fd, "rb", closefd=False) as stream:
+                yield stream
+        finally:
+            os.close(fd)
 
 
 def verified(path, sha, size, *, sink=None, preview=None):

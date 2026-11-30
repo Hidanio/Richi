@@ -607,7 +607,7 @@ def project_match_reason(conn, ref, record, states, project):
     target = "project:" + project
     if ref.startswith("edge:") and target in (record["from_ref"], record["to_ref"]):
         return "explicit_project_link"
-    if ref.startswith("entity:") and record["kind"] not in {"concept", "tool"}:
+    if ref.startswith("entity:") and record["kind"] not in {"concept", "tool", "artifact"}:
         marks = ",".join("?" for _ in states)
         linked = conn.execute("SELECT 1 FROM graph_edges WHERE knowledge_state IN (" + marks + ") "
                               "AND ((from_ref = ? AND to_ref = ?) OR (to_ref = ? AND from_ref = ?)) LIMIT 1",

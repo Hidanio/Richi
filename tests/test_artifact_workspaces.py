@@ -1,6 +1,7 @@
 """Exercise the installed launcher across real chat bindings, a worktree and the HTTP map."""
 
 import json
+import os
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import subprocess
@@ -8,11 +9,60 @@ import sys
 import tempfile
 import unittest
 import urllib.request
+from unittest.mock import patch
 
 from cli_environment import cli_environment, free_port, stop_test_map
 
 
 class InstalledArtifactTests(unittest.TestCase):
+    def test_restore_after_relocating_the_saved_registration(self):
+        from richi import artifact_workspace, memory
+        from richi_launcher.config import resolve_settings
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            parser = memory.parser()
+            for selector in ("config", "database"):
+                bundle = root / ("bundle-" + selector)
+                with self.subTest(selector=selector):
+                    for stage in ("old", "new"):
+                        profile = root / selector / stage
+                        profile.mkdir(parents=True)
+                        config = profile / "config.json"
+                        config.write_text(json.dumps({"database": "configured.sqlite3", "data_dir": "data"}))
+                        config.chmod(0o600)
+                        opts = ["--config", str(config)]
+                        database = profile / ("configured.sqlite3" if selector == "config" else "direct.sqlite3")
+                        if selector == "database":
+                            opts.extend(["--db", str(database)])
+
+                        def cli(*args):
+                            return memory.run(parser.parse_args([*opts, *map(str, args)]), parser)
+
+                        with patch.dict(os.environ, cli_environment(profile), clear=True):
+                            settings = resolve_settings(config_file=str(config), db=str(database))
+                            key = selector + ":" + str(config if selector == "config" else database)
+                            if stage == "old":
+                                cli("init")
+                                cli("project", "add", profile, "--id", "trial")
+                                metrics = profile / "metrics.json"
+                                metrics.write_text('{"ms":8}')
+                                publication = cli("artifact", "put", metrics, "--id", "trial", "--base", "0",
+                                                  "--title", "Trial", "--type", "benchmark", "--project", "trial",
+                                                  "--request-id", "one")
+                                uri = publication["files"][0]["uri"]
+                                cli("artifact", "backup", "--output", bundle)
+                                saved = json.loads(artifact_workspace.registry_path().read_text())
+                                old_key = key
+                            else:
+                                record = saved.pop(old_key)
+                                record.update(database=str(settings.database), data_dir=str(settings.data_dir))
+                                saved[key] = record
+                                artifact_workspace.registry_path().parent.mkdir(parents=True, exist_ok=True)
+                                artifact_workspace.persist(saved)
+                                self.assertEqual(cli("artifact", "restore", bundle)["status"], "restored")
+                                self.assertEqual(cli("artifact", "cat", uri)["text"], '{"ms":8}')
+
     def test_two_chats_keep_the_original_version_and_map_graph(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory).resolve()

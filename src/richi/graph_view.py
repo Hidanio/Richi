@@ -43,18 +43,9 @@ def _edge(conn, link, api):
     if link["origin"] in {"artifact_project", "artifact_task"}:
         task = link["origin"] == "artifact_task"
         entity = link["to_ref"] if task else link["from_ref"]
-        args = [
-            "artifact",
-            "list",
-            "--id",
-            entity[len("entity:artifact:") :],
-            "--project",
-            link["project_id"],
-        ]
+        args = ["artifact", "list", "--id=" + entity[len("entity:artifact:"):], "--project=" + link["project_id"]]
         if task:
-            args.extend(
-                ["--task", link["from_ref"][6:], "--role", link["kind"].split("_")[0], "--all-versions"]
-            )
+            args.extend(["--task=" + link["from_ref"][6:], "--role", link["kind"].split("_")[0], "--all-versions"])
         record["read_more"] = {"args": args}
     elif link["origin"] == "explicit":
         record["read_more"] = {"command": "edge get", "id": link["native_id"]}
@@ -67,24 +58,6 @@ def _edge(conn, link, api):
             "args": ["context", "--project=" + project_id, "--limit", "1", "--include-superseded"],
             "select": {"collection": "relations", "id": link["native_id"]}}
     return record
-
-
-def _links(conn, selected, states, project=None):
-    selected_set, result, seen = set(selected), [], set()
-    # Keep the established export ordering and cap before loading edge payloads.
-    for origin in ("entry_project", "project_relation", "explicit", "artifact_project", "artifact_task"):
-        for start in selected:
-            rows = conn.execute("SELECT * FROM graph_links WHERE from_ref = ? AND origin = ? ORDER BY id", (start, origin))
-            for row in rows:
-                if row["to_ref"] not in selected_set or row["knowledge_state"] not in states or row["id"] in seen:
-                    continue
-                if project and not graph.in_project(conn, row, row["to_ref"], project):
-                    continue
-                if len(result) == graph.MAX_EDGES:
-                    return result, True
-                seen.add(row["id"])
-                result.append(dict(row))
-    return result, False
 
 
 def _connected(root, selected, edges):
@@ -220,7 +193,7 @@ def neighbors(conn, args, api):
     states = graph.allowed_states(args)
     project = getattr(args, "project", None)
     selected, nodes_truncated = graph.traverse(conn, root, states, args.depth, args.limit, project)
-    links, edges_truncated = _links(conn, selected, states, project)
+    links, edges_truncated = graph.selected_links(conn, selected, states, project)
     connected, tree_ids = _connected(root, selected, links)
     retained = set(connected)
     retained_links = [link for link in links if link["from_ref"] in retained and link["to_ref"] in retained]

@@ -6,6 +6,7 @@ import socket
 import subprocess
 import sys
 import time
+from unittest.mock import patch
 from urllib.parse import urlsplit
 
 # richi map uses a port and the next ones.
@@ -104,3 +105,10 @@ def cli_environment(directory, **overrides):
                        XDG_DATA_HOME=str(root / ".local" / "share"))
     environment.update(overrides)
     return environment
+
+
+def isolate_cli(test, directory):
+    """Keep in-process CLI calls within the fixture for the lifetime of this test."""
+    environment = patch.dict(os.environ, cli_environment(directory), clear=True)
+    environment.start()
+    test.addCleanup(environment.stop)

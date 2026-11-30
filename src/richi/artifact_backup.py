@@ -317,6 +317,28 @@ def install_file(src, dst, item):
 
 
 def restore(settings, args, api):
+    try:
+        return _restore(settings, args, api)
+    except (ArtifactError, ValueError, sqlite3.DatabaseError, OSError) as exc:
+        if isinstance(exc, ArtifactError):
+            error = exc
+        elif isinstance(exc, (ValueError, sqlite3.DatabaseError, FileNotFoundError)):
+            error = ArtifactError("invalid_bundle", "A restore file is missing or malformed")
+        else:
+            error = ArtifactError("io_error", str(exc))
+        # The journal on disk is authoritative even if fsync failed after replacement.
+        try:
+            pending = journal(settings)
+        except (ArtifactError, ValueError, OSError):
+            pending = None
+        if isinstance(pending, dict) and pending.get("phase") == "pending" and pending.get("attempt_uuid"):
+            error.details.update(attempt_uuid=pending["attempt_uuid"], phase="pending")
+        if error is exc:
+            raise
+        raise error from exc
+
+
+def _restore(settings, args, api):
     db = settings.database
     record = ws.registration(settings)
     entry = journal(settings)
@@ -404,16 +426,19 @@ def restore(settings, args, api):
                 store_uuid=record["uuid"],
                 manifest_b64=base64.b64encode(raw).decode("ascii"),
             )
-        with contextlib.closing(sqlite3.connect(staged)) as conn, conn:
-            conn.execute("PRAGMA journal_mode=DELETE")
-            conn.executemany(
-                "INSERT OR REPLACE INTO metadata(key,value) VALUES (?,?)",
-                [
-                    ("artifact_restore_attempt", entry["attempt_uuid"]),
-                    ("artifact_restore_bundle", bundle_id),
-                    ("artifact_generation", entry["attempt_uuid"]),
-                ],
-            )
+        with contextlib.closing(sqlite3.connect(staged)) as conn:
+            with conn:
+                conn.executemany(
+                    "INSERT OR REPLACE INTO metadata(key,value) VALUES (?,?)",
+                    [
+                        ("artifact_restore_attempt", entry["attempt_uuid"]),
+                        ("artifact_restore_bundle", bundle_id),
+                        ("artifact_generation", entry["attempt_uuid"]),
+                    ],
+                )
+            # Hash and install the final live database header. The bundle stays standalone.
+            if conn.execute("PRAGMA journal_mode=WAL").fetchone()[0] != "wal":
+                raise ArtifactError("io_error", "Could not enable WAL for the restored workspace")
         entry["prepared_sha256"] = size_digest(staged)[1]
         persist(settings, entry)
         for item in manifest["files"]:

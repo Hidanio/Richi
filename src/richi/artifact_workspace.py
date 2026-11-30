@@ -64,10 +64,12 @@ def entry(settings, records):
     key = key_for(settings)
     by_path = [k for k, v in records.items() if v["database"] == str(settings.database)]
     if by_path and by_path != [key]:
-        if len(by_path) == 1 and key.startswith("database:"):
-            key = by_path[0]
-        else:
+        # A database first opened by an explicit path may subsequently become
+        # the configured default. Both selectors still name its original store.
+        database_key = "database:" + str(settings.database)
+        if len(by_path) != 1 or key in records or database_key not in (key, by_path[0]):
             raise ArtifactError("workspace_mismatch", "Conflicting artifact registrations")
+        key = by_path[0]
     record = records.get(key)
     if record and (
         record["database"] != str(settings.database) or record["data_dir"] != str(settings.data_dir)
@@ -125,14 +127,17 @@ def operation_lock(settings, *, exclusive=False, create=False, inventory=False):
     try:
         fd = os.open(path, flags, 0o600)
     except FileNotFoundError:
-        # A restored registration may precede creation of its local guard.
-        # Only an explicit restore or provisioning operation can establish it.
+        # A copied registration needs explicit provisioning or restore.
         if any(v["database"] == str(settings.database) for v in registry().values()):
             raise ArtifactError(
                 "busy", "The registered store is waiting for its operation lock", complete=False
             )
-        yield
-        return
+        if not os.path.lexists(settings.database):
+            raise ArtifactError("not_found", "Database does not exist; run init first: " + str(settings.database))
+        # A reader of an existing legacy database can outlive its first
+        # migration. The migrator must contend on the same persistent inode.
+        path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        fd = os.open(path, os.O_RDWR | os.O_NOFOLLOW | os.O_CREAT, 0o600)
     try:
         try:
             fcntl.flock(fd, (fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH) | fcntl.LOCK_NB)
@@ -145,22 +150,20 @@ def operation_lock(settings, *, exclusive=False, create=False, inventory=False):
 
 def provision(settings, conn, action, api):
     """Reserve before the schema commit, then activate the same identity."""
+    version = conn.execute("PRAGMA user_version").fetchone()[0]
+    if version not in {0, 1, 2, 3, 4}:
+        raise ArtifactError("migration_required", "Cannot migrate unknown schema version: " + str(version))
+    if action == "init":
+        api.check_initializable(conn)
+    stored = metadata(conn, "artifact_store_uuid") if version else None
+    restoring_legacy = action == "migrate" and 1 <= version <= 3 and stored is None
+    stat = settings.database.stat()
+    identity = [stat.st_dev, stat.st_ino]
     path = registry_path()
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     with private_files.locked(path):
         records = registry()
         key, record = entry(settings, records)
-        version = conn.execute("PRAGMA user_version").fetchone()[0]
-        if version not in {0, 1, 2, 3, 4}:
-            raise ArtifactError(
-                "migration_required", "Cannot migrate unknown schema version: " + str(version)
-            )
-        if action == "init" and version in (1, 2, 3):
-            return api.initialize(conn, settings.database)
-        stored = metadata(conn, "artifact_store_uuid") if version else None
-        restoring_legacy = action == "migrate" and 1 <= version <= 3 and stored is None
-        stat = settings.database.stat()
-        identity = [stat.st_dev, stat.st_ino]
         if not record:
             if stored:
                 raise ArtifactError(
@@ -181,20 +184,29 @@ def provision(settings, conn, action, api):
             and (record["state"] == "active" or record["identity"] != identity or stored)
         ):
             raise ArtifactError("workspace_mismatch", "Database differs from its original registration")
-        if action == "init":
-            result = api.initialize(conn, settings.database, store_uuid=record["uuid"])
-        else:
-            result = api.graph.migrate(conn, settings.database, api, store_uuid=record["uuid"])
-        with operation_lock(settings, create=True, inventory=True):
-            pass
-        if record["state"] != "active":
+    # The caller retains the per-database exclusive lock. A different
+    # workspace can reserve/activate while this one makes its SQLite backup.
+    if action == "init":
+        result = api.initialize(conn, settings.database, store_uuid=record["uuid"])
+    else:
+        result = api.graph.migrate(conn, settings.database, api, store_uuid=record["uuid"])
+    with operation_lock(settings, create=True, inventory=True):
+        pass
+    if record["state"] != "active":
+        with private_files.locked(path):
+            records = registry()
+            key, latest = entry(settings, records)
+            if latest != record:
+                raise ArtifactError("workspace_mismatch", "Artifact registration changed before activation")
             record["state"] = "active"
+            records[key] = record
             persist(records)
-        return result
+    return result
 
 
 def install_schema(conn, api, store_uuid=None):
     api.execute_script(conn, (api.BASE / "artifact_schema.sql").read_text(encoding="utf-8"))
+    conn.execute("CREATE VIEW artifact_projected_links AS " + api.graph.artifact_projection_sql())
     conn.execute("INSERT INTO metadata VALUES ('artifact_store_uuid', ?)", (store_uuid or str(uuid.uuid4()),))
     conn.execute("INSERT INTO metadata VALUES ('artifact_generation', ?)", (str(uuid.uuid4()),))
     legacy = conn.execute("SELECT sql FROM sqlite_master WHERE name='graph_links'").fetchone()[0]

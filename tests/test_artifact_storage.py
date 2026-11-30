@@ -2,6 +2,7 @@
 
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
+import errno
 import json
 import os
 from pathlib import Path
@@ -11,7 +12,7 @@ import unittest
 from unittest.mock import patch
 
 from cli_environment import cli_environment
-from richi import artifact_objects, artifact_workspace, memory
+from richi import artifact_backup, artifact_objects, artifact_workspace, memory
 
 
 class ArtifactTests(unittest.TestCase):
@@ -235,6 +236,34 @@ class ArtifactTests(unittest.TestCase):
         self.assertFalse((self.root / "result").exists())
         self.assertCode("integrity_error", self.art, "verify", file["uri"])
 
+    def test_leading_hyphen_in_uses_source_roundtrips(self):
+        target = self.publish()["files"][0]["uri"]
+        report = self.root / "-report.md"
+        report.write_text("Measured results")
+        args = ("put", report, "--id", "report", "--base", "0", "--title", "Report", "--type", "report",
+                "--project", "search", "--request-id", "hyphen")
+        result = self.art(*args, "--uses", "./-report.md", target)
+        file = result["files"][0]
+        self.assertEqual(file["path"], "-report.md")
+        links = self.art("show", file["uri"], "--section", "outgoing")
+        self.assertEqual(links["outgoing"][0]["target_uri"], target)
+        self.assertEqual(self.art(*args, "--uses", "./-report.md", target)["status"], "replayed")
+
+    def test_export_and_verify_identify_the_failing_path(self):
+        file = self.publish()["files"][0]
+        self.assertCode("invalid_path", self.art, "export", file["uri"], self.root / "absent" / "copy")
+        rec = next(iter(artifact_workspace.registry().values()))
+        blob = artifact_objects.blob_path(artifact_workspace.store_root(rec), file["sha256"])
+        blob.unlink()
+        self.assertCode("integrity_error", self.art, "export", file["uri"], self.root / "copy")
+        self.assertCode("integrity_error", self.art, "cat", file["uri"])
+        blob.mkdir()
+        with self.assertRaises(artifact_workspace.ArtifactError) as failure:
+            self.art("verify", file["uri"])
+        self.assertEqual(failure.exception.code, "integrity_error")
+        counters = failure.exception.details
+        self.assertEqual((counters["corrupt"], counters["io_errors"], counters["complete"]), (1, 0, True))
+
     def test_concurrent_writers_and_late_binary_bytes(self):
         self.metrics.write_bytes(b"A" * 70000 + b"\xff")
         v = self.publish()
@@ -338,6 +367,33 @@ with patch.object(target,method,stop):
                     result["version_uri"],
                 )
 
+    def assert_wal_reader_and_writer(self):
+        with closing(sqlite3.connect(self.db)) as reader, closing(sqlite3.connect(self.db, timeout=0)) as writer:
+            self.assertEqual(reader.execute("PRAGMA journal_mode").fetchone()[0], "wal")
+            reader.execute("BEGIN")
+            before = reader.execute("SELECT count(*) FROM metadata").fetchone()
+            with writer:
+                writer.execute("INSERT INTO metadata(key,value) VALUES('wal_test','ok')")
+            self.assertEqual(reader.execute("SELECT count(*) FROM metadata").fetchone(), before)
+            reader.rollback()
+            self.assertEqual(reader.execute("SELECT value FROM metadata WHERE key='wal_test'").fetchone(), ("ok",))
+
+    def test_pending_io_error_identifies_recovery_and_restore_uses_wal(self):
+        uri = self.publish()["files"][0]["uri"]
+        bundle = self.root / "backup"
+        self.art("backup", "--output", bundle)
+        self.lose_db()
+        with patch.object(artifact_backup, "install_file", side_effect=OSError(errno.ENOSPC, "disk full")):
+            with self.assertRaises(artifact_workspace.ArtifactError) as failure:
+                self.art("restore", bundle)
+        self.assertEqual(failure.exception.code, "io_error")
+        pending = failure.exception.details
+        self.assertEqual(pending["phase"], "pending")
+        self.assertEqual(self.art("restore", bundle)["attempt_uuid"], pending["attempt_uuid"])
+        self.assert_wal_reader_and_writer()
+        self.assertEqual(self.art("restore", bundle)["status"], "replayed")
+        self.assertEqual(self.art("cat", uri)["text"], '{"p95_ms":8.4}')
+
     def test_resume_without_bundle_and_abort_before_installation(self):
         uri = self.publish()["files"][0]["uri"]
         bundle = self.root / "backup"
@@ -358,6 +414,7 @@ with patch.object(target,method,stop):
         self.assertNotEqual(first, second)
         self.assertCode("restore_conflict", self.art, "restore", "--abort-pending", second)
         self.assertEqual(self.art("restore", "--resume-pending", second)["status"], "restored")
+        self.assert_wal_reader_and_writer()
         self.assertEqual(self.art("cat", uri)["text"], '{"p95_ms":8.4}')
 
     def test_portable_digest_and_external_project_link(self):
