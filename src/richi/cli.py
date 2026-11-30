@@ -1,4 +1,17 @@
-"""Lazy dispatch from the selected Richi runtime to the optional map process."""
+"""CLI adapters for the map process and the project tracker."""
+
+
+def run_tracker(conn, args, checked_project=None):
+    from . import tracker
+    if args.action == "history":
+        return tracker.history(conn, args.id, project=args.project or checked_project,
+                               limit=args.limit, offset=args.offset)
+    if args.action == "list":
+        return tracker.list_items(conn, project=args.project or checked_project, view=args.view,
+                                  query=args.query, limit=args.limit, offset=args.offset, task_id=args.task_id)
+    keys = ("project", "text", "request_id", "source", "todo_id", "outcome", "task_id")
+    params = {key: getattr(args, key) for key in keys if getattr(args, key, None) is not None}
+    return tracker.command(conn, args.action, params)
 
 
 def run_map(args):

@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Loopback viewer for project memory. Python standard library only.
 
-Knowledge is served read-only. A page opened by `richi map` (map_access)
-can build derived indexes and change the user's standing rules and agent settings.
+A page opened by `richi map` (map_access) can update the project tracker,
+build derived indexes and change the user's standing rules and agent settings.
 
 Like the knowledge itself, the rules, the agents with their skill folders (as
 the user wrote them, under the home directory as ~/...) and the names and
@@ -35,9 +35,10 @@ from typing import NamedTuple
 from urllib.parse import parse_qs, urlsplit
 
 from richi_launcher.config import resolve_settings, ConfigError
-from richi_launcher.runtime import (LAUNCHER_ROOT, bootstrap_command, current_runtime, preflight,
+from richi_launcher.runtime import (LAUNCHER_ROOT, bootstrap_command, current_runtime,
                                     resolve_runtime, runtime_command, lease_fds)
-from .memory import Parser, MemoryError
+from .map_preflight import check_database, preflight
+from .memory import Parser, MemoryError, SUPPORTED_VERSIONS
 from . import agent_commands, map_access, rules, skill_catalog
 
 
@@ -92,7 +93,7 @@ def handoff_supported():
 # default action of that signal would terminate it.
 CAPABILITIES = (["git_source_viewer", "legacy_git_source_viewer", "standalone_runtime",
                  "runtime_selection", "runtime_reload", "workspace_selection", "tool_catalog", "rules_editor",
-                 "agents_editor", "search_index_status", "search_index_build"]
+                 "agents_editor", "search_index_status", "search_index_build", "project_tracker"]
                 + ([maps.HANDOFF_CAPABILITY] if handoff_supported() else []))
 
 
@@ -156,7 +157,7 @@ CHANGE_ERROR_STATUS = {"not_found": 404, "conflict": 409, "exists": 409, "settin
 # How long a request waits for its turn: reading for another reading, a change for another change.
 TURN_TIMEOUT = RULES_WORKER_TIMEOUT + 5
 RULES_SOURCE = "richi map"
-CHANGES_ONLY = "The map changes only standing rules, agent settings and search indexes"
+CHANGES_ONLY = "The map changes only tracker items, standing rules, agent settings and search indexes"
 # What a page that may not edit is told about agent settings that cannot be used: the full text names the file.
 SETTINGS_PROBLEM = "The agent settings cannot be used now"
 # No change the page sends nests deeper; a deeper body is refused before anything else reads it.
@@ -811,6 +812,16 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
                     return self.send_data(200, (BASE / "map.html").read_bytes(), "text/html; charset=utf-8")
                 except OSError:
                     return self.send_data(503, {"error": "map.html is unavailable"})
+            if url.path == "/tracker":
+                try:
+                    page = (BASE / "tracker.html").read_bytes()
+                except OSError:
+                    return self.send_data(503, {"error": "Tracker page is unavailable"})
+                return self.send_data(200, page, "text/html; charset=utf-8")
+            if url.path == "/api/tracker":
+                return self.tracker_request(query=url.query)
+            if url.path == "/api/tracker/card":
+                return self.tracker_request(query=url.query, card=True)
             if url.path == "/favicon.ico":
                 return self.send_data(204, b"", "image/x-icon")
             if url.path == "/guides/search-indexes" and not url.query:
@@ -973,7 +984,7 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
 
         def post(self):
             path = urlsplit(self.path)
-            if path.path not in {"/api/session", "/api/rules", "/api/agents", "/api/search-indexes/build"} or path.query:
+            if path.path not in {"/api/session", "/api/rules", "/api/agents", "/api/search-indexes/build", "/api/tracker"} or path.query:
                 return self.send_data(405, {"error": CHANGES_ONLY})
             raw = self.read_change()
             if raw is None:
@@ -998,6 +1009,8 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
             body = self.parse_change(raw)
             if body is INVALID:
                 return None
+            if path.path == "/api/tracker":
+                return self.tracker_request(body=body)
             if path.path == "/api/search-indexes/build":
                 return self.build_index(body)
             agent_request = path.path == "/api/agents"
@@ -1022,6 +1035,78 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
             finally:
                 lock.release()
             return self.send_data(status, payload)
+
+        def tracker_request(self, *, query=None, body=None, card=False):
+            from . import graph, memory, tracker
+
+            reading = query is not None
+            if reading:
+                try:
+                    allowed = {"ref", "project"} if card else {"project", "view", "query", "limit", "offset", "task_id"}
+                    fields = parse_qs(query, keep_blank_values=True, strict_parsing=True,
+                                      max_num_fields=len(allowed)) if query else {}
+                    if (card and "ref" not in fields) or fields.keys() - allowed or any(
+                            len(values) != 1 for values in fields.values()):
+                        raise ValueError
+                    params = {key: values[0] for key, values in fields.items()}
+                    for key in ("limit", "offset"):
+                        if key in params:
+                            params[key] = int(params[key])
+                except ValueError:
+                    return self.send_data(400, {"error": "Invalid tracker list parameters", "code": "invalid_request"})
+                editing = self.edit_key()
+                if editing is None:
+                    return
+            else:
+                if not isinstance(body, dict) or not isinstance(body.get("action"), str):
+                    return self.send_data(400, {"error": "Expected a tracker command", "code": "invalid_request"})
+                params = dict(body)
+                action = params.pop("action")
+            try:
+                with closing(memory.connect(database, readonly=reading)) as conn, memory.transaction(conn, write=not reading):
+                    memory.backend(conn)
+                    if reading:
+                        if card:
+                            ref = graph.ref(params["ref"], memory)
+                            scope = params.get("project")
+                            if scope is not None:
+                                memory.require_project(conn, memory.identifier(scope, "project"))
+                            if graph.node_state(conn, ref) is None:
+                                raise memory.NotFoundError("Unknown graph node: " + ref)
+                            record = graph.node(conn, ref, memory, counts_only=True)
+                            # Read the exact canonical card even when a graph export would hide the node.
+                            payload = {"card": record, "memberships": []}
+                            if (record["node_type"] == "entry" and (scope is None or scope in record["project_ids"])
+                                    and conn.execute("PRAGMA user_version").fetchone()[0] >= 4):
+                                membership = conn.execute(
+                                    "SELECT project_id, role, state, source_ref, task_id FROM tracker_items "
+                                    "WHERE entry_id = ? AND (? IS NULL OR project_id = ?) ORDER BY project_id",
+                                    (record["native_id"], scope, scope))
+                                payload["memberships"] = [dict(row) for row in membership]
+                                payload["history"] = tracker.history(conn, record["native_id"], project=scope, limit=20)
+                        else:
+                            payload = tracker.list_items(conn, **params)
+                        payload.update(editing=editing, workspace=workspace,
+                                       store_id=hashlib.sha256(os.fsencode(database)).hexdigest()[:24],
+                                       projects=[dict(row) for row in conn.execute(
+                                           "SELECT id,name FROM projects ORDER BY name COLLATE NOCASE,id")])
+                    else:
+                        # The original edit key may have expired while waiting to acquire the write lock.
+                        if not self.require_edit_key():
+                            return
+                        payload = tracker.command(conn, action, params)
+            except MemoryError as exc:
+                code = exc.code or "invalid_request"
+                status = {"not_found": 404, "conflict": 409, "migration_required": 409}.get(code, 400)
+                problem = {"error": str(exc), "code": code}
+                if code == "migration_required":
+                    problem["migration_command"] = shlex.join(["richi", *store, "migrate"])
+                return self.send_data(status, problem)
+            except (sqlite3.Error, OSError) as exc:
+                busy = memory._store_busy(exc)
+                return self.send_data(503, {"error": "The store is busy" if busy else "The store is unavailable",
+                                             "code": "busy" if busy else "unavailable"})
+            return self.send_data(200, payload)
 
         def build_index(self, body):
             try:
@@ -1343,8 +1428,8 @@ def _main(argv=None):
     schema = database_schema(database)
     if schema is None:
         parser.error("Cannot read the database: " + str(database))
-    if schema not in (2, 3):
-        parser.error("The map requires schema 2 or 3; run richi migrate, which backs up the store first")
+    if schema == 1 or schema not in SUPPORTED_VERSIONS:
+        parser.error("The map requires a supported schema of version 2 or later; run richi migrate, which backs up the store first")
     # Taken before anything copies the environment: no child may see them.
     listener = inherited_listener(args.port)
     restarted = os.environ.pop(RESTARTED_ENV, None) == "1"
@@ -1428,8 +1513,8 @@ def _main(argv=None):
     print("Project memory map: " + address, flush=True)
     if listener is not None:
         print("Took over the listening socket of the previous map process.", flush=True)
-    print("Local viewer: knowledge is read-only; rules, agents and search indexes change only from a page "
-          "opened by richi map. Press Ctrl+C to stop.", flush=True)
+    print("Open a page with richi map to edit tracker items, rules and agent settings or build search indexes. "
+          "Press Ctrl+C to stop.", flush=True)
     if args.open:
         # In a thread: the page can redeem its edit ticket only once the server below answers.
         threading.Thread(target=map_access.open_browser, args=(address, database), daemon=True).start()
@@ -1503,6 +1588,8 @@ def _main(argv=None):
 
 def main(argv=None):
     try:
+        if argv and argv[0] == "_preflight" and len(argv) == 2:
+            return check_database(argv[1])
         if argv and argv[0] == "_index_status" and len(argv) == 2:
             return _index_status_worker(argv[1])
         if argv and argv[0] == "_rules_list" and len(argv) == 3:

@@ -20,12 +20,12 @@ MAX_EDGES = 10000
 
 # The schema migrate produces; tests require it to equal memory.SCHEMA, so a
 # schema bump cannot ship without extending migrate.
-MIGRATION_TARGET = 3
+MIGRATION_TARGET = 4
 
 
 def require_v2(conn, api):
-    if conn.execute("PRAGMA user_version").fetchone()[0] not in {2, 3}:
-        raise api.MemoryError("Graph commands require schema 2 or 3; run richi migrate, which backs up the store first")
+    if conn.execute("PRAGMA user_version").fetchone()[0] not in range(2, MIGRATION_TARGET + 1):
+        raise api.MemoryError("Graph commands require schema 2 or later; run richi migrate, which backs up the store first")
 
 
 def _migrate_entities_v3(conn, api):
@@ -57,17 +57,21 @@ def _migratable(conn, api):
     """The store's schema version if it can be migrated or already is current;
     stores that migrate would refuse raise before anything is written."""
     version = conn.execute("PRAGMA user_version").fetchone()[0]
-    if version not in {1, 2, 3}:
+    if version not in api.SUPPORTED_VERSIONS:
         raise api.MemoryError("Cannot migrate unknown schema version: " + str(version))
     api.backend(conn)
     if version == MIGRATION_TARGET:
         return version
     expected = {"projects", "entries", "entry_projects", "relations", "entry_history", "entry_events", "metadata"}
-    if version == 2:
+    if version >= 2:
         expected.update({"entities", "graph_nodes", "graph_edges", "entity_history", "edge_history"})
     existing = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
     if not expected.issubset(existing):
         raise api.MemoryError("Schema {} is missing required tables; migration refused".format(version))
+    if version == 3:
+        entity_sql = conn.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='entities'").fetchone()[0]
+        if "'tool'" not in entity_sql:
+            raise api.MemoryError("Unrecognized schema 3 entity layout; migration refused")
     if conn.execute("PRAGMA foreign_key_check").fetchone():
         raise api.MemoryError("Existing foreign key violations; migration refused")
     if [row[0] for row in conn.execute("PRAGMA integrity_check")] != ["ok"]:
@@ -96,8 +100,9 @@ def migrate(conn, path, api):
                 raise api.MemoryError("Cannot back up the store, so migration did not start and nothing changed: " + str(exc)) from exc
             if current == 1:
                 api.execute_script(conn, (api.BASE / "graph_schema.sql").read_text(encoding="utf-8"))
-            else:
+            elif current == 2:
                 _migrate_entities_v3(conn, api)
+            api.execute_script(conn, (api.BASE / "tracker_schema.sql").read_text(encoding="utf-8"))
             if conn.execute("PRAGMA foreign_key_check").fetchone():
                 raise api.MemoryError("Migration foreign key check failed")
             if [row[0] for row in conn.execute("PRAGMA integrity_check")] != ["ok"]:
@@ -169,8 +174,8 @@ def put(conn, obj, kind, api):
         record.update(kind=api.enum(obj.get("kind"), "kind", ENTITY_KINDS),
                       title=api.string(obj.get("title"), "title"), summary=api.string(obj.get("summary"), "summary"),
                       tags=api.string_list(obj.get("tags", []), "tags"), aliases=api.string_list(obj.get("aliases", []), "aliases"))
-        if record["kind"] == "tool" and conn.execute("PRAGMA user_version").fetchone()[0] != 3:
-            raise api.MemoryError("Tool entities require schema 3; run richi migrate, which backs up the store first")
+        if record["kind"] == "tool" and conn.execute("PRAGMA user_version").fetchone()[0] < 3:
+            raise api.MemoryError("Tool entities require schema 3 or later; run richi migrate, which backs up the store first")
         table, history_table = "entities", "entity_history"
     else:
         record.update(from_ref=ref(obj.get("from_ref"), api), to_ref=ref(obj.get("to_ref"), api),
@@ -195,6 +200,10 @@ def put(conn, obj, kind, api):
         return {"id": record["id"], "status": status}
     if "expected_updated_at" in obj and expected != (old["updated_at"] if old else None):
         raise api.MemoryError("{} update conflict: expected_updated_at does not match; read the current record".format(kind))
+    if old and kind == "edge" and any(record[k] != old[k] for k in ("kind", "from_ref", "to_ref", "knowledge_state")):
+        if conn.execute("PRAGMA user_version").fetchone()[0] >= 4 and conn.execute(
+                "SELECT 1 FROM tracker_links WHERE edge_id = ?", (record["id"],)).fetchone():
+            raise api.MemoryError("A tracker link must retain its endpoints, type and knowledge state")
     record["updated_at"] = api.next_updated_at(old["updated_at"] if old else None)
     record["created_at"] = old["created_at"] if old else record["updated_at"]
     stored = dict(record)

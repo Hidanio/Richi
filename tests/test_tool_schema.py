@@ -30,8 +30,10 @@ class ToolSchemaTests(unittest.TestCase):
         memory.execute_script(self.conn, (memory.BASE / "schema.sql").read_text())
         memory.execute_script(self.conn, memory.FTS_SQL)
         self.conn.execute("INSERT INTO metadata VALUES ('search_backend', 'fts5')")
-        if version == 2:
-            legacy_sql = (memory.BASE / "graph_schema.sql").read_text().replace(", 'tool'", "")
+        if version >= 2:
+            legacy_sql = (memory.BASE / "graph_schema.sql").read_text()
+            if version == 2:
+                legacy_sql = legacy_sql.replace(", 'tool'", "")
             memory.execute_script(self.conn, legacy_sql)
         self.conn.execute("PRAGMA user_version = " + str(version))
         with memory.transaction(self.conn):
@@ -59,7 +61,7 @@ class ToolSchemaTests(unittest.TestCase):
         self.assertEqual(self.conn.execute("PRAGMA foreign_keys").fetchone()[0], 1)
 
     def test_new_store_supports_tool_with_graph_and_immutable_history(self):
-        self.assertEqual(memory.initialize(self.conn, self.db)["schema_version"], 3)
+        self.assertEqual(memory.initialize(self.conn, self.db)["schema_version"], memory.SCHEMA)
         self.put_entity()
         record = graph.get(self.conn, "entity", "tool:lint", memory)
         self.assertEqual(record["kind"], "tool")
@@ -131,10 +133,10 @@ class ToolSchemaTests(unittest.TestCase):
         self.assertEqual(self.conn.execute("PRAGMA user_version").fetchone()[0], 2)
         self.assertEqual(self.conn.execute("PRAGMA foreign_keys").fetchone()[0], 1)
 
-    def test_v1_upgrades_directly_to_three_and_allows_tool(self):
+    def test_v1_upgrades_directly_to_current_schema_and_allows_tool(self):
         self.legacy(version=1)
         result = graph.migrate(self.conn, self.db, memory)
-        self.assertEqual(result, {"status": "migrated", "from_version": 1, "schema_version": 3, "database": str(self.db),
+        self.assertEqual(result, {"status": "migrated", "from_version": 1, "schema_version": memory.SCHEMA, "database": str(self.db),
                                   "backup": result["backup"]})
         self.assertRegex(Path(result["backup"]).name, r"^legacy-schema1-")
         self.put_entity()
@@ -146,16 +148,64 @@ class ToolSchemaTests(unittest.TestCase):
         before = list(self.conn.iterdump())
         copy = Path(graph.migrate(self.conn, self.db, memory)["backup"])
         self.assertEqual(self.backups(), [copy])
+
         self.assertRegex(copy.name, r"^legacy-schema2-\d{8}T\d{12}Z\.sqlite3$")
         self.assertEqual(copy.stat().st_mode & 0o777, 0o600)
         with closing(sqlite3.connect(str(copy))) as saved:
             self.assertEqual(saved.execute("PRAGMA user_version").fetchone()[0], 2)
             self.assertEqual(list(saved.iterdump()), before)
-        self.assertEqual(self.conn.execute("PRAGMA user_version").fetchone()[0], 3)
+        self.assertEqual(self.conn.execute("PRAGMA user_version").fetchone()[0], memory.SCHEMA)
         # A current store is left alone: no second copy.
         self.assertEqual(graph.migrate(self.conn, self.db, memory),
-                         {"status": "existing", "schema_version": 3, "database": str(self.db)})
+                         {"status": "existing", "schema_version": memory.SCHEMA, "database": str(self.db)})
         self.assertEqual(self.backups(), [copy])
+
+    def test_schema_three_adds_an_empty_tracker_preserving_canonical_cards(self):
+        self.legacy(version=3)
+        self.put_entity()
+        task = memory.entry_get(self.conn, "task:demo", history=True)
+        tool = graph.get(self.conn, "entity", "tool:lint", memory)
+        before = list(self.conn.execute("SELECT * FROM graph_links ORDER BY id"))
+        with self.assertRaisesRegex(memory.MemoryError, "explicit migrate"):
+            memory.initialize(self.conn, self.db)
+        result = graph.migrate(self.conn, self.db, memory)
+        self.assertEqual((result["from_version"], result["schema_version"]), (3, 4))
+        with closing(memory.connect(Path(result["backup"]), readonly=True)) as saved:
+            self.assertEqual(saved.execute("PRAGMA user_version").fetchone()[0], 3)
+            self.assertIsNone(saved.execute("SELECT name FROM sqlite_master WHERE name='tracker_items'").fetchone())
+        with closing(memory.connect(self.db)) as upgraded:
+            self.assertEqual(memory.entry_get(upgraded, "task:demo", history=True), task)
+            self.assertEqual(graph.get(upgraded, "entity", "tool:lint", memory), tool)
+            self.assertEqual(list(upgraded.execute("SELECT * FROM graph_links ORDER BY id")), before)
+            self.assertEqual(upgraded.execute("SELECT count(*) FROM tracker_items").fetchone()[0], 0)
+            self.assertEqual(upgraded.execute("SELECT count(*) FROM tracker_receipts").fetchone()[0], 0)
+
+    def test_unrecognized_store_with_same_schema_number_is_left_alone(self):
+        self.legacy(version=2)
+        self.conn.execute("PRAGMA user_version=3")
+        before = list(self.conn.iterdump())
+        with self.assertRaisesRegex(memory.MemoryError, "Unrecognized schema 3"):
+            graph.migrate(self.conn, self.db, memory)
+        self.assertEqual(list(self.conn.iterdump()), before)
+        self.assertEqual(self.backups(), [])
+
+    def test_tracker_membership_and_origin_survive_generic_entry_updates(self):
+        from richi import tracker
+        self.legacy(version=3)
+        graph.migrate(self.conn, self.db, memory)
+        with memory.transaction(self.conn):
+            receipt = tracker.command(self.conn, "capture", {"project": "demo", "text": "Check this graph",
+                                      "source": "entry:task:demo", "request_id": "capture-1"})
+        card = memory.entry_record(self.conn, receipt["todo_id"])
+        payload = {k: v for k, v in card.items() if k not in ("created_at", "updated_at")}
+        payload["expected_updated_at"] = card["updated_at"]
+        for changes in ({"kind": "task"}, {"project_ids": []}, {"sources": []}):
+            with self.assertRaisesRegex(memory.MemoryError, "must retain"), memory.transaction(self.conn):
+                memory.entry_put(self.conn, dict(payload, **changes))
+        with memory.transaction(self.conn):
+            memory.entry_put(self.conn, dict(payload, title="Updated wording",
+                             sources=payload["sources"] + [{"reference": "https://example.test/result"}]))
+        self.assertEqual(memory.entry_record(self.conn, card["id"])["title"], "Updated wording")
 
     def test_refused_store_is_not_copied(self):
         self.legacy()

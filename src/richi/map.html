@@ -252,6 +252,7 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
   <div class="header-actions">
     <div class="timestamp" id="updated-at">Данные ещё не загружены</div>
     <button type="button" id="refresh">↻ Обновить</button>
+    <a class="settings-link" href="/tracker">Бэклог</a>
     <a class="settings-link" id="settings-link" href="#settings" aria-label="Настройки" title="Настройки" aria-controls="settings-panel">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9.5 3-.5 2a8 8 0 0 0-2 1.2l-2-.6-2 3.5 1.5 1.4a8 8 0 0 0 0 3L3 14.9l2 3.5 2-.6A8 8 0 0 0 9 19l.5 2h5l.5-2a8 8 0 0 0 2-1.2l2 .6 2-3.5-1.5-1.4a8 8 0 0 0 0-3L21 9.1l-2-3.5-2 .6A8 8 0 0 0 15 5l-.5-2z"/><circle cx="12" cy="12" r="3"/></svg>
       <span>Настройки</span>
@@ -545,6 +546,16 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
   function renderNodeDetail(node){
     openSidebar();$('detail-label').textContent=kindFor(node)==='concept'?'Определение понятия':'Карточка узла';const d=$('detail');d.replaceChildren();const badges=make('div','badges');addBadge(badges,kindLabel(kindFor(node),true));if(node.knowledge_state)addBadge(badges,stateNames[node.knowledge_state] || node.knowledge_state,node.knowledge_state);if(node.work_state)addBadge(badges,workNames[node.work_state] || node.work_state);d.append(badges,make('h2','',titleFor(node)));
     const actions=make('div','detail-actions');const focus=make('button','small primary',state.mode==='encyclopedia'?'Открыть на карте':state.focus===node.id?'Фокус на этом узле':'Показать связи узла');focus.type='button';focus.disabled=state.mode==='map'&&state.focus===node.id;focus.addEventListener('click',()=>focusNode(node.id));actions.append(focus);if(kindFor(node)==='tool')actions.append(toolButton('Открыть инструмент',()=>{const id=node.id.replace(/^entity:/,'');state.toolId=id;state.toolProject='';setMode('tools',false);openTool(id);},'small'));d.append(actions);
+    if(groupFor(node)==='project'){
+      const backlog=make('a','small','To-do и бэклог проекта');
+      backlog.href='/tracker?'+new URLSearchParams({project:node.id.slice(8),view:'todos'});
+      actions.append(backlog);
+    }else if(groupFor(node)==='record'){
+      const params=new URLSearchParams({view:'todos',source:node.id});
+      const projects=list(state.adjacency.get(node.id)).filter(e=>e.origin==='entry_project'&&e.from_ref===node.id);
+      if(projects.length===1)params.set('project',projects[0].to_ref.slice(8));
+      const capture=make('a','small','To-do из этой записи');capture.href='/tracker?'+params;actions.append(capture);
+    }
     if(kindFor(node)==='concept'){d.append(make('div','scope-list',scopeLabel(node)));}
     if(node.summary)d.append(make('div','summary',node.summary));else d.append(make('p','','Описание пока не добавлено.'));
     addMeta(d,'Идентификатор',node.id);if(node.verified_at)addMeta(d,'Последняя проверка',dateText(node.verified_at));

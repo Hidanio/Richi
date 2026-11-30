@@ -26,7 +26,7 @@ from . import decision_cards
 # Release contract (docs/RELEASING.md): SCHEMA stays a top-level int literal,
 # because bootstrap parses it for generations installed by 1.0.1, and support
 # is every schema from 1 to SCHEMA.
-SCHEMA = 3
+SCHEMA = 4
 SUPPORTED_VERSIONS = set(range(1, SCHEMA + 1))
 # Frozen at 2. Updaters up to 1.0.1 read memory.VERSION in a release's
 # self-check as its map wire schema and refuse the update unless it equals 2,
@@ -316,7 +316,7 @@ def _created_wal_files(conn, path, timeout):
 def backend(conn):
     version = conn.execute("PRAGMA user_version").fetchone()[0]
     if version not in SUPPORTED_VERSIONS:
-        raise MemoryError("Unsupported schema version {}; this CLI supports 1, 2 and {}. No migration was attempted.".format(version, SCHEMA))
+        raise MemoryError("Unsupported schema version {}; this CLI supports schemas 1 through {}. No migration was attempted.".format(version, SCHEMA))
     row = conn.execute("SELECT value FROM metadata WHERE 1=1 AND key = 'search_backend'").fetchone()
     if row is None or row[0] not in {"fts5", "scan"}:
         raise MemoryError("Missing or invalid search_backend metadata")
@@ -326,7 +326,7 @@ def backend(conn):
 def initialize(conn, path):
     # Validate before changing even the journal mode of an existing database.
     version = conn.execute("PRAGMA user_version").fetchone()[0]
-    if version in {1, 2}:
+    if 0 < version < SCHEMA:
         raise MemoryError("Existing schema {} requires an explicit migrate command, which backs up the store first".format(version))
     if version not in {0, SCHEMA}:
         backend(conn)
@@ -347,6 +347,7 @@ def initialize(conn, path):
             raise MemoryError("Refusing to initialize a nonempty database with an unknown schema")
         execute_script(conn, (BASE / "schema.sql").read_text(encoding="utf-8"))
         execute_script(conn, (BASE / "graph_schema.sql").read_text(encoding="utf-8"))
+        execute_script(conn, (BASE / "tracker_schema.sql").read_text(encoding="utf-8"))
         measurements.index_inline_sources(conn)
         conn.execute("SAVEPOINT optional_fts")
         try:
@@ -452,6 +453,20 @@ def entry_record(conn, entry_id, *, counts_only=False):
     return record
 
 
+def _retain_tracker_context(conn, old, record):
+    if not old or (old["kind"] == record["kind"] and old["sources"] == record["sources"] and
+                   set(old["project_ids"]).issubset(record["project_ids"])):
+        return
+    if conn.execute("PRAGMA user_version").fetchone()[0] < 4:
+        return
+    references = {source["reference"] for source in record["sources"]}
+    for item in conn.execute("SELECT project_id, source_ref FROM tracker_items WHERE entry_id = ?", (record["id"],)):
+        if old["kind"] != record["kind"] or item["project_id"] not in record["project_ids"]:
+            raise MemoryError("A tracker item must retain its entry kind and project " + item["project_id"])
+        if item["source_ref"] and item["source_ref"] not in references:
+            raise MemoryError("A tracker item must retain its original source: " + item["source_ref"])
+
+
 def entry_put(conn, obj):
     allowed = set(ENTRY_FIELDS) - {"created_at", "updated_at"} | {"project_ids", "event_id", "expected_updated_at", "decision_card"}
     fields(obj, allowed)
@@ -493,6 +508,7 @@ def entry_put(conn, obj):
         if expected_updated_at != actual_updated_at:
             raise MemoryError("Entry update conflict for {}: expected_updated_at does not match the current record; read it again before updating".format(record["id"]))
     if status != "unchanged":
+        _retain_tracker_context(conn, old, record)
         changed_at = next_updated_at(old["updated_at"] if old else None)
         record["created_at"] = old["created_at"] if old else changed_at
         record["updated_at"] = changed_at
@@ -979,9 +995,10 @@ def run(args, cli=None):
                                                             (args.action == "questions" and args.json is not None))
     from . import rules
     writing_rules = rules.writes(args)
+    writing_tracker = args.command == "tracker" and args.action not in {"list", "history"}
     project_path = getattr(args, "project_path", None)
     writing = args.command in {"init", "migrate"} or getattr(args, "action", None) in {"put", "upsert"} or source_attach or adding_project or applying_scan or storage_apply or building_index or writing_rules or semantic_write
-    conn = connect(database, create=args.command == "init", readonly=not writing)
+    conn = connect(database, create=args.command == "init", readonly=not (writing or writing_tracker))
     try:
         if args.command == "init":
             if new_file:
@@ -1010,7 +1027,7 @@ def run(args, cli=None):
         rule_request = rules.read_request(args, sys.modules[__name__]) if writing_rules else None
         checked_project = unmatched_path = None
         infer_rule_scope = args.command == "rules" and args.action in {"show", "check"} and args.project is None
-        with transaction(conn, write=writing or source_attach or adding_project or applying_scan or building_index or writing_rules):
+        with transaction(conn, write=writing or source_attach or adding_project or applying_scan or building_index or writing_rules or writing_tracker):
             if project_path is not None:
                 from .projects import ensure_project_context
                 try:
@@ -1032,6 +1049,9 @@ def run(args, cli=None):
                     for item in items:
                         if project["id"] not in (item.get("from_project"), item.get("to_project")):
                             raise MemoryError("Relation must include checked project " + project["id"])
+            if args.command == "tracker":
+                from .cli import run_tracker
+                return run_tracker(conn, args, checked_project)
             if args.command == "rules":
                 return rules.run(conn, args, sys.modules[__name__], workspace=settings.workspace,
                                  checked_project=checked_project, unmatched_path=unmatched_path,

@@ -1,0 +1,310 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Бэклог · Richi</title>
+<style>
+:root{color-scheme:light dark;--bg:#f3f5f8;--panel:#fff;--ink:#182334;--muted:#58667a;--line:#dfe5ee;--accent:#3c56ba;--soft:#edf1ff;--error:#ab373e;font:15px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
+@media(prefers-color-scheme:dark){:root{--bg:#101722;--panel:#182130;--ink:#e3e9f3;--muted:#a5b2c4;--line:#36465d;--accent:#a6b6ff;--soft:#243355;--error:#f18c91}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink)}main,header{max-width:1060px;margin:0 auto;padding:20px 26px}header,nav,.controls,.row,.actions{display:flex;align-items:center;gap:12px;flex-wrap:wrap}header{justify-content:space-between;padding-bottom:4px}
+h1{font-size:clamp(25px,4vw,36px);letter-spacing:-.04em;margin:12px 0 18px}h2{font-size:22px;margin:0 0 12px}a{color:var(--accent)}small,.muted{color:var(--muted)}button,input,select,textarea{font:inherit;color:inherit;background:var(--panel);border:1px solid var(--line);border-radius:7px;padding:8px 11px;max-width:100%}button{cursor:pointer}button:disabled{opacity:.5;cursor:default}button.primary{color:var(--panel);background:var(--accent);border-color:var(--accent);font-weight:600}button[aria-current="page"]{color:var(--accent);background:var(--soft);border-color:var(--accent)}
+.controls,.box{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:15px 18px;margin-bottom:12px}.controls{align-items:end;gap:14px}.field{display:grid;gap:4px}.field>span{font-size:13px;font-weight:600}.expand{flex:1 1 260px}.controls label:first-child{min-width:180px}
+nav{margin:12px 0 16px;gap:6px}nav button{font-size:14px}.row{align-items:end}.actions{gap:7px}.action{font-size:13px;padding:5px 9px}input,textarea{width:100%}textarea{resize:vertical;min-height:75px}h3,p{margin:0}.meta{font-size:12px;color:var(--muted);overflow-wrap:anywhere}.card{padding:15px 0;border-top:1px solid var(--line);display:grid;gap:6px}.card:first-child{border:0;padding-top:0}.card:last-child{padding-bottom:0}.card h3{font-size:16px}.card h3,.summary,.meta{overflow-wrap:anywhere;white-space:pre-wrap}.summary{font-size:14px}.empty{color:var(--muted);padding:10px 0}#feedback{margin:9px 0}#feedback.error{color:var(--error)}button:focus-visible,a:focus-visible{outline:2px solid var(--accent);outline-offset:3px}button.link{background:none;border:0;color:var(--accent);padding:0;text-align:left}
+dialog{width:min(510px,94vw);color:var(--ink);background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:22px}dialog::backdrop{background:#10172270}dialog .field,dialog p{margin:12px 0}dialog .actions{justify-content:end;margin-top:16px}#choices{display:grid;gap:4px;max-height:160px;overflow:auto}#choices button{text-align:left;font-size:13px}#pending{display:flex;align-items:center;gap:12px;flex-wrap:wrap}[hidden]{display:none!important}details{margin-top:9px}summary{cursor:pointer;font-size:13px;color:var(--accent)}footer{margin:12px 0;display:flex;gap:8px;align-items:center}@media(max-width:620px){main,header{padding:12px}.controls>*{flex:1 1 100%}.row>.field{flex-basis:100%}}
+</style>
+</head>
+<body>
+<header><a href="/" data-t="map">← Карта знаний</a><div class="actions"><small id="workspace"></small><button type="button" id="lang" aria-label="English">EN</button></div></header>
+<main>
+<h1 id="heading">Бэклог</h1>
+<div class="controls" id="list-controls"><label class="field"><span data-t="project">Проект</span><select id="project"></select></label><label class="field expand"><span data-t="search">Поиск по выбранному списку</span><input type="search" id="query" maxlength="500"></label><button type="button" id="reload" data-t="refresh">Обновить</button></div>
+<nav aria-label="Tracker" id="views"></nav>
+<form class="box" id="capture" hidden>
+  <div class="row"><label class="field expand"><span data-t="idea">Новая мысль</span><input id="idea" required maxlength="2000" autocomplete="off"></label><label class="field" id="capture-target"><span data-t="project">Проект</span><select id="capture-project" required></select></label><button class="primary" data-t="saveIdea">Записать</button></div>
+  <details id="source-details"><summary data-t="optionalSource">Источник (необязательно)</summary><label class="field"><span data-t="source">ID узла или ссылка</span><input id="source" maxlength="2048" placeholder="entry:task:… / https://…"></label></details>
+</form>
+<div class="actions"><button type="button" id="add" class="primary" data-t="addTask" hidden>Добавить задачу</button></div>
+<p id="readonly" class="muted" hidden></p><p id="feedback" role="status" aria-live="polite"></p>
+<div id="pending" class="box" hidden><span id="pending-text"></span><button type="button" id="retry" data-t="retry">Повторить запрос</button></div>
+<div class="box"><section id="items" aria-live="polite" aria-busy="true"></section></div>
+<footer><button type="button" id="previous" data-t="prev" hidden>Назад</button><button type="button" id="next" data-t="next" hidden>Далее</button></footer>
+</main>
+<dialog id="dialog" aria-labelledby="form-title"><form id="editor">
+  <h2 id="form-title"></h2><p id="original"></p>
+  <label id="dialog-target" class="field"><span data-t="project">Проект</span><select id="target-project"></select></label>
+  <label id="title-field" class="field"><span data-t="taskTitle">Название задачи</span><input id="task-title" maxlength="2000"></label>
+  <label id="method-field" class="field"><span data-t="destination">Куда оформить</span><select id="method"><option value="new" data-t="newTask">Создать задачу</option><option value="existing" data-t="existing">Связать с существующей</option></select></label>
+  <label id="outcome-field" class="field"><span data-t="outcome">Ожидаемый результат</span><textarea id="outcome" maxlength="8000"></textarea></label>
+  <div id="lookup" hidden><label class="field"><span data-t="lookup">Найти задачу проекта</span><input type="search" id="lookup-query" maxlength="500" autocomplete="off"></label><div id="choices" aria-live="polite"></div><label class="field"><span data-t="taskId">ID выбранной задачи</span><input id="task-id" maxlength="200" autocomplete="off"></label></div>
+  <p id="form-error" role="alert"></p><div class="actions"><button type="button" id="cancel" data-t="cancel">Отмена</button><button class="primary" id="submit" data-t="save">Сохранить</button></div>
+</form></dialog>
+<script>
+'use strict';
+const words={
+  map:['← Карта знаний','← Knowledge map'],project:['Проект','Project'],allProjects:['Все проекты','All projects'],choose:['Выберите проект','Choose a project'],
+  search:['Поиск по выбранному списку','Search this list'],refresh:['Обновить','Refresh'],work:['Бэклог','Backlog'],todos:['To-do','To-do'],
+  deferred:['Отложенные','Deferred'],promoted:['Оформленные','Promoted'],backlog:['Бэклог','Backlog'],all:['Все записи трекера','All tracker items'],tasks:['Задачи проекта','Project tasks'],
+  idea:['Новая мысль','New idea'],saveIdea:['Записать','Capture'],optionalSource:['Источник (необязательно)','Source (optional)'],source:['ID узла или ссылка','Node ID or link'],
+  addTask:['Добавить задачу','Add task'],taskTitle:['Название задачи','Task title'],outcome:['Ожидаемый результат','Expected outcome'],
+  promote:['Оформить задачу','Promote to task'],defer:['Отложить','Defer'],restore:['Вернуть в To-do','Return to To-do'],
+  destination:['Куда оформить','Destination'],newTask:['Создать задачу','Create a task'],existing:['Связать с существующей','Link an existing task'],
+  lookup:['Найти задачу проекта','Find a project task'],taskId:['ID выбранной задачи','Selected task ID'],cancel:['Отмена','Cancel'],save:['Сохранить','Save'],
+  retry:['Повторить запрос','Retry request'],unknown:['Подтверждение ещё не получено. Можно повторить тот же запрос.','No acknowledgment yet. You can retry the same request.'],
+  empty:['В этом списке пока нет записей.','No items in this list.'],unmatched:['Ничего не найдено.','No matches.'],loading:['Загрузка…','Loading…'],
+  readonly:['Режим просмотра. Чтобы вносить изменения, откройте карту командой richi map.','Read-only view. Open the map with richi map to edit.'],
+  sourceLink:['Источник','Source'],taskLink:['Открыть задачу','Open task'],origins:['Исходные мысли','Originating to-dos'],saved:['Сохранено','Saved'],
+  detail:['Карточка','Card'],toList:['К списку','Back to list'],sources:['Источники','Sources'],
+  history:['История действий','Activity history'],moreHistory:['Показаны последние 20 действий. Полная история доступна через richi tracker history.','Showing the last 20 actions. Read the full history with richi tracker history.'],
+  did_capture:['Мысль записана','Captured to-do'],did_defer:['Отложено','Deferred'],did_restore:['Возвращено в To-do','Restored to To-do'],
+  did_promote:['Оформлено в задачу','Promoted to task'],did_add:['Задача добавлена в бэклог','Task added to backlog'],relatedTodo:['Исходная мысль','Originating to-do'],
+  confirmed:['Подтверждено','Confirmed'],hypothesis:['Гипотеза','Hypothesis'],superseded:['Устарело','Superseded'],
+  prev:['Назад','Previous'],next:['Далее','Next'],selectProject:['Сначала выберите проект.','Choose a project first.'],failed:['Не удалось загрузить данные.','Could not load the data.'],
+  oldStore:['Для бэклога нужна схема 4. Выполните команду в терминале, затем обновите страницу. Перед изменениями Richi сохраняет проверенную резервную копию в каталоге backups рядом с базой.','The backlog requires schema 4. Run the command in a terminal, then refresh this page. Before changing the store, Richi saves a verified backup in the backups directory beside the database.'],
+  open:['To-do','To-do'],idle:['В бэклоге','In backlog'],planned:['Запланировано','Planned'],in_progress:['В работе','In progress'],done:['Завершено','Done'],
+  implemented:['Реализовано','Implemented'],merged:['Слито','Merged'],released:['Выпущено','Released'],blocked:['Заблокировано','Blocked']
+};
+const $=id=>document.getElementById(id);
+function stored(key){try{return sessionStorage.getItem(key);}catch{return null;}}
+function persist(key,value){try{if(value===null)sessionStorage.removeItem(key);else sessionStorage.setItem(key,value);}catch{}}
+const params=new URLSearchParams(location.search);
+let language=stored('tracker-lang')==='en'?'en':'ru';
+const t=key=>words[key]?.[language==='en'?1:0]||key;
+const viewNames=['todos','deferred','promoted','backlog','all'];
+let project=params.get('project')||'',view=params.get('view')||(project?'todos':'backlog');
+let cardRef=params.get('ref')||'',originTask=params.get('task_id')||'';
+if(![...viewNames,'tasks'].includes(view))view='backlog';
+let offset=0,data=null,editing=false,busy=false,pending=null,pendingKey=null,activeItem=null,readNumber=0,lookupNumber=0,searchTimer,lookupTimer;
+const headers=()=>({'X-Richi-Map-Secret':stored('richi-map-edit-secret')||''});
+$('query').value=params.get('query')||'';
+$('source').value=params.get('source')||'';$('source-details').open=Boolean($('source').value);
+function node(tag,text,cls){const el=document.createElement(tag);if(text!==undefined)el.textContent=text;if(cls)el.className=cls;return el;}
+function button(label,click){const b=node('button',label,'action');b.type='button';b.addEventListener('click',click);return b;}
+function localize(){
+  document.documentElement.lang=language;document.title=t('work')+' · Richi';$('heading').textContent=t('work');
+  $('lang').textContent=language==='ru'?'EN':'RU';$('lang').setAttribute('aria-label',language==='ru'?'English':'Русский');
+  document.querySelectorAll('[data-t]').forEach(el=>{el.textContent=t(el.dataset.t);});
+  $('readonly').textContent=t('readonly');$('pending-text').textContent=t('unknown');
+}
+function message(text,error=false){$('feedback').textContent=text;$('feedback').classList.toggle('error',error);}
+function setUrl(push=false){
+  const url=new URL(location.href);url.search='';
+  if(project)url.searchParams.set('project',project);
+  url.searchParams.set('view',view);
+  if(originTask)url.searchParams.set('task_id',originTask);
+  if(cardRef)url.searchParams.set('ref',cardRef);
+  if($('query').value)url.searchParams.set('query',$('query').value);
+  if(params.get('source'))url.searchParams.set('source',params.get('source'));
+  if(url.href!==location.href)history[push?'pushState':'replaceState'](null,'',url);
+}
+function projectOptions(select,first,selected){
+  select.replaceChildren(new Option(first,''));
+  for(const p of data?.projects||[])select.add(new Option(p.name||p.id,p.id));
+  if(selected&&![...select.options].some(option=>option.value===selected))select.add(new Option(selected,selected));
+  select.value=selected;
+}
+function controls(){
+  $('list-controls').hidden=Boolean(cardRef);$('views').hidden=Boolean(cardRef);
+  $('heading').textContent=cardRef?t('detail'):originTask?t('origins')+' · '+originTask:t('work');
+  projectOptions($('project'),t('allProjects'),project);
+  const captureTarget=project||$('capture-project').value||(data?.projects?.length===1?data.projects[0].id:'');
+  projectOptions($('capture-project'),t('choose'),captureTarget);
+  $('capture-target').hidden=Boolean(project);$('capture-project').required=!project;
+  const nav=$('views');nav.replaceChildren();
+  for(const name of (view==='tasks'?[...viewNames,'tasks']:viewNames)){
+    const b=button(t(name),()=>switchView(name,project,''));if(name===view)b.setAttribute('aria-current','page');nav.append(b);
+  }
+  $('workspace').textContent=data?.workspace||'';$('capture').hidden=Boolean(cardRef)||!editing||view!=='todos';
+  $('add').hidden=Boolean(cardRef)||!editing||view!=='backlog';$('readonly').hidden=!data||editing;
+  $('pending').hidden=!pending;$('retry').disabled=busy||!editing;
+  $('capture').inert=busy||Boolean(pending);$('add').disabled=busy||Boolean(pending);
+  $('previous').hidden=offset===0;$('next').hidden=!data?.has_more;
+}
+function cardUrl(ref){
+  const url=new URL('/tracker',location.href);url.searchParams.set('ref',ref);url.searchParams.set('view',view);
+  if(project)url.searchParams.set('project',project);
+  if(originTask)url.searchParams.set('task_id',originTask);
+  if($('query').value)url.searchParams.set('query',$('query').value);
+  return url;
+}
+function cardLink(ref,label){const link=node('a',label);link.href=cardUrl(ref);return link;}
+function sourceLink(ref,label){
+  if(/^(entry|entity|project):/.test(ref))return cardLink(ref,label||ref);
+  if(/^https?:\/\//i.test(ref)){
+    const link=node('a',label||ref);link.href=ref;link.target='_blank';link.rel='noopener noreferrer';return link;
+  }
+  return node('span',label?label+' · '+ref:ref);
+}
+function renderDetail(){
+  const record=data.card,el=node('article',undefined,'card');
+  el.append(node('h2',record.title),node('div',[record.id,...record.project_ids,t(record.knowledge_state)].join(' · '),'meta'));
+  if(record.summary)el.append(node('p',record.summary,'summary'));
+  const sources=new Map((record.sources||[]).filter(s=>s.reference).map(s=>[s.reference,s.label]));
+  const actions=node('div',undefined,'actions');
+  if(record.kind==='task'){
+    const scope=record.project_ids.includes(project)?project:'';
+    actions.append(button(t('origins'),()=>switchView('promoted',scope,'',record.native_id)));
+  }
+  for(const item of data.memberships){
+    if(item.source_ref&&!sources.has(item.source_ref))sources.set(item.source_ref,null);
+    if(item.task_id)actions.append(cardLink('entry:'+item.task_id,t('taskLink')));
+  }
+  if(sources.size){
+    el.append(node('h3',t('sources')));
+    for(const [ref,label] of sources){el.append(sourceLink(ref,label));}
+  }
+  if(data.history?.items.length){
+    const changes=node('ol');
+    for(const change of data.history.items){
+      const when=node('time',new Date(change.recorded_at).toLocaleString(language,{dateStyle:'medium',timeStyle:'short'}),'meta');
+      when.dateTime=change.recorded_at;when.title=change.recorded_at;
+      const li=node('li');li.append(when,document.createTextNode(' · '+t('did_'+change.action)+' · '+change.project));
+      for(const [id,label] of [[change.todo_id,'relatedTodo'],[change.task_id,'taskLink']]){
+        if(id&&id!==record.native_id)li.append(document.createTextNode(' · '),cardLink('entry:'+id,t(label)));
+      }
+      changes.append(li);
+    }
+    el.append(node('h3',t('history')),changes);
+    if(data.history.has_more)el.append(node('p',t('moreHistory'),'meta'));
+  }
+  actions.append(button(t('toList'),()=>switchView(view,project,$('query').value,originTask)));
+  el.append(actions);return el;
+}
+function card(item){
+  const el=node('article',undefined,'card');
+  const name=(data?.projects||[]).find(p=>p.id===item.project)?.name||item.project;
+  const status=item.role==='todo'?t(item.state):item.work_state?t(item.work_state):item.state==='backlog'?t('idle'):'';
+  const title=node('h3');title.append(cardLink('entry:'+item.id,item.title));
+  el.append(node('div',[name,status,item.id].filter(Boolean).join(' · '),'meta'),title);
+  if(item.summary&&item.summary!==item.title)el.append(node('p',item.summary,'summary'));
+  const actions=node('div',undefined,'actions');
+  if(item.source_ref){
+    const source=sourceLink(item.source_ref,t('sourceLink')+' · '+item.source_ref);
+    source.classList.add('meta');el.append(source);
+  }
+  if(item.task_id&&item.role==='todo'){
+    actions.append(cardLink('entry:'+item.task_id,t('taskLink')));
+  }else if(item.role==='task'){
+    actions.append(button(t('origins'),()=>switchView('promoted',project,'',item.id)));
+  }
+  if(editing&&!pending&&!busy&&item.role==='todo'){
+    if(item.state==='open'){
+      actions.append(button(t('promote'),()=>openEditor(item)),button(t('defer'),()=>submitIntent({action:'defer',project:item.project,todo_id:item.id})));
+    }else if(item.state==='deferred'){
+      actions.append(button(t('restore'),()=>submitIntent({action:'restore',project:item.project,todo_id:item.id})));
+    }
+  }
+  if(actions.children.length)el.append(actions);return el;
+}
+function draw(){
+  controls();const list=$('items');list.replaceChildren();
+  if(!data)return;
+  if(data.card){list.append(renderDetail());return;}
+  if(data.items.length)data.items.forEach(item=>list.append(card(item)));
+  else list.append(node('p',$('query').value?t('unmatched'):t('empty'),'empty'));
+}
+function switchView(nextView,nextProject,query,taskId=''){
+  view=nextView;project=nextProject;cardRef='';originTask=taskId;$('query').value=query;offset=0;setUrl(true);load();
+}
+async function jsonRequest(url,options={}){
+  const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),20000);
+  try{
+    const response=await fetch(url,{...options,cache:'no-store',signal:controller.signal});
+    const payload=await response.json();
+    if(!response.ok){const error=new Error(payload.error||'HTTP '+response.status);error.http=response.status;error.code=payload.code;error.migrationCommand=payload.migration_command;throw error;}
+    return payload;
+  }finally{clearTimeout(timer);}
+}
+async function load(){
+  const number=++readNumber,query=new URLSearchParams({view,limit:'25',offset:String(offset)});
+  if(project)query.set('project',project);if($('query').value.trim())query.set('query',$('query').value.trim());
+  if(originTask&&view==='promoted')query.set('task_id',originTask);
+  data=null;editing=false;draw();$('items').setAttribute('aria-busy','true');$('items').textContent=t('loading');
+  try{
+    const cardQuery=new URLSearchParams({ref:cardRef});if(project)cardQuery.set('project',project);
+    const endpoint=cardRef?'/api/tracker/card?'+cardQuery:'/api/tracker?'+query;
+    const result=await jsonRequest(endpoint,{headers:headers()});if(number!==readNumber)return;
+    if((cardRef?!result.card:!Array.isArray(result.items))||!Array.isArray(result.projects))throw Error(t('failed'));
+    data=result;editing=result.editing===true;
+    const key='richi-tracker-pending:'+result.store_id;
+    if(key!==pendingKey){pendingKey=key;try{pending=JSON.parse(stored(key))||null;}catch{pending=null;}}
+    if(!cardRef&&offset&&!data.items.length){offset=0;return load();}
+    draw();
+  }catch(error){if(number!==readNumber)return;data=null;editing=false;draw();$('items').textContent=error.code==='migration_required'?t('oldStore'):t('failed')+' '+error.message;
+    if(error.code==='migration_required'&&error.migrationCommand){const line=node('p');line.append(node('code',error.migrationCommand));$('items').append(line);}
+    if(cardRef)$('items').append(node('br'),button(t('toList'),()=>switchView(view,project,$('query').value,originTask)));}
+  finally{if(number===readNumber)$('items').setAttribute('aria-busy','false');}
+}
+function setPending(value){pending=value;if(pendingKey)persist(pendingKey,value?JSON.stringify(value):null);}
+async function submitIntent(values,replay=false){
+  if(!editing||busy||(!replay&&pending))return;
+  if(!values.project){message(t('selectProject'),true);return;}
+  if(!replay)setPending({...values,request_id:crypto.randomUUID()});
+  busy=true;draw();$('editor').inert=true;$('form-error').textContent='';message('');
+  try{
+    const result=await jsonRequest('/api/tracker',{method:'POST',headers:{...headers(),'Content-Type':'application/json'},body:JSON.stringify(pending)});
+    if(result.action!==pending.action||typeof result.id!=='string')throw Error(t('unknown'));
+    const action=pending.action;setPending(null);
+    if(action==='capture'){$('idea').value='';$('source').value='';$('source-details').open=false;params.delete('source');}
+    if(action==='promote'||action==='add'){
+      $('dialog').close();view=action==='promote'?'promoted':'backlog';project=result.project;$('query').value='';offset=0;
+    }
+    setUrl();message(t('saved')+' · '+result.id);await load();
+  }catch(error){
+    const uncertain=!error.http||error.http>=500;
+    if(!uncertain)setPending(null);
+    if(error.code==='not_editing')editing=false;
+    if(uncertain||!editing)$('dialog').close();
+    const target=$('dialog').open?$('form-error'):$('feedback');
+    target.textContent=uncertain?t('unknown'):error.message;target.classList.add('error');
+  }finally{busy=false;$('editor').inert=false;draw();}
+}
+function openEditor(item=null){
+  activeItem=item;$('editor').reset();$('form-error').textContent='';$('choices').replaceChildren();
+  const target=item?.project||project||(data?.projects?.length===1?data.projects[0].id:'');
+  projectOptions($('target-project'),t('choose'),target);$('dialog-target').hidden=Boolean(item||project);
+  $('target-project').required=!item&&!project;$('original').textContent=item?.title||'';
+  $('form-title').textContent=t(item?'promote':'addTask');$('title-field').hidden=Boolean(item);$('task-title').required=!item;
+  $('method-field').hidden=!item;showMethod();$('dialog').showModal();
+}
+function showMethod(){
+  const existing=Boolean(activeItem)&&$('method').value==='existing';
+  $('lookup').hidden=!existing;$('task-id').required=existing;$('outcome-field').hidden=existing;$('outcome').required=!existing;
+  if(existing)loadChoices();else ++lookupNumber;
+}
+async function loadChoices(){
+  if(!activeItem)return;
+  const number=++lookupNumber,query=new URLSearchParams({project:activeItem.project,view:'tasks',limit:'12',query:$('lookup-query').value});
+  try{
+    const result=await jsonRequest('/api/tracker?'+query,{headers:headers()});
+    if(number!==lookupNumber||!$('dialog').open||$('lookup').hidden)return;
+    $('choices').replaceChildren(...result.items.map(item=>button(item.title+' · '+item.id,()=>{$('task-id').value=item.id;})));
+    if(!result.items.length)$('choices').textContent=t('unmatched');
+  }catch(error){if(number===lookupNumber)$('choices').textContent=t('failed')+' '+error.message;}
+}
+$('editor').onsubmit=e=>{
+  e.preventDefault();if(activeItem){
+    const target=$('method').value==='existing'?{task_id:$('task-id').value.trim()}:{outcome:$('outcome').value.trim()};
+    submitIntent({action:'promote',project:activeItem.project,todo_id:activeItem.id,...target});
+  }else submitIntent({action:'add',project:project||$('target-project').value,text:$('task-title').value.trim(),outcome:$('outcome').value.trim()});
+};
+$('capture').onsubmit=e=>{
+  e.preventDefault();const source=$('source').value.trim();submitIntent({action:'capture',project:project||$('capture-project').value,text:$('idea').value.trim(),...(source?{source}:{})});
+};
+$('add').onclick=()=>openEditor();$('cancel').onclick=()=>$('dialog').close();$('method').onchange=showMethod;
+$('lookup-query').oninput=()=>{++lookupNumber;clearTimeout(lookupTimer);lookupTimer=setTimeout(loadChoices,180);};
+$('retry').onclick=()=>{if(pending)submitIntent(pending,true);};$('reload').onclick=()=>load();
+$('lang').onclick=()=>{language=language==='ru'?'en':'ru';persist('tracker-lang',language);localize();if(data)draw();else load();};
+$('project').onchange=e=>switchView(view,e.target.value,$('query').value);
+$('query').oninput=()=>{clearTimeout(searchTimer);++readNumber;offset=0;setUrl();searchTimer=setTimeout(load,180);};
+$('previous').onclick=()=>{offset=Math.max(0,offset-25);load();};$('next').onclick=()=>{offset=data.next_offset;load();};
+window.addEventListener('popstate',()=>{
+  const url=new URL(location.href);project=url.searchParams.get('project')||'';
+  view=url.searchParams.get('view')||(project?'todos':'backlog');$('query').value=url.searchParams.get('query')||'';
+  cardRef=url.searchParams.get('ref')||'';originTask=url.searchParams.get('task_id')||'';offset=0;load();
+});
+localize();load();
+</script>
+</body>
+</html>

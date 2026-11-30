@@ -49,6 +49,41 @@ LAUNCHER_COMMANDS = {
 }
 
 
+def add_tracker_commands(commands, limit):
+    actions = commands.add_parser("tracker", help="Capture project to-dos and organize backlog tasks").add_subparsers(
+        dest="action", required=True)
+    listing = actions.add_parser("list", help="Browse or search a page of to-dos and tasks")
+    history = actions.add_parser("history", help="Read the recorded tracker actions for a to-do or task")
+    history.add_argument("id", help="Exact to-do or task ID")
+    for action in (listing, history):
+        action.add_argument("--project", help="Restrict results to this registered project")
+        action.add_argument("--limit", type=limit, default=50, help="Maximum items to return, {range} (default: %(default)s)")
+        action.add_argument("--offset", type=int, default=0, help="Start at this zero-based offset (default: %(default)s)")
+    listing.add_argument("--view", choices=("todos", "deferred", "promoted", "backlog", "tasks", "all"),
+                         default="todos", help="Work to include (default: open project to-dos)")
+    listing.add_argument("--query", help="Look up an ID or search tracker text within the chosen view")
+    listing.add_argument("--task-id", metavar="ID", help="With --view promoted, return to-dos linked to this exact task ID")
+
+    capture = actions.add_parser("capture", help="Save a thought in a project's To-do list")
+    capture.add_argument("text", help="The thought to capture")
+    capture.add_argument("--source", metavar="REF_OR_URL", help="Existing entry:, entity: or project: reference, or an HTTP(S) URL")
+    add = actions.add_parser("add", help="Create a task directly in the project backlog")
+    add.add_argument("text", metavar="TITLE", help="Task title")
+    add.add_argument("--outcome", required=True, help="Expected result of the task")
+    promote = actions.add_parser("promote", help="Turn a to-do into a task or link it to an existing task")
+    target = promote.add_mutually_exclusive_group(required=True)
+    target.add_argument("--outcome", help="Expected result for a new task based on this to-do")
+    target.add_argument("--task-id", metavar="ID", help="ID of an existing task in this project")
+    defer = actions.add_parser("defer", help="Set a to-do aside for later")
+    restore = actions.add_parser("restore", help="Return a deferred to-do to the open list")
+    for action in (promote, defer, restore):
+        action.add_argument("todo_id", metavar="TODO_ID", help="The to-do's ID from capture or list")
+    for action in (capture, add, promote, defer, restore):
+        action.add_argument("--project", required=True, help="Registered project ID")
+        action.add_argument("--request-id", required=True, metavar="KEY",
+                            help="Unique key for this change; reuse it with identical arguments when retrying")
+
+
 def build_parser(parser_class, *, limit, positive_int, scan_depth, bounded):
     from . import __version__
     argument_types = SimpleNamespace(limit=limit, compact=compact)
@@ -269,6 +304,7 @@ def build_parser(parser_class, *, limit, positive_int, scan_depth, bounded):
     impact.add_argument("--limit", type=limit, default=12)
     impact.add_argument("--max-chars", type=compact.max_chars, default=16000)
     graph.add_commands(commands, limit)
+    add_tracker_commands(commands, limit)
     from . import tool_catalog
     tool_catalog.add_commands(commands, limit)
     # Words after the first one stay words, so `richi help recall --help`

@@ -175,7 +175,7 @@ appear in that same window.
 If another task changed the card after the map loaded, the server rejects a
 request for the old version: refresh the map and select the source again. This
 prevents a saved source position from redirecting to a different file. Git is
-read only on a click; the map still does not write knowledge, fetch or switch branches.
+read when the user opens a source. Browsing Git sources keeps the store and checkout unchanged.
 
 The HTTP API accepts an existing card reference, its source position and card
 version. For a whole-commit reference, it additionally allows selection only of

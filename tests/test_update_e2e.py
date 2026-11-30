@@ -184,8 +184,11 @@ class UpdateWheelLifecycleTests(unittest.TestCase):
         if storage_schema is not None:
             # An older runtime whose newest storage schema is lower, as in 1.0.1.
             memory = files["richi/memory.py"].decode("utf-8")
-            self.assertIn("SCHEMA = 3\n", memory)
-            files["richi/memory.py"] = memory.replace("SCHEMA = 3\n", "SCHEMA = %d\n" % storage_schema, 1).encode()
+            memory, count = re.subn(r"(?m)^SCHEMA = [0-9]+$", "SCHEMA = %d" % storage_schema, memory)
+            self.assertEqual(count, 1)
+            if storage_schema < 4:
+                memory = "\n".join(line for line in memory.split("\n") if 'BASE / "tracker_schema.sql"' not in line)
+            files["richi/memory.py"] = memory.encode()
         files["richi_bootstrap.py"] = Path(richi_bootstrap.__file__).read_bytes()
         files.update(extra or {})
         info = "richi-" + version + ".dist-info/"
@@ -341,7 +344,7 @@ class UpdateWheelLifecycleTests(unittest.TestCase):
             self.console("update", "rollback")
             check("richi", "richi")
 
-    def test_schema_three_release_installs_in_place_and_blocks_rollback(self):
+    def test_current_schema_release_installs_in_place_and_blocks_rollback(self):
         # The manifest keeps the [1, 2] declaration that 1.0.1 updaters require;
         # the manager learns real support from the release's self-check.
         with tempfile.TemporaryDirectory(prefix="richi-schema-in-place-") as temporary:
@@ -371,7 +374,7 @@ class UpdateWheelLifecycleTests(unittest.TestCase):
             self.console("--chat", "example:review", "entry", "put", "--json", preference)
             updated = json.loads(self.run_process([self.python, "-I", "-B", runner, feed, "--chat", "example:review",
                                                    "update", "apply", "--review-preferences"]).stdout)
-            self.assertEqual((updated["current"]["version"], updated["current"]["database_schemas"]), ("0.2.0", [1, 2, 3]))
+            self.assertEqual((updated["current"]["version"], updated["current"]["database_schemas"]), ("0.2.0", [1, 2, 3, 4]))
             review = updated["preference_review"]
             self.assertEqual(review["workspace"], "example")
             candidate, = review["candidates"]
@@ -574,7 +577,7 @@ class UpdateWheelLifecycleTests(unittest.TestCase):
             self.assertEqual(json.loads(self.run_process([self.python, "-I", "-B", offline, self.feed_fixture(
                 newer, "0.2.0"), "update", "apply"]).stdout)["status"], "updated")
             self.console("backup")
-            self.assertEqual(self.console_json("migrate")["schema_version"], 3)
+            self.assertEqual(self.console_json("migrate")["schema_version"], 4)
             started = self.console_json("map", "--no-open")
             pid = started["pid"]
             log = next(self.root.rglob("runtime/map-server.log"))
@@ -587,14 +590,14 @@ class UpdateWheelLifecycleTests(unittest.TestCase):
                 self.assertEqual(swapped.returncode, 0, swapped.stdout + swapped.stderr)
                 self.assertEqual(json.loads(swapped.stdout)["current"]["version"], "0.1.0")
                 deadline = time.monotonic() + 20
-                while "cannot read database schema 3" not in log.read_text():
+                while "cannot read database schema 4" not in log.read_text():
                     self.assertLess(time.monotonic(), deadline, log.read_text())
                     time.sleep(0.1)
                 # The map keeps serving the store on its version instead of exiting.
                 time.sleep(2)
                 current = maps.read_health(port, timeout=2)
                 self.assertEqual((current["pid"], current["runtime"]["version"]), (pid, "0.2.0"))
-                self.assertEqual(log.read_text().count("cannot read database schema 3"), 1)
+                self.assertEqual(log.read_text().count("cannot read database schema 4"), 1)
                 # Rolling forward again needs no restart.
                 forward = self.console_json("update", "rollback")
                 self.assertEqual((forward["current"]["version"], forward["restart_maps_required"]), ("0.2.0", False))
