@@ -5,7 +5,7 @@ import json
 from urllib.parse import urlsplit
 import uuid
 
-from . import graph, memory
+from . import graph, memory, tracker_board
 
 
 ACTIONS = {
@@ -15,10 +15,13 @@ ACTIONS = {
     "promote": (("todo_id",), ("outcome", "task_id")),
     "defer": (("todo_id",), ()),
     "restore": (("todo_id",), ()),
+    **tracker_board.ACTIONS,
 }
-TEXT_LIMITS = {"text": 2000, "outcome": 8000, "source": 2048}
-VIEWS = {"todos", "deferred", "promoted", "backlog", "tasks", "all"}
+TEXT_LIMITS = {"text": 2000, "outcome": 8000, "source": 2048, "result": 8000}
+VIEWS = {"todos", "deferred", "promoted", "backlog", "tasks", "all", *tracker_board.STAGES}
 TODO_VIEWS = {"todos": "open", "deferred": "deferred", "promoted": "promoted"}
+PUBLIC_EVENT_FIELDS = {"action", "project", "id", "task_id", "todo_id", "status", "recorded_at",
+                       "board_stage", "owner", "revision", "result", "actor"}
 
 
 class TrackerConflict(memory.MemoryError):
@@ -29,12 +32,21 @@ class MigrationRequired(memory.MemoryError):
     code = "migration_required"
 
 
-def _require_schema(conn):
+def _require_schema(conn, board=False):
     version = conn.execute("PRAGMA user_version").fetchone()[0]
-    if version < 4:
-        raise MigrationRequired("The project tracker requires schema 4. Run 'richi migrate' to back up and upgrade this store.")
+    if version == 4:
+        memory.require_tracker_v4(conn)
+    minimum = 5 if board else 4
+    if version < minimum:
+        raise MigrationRequired("This tracker operation requires schema {}. Run 'richi migrate' to back up and upgrade this store.".format(minimum))
     if version not in memory.SUPPORTED_VERSIONS:
         raise memory.MemoryError("Unsupported storage schema: " + str(version))
+    return version
+
+
+def board_card(conn, task_id, project=None):
+    _require_schema(conn, board=True)
+    return tracker_board.card(conn, task_id, project)
 
 
 def _text(value, field, maximum):
@@ -55,6 +67,16 @@ def _params(action, params):
         value = params.get(field)
         if field in TEXT_LIMITS:
             values[field] = _text(value, field, TEXT_LIMITS[field])
+        elif field == "revision":
+            if type(value) is not int or not 1 <= value < 2**63:
+                raise memory.MemoryError("revision must be a positive SQLite integer")
+            values[field] = value
+        elif field == "actor":
+            if value != "human:local":
+                if not isinstance(value, str) or not value.startswith("chat:"):
+                    raise memory.MemoryError("Expected a chat actor or the local user")
+                memory.identifier(value[5:], "chat ID")
+            values[field] = value
         else:
             values[field] = memory.identifier(value, field)
     if action == "promote" and ("outcome" in values) == ("task_id" in values):
@@ -127,7 +149,8 @@ def _promote(conn, todo, params):
 
 def command(conn, action, params):
     """Execute the complete command inside the caller's immediate transaction."""
-    _require_schema(conn)
+    board = isinstance(action, str) and action in tracker_board.ACTIONS
+    _require_schema(conn, board=board)
     if not conn.in_transaction:
         raise memory.MemoryError("Tracker commands require a write transaction")
     values = _params(action, params)
@@ -137,11 +160,20 @@ def command(conn, action, params):
                          (request_id,)).fetchone()
     if saved:
         if digest != saved["payload_hash"]:
-            raise TrackerConflict("Tracker request_id already used for different arguments: " + request_id)
+            error = TrackerConflict("Tracker request_id already used for different arguments: " + request_id)
+            if board:
+                # Describe the requested task only in its enrolled project.
+                # The stored response may belong to an entirely different run.
+                error.details = tracker_board.card(conn, values["task_id"], project)
+            raise error
         return json.loads(saved["result_json"])
 
     memory.require_project(conn, project)
-    if action == "capture":
+    if board:
+        result = tracker_board.transition(conn, action, values, TrackerConflict)
+        if "actor" in values:
+            result["actor"] = values["actor"]
+    elif action == "capture":
         source = values.get("source")
         local_source = _graph_source(conn, source) if source else False
         entry_id = _create(conn, project, "todo", values["text"], values["text"], source)
@@ -190,7 +222,7 @@ def _page(items, limit, offset):
 
 def history(conn, entry_id, project=None, limit=50, offset=0):
     """Read changes to this card and, for a task, the thoughts incorporated into it."""
-    _require_schema(conn)
+    version = _require_schema(conn)
     _check_page(limit, offset)
     entry_id = memory.identifier(entry_id, "entry_id")
     if project is None:
@@ -210,16 +242,27 @@ def history(conn, entry_id, project=None, limit=50, offset=0):
                  AND (:project IS NULL OR project_id = :project)))"""
     params = {"id": entry_id, "project": project, "limit": limit + 1, "offset": offset}
     if project is not None:
-        sql += " AND r.project_id = :project"
+        if version >= 5:
+            # The canonical board is shared by its enrolled projects. The
+            # originating to-dos and other project activity retain their scope.
+            conn.create_function("tracker_board_event", 1, lambda payload: json.loads(payload)["action"] in tracker_board.ACTIONS)
+            sql += """ AND (r.project_id = :project OR (r.task_id = :id AND r.todo_id IS NULL
+                      AND EXISTS (SELECT 1 FROM tracker_items ti WHERE ti.entry_id = :id
+                          AND ti.project_id = :project AND ti.role = 'task')
+                      AND tracker_board_event(r.result_json)))"""
+        else:
+            sql += " AND r.project_id = :project"
     sql += " ORDER BY r.seq DESC LIMIT :limit OFFSET :offset"
-    return _page([json.loads(row["result_json"]) for row in conn.execute(sql, params)], limit, offset)
+    events = (json.loads(row["result_json"]) for row in conn.execute(sql, params))
+    return _page([{key: value for key, value in event.items() if key in PUBLIC_EVENT_FIELDS}
+                  for event in events], limit, offset)
 
 
 def list_items(conn, project=None, view="todos", query=None, limit=50, offset=0, task_id=None):
     """Read one page of canonical cards, deduplicated across project memberships."""
-    _require_schema(conn)
     if not isinstance(view, str) or view not in VIEWS:
         raise memory.MemoryError("Unknown tracker view")
+    version = _require_schema(conn, board=view in tracker_board.STAGES)
     _check_page(limit, offset)
     clauses, values = [], []
     if task_id is not None:
@@ -235,7 +278,14 @@ def list_items(conn, project=None, view="todos", query=None, limit=50, offset=0,
         clauses.append("ti.role = 'todo' AND ti.state = ?")
         values.append(TODO_VIEWS[view])
     elif view == "backlog":
-        clauses.append("ti.role = 'task' AND (e.work_state IS NULL OR e.work_state = 'planned')")
+        if version >= 5:
+            clauses.append("""ti.role = 'task' AND (b.stage = 'planned' OR
+                              (b.task_id IS NULL AND (e.work_state IS NULL OR e.work_state = 'planned')))""")
+        else:
+            clauses.append("ti.role = 'task' AND (e.work_state IS NULL OR e.work_state = 'planned')")
+    elif view in tracker_board.STAGES:
+        clauses.append("b.stage = ?")
+        values.append(view)
     elif view == "tasks":
         clauses.append("e.kind = 'task'")
     else:
@@ -246,11 +296,19 @@ def list_items(conn, project=None, view="todos", query=None, limit=50, offset=0,
         clauses.append("""instr(tracker_casefold(e.id || ' ' || e.title || ' ' || e.summary ||
                           ' ' || coalesce(ti.task_id, '')), ?) > 0""")
         values.append(needle)
+    board_fields = "NULL AS board_stage, NULL AS owner, NULL AS revision, NULL AS result"
+    board_join = ""
+    if version >= 5:
+        board_fields = "max(b.stage) AS board_stage, max(b.owner) AS owner, max(b.revision) AS revision, max(b.result) AS result"
+        board_join = "LEFT JOIN tracker_board b ON b.task_id = ti.entry_id AND ti.role = 'task'"
     sql = """SELECT e.id, e.title, e.summary, e.work_state, e.knowledge_state, e.created_at, e.updated_at,
-                    min(ep.project_id) AS project, coalesce(max(ti.role), 'task') AS role, max(ti.state) AS state,
-                    max(ti.task_id) AS task_id, max(ti.source_ref) AS source_ref
+                    coalesce(min(ti.project_id), min(ep.project_id)) AS project,
+                    coalesce(max(ti.role), 'task') AS role, max(ti.state) AS state,
+                    max(ti.task_id) AS task_id, max(ti.source_ref) AS source_ref, {board_fields}
              FROM entry_projects ep JOIN entries e ON e.id = ep.entry_id
              LEFT JOIN tracker_items ti ON ti.project_id = ep.project_id AND ti.entry_id = ep.entry_id
-             WHERE {} GROUP BY e.id ORDER BY e.updated_at DESC, e.id LIMIT ? OFFSET ?""".format(" AND ".join(clauses))
+             {board_join} WHERE {clauses}
+             GROUP BY e.id ORDER BY e.updated_at DESC, e.id LIMIT ? OFFSET ?""".format(
+                 board_fields=board_fields, board_join=board_join, clauses=" AND ".join(clauses))
     rows = conn.execute(sql, (*values, limit + 1, offset)).fetchall()
     return _page([dict(row) for row in rows], limit, offset)

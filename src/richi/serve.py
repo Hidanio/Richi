@@ -93,7 +93,7 @@ def handoff_supported():
 # default action of that signal would terminate it.
 CAPABILITIES = (["git_source_viewer", "legacy_git_source_viewer", "standalone_runtime",
                  "runtime_selection", "runtime_reload", "workspace_selection", "tool_catalog", "rules_editor",
-                 "agents_editor", "search_index_status", "search_index_build", "project_tracker"]
+                 "agents_editor", "search_index_status", "search_index_build", "project_tracker", "tracker_board"]
                 + ([maps.HANDOFF_CAPABILITY] if handoff_supported() else []))
 
 
@@ -812,7 +812,7 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
                     return self.send_data(200, (BASE / "map.html").read_bytes(), "text/html; charset=utf-8")
                 except OSError:
                     return self.send_data(503, {"error": "map.html is unavailable"})
-            if url.path == "/tracker":
+            if url.path in {"/tracker", "/board"}:
                 try:
                     page = (BASE / "tracker.html").read_bytes()
                 except OSError:
@@ -822,6 +822,8 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
                 return self.tracker_request(query=url.query)
             if url.path == "/api/tracker/card":
                 return self.tracker_request(query=url.query, card=True)
+            if url.path == "/api/tracker/board":
+                return self.tracker_request(query=url.query, board=True)
             if url.path == "/favicon.ico":
                 return self.send_data(204, b"", "image/x-icon")
             if url.path == "/guides/search-indexes" and not url.query:
@@ -1036,21 +1038,24 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
                 lock.release()
             return self.send_data(status, payload)
 
-        def tracker_request(self, *, query=None, body=None, card=False):
+        def tracker_request(self, *, query=None, body=None, card=False, board=False):
             from . import graph, memory, tracker
 
             reading = query is not None
+            board_stages = ("planned", "in_progress", "done")
             if reading:
                 try:
                     allowed = {"ref", "project"} if card else {"project", "view", "query", "limit", "offset", "task_id"}
+                    if board:
+                        allowed = {"project", "query", "limit", *(stage + "_offset" for stage in board_stages)}
                     fields = parse_qs(query, keep_blank_values=True, strict_parsing=True,
                                       max_num_fields=len(allowed)) if query else {}
                     if (card and "ref" not in fields) or fields.keys() - allowed or any(
                             len(values) != 1 for values in fields.values()):
                         raise ValueError
                     params = {key: values[0] for key, values in fields.items()}
-                    for key in ("limit", "offset"):
-                        if key in params:
+                    for key in params:
+                        if key in {"limit", "offset"} or key.endswith("_offset"):
                             params[key] = int(params[key])
                 except ValueError:
                     return self.send_data(400, {"error": "Invalid tracker list parameters", "code": "invalid_request"})
@@ -1062,6 +1067,10 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
                     return self.send_data(400, {"error": "Expected a tracker command", "code": "invalid_request"})
                 params = dict(body)
                 action = params.pop("action")
+                if "actor" in params:
+                    return self.send_data(400, {"error": "The map supplies the current actor", "code": "invalid_request"})
+                if action in {"claim", "release", "finish", "requeue"}:
+                    params["actor"] = "human:local"
             try:
                 with closing(memory.connect(database, readonly=reading)) as conn, memory.transaction(conn, write=not reading):
                     memory.backend(conn)
@@ -1074,19 +1083,31 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
                             if graph.node_state(conn, ref) is None:
                                 raise memory.NotFoundError("Unknown graph node: " + ref)
                             record = graph.node(conn, ref, memory, counts_only=True)
+                            if scope is not None and scope not in record["project_ids"]:
+                                raise memory.NotFoundError("No such node in this project: " + ref)
                             # Read the exact canonical card even when a graph export would hide the node.
                             payload = {"card": record, "memberships": []}
-                            if (record["node_type"] == "entry" and (scope is None or scope in record["project_ids"])
-                                    and conn.execute("PRAGMA user_version").fetchone()[0] >= 4):
+                            schema = conn.execute("PRAGMA user_version").fetchone()[0]
+                            if record["node_type"] == "entry" and schema >= 4:
                                 membership = conn.execute(
                                     "SELECT project_id, role, state, source_ref, task_id FROM tracker_items "
                                     "WHERE entry_id = ? AND (? IS NULL OR project_id = ?) ORDER BY project_id",
                                     (record["native_id"], scope, scope))
                                 payload["memberships"] = [dict(row) for row in membership]
                                 payload["history"] = tracker.history(conn, record["native_id"], project=scope, limit=20)
+                                if record["kind"] == "task" and schema >= 5:
+                                    payload["board"] = tracker.board_card(conn, record["native_id"])
+                        elif board:
+                            # Every column is read from the same snapshot, even while other clients move tasks.
+                            columns = {}
+                            for stage in board_stages:
+                                columns[stage] = tracker.list_items(conn, project=params.get("project"), view=stage,
+                                    query=params.get("query"), limit=params.get("limit", 15), offset=params.get(stage + "_offset", 0))
+                            payload = {"columns": columns}
                         else:
                             payload = tracker.list_items(conn, **params)
                         payload.update(editing=editing, workspace=workspace,
+                                       board_available=conn.execute("PRAGMA user_version").fetchone()[0] >= 5,
                                        store_id=hashlib.sha256(os.fsencode(database)).hexdigest()[:24],
                                        projects=[dict(row) for row in conn.execute(
                                            "SELECT id,name FROM projects ORDER BY name COLLATE NOCASE,id")])
@@ -1099,6 +1120,11 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
                 code = exc.code or "invalid_request"
                 status = {"not_found": 404, "conflict": 409, "migration_required": 409}.get(code, 400)
                 problem = {"error": str(exc), "code": code}
+                if code == "conflict":
+                    details = getattr(exc, "details", {}) or {}
+                    for key in ("task_id", "board_stage", "owner", "revision"):
+                        if key in details:
+                            problem[key] = details[key]
                 if code == "migration_required":
                     problem["migration_command"] = shlex.join(["richi", *store, "migrate"])
                 return self.send_data(status, problem)

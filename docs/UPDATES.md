@@ -86,8 +86,8 @@ one on 1.0.1, therefore reaches the latest protocol-1 release with one
 `richi update apply` (or automatic installation), however many releases it
 skipped. Maintainers: see the [release contract](RELEASING.md#protocol-1-release-contract).
 
-The current runtime supports database schemas 1 through 4. New stores use schema 4.
-Project to-dos and the backlog require schema 4. Migrate an existing store explicitly to use them. See
+The current runtime supports database schemas 1 through 5. New stores use schema 5.
+Project to-dos and the backlog require schema 4 or later. The board requires schema 5. Migrate an existing store explicitly to use them. See
 [graph migration](../skills/richi/references/GRAPH.md).
 
 <a id="forward-only"></a>

@@ -200,6 +200,8 @@ def _stats(conn, args, api, database):
         tables = BASE_TABLES + (GRAPH_TABLES if version >= 2 else ())
         if version >= 4:
             tables += ("tracker_items", "tracker_links", "tracker_receipts")
+        if version >= 5:
+            tables += ("tracker_board",)
         report["counts"] = {}
         try:
             for table in tables:

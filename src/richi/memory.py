@@ -26,7 +26,7 @@ from . import decision_cards
 # Release contract (docs/RELEASING.md): SCHEMA stays a top-level int literal,
 # because bootstrap parses it for generations installed by 1.0.1, and support
 # is every schema from 1 to SCHEMA.
-SCHEMA = 4
+SCHEMA = 5
 SUPPORTED_VERSIONS = set(range(1, SCHEMA + 1))
 # Frozen at 2. Updaters up to 1.0.1 read memory.VERSION in a release's
 # self-check as its map wire schema and refuse the update unless it equals 2,
@@ -313,10 +313,27 @@ def _created_wal_files(conn, path, timeout):
     return True
 
 
+def require_tracker_v4(conn):
+    # Two development branches issued schema 4. Only the tracker layout can
+    # continue on this branch. Preparing this query reads no application rows.
+    try:
+        conn.execute("""SELECT i.project_id, i.entry_id, i.role, i.state, i.task_id, i.source_ref,
+                        l.edge_id, r.seq, r.request_id, r.project_id, r.todo_id, r.task_id,
+                        r.recorded_at, r.changed, r.payload_hash, r.result_json
+                        FROM tracker_items i, tracker_links l, tracker_receipts r LIMIT 0""")
+    except sqlite3.OperationalError as exc:
+        if "no such table" not in str(exc) and "no such column" not in str(exc):
+            raise
+        raise MemoryError("Unrecognized schema 4 layout. Use the Richi runtime that created this store. "
+                          "This version upgrades the project tracker layout only.") from exc
+
+
 def backend(conn):
     version = conn.execute("PRAGMA user_version").fetchone()[0]
     if version not in SUPPORTED_VERSIONS:
         raise MemoryError("Unsupported schema version {}; this CLI supports schemas 1 through {}. No migration was attempted.".format(version, SCHEMA))
+    if version == 4:
+        require_tracker_v4(conn)
     row = conn.execute("SELECT value FROM metadata WHERE 1=1 AND key = 'search_backend'").fetchone()
     if row is None or row[0] not in {"fts5", "scan"}:
         raise MemoryError("Missing or invalid search_backend metadata")
@@ -326,6 +343,8 @@ def backend(conn):
 def initialize(conn, path):
     # Validate before changing even the journal mode of an existing database.
     version = conn.execute("PRAGMA user_version").fetchone()[0]
+    if version == 4:
+        require_tracker_v4(conn)
     if 0 < version < SCHEMA:
         raise MemoryError("Existing schema {} requires an explicit migrate command, which backs up the store first".format(version))
     if version not in {0, SCHEMA}:
@@ -348,6 +367,7 @@ def initialize(conn, path):
         execute_script(conn, (BASE / "schema.sql").read_text(encoding="utf-8"))
         execute_script(conn, (BASE / "graph_schema.sql").read_text(encoding="utf-8"))
         execute_script(conn, (BASE / "tracker_schema.sql").read_text(encoding="utf-8"))
+        execute_script(conn, (BASE / "board_schema.sql").read_text(encoding="utf-8"))
         measurements.index_inline_sources(conn)
         conn.execute("SAVEPOINT optional_fts")
         try:

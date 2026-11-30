@@ -35,6 +35,8 @@ class ToolSchemaTests(unittest.TestCase):
             if version == 2:
                 legacy_sql = legacy_sql.replace(", 'tool'", "")
             memory.execute_script(self.conn, legacy_sql)
+        if version == 4:
+            memory.execute_script(self.conn, (memory.BASE / "tracker_schema.sql").read_text())
         self.conn.execute("PRAGMA user_version = " + str(version))
         with memory.transaction(self.conn):
             memory.project_put(self.conn, {"id": "demo", "name": "Demo"})
@@ -169,7 +171,7 @@ class ToolSchemaTests(unittest.TestCase):
         with self.assertRaisesRegex(memory.MemoryError, "explicit migrate"):
             memory.initialize(self.conn, self.db)
         result = graph.migrate(self.conn, self.db, memory)
-        self.assertEqual((result["from_version"], result["schema_version"]), (3, 4))
+        self.assertEqual((result["from_version"], result["schema_version"]), (3, memory.SCHEMA))
         with closing(memory.connect(Path(result["backup"]), readonly=True)) as saved:
             self.assertEqual(saved.execute("PRAGMA user_version").fetchone()[0], 3)
             self.assertIsNone(saved.execute("SELECT name FROM sqlite_master WHERE name='tracker_items'").fetchone())
@@ -179,6 +181,40 @@ class ToolSchemaTests(unittest.TestCase):
             self.assertEqual(list(upgraded.execute("SELECT * FROM graph_links ORDER BY id")), before)
             self.assertEqual(upgraded.execute("SELECT count(*) FROM tracker_items").fetchone()[0], 0)
             self.assertEqual(upgraded.execute("SELECT count(*) FROM tracker_receipts").fetchone()[0], 0)
+
+    def test_populated_tracker_v4_upgrade_keeps_receipts_sources_and_empty_board(self):
+        from richi import tracker
+        self.legacy(version=4)
+        with memory.transaction(self.conn):
+            idea = tracker.command(self.conn, "capture", {"project": "demo", "text": "Compare reports",
+                                   "source": "entry:task:demo", "request_id": "capture"})
+            promote = {"project": "demo", "todo_id": idea["id"], "request_id": "promote", "outcome": "Save comparison"}
+            task = tracker.command(self.conn, "promote", promote)
+        tables = ("tracker_items", "tracker_links", "tracker_receipts", "graph_edges", "entry_history")
+        def contents(conn):
+            return [list(conn.execute("SELECT * FROM " + table + " ORDER BY rowid")) for table in tables]
+        before = contents(self.conn)
+        result = graph.migrate(self.conn, self.db, memory)
+        self.assertEqual((result["from_version"], result["schema_version"]), (4, 5))
+        with closing(memory.connect(Path(result["backup"]), readonly=True)) as saved:
+            self.assertEqual(contents(saved), before)
+            self.assertEqual(saved.execute("PRAGMA user_version").fetchone()[0], 4)
+        self.assertEqual(contents(self.conn), before)
+        self.assertEqual(self.conn.execute("SELECT count(*) FROM tracker_board").fetchone()[0], 0)
+        with memory.transaction(self.conn):
+            self.assertEqual(tracker.command(self.conn, "promote", promote), task)
+
+    def test_foreign_schema_four_refused_before_writes_or_backup(self):
+        self.legacy(version=3)
+        self.conn.execute("CREATE TABLE artifact_catalog (id TEXT PRIMARY KEY)")
+        self.conn.execute("PRAGMA user_version=4")
+        before = list(self.conn.iterdump())
+        for operation in (lambda: memory.backend(self.conn), lambda: memory.initialize(self.conn, self.db),
+                          lambda: graph.migrate(self.conn, self.db, memory)):
+            with self.assertRaisesRegex(memory.MemoryError, "Unrecognized schema 4"):
+                operation()
+        self.assertEqual(list(self.conn.iterdump()), before)
+        self.assertEqual(self.backups(), [])
 
     def test_unrecognized_store_with_same_schema_number_is_left_alone(self):
         self.legacy(version=2)

@@ -253,6 +253,7 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
     <div class="timestamp" id="updated-at">Данные ещё не загружены</div>
     <button type="button" id="refresh">↻ Обновить</button>
     <a class="settings-link" href="/tracker">Бэклог</a>
+    <a class="settings-link" href="/board">Доска</a>
     <a class="settings-link" id="settings-link" href="#settings" aria-label="Настройки" title="Настройки" aria-controls="settings-panel">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9.5 3-.5 2a8 8 0 0 0-2 1.2l-2-.6-2 3.5 1.5 1.4a8 8 0 0 0 0 3L3 14.9l2 3.5 2-.6A8 8 0 0 0 9 19l.5 2h5l.5-2a8 8 0 0 0 2-1.2l2 .6 2-3.5-1.5-1.4a8 8 0 0 0 0-3L21 9.1l-2-3.5-2 .6A8 8 0 0 0 15 5l-.5-2z"/><circle cx="12" cy="12" r="3"/></svg>
       <span>Настройки</span>
@@ -549,7 +550,8 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
     if(groupFor(node)==='project'){
       const backlog=make('a','small','To-do и бэклог проекта');
       backlog.href='/tracker?'+new URLSearchParams({project:node.id.slice(8),view:'todos'});
-      actions.append(backlog);
+      const board=make('a','small','Доска проекта');board.href='/board?'+new URLSearchParams({project:node.id.slice(8)});
+      actions.append(backlog,board);
     }else if(groupFor(node)==='record'){
       const params=new URLSearchParams({view:'todos',source:node.id});
       const projects=list(state.adjacency.get(node.id)).filter(e=>e.origin==='entry_project'&&e.from_ref===node.id);

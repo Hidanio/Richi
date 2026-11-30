@@ -450,10 +450,12 @@ WHERE 1=1
                     self.db = Path(self.temp.name) / ("schema-%d.sqlite3" % version)
                     self.conn = memory.connect(self.db, create=True)
                     self.addCleanup(self.conn.close)
-                    if version in (2, 3):
+                    if version in (2, 3, 4):
                         memory.execute_script(self.conn, (memory.BASE / "schema.sql").read_text())
                         graph_schema = (memory.BASE / "graph_schema.sql").read_text()
                         memory.execute_script(self.conn, graph_schema.replace(", 'tool'", "") if version == 2 else graph_schema)
+                        if version == 4:
+                            memory.execute_script(self.conn, (memory.BASE / "tracker_schema.sql").read_text())
                         memory.execute_script(self.conn, memory.FTS_SQL)
                         self.conn.execute("INSERT INTO metadata VALUES ('search_backend', 'fts5')")
                         self.conn.execute("PRAGMA user_version = %d" % version)

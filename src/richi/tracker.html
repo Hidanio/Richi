@@ -14,6 +14,14 @@ h1{font-size:clamp(25px,4vw,36px);letter-spacing:-.04em;margin:12px 0 18px}h2{fo
 nav{margin:12px 0 16px;gap:6px}nav button{font-size:14px}.row{align-items:end}.actions{gap:7px}.action{font-size:13px;padding:5px 9px}input,textarea{width:100%}textarea{resize:vertical;min-height:75px}h3,p{margin:0}.meta{font-size:12px;color:var(--muted);overflow-wrap:anywhere}.card{padding:15px 0;border-top:1px solid var(--line);display:grid;gap:6px}.card:first-child{border:0;padding-top:0}.card:last-child{padding-bottom:0}.card h3{font-size:16px}.card h3,.summary,.meta{overflow-wrap:anywhere;white-space:pre-wrap}.summary{font-size:14px}.empty{color:var(--muted);padding:10px 0}#feedback{margin:9px 0}#feedback.error{color:var(--error)}button:focus-visible,a:focus-visible{outline:2px solid var(--accent);outline-offset:3px}button.link{background:none;border:0;color:var(--accent);padding:0;text-align:left}
 dialog{width:min(510px,94vw);color:var(--ink);background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:22px}dialog::backdrop{background:#10172270}dialog .field,dialog p{margin:12px 0}dialog .actions{justify-content:end;margin-top:16px}#choices{display:grid;gap:4px;max-height:160px;overflow:auto}#choices button{text-align:left;font-size:13px}#pending{display:flex;align-items:center;gap:12px;flex-wrap:wrap}[hidden]{display:none!important}details{margin-top:9px}summary{cursor:pointer;font-size:13px;color:var(--accent)}footer{margin:12px 0;display:flex;gap:8px;align-items:center}@media(max-width:620px){main,header{padding:12px}.controls>*{flex:1 1 100%}.row>.field{flex-basis:100%}}
 </style>
+<style>
+.board-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px;align-items:start}
+.board-column{min-width:0;background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:10px}
+.board-column h2{font-size:17px;margin:0 0 9px}.board-column .card{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:10px;margin:8px 0}
+.board-column .card h3{font-size:15px}.board-column footer{margin-bottom:0}.board-empty{color:var(--muted);font-size:13px}
+.owner{overflow-wrap:anywhere;font-size:13px}.board-result{white-space:pre-wrap;overflow-wrap:anywhere}.preserve{white-space:pre-wrap;overflow-wrap:anywhere}
+@media(max-width:860px){.board-grid{grid-template-columns:1fr}.board-column{padding:12px}}
+</style>
 </head>
 <body>
 <header><a href="/" data-t="map">← Карта знаний</a><div class="actions"><small id="workspace"></small><button type="button" id="lang" aria-label="English">EN</button></div></header>
@@ -40,11 +48,16 @@ dialog{width:min(510px,94vw);color:var(--ink);background:var(--panel);border:1px
   <div id="lookup" hidden><label class="field"><span data-t="lookup">Найти задачу проекта</span><input type="search" id="lookup-query" maxlength="500" autocomplete="off"></label><div id="choices" aria-live="polite"></div><label class="field"><span data-t="taskId">ID выбранной задачи</span><input id="task-id" maxlength="200" autocomplete="off"></label></div>
   <p id="form-error" role="alert"></p><div class="actions"><button type="button" id="cancel" data-t="cancel">Отмена</button><button class="primary" id="submit" data-t="save">Сохранить</button></div>
 </form></dialog>
+<dialog id="transition" aria-labelledby="transition-title"><form id="transition-form">
+  <h2 id="transition-title"></h2><p id="transition-task"></p><p id="transition-warning"></p>
+  <label class="field" id="result-field"><span data-t="result">Результат работы</span><textarea id="result" maxlength="8000"></textarea></label>
+  <p id="transition-error" role="alert"></p><div class="actions"><button type="button" id="transition-cancel" data-t="cancel">Отмена</button><button class="primary" id="transition-submit"></button></div>
+</form></dialog>
 <script>
 'use strict';
 const words={
   map:['← Карта знаний','← Knowledge map'],project:['Проект','Project'],allProjects:['Все проекты','All projects'],choose:['Выберите проект','Choose a project'],
-  search:['Поиск по выбранному списку','Search this list'],refresh:['Обновить','Refresh'],work:['Бэклог','Backlog'],todos:['To-do','To-do'],
+  search:['Поиск по выбранному списку','Search this list'],boardSearch:['Поиск по доске','Search the board'],refresh:['Обновить','Refresh'],work:['Бэклог','Backlog'],todos:['To-do','To-do'],
   deferred:['Отложенные','Deferred'],promoted:['Оформленные','Promoted'],backlog:['Бэклог','Backlog'],all:['Все записи трекера','All tracker items'],tasks:['Задачи проекта','Project tasks'],
   idea:['Новая мысль','New idea'],saveIdea:['Записать','Capture'],optionalSource:['Источник (необязательно)','Source (optional)'],source:['ID узла или ссылка','Node ID or link'],
   addTask:['Добавить задачу','Add task'],taskTitle:['Название задачи','Task title'],outcome:['Ожидаемый результат','Expected outcome'],
@@ -61,7 +74,16 @@ const words={
   did_promote:['Оформлено в задачу','Promoted to task'],did_add:['Задача добавлена в бэклог','Task added to backlog'],relatedTodo:['Исходная мысль','Originating to-do'],
   confirmed:['Подтверждено','Confirmed'],hypothesis:['Гипотеза','Hypothesis'],superseded:['Устарело','Superseded'],
   prev:['Назад','Previous'],next:['Далее','Next'],selectProject:['Сначала выберите проект.','Choose a project first.'],failed:['Не удалось загрузить данные.','Could not load the data.'],
-  oldStore:['Для бэклога нужна схема 4. Выполните команду в терминале, затем обновите страницу. Перед изменениями Richi сохраняет проверенную резервную копию в каталоге backups рядом с базой.','The backlog requires schema 4. Run the command in a terminal, then refresh this page. Before changing the store, Richi saves a verified backup in the backups directory beside the database.'],
+  oldStore:['Для этого раздела обновите схему хранилища. Выполните команду в терминале, затем обновите страницу. Перед изменениями Richi сохраняет проверенную резервную копию в каталоге backups рядом с базой.','This view requires a newer storage schema. Run the command in a terminal, then refresh this page. Before changing the store, Richi saves a verified backup in the backups directory beside the database.'],
+  board:['Доска','Board'],plan:['Запланировать','Plan'],claim:['Взять в работу','Claim task'],release:['Освободить','Release'],
+  finish:['Завершить','Finish'],requeue:['Вернуть в план','Return to planned'],result:['Результат работы','Work result'],owner:['Исполнитель','Owner'],
+  stage:['На доске','Board stage'],engineering:['Состояние разработки','Engineering state'],chooseStage:['В этой колонке пока нет задач.','No tasks in this column.'],
+  confirmReturn:['Указанный исполнитель потеряет право завершить это назначение. Задача снова будет доступна для выбора.','The current owner will lose the right to finish this assignment. The task will be available to claim again.'],
+  changed:['Задача изменилась. Получено её текущее состояние.','The task changed. Its current state has been fetched.'],
+  staleAck:['Получена квитанция прежнего запроса. Текущее состояние показано после обновления.','Received the receipt for the earlier request. The refreshed view shows the current state.'],
+  reused:['Мысль уже была оформлена. Доступна существующая задача.','This to-do has already been promoted. Open the existing task.'],
+  draft:['Введённый результат','Your proposed outcome'],did_plan:['Запланировано','Planned'],did_claim:['Взято в работу','Claimed'],
+  did_release:['Освобождено','Released'],did_finish:['Завершено','Finished'],did_requeue:['Возвращено в план вручную','Returned to planned manually'],
   open:['To-do','To-do'],idle:['В бэклоге','In backlog'],planned:['Запланировано','Planned'],in_progress:['В работе','In progress'],done:['Завершено','Done'],
   implemented:['Реализовано','Implemented'],merged:['Слито','Merged'],released:['Выпущено','Released'],blocked:['Заблокировано','Blocked']
 };
@@ -71,11 +93,14 @@ function persist(key,value){try{if(value===null)sessionStorage.removeItem(key);e
 const params=new URLSearchParams(location.search);
 let language=stored('tracker-lang')==='en'?'en':'ru';
 const t=key=>words[key]?.[language==='en'?1:0]||key;
-const viewNames=['todos','deferred','promoted','backlog','all'];
-let project=params.get('project')||'',view=params.get('view')||(project?'todos':'backlog');
+const viewNames=['todos','deferred','promoted','backlog','board','all'];
+const stages=['planned','in_progress','done'],human='human:local',pageSize=12;
+const initialView=()=>location.pathname==='/board'?'board':project?'todos':'backlog';
+let project=params.get('project')||'',view=params.get('view')||initialView();
 let cardRef=params.get('ref')||'',originTask=params.get('task_id')||'';
 if(![...viewNames,'tasks'].includes(view))view='backlog';
 let offset=0,data=null,editing=false,busy=false,pending=null,pendingKey=null,activeItem=null,readNumber=0,lookupNumber=0,searchTimer,lookupTimer;
+let columnOffsets={},transitionIntent=null,reading=false;
 const headers=()=>({'X-Richi-Map-Secret':stored('richi-map-edit-secret')||''});
 $('query').value=params.get('query')||'';
 $('source').value=params.get('source')||'';$('source-details').open=Boolean($('source').value);
@@ -106,7 +131,8 @@ function projectOptions(select,first,selected){
 }
 function controls(){
   $('list-controls').hidden=Boolean(cardRef);$('views').hidden=Boolean(cardRef);
-  $('heading').textContent=cardRef?t('detail'):originTask?t('origins')+' · '+originTask:t('work');
+  document.querySelector('[data-t="search"]').textContent=t(view==='board'?'boardSearch':'search');
+  $('heading').textContent=cardRef?t('detail'):originTask?t('origins')+' · '+originTask:t(view==='board'?'board':'work');
   projectOptions($('project'),t('allProjects'),project);
   const captureTarget=project||$('capture-project').value||(data?.projects?.length===1?data.projects[0].id:'');
   projectOptions($('capture-project'),t('choose'),captureTarget);
@@ -118,8 +144,9 @@ function controls(){
   $('workspace').textContent=data?.workspace||'';$('capture').hidden=Boolean(cardRef)||!editing||view!=='todos';
   $('add').hidden=Boolean(cardRef)||!editing||view!=='backlog';$('readonly').hidden=!data||editing;
   $('pending').hidden=!pending;$('retry').disabled=busy||!editing;
+  if(pending)$('pending-text').textContent=t('unknown')+' '+[t(pending.action),pending.project,pending.task_id||pending.todo_id||pending.text].filter(Boolean).join(' · ');
   $('capture').inert=busy||Boolean(pending);$('add').disabled=busy||Boolean(pending);
-  $('previous').hidden=offset===0;$('next').hidden=!data?.has_more;
+  $('previous').hidden=view==='board'||offset===0;$('next').hidden=view==='board'||!data?.has_more;
 }
 function cardUrl(ref){
   const url=new URL('/tracker',location.href);url.searchParams.set('ref',ref);url.searchParams.set('view',view);
@@ -130,11 +157,46 @@ function cardUrl(ref){
 }
 function cardLink(ref,label){const link=node('a',label);link.href=cardUrl(ref);return link;}
 function sourceLink(ref,label){
-  if(/^(entry|entity|project):/.test(ref))return cardLink(ref,label||ref);
+  if(/^(entry|entity|project):/.test(ref)){
+    const link=cardLink(ref,label||ref),url=new URL(link.href);
+    url.searchParams.delete('project');url.searchParams.delete('task_id');link.href=url;return link;
+  }
   if(/^https?:\/\//i.test(ref)){
     const link=node('a',label||ref);link.href=ref;link.target='_blank';link.rel='noopener noreferrer';return link;
   }
   return node('span',label?label+' · '+ref:ref);
+}
+function assignmentKey(taskId,revision){return pendingKey+':assignment:'+taskId+':'+revision;}
+function boardFacts(el,item,showStage=true){
+  if(item.board_stage&&showStage)el.append(node('p',t('stage')+' · '+t(item.board_stage),'meta'));
+  if(item.owner)el.append(node('p',t('owner')+' · '+item.owner,'owner'));
+  if(item.result)el.append(node('p',t('result')+' · '+item.result,'board-result'));
+}
+function boardActions(actions,item,scope){
+  if(!editing||pending||busy||!scope||!data.board_available)return;
+  const taskId=item.task_id||item.id;
+  const args={project:scope,task_id:taskId};
+  if(!item.board_stage){
+    if(!item.work_state||item.work_state==='planned')actions.append(button(t('plan'),()=>submitIntent({action:'plan',...args})));
+    return;
+  }
+  args.revision=item.revision;
+  if(item.board_stage==='planned')actions.append(button(t('claim'),()=>submitIntent({action:'claim',...args})));
+  if(item.board_stage!=='in_progress')return;
+  const claim=stored(assignmentKey(taskId,item.revision));
+  if(item.owner===human&&claim){
+    actions.append(button(t('release'),()=>submitIntent({action:'release',...args,claim_id:claim})),
+      button(t('finish'),()=>openTransition({...args,action:'finish',claim_id:claim},item)));
+  }else{
+    actions.append(button(t('requeue'),()=>openTransition({...args,action:'requeue'},item)));
+  }
+}
+function openTransition(intent,item){
+  transitionIntent=intent;$('transition-form').reset();$('transition-error').textContent='';
+  $('transition-title').textContent=t(intent.action);$('transition-task').textContent=item.title+' · '+(item.owner||'');
+  const finish=intent.action==='finish';$('result-field').hidden=!finish;$('result').required=finish;
+  $('transition-warning').textContent=finish?'':t('confirmReturn');$('transition-submit').textContent=t(intent.action);
+  $('transition').showModal();
 }
 function renderDetail(){
   const record=data.card,el=node('article',undefined,'card');
@@ -144,6 +206,11 @@ function renderDetail(){
   const actions=node('div',undefined,'actions');
   if(record.kind==='task'){
     const scope=record.project_ids.includes(project)?project:'';
+    const member=data.memberships.find(m=>m.role==='task');
+    const board={...record,...data.board,task_id:record.native_id};
+    if(record.work_state)el.append(node('p',t('engineering')+' · '+t(record.work_state),'meta'));
+    boardFacts(el,board);
+    if(member)boardActions(actions,board,member.project_id);
     actions.append(button(t('origins'),()=>switchView('promoted',scope,'',record.native_id)));
   }
   for(const item of data.memberships){
@@ -159,7 +226,8 @@ function renderDetail(){
     for(const change of data.history.items){
       const when=node('time',new Date(change.recorded_at).toLocaleString(language,{dateStyle:'medium',timeStyle:'short'}),'meta');
       when.dateTime=change.recorded_at;when.title=change.recorded_at;
-      const li=node('li');li.append(when,document.createTextNode(' · '+t('did_'+change.action)+' · '+change.project));
+      const li=node('li');li.append(when,document.createTextNode(' · '+t('did_'+change.action)+' · '+[change.project,change.actor].filter(Boolean).join(' · ')));
+      if(change.result)li.append(node('p',change.result,'board-result'));
       for(const [id,label] of [[change.todo_id,'relatedTodo'],[change.task_id,'taskLink']]){
         if(id&&id!==record.native_id)li.append(document.createTextNode(' · '),cardLink('entry:'+id,t(label)));
       }
@@ -174,10 +242,11 @@ function renderDetail(){
 function card(item){
   const el=node('article',undefined,'card');
   const name=(data?.projects||[]).find(p=>p.id===item.project)?.name||item.project;
-  const status=item.role==='todo'?t(item.state):item.work_state?t(item.work_state):item.state==='backlog'?t('idle'):'';
+  const status=item.role==='todo'?t(item.state):item.work_state?t('engineering')+' · '+t(item.work_state):!item.board_stage&&item.state==='backlog'?t('idle'):'';
   const title=node('h3');title.append(cardLink('entry:'+item.id,item.title));
   el.append(node('div',[name,status,item.id].filter(Boolean).join(' · '),'meta'),title);
   if(item.summary&&item.summary!==item.title)el.append(node('p',item.summary,'summary'));
+  boardFacts(el,item,view!=='board');
   const actions=node('div',undefined,'actions');
   if(item.source_ref){
     const source=sourceLink(item.source_ref,t('sourceLink')+' · '+item.source_ref);
@@ -186,6 +255,7 @@ function card(item){
   if(item.task_id&&item.role==='todo'){
     actions.append(cardLink('entry:'+item.task_id,t('taskLink')));
   }else if(item.role==='task'){
+    if(item.state==='backlog')boardActions(actions,item,item.project);
     actions.append(button(t('origins'),()=>switchView('promoted',project,'',item.id)));
   }
   if(editing&&!pending&&!busy&&item.role==='todo'){
@@ -197,68 +267,107 @@ function card(item){
   }
   if(actions.children.length)el.append(actions);return el;
 }
+function boardColumn(stage,page){
+  const col=node('section',undefined,'board-column');col.dataset.stage=stage;col.append(node('h2',t(stage)));
+  for(const item of page.items)col.append(card(item));
+  if(!page.items.length)col.append(node('p',$('query').value?t('unmatched'):t('chooseStage'),'board-empty'));
+  const pager=node('footer'),current=columnOffsets[stage]||0;
+  function move(value){columnOffsets[stage]=value;load();}
+  if(current)pager.append(button(t('prev'),()=>move(Math.max(0,current-pageSize))));
+  if(page.has_more)pager.append(button(t('next'),()=>move(page.next_offset)));
+  if(pager.children.length)col.append(pager);return col;
+}
 function draw(){
   controls();const list=$('items');list.replaceChildren();
+  list.classList.toggle('board-grid',Boolean(!cardRef&&data?.columns));
   if(!data)return;
   if(data.card){list.append(renderDetail());return;}
+  if(data.columns){for(const stage of stages)list.append(boardColumn(stage,data.columns[stage]));return;}
   if(data.items.length)data.items.forEach(item=>list.append(card(item)));
   else list.append(node('p',$('query').value?t('unmatched'):t('empty'),'empty'));
 }
 function switchView(nextView,nextProject,query,taskId=''){
-  view=nextView;project=nextProject;cardRef='';originTask=taskId;$('query').value=query;offset=0;setUrl(true);load();
+  view=nextView;project=nextProject;cardRef='';originTask=taskId;$('query').value=query;offset=0;columnOffsets={};setUrl(true);load();
 }
 async function jsonRequest(url,options={}){
   const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),20000);
   try{
     const response=await fetch(url,{...options,cache:'no-store',signal:controller.signal});
     const payload=await response.json();
-    if(!response.ok){const error=new Error(payload.error||'HTTP '+response.status);error.http=response.status;error.code=payload.code;error.migrationCommand=payload.migration_command;throw error;}
+    if(!response.ok){const error=new Error(payload.error||'HTTP '+response.status);error.http=response.status;error.code=payload.code;error.migrationCommand=payload.migration_command;error.owner=payload.owner;error.stage=payload.board_stage;throw error;}
     return payload;
   }finally{clearTimeout(timer);}
 }
-async function load(){
+async function load(quiet=false){
+  if(quiet&&(reading||busy||$('dialog').open||$('transition').open))return;
+  reading=true;
   const number=++readNumber,query=new URLSearchParams({view,limit:'25',offset:String(offset)});
   if(project)query.set('project',project);if($('query').value.trim())query.set('query',$('query').value.trim());
   if(originTask&&view==='promoted')query.set('task_id',originTask);
-  data=null;editing=false;draw();$('items').setAttribute('aria-busy','true');$('items').textContent=t('loading');
+  if(!quiet){data=null;editing=false;draw();$('items').setAttribute('aria-busy','true');$('items').textContent=t('loading');}
   try{
     const cardQuery=new URLSearchParams({ref:cardRef});if(project)cardQuery.set('project',project);
-    const endpoint=cardRef?'/api/tracker/card?'+cardQuery:'/api/tracker?'+query;
+    let endpoint='/api/tracker?'+query;
+    if(cardRef)endpoint='/api/tracker/card?'+cardQuery;
+    else if(view==='board'){
+      query.delete('view');query.delete('offset');query.set('limit',String(pageSize));
+      for(const stage of stages)if(columnOffsets[stage])query.set(stage+'_offset',String(columnOffsets[stage]));
+      endpoint='/api/tracker/board?'+query;
+    }
     const result=await jsonRequest(endpoint,{headers:headers()});if(number!==readNumber)return;
-    if((cardRef?!result.card:!Array.isArray(result.items))||!Array.isArray(result.projects))throw Error(t('failed'));
+    if((cardRef?!result.card:view==='board'?!stages.every(s=>Array.isArray(result.columns?.[s]?.items)):!Array.isArray(result.items))||!Array.isArray(result.projects))throw Error(t('failed'));
+    if(quiet&&JSON.stringify(result)===JSON.stringify(data))return;
     data=result;editing=result.editing===true;
     const key='richi-tracker-pending:'+result.store_id;
     if(key!==pendingKey){pendingKey=key;try{pending=JSON.parse(stored(key))||null;}catch{pending=null;}}
-    if(!cardRef&&offset&&!data.items.length){offset=0;return load();}
+    if(data.items&&offset&&!data.items.length){offset=0;return load();}
+    if(data.columns&&stages.some(s=>columnOffsets[s]&&!data.columns[s].items.length)){
+      for(const s of stages)if(!data.columns[s].items.length)columnOffsets[s]=0;
+      return load();
+    }
     draw();
   }catch(error){if(number!==readNumber)return;data=null;editing=false;draw();$('items').textContent=error.code==='migration_required'?t('oldStore'):t('failed')+' '+error.message;
     if(error.code==='migration_required'&&error.migrationCommand){const line=node('p');line.append(node('code',error.migrationCommand));$('items').append(line);}
     if(cardRef)$('items').append(node('br'),button(t('toList'),()=>switchView(view,project,$('query').value,originTask)));}
-  finally{if(number===readNumber)$('items').setAttribute('aria-busy','false');}
+  finally{if(number===readNumber){reading=false;$('items').setAttribute('aria-busy','false');}}
 }
 function setPending(value){pending=value;if(pendingKey)persist(pendingKey,value?JSON.stringify(value):null);}
 async function submitIntent(values,replay=false){
   if(!editing||busy||(!replay&&pending))return;
   if(!values.project){message(t('selectProject'),true);return;}
   if(!replay)setPending({...values,request_id:crypto.randomUUID()});
-  busy=true;draw();$('editor').inert=true;$('form-error').textContent='';message('');
+  const cmd=pending;
+  busy=true;draw();$('editor').inert=true;$('transition-form').inert=true;$('form-error').textContent='';$('transition-error').textContent='';message('');
   try{
-    const result=await jsonRequest('/api/tracker',{method:'POST',headers:{...headers(),'Content-Type':'application/json'},body:JSON.stringify(pending)});
-    if(result.action!==pending.action||typeof result.id!=='string')throw Error(t('unknown'));
-    const action=pending.action;setPending(null);
+    const result=await jsonRequest('/api/tracker',{method:'POST',headers:{...headers(),'Content-Type':'application/json'},body:JSON.stringify(cmd)});
+    if(result.action!==cmd.action||typeof result.id!=='string')throw Error(t('unknown'));
+    const action=cmd.action;setPending(null);
+    // A historical claim receipt cannot replace the capability for a newer assignment.
+    if(action==='claim'&&result.claim_id)persist(assignmentKey(cmd.task_id,result.revision),result.claim_id);
+    if(['finish','release','requeue'].includes(action))persist(assignmentKey(cmd.task_id,cmd.revision),null);
     if(action==='capture'){$('idea').value='';$('source').value='';$('source-details').open=false;params.delete('source');}
-    if(action==='promote'||action==='add'){
+    if((action==='promote'||action==='add')&&!replay){
       $('dialog').close();view=action==='promote'?'promoted':'backlog';project=result.project;$('query').value='';offset=0;
     }
-    setUrl();message(t('saved')+' · '+result.id);await load();
+    if($('transition').open)$('transition').close();
+    if(action==='plan'&&!replay){view='board';cardRef='';originTask='';$('query').value='';offset=0;columnOffsets={};}
+    setUrl();await load();
+    if(result.status==='already_promoted'){
+      message(t('reused')+' ');$('feedback').append(cardLink('entry:'+result.task_id,t('taskLink')));
+      if(cmd.outcome)$('feedback').append(node('span',' · '+t('draft')+' · '+cmd.outcome,'preserve'));
+    }else message(t(replay?'staleAck':'saved')+' · '+result.id);
   }catch(error){
     const uncertain=!error.http||error.http>=500;
-    if(!uncertain)setPending(null);
+    if(!uncertain&&!(replay&&error.code==='not_editing'))setPending(null);
     if(error.code==='not_editing')editing=false;
-    if(uncertain||!editing)$('dialog').close();
-    const target=$('dialog').open?$('form-error'):$('feedback');
-    target.textContent=uncertain?t('unknown'):error.message;target.classList.add('error');
-  }finally{busy=false;$('editor').inert=false;draw();}
+    const conflict=error.code==='conflict'&&['plan','claim','release','finish','requeue'].includes(cmd.action);
+    if(uncertain||!editing||conflict){$('dialog').close();$('transition').close();}
+    if(conflict)await load();
+    const target=$('dialog').open?$('form-error'):$('transition').open?$('transition-error'):$('feedback');
+    target.textContent=uncertain?t('unknown'):conflict?[t('changed'),t(error.stage),error.owner].filter(Boolean).join(' · '):error.message;
+    if(conflict&&cmd.result)target.append(node('span',' · '+t('draft')+' · '+cmd.result,'preserve'));
+    target.classList.add('error');
+  }finally{busy=false;$('editor').inert=false;$('transition-form').inert=false;draw();}
 }
 function openEditor(item=null){
   activeItem=item;$('editor').reset();$('form-error').textContent='';$('choices').replaceChildren();
@@ -293,17 +402,21 @@ $('capture').onsubmit=e=>{
   e.preventDefault();const source=$('source').value.trim();submitIntent({action:'capture',project:project||$('capture-project').value,text:$('idea').value.trim(),...(source?{source}:{})});
 };
 $('add').onclick=()=>openEditor();$('cancel').onclick=()=>$('dialog').close();$('method').onchange=showMethod;
+$('transition-cancel').onclick=()=>$('transition').close();
+$('transition-form').onsubmit=e=>{e.preventDefault();if(transitionIntent)submitIntent({...transitionIntent,...(transitionIntent.action==='finish'?{result:$('result').value.trim()}:{})});};
 $('lookup-query').oninput=()=>{++lookupNumber;clearTimeout(lookupTimer);lookupTimer=setTimeout(loadChoices,180);};
 $('retry').onclick=()=>{if(pending)submitIntent(pending,true);};$('reload').onclick=()=>load();
 $('lang').onclick=()=>{language=language==='ru'?'en':'ru';persist('tracker-lang',language);localize();if(data)draw();else load();};
-$('project').onchange=e=>switchView(view,e.target.value,$('query').value);
-$('query').oninput=()=>{clearTimeout(searchTimer);++readNumber;offset=0;setUrl();searchTimer=setTimeout(load,180);};
+$('project').onchange=e=>switchView(view,e.target.value,$('query').value,originTask);
+$('query').oninput=()=>{clearTimeout(searchTimer);++readNumber;offset=0;columnOffsets={};setUrl();searchTimer=setTimeout(load,180);};
 $('previous').onclick=()=>{offset=Math.max(0,offset-25);load();};$('next').onclick=()=>{offset=data.next_offset;load();};
 window.addEventListener('popstate',()=>{
   const url=new URL(location.href);project=url.searchParams.get('project')||'';
-  view=url.searchParams.get('view')||(project?'todos':'backlog');$('query').value=url.searchParams.get('query')||'';
-  cardRef=url.searchParams.get('ref')||'';originTask=url.searchParams.get('task_id')||'';offset=0;load();
+  view=url.searchParams.get('view')||initialView();$('query').value=url.searchParams.get('query')||'';
+  cardRef=url.searchParams.get('ref')||'';originTask=url.searchParams.get('task_id')||'';offset=0;columnOffsets={};load();
 });
+function refreshBoard(){if(!document.hidden&&(view==='board'||data?.card?.kind==='task'))load(true);}
+window.addEventListener('focus',refreshBoard);document.addEventListener('visibilitychange',refreshBoard);setInterval(refreshBoard,5000);
 localize();load();
 </script>
 </body>

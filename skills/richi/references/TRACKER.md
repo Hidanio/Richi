@@ -43,6 +43,33 @@ richi --project-path /work/demo tracker add "Measure index memory" --project dem
 richi --project-path /work/demo entry get task:EXAMPLE-17 --history
 ```
 
+## Work on the board
+
+The board uses schema 5. A project has three columns: Planned, In progress and Done. The project and workspace lists use one task ID, owner and board revision, including for a task that belongs to several projects. The backlog also shows the tasks selected for Planned. The board stage tracks a work assignment. A task's technical work state can independently record implementation, merge or release.
+
+```sh
+richi --project-path /work/demo tracker plan task:EXAMPLE-17 --project demo --request-id plan-demo-1
+richi --project-path /work/demo tracker list --view planned --project demo
+richi --project-path /work/demo tracker claim task:EXAMPLE-17 --project demo --revision 1 --request-id claim-demo-1
+richi --project-path /work/demo tracker list --view in_progress --project demo
+```
+
+Use the actual task revision from the list. The launcher supplies the identity of the bound chat to every command. The board shows it as `chat:<chat ID>`, or `human:local` for a person working in a regular terminal or an editable map. A successful claim returns a private `claim_id` and the new revision. Keep these with the original request key for this assignment. The public board shows the owner and revision.
+
+Use **finish** with the actual result, or **release** to let someone else take the task. The following commands show the two alternatives for the same example assignment. Substitute the private ID and revision from your claim receipt.
+
+```sh
+richi --project-path /work/demo tracker finish task:EXAMPLE-17 --project demo --revision 2 --claim-id CLAIM_ID --result "Attached the peak-memory report" --request-id finish-demo-1
+richi --project-path /work/demo tracker release task:EXAMPLE-17 --project demo --revision 2 --claim-id CLAIM_ID --request-id release-demo-1
+richi --project-path /work/demo tracker list --view done --project demo
+```
+
+If a reply is lost, retry the original command with the same arguments and request ID. Its receipt describes the original result. Read the current board row before resuming work. If another owner has taken over, stop acting on the previous assignment. When an owner disappears, the local operator can read the current revision and explicitly return the task to Planned. This action expires the old claim and records the recovery in the task history.
+
+```sh
+richi --project-path /work/demo tracker requeue task:EXAMPLE-17 --project demo --revision 2 --request-id recover-demo-1
+```
+
 ## Find work
 
 To recover the sequence of actions in a fresh chat, read the tracker history for the to-do or task ID. Results are newest first, with the recorded time, action and outcome. A task includes the history of its linked to-dos, back to capture, deferral and restoration. A promotion receipt identifies both endpoints. To follow just one thought, read its to-do ID. An existing task can have an empty tracker history. A delivery retry with the same request ID preserves the original time and appears once.

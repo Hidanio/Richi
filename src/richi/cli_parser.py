@@ -49,7 +49,7 @@ LAUNCHER_COMMANDS = {
 }
 
 
-def add_tracker_commands(commands, limit):
+def add_tracker_commands(commands, limit, positive_int):
     actions = commands.add_parser("tracker", help="Capture project to-dos and organize backlog tasks").add_subparsers(
         dest="action", required=True)
     listing = actions.add_parser("list", help="Browse or search a page of to-dos and tasks")
@@ -59,8 +59,9 @@ def add_tracker_commands(commands, limit):
         action.add_argument("--project", help="Restrict results to this registered project")
         action.add_argument("--limit", type=limit, default=50, help="Maximum items to return, {range} (default: %(default)s)")
         action.add_argument("--offset", type=int, default=0, help="Start at this zero-based offset (default: %(default)s)")
-    listing.add_argument("--view", choices=("todos", "deferred", "promoted", "backlog", "tasks", "all"),
-                         default="todos", help="Work to include (default: open project to-dos)")
+    views = ("todos", "deferred", "promoted", "backlog", "planned", "in_progress", "done", "tasks", "all")
+    listing.add_argument("--view", choices=views, metavar="VIEW", default="todos",
+                         help="Work to include: " + ", ".join(views) + " (default: %(default)s)")
     listing.add_argument("--query", help="Look up an ID or search tracker text within the chosen view")
     listing.add_argument("--task-id", metavar="ID", help="With --view promoted, return to-dos linked to this exact task ID")
 
@@ -78,7 +79,20 @@ def add_tracker_commands(commands, limit):
     restore = actions.add_parser("restore", help="Return a deferred to-do to the open list")
     for action in (promote, defer, restore):
         action.add_argument("todo_id", metavar="TODO_ID", help="The to-do's ID from capture or list")
-    for action in (capture, add, promote, defer, restore):
+    plan = actions.add_parser("plan", help="Select a backlog task for the Planned board column")
+    claim = actions.add_parser("claim", help="Take a planned task and receive its private claim ID")
+    finish = actions.add_parser("finish", help="Complete your claimed task and record the result")
+    release = actions.add_parser("release", help="Return your claimed task to Planned")
+    requeue = actions.add_parser("requeue", help="As the local operator, return an occupied task to Planned")
+    for action in (plan, claim, finish, release, requeue):
+        action.add_argument("task_id", metavar="TASK_ID", help="Exact ID of the enrolled project task")
+    for action in (claim, finish, release, requeue):
+        action.add_argument("--revision", required=True, type=positive_int, metavar="N",
+                            help="Expected board revision, from the current task or claim receipt")
+    for action in (finish, release):
+        action.add_argument("--claim-id", required=True, metavar="ID", help="Private ID in your successful claim receipt")
+    finish.add_argument("--result", required=True, help="Actual outcome to record with completion")
+    for action in (capture, add, promote, defer, restore, plan, claim, finish, release, requeue):
         action.add_argument("--project", required=True, help="Registered project ID")
         action.add_argument("--request-id", required=True, metavar="KEY",
                             help="Unique key for this change; reuse it with identical arguments when retrying")
@@ -304,7 +318,7 @@ def build_parser(parser_class, *, limit, positive_int, scan_depth, bounded):
     impact.add_argument("--limit", type=limit, default=12)
     impact.add_argument("--max-chars", type=compact.max_chars, default=16000)
     graph.add_commands(commands, limit)
-    add_tracker_commands(commands, limit)
+    add_tracker_commands(commands, limit, positive_int)
     from . import tool_catalog
     tool_catalog.add_commands(commands, limit)
     # Words after the first one stay words, so `richi help recall --help`

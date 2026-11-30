@@ -422,11 +422,12 @@ DETAILS = {
     "tracker": dict(about="""
         Capture a project thought with an optional source. Review it later, set
         it aside, or turn it into a task with an expected outcome. A task that
-        is already clear can go directly to the backlog. Every change takes a
-        request key so the same command can be retried after losing a reply.""",
+        is already clear can go directly to the backlog. Plan it, take it on
+        the board and record the result when it is finished. Every change
+        takes a request key so it can be retried after losing a reply.""",
         examples=(("Capture a thought", 'richi tracker capture "Store benchmark reports" --project demo --request-id example-1'),
                   ("Read the backlog", "richi tracker list --view backlog --project demo")),
-        see=("tracker list", "tracker history", "entry get"), guide="TRACKER.md"),
+        see=("tracker list", "tracker history", "tracker claim", "entry get"), guide="TRACKER.md"),
     "tracker history": dict(about="""
         Show the actions recorded by the tracker for this exact to-do or task
         ID, newest first. A promotion records both endpoints. Replaying a
@@ -438,7 +439,8 @@ DETAILS = {
     "tracker list": dict(about="""
         Choose todos for open thoughts, deferred for those set aside, promoted
         for thoughts already linked to tasks, or backlog for the tracked backlog.
-        The tasks view includes existing project tasks. The all view searches
+        The planned, in_progress and done views list individual board columns.
+        Planned tasks also appear in the backlog. The tasks view includes existing project tasks. The all view searches
         both to-dos and tasks. Use a returned next_offset for the next page.""",
         examples=(("", "richi tracker list --project demo --view todos"),
                   ("Trace a task to its to-dos", "richi tracker list --project demo --view promoted --task-id task:EXAMPLE-17"),
@@ -454,6 +456,30 @@ DETAILS = {
                                   '--outcome "Record peak memory on the benchmark corpus" --request-id example-5'),)),
     "tracker defer": dict(examples=(("", "richi tracker defer todo:example --project demo --request-id example-6"),)),
     "tracker restore": dict(examples=(("", "richi tracker restore todo:example --project demo --request-id example-7"),)),
+    "tracker plan": dict(about="""
+        Select this task for work. It appears on the board in Planned and in
+        the backlog as a selected task. Planning keeps its original ID.""",
+        examples=(("", "richi tracker plan task:EXAMPLE-17 --project demo --request-id plan-17"),)),
+    "tracker claim": dict(about="""
+        Claim the planned task for the current bound chat or local operator.
+        Keep the returned claim_id for finishing or releasing this assignment.
+        Read the current board state after a lost reply or ownership conflict.""",
+        examples=(("", "richi tracker claim task:EXAMPLE-17 --project demo --revision 1 --request-id claim-17"),)),
+    "tracker finish": dict(about="""
+        Complete this assignment using its private claim ID and revision.
+        Describe the actual result so the next reader can understand what happened.""",
+        examples=(("", 'richi tracker finish task:EXAMPLE-17 --project demo --revision 2 '
+                  '--claim-id CLAIM_ID --result "Attached the benchmark report" --request-id finish-17'),)),
+    "tracker release": dict(about="""
+        Give up this assignment. Its task returns to Planned and can be taken
+        again with a new claim.""",
+        examples=(("", "richi tracker release task:EXAMPLE-17 --project demo --revision 2 "
+                  "--claim-id CLAIM_ID --request-id release-17"),)),
+    "tracker requeue": dict(about="""
+        A person can recover an occupied task from the local terminal or an
+        editable map when its owner is unavailable. Supply the revision you
+        observed. The task returns to Planned and the previous claim expires.""",
+        examples=(("", "richi tracker requeue task:EXAMPLE-17 --project demo --revision 2 --request-id recover-17"),)),
     "tools": dict(about="""
         A tool is an entity with recorded applications: the projects it is used in,
         scenarios, configurations and the tasks that used it.""",

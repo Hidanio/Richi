@@ -222,7 +222,7 @@ class LegacyGitTests(unittest.TestCase):
         self.assertEqual(result["result"]["content"], "original\n")
         capabilities = ["git_source_viewer", "legacy_git_source_viewer", "standalone_runtime",
                         "runtime_selection", "runtime_reload", "workspace_selection", "tool_catalog",
-                        "rules_editor", "agents_editor", "search_index_status", "search_index_build", "project_tracker",
+                        "rules_editor", "agents_editor", "search_index_status", "search_index_build", "project_tracker", "tracker_board",
                         "installation_handoff"]
         health = {"application": "project-memory-map", "database": str(self.db),
                   "api_version": 4, "capabilities": capabilities,

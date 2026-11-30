@@ -1,4 +1,5 @@
 """Agent-facing tracker commands through the runtime CLI on a disposable workspace."""
+from concurrent.futures import ThreadPoolExecutor
 import json
 from pathlib import Path
 import subprocess
@@ -14,7 +15,6 @@ class TrackerCliTests(unittest.TestCase):
         temp = tempfile.TemporaryDirectory(prefix="richi-tracker-cli-")
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name).resolve()
-        self.db = self.root / "tracker.sqlite3"
         self.environment = cli_environment(self.root)
         self.invoke("init")
         for name in ("a", "b"):
@@ -24,11 +24,72 @@ class TrackerCliTests(unittest.TestCase):
                         payload={"id": name, "name": name, "repo_path": str(path)})
 
     def invoke(self, *args, ok=True, payload=None):
-        result = subprocess.run([sys.executable, "-B", "-m", "richi", "--db", str(self.db), *args],
+        result = subprocess.run([sys.executable, "-B", "-m", "richi", *args],
                                 input=json.dumps(payload) if payload else None,
                                 capture_output=True, text=True, timeout=20, env=self.environment)
-        self.assertEqual(result.returncode == 0, ok, result.stderr + result.stdout)
-        return json.loads(result.stdout if ok else result.stderr)
+        success = result.returncode == 0
+        if ok is not None:
+            self.assertEqual(success, ok, result.stderr + result.stdout)
+        return json.loads(result.stdout if success else result.stderr)
+
+    def test_board_contended_claim_recovery_and_results_across_bound_chats(self):
+        # Both are legal chat IDs, including the longest ID and one spelled like the operator.
+        chats = ("a" * 200, "human:local")
+        for chat in chats:
+            self.invoke("--chat", chat, "chat", "bind", "--current")
+        project = ("--project", "a")
+        task = self.invoke("tracker", "add", "Compare runs", *project, "--outcome", "Attach reports",
+                           "--request-id", "create")["task_id"]
+        planned = self.invoke("tracker", "plan", task, *project, "--request-id", "plan")
+        plan_revision = str(planned["revision"])
+        claim = ("tracker", "claim", task, *project, "--revision", plan_revision)
+        requests = [("--chat", chat, *claim, "--request-id", "claim-" + str(i)) for i, chat in enumerate(chats)]
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(lambda args: self.invoke(*args, ok=None), requests))
+        winners = [i for i, receipt in enumerate(results) if "claim_id" in receipt]
+        self.assertEqual(len(winners), 1, results)
+        winner = winners[0]
+        receipt, conflict = results[winner], results[1 - winner]
+        self.assertEqual(conflict["code"], "conflict")
+        self.assertEqual(conflict["owner"], "chat:" + chats[winner])
+        self.assertEqual(conflict["revision"], receipt["revision"])
+        self.assertNotIn(receipt["claim_id"], json.dumps(conflict))
+        active = self.invoke("tracker", "list", *project, "--view", "in_progress")["items"]
+        self.assertEqual([(row["id"], row["owner"]) for row in active], [(task, receipt["owner"])])
+        self.assertNotIn(receipt["claim_id"], json.dumps(active))
+        revision = str(receipt["revision"])
+        recover = ("tracker", "requeue", task, *project, "--revision", revision)
+        self.assertIn("error", self.invoke("--chat", "human:local", *recover, "--request-id", "invalid", ok=False))
+        self.assertEqual(self.invoke(*claim, "--owner", "other", "--request-id", "spoof",
+                                     ok=False)["code"], "usage_error")
+        reset = self.invoke(*recover, "--request-id", "operator-requeue")
+        self.assertEqual(reset["board_stage"], "planned")
+        self.assertEqual(self.invoke(*requests[winner]), receipt)
+        self.assertEqual(self.invoke("tracker", "list", *project, "--view", "in_progress")["items"], [])
+
+        next_chat = ("--chat", chats[1 - winner])
+        reclaimed = self.invoke(*next_chat, "tracker", "claim", task, *project, "--revision",
+                                str(reset["revision"]), "--request-id", "next-claim")
+        released = self.invoke(*next_chat, "tracker", "release", task, *project, "--revision",
+                               str(reclaimed["revision"]), "--claim-id", reclaimed["claim_id"],
+                               "--request-id", "voluntary-release")
+        earlier_claim = reclaimed["claim_id"]
+        reclaimed = self.invoke(*next_chat, "tracker", "claim", task, *project, "--revision",
+                                str(released["revision"]), "--request-id", "renewed-claim")
+        finish = ("tracker", "finish", task, *project, "--revision", str(reclaimed["revision"]))
+        expired = self.invoke(*next_chat, *finish, "--claim-id", earlier_claim, "--result", "Late",
+                              "--request-id", "expired-assignment", ok=False)
+        self.assertEqual(expired["code"], "conflict")
+        stale = self.invoke("--chat", chats[winner], *finish, "--claim-id", receipt["claim_id"],
+                            "--result", "Stale", "--request-id", "stale-finish", ok=False)
+        self.assertEqual(stale["code"], "conflict")
+        self.invoke(*next_chat, *finish, "--claim-id", reclaimed["claim_id"], "--result", "Reports attached",
+                    "--request-id", "finish")
+        done = self.invoke("tracker", "list", "--view", "done", "--query", "Compare")["items"]
+        self.assertEqual([(row["id"], row["result"]) for row in done], [(task, "Reports attached")])
+        history = self.invoke("tracker", "history", task, *project)
+        self.assertNotIn(receipt["claim_id"], json.dumps(history))
+        self.assertNotIn(reclaimed["claim_id"], json.dumps(history))
 
     def test_capture_promote_and_find_the_original_task_after_a_retry(self):
         project = ("--project", "a")

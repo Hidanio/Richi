@@ -20,7 +20,7 @@ MAX_EDGES = 10000
 
 # The schema migrate produces; tests require it to equal memory.SCHEMA, so a
 # schema bump cannot ship without extending migrate.
-MIGRATION_TARGET = 4
+MIGRATION_TARGET = 5
 
 
 def require_v2(conn, api):
@@ -102,7 +102,9 @@ def migrate(conn, path, api):
                 api.execute_script(conn, (api.BASE / "graph_schema.sql").read_text(encoding="utf-8"))
             elif current == 2:
                 _migrate_entities_v3(conn, api)
-            api.execute_script(conn, (api.BASE / "tracker_schema.sql").read_text(encoding="utf-8"))
+            if current < 4:
+                api.execute_script(conn, (api.BASE / "tracker_schema.sql").read_text(encoding="utf-8"))
+            api.execute_script(conn, (api.BASE / "board_schema.sql").read_text(encoding="utf-8"))
             if conn.execute("PRAGMA foreign_key_check").fetchone():
                 raise api.MemoryError("Migration foreign key check failed")
             if [row[0] for row in conn.execute("PRAGMA integrity_check")] != ["ok"]:

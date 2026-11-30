@@ -123,7 +123,7 @@ to return to installed code; restoring an older database copy is unnecessary.
 Richi continues reading existing knowledge, including previously recorded `git:`
 references.
 If `check` reports an unknown schema, preserve the database and investigate the
-version it reports. To upgrade schema 1, 2 or 3 to schema 4, run
+version it reports. To upgrade schemas 1–3 or the tracker’s schema 4 to schema 5, run
 `richi migrate` on the intended workspace. It backs up the store before upgrading it. See the
 [graph reference](../skills/richi/references/GRAPH.md).
 
