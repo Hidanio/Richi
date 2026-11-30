@@ -585,6 +585,10 @@ def concept_projects(conn, node_ref):
 
 
 def entity_projects(conn, node_ref, kind, states):
+    if kind == "artifact":
+        from .artifacts import projects
+
+        return projects(conn,node_ref.partition(":")[2])
     if kind == "concept":
         return concept_projects(conn, node_ref)
     if kind == "tool":
@@ -598,7 +602,7 @@ def project_match_reason(conn, ref, record, states, project):
         return None
     if project in record.get("project_ids", ()):
         if ref.startswith("entity:"):
-            return {"concept": "confirmed_concept_scope", "tool": "confirmed_tool_usage"}.get(record["kind"])
+            return {"concept": "confirmed_concept_scope", "tool": "confirmed_tool_usage", "artifact":"artifact_project"}.get(record["kind"])
         return "project_match"
     target = "project:" + project
     if ref.startswith("edge:") and target in (record["from_ref"], record["to_ref"]):

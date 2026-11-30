@@ -1,7 +1,7 @@
-/* Graph tables for schema 3: also used inside the explicit v1 -> v3 migration. */
+/* Graph tables shared by initialization and the explicit migration from schema 1. */
 CREATE TABLE entities (
     id TEXT PRIMARY KEY
-    , kind TEXT NOT NULL CHECK (kind IN ('pull_request', 'metric', 'component', 'concept', 'document', 'jira', 'tool'))
+    , kind TEXT NOT NULL CHECK (kind IN ('pull_request', 'metric', 'component', 'concept', 'document', 'jira', 'tool', 'artifact'))
     , title TEXT NOT NULL
     , summary TEXT NOT NULL
     , sources TEXT NOT NULL DEFAULT '[]'

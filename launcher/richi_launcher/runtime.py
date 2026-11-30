@@ -138,12 +138,13 @@ try:
         print(json.dumps(inspect(**json.loads(arguments[0])), ensure_ascii=False))
         result = 0
     elif action == "preflight":
-        from contextlib import closing
+        from contextlib import closing, nullcontext
         from richi import memory, serve
-        with closing(memory.connect(pathlib.Path(arguments[0]), readonly=True)) as connection:
+        guard = memory.database_guard(arguments[0]) if hasattr(memory, "database_guard") else nullcontext()
+        with guard, closing(memory.connect(pathlib.Path(arguments[0]), readonly=True)) as connection:
             memory.backend(connection)
-            if connection.execute("PRAGMA user_version").fetchone()[0] not in (2, 3):
-                raise ValueError("The map requires schema 2 or 3; no migration was attempted")
+            if connection.execute("PRAGMA user_version").fetchone()[0] not in (2, 3, 4):
+                raise ValueError("The map requires schema 2 or later; no migration was attempted")
         result = 0
     elif action == "serve":
         from richi.serve import main

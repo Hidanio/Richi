@@ -176,6 +176,11 @@ def _target(registry, path, project_id):
 
 
 def inspect(database, project_path=None, project_id=None, all_projects=False, limit=50):
+    with memory.database_guard(database):
+        return _inspect(database, project_path, project_id, all_projects, limit)
+
+
+def _inspect(database, project_path=None, project_id=None, all_projects=False, limit=50):
     """Inspect one selected store; never create it or examine knowledge tables.
 
     ``limit`` bounds returned project items, not identity checking. Aggregate

@@ -1,0 +1,327 @@
+"""Stream ordinary files into a private, content-addressed workspace."""
+
+import codecs
+import contextlib
+import ctypes
+import errno
+import hashlib
+import os
+from pathlib import Path
+import re
+import stat
+import sys
+import unicodedata
+import uuid
+from urllib.parse import quote, unquote_to_bytes
+
+from .artifact_workspace import ArtifactError
+
+BUFFER = 1 << 20
+MAX_FILE = 256 << 20
+MAX_TOTAL = 1 << 30
+MAX_FILES = 10000
+MIME = {
+    "json": "application/json",
+    "md": "text/markdown",
+    "txt": "text/plain",
+    "log": "text/plain",
+    "csv": "text/csv",
+    "html": "text/html",
+    "htm": "text/html",
+    "png": "image/png",
+    "pdf": "application/pdf",
+}
+ID = re.compile(r"[a-zA-Z0-9_-]{1,120}\Z")
+DIR = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+READ = os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW
+
+
+def valid_uuid(value):
+    try:
+        u = uuid.UUID(value)
+        return str(u) == value and u.version == 4
+    except (ValueError, AttributeError, TypeError):
+        return False
+
+
+def relative(name):
+    try:
+        encoded = name.encode("utf-8")
+    except UnicodeEncodeError as exc:
+        raise ArtifactError("invalid_path", "Manifest paths require UTF-8") from exc
+    pieces = name.split("/")
+    if (
+        len(encoded) > 1024
+        or len(pieces) > 64
+        or any(x in {"", ".", ".."} or len(x.encode("utf-8")) > 255 for x in pieces)
+        or any(unicodedata.category(c) == "Cc" for c in name)
+        or "\\" in name
+    ):
+        raise ArtifactError("invalid_path", "Invalid manifest path: " + repr(name))
+    return name
+
+
+def address(store, entity, uid, path=None):
+    root = "richi://artifact/{}/{}/versions/{}".format(store, entity.removeprefix("artifact:"), uid)
+    return root if path is None else root + "/" + quote(relative(path), safe="/")
+
+
+def parse(uri, store):
+    prefix = "richi://artifact/"
+    parts = uri[len(prefix) :].split("/")
+    if (
+        not uri.startswith(prefix)
+        or len(parts) < 4
+        or parts[2] != "versions"
+        or not valid_uuid(parts[0])
+        or not ID.fullmatch(parts[1])
+        or not valid_uuid(parts[3])
+    ):
+        raise ArtifactError("invalid_path", "Expected an exact artifact version or file URI")
+    if parts[0] != store:
+        raise ArtifactError("workspace_mismatch", "URI belongs to a different workspace")
+    path = None
+    if len(parts) > 4:
+        decoded = []
+        for part in parts[4:]:
+            try:
+                name = unquote_to_bytes(part).decode("utf-8")
+            except UnicodeError as exc:
+                raise ArtifactError("invalid_path", "Invalid UTF-8 in URI") from exc
+            canonical = re.sub(r"%[a-fA-F0-9]{2}", lambda m: m.group().upper(), part)
+            if "/" in name or quote(name, safe="") != canonical:
+                raise ArtifactError("invalid_path", "Noncanonical URI segment")
+            decoded.append(name)
+        path = relative("/".join(decoded))
+    return "artifact:" + parts[1], parts[3], path
+
+
+def mime(name):
+    leaf = name.rpartition("/")[2]
+    stem, dot, ext = leaf.rpartition(".")
+    return (
+        MIME.get(ext.lower(), "application/octet-stream")
+        if stem and dot and ext.isascii()
+        else "application/octet-stream"
+    )
+
+
+def fullpath(path):
+    p = Path(os.path.abspath(os.fspath(path)))
+    # The system temporary directories on macOS have fixed, OS-owned aliases.
+    if sys.platform == "darwin" and len(p.parts) > 1 and p.parts[1] in ("tmp", "var", "etc"):
+        return Path("/private").joinpath(*p.parts[1:])
+    return p
+
+
+@contextlib.contextmanager
+def directory_fd(path, *, create=False):
+    path = fullpath(path)
+    fd = os.open("/", DIR)
+    try:
+        for part in path.parts[1:]:
+            if create:
+                try:
+                    os.mkdir(part, 0o700, dir_fd=fd)
+                    os.fsync(fd)
+                except FileExistsError:
+                    pass
+            child = os.open(part, DIR, dir_fd=fd)
+            os.close(fd)
+            fd = child
+        yield fd
+    finally:
+        os.close(fd)
+
+
+def blob_path(root, sha):
+    if not re.fullmatch("[a-f0-9]{64}", sha):
+        raise ArtifactError("integrity_error", "Invalid object digest")
+    return root / "blobs" / "sha256" / sha[:2] / sha
+
+
+def stamp(st):
+    return st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns
+
+
+@contextlib.contextmanager
+def regular(path):
+    path = fullpath(path)
+    with directory_fd(path.parent) as parent:
+        fd = os.open(path.name, READ, dir_fd=parent)
+        with os.fdopen(fd, "rb") as stream:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                raise ArtifactError("invalid_path", "Expected a regular file")
+            yield stream
+
+
+def verified(path, sha, size, *, sink=None, preview=None):
+    digest = hashlib.sha256()
+    count = 0
+    prefix = bytearray()
+    decoder = codecs.getincrementaldecoder("utf-8")() if preview is not None else None
+    binary = False
+    with regular(path) as stream:
+        while True:
+            block = stream.read(BUFFER)
+            if not block:
+                break
+            digest.update(block)
+            count += len(block)
+            if sink is not None:
+                sink.write(block)
+            if decoder is not None and not binary:
+                try:
+                    decoder.decode(block)
+                    binary = b"\0" in block
+                except UnicodeDecodeError:
+                    binary = True
+                prefix.extend(block[: max(0, preview - len(prefix))])
+        if decoder is not None and not binary:
+            try:
+                decoder.decode(b"", final=True)
+            except UnicodeDecodeError:
+                binary = True
+    if count != size or digest.hexdigest() != sha:
+        raise ArtifactError("integrity_error", "Object does not match its recorded bytes: " + sha)
+    if preview is not None:
+        return None if binary else bytes(prefix).decode("utf-8", errors="ignore")
+
+
+class Staging:
+    def __init__(self, directory):
+        self.directory = directory
+        self.files = {}
+        self.total = 0
+
+    def collect(self, name, stream):
+        relative(name)
+        if len(self.files) >= MAX_FILES:
+            raise ArtifactError("limit_exceeded", "Too many files")
+        target = self.directory / str(len(self.files))
+        sha = hashlib.sha256()
+        size = 0
+        with target.open("xb") as out:
+            os.fchmod(out.fileno(), 0o600)
+            for block in iter(lambda: stream.read(BUFFER), b""):
+                size += len(block)
+                if size > MAX_FILE or self.total + size > MAX_TOTAL:
+                    raise ArtifactError("limit_exceeded", "Artifact byte limit exceeded")
+                sha.update(block)
+                out.write(block)
+            out.flush()
+            os.fsync(out.fileno())
+        self.total += size
+        self.files[name] = (mime(name), size, sha.hexdigest(), target)
+
+    def visit(self, parent, leaf, name, root=False):
+        before = os.stat(leaf, dir_fd=parent, follow_symlinks=False)
+        if stat.S_ISDIR(before.st_mode):
+            fd = os.open(leaf, DIR, dir_fd=parent)
+            try:
+                names = os.listdir(fd)
+                if not names:
+                    raise ArtifactError("invalid_path", "Empty directories cannot be represented")
+                seen = set()
+                for child in sorted(names):
+                    key = unicodedata.normalize("NFC", child).casefold()
+                    if key in seen:
+                        raise ArtifactError("invalid_path", "Names collide after Unicode normalization")
+                    seen.add(key)
+                    child_name = relative(child if root else name + "/" + child)
+                    self.visit(fd, child, child_name)
+            finally:
+                os.close(fd)
+        elif stat.S_ISREG(before.st_mode):
+            with os.fdopen(os.open(leaf, READ, dir_fd=parent), "rb") as stream:
+                if stamp(os.fstat(stream.fileno())) != stamp(before):
+                    raise ArtifactError("input_changed", "Input changed before reading")
+                self.collect(name, stream)
+        else:
+            raise ArtifactError("invalid_path", "Only regular files and directories are accepted")
+        if stamp(before) != stamp(os.stat(leaf, dir_fd=parent, follow_symlinks=False)):
+            raise ArtifactError("input_changed", "Input changed while reading")
+
+    def install(self, root):
+        installed = set()
+        for _, size, sha, staged in self.files.values():
+            if sha in installed:
+                continue
+            target = blob_path(root, sha)
+            with directory_fd(target.parent, create=True) as parent:
+                try:
+                    os.link(staged, sha, dst_dir_fd=parent)
+                    os.fsync(parent)
+                except FileExistsError:
+                    verified(target, sha, size)
+            installed.add(sha)
+
+
+def rename_new(source, source_name, destination, destination_name):
+    """Atomically publish a new tree without replacing any competing destination."""
+    libc = ctypes.CDLL(None, use_errno=True)
+    if sys.platform == "darwin":
+        fn = getattr(libc, "renameatx_np", None)
+        flag = 4  # RENAME_EXCL
+    else:
+        fn = getattr(libc, "renameat2", None)
+        flag = 1  # RENAME_NOREPLACE
+    if fn is None:
+        raise ArtifactError("unsupported_filesystem", "Filesystem requires exclusive rename support")
+    if fn(source, os.fsencode(source_name), destination, os.fsencode(destination_name), flag):
+        err = ctypes.get_errno()
+        if err in (errno.EEXIST, errno.ENOTEMPTY):
+            raise ArtifactError("destination_exists", "Destination already exists")
+        raise OSError(err, os.strerror(err))
+    os.fsync(destination)
+
+
+def publish_directory(src, dest):
+    with directory_fd(dest.parent) as parent, directory_fd(src.parent) as source:
+        rename_new(source, src.name, parent, dest.name)
+
+
+@contextlib.contextmanager
+def subtree(parent, components):
+    fd = os.dup(parent)
+    try:
+        for component in components:
+            try:
+                os.mkdir(component, 0o700, dir_fd=fd)
+                os.fsync(fd)
+            except FileExistsError:
+                pass
+            child = os.open(component, DIR, dir_fd=fd)
+            os.close(fd)
+            fd = child
+        yield fd
+    finally:
+        os.close(fd)
+
+
+@contextlib.contextmanager
+def scratch_directory(parent):
+    name = ".richi-export-" + uuid.uuid4().hex
+    os.mkdir(name, 0o700, dir_fd=parent)
+    fd = os.open(name, DIR, dir_fd=parent)
+
+    def empty(directory):
+        for item in os.listdir(directory):
+            if stat.S_ISDIR(os.stat(item, dir_fd=directory, follow_symlinks=False).st_mode):
+                child = os.open(item, DIR, dir_fd=directory)
+                try:
+                    empty(child)
+                finally:
+                    os.close(child)
+                os.rmdir(item, dir_fd=directory)
+            else:
+                os.unlink(item, dir_fd=directory)
+
+    try:
+        yield fd
+    finally:
+        try:
+            empty(fd)
+        finally:
+            os.close(fd)
+        os.rmdir(name, dir_fd=parent)

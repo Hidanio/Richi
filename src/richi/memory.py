@@ -26,7 +26,7 @@ from . import decision_cards
 # Release contract (docs/RELEASING.md): SCHEMA stays a top-level int literal,
 # because bootstrap parses it for generations installed by 1.0.1, and support
 # is every schema from 1 to SCHEMA.
-SCHEMA = 3
+SCHEMA = 4
 SUPPORTED_VERSIONS = set(range(1, SCHEMA + 1))
 # Frozen at 2. Updaters up to 1.0.1 read memory.VERSION in a release's
 # self-check as its map wire schema and refuse the update unless it equals 2,
@@ -316,17 +316,17 @@ def _created_wal_files(conn, path, timeout):
 def backend(conn):
     version = conn.execute("PRAGMA user_version").fetchone()[0]
     if version not in SUPPORTED_VERSIONS:
-        raise MemoryError("Unsupported schema version {}; this CLI supports 1, 2 and {}. No migration was attempted.".format(version, SCHEMA))
+        raise MemoryError("Unsupported schema version {}; this CLI supports schemas 1 through {}. No migration was attempted.".format(version, SCHEMA))
     row = conn.execute("SELECT value FROM metadata WHERE 1=1 AND key = 'search_backend'").fetchone()
     if row is None or row[0] not in {"fts5", "scan"}:
         raise MemoryError("Missing or invalid search_backend metadata")
     return row[0]
 
 
-def initialize(conn, path):
+def initialize(conn, path, store_uuid=None):
     # Validate before changing even the journal mode of an existing database.
     version = conn.execute("PRAGMA user_version").fetchone()[0]
-    if version in {1, 2}:
+    if 0 < version < SCHEMA:
         raise MemoryError("Existing schema {} requires an explicit migrate command, which backs up the store first".format(version))
     if version not in {0, SCHEMA}:
         backend(conn)
@@ -347,6 +347,8 @@ def initialize(conn, path):
             raise MemoryError("Refusing to initialize a nonempty database with an unknown schema")
         execute_script(conn, (BASE / "schema.sql").read_text(encoding="utf-8"))
         execute_script(conn, (BASE / "graph_schema.sql").read_text(encoding="utf-8"))
+        from .artifact_workspace import install_schema
+        install_schema(conn, sys.modules[__name__], store_uuid)
         measurements.index_inline_sources(conn)
         conn.execute("SAVEPOINT optional_fts")
         try:
@@ -452,7 +454,7 @@ def entry_record(conn, entry_id, *, counts_only=False):
     return record
 
 
-def entry_put(conn, obj):
+def entry_put(conn, obj, settings=None):
     allowed = set(ENTRY_FIELDS) - {"created_at", "updated_at"} | {"project_ids", "event_id", "expected_updated_at", "decision_card"}
     fields(obj, allowed)
     record = {"id": identifier(obj.get("id")), "kind": enum(obj.get("kind"), "kind", KINDS),
@@ -486,6 +488,8 @@ def entry_put(conn, obj):
     for project_id in record["project_ids"]:
         require_project(conn, project_id)
     old = entry_record(conn, record["id"])
+    from .artifacts import validate_sources
+    validate_sources(conn, record["sources"], old, settings)
     comparable = {k: v for k, v in old.items() if k not in {"created_at", "updated_at"}} if old else None
     status = "created" if old is None else "unchanged" if comparable == record else "updated"
     if status != "unchanged" and "expected_updated_at" in obj:
@@ -950,6 +954,18 @@ def check_global_options(args):
             raise usage(message, "richi help " + " ".join(path))
 
 
+@contextmanager
+def database_guard(path):
+    """Guard a launcher worker reading a particular database before the map opens."""
+    from types import SimpleNamespace
+    from .artifact_workspace import check_pending, operation_lock
+
+    settings = SimpleNamespace(database=Path(path).resolve())
+    with operation_lock(settings):
+        check_pending(settings)
+        yield
+
+
 def run(args, cli=None):
     """Run a parsed knowledge command; cli is the parser tree that parsed it."""
     if args.command == "capabilities":
@@ -966,6 +982,25 @@ def run(args, cli=None):
     from richi_launcher.config import resolve_settings
     settings = resolve_settings(db=args.db, config_file=getattr(args, "config", None),
                                 workspace=getattr(args, "workspace", None))
+    from . import artifact_workspace
+
+    restoring = args.command == "artifact" and args.action == "restore"
+    exclusive = restoring or args.command in {"init", "migrate"}
+    if restoring:
+        artifact_workspace.registration(settings)
+    with artifact_workspace.operation_lock(
+        settings, exclusive=exclusive, create=restoring or args.command in {"init", "migrate"}
+    ):
+        if args.command == "artifact":
+            from . import artifact_commands
+
+            return artifact_commands.run(settings, args, sys.modules[__name__])
+        artifact_workspace.check_pending(settings)
+        return _run_store(args, cli, settings)
+
+
+def _run_store(args, cli, settings):
+    from . import artifact_workspace, rules
     database = settings.database
     new_file = not database.exists()
     source_attach = args.command == "sources" and getattr(args, "action", None) == "attach"
@@ -986,10 +1021,10 @@ def run(args, cli=None):
         if args.command == "init":
             if new_file:
                 os.chmod(database, 0o600)
-            return initialize(conn, database)
+            return artifact_workspace.provision(settings, conn, "init", sys.modules[__name__])
         search_backend = backend(conn)
         if args.command == "migrate":
-            return graph.migrate(conn, database, sys.modules[__name__])
+            return artifact_workspace.provision(settings, conn, "migrate", sys.modules[__name__])
         if args.command == "backup":
             return backup(conn, database, args.output)
         if args.command == "storage":
@@ -999,6 +1034,9 @@ def run(args, cli=None):
                 with transaction(conn, write=False):
                     ensure_project_context(conn, project_path)
             args.storage_workspace = settings.workspace
+            if getattr(args, "files", False) and conn.execute("PRAGMA user_version").fetchone()[0] >= 4:
+                registration = artifact_workspace.registration(settings, conn)
+                args.artifact_root = artifact_workspace.store_root(registration)
             return storage.run(conn, args, sys.modules[__name__], database)
         if args.command == "semantic-index":
             # Manages its own transactions: embeddings are computed without holding a write lock.
@@ -1068,12 +1106,16 @@ def run(args, cli=None):
             if args.command in {"entity", "edge", "graph"}:
                 graph.require_v2(conn, sys.modules[__name__])
                 if writing:
-                    return {"results": [graph.put(conn, item, args.command, sys.modules[__name__]) for item in items]}
+                    return {"results": [graph.put(conn, item, args.command, sys.modules[__name__], settings=settings) for item in items]}
                 if args.command == "graph":
+                    if checked_project:
+                        args.project = checked_project
                     return graph.export(conn, args, sys.modules[__name__])
                 return graph.get(conn, args.command, args.id, sys.modules[__name__], history=getattr(args, "history", False))
             if writing:
-                put = {"project": project_put, "entry": entry_put, "relation": relation_put}[args.command]
+                if args.command == "entry":
+                    return {"results": [entry_put(conn, item, settings) for item in items]}
+                put = {"project": project_put, "relation": relation_put}[args.command]
                 return {"results": [put(conn, item) for item in items]}
             if args.command == "project":
                 return {"projects": [dict(row) for row in conn.execute("SELECT * FROM projects ORDER BY id")]}

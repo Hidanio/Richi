@@ -7,6 +7,7 @@ GROUPS = {
     'search': 'Find relevant knowledge and fetch selected full evidence.',
     'analysis': 'Compute counts, existence, distributions and metadata in SQLite.',
     'graph': 'Inspect explicit dependencies and scoped definitions.',
+    'artifacts': 'Publish and recover exact engineering files in the selected workspace.',
     'git': 'Inspect recorded code, history, changes and attached evidence.',
     'write': 'Save knowledge with provenance and optimistic concurrency.',
     'maintenance': 'Inspect storage and explicitly maintain derived structures.',
@@ -17,6 +18,16 @@ GROUPS = {
 # under skills/richi/references, which is also the command's help page
 # guide (cli_help.decorate).
 COMMANDS = (
+    ('artifact put', 'artifacts', 'write', 'Publish files with a request key and expected parent version.', 'ARTIFACTS.md'),
+    ('artifact receipt', 'artifacts', 'read', 'Recover the result after an interrupted client response.', 'ARTIFACTS.md'),
+    ('artifact link', 'artifacts', 'write', 'Register project membership or a task using a version.', 'ARTIFACTS.md'),
+    ('artifact list', 'artifacts', 'read', 'Find versions by project, task and artifact type.', 'ARTIFACTS.md'),
+    ('artifact show', 'artifacts', 'read', 'Read a manifest or follow exact file dependencies.', 'ARTIFACTS.md'),
+    ('artifact cat', 'artifacts', 'read', 'Read a verified bounded UTF-8 prefix.', 'ARTIFACTS.md'),
+    ('artifact export', 'artifacts', 'write', 'Export verified bytes to a new path.', 'ARTIFACTS.md'),
+    ('artifact verify', 'artifacts', 'read', 'Check integrity and inspect orphaned objects.', 'ARTIFACTS.md'),
+    ('artifact backup', 'artifacts', 'write', 'Create a verified bundle of workspace data.', 'ARTIFACTS.md'),
+    ('artifact restore', 'artifacts', 'write', 'Recover a workspace after loss of its database.', 'ARTIFACTS.md'),
     ('discover', 'search', 'read', 'Find small candidate cards; supports composed --where.', 'RETRIEVAL_TOOLS.md'),
     ('fetch', 'search', 'read', 'Fetch up to 32 exact refs; whole records, explicit missing/oversize/continuation.', 'RETRIEVAL_TOOLS.md'),
     ('recall', 'search', 'read', 'Rank bounded excerpts with graph evidence and optional retrieval diagnostics.', 'RECALL.md'),

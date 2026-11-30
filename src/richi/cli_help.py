@@ -31,7 +31,7 @@ GROUPS = (
     ("find knowledge", ("recall", "brief", "discover", "fetch", "search", "context")),
     ("read and write records", ("entry", "entity", "edge", "relation")),
     ("explore and analyze", ("map", "graph", "tools", "query", "punisher")),
-    ("code evidence (Git)", ("sources",)),
+    ("files and code evidence", ("artifact", "sources")),
     ("projects, workspaces and chats", ("project", "workspace", "use", "chat", "rules", "skill-sources")),
     ("configuration and updates", ("config", "update")),
     ("maintenance", ("check", "backup", "storage", "search-index", "semantic-index", "migrate")),
@@ -245,6 +245,17 @@ CHANGE_RECORD = """
 # Longer pages for runtime commands, keyed by command path. The one-line
 # summary is the `help=` of the declaration and heads every page.
 DETAILS = {
+    "artifact": dict(guide="ARTIFACTS.md", see=("artifact put","artifact show","artifact backup")),
+    "artifact put": dict(examples=(("", "richi artifact put ./report.md --id demo --base 0 --type report --title Report --project service-example --request-id trial1"),), guide="ARTIFACTS.md"),
+    "artifact receipt": dict(examples=(("", "richi artifact receipt trial1"),), guide="ARTIFACTS.md"),
+    "artifact link": dict(examples=(("", "richi artifact link demo --project service-example"),), guide="ARTIFACTS.md"),
+    "artifact list": dict(examples=(("", "richi artifact list --project service-example"),), guide="ARTIFACTS.md"),
+    "artifact show": dict(examples=(("", "richi artifact show richi://artifact/a22c0000-0000-4000-8000-000000000001/demo/versions/47b83ce9-b808-4b31-adce-a88e299da2e2 --section files"),), guide="ARTIFACTS.md"),
+    "artifact cat": dict(examples=(("", "richi artifact cat richi://artifact/a22c0000-0000-4000-8000-000000000001/demo/versions/47b83ce9-b808-4b31-adce-a88e299da2e2/report.md"),), guide="ARTIFACTS.md"),
+    "artifact verify": dict(examples=(("", "richi artifact verify richi://artifact/a22c0000-0000-4000-8000-000000000001/demo/versions/47b83ce9-b808-4b31-adce-a88e299da2e2"),), guide="ARTIFACTS.md"),
+    "artifact export": dict(examples=(("", "richi artifact export richi://artifact/a22c0000-0000-4000-8000-000000000001/demo/versions/47b83ce9-b808-4b31-adce-a88e299da2e2/report.md ./report-copy.md"),), guide="ARTIFACTS.md"),
+    "artifact backup": dict(examples=(("", "richi artifact backup --output ./richi-bundle"),), guide="ARTIFACTS.md"),
+    "artifact restore": dict(examples=(("", "richi artifact restore ./richi-bundle"),), guide="ARTIFACTS.md"),
     "init": dict(about="""
         Creates the SQLite database with the current schema and full-text search
         when SQLite provides it. Running it again only reports the existing store.
@@ -358,7 +369,7 @@ DETAILS = {
 
         Fields: id, kind, title, summary, sources, knowledge_state, verified_at,
         tags, aliases. Confirmed entities need at least one source; tool entities
-        need schema 3.""",
+        need schema 3 or later. Artifact entities are created by artifact put in schema 4.""",
         examples=(("", "richi entity put --json entity.json"),)),
     "entity get": dict(examples=(("", "richi entity get concept:connection-pool --history"),)),
     "edge": dict(about="""

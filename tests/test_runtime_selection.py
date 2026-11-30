@@ -167,7 +167,7 @@ class RuntimeSelectionTests(unittest.TestCase):
                     hashlib.sha256(artifact.read_bytes()).hexdigest())
 
         baseline = snapshot()
-        self.assertEqual(baseline[0], 3)
+        self.assertEqual(baseline[0], 4)
         for enabled in (True, False):
             if enabled:
                 result = self.enable_development()

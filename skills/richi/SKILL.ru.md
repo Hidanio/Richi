@@ -226,6 +226,7 @@ implemented, merged и released — разные состояния. Отсут�
 | Состояние, диагностические счётчики, снимки и проверки источников | [DIAGNOSTICS.ru.md](references/DIAGNOSTICS.ru.md) |
 | Измерить рост хранилища или явно обслужить индексы | [STORAGE.ru.md](references/STORAGE.ru.md) |
 | Проверка регрессий и качества поиска | [EVALUATION.ru.md](references/EVALUATION.ru.md) |
+| Файлы, версии, источники замеров и резервная копия workspace | [ARTIFACTS.ru.md](references/ARTIFACTS.ru.md) |
 | Запись проектов/отношений, backups, карта и прочие команды CLI | [CLI.ru.md](references/CLI.ru.md) |
 
 Храни базы, backups и сохранённые Git-артефакты вне исходного checkout.

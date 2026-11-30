@@ -1335,6 +1335,17 @@ def _main(argv=None):
         settings = resolve_settings(db=args.db, config_file=args.config, port=args.port)
     except ConfigError as exc:
         parser.error(str(exc))
+    from . import artifact_workspace
+
+    try:
+        with artifact_workspace.operation_lock(settings):
+            artifact_workspace.check_pending(settings)
+            return _serve_selected(settings, args, parser)
+    except artifact_workspace.ArtifactError as exc:
+        parser.error(str(exc))
+
+
+def _serve_selected(settings,args,parser):
     database, args.port = settings.database, settings.port
     if not database.is_file():
         parser.error("Database does not exist: " + str(database))
@@ -1343,8 +1354,8 @@ def _main(argv=None):
     schema = database_schema(database)
     if schema is None:
         parser.error("Cannot read the database: " + str(database))
-    if schema not in (2, 3):
-        parser.error("The map requires schema 2 or 3; run richi migrate, which backs up the store first")
+    if schema not in (2, 3, 4):
+        parser.error("The map requires schema 2 or later; run richi migrate, which backs up the store first")
     # Taken before anything copies the environment: no child may see them.
     listener = inherited_listener(args.port)
     restarted = os.environ.pop(RESTARTED_ENV, None) == "1"

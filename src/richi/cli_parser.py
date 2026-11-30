@@ -268,6 +268,8 @@ def build_parser(parser_class, *, limit, positive_int, scan_depth, bounded):
     impact_mode.add_argument("--worktree", action="store_true", help="Compare base with working-copy files, including non-ignored untracked files")
     impact.add_argument("--limit", type=limit, default=12)
     impact.add_argument("--max-chars", type=compact.max_chars, default=16000)
+    from . import artifact_commands
+    artifact_commands.add_commands(commands, limit, bounded)
     graph.add_commands(commands, limit)
     from . import tool_catalog
     tool_catalog.add_commands(commands, limit)

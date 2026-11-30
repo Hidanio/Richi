@@ -8,7 +8,7 @@ import sqlite3
 from . import compact, measurements
 
 
-ENTITY_KINDS = {"pull_request", "metric", "component", "concept", "document", "jira", "tool"}
+ENTITY_KINDS = {"pull_request", "metric", "component", "concept", "document", "jira", "tool", "artifact"}
 MAP_SCHEMA_VERSION = 2
 ENTITY_FIELDS = ("id", "kind", "title", "summary", "sources", "knowledge_state", "verified_at",
                  "tags", "aliases", "created_at", "updated_at")
@@ -20,12 +20,12 @@ MAX_EDGES = 10000
 
 # The schema migrate produces; tests require it to equal memory.SCHEMA, so a
 # schema bump cannot ship without extending migrate.
-MIGRATION_TARGET = 3
+MIGRATION_TARGET = 4
 
 
 def require_v2(conn, api):
-    if conn.execute("PRAGMA user_version").fetchone()[0] not in {2, 3}:
-        raise api.MemoryError("Graph commands require schema 2 or 3; run richi migrate, which backs up the store first")
+    if conn.execute("PRAGMA user_version").fetchone()[0] not in {2, 3, 4}:
+        raise api.MemoryError("Graph commands require schema 2 or later; run richi migrate, which backs up the store first")
 
 
 def _migrate_entities_v3(conn, api):
@@ -57,13 +57,13 @@ def _migratable(conn, api):
     """The store's schema version if it can be migrated or already is current;
     stores that migrate would refuse raise before anything is written."""
     version = conn.execute("PRAGMA user_version").fetchone()[0]
-    if version not in {1, 2, 3}:
+    if version not in {1, 2, 3, 4}:
         raise api.MemoryError("Cannot migrate unknown schema version: " + str(version))
     api.backend(conn)
     if version == MIGRATION_TARGET:
         return version
     expected = {"projects", "entries", "entry_projects", "relations", "entry_history", "entry_events", "metadata"}
-    if version == 2:
+    if version in (2, 3):
         expected.update({"entities", "graph_nodes", "graph_edges", "entity_history", "edge_history"})
     existing = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
     if not expected.issubset(existing):
@@ -75,7 +75,7 @@ def _migratable(conn, api):
     return version
 
 
-def migrate(conn, path, api):
+def migrate(conn, path, api, store_uuid=None):
     """Reserve the writer slot through the snapshot and schema change."""
     if conn.in_transaction:
         raise api.MemoryError("Migration requires a connection without an active transaction")
@@ -98,6 +98,8 @@ def migrate(conn, path, api):
                 api.execute_script(conn, (api.BASE / "graph_schema.sql").read_text(encoding="utf-8"))
             else:
                 _migrate_entities_v3(conn, api)
+            from .artifact_workspace import install_schema
+            install_schema(conn, api, store_uuid)
             if conn.execute("PRAGMA foreign_key_check").fetchone():
                 raise api.MemoryError("Migration foreign key check failed")
             if [row[0] for row in conn.execute("PRAGMA integrity_check")] != ["ok"]:
@@ -156,7 +158,7 @@ def get(conn, kind, identity, api, history=True, *, counts_only=False):
     return record
 
 
-def put(conn, obj, kind, api):
+def put(conn, obj, kind, api, *, publishing=False, settings=None):
     columns = ENTITY_FIELDS if kind == "entity" else EDGE_FIELDS
     api.fields(obj, set(columns) - {"created_at", "updated_at"} | {"expected_updated_at"})
     record = {"id": api.identifier(obj.get("id")),
@@ -169,7 +171,7 @@ def put(conn, obj, kind, api):
         record.update(kind=api.enum(obj.get("kind"), "kind", ENTITY_KINDS),
                       title=api.string(obj.get("title"), "title"), summary=api.string(obj.get("summary"), "summary"),
                       tags=api.string_list(obj.get("tags", []), "tags"), aliases=api.string_list(obj.get("aliases", []), "aliases"))
-        if record["kind"] == "tool" and conn.execute("PRAGMA user_version").fetchone()[0] != 3:
+        if record["kind"] == "tool" and conn.execute("PRAGMA user_version").fetchone()[0] < 3:
             raise api.MemoryError("Tool entities require schema 3; run richi migrate, which backs up the store first")
         table, history_table = "entities", "entity_history"
     else:
@@ -188,6 +190,24 @@ def put(conn, obj, kind, api):
     expected = api.timestamp(obj.get("expected_updated_at"), "expected_updated_at")
     exists = conn.execute("SELECT id FROM " + table + " WHERE 1=1 AND id = ?", (record["id"],)).fetchone()
     old = get(conn, kind, record["id"], api, history=False) if exists else None
+    is_artifact = kind == "entity" and (record["kind"] == "artifact" or old and old["kind"] == "artifact")
+    if is_artifact and not publishing:
+        if not old or any(record[k] != old[k] for k in record if k != "title"):
+            raise api.MemoryError("Artifact fields are managed by artifact put")
+        if "expected_updated_at" not in obj:
+            raise api.MemoryError("Renaming an artifact requires expected_updated_at")
+    if kind == "edge" and record["kind"] in {"belongs_to_project", "produced_artifact", "used_artifact"}:
+        if any(
+            conn.execute(
+                "SELECT 1 FROM entities WHERE kind='artifact' AND 'entity:'||id=?", (record[k],)
+            ).fetchone()
+            for k in ("from_ref", "to_ref")
+        ):
+            raise api.MemoryError("Artifact membership and task roles are derived")
+    if not publishing:
+        from .artifacts import validate_sources
+
+        validate_sources(conn, record["sources"], old, settings)
     comparable = {key: value for key, value in old.items() if key not in {"created_at", "updated_at"}} if old else None
     status = "created" if old is None else "unchanged" if comparable == record else "updated"
     if status == "unchanged":
@@ -240,12 +260,27 @@ def node(conn, node_ref, api, *, counts_only=False):
         record = api.entry_record(conn, registry["entry_id"], counts_only=counts_only)
         return dict(record, id=node_ref, native_id=record["id"], node_type="entry")
     record = get(conn, "entity", registry["entity_id"], api, history=False, counts_only=counts_only)
-    return dict(record, id=node_ref, native_id=record["id"], node_type="entity", project_ids=[], work_state=None)
+    project_ids = []
+    if record["kind"] == "artifact":
+        from .artifacts import projects
+
+        project_ids = projects(conn, record["id"])
+    return dict(record, id=node_ref, native_id=record["id"], node_type="entity", project_ids=project_ids, work_state=None)
 
 
 def edge(conn, link, api, *, counts_only=False, owner=None):
     result = dict(link)
     native_id = result.pop("native_id")
+    if result["origin"] in {"artifact_project", "artifact_task"}:
+        table = "artifact_projects" if result["origin"] == "artifact_project" else "artifact_tasks"
+        return dict(
+            result,
+            description=result["kind"].replace("_", " "),
+            sources=[],
+            verified_at=None,
+            provenance={"table": table, "record_id": native_id},
+        )
+    result.pop("project_id", None)
     if result["origin"] == "explicit":
         record = get(conn, "edge", native_id, api, history=False, counts_only=counts_only)
         for key in ("description", "sources", "verified_at", "created_at", "updated_at"):
@@ -266,7 +301,27 @@ def edge(conn, link, api, *, counts_only=False, owner=None):
     return result
 
 
-def traverse(conn, seed, states, depth, cap):
+def in_project(conn, row, neighbor, project):
+    if row["origin"] in {"artifact_project", "artifact_task"} and row["project_id"] != project:
+        return False
+    if (
+        neighbor.startswith("entity:artifact:")
+        and conn.execute(
+            "SELECT 1 FROM entities WHERE id=? AND kind='artifact'", (neighbor[len("entity:") :],)
+        ).fetchone()
+    ):
+        return bool(
+            conn.execute(
+                "SELECT 1 FROM artifact_projects WHERE entity_id=? AND project_id=?",
+                (neighbor.removeprefix("entity:"), project),
+            ).fetchone()
+        )
+    return True
+
+
+def traverse(conn, seed, states, depth, cap, project=None):
+    if project and not in_project(conn, {"origin": "explicit"}, seed, project):
+        raise ValueError("Graph node is outside the selected project")
     if node_state(conn, seed) not in states:
         return [], False
     selected, visited, queue = [seed], {seed}, deque([(seed, 0)])
@@ -275,10 +330,12 @@ def traverse(conn, seed, states, depth, cap):
         current, distance = queue.popleft()
         if depth is not None and distance >= depth:
             continue
-        rows = conn.execute("SELECT from_ref, to_ref FROM graph_links WHERE 1=1 AND (from_ref = ? OR to_ref = ?) AND knowledge_state IN (" + placeholders + ") ORDER BY id",
+        rows = conn.execute("SELECT * FROM graph_links WHERE 1=1 AND (from_ref = ? OR to_ref = ?) AND knowledge_state IN (" + placeholders + ") ORDER BY id",
                             [current, current] + states)
         for row in rows:
-            neighbor = row[1] if row[0] == current else row[0]
+            neighbor = row["to_ref"] if row["from_ref"] == current else row["from_ref"]
+            if project and not in_project(conn, row, neighbor, project):
+                continue
             if neighbor not in visited:
                 visited.add(neighbor)
                 if node_state(conn, neighbor) not in states:
@@ -308,7 +365,7 @@ def export(conn, args, api):
     root = args.ref if is_neighbors else "project:" + args.project if getattr(args, "project", None) else None
     if root:
         require_node(conn, root, api)
-        selected, truncated = traverse(conn, root, states, args.depth if is_neighbors else None, cap)
+        selected, truncated = traverse(conn, root, states, args.depth if is_neighbors else None, cap, getattr(args, "project", None))
     else:
         placeholders = ",".join("?" for _ in states)
         rows = conn.execute("""
@@ -326,11 +383,15 @@ def export(conn, args, api):
     result_edges, seen_ids = [], set()
     edges_truncated = False
     # Walk outgoing links of selected nodes only; cap output, never emit dangling edges.
-    for origin in ("entry_project", "project_relation", "explicit"):
+    for origin in ("entry_project", "project_relation", "explicit", "artifact_project", "artifact_task"):
         for start in selected:
             links = conn.execute("SELECT * FROM graph_links WHERE 1=1 AND from_ref = ? AND origin = ? ORDER BY id", (start, origin))
             for link in links:
                 if link["to_ref"] not in nodes or link["knowledge_state"] not in states or link["id"] in seen_ids:
+                    continue
+                if getattr(args, "project", None) and not in_project(
+                    conn, link, link["to_ref"], args.project
+                ):
                     continue
                 if len(result_edges) >= MAX_EDGES:
                     edges_truncated = True
