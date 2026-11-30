@@ -92,6 +92,7 @@ nav{border-bottom:1px solid var(--line);gap:4px;align-items:stretch}nav button{d
   <details id="source-details"><summary data-t="optionalSource">Источник (необязательно)</summary><label class="field"><span data-t="source">ID узла или ссылка</span><input id="source" maxlength="2048" placeholder="entry:task:… / https://…"></label></details>
 </form>
 <div class="actions"><button type="button" id="add" class="primary" data-t="addTask" hidden>Добавить задачу</button></div>
+<p id="draft-warning" class="muted" role="status" data-t="draftWarning" hidden></p>
 <p id="readonly" class="muted" role="status" hidden></p><p id="feedback" role="status" aria-live="polite"></p>
 <div id="pending" class="box" hidden><span id="pending-text"></span><button type="button" id="retry" data-t="retry">Повторить запрос</button></div>
 <details class="directory" id="agent-directory" hidden><summary data-t="relatedAgents">Агенты рабочего пространства</summary><div id="directory-list"></div></details>
@@ -115,6 +116,7 @@ nav{border-bottom:1px solid var(--line);gap:4px;align-items:stretch}nav button{d
 <script>
 'use strict';
 const words={
+  draftWarning:['Последние изменения черновиков доступны только на этой странице. При переходе по ссылке или перезагрузке может вернуться пустой черновик или прежний текст.','Recent draft changes are only available on this page. Following a link or reloading may restore an empty draft or earlier text.'],
   staleRead:['Связь прервана. Показаны данные на {time}. Изменения станут доступны после обновления.','Connection interrupted. Showing data from {time}. Changes will be available after refresh.'],
   retryingRead:['Попробуем обновить автоматически.','Will retry automatically.'],
   retryRead:['Обновить данные','Refresh data'],
@@ -171,8 +173,8 @@ function icon(name){
   path.setAttribute('d',iconPaths[name]||iconPaths.material);svg.append(path);return svg;
 }
 $('brand-logo').append(icon('richi'));$('project-symbol').append(icon('richi'));
-function stored(key){try{return sessionStorage.getItem(key);}catch{return null;}}
-function persist(key,value){try{if(value===null)sessionStorage.removeItem(key);else sessionStorage.setItem(key,value);}catch{}}
+function stored(key,onError=null){try{return sessionStorage.getItem(key);}catch{return onError;}}
+function persist(key,value){try{if(value===null)sessionStorage.removeItem(key);else sessionStorage.setItem(key,value);return true;}catch{return false;}}
 const params=new URLSearchParams(location.search);
 let language=stored('tracker-lang')==='en'?'en':'ru';
 const t=key=>words[key]?.[language==='en'?1:0]||key;
@@ -196,6 +198,7 @@ let columnOffsets=boardOffsets(params),transitionIntent=null,reading=false;
 let readTarget='',lastReadAt=null,staleRead=false,pollRead=false;
 let readError=null,navigationVersion=0;
 let activeDraftKey='',draftDestination='';
+const pageDrafts=new Map();
 const headers=()=>({'X-Richi-Map-Secret':stored('richi-map-edit-secret')||''});
 $('query').value=params.get('query')||'';
 function node(tag,text,cls){const el=document.createElement(tag);if(text!==undefined)el.textContent=text;if(cls)el.className=cls;return el;}
@@ -665,17 +668,28 @@ function captureDraft(){
   return {text:$('idea').value,source:$('source').value,project:project||$('capture-project').value};
 }
 function readDraft(key){
+  const saved=stored(key,false),local=pageDrafts.get(key);
+  if(local){
+    // On a cache restore another document in this tab may already have updated the stored copy.
+    if(saved===false||local.base===false||saved===local.base)return local.draft;
+    pageDrafts.delete(key);$('draft-warning').hidden=pageDrafts.size===0;
+  }
   try{
-    const draft=JSON.parse(stored(key));
+    const draft=JSON.parse(saved);
     if(draft&&['text','source','project'].every(field=>typeof draft[field]==='string'))return draft;
   }catch{}
   return null;
+}
+function storeDraft(key,draft){
+  if(persist(key,draft===null?null:JSON.stringify(draft)))pageDrafts.delete(key);
+  else pageDrafts.set(key,{draft,base:stored(key,false)});
+  $('draft-warning').hidden=pageDrafts.size===0;
 }
 function rememberDraft(){
   if(!activeDraftKey||!editing||view!=='todos'||cardRef)return;
   const draft=captureDraft();draftDestination=draft.project;
   const hasDraft=draft.text||draft.source!==(params.get('source')||'')||(!project&&draft.project);
-  persist(activeDraftKey,hasDraft?JSON.stringify(draft):null);
+  storeDraft(activeDraftKey,hasDraft?draft:null);
 }
 function restoreDraft(){
   const origin=params.get('source')||'';
@@ -688,7 +702,7 @@ function restoreDraft(){
 }
 function clearCapturedDraft(key,cmd,resetOrigin){
   const matches=draft=>draft&&draft.project===cmd.project&&draft.text.trim()===cmd.text&&draft.source.trim()===(cmd.source||'');
-  if(key&&matches(readDraft(key)))persist(key,null);
+  if(key&&matches(readDraft(key)))storeDraft(key,null);
   if(key!==activeDraftKey||!matches(captureDraft()))return;
   if(resetOrigin)params.delete('source');
   $('idea').value='';$('source').value=params.get('source')||'';$('source-details').open=Boolean($('source').value);

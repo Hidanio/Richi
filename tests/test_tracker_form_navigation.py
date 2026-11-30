@@ -152,3 +152,26 @@ assert.equal($('idea').value,'');$('capture').oninput();assert.equal(readDraft(g
 replies.push(respond(page));await load();
 assert.equal($('idea').value,'General idea');assert.equal($('source').value,'');
 """)
+
+    def test_failed_storage_keeps_the_latest_text_and_deletion_in_this_document(self):
+        self.run_form("""
+cardRef='';view='todos';project='a';replies.push(respond(page));await load();
+$('idea').value='Older';$('capture').oninput();const first=activeDraftKey;
+const durable=persist;persist=(key,value)=>key===first?false:durable(key,value);
+$('idea').value='Most recent';$('capture').oninput();
+assert.equal(JSON.parse(stored(first)).text,'Older');assert.equal($('draft-warning').hidden,false);
+location.href='http://localhost/tracker?project=b&view=todos';
+replies.push(respond(page));events.popstate();await uiTurn();
+$('idea').value='For B';$('capture').oninput();const second=activeDraftKey;
+location.href='http://localhost/tracker?project=a&view=todos';
+replies.push(respond(page));events.popstate();await uiTurn();assert.equal($('idea').value,'Most recent');
+replies.push(respond(page));events.pageshow({persisted:true});await uiTurn();assert.equal($('idea').value,'Most recent');
+replies.push(respond({action:'capture',project,id:'saved'}),respond(page));
+await submitIntent({action:'capture',project,text:$('idea').value});
+assert.equal(readDraft(first),null);assert.equal(readDraft(second).text,'For B');
+replies.push(respond(page));events.pageshow({persisted:true});await uiTurn();assert.equal($('idea').value,'');
+// A newer persisted draft from another document wins when this document is restored.
+durable(first,JSON.stringify({project:'a',text:'From another page',source:''}));
+replies.push(respond(page));events.pageshow({persisted:true});await uiTurn();
+assert.equal($('idea').value,'From another page');assert.equal($('draft-warning').hidden,true);
+""")

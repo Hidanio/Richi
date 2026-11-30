@@ -29,13 +29,14 @@ const elements=new Map(),$=id=>{
 const stages=['planned','in_progress','done'],pageSize=12;
 const headers=()=>({}),isProjectView=()=>false,t=k=>k;
 const storage=new Map(),stored=key=>storage.get(key)??null;
-const persist=(key,value)=>value===null?storage.delete(key):storage.set(key,value);
+let persist=(key,value)=>{if(value===null)storage.delete(key);else storage.set(key,value);return true;};
 const button=(text,click)=>({...node('button',text),click});let draw=()=>{};
 let view='backlog',cardRef='entry:a',project='demo',originTask='',sourceFilter='',offset=0,columnOffsets={};
 let data=null,editing=false,reading=false,busy=false,readNumber=0,pending=null,pendingKey=null;
 let readTarget='',lastReadAt=null,staleRead=false,pollRead=false;
 let readError=null,navigationVersion=0;
 let activeDraftKey='',draftDestination='';
+const pageDrafts=new Map();
 let activeItem=null,lookupNumber=0,transitionIntent=null;
 const replies=[],requests=[];
 global.fetch=async (url,options)=>{
