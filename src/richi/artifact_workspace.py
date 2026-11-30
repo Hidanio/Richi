@@ -148,6 +148,21 @@ def operation_lock(settings, *, exclusive=False, create=False, inventory=False):
         os.close(fd)
 
 
+def _discard_uncommitted_reservation(conn, path, key, reservation):
+    # A schema commit can succeed even when its caller receives an exception.
+    # In that case the saved UUID is needed to finish activation on a retry.
+    if conn.in_transaction:
+        return
+    version = conn.execute("PRAGMA user_version").fetchone()[0]
+    if version not in (0, 1, 2, 3) or (version and metadata(conn, "artifact_store_uuid") is not None):
+        return
+    with private_files.locked(path):
+        records = registry()
+        if records.get(key) == reservation:
+            del records[key]
+            persist(records)
+
+
 def provision(settings, conn, action, api):
     """Reserve before the schema commit, then activate the same identity."""
     version = conn.execute("PRAGMA user_version").fetchone()[0]
@@ -161,35 +176,47 @@ def provision(settings, conn, action, api):
     identity = [stat.st_dev, stat.st_ino]
     path = registry_path()
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    with private_files.locked(path):
-        records = registry()
-        key, record = entry(settings, records)
-        if not record:
-            if stored:
-                raise ArtifactError(
-                    "workspace_mismatch", "An imported database cannot establish its own registration"
+    reservation = None
+    try:
+        with private_files.locked(path):
+            records = registry()
+            key, record = entry(settings, records)
+            if not record:
+                if stored:
+                    raise ArtifactError(
+                        "workspace_mismatch", "An imported database cannot establish its own registration"
+                    )
+                record = dict(
+                    uuid=str(uuid.uuid4()),
+                    database=str(settings.database),
+                    data_dir=str(settings.data_dir),
+                    state="pending",
+                    identity=identity,
                 )
-            record = dict(
-                uuid=str(uuid.uuid4()),
-                database=str(settings.database),
-                data_dir=str(settings.data_dir),
-                state="pending",
-                identity=identity,
-            )
-            records[key] = record
-            persist(records)
-        elif (
-            not (record["state"] == "active" and restoring_legacy)
-            and stored != record["uuid"]
-            and (record["state"] == "active" or record["identity"] != identity or stored)
-        ):
-            raise ArtifactError("workspace_mismatch", "Database differs from its original registration")
-    # The caller retains the per-database exclusive lock. A different
-    # workspace can reserve/activate while this one makes its SQLite backup.
-    if action == "init":
-        result = api.initialize(conn, settings.database, store_uuid=record["uuid"])
-    else:
-        result = api.graph.migrate(conn, settings.database, api, store_uuid=record["uuid"])
+                reservation = record
+                records[key] = record
+                persist(records)
+            elif (
+                not (record["state"] == "active" and restoring_legacy)
+                and stored != record["uuid"]
+                and (record["state"] == "active" or record["identity"] != identity or stored)
+            ):
+                raise ArtifactError("workspace_mismatch", "Database differs from its original registration")
+            elif record["state"] == "pending":
+                # A retry owns the same validated reservation after a crash.
+                reservation = record
+        # The caller retains the per-database exclusive lock. A different
+        # workspace can reserve/activate while this one makes its SQLite backup.
+        if action == "init":
+            result = api.initialize(conn, settings.database, store_uuid=record["uuid"])
+        else:
+            result = api.graph.migrate(conn, settings.database, api, store_uuid=record["uuid"])
+    except BaseException:
+        if reservation is not None:
+            # Keep the provisioning error if the store or registry is unreadable.
+            with contextlib.suppress(Exception):
+                _discard_uncommitted_reservation(conn, path, key, reservation)
+        raise
     with operation_lock(settings, create=True, inventory=True):
         pass
     if record["state"] != "active":

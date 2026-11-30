@@ -653,6 +653,7 @@ with patch.object(target,method,stop):
         self.assertEqual(receipt["files"], [])
         self.assertTrue(receipt["has_more"])
         self.assertIsNone(receipt["next_after"])
+        self.assertEqual(self.run_cli(*receipt["read_more"]["args"])["files"][0]["path"], path)
         self.assertEqual(self.art("receipt", "stdin1")["version_uri"], receipt["version_uri"])
         self.assertCode("request_conflict", submit, b"[]", "stdin1")
         for mode in (True, False):
@@ -1061,3 +1062,43 @@ with patch.object(target,method,stop):
         record = next(v for v in artifact_workspace.registry().values() if v["database"] == str(db))
         self.assertEqual(set(captured), {record["uuid"]})
         self.assertEqual(self.run_cli("artifact", "list", db=db)["rows"], [])
+
+    def test_put_distinguishes_missing_input_from_disappearance_during_collection(self):
+        published = self.publish()
+        options = ["--id", "bench", "--base", published["version_uid"], "--request-id", "retry"]
+        self.assertCode("not_found", self.art, "put", self.root / "absent", *options)
+        collect = artifact_objects.Staging.collect
+        sibling = self.source / "run.log"
+        for input_path, disappearing in ((self.metrics, self.metrics), (self.source, sibling)):
+            with self.subTest(input=input_path):
+                self.metrics.write_text("updated")
+
+                def remove_after_read(stage, name, stream):
+                    collect(stage, name, stream)
+                    if name == self.metrics.name:
+                        disappearing.unlink()
+
+                with patch.object(artifact_objects.Staging, "collect", remove_after_read):
+                    self.assertCode("input_changed", self.art, "put", input_path, *options)
+                self.assertCode("not_found", self.art, "receipt", "retry")
+        self.assertEqual(self.art("list")["rows"][0]["latest_version_uri"], published["version_uri"])
+        self.assertEqual(self.art("verify")["orphan_count"], 0)
+
+    def test_verify_counts_the_actual_stderr_envelope_in_both_json_modes(self):
+        from contextlib import redirect_stderr
+        from io import StringIO
+
+        for index in range(16):
+            (self.source / f"{index:02d}.txt").write_text(str(index))
+        published = self.publish()
+        record, = artifact_workspace.registry().values()
+        root = artifact_workspace.store_root(record)
+        for file in published["files"]:
+            artifact_objects.blob_path(root, file["sha256"]).unlink()
+        for mode in ([], ["--compact-json"]):
+            with self.subTest(mode=mode), redirect_stderr(StringIO()) as stderr:
+                code = memory.main(["--db", str(self.db), *mode, "artifact", "verify", "--max-chars", "2000"])
+                report = json.loads(stderr.getvalue())
+                self.assertEqual((code, report["code"], report["missing"]), (1, "integrity_error", 18))
+                self.assertLessEqual(len(stderr.getvalue()), 2000)
+                self.assertTrue(report["complete"] and report["examples_truncated"] and report["examples"])

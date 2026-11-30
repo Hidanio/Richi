@@ -2,6 +2,8 @@
 
 from contextlib import closing
 import errno
+from itertools import islice
+import json
 import os
 from pathlib import Path
 
@@ -140,8 +142,7 @@ def read_published(catalog, file, **options):
         raise ArtifactError("integrity_error", "Published object is missing") from exc
 
 
-def cat(catalog, args):
-    version, file = catalog.lookup(args.uri)
+def cat(catalog, args, version, file):
     if not file:
         raise ArtifactError("invalid_reference", "cat requires a file URI")
     preview = read_published(catalog, file, preview=args.max_bytes)
@@ -165,26 +166,18 @@ def cat(catalog, args):
     return prefix(low)
 
 
-def export(catalog, args, blocked):
-    version, file = catalog.lookup(args.uri)
+def export(catalog, args, blocked, files, *, single_file):
     path = destination(args.output, blocked)
-    if file:
-        count, size = 1, file["size_bytes"]
-    else:
-        count, size = catalog.conn.execute(
-            """SELECT count(*),sum(size_bytes) FROM artifact_files JOIN artifact_blobs USING(sha256)
-               WHERE entity_id=? AND version_uid=?""",
-            (version["entity_id"], version["version_uid"]),
-        ).fetchone()
+    size = sum(row["size_bytes"] for row in files)
     result = destination_receipt(
-        dict(status="ok", path=str(path), file_count=count, size_bytes=size), args.max_chars
+        dict(status="ok", path=str(path), file_count=len(files), size_bytes=size), args.max_chars
     )
     with objects.directory_fd(path.parent) as destination_fd:
         # Keep this parent pinned through staging and publication, even if its name is moved.
         with objects.scratch_directory(destination_fd) as staging_fd:
             with objects.subtree(staging_fd, ["tree"]) as tree_fd:
-                for row in [file] if file else catalog.files(version):
-                    parts = (row["path"] if not file else "output").split("/")
+                for row in files:
+                    parts = ["output"] if single_file else row["path"].split("/")
                     with objects.subtree(tree_fd, parts[:-1]) as parent:
                         fd = os.open(parts[-1], os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600, dir_fd=parent)
                         with os.fdopen(fd, "wb") as stream:
@@ -192,7 +185,7 @@ def export(catalog, args, blocked):
                             stream.flush()
                             os.fsync(stream.fileno())
                         os.fsync(parent)
-                if file:
+                if single_file:
                     try:
                         os.link("output", path.name, src_dir_fd=tree_fd, dst_dir_fd=destination_fd)
                     except FileExistsError:
@@ -227,6 +220,9 @@ def verify(catalog, args):
 
     def report(field, sha):
         summary[field] += 1
+        if len(summary["examples"]) == 12:
+            summary["examples_truncated"] = True
+            return
         sample = {"kind": field, "sha256": sha}
         scope = where + (" AND " if where else " WHERE ") + "f.sha256=?"
         versions = db.execute(
@@ -236,13 +232,7 @@ def verify(catalog, args):
             params + (sha,),
         )
         sample["versions"] = [catalog.uri(v) for v in versions]
-        if (
-            len(summary["examples"]) < 12
-            and len(output.rendered(summary)) + len(output.rendered(sample)) + 100 < args.max_chars
-        ):
-            summary["examples"].append(sample)
-        else:
-            summary["examples_truncated"] = True
+        summary["examples"].append(sample)
 
     rows = db.execute(
         "SELECT DISTINCT f.sha256,b.size_bytes FROM artifact_files f JOIN artifact_blobs b USING(sha256) "
@@ -290,14 +280,37 @@ def verify(catalog, args):
         except OSError:
             summary["io_errors"] += 1
             summary["complete"] = False
+    code = None
+    message = "Verification found unreadable or damaged objects"
     if summary["missing"] or summary["corrupt"] or summary["io_errors"]:
         code = "integrity_error" if summary["missing"] or summary["corrupt"] else "io_error"
-        raise ArtifactError(
-            code, "Verification found unreadable or damaged objects", **dict(summary, status="error")
-        )
-    if summary["orphan_count"]:
+        summary["status"] = "error"
+    elif summary["orphan_count"]:
         summary["status"] = "warnings"
+    while summary["examples"]:
+        if code:
+            # memory.main writes errors as single-line JSON with default separators and a final newline.
+            length = len(json.dumps(dict(error=message, code=code, **summary), ensure_ascii=False)) + 1
+        else:
+            length = len(output.rendered(summary))
+        if length <= args.max_chars:
+            break
+        summary["examples"].pop()
+        summary["examples_truncated"] = True
+    if code:
+        raise ArtifactError(code, message, **summary)
     return summary
+
+
+def scoped_catalog(conn, record, args, api):
+    project = None
+    if args.project_path:
+        from .projects import ensure_project_context
+
+        project = ensure_project_context(conn, args.project_path)["id"]
+        if getattr(args, "project", None) not in (None, project):
+            raise ArtifactError("project_mismatch", "Explicit project differs from repository context")
+    return artifacts.Catalog(conn, record, project, api)
 
 
 def run(settings, args, api):
@@ -320,20 +333,10 @@ def run(settings, args, api):
             if conn.execute("PRAGMA user_version").fetchone()[0] != api.SCHEMA:
                 raise ArtifactError("migration_required", "Run explicit richi migrate for artifact storage")
             record = workspace.registration(settings, conn)
-            project = None
-            if args.project_path:
-                from .projects import ensure_project_context
-
-                project = ensure_project_context(conn, args.project_path)["id"]
-                if getattr(args, "project", None) not in (None, project):
-                    raise ArtifactError(
-                        "project_mismatch", "Explicit project differs from repository context"
-                    )
-            catalog = artifacts.Catalog(conn, record, project, api)
             blocked = protected(settings, record)
             if args.action == "put":
                 with workspace.operation_lock(settings, inventory=True):
-                    return catalog.put(args, blocked)
+                    return scoped_catalog(conn, record, args, api).put(args, blocked)
             if args.action == "backup":
                 from . import artifact_backup
 
@@ -345,8 +348,24 @@ def run(settings, args, api):
                     workspace.operation_lock(settings, inventory=True, exclusive=True),
                     api.transaction(conn, write=False),
                 ):
-                    return verify(catalog, args)
+                    return verify(scoped_catalog(conn, record, args, api), args)
+            if args.action in ("cat", "export"):
+                # Capture visibility and the immutable manifest together, then release the
+                # WAL snapshot before reading or syncing potentially large files.
+                with api.transaction(conn, write=False):
+                    catalog = scoped_catalog(conn, record, args, api)
+                    version, file = catalog.lookup(args.uri)
+                    if args.action == "export":
+                        files = [file] if file else list(
+                            islice(catalog.file_descriptors(version), objects.MAX_FILES + 1)
+                        )
+                        if len(files) > objects.MAX_FILES:
+                            raise ArtifactError("limit_exceeded", "Too many files in the export manifest")
+                if args.action == "cat":
+                    return cat(catalog, args, version, file)
+                return export(catalog, args, blocked, files, single_file=file is not None)
             with api.transaction(conn, write=writing):
+                catalog = scoped_catalog(conn, record, args, api)
                 if args.action == "list":
                     return catalog.listing(args)
                 if args.action == "show":
@@ -355,10 +374,6 @@ def run(settings, args, api):
                     return catalog.link(args)
                 if args.action == "receipt":
                     return catalog.bounded(catalog.receipt(catalog.publication(args.key), "found"), args)
-                if args.action == "cat":
-                    return cat(catalog, args)
-                if args.action == "export":
-                    return export(catalog, args, blocked)
                 return verify(catalog, args)
     except api.MemoryError as exc:
         if exc.code:

@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import patch
 
 import test_artifact_storage
-from richi import artifact_objects, artifacts, memory
+from richi import artifact_commands, artifact_objects, artifacts, memory
 
 
 class CatalogRegressionTests(unittest.TestCase):
@@ -36,6 +36,25 @@ class CatalogRegressionTests(unittest.TestCase):
                              "artifact", *self.create_args("wrong"))
         store.assertCode("not_found", store.art, "receipt", "wrong")
         self.assertEqual(store.art("list")["rows"], [])
+
+    def test_scoped_read_and_link_resolve_checkout_in_their_own_transaction(self):
+        from richi import projects
+
+        store = self.store
+        original = store.publish()["files"][0]["uri"]
+        match = projects.ensure_project_context
+        observed = []
+
+        def check(connection, *args, **kwargs):
+            observed.append(connection.in_transaction)
+            return match(connection, *args, **kwargs)
+
+        with patch.object(projects, "ensure_project_context", check):
+            scope = ("--project-path", store.root / "repo", "artifact")
+            self.assertEqual(store.run_cli(*scope, "cat", original)["text"], '{"p95_ms":8.4}')
+            self.assertEqual(store.run_cli(*scope, "link", "bench", "--project", "search")["status"],
+                             "existing")
+        self.assertEqual(observed, [True, True])
 
     def test_existing_graph_entity_refuses_input_before_installation(self):
         store = self.store
@@ -221,3 +240,29 @@ class CatalogRegressionTests(unittest.TestCase):
         self.assertEqual(json.loads(stderr.getvalue())["code"], "invalid_reference")
         self.assertEqual(stdout.getvalue(), "")
         store.assertCode("not_found", store.art, "receipt", "unknown")
+
+    def test_concurrent_writes_can_checkpoint_during_cat_and_export(self):
+        store = self.store
+        receipt = store.publish()
+        uri = receipt["files"][0]["uri"]
+        read_published = artifact_commands.read_published
+        with closing(memory.connect(store.db)) as writer:
+            writer.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+            checkpoints = []
+
+            def read_after_write(catalog, file, **options):
+                with memory.transaction(writer):
+                    memory.project_put(writer, dict(id="checkpoint-" + str(len(checkpoints)), name="Trial"))
+                busy, pages, copied = writer.execute("PRAGMA wal_checkpoint(PASSIVE)").fetchone()
+                self.assertGreater(pages, 0)
+                self.assertEqual((busy, copied), (0, pages))
+                checkpoints.append(file["path"])
+                return read_published(catalog, file, **options)
+
+            with patch.object(artifact_commands, "read_published", read_after_write):
+                self.assertEqual(store.art("cat", uri)["text"], store.metrics.read_text())
+                store.art("export", uri, store.root / "file")
+                store.art("export", receipt["version_uri"], store.root / "tree")
+        self.assertEqual(checkpoints, ["metrics.json", "metrics.json", "metrics.json", "run.log"])
+        self.assertEqual((store.root / "file").read_bytes(), store.metrics.read_bytes())
+        self.assertEqual((store.root / "tree" / "run.log").read_bytes(), (store.source / "run.log").read_bytes())

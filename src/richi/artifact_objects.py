@@ -218,9 +218,18 @@ class Staging:
         self.files[name] = (mime(name), size, sha.hexdigest(), target)
 
     def visit(self, parent, leaf, name, root=False):
-        before = os.stat(leaf, dir_fd=parent, follow_symlinks=False)
+        def inspect(operation, *args, observed=True, **kwargs):
+            try:
+                return operation(leaf, *args, dir_fd=parent, **kwargs)
+            except FileNotFoundError as exc:
+                if not observed:
+                    raise
+                raise ArtifactError("input_changed", "An observed input disappeared during collection") from exc
+
+        # The root can be missing initially. Each child has already appeared in listdir.
+        before = inspect(os.stat, observed=not root, follow_symlinks=False)
         if stat.S_ISDIR(before.st_mode):
-            fd = os.open(leaf, DIR, dir_fd=parent)
+            fd = inspect(os.open, DIR)
             try:
                 names = os.listdir(fd)
                 if not names:
@@ -236,13 +245,13 @@ class Staging:
             finally:
                 os.close(fd)
         elif stat.S_ISREG(before.st_mode):
-            with os.fdopen(os.open(leaf, READ, dir_fd=parent), "rb") as stream:
+            with os.fdopen(inspect(os.open, READ), "rb") as stream:
                 if stamp(os.fstat(stream.fileno())) != stamp(before):
                     raise ArtifactError("input_changed", "Input changed before reading")
                 self.collect(name, stream)
         else:
             raise ArtifactError("invalid_path", "Only regular files and directories are accepted")
-        if stamp(before) != stamp(os.stat(leaf, dir_fd=parent, follow_symlinks=False)):
+        if stamp(before) != stamp(inspect(os.stat, follow_symlinks=False)):
             raise ArtifactError("input_changed", "Input changed while reading")
 
     def install(self, root):

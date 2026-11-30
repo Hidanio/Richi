@@ -71,6 +71,70 @@ class ArtifactRegistrationTests(unittest.TestCase):
         self.assertEqual(self.run_cli("init")["status"], "created")
         self.assertEqual(len(workspace.registry()), 1)
 
+    def test_failed_migration_can_retry_after_restoring_its_verified_copy(self):
+        for prior_state in ("new", "active", "pending"):
+            with self.subTest(prior_state=prior_state):
+                folder = self.root / prior_state
+                folder.mkdir()
+                db = folder / "memory.sqlite3"
+                self.legacy_store(db)
+                if prior_state == "active":
+                    migration = self.run_cli("migrate", db=db)
+                    db.rename(folder / "schema4.sqlite3")
+                    self.run_cli("backup", "--output", db, db=migration["backup"])
+                records = workspace.registry()
+                if prior_state == "pending":
+                    # The first process disappeared after reserving the legacy inode.
+                    settings = resolve_settings(db=str(db))
+                    stat = db.stat()
+                    interrupted = dict(
+                        uuid="72c394f0-f3f4-4604-a850-a33e5ff935fe", state="pending",
+                        data_dir=str(settings.data_dir), database=str(db), identity=[stat.st_dev, stat.st_ino],
+                    )
+                    workspace.persist({**records, workspace.key_for(settings): interrupted})
+                previous_backups = set((folder / "backups").glob("*.sqlite3"))
+                with patch.object(memory.graph, "_migrate_entities_v3", side_effect=sqlite3.OperationalError("disk full")):
+                    with self.assertRaisesRegex(memory.MemoryError, "rolled back.*disk full") as failure:
+                        self.run_cli("migrate", db=db)
+                self.assertEqual(workspace.registry(), records)
+                backup, = set((folder / "backups").glob("*.sqlite3")) - previous_backups
+                self.assertIn(str(backup), str(failure.exception))
+                db.rename(folder / "rolled-back.sqlite3")
+                self.run_cli("backup", "--output", db, db=backup)
+                self.assertEqual(self.run_cli("migrate", db=db)["status"], "migrated")
+                self.assertEqual(self.run_cli("artifact", "list", db=db)["rows"], [])
+                if prior_state == "active":
+                    self.assertEqual(workspace.registry(), records)
+
+    def test_committed_identity_can_activate_after_provisioning_is_interrupted(self):
+        initialize = memory.initialize
+
+        def committed_then_interrupted(*args, **kwargs):
+            initialize(*args, **kwargs)
+            raise InterruptedError("interrupted after commit")
+
+        with patch.object(memory, "initialize", committed_then_interrupted):
+            with self.assertRaisesRegex(InterruptedError, "after commit"):
+                self.run_cli("init")
+        record, = workspace.registry().values()
+        self.assertEqual(record["state"], "pending")
+        self.assertEqual(self.run_cli("init")["status"], "existing")
+        self.assertEqual(list(workspace.registry().values()), [dict(record, state="active")])
+
+    def test_cleanup_failure_preserves_the_provisioning_error(self):
+        persist = workspace.persist
+
+        def fail_cleanup(records):
+            if not records:
+                raise OSError("cleanup failed")
+            persist(records)
+
+        with patch.object(workspace, "persist", fail_cleanup), \
+                patch.object(memory, "initialize", side_effect=OSError("initialization failed")):
+            with self.assertRaisesRegex(OSError, "initialization failed"):
+                self.run_cli("init")
+        self.assertEqual(self.run_cli("init")["status"], "created")
+
     def test_explicit_database_can_become_the_configured_database(self):
         self.run_cli("init")
         settings = resolve_settings(db=str(self.db))

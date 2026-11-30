@@ -100,22 +100,20 @@ class Catalog:
     def uri(self, version, path=None):
         return objects.address(self.uid, version["entity_id"], version["version_uid"], path)
 
-    def file_rows(self, version, after=None):
-        rows = self.conn.execute(
+    def file_descriptors(self, version, after=None):
+        return self.conn.execute(
             """SELECT f.rowid AS file_id,f.path,f.mime,f.sha256,b.size_bytes
                FROM artifact_files f JOIN artifact_blobs b USING(sha256)
                WHERE f.entity_id=? AND f.version_uid=? AND f.path>? ORDER BY f.path""",
             (version["entity_id"], version["version_uid"], after["path"] if after else ""),
         )
-        for row in rows:
+
+    def file_rows(self, version, after=None):
+        for row in self.file_descriptors(version, after):
             file = dict(row)
             file_id = file.pop("file_id")
             file["uri"] = self.uri(version, file["path"])
             yield file_id, file
-
-    def files(self, version):
-        for _, file in self.file_rows(version):
-            yield file
 
     @staticmethod
     def bounded(result, args):
@@ -183,6 +181,8 @@ class Catalog:
                 if not page and not allow_empty:
                     raise ArtifactError("budget_too_small", "Increase --max-chars", required_chars=length)
                 result.update(has_more=True, next_after=previous)
+                if not page:
+                    result["read_more"] = {"args": ["artifact", "show", result["version_uri"], "--section", "files"]}
                 break
             if len(page) == limit:
                 break
