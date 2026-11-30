@@ -1,40 +1,38 @@
-# Project backlog
+# Project to-dos and the shared backlog
 
 English | [Русский](PROJECT_BACKLOG.ru.md)
 
-**Proposal.** Name the project section **Backlog** and its quick action **Add to backlog**. A team can save an idea, a research question, or a fully described task it wants to return to.
+Proposal for Richi Platform 2.0. A project's **To-do** view captures ideas as they arise. The shared **Backlog** lists tasks the team has described and can pick up. Defining a task and starting work are separate decisions.
 
-## From an idea to active work
+## From an idea to an outcome
 
-Suppose someone says, “I'd like a separate artifact store.” That sentence is enough to add an item to the project backlog. Details can come later. A source, parent task, track, deadline and assignee are all optional.
+| Where | Action | Result |
+| --- | --- | --- |
+| Project → To-do | **Add to-do** | A single line is enough, such as “I'd like an artifact store.” The deadline, assignee and track are optional. Creating a to-do from a task or benchmark saves a link back to it. |
+| To-do card | **Create task** | The author describes the intended outcome. For example, “Let an agent save an experiment report and reopen it from the task in another chat.” The task enters the backlog as **Planned** and links back to the original idea. |
+| Shared or project backlog | **Start work** | The same task moves to **In progress**. People and agents can see its context and eventually record the outcome. |
 
-If an idea comes up while working on a task, **Add to backlog** on that task fills in the source link. The author can add the observation that prompted the idea. The source task then shows the ideas it prompted, and each item leads back to its origin. Closing the source task preserves that link.
+A well-defined task can go straight into the backlog. If a suitable task already exists, the author can link the to-do to it. Both directions preserve the path between the original observation and the task. Closing the work that prompted an idea leaves that idea available for triage.
 
-| View | Question it answers |
-| --- | --- |
-| Backlog | What would we like to do or explore? An idea for a store and a fully specified benchmark can sit alongside each other. |
-| Roadmap | Which directions or outcomes have we chosen, and in what order do we intend to pursue them? A selected item can appear here before development starts. |
-| Tasks | What work have we taken on, and what came of it? A task holds the context someone needs to carry the work forward. |
+## Two ways into the backlog
 
-The proposed action **Start work** creates a linked task or lets the user select an existing one. The original wording and its sources stay accessible in both directions. The roadmap and track are optional. A team starting work immediately can create a task directly.
+The proposed scope of the shared backlog is the current Richi workspace. It shows planned tasks across projects and identifies each task's project. Inside a project, **To-do** holds ideas to refine and **Backlog** shows the project's tasks. The project backlog is a filtered view of the shared list. Creating, editing or starting a task from either view acts on the same card.
 
-## One card for agents and people
+**For people.** Pressing Enter in a single-line field saves a to-do. Choosing **Create task** pre-fills the project, wording and any known source. The author refines the expected outcome and saves the task to the backlog. Opening the original to-do now leads to the task and shows its state once work begins.
 
-Together, the backlog and tasks form a lightweight work tracker in Richi. Agents use commands and people use the project map. Both see the same text, state and links.
+**For agents.** An agent asked to “remember the idea about storage” saves a to-do in one call and gets a stable reference. From a later chat it can find the item by its wording, turn it into a task or open the linked task. A retry after a lost response returns the same result. A person sees the changes on the project map.
 
-**In chat.** When asked to “save the idea about storage,” an agent records the wording in the selected project in one call and receives a stable ID. If the conversation referred to a particular benchmark, the agent can include its link. A week later, another agent asked “what did we want to do about storage?” can find the item by its wording, open it by ID and see whether anyone has picked it up. Retrying an operation after a lost response returns the same item or task.
+## Place in Richi Platform
 
-**On the project map.** At the top of the Backlog view, a field labelled “What would you like to do?” accepts a new item on Enter. The list below shows each title and its source link when available. A text search and a track filter help the reader find an item. Opening a row shows the wording, any source discussion or benchmark, and any linked task. The reader can edit the wording here. An available item's main action is **Start work**. Once picked up, its main action is **Open task**.
+**Core** covers search, semantic ranking, optimization, briefs and planning in Richi. **Platform** covers the product tools around that work, including the backlog, artifact storage, analytics and scenarios. A roadmap for selecting and ordering those directions is a separate future tool in Platform 2.0.
 
-## Motivation in Richi
+Open PR #14 carries the `Platform` label and describes standalone tasks, explicit track membership and shared experiments. The same principle fits the backlog. A task can be defined before anyone selects a track, and it can link to an existing experiment as its source. [PR #14](https://github.com/Hidanio/Richi/pull/14) · [PR architecture decision](https://github.com/Hidanio/Richi/blob/47c2997009dabe6ca32e7cffb1ddfbeed2e127f0/docs/adr/001-tracks-and-research.md)
 
-- **Search.** The merged PR left peak memory and semantic query latency on larger stores open for measurement. “Measure query memory and latency on a large index” is ready to go into the backlog. The PR link explains why the benchmark is needed. [PR #43](https://github.com/Hidanio/Richi/pull/43)
-- **Briefs and plans.** The merged change asks for an observable check in a plan. The authors separated out an experiment on adding an example from an earlier task to the brief. Once that experiment is underway, the backlog item can link to the existing work. [PR #42](https://github.com/Hidanio/Richi/pull/42)
+The Richi backlog can also hold Core work. For example, PR #43 on search could prompt the to-do “Measure semantic query memory and latency on a large index.” For PR #42 on briefs, an item could link to the separate experiment on using an example from an earlier task. Both PRs carry the `Core` label. [PR #43](https://github.com/Hidanio/Richi/pull/43) · [PR #42](https://github.com/Hidanio/Richi/pull/42)
 
 ## Checking a first version
 
-1. In an empty project, add “Artifact store” as a single line. The item appears in the backlog and the active task list stays empty.
-2. From a benchmark result, add “Check cold starts.” Close the source task. From the backlog item, open the original result and follow its link back to the item.
-3. Choose **Start work** on the first item. From the task, find the original idea. Reopening the backlog item leads to the task already created.
-4. For the second item, link an existing benchmark task. The task list shows one copy of that task.
-5. An agent adds an idea. A person finds it on the map, edits the wording and starts work. In another chat an agent opens the original ID and sees the revised text and the same task.
+1. An agent saves a standalone idea in project A. A person sees it in To-do. The shared backlog is still empty.
+2. The person clarifies the expected outcome and creates a task. Both the shared backlog and A's backlog show the same planned task. Project B's backlog is empty.
+3. Another agent follows the link from the to-do, starts work and records the result. The original item leads to the whole history. Retrying the action opens the existing task.
+4. A closed task still links to the to-do it prompted. If that to-do was linked to existing work, the link leads straight to that task.
