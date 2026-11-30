@@ -1269,6 +1269,7 @@ conn.commit()
 
     def test_a_change_that_is_not_one_is_answered_not_dropped(self):
         header = {map_access.HEADER: self.secret()}
+        settings = agents.settings_path()
         lone = "half \ud800"
         # Each of these once closed the connection without an answer, or blamed the runtime.
         for path, body in (
@@ -1284,8 +1285,12 @@ conn.commit()
                 self.assertIn(status, (400, 404, 409), payload)
                 for word in ("codec", "unhashable", "runtime"):
                     self.assertNotIn(word, payload["error"])
-        # A refused change leaves nothing behind, not even the settings directory.
-        self.assertFalse(agents.settings_path().parent.exists())
+                if path == "/api/agents":
+                    self.assertFalse(settings.parent.exists())
+        # A rules worker guards the database in the shared profile directory.
+        # Refusing these requests must leave agent settings and their lock absent.
+        self.assertFalse(settings.exists())
+        self.assertFalse(settings.with_name(settings.name + ".lock").exists())
         self.assertEqual((self.listed()["rules"], [agent["id"] for agent in self.agents()["agents"]]),
                          ([], list(agents.builtin_ids())))
 
