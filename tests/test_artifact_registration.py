@@ -107,6 +107,18 @@ class ArtifactRegistrationTests(unittest.TestCase):
                 if prior_state == "active":
                     self.assertEqual(workspace.registry(), records)
 
+    def test_installed_restore_help_locates_offline_recovery_steps(self):
+        help_text = subprocess.check_output(
+            [sys.executable, "-I", "-m", "richi", "help", "artifact", "restore"],
+            cwd=self.root, text=True, timeout=30,
+        )
+        local = Path(next(line.removeprefix("local copy: ") for line in help_text.splitlines()
+                          if line.startswith("local copy: ")))
+        for guide in (local, local.with_name("ARTIFACTS.ru.md")):
+            steps = guide.read_text().split('<a id="pending-legacy-copy"></a>', 1)[1]
+            self.assertIn("PRAGMA user_version", steps)
+            self.assertIn("artifact_store_uuid", steps)
+
     def test_owner_can_recover_replaced_legacy_file_after_first_migration_stops(self):
         settings = resolve_settings(db=str(self.db))
         settings.config_file.parent.mkdir(parents=True, exist_ok=True)
@@ -145,7 +157,7 @@ with patch.object(graph, "_migrate_entities_v3", side_effect=lambda *args: os._e
                 path.rename(recovery / path.name)
 
         self.run_cli("backup", "--output", self.db, db=backup)
-        with self.assertRaisesRegex(workspace.ArtifactError, "docs/UPDATES.md#pending-legacy-copy") as caught:
+        with self.assertRaisesRegex(workspace.ArtifactError, "richi help artifact restore") as caught:
             self.run_cli("migrate")
         self.assertEqual(caught.exception.code, "workspace_mismatch")
         self.assertEqual(workspace.registry(), before)

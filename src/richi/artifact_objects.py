@@ -264,9 +264,30 @@ class Staging:
 
         # The root can be missing initially. Each child has already appeared in listdir.
         before = inspect(os.stat, observed=not root, follow_symlinks=False)
-        if stat.S_ISDIR(before.st_mode):
-            fd = inspect(os.open, DIR)
+
+        @contextlib.contextmanager
+        def opened(flags):
             try:
+                fd = inspect(os.open, flags)
+            except OSError as exc:
+                # A type change can prevent open itself. Preserve the opening
+                # error unless a second observation confirms the change.
+                try:
+                    current = inspect(os.stat, follow_symlinks=False)
+                except OSError:
+                    raise exc
+                if stamp(current) != stamp(before):
+                    raise ArtifactError("input_changed", "Input changed before opening") from exc
+                raise
+            try:
+                if stamp(os.fstat(fd)) != stamp(before):
+                    raise ArtifactError("input_changed", "Input changed before reading")
+                yield fd
+            finally:
+                os.close(fd)
+
+        if stat.S_ISDIR(before.st_mode):
+            with opened(DIR) as fd:
                 names = os.listdir(fd)
                 if not names:
                     raise ArtifactError("invalid_path", "Empty directories cannot be represented")
@@ -278,12 +299,8 @@ class Staging:
                     seen.add(key)
                     child_name = relative(child if root else name + "/" + child)
                     self.visit(fd, child, child_name)
-            finally:
-                os.close(fd)
         elif stat.S_ISREG(before.st_mode):
-            with os.fdopen(inspect(os.open, READ), "rb") as stream:
-                if stamp(os.fstat(stream.fileno())) != stamp(before):
-                    raise ArtifactError("input_changed", "Input changed before reading")
+            with opened(READ) as fd, os.fdopen(fd, "rb", closefd=False) as stream:
                 self.collect(name, stream)
         else:
             raise ArtifactError("invalid_path", "Only regular files and directories are accepted")

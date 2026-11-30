@@ -1135,3 +1135,33 @@ with patch.object(target,method,stop):
                 self.assertEqual((code, report["code"], report["missing"]), (1, "integrity_error", 18))
                 self.assertLessEqual(len(stderr.getvalue()), 2000)
                 self.assertTrue(report["complete"] and report["examples_truncated"] and report["examples"])
+
+    def test_put_detects_type_changes_before_open_and_preserves_device_errors(self):
+        published = self.publish()
+        options = ["--id", "bench", "--base", published["version_uid"], "--request-id", "rotated"]
+        real_open = os.open
+        for name in ("file-to-directory", "directory-to-file", "device-error"):
+            path = self.root / name
+            if name == "directory-to-file":
+                path.mkdir()
+                (path / "output").write_text("old")
+            else:
+                path.write_text("old")
+
+            def rotate(leaf, flags, *args, **kwargs):
+                if leaf == name and kwargs.get("dir_fd") is not None:
+                    if name == "device-error":
+                        raise OSError(errno.EIO, "synthetic device error")
+                    path.rename(self.root / (name + ".old"))
+                    if name == "file-to-directory":
+                        path.mkdir()
+                    else:
+                        path.write_text("new")
+                return real_open(leaf, flags, *args, **kwargs)
+
+            with self.subTest(name=name), patch.object(os, "open", rotate):
+                expected = "io_error" if name == "device-error" else "input_changed"
+                self.assertCode(expected, self.art, "put", path, *options)
+        self.assertCode("not_found", self.art, "receipt", "rotated")
+        self.assertEqual(self.art("list")["rows"][0]["latest_version_uri"], published["version_uri"])
+        self.assertEqual(self.art("verify")["orphan_count"], 0)

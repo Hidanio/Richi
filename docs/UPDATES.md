@@ -127,32 +127,7 @@ captured Git bytes in `artifacts/git/`, and the copy does not contain them.
 <a id="pending-legacy-copy"></a>
 #### Recovering an interrupted first migration from a replacement file
 
-If the first migration stopped after making its backup, retry with the original
-database file whenever available. A verified copy restored at the same path has
-a different file identity. A pending registration then returns `workspace_mismatch`.
-
-Only the workspace owner may abandon this first reservation. Confirm that the
-store was never activated, that `data_dir/artifacts/stores/<reserved UUID>/`
-contains no published objects, and that there are no artifact URIs to preserve.
-If any condition is uncertain, recover the original registration and its
-matching database or artifact bundle.
-
-1. Stop all Richi processes in this user profile. Keep private copies of the
-   workspace config (if present), the entire `artifact-stores.json` beside `workspaces.json`,
-   and the verified pre-migration backup. Keep any displaced database together
-   with its SQLite sidecars.
-2. Check the restored file offline. `PRAGMA user_version` must be 1, 2 or 3.
-   `SELECT value FROM metadata WHERE key='artifact_store_uuid'` must return no
-   rows. Verify a known workspace record against the pre-migration backup. Close
-   the database before editing the registry.
-3. In the registry, match the selected config key (or explicit database key),
-   absolute `database` and `data_dir`, the reserved `uuid` and `state: pending`.
-   Remove only that exact reservation. Preserve every other entry and save the
-   JSON to a temporary file in the same directory with mode 0600, then rename
-   it over the registry. Keep the reserved UUID in the saved registry copy
-   and leave the object directories in place.
-4. Run `richi migrate` for the same workspace. It assigns a fresh UUID. Verify
-   the new active registration, run `richi check`, and read the known record.
+Read the [owner’s offline recovery procedure](../skills/richi/references/ARTIFACTS.md#pending-legacy-copy).
 
 <a id="schema-support"></a>
 The manager records verified database-schema support per installed generation.

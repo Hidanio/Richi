@@ -205,7 +205,8 @@ def provision(settings, conn, action, api):
                     raise ArtifactError(
                         "workspace_mismatch",
                         "The pending migration reserved a different database file. Retry with the original "
-                        "database or follow the owner's recovery procedure in docs/UPDATES.md#pending-legacy-copy.",
+                        "database or run 'richi help artifact restore' and open the local guide, "
+                        "section 'Recovering an interrupted first migration from a replacement file'.",
                     )
                 raise ArtifactError("workspace_mismatch", "Database differs from its original registration")
             elif record["state"] == "pending":

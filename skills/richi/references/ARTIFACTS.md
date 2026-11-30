@@ -27,4 +27,32 @@ When moving to another home directory, edit the outer JSON key for the registrat
 
 Before upgrading an older workspace, use the explicit migrate command. A flat database backup contains SQLite only. An artifact backup includes the workspace database, all reachable object versions, captured Git bytes and a manifest. Keep the independent registration and workspace config separately. The owner should preserve the private `artifact-stores.json` next to `workspaces.json`. In a clean offline profile restore the matching config and its registration entry, preserve its UUID, and map the database and data_dir fields to the empty destination. Keep registry and config owner-only (0600). Keep a single registration for each UUID. Restore checks the database path and all SQLite sidecars and refuses to replace a live store. Re-run the same bundle to finish an interrupted restore. Terminal maintenance supports `--resume-pending ATTEMPT_UUID` after installation and `--abort-pending ATTEMPT_UUID` before installation. After restoration, read a known historical file URI and a known entry.
 
-For a replacement legacy database after an interrupted first migration, follow the [owner's pending-registration procedure](../../../docs/UPDATES.md#pending-legacy-copy).
+<a id="pending-legacy-copy"></a>
+### Recovering an interrupted first migration from a replacement file
+
+If the first migration stopped after making its backup, retry with the original
+database file whenever available. A verified copy restored at the same path has
+a different file identity. A pending registration then returns `workspace_mismatch`.
+
+Only the workspace owner may abandon this first reservation. Confirm that the
+store was never activated, that `data_dir/artifacts/stores/<reserved UUID>/`
+contains no published objects, and that there are no artifact URIs to preserve.
+If any condition is uncertain, recover the original registration and its
+matching database or artifact bundle.
+
+1. Stop all Richi processes in this user profile. Keep private copies of the
+   workspace config (if present), the entire `artifact-stores.json` beside `workspaces.json`,
+   and the verified pre-migration backup. Keep any displaced database together
+   with its SQLite sidecars.
+2. Check the restored file offline. `PRAGMA user_version` must be 1, 2 or 3.
+   `SELECT value FROM metadata WHERE key='artifact_store_uuid'` must return no
+   rows. Verify a known workspace record against the pre-migration backup. Close
+   the database before editing the registry.
+3. In the registry, match the selected config key (or explicit database key),
+   absolute `database` and `data_dir`, the reserved `uuid` and `state: pending`.
+   Remove only that exact reservation. Preserve every other entry and save the
+   JSON to a temporary file in the same directory with mode 0600, then rename
+   it over the registry. Keep the reserved UUID in the saved registry copy
+   and leave the object directories in place.
+4. Run `richi migrate` for the same workspace. It assigns a fresh UUID. Verify
+   the new active registration, run `richi check`, and read the known record.
