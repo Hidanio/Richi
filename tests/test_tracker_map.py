@@ -135,7 +135,7 @@ class TrackerMapTests(unittest.TestCase):
         promoted = self.write("promote", "promote-sticker", todo_id=todo, outcome="Follow-up")["task_id"]
         self.write("capture", "elsewhere", project="beta", text="Related from another project", source=ref)
         self.write("plan", "plan-work", task_id=task)
-        self.write("claim", "take-work", task_id=task, revision=1)
+        assignment = self.write("claim", "take-work", task_id=task, revision=1)
         _, board = self.fetch("GET", "/api/tracker/board?project=alpha")
         [active] = board["columns"]["in_progress"]["items"]
         self.assertEqual((active["id"], active["thought_count"], active["owner"]), (task, 6, "human:local"))
@@ -157,6 +157,11 @@ class TrackerMapTests(unittest.TestCase):
         self.assertFalse(self.listing("todos", project="beta")[0]["source_in_project"])
         _, overview = self.fetch("GET", "/api/project?project=alpha")
         self.assertEqual(overview["work"], {"backlog": 1, "board": 1, "todos": 5})
+        self.write("finish", "finish-work", task_id=task, revision=assignment["revision"],
+                   claim_id=assignment["claim_id"], result="Recorded findings")
+        _, knowledge = self.fetch("GET", "/api/project?project=alpha&view=knowledge&kind=task")
+        finished = next(item for item in knowledge["items"] if item["ref"] == ref)
+        self.assertEqual((finished["board_stage"], finished["knowledge_state"]), ("done", "hypothesis"))
 
     def test_board_directory_uses_detected_and_custom_agents(self):
         agents = [dict(id=id_, name=id_.title(), builtin=builtin, detected=detected, connection=None)

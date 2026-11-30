@@ -846,8 +846,9 @@ DETAILS = {
         Writes a verified copy of the store to backups/ beside it, then upgrades
         an older supported schema to the current schema in one transaction, keeping records,
         links, history and indexes. Before upgrading, migrate checks integrity and foreign keys.
-        The result names the copy. On the current schema it returns existing;
-        run richi check for a full integrity and foreign key check.
+        The result names the copy. On an earlier schema 5 store the same command
+        adds the index for thoughts linked to a task. Once the current layout is
+        complete it returns existing. Run richi check for a full integrity and foreign key check.
 
         Upgrades go forward only: older releases may not support the upgraded schema.
         The way back is that copy, which this release still reads.""",

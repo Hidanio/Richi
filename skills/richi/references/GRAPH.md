@@ -41,8 +41,11 @@ existing projects/entries. From schema 2 it expands the entity-kind constraint
 to allow `tool`. IDs, payloads, history, graph links and existing search indexes
 are preserved. Integrity and foreign keys are checked before and after the
 change. An error rolls back the transaction and names the retained copy.
-Unknown versions are rejected before any copy is made; repeating the command on
-schema 5 returns `existing` and makes no copy. Run `richi check` to check integrity and foreign keys on the current schema.
+On an earlier schema 5 store, `migrate` backs up the store and adds the index for
+counting thoughts linked to a task. It preserves current board assignments and
+receipts. Once the index is present, the command returns `existing` without
+creating another backup. Run `richi check` to check integrity and foreign keys on the current schema.
+Unknown versions are rejected before any copy is made.
 
 The current runtime reads and writes schemas 1 through 5. Graph operations require
 schema 2 or later. Writing a `tool` requires schema 3 or later. New stores use schema 5.

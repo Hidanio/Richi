@@ -368,6 +368,7 @@ def initialize(conn, path):
         execute_script(conn, (BASE / "graph_schema.sql").read_text(encoding="utf-8"))
         execute_script(conn, (BASE / "tracker_schema.sql").read_text(encoding="utf-8"))
         execute_script(conn, (BASE / "board_schema.sql").read_text(encoding="utf-8"))
+        graph.index_tracker_sources(conn)
         measurements.index_inline_sources(conn)
         conn.execute("SAVEPOINT optional_fts")
         try:

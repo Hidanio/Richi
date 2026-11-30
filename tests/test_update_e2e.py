@@ -189,7 +189,9 @@ class UpdateWheelLifecycleTests(unittest.TestCase):
             if storage_schema < 4:
                 memory = "\n".join(line for line in memory.split("\n") if 'BASE / "tracker_schema.sql"' not in line)
             if storage_schema < 5:
-                memory = "\n".join(line for line in memory.split("\n") if 'BASE / "board_schema.sql"' not in line)
+                v5_setup = ('BASE / "board_schema.sql"', "graph.index_tracker_sources(conn)")
+                memory = "\n".join(line for line in memory.split("\n")
+                                   if not any(marker in line for marker in v5_setup))
             files["richi/memory.py"] = memory.encode()
         files["richi_bootstrap.py"] = Path(richi_bootstrap.__file__).read_bytes()
         files.update(extra or {})

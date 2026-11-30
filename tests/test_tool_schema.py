@@ -196,6 +196,7 @@ class ToolSchemaTests(unittest.TestCase):
         before = contents(self.conn)
         result = graph.migrate(self.conn, self.db, memory)
         self.assertEqual((result["from_version"], result["schema_version"]), (4, 5))
+        self.assertIn(graph.TRACKER_SOURCE_INDEX, [row["name"] for row in self.conn.execute("PRAGMA index_list(tracker_items)")])
         with closing(memory.connect(Path(result["backup"]), readonly=True)) as saved:
             self.assertEqual(contents(saved), before)
             self.assertEqual(saved.execute("PRAGMA user_version").fetchone()[0], 4)
@@ -203,6 +204,34 @@ class ToolSchemaTests(unittest.TestCase):
         self.assertEqual(self.conn.execute("SELECT count(*) FROM tracker_board").fetchone()[0], 0)
         with memory.transaction(self.conn):
             self.assertEqual(tracker.command(self.conn, "promote", promote), task)
+
+    def test_existing_v5_adds_sticker_index_once_on_explicit_migration(self):
+        from richi import tracker
+        self.legacy(version=4)
+        memory.execute_script(self.conn, (memory.BASE / "board_schema.sql").read_text())
+        self.conn.execute("PRAGMA user_version=5")
+        with memory.transaction(self.conn):
+            task = tracker.command(self.conn, "add", dict(project="demo", request_id="task", text="Task", outcome="Done"))
+            tracker.command(self.conn, "plan", dict(project="demo", request_id="plan", task_id=task["id"]))
+            claim = dict(project="demo", request_id="claim", task_id=task["id"], actor="chat:owner", revision=1)
+            receipt = tracker.command(self.conn, "claim", claim)
+        before = list(self.conn.iterdump())
+        self.assertEqual(memory.initialize(self.conn, self.db)["status"], "existing")
+        self.assertEqual(list(self.conn.iterdump()), before)
+        result = graph.migrate(self.conn, self.db, memory)
+        self.assertEqual((result["status"], result["from_version"], result["schema_version"]), ("migrated", 5, 5))
+        backup = Path(result["backup"])
+        with closing(sqlite3.connect(backup.as_uri() + "?mode=ro&immutable=1", uri=True)) as saved:
+            self.assertEqual(list(saved.iterdump()), before)
+        after = set(self.conn.iterdump())
+        added = after - set(before)
+        self.assertEqual(len(added), 1)
+        self.assertIn(graph.TRACKER_SOURCE_INDEX, added.pop())
+        self.assertFalse(set(before) - after)
+        with memory.transaction(self.conn):
+            self.assertEqual(tracker.command(self.conn, "claim", claim), receipt)
+        self.assertEqual(graph.migrate(self.conn, self.db, memory)["status"], "existing")
+        self.assertEqual(self.backups(), [backup])
 
     def test_foreign_schema_four_refused_before_writes_or_backup(self):
         self.legacy(version=3)
@@ -214,6 +243,37 @@ class ToolSchemaTests(unittest.TestCase):
             with self.assertRaisesRegex(memory.MemoryError, "Unrecognized schema 4"):
                 operation()
         self.assertEqual(list(self.conn.iterdump()), before)
+        self.assertEqual(self.backups(), [])
+
+    def test_conflicting_tracker_index_is_preserved_and_refused_before_backup(self):
+        memory.initialize(self.conn, self.db)
+        name = graph.TRACKER_SOURCE_INDEX
+        self.conn.execute("DROP INDEX " + name)
+        definitions = ("ON entries(title)", "ON tracker_items(role)",
+                       "ON tracker_items(source_ref, project_id) WHERE role='task'")
+        for definition in definitions:
+            with self.subTest(definition=definition):
+                self.conn.execute("CREATE INDEX " + name + " " + definition)
+                before = list(self.conn.iterdump())
+                with self.assertRaisesRegex(memory.MemoryError, "used by a different schema object"):
+                    graph.migrate(self.conn, self.db, memory)
+                self.assertEqual(list(self.conn.iterdump()), before)
+                self.assertEqual(self.backups(), [])
+                self.conn.execute("DROP INDEX " + name)
+
+    def test_equivalent_sticker_index_is_current_without_integrity_scan(self):
+        memory.initialize(self.conn, self.db)
+        self.conn.execute("DROP INDEX " + graph.TRACKER_SOURCE_INDEX)
+        self.conn.execute('''CREATE INDEX "TRACKER_ITEMS_SOURCE" ON "tracker_items" ("source_ref" COLLATE binary, "project_id")
+                             WHERE "source_ref" IS NOT NULL AND "role" = 'todo' ''')
+        statements = []
+        self.conn.set_trace_callback(statements.append)
+        try:
+            result = graph.migrate(self.conn, self.db, memory)
+        finally:
+            self.conn.set_trace_callback(None)
+        self.assertEqual(result["status"], "existing")
+        self.assertFalse(any("integrity_check" in s.lower() for s in statements), statements)
         self.assertEqual(self.backups(), [])
 
     def test_unrecognized_store_with_same_schema_number_is_left_alone(self):

@@ -124,7 +124,12 @@ Richi continues reading existing knowledge, including previously recorded `git:`
 references.
 If `check` reports an unknown schema, preserve the database and investigate the
 version it reports. To upgrade schemas 1–3 or the tracker’s schema 4 to schema 5, run
-`richi migrate` on the intended workspace. It backs up the store before upgrading it. See the
+`richi migrate` on the intended workspace. If you already use an earlier schema 5
+store, the same command adds the index used to count thoughts linked to a task.
+It backs up the store before the change. Once the index is present, running the
+command again returns `existing`. If a custom database object already uses
+the name `tracker_items_source`, migration checks whether it serves the same
+lookups. A conflict is reported before the backup or any change. See the
 [graph reference](../skills/richi/references/GRAPH.md).
 
 Before writes resume, you can return to the original workspace or restore the

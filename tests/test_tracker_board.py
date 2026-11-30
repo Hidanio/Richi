@@ -8,7 +8,7 @@ import tempfile
 import threading
 import unittest
 
-from richi import memory, tracker
+from richi import graph, memory, project_page, tracker
 
 
 class TrackerBoardTests(unittest.TestCase):
@@ -42,6 +42,24 @@ class TrackerBoardTests(unittest.TestCase):
 
     def items(self, view, project=None):
         return tracker.list_items(self.conn, view=view, project=project)["items"]
+
+    def test_sticker_counts_seek_task_sources_for_both_project_and_workspace(self):
+        task = self.direct()
+        for project in ("a", "b"):
+            self.write("capture", "note-" + project, project=project, text="Follow up", source="entry:" + task)
+        for scope, expected in (("a", 1), ("c", 0), (None, 2)):
+            with self.subTest(scope=scope):
+                [card] = self.items("tasks", "a")
+                queries = []
+                self.conn.set_trace_callback(queries.append)
+                try:
+                    project_page.annotate(self.conn, [card], scope)
+                finally:
+                    self.conn.set_trace_callback(None)
+                self.assertEqual(card["thought_count"], expected)
+                [query] = queries
+                plan = [row["detail"] for row in self.conn.execute("EXPLAIN QUERY PLAN " + query)]
+                self.assertTrue(any("SEARCH" in step and graph.TRACKER_SOURCE_INDEX in step for step in plan), plan)
 
     def test_plan_preserves_the_entry_and_legacy_status(self):
         task = self.shared(work_state="planned")

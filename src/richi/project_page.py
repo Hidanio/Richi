@@ -9,12 +9,12 @@ KINDS = memory.KINDS | {"concept", "tool"}
 # project through documented use in a confirmed entry as well as direct use.
 _CATALOG = """
     SELECT 'materials' AS category, 'entry:' || e.id AS ref, e.title, e.summary,
-           e.kind, e.knowledge_state, e.updated_at
+           e.kind, e.knowledge_state, e.updated_at, e.work_state
     FROM entry_projects p JOIN entries e ON e.id = p.entry_id
     WHERE p.project_id = :project
     UNION ALL
     SELECT CASE e.kind WHEN 'concept' THEN 'concepts' ELSE 'tools' END,
-           'entity:' || e.id, e.title, e.summary, e.kind, e.knowledge_state, e.updated_at
+           'entity:' || e.id, e.title, e.summary, e.kind, e.knowledge_state, e.updated_at, NULL
     FROM entities e WHERE
         (e.kind = 'concept' AND EXISTS (
             SELECT 1 FROM graph_edges g WHERE g.from_ref = 'entity:' || e.id
@@ -49,11 +49,17 @@ def read(conn, project, view="overview", category="all", kind="", hypothesis="0"
     source = " FROM (" + _CATALOG + ") WHERE " + " AND ".join(filters)
     counts = dict.fromkeys(CATEGORIES, 0)
     counts.update(dict(conn.execute("SELECT category, count(*)" + source + " GROUP BY category", params)))
-    rows = conn.execute("SELECT ref, title, kind, knowledge_state, substr(summary, 1, 240) AS summary"
+    rows = conn.execute("SELECT ref, title, kind, knowledge_state, work_state, substr(summary, 1, 240) AS summary"
                         + source + " ORDER BY updated_at DESC, ref LIMIT :limit OFFSET :offset", params)
     result = dict(tracker._page([dict(row) for row in rows], limit, offset), project_card=meta, counts=counts)
+    version = conn.execute("PRAGMA user_version").fetchone()[0]
+    visible_tasks = {row["ref"][6:]: row for row in result["items"] if row["kind"] == "task"}
+    if version >= 5 and visible_tasks:
+        marks = ",".join("?" for _ in visible_tasks)
+        for task_id, stage in conn.execute(
+                "SELECT task_id, stage FROM tracker_board WHERE task_id IN (" + marks + ")", tuple(visible_tasks)):
+            visible_tasks[task_id]["board_stage"] = stage
     if view == "overview":
-        version = conn.execute("PRAGMA user_version").fetchone()[0]
         if version >= 4:
             tracker._require_schema(conn, board=version >= 5)
             board_join = "LEFT JOIN tracker_board b ON b.task_id = i.entry_id" if version >= 5 else ""
@@ -76,9 +82,11 @@ def annotate(conn, items, project=None):
     refs = ["entry:" + item["id"] for item in items if item["role"] == "task"]
     if refs:
         marks = ",".join("?" for _ in refs)
-        counts = dict(conn.execute("SELECT source_ref, count(*) FROM tracker_items WHERE role='todo'"
-                                   " AND source_ref IN (" + marks + ") AND (? IS NULL OR project_id=?)"
-                                   " GROUP BY source_ref", (*refs, project, project)))
+        sql = "SELECT source_ref, count(*) FROM tracker_items WHERE role='todo' AND source_ref IN (" + marks + ")"
+        if project is not None:
+            sql += " AND project_id=?"
+            refs.append(project)
+        counts = dict(conn.execute(sql + " GROUP BY source_ref", refs))
         for item in items:
             item["thought_count"] = counts.get("entry:" + item["id"], 0)
     sources = {r["source_ref"][6:] for r in items if (r.get("source_ref") or "").startswith("entry:")}

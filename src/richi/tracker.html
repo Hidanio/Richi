@@ -72,7 +72,7 @@ nav{border-bottom:1px solid var(--line);gap:4px;align-items:stretch}nav button{d
 <nav aria-label="Tracker" id="views"></nav>
 <div class="controls" id="list-controls">
   <div class="field project-filter"><label id="project-label-filter" for="project" data-t="project">Проект</label><div class="choice"><button type="button" id="project"></button></div></div>
-  <label class="field expand"><span data-t="search">Поиск по выбранному списку</span><input type="search" id="query" maxlength="500"></label>
+  <label class="field expand"><span id="search-label">Поиск по бэклогу</span><input type="search" id="query" maxlength="500"></label>
   <button type="button" id="reload" data-t="refresh">Обновить</button>
   <div id="knowledge-controls" hidden>
     <div id="categories" role="group" aria-label="Категория">
@@ -92,7 +92,7 @@ nav{border-bottom:1px solid var(--line);gap:4px;align-items:stretch}nav button{d
   <details id="source-details"><summary data-t="optionalSource">Источник (необязательно)</summary><label class="field"><span data-t="source">ID узла или ссылка</span><input id="source" maxlength="2048" placeholder="entry:task:… / https://…"></label></details>
 </form>
 <div class="actions"><button type="button" id="add" class="primary" data-t="addTask" hidden>Добавить задачу</button></div>
-<p id="readonly" class="muted" hidden></p><p id="feedback" role="status" aria-live="polite"></p>
+<p id="readonly" class="muted" role="status" hidden></p><p id="feedback" role="status" aria-live="polite"></p>
 <div id="pending" class="box" hidden><span id="pending-text"></span><button type="button" id="retry" data-t="retry">Повторить запрос</button></div>
 <details class="directory" id="agent-directory" hidden><summary data-t="relatedAgents">Агенты рабочего пространства</summary><div id="directory-list"></div></details>
 <div class="results"><section id="items" aria-live="polite" aria-busy="true"></section></div>
@@ -115,6 +115,8 @@ nav{border-bottom:1px solid var(--line);gap:4px;align-items:stretch}nav button{d
 <script>
 'use strict';
 const words={
+  staleRead:['Связь прервана. Показаны данные на {time}. Изменения станут доступны после обновления.','Connection interrupted. Showing data from {time}. Changes will be available after refresh.'],
+  retryingRead:['Попробуем обновить автоматически.','Will retry automatically.'],
   finishedBy:['Завершил','Finished by'],recovery_required:['Требует восстановления','Needs recovery'],
   directoryOpen:['Управление агентами','Manage agents'],configured:['Подключён','Connected'],not_configured:['Интеграция не настроена','Integration not configured'],repair_required:['Требует восстановления','Needs repair'],detected:['Обнаружен','Detected'],registered:['Зарегистрирован','Registered'],partialDirectory:['Данные об интеграциях получены частично.','Integration information is incomplete.'],noAgents:['Агенты пока не обнаружены.','No agents detected yet.'],totalObjects:['объектов','objects'],evidence:['Источник проекта','Project source'],generalThought:['Общая мысль проекта','Project thought'],queueTitle:['Бэклог проекта','Project backlog'],queueAll:['Бэклог рабочего пространства','Workspace backlog'],humanOwner:['Вы (локально)','You (local)'],
   filterCategory:['Категория','Category'],
@@ -122,7 +124,10 @@ const words={
   materials:['Материалы','Materials'],concepts:['Понятия','Concepts'],tools:['Инструменты','Tools'],anyCategory:['Все','All'],anyType:['Все типы','All types'],onlyHyp:['Только гипотезы','Hypotheses only'],composition:['Состав проекта','Project contents'],recent:['Материалы проекта','Project materials'],workProject:['Работа проекта','Project work'],viewAll:['Весь бэклог','Full backlog'],selectedWork:['Задачи на отбор','Backlog queue'],noQueue:['Нет задач, ожидающих планирования.','No tasks awaiting planning.'],
   knowledgeSearch:['Поиск по знаниям проекта','Search project knowledge'],projectMap:['Карта проекта','Project map'],allLibrary:['Энциклопедия пространства','Workspace encyclopedia'],byKind:['Тип материала','Material type'],found:['Найдено','Matches'],originNotes:['Мысли по ходу задачи','Thoughts from this task'],allNotes:['Все мысли по задаче','All thoughts from task'],openTodo:['Открыть в To-do','Open to-do'],newWork:['Созданная или связанная задача','Created or linked task'],fromSource:['Источник мысли','Thought origin'],projectInfo:['Сведения о проекте','Project details'],verified:['Проверено','Verified'],relatedAgents:['Агенты рабочего пространства','Workspace agents'],task:['Задача','Task'],experiment:['Эксперимент','Experiment'],investigation:['Исследование','Investigation'],procedure:['Процедура','Procedure'],fact:['Факт','Fact'],decision:['Решение','Decision'],note:['Заметка','Note'],concept:['Понятие','Concept'],tool:['Инструмент','Tool'],
   map:['← Карта знаний','← Knowledge map'],project:['Проект','Project'],allProjects:['Все проекты','All projects'],choose:['Выберите проект','Choose a project'],
-  search:['Поиск по выбранному списку','Search this list'],boardSearch:['Поиск по доске','Search the board'],refresh:['Обновить','Refresh'],work:['Бэклог','Backlog'],todos:['To-do','To-do'],
+  thoughtsSearch:['Поиск по мыслям','Search thoughts'],deferredSearch:['Поиск по отложенным мыслям','Search deferred thoughts'],
+  promotedSearch:['Поиск по оформленным мыслям','Search promoted thoughts'],backlogSearch:['Поиск по бэклогу','Search the backlog'],
+  tasksSearch:['Поиск по задачам','Search tasks'],workSearch:['Поиск по мыслям и задачам','Search thoughts and tasks'],
+  boardSearch:['Поиск по доске','Search the board'],refresh:['Обновить','Refresh'],work:['Бэклог','Backlog'],todos:['To-do','To-do'],
   deferred:['Отложенные','Deferred'],promoted:['Оформленные','Promoted'],backlog:['Бэклог','Backlog'],all:['Все записи трекера','All tracker items'],tasks:['Задачи проекта','Project tasks'],
   idea:['Новая мысль','New idea'],saveIdea:['Записать','Capture'],optionalSource:['Источник (необязательно)','Source (optional)'],source:['ID узла или ссылка','Node ID or link'],
   addTask:['Добавить задачу','Add task'],taskTitle:['Название задачи','Task title'],outcome:['Ожидаемый результат','Expected outcome'],
@@ -180,8 +185,14 @@ const isProjectView=()=>Boolean(project)&&projectViews.includes(view);
 if(![...viewNames,'tasks',...projectViews].includes(view)||(!project&&projectViews.includes(view)))view='backlog';
 let sourceFilter=params.get('source_ref')||'',category=params.get('category')||'all',kind=params.get('kind')||'',hyp=params.get('hypothesis')==='1';
 const catalogKinds={materials:['task','decision','fact','note','investigation','experiment','procedure'],concepts:['concept'],tools:['tool']};
-let offset=0,data=null,editing=false,busy=false,pending=null,pendingKey=null,activeItem=null,readNumber=0,lookupNumber=0,searchTimer,lookupTimer;
-let columnOffsets={},transitionIntent=null,reading=false;
+function pageOffset(params,key){
+  const raw=params.get(key),value=Number(raw);
+  return /^\d+$/.test(raw)&&Number.isSafeInteger(value)?value:0;
+}
+function boardOffsets(params){return Object.fromEntries(stages.map(stage=>[stage,pageOffset(params,stage+'_offset')]));}
+let offset=pageOffset(params,'offset'),data=null,editing=false,busy=false,pending=null,pendingKey=null,activeItem=null,readNumber=0,lookupNumber=0,searchTimer,lookupTimer;
+let columnOffsets=boardOffsets(params),transitionIntent=null,reading=false;
+let readTarget='',lastReadAt=null,staleRead=false,pollRead=false;
 const headers=()=>({'X-Richi-Map-Secret':stored('richi-map-edit-secret')||''});
 $('query').value=params.get('query')||'';
 $('source').value=params.get('source')||'';$('source-details').open=Boolean($('source').value);
@@ -204,6 +215,9 @@ function setUrl(push=false){
   if(originTask)url.searchParams.set('task_id',originTask);
   if(cardRef)url.searchParams.set('ref',cardRef);
   if(sourceFilter)url.searchParams.set('source_ref',sourceFilter);
+  if(view==='board'){
+    for(const stage of stages)if(columnOffsets[stage])url.searchParams.set(stage+'_offset',columnOffsets[stage]);
+  }else if(view!=='overview'&&offset)url.searchParams.set('offset',offset);
   if(view==='knowledge'){
     if(category!=='all')url.searchParams.set('category',category);
     if(kind)url.searchParams.set('kind',kind);
@@ -221,7 +235,9 @@ function projectOptions(select,first,selected){
 }
 function controls(){
   $('list-controls').hidden=Boolean(cardRef);$('views').hidden=Boolean(cardRef);
-  document.querySelector('[data-t="search"]').textContent=t(view==='knowledge'?'knowledgeSearch':view==='board'?'boardSearch':'search');
+  const searchLabels={knowledge:'knowledgeSearch',board:'boardSearch',backlog:'backlogSearch',todos:'thoughtsSearch',
+    promoted:'promotedSearch',deferred:'deferredSearch',tasks:'tasksSearch',all:'workSearch'};
+  $('search-label').textContent=t(sourceFilter?'thoughtsSearch':searchLabels[view]||'workSearch');
   $('query').parentElement.hidden=view==='overview';
   $('knowledge-controls').hidden=view!=='knowledge'||Boolean(cardRef);
   if(!$('knowledge-controls').hidden)knowledgeControls();
@@ -229,7 +245,7 @@ function controls(){
   if(data?.projects)knownProjects=data.projects;
   const choices=knownProjects.map(p=>[p.id,p.name||p.id]);
   if(project&&!choices.some(([id])=>id===project))choices.push([project,project]);
-  projectPicker.update([['',t('allProjects')],...choices],project);
+  projectPicker.update(isProjectView()?choices:[['',t('allProjects')],...choices],project);
   const captureTarget=project||$('capture-project').value||(data?.projects?.length===1?data.projects[0].id:'');
   projectOptions($('capture-project'),t('choose'),captureTarget);
   $('capture-target').hidden=Boolean(project);$('capture-project').required=!project;
@@ -258,7 +274,9 @@ function controls(){
   const map=document.querySelector('header a');map.href=project&&cardRef?mapUrl():'/#map';map.textContent=t(project&&cardRef?'projectMap':'map');
   document.title=[...new Set([$('heading').textContent,view==='overview'?'':$('project-label').textContent,'Richi'].filter(Boolean))].join(' · ');
   $('workspace').textContent=data?.workspace||'';$('capture').hidden=Boolean(cardRef)||!editing||view!=='todos';
-  $('add').hidden=Boolean(cardRef)||!editing||view!=='backlog';$('readonly').hidden=!data||editing||(!cardRef&&view==='knowledge');
+  $('add').hidden=Boolean(cardRef)||!editing||view!=='backlog';
+  $('readonly').textContent=staleRead?t('staleRead').replace('{time}',lastReadAt.toLocaleString(language))+' '+t('retryingRead'):t('readonly');
+  $('readonly').hidden=!data||editing||(!cardRef&&view==='knowledge');
   $('pending').hidden=!pending;$('retry').disabled=busy||!editing;
   if(pending)$('pending-text').textContent=t('unknown')+' '+[t(pending.action),pending.project,pending.task_id||pending.todo_id||pending.text].filter(Boolean).join(' · ');
   $('capture').inert=busy||Boolean(pending);$('add').disabled=busy||Boolean(pending);
@@ -392,7 +410,10 @@ function knowledgeList(items){
   for(const item of items){
     const a=link('',cardUrl(item.ref),'knowledge-row');
     const mark=node('span',undefined,'material-icon'),copy=node('span',undefined,'row-copy');
-    mark.append(icon(item.kind==='concept'?'knowledge':item.kind));copy.append(node('strong',item.title),node('small',t(item.kind)+' · '+t(item.knowledge_state)));
+    mark.append(icon(item.kind==='concept'?'knowledge':item.kind));
+    const stage=item.kind==='task'&&(item.board_stage||item.work_state);
+    const details=[t(item.kind),stage&&t(stage),t(item.knowledge_state)].filter(Boolean);
+    copy.append(node('strong',item.title),node('small',details.join(' · ')));
     a.append(mark,copy,node('span','›','chevron'));list.append(a);
   }
   if(!items.length)list.append(node('p',t('empty'),'empty'));return list;
@@ -473,6 +494,7 @@ function openTransition(intent,item){
 }
 function renderDetail(){
   const record=data.card,el=node('article',undefined,'card');
+  el.dataset.itemRef=record.id;
   el.append(node('h2',record.title),node('div',[record.id,...record.project_ids,t(record.knowledge_state)].join(' · '),'meta'));
   if(record.summary)el.append(node('p',record.summary,'summary'));
   const sources=new Map((record.sources||[]).filter(s=>s.reference).map(s=>[s.reference,s.label]));
@@ -532,7 +554,7 @@ function renderDetail(){
     el.append(node('h3',t('history')),changes);
     if(data.history.has_more)el.append(node('p',t('moreHistory'),'meta'));
   }
-  actions.append(button(t('toList'),()=>switchView(view,project,$('query').value,originTask)));
+  actions.append(button(t('toList'),backToList));
   el.append(actions);return el;
 }
 function thoughtSource(item){
@@ -546,6 +568,7 @@ function thoughtSource(item){
 }
 function card(item){
   const el=node('article',undefined,'card');
+  el.dataset.itemRef='entry:'+item.id;
   const name=(data?.projects||[]).find(p=>p.id===item.project)?.name||item.project;
   const status=item.role==='todo'?t(item.state):item.work_state?t('engineering')+' · '+t(item.work_state):!item.board_stage&&item.state==='backlog'?t('idle'):'';
   const title=node('h3');title.append(cardLink('entry:'+item.id,item.title));
@@ -577,7 +600,7 @@ function boardColumn(stage,page){
   for(const item of page.items)col.append(card(item));
   if(!page.items.length)col.append(node('p',$('query').value?t('unmatched'):t('chooseStage'),'board-empty'));
   const pager=node('footer'),current=columnOffsets[stage]||0;
-  function move(value){columnOffsets[stage]=value;load();}
+  function move(value){columnOffsets[stage]=value;setUrl(true);load();}
   if(current)pager.append(button(t('prev'),()=>move(Math.max(0,current-pageSize))));
   if(page.has_more)pager.append(button(t('next'),()=>move(page.next_offset)));
   if(pager.children.length)col.append(pager);return col;
@@ -602,6 +625,7 @@ function draw(){
     queue.append(head);
     for(const item of data.queue.items){
       const row=node('div',undefined,'queue-row'),copy=node('div'),actions=node('div',undefined,'actions');
+      row.dataset.itemRef='entry:'+item.id;
       copy.append(cardLink('entry:'+item.id,item.title));
       if(item.summary!==item.title)copy.append(node('small',item.summary));
       boardActions(actions,item,item.project);row.append(copy,actions);queue.append(row);
@@ -613,18 +637,45 @@ function draw(){
   else list.append(node('p',$('query').value?t('unmatched'):t('empty'),'empty'));
 }
 function switchView(nextView,nextProject,query,taskId=''){
-  if(nextView!==view||nextProject!==project){sourceFilter='';category='all';kind='';hyp=false;}
+  if(nextView!==view||nextProject!==project)sourceFilter='';
+  if(nextView!==view){category='all';kind='';hyp=false;}
   view=projectViews.includes(nextView)&&!nextProject?'backlog':nextView;project=nextProject;
   if(nextView!=='todos'||(params.get('project')||'')!==nextProject){params.delete('source');$('source').value='';$('source-details').open=false;}
   cardRef='';originTask=taskId;$('query').value=query;offset=0;columnOffsets={};setUrl(true);load();
+}
+function backToList(){cardRef='';setUrl(true);load();}
+function drawRead(quiet){
+  const active=document.activeElement,region=quiet&&active?.closest('#items,#views');
+  if(!region){draw();return;}
+  const oldItem=active.closest('[data-item-ref]'),oldColumn=active.closest('[data-stage]');
+  draw();
+  if(active.isConnected)return;
+  const column=oldColumn&&Array.from(region.querySelectorAll('[data-stage]')).find(el=>el.dataset.stage===oldColumn.dataset.stage);
+  const item=oldItem&&Array.from(region.querySelectorAll('[data-item-ref]')).find(el=>el.dataset.itemRef===oldItem.dataset.itemRef);
+  const scope=oldItem?item:column||region;
+  // Only restore the same action or link in the same card. An agent may have taken it meanwhile.
+  const candidates=scope?Array.from(scope.querySelectorAll('a[href],button:enabled')).filter(el=>
+    el.tagName===active.tagName&&el.className===active.className&&(el.tagName==='A'?el.href===active.href:el.textContent===active.textContent)
+    &&!el.closest('[hidden],[inert]')&&(oldItem||!el.closest('[data-item-ref]'))):[];
+  if(candidates.length===1){candidates[0].focus();return;}
+  const target=item?.querySelector('h3 a,h2,a[href]')||column?.querySelector('h2')||$('heading');
+  if(!target.matches('a[href]'))target.tabIndex=-1;
+  target.focus();
 }
 async function jsonRequest(url,options={}){
   const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),20000);
   try{
     const response=await fetch(url,{...options,cache:'no-store',signal:controller.signal});
-    const payload=await response.json();
-    if(!response.ok){const error=new Error(payload.error||'HTTP '+response.status);error.http=response.status;error.code=payload.code;error.migrationCommand=payload.migration_command;error.owner=payload.owner;error.stage=payload.board_stage;throw error;}
+    const payload=await response.json().catch(error=>{if(response.ok)throw error;return null;});
+    if(!response.ok){
+      const error=new Error(payload?.error||'HTTP '+response.status);
+      error.http=response.status;error.code=payload?.code;error.migrationCommand=payload?.migration_command;
+      error.owner=payload?.owner;error.stage=payload?.board_stage;throw error;
+    }
     return payload;
+  }catch(error){
+    error.transient=error.name==='TypeError'||error.name==='AbortError'||error.http===408||error.http===429||error.http>=500;
+    throw error;
   }finally{clearTimeout(timer);}
 }
 async function load(quiet=false){
@@ -633,7 +684,9 @@ async function load(quiet=false){
   const number=++readNumber,query=new URLSearchParams({view,limit:'25',offset:String(offset)});
   if(project)query.set('project',project);if($('query').value.trim())query.set('query',$('query').value.trim());
   if(originTask&&view==='promoted')query.set('task_id',originTask);
-  if(!quiet){data=null;editing=false;draw();$('items').setAttribute('aria-busy','true');$('items').textContent=t('loading');}
+  const live=Boolean(cardRef)||view==='board';
+  // A background response must not interrupt a newly opened editor or an ongoing write.
+  const obsolete=()=>number!==readNumber||quiet&&(busy||$('dialog').open||$('transition').open);
   try{
     const cardQuery=new URLSearchParams({ref:cardRef}),thought=new URL(location.href).searchParams.get('thought');
     if(cardRef&&thought)cardQuery.set('thought',thought);if(project)cardQuery.set('project',project);
@@ -649,21 +702,34 @@ async function load(quiet=false){
       for(const stage of stages)if(columnOffsets[stage])query.set(stage+'_offset',String(columnOffsets[stage]));
       endpoint='/api/tracker/board?'+query;
     }
-    const result=await jsonRequest(endpoint,{headers:headers()});if(number!==readNumber)return;
-    if((cardRef?!result.card:view==='board'?!stages.every(s=>Array.isArray(result.columns?.[s]?.items)):!Array.isArray(result.items))||!Array.isArray(result.projects))throw Error(t('failed'));
-    if(quiet&&JSON.stringify(result)===JSON.stringify(data))return;
+    const changedTarget=endpoint!==readTarget;
+    if(!live||changedTarget){
+      readTarget=endpoint;data=null;editing=false;lastReadAt=null;staleRead=false;pollRead=false;
+    }
+    if(!data&&(!quiet||changedTarget)){draw();$('items').textContent=t('loading');}
+    if(!quiet)$('items').setAttribute('aria-busy','true');
+    const result=await jsonRequest(endpoint,{headers:headers()});if(obsolete())return;
+    if(!Array.isArray(result?.projects)||(cardRef?!result.card:view==='board'?!stages.every(s=>Array.isArray(result.columns?.[s]?.items)):!Array.isArray(result.items)))throw Error(t('failed'));
+    pollRead=cardRef?result.card.kind==='task':view==='board';lastReadAt=new Date();
+    if(quiet&&!staleRead&&JSON.stringify(result)===JSON.stringify(data))return;
+    staleRead=false;
     data=result;editing=result.editing===true;
     const key='richi-tracker-pending:'+result.store_id;
     if(key!==pendingKey){pendingKey=key;try{pending=JSON.parse(stored(key))||null;}catch{pending=null;}}
-    if(data.items&&offset&&!data.items.length){offset=0;return load();}
+    if(data.items&&offset&&!data.items.length){offset=0;setUrl();return load();}
     if(data.columns&&stages.some(s=>columnOffsets[s]&&!data.columns[s].items.length)){
       for(const s of stages)if(!data.columns[s].items.length)columnOffsets[s]=0;
-      return load();
+      setUrl();return load();
     }
-    draw();
-  }catch(error){if(number!==readNumber)return;data=null;editing=false;draw();$('items').textContent=error.code==='migration_required'?t('oldStore'):t('failed')+' '+error.message;
+    drawRead(quiet);
+  }catch(error){
+    if(obsolete())return;
+    pollRead=live&&error.transient===true;editing=false;
+    if(pollRead&&data){if(!staleRead){staleRead=true;drawRead(quiet);}return;}
+    data=null;lastReadAt=null;staleRead=false;drawRead(quiet);
+    $('items').textContent=error.code==='migration_required'?t('oldStore'):t('failed')+' '+error.message+(pollRead?' '+t('retryingRead'):'');
     if(error.code==='migration_required'&&error.migrationCommand){const line=node('p');line.append(node('code',error.migrationCommand));$('items').append(line);}
-    if(cardRef)$('items').append(node('br'),button(t('toList'),()=>switchView(view,project,$('query').value,originTask)));}
+    if(cardRef)$('items').append(node('br'),button(t('toList'),backToList));}
   finally{if(number===readNumber){reading=false;$('items').setAttribute('aria-busy','false');}}
 }
 function setPending(value){pending=value;if(pendingKey)persist(pendingKey,value?JSON.stringify(value):null);}
@@ -690,7 +756,10 @@ async function submitIntent(values,replay=false){
     if(result.status==='already_promoted'){
       message(t('reused')+' ');$('feedback').append(cardLink('entry:'+result.task_id,t('taskLink')));
       if(cmd.outcome)$('feedback').append(node('span',' · '+t('draft')+' · '+cmd.outcome,'preserve'));
-    }else message(t(replay?'staleAck':'saved')+' · '+result.id);
+    }else{
+      message(t(replay?'staleAck':'saved')+' · '+result.id);
+      if(action==='plan')$('feedback').append(' · ',link(t('taskLink'),pageUrl('board',{ref:'entry:'+result.task_id},result.project)));
+    }
   }catch(error){
     const uncertain=!error.http||error.http>=500;
     if(!uncertain&&!(replay&&error.code==='not_editing'))setPending(null);
@@ -743,16 +812,17 @@ $('lookup-query').oninput=()=>{++lookupNumber;clearTimeout(lookupTimer);lookupTi
 $('retry').onclick=()=>{if(pending)submitIntent(pending,true);};$('reload').onclick=()=>load();
 $('lang').onclick=()=>{language=language==='ru'?'en':'ru';persist('tracker-lang',language);localize();if(agentsPayload)drawAgents();if(data)draw();else load();};
 $('query').oninput=()=>{clearTimeout(searchTimer);++readNumber;offset=0;columnOffsets={};setUrl();searchTimer=setTimeout(load,180);};
-$('previous').onclick=()=>{offset=Math.max(0,offset-25);load();};$('next').onclick=()=>{offset=data.next_offset;load();};
+$('previous').onclick=()=>{offset=Math.max(0,offset-25);setUrl(true);load();};$('next').onclick=()=>{offset=data.next_offset;setUrl(true);load();};
 window.addEventListener('popstate',()=>{
   const url=new URL(location.href);project=url.searchParams.get('project')||'';
   const source=url.searchParams.get('source')||'';if(source)params.set('source',source);else params.delete('source');
   $('source').value=source;$('source-details').open=Boolean(source);
   view=url.searchParams.get('view')||initialView();$('query').value=url.searchParams.get('query')||'';
   sourceFilter=url.searchParams.get('source_ref')||'';category=url.searchParams.get('category')||'all';kind=url.searchParams.get('kind')||'';hyp=url.searchParams.get('hypothesis')==='1';
-  cardRef=url.searchParams.get('ref')||'';originTask=url.searchParams.get('task_id')||'';offset=0;columnOffsets={};load();
+  cardRef=url.searchParams.get('ref')||'';originTask=url.searchParams.get('task_id')||'';
+  offset=pageOffset(url.searchParams,'offset');columnOffsets=boardOffsets(url.searchParams);load();
 });
-function refreshBoard(){if(!document.hidden&&(view==='board'||data?.card?.kind==='task'))load(true);}
+function refreshBoard(){if(!document.hidden&&pollRead)return load(true);}
 window.addEventListener('focus',refreshBoard);document.addEventListener('visibilitychange',refreshBoard);setInterval(refreshBoard,5000);
 localize();load().then(()=>{if(location.hash==='#capture'&&!$('capture').hidden)$('idea').focus();});
 </script>
