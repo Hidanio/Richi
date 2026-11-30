@@ -1,6 +1,7 @@
 """Exercise the installed launcher across real chat bindings, a worktree and the HTTP map."""
 
 import json
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import subprocess
 import sys
@@ -151,6 +152,38 @@ class InstalledArtifactTests(unittest.TestCase):
                 "--title",
                 "Bench",
             )
+
+            # Two independent launcher processes race for the same head.
+            def advance(key):
+                arguments = [
+                    *scope,
+                    "put",
+                    "-",
+                    "--name",
+                    "report.md",
+                    "--id",
+                    "report",
+                    "--base",
+                    report["version_uid"],
+                    "--request-id",
+                    key,
+                ]
+                child = dict(env, CODEX_THREAD_ID="agent-b")
+                proc = subprocess.run(
+                    [sys.executable, "-I", "-m", "richi", *map(str, arguments)],
+                    input=b"next report",
+                    env=child,
+                    cwd=root,
+                    capture_output=True,
+                    timeout=30,
+                )
+                payload = json.loads(proc.stdout if proc.returncode == 0 else proc.stderr)
+                return payload.get("status") or payload["code"]
+
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                self.assertEqual(
+                    sorted(pool.map(advance, ("race1", "race2"))), ["created", "version_conflict"]
+                )
             command("use", "beta")
             found = command(*scope, "list", "--task", "task:compare", "--type", "report", chat="agent-b")
             self.assertEqual(found["rows"][0]["matched_version_uri"], report["version_uri"])

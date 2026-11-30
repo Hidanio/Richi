@@ -568,7 +568,7 @@ def automatic(source, candidate, home):
     home.stop_map()
 
 
-def legacy_skill_collision(candidate, home):
+def legacy_skill_collision(source, candidate, home):
     """An actual frozen updater can activate two skills named richi in Codex."""
     cursor = "cursor" in home.offered_agents()
     if cursor:
@@ -593,8 +593,14 @@ def legacy_skill_collision(candidate, home):
     notices = home.json("--chat", CHAT, "chat", "current")["skill_conflicts"]
     assert {item["agent"] for item in notices} == ({"codex", "cursor"} if cursor else {"codex"}), notices
     assert all(item["conflicting_paths"] == [str(foreign)] and "preview_command" not in item for item in notices)
-    home.cli("update", "rollback")
-    assert b"\nname: project-memory\n" in managed.read_bytes()
+    if rollback_allowed(source, candidate):
+        home.cli("update", "rollback")
+        assert managed.read_bytes() == source.skill
+    else:
+        refused = home.cli("update", "rollback", ok=False)
+        assert "drops database schema support" in refused.stderr, refused.stderr
+        assert home.version() == "Richi " + candidate.version
+        assert managed.read_bytes() == candidate.skill
     assert (foreign / "SKILL.md").read_bytes() == local_skill
 
 
@@ -639,8 +645,11 @@ def main(argv=None):
                  for tag in selected]
         legacy = [sources[tag] for tag in selected if b"\nname: project-memory\n" in sources[tag].skill]
         if legacy and b"\nname: richi\n" in candidate.skill:
-            runs.append(("user skill collision from " + legacy[-1].tag, "skill-collision", legacy[-1],
-                         partial(legacy_skill_collision, candidate)))
+            # Exercise both outcomes when the release adds a database schema.
+            collision_sources = {rollback_allowed(source, candidate): source for source in legacy}
+            for source in collision_sources.values():
+                runs.append(("user skill collision from " + source.tag, "skill-collision-" + source.tag, source,
+                             partial(legacy_skill_collision, source, candidate)))
         if not args.only and len(tags) > 1:
             runs.append(("chain " + " -> ".join(tags + ["v" + candidate.version]), "chain", sources[tags[0]],
                          partial(chain, [sources[tag] for tag in tags], candidate)))

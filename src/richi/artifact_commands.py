@@ -361,6 +361,10 @@ def run(settings, args, api):
                 if args.action == "export":
                     return export(catalog, args, blocked)
                 return verify(catalog, args)
+    except api.MemoryError as exc:
+        if exc.code:
+            raise
+        raise ArtifactError("invalid_reference", str(exc)) from exc
     except FileNotFoundError as exc:
         if args.action in ("cat", "export"):
             raise ArtifactError("integrity_error", "Published object is missing") from exc

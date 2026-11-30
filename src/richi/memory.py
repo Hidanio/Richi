@@ -1003,6 +1003,12 @@ def _run_store(args, cli, settings):
     from . import artifact_workspace, rules
     database = settings.database
     new_file = not database.exists()
+    if args.command == "init" and new_file:
+        _, registered = artifact_workspace.entry(settings, artifact_workspace.registry())
+        if registered:
+            raise artifact_workspace.ArtifactError(
+                "restore_conflict", "The registered database is missing; restore its artifact bundle"
+            )
     source_attach = args.command == "sources" and getattr(args, "action", None) == "attach"
     adding_project = args.command == "project" and args.action == "add"
     scanning = args.command == "project" and args.action == "scan"

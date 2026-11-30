@@ -290,9 +290,7 @@ class Catalog:
             raise ArtifactError(
                 "invalid_reference", "Use a repository project and its full hexadecimal commit ID together"
             )
-        if args.repo_project:
-            self.api.require_project(self.conn, args.repo_project)
-        if args.entry_path:
+        if args.entry_path is not None:
             objects.relative(args.entry_path)
         entity = "artifact:" + args.id
         saved = self.publication(args.request_id)
@@ -319,8 +317,6 @@ class Catalog:
         memberships = projects(self.conn, entity)
         if saved is None and memberships and project not in memberships:
             raise ArtifactError("project_mismatch", "First link this artifact to the publication project")
-        if args.task:
-            require_task(self.conn, args.task, project)
         uses = set()
         for source, uri in args.uses:
             target, uid, path = objects.parse(uri, self.uid)
@@ -376,6 +372,10 @@ class Catalog:
                             "request_conflict", "Request key already identifies different input"
                         )
                     return existing
+                if args.task:
+                    require_task(self.conn, args.task, project)
+                if args.repo_project:
+                    self.api.require_project(self.conn, args.repo_project)
                 head = self.conn.execute(
                     """SELECT v.version_uid,e.title,c.artifact_type FROM artifact_versions v
                     JOIN entities e ON e.id=v.entity_id JOIN artifact_catalog c USING(entity_id)

@@ -128,6 +128,20 @@ class ArtifactTests(unittest.TestCase):
         )
         self.assertCode("request_conflict", self.publish)
         self.assertCode(
+            "request_conflict",
+            self.art,
+            "put",
+            self.source,
+            "--id",
+            "bench",
+            "--base",
+            "0",
+            "--request-id",
+            "run1",
+            "--task",
+            "task:missing",
+        )
+        self.assertCode(
             "version_conflict",
             self.art,
             "put",
@@ -737,3 +751,256 @@ with patch.object(target,method,stop):
         )
         self.assertCode("workspace_mismatch", self.sqlwrite, "entry", note)
         self.assertCode("workspace_mismatch", self.art, "cat", file["uri"])
+
+    def test_projected_task_roles_are_scoped_and_open_the_matching_versions(self):
+        v1 = self.publish()
+        membership = dict(
+            id="task:compare",
+            kind="task",
+            title="Renamed task",
+            summary="Two projects",
+            project_ids=["search", "other"],
+            knowledge_state="confirmed",
+        )
+        self.sqlwrite("entry", membership)
+        self.sqlwrite("entry", dict(membership, id="task:new"))
+        v2 = self.art(
+            "put",
+            self.source,
+            "--id",
+            "bench",
+            "--base",
+            v1["version_uid"],
+            "--request-id",
+            "two",
+            "--task",
+            "task:new",
+            "--project",
+            "search",
+        )
+        self.art("link", "bench", "--project", "other")
+        late = ["link", v1["version_uri"], "--project", "other", "--task", "task:compare", "--role", "used"]
+        self.assertEqual(self.art(*late)["status"], "created")
+        self.assertEqual(self.art(*late)["status"], "existing")
+        v3 = self.art(
+            "put",
+            self.source,
+            "--id",
+            "bench",
+            "--base",
+            v2["version_uid"],
+            "--request-id",
+            "three",
+            "--task",
+            "task:compare",
+            "--project",
+            "search",
+        )
+        matched = self.art("list", "--project", "search", "--task", "task:compare", "--all-versions")["rows"]
+        self.assertEqual([r["matched_version_uri"] for r in matched], [v1["version_uri"], v3["version_uri"]])
+        self.assertEqual(
+            self.art("list", "--project", "other", "--task", "task:compare", "--role", "used")["rows"][0][
+                "matched_version_uri"
+            ],
+            v1["version_uri"],
+        )
+        self.assertFalse(
+            self.art("list", "--project", "other", "--task", "task:compare", "--role", "produced")["rows"]
+        )
+        self.art(
+            "put",
+            self.metrics,
+            "--id",
+            "outside",
+            "--base",
+            0,
+            "--request-id",
+            "other",
+            "--type",
+            "report",
+            "--title",
+            "Other",
+            "--task",
+            "task:compare",
+            "--project",
+            "other",
+        )
+        neighbors = [
+            "--project-path",
+            self.root / "repo",
+            "graph",
+            "neighbors",
+            "entry:task:compare",
+            "--depth",
+            3,
+        ]
+        full = self.run_cli(*neighbors)
+        compact = self.run_cli(*neighbors, "--view", "compact", "--max-chars", 100000)
+        self.assertNotIn("entity:artifact:outside", {n["id"] for n in full["nodes"]})
+        edges = lambda result: {e["id"] for e in result["edges"] if e["origin"].startswith("artifact_")}
+        self.assertEqual(edges(full), edges(compact))
+        for edge in compact["edges"]:
+            if edge["origin"].startswith("artifact_"):
+                self.assertEqual(edge["project_id"], "search")
+                self.assertTrue(self.run_cli(*edge["read_more"]["args"])["rows"])
+        for change in (dict(kind="note"), dict(project_ids=["other"])):
+            with self.assertRaises(sqlite3.IntegrityError):
+                self.sqlwrite("entry", dict(membership, **change))
+        self.assertEqual(self.run_cli("entry", "get", "task:compare")["project_ids"], ["other", "search"])
+        card = self.run_cli("entity", "get", "artifact:bench")
+        keep = {k: v for k, v in card.items() if k not in ("created_at", "updated_at", "history")}
+        self.sqlwrite("entity", dict(keep, expected_updated_at=card["updated_at"], title="Renamed benchmark"))
+        self.assertEqual(self.art("list", "--id", "bench")["rows"][0]["title"], "Renamed benchmark")
+
+    def test_verify_distinguishes_unavailable_missing_and_orphaned_objects(self):
+        from richi_launcher.config import resolve_settings
+        import errno
+
+        v = self.publish()
+        settings = resolve_settings(db=str(self.db))
+        record = artifact_workspace.registration(settings)
+        root = artifact_workspace.store_root(record)
+        orphan = artifact_objects.blob_path(root, "a" * 64)
+        orphan.parent.mkdir(exist_ok=True)
+        orphan.write_bytes(b"unused")
+        warned = self.art("verify")
+        self.assertEqual(
+            (warned["status"], warned["orphan_count"], warned["orphan_bytes"]), ("warnings", 1, 6)
+        )
+        with artifact_workspace.operation_lock(settings, inventory=True, exclusive=True):
+            self.assertCode("busy", self.art, "verify")
+            self.assertEqual(self.art("verify", v["version_uri"])["status"], "ok")
+        real = artifact_objects.verified
+
+        def unavailable(path, *args, **kwargs):
+            if path.name == v["files"][0]["sha256"]:
+                raise OSError(errno.EIO, "synthetic unreadable media")
+            return real(path, *args, **kwargs)
+
+        with patch.object(artifact_objects, "verified", unavailable):
+            self.assertCode("io_error", self.art, "verify")
+            artifact_objects.blob_path(root, v["files"][1]["sha256"]).unlink()
+            with self.assertRaises(artifact_workspace.ArtifactError) as exc:
+                self.art("verify")
+            self.assertEqual(
+                (
+                    exc.exception.code,
+                    exc.exception.details["io_errors"],
+                    exc.exception.details["missing"],
+                    exc.exception.details["complete"],
+                ),
+                ("integrity_error", 1, 1, False),
+            )
+        self.assertTrue(orphan.exists())
+
+    def test_backup_snapshot_during_publication_and_physical_accounting(self):
+        from richi import artifact_backup
+
+        v1 = self.publish()
+        second = self.art(
+            "put", self.source, "--id", "bench", "--base", v1["version_uid"], "--request-id", "two"
+        )
+        size = sum(x["size_bytes"] for x in v1["files"])
+        self.assertNotEqual(
+            str(self.db.parent), next(iter(artifact_workspace.registry().values()))["data_dir"]
+        )
+        stats = self.run_cli("storage", "stats", "--files")
+        self.assertEqual(stats["artifact_objects"]["logical_bytes"], size * 2)
+        self.assertEqual(stats["files"]["areas"]["artifact_objects"]["bytes"], size)
+        self.metrics.write_bytes(b"new bytes")
+        copy = self.root / "consistent"
+        real = artifact_backup.inventory
+        new = []
+
+        def publish_after_snapshot(conn):
+            new.append(
+                self.art(
+                    "put",
+                    self.source,
+                    "--id",
+                    "bench",
+                    "--base",
+                    second["version_uid"],
+                    "--request-id",
+                    "three",
+                )
+            )
+            return real(conn)
+
+        with patch.object(artifact_backup, "inventory", publish_after_snapshot):
+            self.art("backup", "--output", copy)
+        self.assertEqual(self.art("receipt", "three")["version_uri"], new[0]["version_uri"])
+        manifest = json.loads((copy / "manifest.json").read_bytes())
+        self.assertEqual({x["sha256"] for x in manifest["files"]}, {x["sha256"] for x in v1["files"]})
+        self.lose_db()
+        self.art("restore", copy)
+        self.assertEqual(self.art("receipt", "two")["version_uri"], second["version_uri"])
+        self.assertCode("not_found", self.art, "receipt", "three")
+
+    def test_recovery_sidecars_and_cancellation_preserve_the_attempt(self):
+        from richi_launcher.config import resolve_settings
+
+        self.publish()
+        bundle = self.root / "snapshot"
+        self.art("backup", "--output", bundle)
+        self.lose_db()
+        self.assertCode("restore_conflict", self.run_cli, "init")
+        self.assertFalse(self.db.exists())
+        self.interrupted("before_database", "restore", bundle)
+        settings = resolve_settings(db=str(self.db))
+        journal = artifact_workspace.journal_path(settings)
+        before = journal.read_bytes()
+        attempt = json.loads(before)["attempt_uuid"]
+        self.assertCode("bundle_required", self.art, "restore", "--resume-pending", attempt)
+        for suffix in ("-wal", "-shm", "-journal"):
+            sidecar = Path(str(self.db) + suffix)
+            sidecar.write_bytes(b"keep")
+            for args in ([bundle], ["--abort-pending", attempt], ["--resume-pending", attempt]):
+                self.assertCode("restore_conflict", self.art, "restore", *args)
+                self.assertEqual(sidecar.read_bytes(), b"keep")
+                self.assertEqual(journal.read_bytes(), before)
+            sidecar.unlink()
+        self.assertEqual(self.art("restore", "--abort-pending", attempt)["status"], "aborted")
+
+    def test_disk_full_and_changed_input_keep_the_previous_version(self):
+        import errno
+
+        v = self.publish()
+        self.metrics.write_text("new")
+        command = ["put", self.source, "--id", "bench", "--base", v["version_uid"], "--request-id", "failure"]
+        with patch.object(
+            artifact_objects.Staging, "install", side_effect=OSError(errno.ENOSPC, "synthetic full volume")
+        ):
+            self.assertCode("io_error", self.art, *command)
+        collect = artifact_objects.Staging.collect
+
+        def changing(stage, name, stream):
+            collect(stage, name, stream)
+            if name == self.metrics.name:
+                self.metrics.write_text("changed during collect")
+
+        with patch.object(artifact_objects.Staging, "collect", changing):
+            self.assertCode("input_changed", self.art, *command)
+        self.assertCode("not_found", self.art, "receipt", "failure")
+        self.assertEqual(self.art("cat", v["files"][0]["uri"])["text"], '{"p95_ms":8.4}')
+        self.assertFalse(self.art("verify")["orphan_count"])
+
+    def test_interrupted_registration_retry_keeps_one_uuid(self):
+        db = self.root / "interrupted.sqlite3"
+        real = artifact_workspace.persist
+        captured = []
+
+        def fail_activation(records):
+            record = next(v for v in records.values() if v["database"] == str(db))
+            captured.append(record["uuid"])
+            if record["state"] == "active":
+                raise OSError("synthetic interruption before activation")
+            real(records)
+
+        with patch.object(artifact_workspace, "persist", fail_activation), self.assertRaises(OSError):
+            self.run_cli("init", db=db)
+        self.assertCode("registration_required", lambda: self.run_cli("artifact", "list", db=db))
+        self.run_cli("init", db=db)
+        record = next(v for v in artifact_workspace.registry().values() if v["database"] == str(db))
+        self.assertEqual(set(captured), {record["uuid"]})
+        self.assertEqual(self.run_cli("artifact", "list", db=db)["rows"], [])

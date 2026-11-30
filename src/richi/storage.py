@@ -209,18 +209,18 @@ def _stats(conn, args, api, database):
         try:
             for table in tables:
                 report["counts"][table] = conn.execute("SELECT count(*) FROM " + table).fetchone()[0]
+            if version >= 4:
+                unique = conn.execute(
+                    "SELECT count(*),coalesce(sum(size_bytes),0) FROM artifact_blobs"
+                ).fetchone()
+                logical = conn.execute(
+                    "SELECT coalesce(sum(size_bytes),0) FROM artifact_files JOIN artifact_blobs USING(sha256)"
+                ).fetchone()[0]
+                report["artifact_objects"] = {"logical_bytes": logical, "unique_bytes": unique[1], "unique_objects": unique[0]}
         except sqlite3.OperationalError as exc:
             if "interrupted" not in str(exc).lower():
                 raise
             report["coverage"]["database_complete"] = False
-        if version >= 4:
-            unique = conn.execute(
-                "SELECT count(*),coalesce(sum(size_bytes),0) FROM artifact_blobs"
-            ).fetchone()
-            logical = conn.execute(
-                "SELECT coalesce(sum(size_bytes),0) FROM artifact_files JOIN artifact_blobs USING(sha256)"
-            ).fetchone()[0]
-            report["artifact_objects"] = {"logical_bytes":logical,"unique_bytes":unique[1],"unique_objects":unique[0]}
         if args.deep:
             report["deep"] = _deep(conn, tables)
             if (not report["deep"]["logical_complete"] or report["deep"]["physical_pages"]["status"] != "measured"):
