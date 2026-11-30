@@ -7,28 +7,36 @@ import unittest
 from richi import serve
 
 
-@unittest.skipUnless(shutil.which("node"), "Node.js is needed for browser-script regressions")
-class TrackerSyncTests(unittest.TestCase):
+class TrackerBrowserFixture:
     def run_page(self, checks):
         source = (serve.BASE / "tracker.html").read_text(encoding="utf-8")
-        loader = source[source.index("function drawRead("):source.index("function openEditor(")]
+        route = source[source.index("function setUrl("):source.index("function projectOptions(")]
+        loader = source[source.index("function backToList("):source.index("function openEditor(")]
         poll = source[source.index("function refreshBoard("):source.index("window.addEventListener('focus',refreshBoard)")]
         script = """
 const assert=require('node:assert/strict');
 const document={hidden:false},location={href:'http://localhost/tracker'};
+const params=new URLSearchParams(),projectViews=['overview','knowledge'],priorUrls=[];
+const history={pushState(_state,_title,url){priorUrls.push(location.href);location.href=url.href},
+  replaceState(_state,_title,url){location.href=url.href}};
+const node=(tag,text='')=>({tagName:tag.toUpperCase(),textContent:text,children:[],
+  classList:{toggle(){},add(){}},append(...children){this.children.push(...children)},
+  replaceChildren(...children){this.children=children;this.textContent=''},setAttribute(){}});
 const elements=new Map(),$=id=>{
-  if(!elements.has(id))elements.set(id,{open:false,value:'',setAttribute(){},append(){}});
+  if(!elements.has(id))elements.set(id,{...node('div'),open:false,value:'',close(){this.open=false}});
   return elements.get(id);
 };
 const stages=['planned','in_progress','done'],pageSize=12;
 const headers=()=>({}),isProjectView=()=>false,stored=()=>null,t=k=>k;
-const node=()=>({}),button=()=>({}),backToList=()=>{};let draw=()=>{};
+const button=(text,click)=>({...node('button',text),click});let draw=()=>{};
 let view='backlog',cardRef='entry:a',project='demo',originTask='',sourceFilter='',offset=0,columnOffsets={};
 let data=null,editing=false,reading=false,busy=false,readNumber=0,pending=null,pendingKey=null;
 let readTarget='',lastReadAt=null,staleRead=false,pollRead=false;
+let readError=null,navigationVersion=0;
+let activeItem=null,lookupNumber=0,transitionIntent=null;
 const replies=[],requests=[];
 global.fetch=async (url,options)=>{
-  requests.push({url,method:options.method||'GET'});
+  requests.push({url,method:options.method||'GET',body:options.body});
   const reply=replies.shift();
   assert.ok(reply,'unexpected request');
   if(reply instanceof Error)throw reply;
@@ -38,9 +46,34 @@ const respond=(payload,status=200)=>({ok:status===200,status,json:async()=>paylo
 const unavailable={ok:false,status:503,json:async()=>{throw new SyntaxError('plain error body')}};
 const card={card:{kind:'task'},board:{revision:1},projects:[],editing:true,store_id:'demo'};
 const board={columns:Object.fromEntries(stages.map(s=>[s,{items:[]}])),projects:[],editing:true,store_id:'demo'};
-""" + loader + poll + "\n(async()=>{\n" + checks + "\n})().catch(error=>{console.error(error);process.exitCode=1;});"
+""" + route + loader + poll + "\n(async()=>{\n" + checks + "\n})().catch(error=>{console.error(error);process.exitCode=1;});"
         result = subprocess.run([shutil.which("node"), "-e", script], capture_output=True, text=True, timeout=10)
         self.assertEqual(result.returncode, 0, result.stderr)
+
+
+@unittest.skipUnless(shutil.which("node"), "Node.js is needed for browser-script regressions")
+class TrackerSyncTests(TrackerBrowserFixture, unittest.TestCase):
+    def test_planning_from_a_sticker_filtered_card_preserves_only_the_list_history(self):
+        self.run_page("""
+global.persist=global.message=global.pageUrl=global.link=()=>{};
+if(!global.crypto)global.crypto=require('crypto').webcrypto;
+view='all';sourceFilter='entry:origin';offset=25;setUrl();
+replies.push(respond({items:[{}],projects:[],store_id:'demo'}));
+backToList();await new Promise(setImmediate);
+assert.equal(new URL(requests[0].url,location.href).searchParams.get('source_ref'),'entry:origin');
+assert.equal(new URL(location.href).searchParams.get('offset'),'25');
+cardRef='entry:a';setUrl(true);const fromCard=location.href;
+replies.push(respond(card),respond({action:'plan',id:'a',task_id:'a',project}),respond(board));
+await load();await submitIntent({action:'plan',project,task_id:'a'});
+assert.equal(requests[2].method,'POST');assert.equal(data,board);
+assert.equal(priorUrls.at(-1),fromCard);assert.equal(new URL(fromCard).searchParams.get('source_ref'),'entry:origin');
+const boardUrl=location.href;assert.equal(new URL(boardUrl).searchParams.has('source_ref'),false);
+assert.equal(new URL(requests[3].url,location.href).searchParams.has('source_ref'),false);
+// A previously saved board URL is repaired in place.
+const depth=priorUrls.length;sourceFilter='entry:origin';location.href+='&source_ref=entry%3Aorigin';
+replies.push(respond(board));await load();
+assert.equal(location.href,boardUrl);assert.equal(priorUrls.length,depth);assert.equal(requests[4].url,requests[3].url);
+""")
 
     def test_task_stays_readable_and_restores_writes_even_when_unchanged(self):
         self.run_page("""
