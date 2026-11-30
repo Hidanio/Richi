@@ -4,6 +4,8 @@ English | [Русский](PROJECT_BACKLOG.ru.md)
 
 Proposal for Richi Platform 2.0. A project's **To-do** view captures ideas as they arise. The shared **Backlog** lists tasks defined for projects. Selected tasks appear on the **Board**. The proposed transitions draw on seven products and a search check with synthetic tasks. [Research](PROJECT_BACKLOG_RESEARCH.md)
 
+**Implementation sequence.** The delivery plan connects each product pattern to a design choice, a release stage and an acceptance scenario. [Implementation plan](PROJECT_BACKLOG_PLAN.md)
+
 ## From an idea to an outcome
 
 | Where | Action | Result |
