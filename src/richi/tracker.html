@@ -216,7 +216,7 @@ function controls(){
   $('agent-directory').hidden=Boolean(cardRef)||view!=='board';
   document.body.classList.toggle('project-overview',!cardRef&&view==='overview');
   document.body.classList.toggle('project-board',!cardRef&&view==='board');
-  const map=document.querySelector('header a');map.href=project?mapUrl():'/#map';map.textContent=t(project?'projectMap':'map');
+  const map=document.querySelector('header a');map.href=project&&cardRef?mapUrl():'/#map';map.textContent=t(project&&cardRef?'projectMap':'map');
   document.title=[...new Set([$('heading').textContent,view==='overview'?'':$('project-label').textContent,'Richi'].filter(Boolean))].join(' · ');
   $('workspace').textContent=data?.workspace||'';$('capture').hidden=Boolean(cardRef)||!editing||view!=='todos';
   $('add').hidden=Boolean(cardRef)||!editing||view!=='backlog';$('readonly').hidden=!data||editing;
@@ -364,7 +364,7 @@ function renderDetail(){
   if(record.kind==='task'){
     const scope=record.project_ids.includes(project)?project:'';
     const writeScope=scope||(record.project_ids.length===1?record.project_ids[0]:'');
-    if(editing)actions.append(link(t('onTask'),captureUrl(record.id,writeScope),'jump'));
+    if(editing&&!project)actions.append(link(t('onTask'),captureUrl(record.id,writeScope),'jump'));
     if(data.stickers){
       const section=node('section');section.append(node('h3',t('originNotes')));
       const focused=data.stickers.focused,notes=focused?[focused,...data.stickers.items.filter(n=>n.id!==focused.id)]:data.stickers.items;
@@ -421,7 +421,8 @@ function renderDetail(){
 }
 function thoughtSource(item){
   const context=node('div',undefined,'thought-context'),title=item.source_title||item.source_ref;
-  const origin=sourceLink(item.source_ref,t(item.source_kind==='task'?'fromTask':'fromSource')+' · '+title,item.source_in_project);
+  const label=item.role==='task'?'relatedTodo':item.source_kind==='task'?'fromTask':'fromSource';
+  const origin=sourceLink(item.source_ref,t(label)+' · '+title,item.source_in_project);
   if(item.source_kind==='task'&&origin.tagName==='A'){const url=new URL(origin.href);url.searchParams.set('thought',item.id);origin.href=url;}
   context.append(origin);
   const facts=[item.source_stage?t(item.source_stage):'',item.source_owner].filter(Boolean);
