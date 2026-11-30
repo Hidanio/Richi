@@ -376,7 +376,8 @@ class UpdateWheelLifecycleTests(unittest.TestCase):
             self.console("--chat", "example:review", "entry", "put", "--json", preference)
             updated = json.loads(self.run_process([self.python, "-I", "-B", runner, feed, "--chat", "example:review",
                                                    "update", "apply", "--review-preferences"]).stdout)
-            self.assertEqual((updated["current"]["version"], updated["current"]["database_schemas"]), ("0.2.0", [1, 2, 3, 4]))
+            self.assertEqual(updated["current"]["version"], "0.2.0")
+            self.assertEqual(updated["current"]["database_schemas"], [1, 2, 3, 4, 5])
             review = updated["preference_review"]
             self.assertEqual(review["workspace"], "example")
             candidate, = review["candidates"]
