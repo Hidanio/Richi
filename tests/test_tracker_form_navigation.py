@@ -42,7 +42,7 @@ assert.equal($('transition').open,false);assert.equal(transitionIntent,null);
     def test_acknowledgement_after_back_preserves_destination_and_draft(self):
         self.run_form("""
 for(const action of ['capture','add']){
-  cardRef='';view='todos';project='b';data=page;editing=true;
+  cardRef='';view='todos';project='b';data=page;editing=true;pendingKey='richi-tracker-pending:sandbox';
   let ack;replies.push(new Promise(resolve=>{ack=resolve}));
   const writing=submitIntent({action,project:'b',text:'From B'});
   location.href='http://localhost/tracker?project=a&view=todos';
@@ -58,7 +58,7 @@ assert.deepEqual(requests.map(r=>r.method),['POST','GET','POST','GET']);
 
     def test_confirmed_write_and_failed_read_remain_visible_and_retry_only_reads(self):
         self.run_form("""
-cardRef='';view='todos';project='a';data=page;editing=true;
+cardRef='';view='todos';project='a';data=page;editing=true;pendingKey='richi-tracker-pending:sandbox';
 replies.push(respond({action:'capture',project,id:'savedA'}),unavailable);
 await submitIntent({action:'capture',project,text:'Thought in A'});
 assert.ok($('feedback').textContent.includes('savedA'));
@@ -174,4 +174,38 @@ replies.push(respond(page));events.pageshow({persisted:true});await uiTurn();ass
 durable(first,JSON.stringify({project:'a',text:'From another page',source:''}));
 replies.push(respond(page));events.pageshow({persisted:true});await uiTurn();
 assert.equal($('idea').value,'From another page');assert.equal($('draft-warning').hidden,true);
+""")
+
+    def test_form_never_sends_a_new_write_without_saving_its_request_id(self):
+        self.run_form("""
+cardRef='';view='todos';project='a';replies.push(respond(page));await load();
+const durable=persist;persist=(key,value)=>key===pendingKey&&value!==null?false:durable(key,value);
+$('idea').value='Keep this draft';$('capture').oninput();$('capture').onsubmit({preventDefault(){}});await uiTurn();
+assert.ok(requests.every(r=>r.method==='GET'));assert.equal(stored(pendingKey),null);
+assert.equal(pending,null);assert.equal(busy,false);assert.equal(editing,true);
+assert.equal($('feedback').textContent,'pendingUnavailable');assert.equal(readDraft(activeDraftKey).text,'Keep this draft');
+$('dialog').open=true;$('target-project').value='a';$('task-title').value='Task';$('outcome').value='Expected result';
+$('editor').onsubmit({preventDefault(){}});await uiTurn();
+assert.equal($('form-error').textContent,'pendingUnavailable');assert.equal($('dialog').open,true);
+assert.equal($('outcome').value,'Expected result');assert.ok(requests.every(r=>r.method==='GET'));
+$('dialog').close();persist=durable;
+replies.push(respond({action:'capture',project,id:'saved'}),respond(page));
+$('capture').onsubmit({preventDefault(){}});await uiTurn();
+assert.equal(requests.filter(r=>r.method==='POST').length,1);assert.equal(pending,null);
+""")
+
+    def test_a_persisted_request_replays_unchanged_under_quota_after_reload(self):
+        self.run_form("""
+cardRef='';view='todos';project='a';replies.push(respond(page));await load();
+$('idea').value='Record only once';$('capture').oninput();replies.push(new TypeError('lost reply'));
+$('capture').onsubmit({preventDefault(){}});await uiTurn();
+const old=JSON.parse(stored(pendingKey));assert.ok(old.request_id);
+const durable=persist;let requestIdWrites=0;
+persist=(key,value)=>{if(key===pendingKey&&value!==null){requestIdWrites++;return false;}return durable(key,value);};
+pending=null;pendingKey=null;replies.push(respond(page));await load();assert.equal(pending.request_id,old.request_id);
+replies.push(respond({action:'capture',project,id:'saved-original'}),respond(page));
+await submitIntent(pending,true);
+const sent=requests.filter(r=>r.method==='POST').map(r=>JSON.parse(r.body));
+assert.equal(requestIdWrites,0);assert.equal(sent.length,2);assert.deepEqual(sent[0],sent[1]);
+assert.equal(pending,null);assert.ok($('feedback').textContent.includes('saved-original'));
 """)

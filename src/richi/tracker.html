@@ -117,6 +117,7 @@ nav{border-bottom:1px solid var(--line);gap:4px;align-items:stretch}nav button{d
 'use strict';
 const words={
   draftWarning:['Последние изменения черновиков доступны только на этой странице. При переходе по ссылке или перезагрузке может вернуться пустой черновик или прежний текст.','Recent draft changes are only available on this page. Following a link or reloading may restore an empty draft or earlier text.'],
+  pendingUnavailable:['Браузер не смог сохранить номер запроса. Запрос не отправлен. Проверьте доступность и свободное место в хранилище вкладки, затем повторите действие.','The browser could not save the request ID. Your request was not sent. Check that tab storage is available and has free space, then try again.'],
   staleRead:['Связь прервана. Показаны данные на {time}. Изменения станут доступны после обновления.','Connection interrupted. Showing data from {time}. Changes will be available after refresh.'],
   retryingRead:['Попробуем обновить автоматически.','Will retry automatically.'],
   retryRead:['Обновить данные','Refresh data'],
@@ -795,14 +796,22 @@ async function load(quiet=false){
     data=null;lastReadAt=null;staleRead=false;readError=error;drawRead(quiet);}
   finally{if(number===readNumber){reading=false;$('items').setAttribute('aria-busy','false');}}
 }
-function setPending(value){pending=value;if(pendingKey)persist(pendingKey,value?JSON.stringify(value):null);}
+function setPending(value){
+  if(value&&(!pendingKey||!persist(pendingKey,JSON.stringify(value))))return false;
+  pending=value;
+  if(!value&&pendingKey)persist(pendingKey,null);
+  return true;
+}
+function submissionFeedback(){return $('dialog').open?$('form-error'):$('transition').open?$('transition-error'):$('feedback');}
 async function submitIntent(values,replay=false){
   if(!editing||busy||(!replay&&pending))return;
   if(!values.project){message(t('selectProject'),true);return;}
   const draftPrefix=pendingKey+':draft:';
   if(!replay){
     const captureContext=values.action==='capture'&&activeDraftKey.startsWith(draftPrefix)?activeDraftKey.slice(draftPrefix.length):'';
-    setPending({...values,request_id:crypto.randomUUID(),...(captureContext?{captureContext}:{})});
+    if(!setPending({...values,request_id:crypto.randomUUID(),...(captureContext?{captureContext}:{})})){
+      const target=submissionFeedback();target.textContent=t('pendingUnavailable');target.classList.add('error');return;
+    }
   }
   // The form context belongs to the browser. The server receives the original command on every retry.
   const {captureContext,...cmd}=pending,submittedOn=navigationVersion;
@@ -841,7 +850,7 @@ async function submitIntent(values,replay=false){
     if(sameView&&(uncertain||!editing||conflict)){$('dialog').close();$('transition').close();}
     if(sameView&&conflict)await load();
     if(navigationVersion!==submittedOn){message([cmd.project,uncertain?t('unknown'):error.message].join(' · '),true);return;}
-    const target=$('dialog').open?$('form-error'):$('transition').open?$('transition-error'):$('feedback');
+    const target=submissionFeedback();
     target.textContent=uncertain?t('unknown'):conflict?[t('changed'),t(error.stage),error.owner].filter(Boolean).join(' · '):error.message;
     if(conflict&&cmd.result)target.append(node('span',' · '+t('draft')+' · '+cmd.result,'preserve'));
     target.classList.add('error');

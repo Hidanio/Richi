@@ -99,3 +99,5 @@ Continue with the returned `next_offset` while `has_more` is true. The result is
 Open a project on the map and choose **Open project page**. Overview links to To-do, Backlog, Board and Knowledge. The project catalog searches its materials, concepts and tools. Filter by type or hypothesis and open a result to read its sources. The map groups large project neighborhoods and lets you expand the original connections.
 
 The board shows the first two tasks awaiting planning above the three execution columns. Open the full backlog to see the rest. Expand **Workspace agents** to see detected integrations and custom agents. Each occupied task shows the actual claiming chat. Use **Capture a task thought** on a task card to save a sticker with its origin. After promotion you can navigate both to the original task and to the destination task.
+
+The browser keeps unfinished thoughts in the current tab, with their project and original task. If the tab reports a storage problem, copy the text before reloading. When the browser says a command could not be sent, free up tab storage and submit it again.
