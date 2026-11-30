@@ -36,7 +36,9 @@ After working on search, someone might save “Check this with a large index.”
 
 ### Does this need a separate graph database?
 
-One SQLite database per workspace is sufficient for the proposed first version. `entries` holds the task, `entry_projects` records its membership, `graph_nodes` provides a reference to the existing record, and `graph_edges` stores explicit links. This design allows a state change and its origin link to be written in one transaction. Another store would introduce a synchronization step that could fail. Revisit the engine if a representative workspace exposes a measured latency or traversal-depth problem. [Task schema](../src/richi/schema.sql) · [Nodes and edges](../src/richi/graph_schema.sql)
+For Platform 2.0, pilot one SQLite database per workspace. `entries` holds the task, `entry_projects` records its membership, `graph_nodes` provides a reference to the existing record, and `graph_edges` stores explicit links. This design allows a state change and its origin link to be written in one transaction. Another store would introduce a synchronization step that could fail. Revisit the engine if a representative workspace exposes a measured latency or traversal-depth problem. [Task schema](../src/richi/schema.sql) · [Nodes and edges](../src/richi/graph_schema.sql)
+
+**Concurrent agents.** The follow-up study tested 1–32 local processes and read fixtures up to 100,000 tasks. It recommends one local writer per active workspace, version checks on conflicting commands and type-specific graph queries. It also defines when to reconsider PostgreSQL or a dedicated graph engine. [Storage architecture and measurements](TRACKER_STORAGE_ARCHITECTURE.md)
 
 **Compatibility check.** In a second disposable database, a new idea entry was linked to a pre-existing `in_progress` task. Reading the full task after the new edge was written returned an identical card, the project still had one task, and querying neighbors at either endpoint returned the same directed edge. This tests storage and navigation. Board actions and atomic promotion are proposed work. [Graph operations](../src/richi/graph.py)
 
