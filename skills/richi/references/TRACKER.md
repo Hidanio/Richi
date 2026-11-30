@@ -47,6 +47,8 @@ richi --project-path /work/demo entry get task:EXAMPLE-17 --history
 
 The board uses schema 5. A project has three columns: Planned, In progress and Done. The project and workspace lists use one task ID, owner and board revision, including for a task that belongs to several projects. The backlog also shows the tasks selected for Planned. The board stage tracks a work assignment. A task's technical work state can independently record implementation, merge or release.
 
+When asked to pick up a board task, read the planned queue and run `tracker claim` before starting work. A successful claim assigns your chat and moves the card to In progress in the same operation. On conflict, read the current assignment and leave an occupied task to its owner. A successful `tracker finish` with a result moves the card to Done. Use `tracker release` to return it to Planned. If an idea comes up during the work, pass the current task reference to `tracker capture --source`. The idea appears in the project's to-do list with its task context.
+
 ```sh
 richi --project-path /work/demo tracker plan task:EXAMPLE-17 --project demo --request-id plan-demo-1
 richi --project-path /work/demo tracker list --view planned --project demo
@@ -76,6 +78,7 @@ To recover the sequence of actions in a fresh chat, read the tracker history for
 
 ```sh
 richi --project-path /work/demo tracker history task:EXAMPLE-17 --project demo
+richi --project-path /work/demo tracker list --view all --source entry:task:EXAMPLE-17 --project demo
 richi --project-path /work/demo tracker history todo:example --project demo --limit 25
 ```
 
@@ -88,3 +91,9 @@ richi tracker list --view all --query benchmark --limit 25 --offset 0
 ```
 
 Continue with the returned `next_offset` while `has_more` is true. The result is a page of current rows. Concurrent edits can move items between pages. A backlog task describes intended work. Use its sources and later results when establishing what actually happened. [Entry cards](ENTRY_WRITE.md) · [Workspace selection](WORKSPACES.md)
+
+## Project page
+
+Open a project on the map and choose **Open project page**. Overview links to To-do, Backlog, Board and Knowledge. The project catalog searches its materials, concepts and tools. Filter by type or hypothesis and open a result to read its sources. The map groups large project neighborhoods and lets you expand the original connections.
+
+The board shows the first two tasks awaiting planning above the three execution columns. Open the full backlog to see the rest. Expand **Workspace agents** to see detected integrations and custom agents. Each occupied task shows the actual claiming chat. Use **Capture a task thought** on a task card to save a sticker with its origin. After promotion you can navigate both to the original task and to the destination task.

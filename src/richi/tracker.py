@@ -258,13 +258,18 @@ def history(conn, entry_id, project=None, limit=50, offset=0):
                   for event in events], limit, offset)
 
 
-def list_items(conn, project=None, view="todos", query=None, limit=50, offset=0, task_id=None):
+def list_items(conn, project=None, view="todos", query=None, limit=50, offset=0, task_id=None, source_ref=None, unselected=False):
     """Read one page of canonical cards, deduplicated across project memberships."""
     if not isinstance(view, str) or view not in VIEWS:
         raise memory.MemoryError("Unknown tracker view")
-    version = _require_schema(conn, board=view in tracker_board.STAGES)
+    version = _require_schema(conn, board=unselected or view in tracker_board.STAGES)
     _check_page(limit, offset)
     clauses, values = [], []
+    if source_ref is not None:
+        clauses.append("ti.role = 'todo' AND ti.source_ref = ?")
+        values.append(_text(source_ref, "source", TEXT_LIMITS["source"]))
+    if unselected:
+        clauses.append("b.task_id IS NULL")
     if task_id is not None:
         if view != "promoted":
             raise memory.MemoryError("An exact task_id filter requires the promoted view")

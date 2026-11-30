@@ -8,6 +8,7 @@ import shlex
 import tempfile
 import threading
 import unittest
+from unittest.mock import patch
 from urllib.parse import urlencode
 
 from richi import map_access, memory, serve, tracker
@@ -91,6 +92,82 @@ class TrackerMapTests(unittest.TestCase):
         self.write("promote", "attach-1", todo_id=other, task_id="task:source")
         [old] = self.listing("tasks", project="alpha", query="task:source")
         self.assertEqual((old["title"], old["work_state"]), ("Existing task", "done"))
+
+    def test_project_knowledge_scope_and_navigation(self):
+        source = [{"reference": "https://example.test/usage"}]
+        with closing(memory.connect(self.database)) as conn, memory.transaction(conn):
+            for kind in ("tool", "concept"):
+                memory.graph.put(conn, dict(kind=kind, id=kind, title="Поиск", summary="Material",
+                                            knowledge_state="confirmed", sources=source), "entity", memory)
+            for kind, start, end in (("uses_tool", "entry:task:source", "entity:tool"),
+                                      ("used_in", "entity:concept", "project:alpha")):
+                memory.graph.put(conn, dict(id=kind, kind=kind, from_ref=start, to_ref=end,
+                                            knowledge_state="confirmed", sources=source), "edge", memory)
+            memory.entry_put(conn, dict(id="trial", kind="experiment", title="Поиск по названию", summary="Trial",
+                                        project_ids=["alpha"], knowledge_state="hypothesis"))
+        self.assertEqual(self.fetch("GET", "/project?project=alpha")[0], 200)
+        status, overview = self.fetch("GET", "/api/project?project=alpha&limit=1")
+        self.assertEqual(status, 200, overview)
+        self.assertTrue(overview["has_more"])
+        self.assertEqual(overview["counts"], {"materials": 2, "concepts": 1, "tools": 1})
+        self.assertEqual(overview["work"], {"todos": 0, "backlog": 0, "board": 0})
+        for category in ("tools", "concepts"):
+            _, catalog = self.fetch("GET", "/api/project?" + urlencode(dict(
+                project="alpha", view="knowledge", category=category, query="ПОИСК")))
+            [result] = catalog["items"]
+            ref = result["ref"]
+            self.assertEqual(self.fetch("GET", "/api/tracker/card?" + urlencode(dict(ref=ref, project="alpha")))[0], 200)
+            self.assertEqual(self.fetch("GET", "/api/tracker/card?" + urlencode(dict(ref=ref, project="beta")))[0], 404)
+        _, target = self.fetch("GET", "/api/project?project=alpha&kind=experiment&hypothesis=1")
+        self.assertEqual([row["ref"] for row in target["items"]], ["entry:trial"])
+        _, empty = self.fetch("GET", "/api/project?project=beta&view=knowledge")
+        self.assertEqual(empty["items"], [])
+        self.assertEqual(self.fetch("GET", "/api/project?project=absent")[0], 404)
+        self.assertEqual(self.fetch("GET", "/api/project?project=alpha&category=other")[0], 400)
+
+    def test_stickers_keep_origin_and_destination_through_board_transitions(self):
+        task = self.write("add", "work", text="Investigate", outcome="Record results")["id"]
+        ref = "entry:" + task
+        stickers = []
+        for i in range(6):
+            todo = self.write("capture", "sticker-" + str(i), text="Idea " + str(i), source=ref)["id"]
+            stickers.append(todo)
+        promoted = self.write("promote", "promote-sticker", todo_id=todo, outcome="Follow-up")["task_id"]
+        self.write("capture", "elsewhere", project="beta", text="Related from another project", source=ref)
+        self.write("plan", "plan-work", task_id=task)
+        self.write("claim", "take-work", task_id=task, revision=1)
+        _, board = self.fetch("GET", "/api/tracker/board?project=alpha")
+        [active] = board["columns"]["in_progress"]["items"]
+        self.assertEqual((active["id"], active["thought_count"], active["owner"]), (task, 6, "human:local"))
+        self.assertEqual([item["id"] for item in board["queue"]["items"]], [promoted])
+        _, task_card = self.fetch("GET", "/api/tracker/card?" + urlencode(dict(project="alpha", ref=ref)))
+        self.assertTrue(task_card["stickers"]["has_more"])
+        self.assertEqual(len(task_card["stickers"]["items"]), 5)
+        omitted = (set(stickers) - {s["id"] for s in task_card["stickers"]["items"]}).pop()
+        _, deep_link = self.fetch("GET", "/api/tracker/card?" + urlencode(dict(project="alpha", ref=ref, thought=omitted)))
+        self.assertEqual(deep_link["stickers"]["focused"]["id"], omitted)
+        notes = self.listing("all", project="alpha", source_ref=ref)
+        self.assertEqual(len(notes), 6)
+        self.assertEqual(len(self.listing("all", source_ref=ref)), 7)
+        _, detail = self.fetch("GET", "/api/tracker/card?" + urlencode(dict(ref="entry:" + todo, project="alpha")))
+        [origin] = detail["memberships"]
+        self.assertEqual((origin["source_ref"], origin["source_title"], origin["source_stage"], origin["source_owner"],
+                          origin["source_in_project"], origin["task_id"]),
+                         (ref, "Investigate", "in_progress", "human:local", True, promoted))
+        self.assertFalse(self.listing("todos", project="beta")[0]["source_in_project"])
+        _, overview = self.fetch("GET", "/api/project?project=alpha")
+        self.assertEqual(overview["work"], {"backlog": 1, "board": 1, "todos": 5})
+
+    def test_board_directory_uses_detected_and_custom_agents(self):
+        agents = [dict(id=id_, name=id_.title(), builtin=builtin, detected=detected, connection=None)
+                  for id_, builtin, detected in (("installed", True, True), ("missing", True, False),
+                                                 ("private-assistant", False, False))]
+        with patch.object(serve.agent_commands, "listing",
+                          return_value=dict(agents=agents, problem=None, connections_problem=None)):
+            status, directory = self.fetch("GET", "/api/tracker/agents")
+        self.assertEqual(status, 200, directory)
+        self.assertEqual([agent["id"] for agent in directory["agents"]], ["installed", "private-assistant"])
+        self.assertFalse(directory["incomplete"])
 
     def test_read_only_origin_validation_and_query_shape(self):
         _, page = self.fetch("GET", "/tracker?project=alpha")

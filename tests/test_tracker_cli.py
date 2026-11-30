@@ -98,6 +98,10 @@ class TrackerCliTests(unittest.TestCase):
         thought = self.invoke(*capture)
         self.assertEqual(self.invoke(*capture), thought)
         todo = thought["todo_id"]
+        source = capture[capture.index("--source") + 1]
+        exact = self.invoke("tracker", "list", *project, "--source", source)["items"]
+        self.assertEqual([item["id"] for item in exact], [todo])
+        self.assertEqual(self.invoke("tracker", "list", *project, "--source", source + "-other")["items"], [])
         defer = self.invoke("tracker", "defer", todo, *project, "--request-id", "defer-1")
         self.assertEqual(defer["id"], todo)
         self.assertEqual(self.invoke("tracker", "list", *project)["items"], [])

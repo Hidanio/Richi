@@ -34,7 +34,7 @@ The proposed scope of the shared backlog is the current Richi workspace. It show
 | Planned | Backlog with selection shown, first board column and search | On request from a card or search |
 | In progress or finished | Board, search, task card and history | Visible by default with available links |
 
-**Board.** Use three columns — Planned, In progress and Finished. Dragging a card and acting through an agent update the same task. Show a blocker at the stage where it arose. The card retains the precise implementation, merge or release state. The final column requires explicit closure. The workspace board has a project filter.
+**Board.** Use three columns — Planned, In progress and Finished. Claiming, releasing or finishing a task updates its board column automatically. Show a blocker at the stage where it arose. The card retains the precise implementation, merge or release state. The final column requires explicit closure. The workspace board has a project filter.
 
 **Search and graph.** **Search tasks** searches the current workspace or strictly within a selected project. **Filter board** narrows the work already selected. Search opens a planned task even if its node is absent from the loaded graph. The card shows recorded links, including its originating to-do or blocking task where applicable. **Show links** temporarily reveals its local neighborhood. Returning to the overview restores the ordinary filter.
 

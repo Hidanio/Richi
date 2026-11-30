@@ -93,7 +93,7 @@ def handoff_supported():
 # default action of that signal would terminate it.
 CAPABILITIES = (["git_source_viewer", "legacy_git_source_viewer", "standalone_runtime",
                  "runtime_selection", "runtime_reload", "workspace_selection", "tool_catalog", "rules_editor",
-                 "agents_editor", "search_index_status", "search_index_build", "project_tracker", "tracker_board"]
+                 "agents_editor", "search_index_status", "search_index_build", "project_tracker", "tracker_board", "project_page"]
                 + ([maps.HANDOFF_CAPABILITY] if handoff_supported() else []))
 
 
@@ -812,12 +812,14 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
                     return self.send_data(200, (BASE / "map.html").read_bytes(), "text/html; charset=utf-8")
                 except OSError:
                     return self.send_data(503, {"error": "map.html is unavailable"})
-            if url.path in {"/tracker", "/board"}:
+            if url.path in {"/tracker", "/board", "/project"}:
                 try:
                     page = (BASE / "tracker.html").read_bytes()
                 except OSError:
                     return self.send_data(503, {"error": "Tracker page is unavailable"})
                 return self.send_data(200, page, "text/html; charset=utf-8")
+            if url.path == "/api/project":
+                return self.tracker_request(query=url.query, project_page=True)
             if url.path == "/api/tracker":
                 return self.tracker_request(query=url.query)
             if url.path == "/api/tracker/card":
@@ -896,7 +898,7 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
                     if not editing and isinstance(payload.get("agent_settings_problem"), dict):
                         payload["agent_settings_problem"]["error"] = SETTINGS_PROBLEM
                 return self.send_data(status, payload)
-            if url.path in {"/api/agents", "/api/skills"} and not url.query:
+            if url.path in {"/api/agents", "/api/skills", "/api/tracker/agents"} and not url.query:
                 editing = self.edit_key() if url.path == "/api/agents" else False
                 if editing is None:
                     return None
@@ -904,6 +906,13 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
                 if not agents_read_lock.acquire(timeout=TURN_TIMEOUT):
                     return self.send_data(503, {"error": "Skills are being read; try again", "code": "busy"})
                 try:
+                    if url.path == "/api/tracker/agents":
+                        directory = agent_commands.listing()
+                        return self.send_data(200, {
+                            "agents": [{key: agent[key] for key in ("id", "name", "detected", "connection")}
+                                       for agent in directory["agents"] if agent["detected"] or not agent["builtin"]
+                                       or agent["connection"] == "configured"],
+                            "incomplete": bool(directory["connections_problem"] or directory["problem"])})
                     if url.path == "/api/skills":
                         catalog = skill_catalog.catalog()
                         return self.send_data(200, {key: value for key, value in catalog.items() if key != "roots"})
@@ -1038,19 +1047,21 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
                 lock.release()
             return self.send_data(status, payload)
 
-        def tracker_request(self, *, query=None, body=None, card=False, board=False):
-            from . import graph, memory, tracker
+        def tracker_request(self, *, query=None, body=None, card=False, board=False, project_page=False):
+            from . import graph, memory, project_page as pages, recall, tracker
 
             reading = query is not None
             board_stages = ("planned", "in_progress", "done")
             if reading:
                 try:
-                    allowed = {"ref", "project"} if card else {"project", "view", "query", "limit", "offset", "task_id"}
+                    allowed = {"ref", "project", "thought"} if card else {"project", "view", "query", "limit", "offset", "task_id", "source_ref"}
+                    if project_page:
+                        allowed = {"project", "view", "query", "limit", "offset", "category", "kind", "hypothesis"}
                     if board:
                         allowed = {"project", "query", "limit", *(stage + "_offset" for stage in board_stages)}
                     fields = parse_qs(query, keep_blank_values=True, strict_parsing=True,
                                       max_num_fields=len(allowed)) if query else {}
-                    if (card and "ref" not in fields) or fields.keys() - allowed or any(
+                    if (card and "ref" not in fields) or (project_page and "project" not in fields) or fields.keys() - allowed or any(
                             len(values) != 1 for values in fields.values()):
                         raise ValueError
                     params = {key: values[0] for key, values in fields.items()}
@@ -1075,7 +1086,11 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
                 with closing(memory.connect(database, readonly=reading)) as conn, memory.transaction(conn, write=not reading):
                     memory.backend(conn)
                     if reading:
-                        if card:
+                        if (project_page or card) and conn.execute("PRAGMA user_version").fetchone()[0] < 2:
+                            raise tracker.MigrationRequired("Project and node pages require a store with graph support")
+                        if project_page:
+                            payload = pages.read(conn, **params)
+                        elif card:
                             ref = graph.ref(params["ref"], memory)
                             scope = params.get("project")
                             if scope is not None:
@@ -1083,6 +1098,8 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
                             if graph.node_state(conn, ref) is None:
                                 raise memory.NotFoundError("Unknown graph node: " + ref)
                             record = graph.node(conn, ref, memory, counts_only=True)
+                            if scope is not None and record["node_type"] == "entity":
+                                record["project_ids"] = recall.entity_projects(conn, ref, record["kind"], ["confirmed"])
                             if scope is not None and scope not in record["project_ids"]:
                                 raise memory.NotFoundError("No such node in this project: " + ref)
                             # Read the exact canonical card even when a graph export would hide the node.
@@ -1090,22 +1107,40 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
                             schema = conn.execute("PRAGMA user_version").fetchone()[0]
                             if record["node_type"] == "entry" and schema >= 4:
                                 membership = conn.execute(
-                                    "SELECT project_id, role, state, source_ref, task_id FROM tracker_items "
+                                    "SELECT entry_id AS id, project_id, role, state, source_ref, task_id FROM tracker_items "
                                     "WHERE entry_id = ? AND (? IS NULL OR project_id = ?) ORDER BY project_id",
                                     (record["native_id"], scope, scope))
                                 payload["memberships"] = [dict(row) for row in membership]
+                                pages.annotate(conn, payload["memberships"], scope)
                                 payload["history"] = tracker.history(conn, record["native_id"], project=scope, limit=20)
                                 if record["kind"] == "task" and schema >= 5:
                                     payload["board"] = tracker.board_card(conn, record["native_id"])
+                                if record["kind"] == "task":
+                                    payload["stickers"] = tracker.list_items(conn, scope, "all", source_ref=ref, limit=5)
+                                    if params.get("thought"):
+                                        thought = memory.identifier(params["thought"], "thought")
+                                        row = conn.execute("""
+                                            SELECT e.id, e.title, i.project_id AS project, i.task_id
+                                            FROM tracker_items i JOIN entries e ON e.id=i.entry_id
+                                            WHERE i.entry_id=? AND i.role='todo' AND i.source_ref=?
+                                            AND (? IS NULL OR i.project_id=?)""", (thought, ref, scope, scope)).fetchone()
+                                        if row:
+                                            payload["stickers"]["focused"] = dict(row)
                         elif board:
                             # Every column is read from the same snapshot, even while other clients move tasks.
                             columns = {}
                             for stage in board_stages:
                                 columns[stage] = tracker.list_items(conn, project=params.get("project"), view=stage,
                                     query=params.get("query"), limit=params.get("limit", 15), offset=params.get(stage + "_offset", 0))
-                            payload = {"columns": columns}
+                            scope = params.get("project")
+                            queued = tracker.list_items(conn, scope, "backlog", query=params.get("query"),
+                                                        limit=2, unselected=True)
+                            for page in (*columns.values(), queued):
+                                pages.annotate(conn, page["items"], scope)
+                            payload = {"columns": columns, "queue": queued}
                         else:
                             payload = tracker.list_items(conn, **params)
+                            pages.annotate(conn, payload["items"], params.get("project"))
                         payload.update(editing=editing, workspace=workspace,
                                        board_available=conn.execute("PRAGMA user_version").fetchone()[0] >= 5,
                                        store_id=hashlib.sha256(os.fsencode(database)).hexdigest()[:24],

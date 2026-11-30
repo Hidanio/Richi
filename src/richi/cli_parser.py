@@ -63,6 +63,7 @@ def add_tracker_commands(commands, limit, positive_int):
     listing.add_argument("--view", choices=views, metavar="VIEW", default="todos",
                          help="Work to include: " + ", ".join(views) + " (default: %(default)s)")
     listing.add_argument("--query", help="Look up an ID or search tracker text within the chosen view")
+    listing.add_argument("--source", metavar="REF_OR_URL", help="Filter thoughts by their exact recorded origin")
     listing.add_argument("--task-id", metavar="ID", help="With --view promoted, return to-dos linked to this exact task ID")
 
     capture = actions.add_parser("capture", help="Save a thought in a project's To-do list")
