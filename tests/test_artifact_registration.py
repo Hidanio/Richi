@@ -4,6 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 import json
 import os
+import shutil
 from pathlib import Path
 import sqlite3
 import subprocess
@@ -105,6 +106,70 @@ class ArtifactRegistrationTests(unittest.TestCase):
                 self.assertEqual(self.run_cli("artifact", "list", db=db)["rows"], [])
                 if prior_state == "active":
                     self.assertEqual(workspace.registry(), records)
+
+    def test_owner_can_recover_replaced_legacy_file_after_first_migration_stops(self):
+        settings = resolve_settings(db=str(self.db))
+        settings.config_file.parent.mkdir(parents=True, exist_ok=True)
+        settings.config_file.write_text(json.dumps({"database": str(self.db), "data_dir": str(settings.data_dir)}))
+        settings.config_file.chmod(0o600)
+        other = self.root / "other.sqlite3"
+        self.run_cli("init", db=other)
+        original_records = workspace.registry()
+        self.legacy_store(self.db)
+        with closing(memory.connect(self.db)) as conn:
+            memory.project_put(conn, {"id": "known", "name": "Original project"})
+
+        child = """
+import os, sys
+from unittest.mock import patch
+from richi import graph, memory
+with patch.object(graph, "_migrate_entities_v3", side_effect=lambda *args: os._exit(75)):
+    sys.exit(memory.main(["--db", sys.argv[1], "migrate"]))
+"""
+        interrupted = subprocess.run([sys.executable, "-c", child, str(self.db)], capture_output=True, timeout=20)
+        self.assertEqual(interrupted.returncode, 75, interrupted.stderr)
+        backup, = (self.db.parent / "backups").glob("*.sqlite3")
+        key = workspace.key_for(settings)
+        before = workspace.registry()
+        pending = before[key]
+        self.assertEqual(pending["state"], "pending")
+        self.assertEqual((pending["database"], pending["data_dir"]), (str(self.db), str(settings.data_dir)))
+        self.assertFalse(workspace.store_root(pending).exists())
+        recovery = self.root / "saved-recovery"
+        recovery.mkdir(mode=0o700)
+        for path in (settings.config_file, workspace.registry_path(), backup):
+            shutil.copy2(path, recovery / path.name)
+        for suffix in ("", "-wal", "-shm", "-journal"):
+            path = Path(str(self.db) + suffix)
+            if path.exists():
+                path.rename(recovery / path.name)
+
+        self.run_cli("backup", "--output", self.db, db=backup)
+        with self.assertRaisesRegex(workspace.ArtifactError, "docs/UPDATES.md#pending-legacy-copy") as caught:
+            self.run_cli("migrate")
+        self.assertEqual(caught.exception.code, "workspace_mismatch")
+        self.assertEqual(workspace.registry(), before)
+
+        # The owner verifies the closed copy and abandons only its never-active reservation.
+        with closing(memory.connect(self.db, readonly=True)) as restored:
+            self.assertEqual(restored.execute("PRAGMA user_version").fetchone()[0], 3)
+            self.assertIsNone(workspace.metadata(restored, "artifact_store_uuid"))
+            self.assertEqual(restored.execute("SELECT id FROM projects").fetchone()[0], "known")
+        records = workspace.registry()
+        self.assertEqual(records.pop(key), pending)
+        workspace.persist(records)
+        self.assertEqual(records, original_records)
+        self.assertEqual(self.run_cli("migrate")["status"], "migrated")
+        current = workspace.registry()
+        activated = current.pop(key)
+        self.assertEqual(current, original_records)
+        self.assertEqual(activated["state"], "active")
+        self.assertNotEqual(activated["uuid"], pending["uuid"])
+        self.assertEqual(self.run_cli("check")["status"], "ok")
+        self.assertEqual(self.run_cli("project", "list")["projects"][0]["id"], "known")
+        self.assertEqual(json.loads((recovery / workspace.registry_path().name).read_text()), before)
+        for path in (settings.config_file, backup):
+            self.assertEqual((recovery / path.name).read_bytes(), path.read_bytes())
 
     def test_committed_identity_can_activate_after_provisioning_is_interrupted(self):
         initialize = memory.initialize

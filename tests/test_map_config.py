@@ -18,7 +18,7 @@ from urllib.parse import urlsplit
 
 from richi import memory, serve
 
-from cli_environment import SCRUBBED_AGENT_VARS, free_port, stop_test_map
+from cli_environment import SCRUBBED_AGENT_VARS, free_port, isolate_cli, stop_test_map
 
 
 @unittest.skipIf(sys.platform == "win32", "Detached launcher currently uses flock")
@@ -26,6 +26,7 @@ class MapConfigTests(unittest.TestCase):
     def test_foreground_startup_and_health_do_not_require_reverse_dns(self):
         with tempfile.TemporaryDirectory(prefix="richi-map-dns-") as temporary:
             root = Path(temporary).resolve()
+            isolate_cli(self, root)
             database = root / "memory.sqlite3"
             config = root / "config.json"
             config.write_text("{}", encoding="utf-8")

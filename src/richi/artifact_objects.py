@@ -106,11 +106,47 @@ def mime(name):
     )
 
 
-def fullpath(path):
-    p = Path(os.path.abspath(os.fspath(path)))
+def _system_path(p):
     # The system temporary directories on macOS have fixed, OS-owned aliases.
     if sys.platform == "darwin" and len(p.parts) > 1 and p.parts[1] in ("tmp", "var", "etc"):
         return Path("/private").joinpath(*p.parts[1:])
+    return p
+
+
+def _require_directory(path):
+    try:
+        with directory_fd(path):
+            pass
+    except (FileNotFoundError, NotADirectoryError) as exc:
+        raise ArtifactError("invalid_path", "Expected an existing directory: " + str(path)) from exc
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            raise ArtifactError("invalid_path", "Expected a directory without symbolic links") from exc
+        raise
+
+
+def fullpath(path, *, new_directory=False):
+    raw = os.fspath(path)
+    if not raw:
+        raise ArtifactError("invalid_path", "Expected a nonempty filesystem path")
+    p = Path("/" + raw.lstrip("/")) if raw.startswith("/") else Path(raw).absolute()
+    if ".." in p.parts:
+        # The OS must traverse each directory before '..' can leave it.
+        current = Path("/")
+        for part in p.parts[1:]:
+            if part == "..":
+                current = _system_path(current)
+                _require_directory(current)
+                current = current.parent
+            else:
+                current = current / part
+        p = current
+    p = _system_path(p)
+    # Path drops a trailing slash and dot. Only a new directory may be
+    # published to a missing leaf with a trailing slash; 'leaf/.' must exist.
+    trailing_dot = raw.rstrip("/").rsplit("/", 1)[-1] == "."
+    if p.parent != p and (trailing_dot or raw.endswith("/") and not new_directory):
+        _require_directory(p)
     return p
 
 

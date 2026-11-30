@@ -201,6 +201,12 @@ def provision(settings, conn, action, api):
                 and stored != record["uuid"]
                 and (record["state"] == "active" or record["identity"] != identity or stored)
             ):
+                if record["state"] == "pending" and restoring_legacy and record["identity"] != identity:
+                    raise ArtifactError(
+                        "workspace_mismatch",
+                        "The pending migration reserved a different database file. Retry with the original "
+                        "database or follow the owner's recovery procedure in docs/UPDATES.md#pending-legacy-copy.",
+                    )
                 raise ArtifactError("workspace_mismatch", "Database differs from its original registration")
             elif record["state"] == "pending":
                 # A retry owns the same validated reservation after a crash.

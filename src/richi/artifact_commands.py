@@ -119,8 +119,8 @@ def destination_receipt(result, budget):
     return result
 
 
-def destination(value, blocked):
-    path = objects.fullpath(value)
+def destination(value, blocked, *, directory=False):
+    path = objects.fullpath(value, new_directory=directory)
     if any(p == path or p in path.parents or path in p.parents for p in blocked):
         raise ArtifactError("invalid_path", "Destination intersects a managed workspace path")
     try:
@@ -167,7 +167,7 @@ def cat(catalog, args, version, file):
 
 
 def export(catalog, args, blocked, files, *, single_file):
-    path = destination(args.output, blocked)
+    path = destination(args.output, blocked, directory=not single_file)
     size = sum(row["size_bytes"] for row in files)
     result = destination_receipt(
         dict(status="ok", path=str(path), file_count=len(files), size_bytes=size), args.max_chars
@@ -341,7 +341,7 @@ def run(settings, args, api):
                 from . import artifact_backup
 
                 return artifact_backup.backup(
-                    settings, conn, record, destination(args.output, blocked), api, args.max_chars
+                    settings, conn, record, destination(args.output, blocked, directory=True), api, args.max_chars
                 )
             if args.action == "verify" and not args.uri:
                 with (

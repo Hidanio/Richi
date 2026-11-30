@@ -1084,6 +1084,39 @@ with patch.object(target,method,stop):
         self.assertEqual(self.art("list")["rows"][0]["latest_version_uri"], published["version_uri"])
         self.assertEqual(self.art("verify")["orphan_count"], 0)
 
+    def test_client_paths_check_directory_components_before_normalization(self):
+        options = ("--id", "path", "--base", "0", "--title", "Path", "--type", "report",
+                   "--project", "search", "--request-id", "path")
+        for component in ("absent", self.metrics.name):
+            source = str(self.source / component / ".." / self.metrics.name)
+            self.assertCode("invalid_path", self.art, "put", source, *options)
+        for suffix in ("/", "/.", "/./"):
+            self.assertCode("invalid_path", self.art, "put", str(self.metrics) + suffix, *options)
+        self.assertCode("not_found", self.art, "receipt", "path")
+
+        subdir = self.source / "nested"
+        subdir.mkdir()
+        cwd = os.getcwd()
+        try:
+            os.chdir(subdir)
+            receipt = self.art("put", "../nested/../" + self.metrics.name, *options)
+        finally:
+            os.chdir(cwd)
+        file = receipt["files"][0]["uri"]
+        self.assertEqual(self.art("cat", file)["text"], self.metrics.read_text())
+        dest = self.root / "copy"
+        self.assertCode("invalid_path", self.art, "export", file, str(self.root / "absent" / ".." / dest.name))
+        self.assertCode("invalid_path", self.art, "export", file, str(dest) + "/")
+        self.assertCode("invalid_path", self.art, "export", receipt["version_uri"], str(dest) + "/.")
+        self.assertFalse(dest.exists())
+        self.art("export", receipt["version_uri"], str(dest) + "/")
+        self.assertEqual((dest / self.metrics.name).read_bytes(), self.metrics.read_bytes())
+
+        bundle = self.root / "bundle"
+        self.assertCode("invalid_path", self.art, "backup", "--output", str(self.root / "absent" / ".." / bundle.name))
+        self.art("backup", "--output", str(bundle) + "/")
+        self.assertCode("invalid_path", self.art, "restore", str(self.root / "absent" / ".." / bundle.name))
+
     def test_verify_counts_the_actual_stderr_envelope_in_both_json_modes(self):
         from contextlib import redirect_stderr
         from io import StringIO
