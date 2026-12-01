@@ -79,6 +79,10 @@ class TrackerMapTests(unittest.TestCase):
         self.write("restore", "restore-1", todo_id=todo)
         first = self.write("promote", "promote-1", todo_id=todo, outcome="Measure peak RSS")
         self.assertEqual(self.write("promote", "promote-1", todo_id=todo, outcome="Measure peak RSS"), first)
+        for action, args in [("defer", {}), ("restore", {}), ("promote", {"task_id": "task:source"})]:
+            status, conflict = self.fetch("POST", "/api/tracker", dict(args, project="alpha", action=action,
+                                          todo_id=todo, request_id="stale-" + action), key=self.key)
+            self.assertEqual((status, conflict["code"], conflict["task_id"]), (409, "conflict", first["task_id"]))
         _, detail = self.fetch("GET", "/api/tracker/card?" + urlencode({"ref": "entry:" + todo, "project": "alpha"}))
         history = detail["history"]["items"]
         self.assertEqual([event["action"] for event in history], ["promote", "restore", "defer", "capture"])
@@ -87,6 +91,10 @@ class TrackerMapTests(unittest.TestCase):
             {"ref": "entry:" + todo, "project": "beta"}))[0], 404)
         direct = self.write("add", "add-1", project="beta", text="Artifact storage", outcome="Retrieve one artifact")
         self.assertEqual({c["id"] for c in self.listing("backlog")}, {first["task_id"], direct["id"]})
+        _, detail = self.fetch("GET", "/api/tracker/card?" + urlencode({"ref": "entry:" + direct["id"]}))
+        for view in ("backlog", "tasks", "all"):
+            for query in (detail["card"]["id"], direct["id"]):
+                self.assertEqual([row["id"] for row in self.listing(view, project="beta", query=query)], [direct["id"]])
         self.assertEqual([c["id"] for c in self.listing("promoted", task_id=first["task_id"])], [todo])
         other = self.write("capture", "capture-2", text="Source from another run")["id"]
         self.write("promote", "attach-1", todo_id=other, task_id="task:source")

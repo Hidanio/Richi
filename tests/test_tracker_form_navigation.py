@@ -24,6 +24,35 @@ const uiTurn=()=>new Promise(setImmediate);
 """ + offsets + "draw=" + draw_items + ";\n" + submit_form + history_handler
         self.run_page(setup + checks)
 
+    def test_return_from_card_restores_the_original_capture_form(self):
+        self.run_form("""
+location.href='http://localhost/tracker?project=a&view=todos&source=entry%3Aorigin#capture';
+replies.push(respond(page));events.popstate();await uiTurn();
+$('idea').value='Task-specific draft';$('capture').oninput();
+const destination=cardUrl('entry:other');
+assert.equal(destination.searchParams.get('source'),'entry:origin');
+assert.equal(new URL(sourceLink('entry:outside','Outside',false).href).searchParams.has('source'),false);
+draw=()=>{};location.href=destination.href;replies.push(respond(card));events.popstate();await uiTurn();
+replies.push(respond(page));backToList();await uiTurn();
+assert.equal(cardRef,'');assert.equal($('idea').value,'Task-specific draft');assert.equal($('source').value,'entry:origin');
+replies.push(respond(page));switchView('todos','b','');await uiTurn();
+assert.equal($('source').value,'');assert.equal($('idea').value,'');
+""")
+
+    def test_stale_todo_action_refreshes_the_list_and_links_to_the_promoted_task(self):
+        self.run_form("""
+view='todos';cardRef='';project='a';replies.push(respond(page));await load();
+replies.push(respond({code:'conflict',error:'To-do already links to task t',task_id:'t'},409),respond(page));
+await submitIntent({action:'defer',project,todo_id:'stale'});
+assert.deepEqual(requests.map(r=>r.method),['GET','POST','GET']);assert.equal(pending,null);
+assert.equal($('feedback').textContent.trim(),'reused');
+const target=new URL($('feedback').children.at(-1).href,location.href);
+assert.equal(target.searchParams.get('project'),project);assert.equal(target.searchParams.get('ref'),'entry:t');
+replies.push(respond({code:'conflict',error:'Request ID conflict'},409));
+await submitIntent({action:'defer',project,todo_id:'other'});
+assert.equal($('feedback').textContent,'Request ID conflict');assert.equal(requests.length,4);
+""")
+
     def test_history_dismisses_edit_and_confirmation_and_an_old_form_cannot_write(self):
         self.run_form("""
 cardRef='';project='b';view='backlog';editing=true;

@@ -11,6 +11,7 @@ class TrackerBrowserFixture:
     def run_page(self, checks):
         source = (serve.BASE / "tracker.html").read_text(encoding="utf-8")
         route = source[source.index("function setUrl("):source.index("function projectOptions(")]
+        links = source[source.index("function cardUrl("):source.index("function filterPicker(")]
         loader = source[source.index("function switchView("):source.index("function openEditor(")]
         poll = source[source.index("function refreshBoard("):source.index("window.addEventListener('focus',refreshBoard)")]
         script = """
@@ -50,13 +51,26 @@ const respond=(payload,status=200)=>({ok:status===200,status,json:async()=>paylo
 const unavailable={ok:false,status:503,json:async()=>{throw new SyntaxError('plain error body')}};
 const card={card:{kind:'task'},board:{revision:1},projects:[],editing:true,store_id:'demo'};
 const board={columns:Object.fromEntries(stages.map(s=>[s,{items:[]}])),projects:[],editing:true,store_id:'demo'};
-""" + route + loader + poll + "\n(async()=>{\n" + checks + "\n})().catch(error=>{console.error(error);process.exitCode=1;});"
+""" + route + links + loader + poll + "\n(async()=>{\n" + checks + "\n})().catch(error=>{console.error(error);process.exitCode=1;});"
         result = subprocess.run([shutil.which("node"), "-e", script], capture_output=True, text=True, timeout=10)
         self.assertEqual(result.returncode, 0, result.stderr)
 
 
 @unittest.skipUnless(shutil.which("node"), "Node.js is needed for browser-script regressions")
 class TrackerSyncTests(TrackerBrowserFixture, unittest.TestCase):
+    def test_calendar_verification_dates_stay_on_the_same_day(self):
+        source = (serve.BASE / "tracker.html").read_text(encoding="utf-8")
+        formatter = source[source.index("function verificationDate("):source.index("let agentsPayload=")]
+        self.run_page(formatter + """
+const language='en-US';
+for(const zone of ['America/Los_Angeles','Europe/Moscow']){
+  process.env.TZ=zone;
+  assert.equal(verificationDate('2026-12-01'),'Dec 1, 2026');
+  assert.equal(verificationDate('2026-12-01T00:00:00Z'),zone==='Europe/Moscow'?'Dec 1, 2026':'Nov 30, 2026');
+}
+assert.equal(verificationDate('unknown'),'unknown');
+""")
+
     def test_selecting_all_from_a_sticker_list_removes_the_source_filter(self):
         self.run_page("""
 view='all';cardRef='';sourceFilter='entry:origin';setUrl();

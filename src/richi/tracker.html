@@ -230,7 +230,7 @@ function setUrl(push=false){
     if(hyp)url.searchParams.set('hypothesis','1');
   }
   if($('query').value)url.searchParams.set('query',$('query').value);
-  if(params.get('source'))url.searchParams.set('source',params.get('source'));
+  if(view==='todos'&&params.get('source'))url.searchParams.set('source',params.get('source'));
   if(url.href!==location.href){
     history[push?'pushState':'replaceState'](null,'',url);navigationChanged();
   }
@@ -297,7 +297,8 @@ function controls(){
   $('next').hidden=Boolean(cardRef)||view==='overview'||view==='board'||!data?.has_more;
 }
 function cardUrl(ref){
-  const url=new URL(location.href);url.pathname='/tracker';url.hash='';url.searchParams.delete('source');url.searchParams.delete('thought');
+  const url=new URL(location.href);url.pathname='/tracker';url.hash='';url.searchParams.delete('thought');
+  if(view!=='todos')url.searchParams.delete('source');
   url.searchParams.set('ref',ref);url.searchParams.set('view',view);
   if(project)url.searchParams.set('project',project);
   if(originTask)url.searchParams.set('task_id',originTask);
@@ -308,7 +309,7 @@ function cardLink(ref,label){const link=node('a',label);link.href=cardUrl(ref);r
 function sourceLink(ref,label,inProject=false){
   if(/^(entry|entity|project):/.test(ref)){
     const link=cardLink(ref,label||ref),url=new URL(link.href);
-    if(!inProject){url.searchParams.delete('project');if(projectViews.includes(view))url.searchParams.set('view','all');}
+    if(!inProject){url.searchParams.delete('project');if(project)url.searchParams.delete('source');if(projectViews.includes(view))url.searchParams.set('view','all');}
     url.searchParams.delete('source_ref');url.searchParams.delete('task_id');link.href=url;return link;
   }
   if(/^https?:\/\//i.test(ref)){
@@ -447,12 +448,16 @@ function overview(){
   }
   const info=node('section',undefined,'box');info.append(node('h2',t('projectInfo')),node('p',data.project_card.id,'meta'));
   if(data.project_card.verified_at){
-    const date=new Date(data.project_card.verified_at),value=Number.isNaN(date.valueOf())?data.project_card.verified_at:date.toLocaleDateString(language,{dateStyle:'medium'});
-    info.append(node('p',t('verified')+' · '+value,'meta'));
+    info.append(node('p',t('verified')+' · '+verificationDate(data.project_card.verified_at),'meta'));
   }
   for(const src of data.project_card.sources)info.append(sourceLink(src.reference,src.label||t('evidence')));
   const agents=node('p');agents.append(link(t('relatedAgents'),'/#agents'));info.append(agents);
   aside.append(groups,info);panes.append(left,aside);return panes;
+}
+function verificationDate(value){
+  const date=new Date(value),options={dateStyle:'medium'};
+  if(/^\d{4}-\d{2}-\d{2}$/.test(value))options.timeZone='UTC';
+  return Number.isNaN(date.valueOf())?value:date.toLocaleDateString(language,options);
 }
 let agentsPayload=null,fetchingAgents=false;
 function drawAgents(){
@@ -660,7 +665,7 @@ function draw(){
 function switchView(nextView,nextProject,query,taskId=''){
   sourceFilter='';
   if(nextView!==view){category='all';kind='';hyp=false;}
-  if(nextView!=='todos'||project!==nextProject)params.delete('source');
+  if(view!=='todos'||nextView!=='todos'||project!==nextProject)params.delete('source');
   view=projectViews.includes(nextView)&&!nextProject?'backlog':nextView;project=nextProject;
   cardRef='';originTask=taskId;$('query').value=query;offset=0;columnOffsets={};setUrl(true);load();
 }
@@ -734,7 +739,7 @@ async function jsonRequest(url,options={}){
     if(!response.ok){
       const error=new Error(payload?.error||'HTTP '+response.status);
       error.http=response.status;error.code=payload?.code;error.migrationCommand=payload?.migration_command;
-      error.owner=payload?.owner;error.stage=payload?.board_stage;throw error;
+      error.owner=payload?.owner;error.stage=payload?.board_stage;error.taskId=payload?.task_id;throw error;
     }
     return payload;
   }catch(error){
@@ -846,12 +851,20 @@ async function submitIntent(values,replay=false){
     if(!uncertain&&!(replay&&error.code==='not_editing'))setPending(null);
     const sameView=navigationVersion===submittedOn;
     if(sameView&&error.code==='not_editing')editing=false;
-    const conflict=error.code==='conflict'&&['plan','claim','release','finish','requeue'].includes(cmd.action);
+    const promoted=error.code==='conflict'&&Boolean(cmd.todo_id&&error.taskId);
+    const boardConflict=error.code==='conflict'&&['plan','claim','release','finish','requeue'].includes(cmd.action);
+    const conflict=promoted||boardConflict;
     if(sameView&&(uncertain||!editing||conflict)){$('dialog').close();$('transition').close();}
     if(sameView&&conflict)await load();
-    if(navigationVersion!==submittedOn){message([cmd.project,uncertain?t('unknown'):error.message].join(' · '),true);return;}
-    const target=submissionFeedback();
-    target.textContent=uncertain?t('unknown'):conflict?[t('changed'),t(error.stage),error.owner].filter(Boolean).join(' · '):error.message;
+    const moved=navigationVersion!==submittedOn;
+    if(moved&&!promoted){message([cmd.project,uncertain?t('unknown'):error.message].join(' · '),true);return;}
+    const target=moved?$('feedback'):submissionFeedback();
+    if(promoted){
+      target.textContent=(moved?cmd.project+' · ':'')+t('reused')+' ';
+      target.append(link(t('taskLink'),pageUrl('promoted',{ref:'entry:'+error.taskId},cmd.project)));
+    }else{
+      target.textContent=uncertain?t('unknown'):boardConflict?[t('changed'),t(error.stage),error.owner].filter(Boolean).join(' · '):error.message;
+    }
     if(conflict&&cmd.result)target.append(node('span',' · '+t('draft')+' · '+cmd.result,'preserve'));
     target.classList.add('error');
   }finally{busy=false;$('editor').inert=false;$('transition-form').inert=false;draw();}

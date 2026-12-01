@@ -28,6 +28,12 @@ class TrackerConflict(memory.MemoryError):
     code = "conflict"
 
 
+class AlreadyPromoted(TrackerConflict):
+    def __init__(self, task_id):
+        super().__init__("To-do already links to task " + task_id)
+        self.details = {"task_id": task_id}
+
+
 class MigrationRequired(memory.MemoryError):
     code = "migration_required"
 
@@ -126,7 +132,7 @@ def _promote(conn, todo, params):
     target = params.get("task_id")
     if todo["state"] == "promoted":
         if target and target != todo["task_id"]:
-            raise TrackerConflict("To-do already links to task " + todo["task_id"])
+            raise AlreadyPromoted(todo["task_id"])
         return {"id": todo["task_id"], "todo_id": todo_id, "task_id": todo["task_id"], "status": "already_promoted"}
 
     if target:
@@ -194,7 +200,7 @@ def command(conn, action, params):
             result = _promote(conn, todo, values)
         else:
             if todo["state"] == "promoted":
-                raise TrackerConflict("To-do already links to task " + todo["task_id"])
+                raise AlreadyPromoted(todo["task_id"])
             state = "deferred" if action == "defer" else "open"
             conn.execute("UPDATE tracker_items SET state = ? WHERE project_id = ? AND entry_id = ?",
                          (state, project, todo_id))
@@ -298,7 +304,7 @@ def list_items(conn, project=None, view="todos", query=None, limit=50, offset=0,
     if query is not None and query != "":
         needle = _text(query, "query", 500).casefold()
         conn.create_function("tracker_casefold", 1, str.casefold)
-        clauses.append("""instr(tracker_casefold(e.id || ' ' || e.title || ' ' || e.summary ||
+        clauses.append("""instr(tracker_casefold('entry:' || e.id || ' ' || e.title || ' ' || e.summary ||
                           ' ' || coalesce(ti.task_id, '')), ?) > 0""")
         values.append(needle)
     board_fields = "NULL AS board_stage, NULL AS owner, NULL AS revision, NULL AS result"
