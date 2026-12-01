@@ -27,6 +27,8 @@ edges from referring to missing nodes.
 The public SQL view `graph_links` keeps its seven columns when a released store migrates.
 For the project of a projected artifact link, read `project_id` from `artifact_projected_links`.
 Earlier artifact development stores retain the extra `project_id` column they exposed in `graph_links`.
+A restored pre-artifact backup supports the commands of its original schema before the next migration.
+Stores with an artifact catalog require their registered UUID at a registered path.
 
 An installation on 1.0.1 first updates with `richi update apply`. Then, from any
 working directory:

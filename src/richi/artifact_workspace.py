@@ -185,16 +185,24 @@ def store_root(record):
     return Path(record["data_dir"]) / "artifacts" / "stores" / record["uuid"]
 
 
-def check_uuid(conn, record):
-    if metadata(conn, "artifact_store_uuid") != record["uuid"]:
+def check_uuid(stored, record):
+    if stored != record["uuid"]:
         raise ArtifactError("workspace_mismatch", "Database UUID differs from the selected workspace")
 
 
 def check_registered_database(path, conn):
-    """Flat SQLite copies have no registration. An active registered path pins its UUID."""
+    """Flat SQLite copies have no registration. A registered artifact catalog must match its UUID."""
     _, record = database_registration(path, registry())
-    if record and record["state"] == "active":
-        check_uuid(conn, record)
+    if not record:
+        return
+    stored = metadata(conn, "artifact_store_uuid")
+    if stored is None and 1 <= conn.execute("PRAGMA user_version").fetchone()[0] <= 5:
+        # A pre-artifact migration backup can be put back at its original path.
+        # The schema-4 artifact draft also predates schema 6, but has a catalog.
+        if not conn.execute("SELECT 1 FROM sqlite_master WHERE name COLLATE NOCASE "
+                            "IN ('artifact_catalog','artifact_versions') LIMIT 1").fetchone():
+            return
+    check_uuid(stored, record)
 
 
 def registration(settings, conn=None):
@@ -209,7 +217,7 @@ def registration(settings, conn=None):
             "registration_required", "Run explicit init or migrate to register this artifact store"
         )
     if conn is not None:
-        check_uuid(conn, record)
+        check_uuid(metadata(conn, "artifact_store_uuid"), record)
     return record
 
 

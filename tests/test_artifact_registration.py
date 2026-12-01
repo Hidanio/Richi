@@ -112,6 +112,23 @@ class ArtifactRegistrationTests(unittest.TestCase):
         self.assertIn("UUID", json.loads(error.getvalue())["error"])
         self.assertEqual(self.run_cli("check", db=copy)["status"], "ok")
         self.assertEqual(serve.database_schema(copy), memory.SCHEMA)
+        record["state"] = "pending"
+        workspace.persist(records)
+        with self.assertRaises(workspace.ArtifactError) as refused:
+            self.run_cli("graph", "export")
+        self.assertEqual(refused.exception.code, "workspace_mismatch")
+
+    def test_artifact_layout_with_missing_identity_cannot_be_read_as_a_legacy_backup(self):
+        self.run_cli("init")
+        with closing(sqlite3.connect(self.db)) as conn, conn:
+            conn.execute("DELETE FROM metadata WHERE key='artifact_store_uuid'")
+        for version in (6, 4):
+            with self.subTest(version=version):
+                with closing(sqlite3.connect(self.db)) as conn:
+                    conn.execute("PRAGMA user_version=" + str(version))
+                with self.assertRaises(workspace.ArtifactError) as refused:
+                    self.run_cli("graph", "export")
+                self.assertEqual(refused.exception.code, "workspace_mismatch")
 
     def test_failed_migration_can_retry_after_restoring_its_verified_copy(self):
         for prior_state in ("new", "active", "pending"):
