@@ -1484,6 +1484,7 @@ def _main(argv=None):
     from . import artifact_workspace
 
     try:
+        settings = artifact_workspace.canonical_settings(settings)
         with artifact_workspace.operation_lock(settings):
             artifact_workspace.check_pending(settings)
             return _serve_selected(settings, args, parser)

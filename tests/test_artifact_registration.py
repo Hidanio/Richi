@@ -1,7 +1,7 @@
 """Regression tests for the lifecycle of the independent workspace registration."""
 
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing, redirect_stderr
+from contextlib import closing, redirect_stderr, redirect_stdout
 import errno
 import hashlib
 import io
@@ -16,6 +16,7 @@ import tempfile
 import threading
 import unittest
 from unittest.mock import patch
+from urllib.request import urlopen
 
 from cli_environment import cli_environment, free_port, stop_test_map
 from richi import artifact_backup, artifact_workspace as workspace, memory
@@ -37,8 +38,8 @@ class ArtifactRegistrationTests(unittest.TestCase):
         argv = ["--db", str(db or self.db), *map(str, args)]
         return memory.run(self.parser.parse_args(argv), self.parser)
 
-    def installed(self, *args):
-        result = subprocess.run([sys.executable, "-I", "-m", "richi", "--db", str(self.db), *map(str, args)],
+    def installed(self, *args, db=None):
+        result = subprocess.run([sys.executable, "-I", "-m", "richi", "--db", str(db or self.db), *map(str, args)],
                                 cwd=self.root, capture_output=True, text=True, timeout=30)
         self.assertEqual(result.returncode, 0, result.stderr)
         return json.loads(result.stdout)
@@ -206,7 +207,9 @@ with patch.object(graph, "_migrate_entities_v3", side_effect=lambda *args: os._e
                 self.run_cli("init")
         record, = workspace.registry().values()
         self.assertEqual(record["state"], "pending")
-        self.assertEqual(self.run_cli("init")["status"], "existing")
+        alias = self.root / "pending-alias.sqlite3"
+        os.link(self.db, alias)
+        self.assertEqual(self.run_cli("init", db=alias)["status"], "existing")
         self.assertEqual(list(workspace.registry().values()), [dict(record, state="active")])
 
     def test_cleanup_failure_preserves_the_provisioning_error(self):
@@ -286,6 +289,66 @@ with patch.object(graph, "_migrate_entities_v3", side_effect=lambda *args: os._e
         self.assertEqual(self.run_cli("artifact", "restore", bundle, db=alias)["status"], "restored")
         self.assertEqual(self.run_cli("artifact", "cat", uri, db=primary)["text"], "trial")
         self.assertEqual(workspace.registration(alternate), record)
+
+    def test_hardlink_readers_and_map_share_the_registered_wal(self):
+        from richi import map_preflight
+        from richi_launcher import runtime
+
+        alias = self.root / "alternate.sqlite3"
+        with closing(memory.connect(self.db, create=True)) as legacy:
+            with memory.transaction(legacy):
+                memory.execute_script(legacy, (memory.BASE / "schema.sql").read_text())
+                legacy.execute("INSERT INTO metadata VALUES ('search_backend', 'scan')")
+                legacy.execute("PRAGMA user_version=1")
+            legacy.execute("PRAGMA journal_mode=WAL")
+            # A reader holds the old snapshot while migration commits to WAL.
+            legacy.execute("BEGIN")
+            legacy.execute("SELECT value FROM metadata").fetchone()
+            self.run_cli("migrate")
+            os.link(self.db, alias)
+            self.run_cli("project", "add", self.root, "--id", "latest")
+            # Keep the connection open. Only the canonical WAL has the new
+            # schema and project until SQLite checkpoints the registered DB.
+            with closing(sqlite3.connect(self.db.as_uri() + "?immutable=1", uri=True)) as base:
+                self.assertEqual(base.execute("PRAGMA user_version").fetchone()[0], 1)
+            self.assertEqual(self.installed("project", "list", db=alias)["projects"][0]["id"], "latest")
+            diagnostic = self.installed("status", db=alias)["diagnostics"]
+            self.assertEqual((diagnostic["database"]["path"], diagnostic["projects"]["total"]), (str(self.db), 1))
+            self.assertTrue(runtime.preflight(runtime.installed_runtime(), str(alias)))
+            with redirect_stdout(io.StringIO()):
+                self.assertEqual(map_preflight.check_database(alias), 0)
+            port = free_port()
+            started = self.installed("map", "--port", port, "--no-open", db=alias)
+            try:
+                url = started["url"].rstrip("/")
+                with urlopen(url + "/api/health", timeout=10) as response:
+                    self.assertEqual(json.load(response)["database"], str(self.db))
+                with urlopen(url + "/api/graph", timeout=10) as response:
+                    self.assertIn("project:latest", {node["id"] for node in json.load(response)["nodes"]})
+                self.assertEqual(self.installed("map", "--port", port, "--no-open")["status"], "existing")
+                self.assertEqual(self.installed("map", "stop", "--port", port, db=alias)["status"], "stopped")
+            finally:
+                stop_test_map(started, self.db)
+
+    def test_unregistered_hardlinks_are_rejected_before_opening_sqlite(self):
+        self.legacy_store(self.db)
+        alias = self.root / "alternate.sqlite3"
+        with memory.database_guard(self.db):
+            os.link(self.db, alias)
+            with patch.object(memory, "connect", side_effect=AssertionError("opened SQLite through a hard link")):
+                for path in (self.db, alias):
+                    for args in (("project", "list"), ("migrate",), ("artifact", "list")):
+                        with self.subTest(path=path, args=args), self.assertRaisesRegex(
+                            workspace.ArtifactError, "multiple hard links"
+                        ) as refused:
+                            self.run_cli(*args, db=path)
+                        self.assertEqual(refused.exception.code, "workspace_mismatch")
+            self.assertEqual(workspace.registry(), {})
+            alias.unlink()
+            with self.assertRaises(workspace.ArtifactError) as busy:
+                self.run_cli("migrate")
+            self.assertEqual(busy.exception.code, "busy")
+        self.assertEqual(self.run_cli("migrate")["status"], "migrated")
 
     def test_unavailable_workspace_does_not_block_another_registered_database(self):
         self.run_cli("init")
@@ -412,9 +475,18 @@ with patch.object(graph, "_migrate_entities_v3", side_effect=lambda *args: os._e
         self.run_cli("init")
         bundle = self.root / "healthy"
         self.run_cli("artifact", "backup", "--output", bundle)
-        with closing(sqlite3.connect(self.db)) as conn:
-            conn.execute("DROP TABLE tracker_board")
         destination = self.root / "incomplete"
+        with closing(sqlite3.connect(self.db)) as conn:
+            backend = conn.execute("SELECT value FROM metadata WHERE key='search_backend'").fetchone()[0]
+            conn.execute("DELETE FROM metadata WHERE key='search_backend'")
+            conn.commit()
+        with self.assertRaises(workspace.ArtifactError) as rejected:
+            self.run_cli("artifact", "backup", "--output", destination)
+        self.assertEqual(rejected.exception.code, "integrity_error")
+        self.assertFalse(destination.exists())
+        with closing(sqlite3.connect(self.db)) as conn, conn:
+            conn.execute("INSERT INTO metadata VALUES('search_backend', ?)", (backend,))
+            conn.execute("DROP TABLE tracker_board")
         with self.assertRaises(workspace.ArtifactError) as rejected:
             self.run_cli("artifact", "backup", "--output", destination)
         self.assertEqual(rejected.exception.code, "integrity_error")
@@ -424,15 +496,20 @@ with patch.object(graph, "_migrate_entities_v3", side_effect=lambda *args: os._e
         snapshot = bundle / "database.sqlite3"
         manifest_path = bundle / "manifest.json"
         good_bytes, good_manifest = snapshot.read_bytes(), manifest_path.read_bytes()
-        for change in (
+        changes = [
             "DROP TABLE tracker_board",
             "ALTER TABLE tracker_board RENAME COLUMN revision TO private_field",
             "ALTER TABLE tracker_items RENAME COLUMN source_ref TO private_field",
             "DROP VIEW artifact_projected_links",
             "DROP TABLE entry_events",
             "DELETE FROM metadata WHERE key='artifact_generation'",
+            "DELETE FROM metadata WHERE key='search_backend'",
+            "UPDATE metadata SET value='unknown' WHERE key='search_backend'",
             "UPDATE metadata SET value='invalid' WHERE key='artifact_store_uuid'",
-        ):
+        ]
+        if backend == "fts5":
+            changes.append("DROP TABLE entries_fts")
+        for change in changes:
             with self.subTest(change=change):
                 snapshot.write_bytes(good_bytes)
                 with closing(sqlite3.connect(snapshot)) as conn, conn:
@@ -483,11 +560,13 @@ with patch.object(graph, "_migrate_entities_v3", side_effect=lambda *args: os._e
         # The public tracker release also used schema number 4, without an
         # artifact identity or catalog. Its database cannot stand in for the draft.
         path.unlink()
-        with closing(sqlite3.connect(path)) as public:
+        with closing(sqlite3.connect(path)) as public, public:
             memory.execute_script(public, (memory.BASE / "schema.sql").read_text())
             memory.execute_script(public, (memory.BASE / "graph_schema.sql").read_text().replace(", 'artifact'", ""))
             memory.execute_script(public, (memory.BASE / "tracker_schema.sql").read_text())
             public.execute("PRAGMA user_version=4")
+        with closing(sqlite3.connect(path)) as public:
+            self.assertEqual(public.execute("PRAGMA user_version").fetchone()[0], 4)
         seal_snapshot()
         with self.assertRaises(workspace.ArtifactError) as invalid:
             self.run_cli("artifact", "restore", bundle)

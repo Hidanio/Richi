@@ -21,6 +21,8 @@ Create with `--base 0`. For an update use the previous receipt's version_uid, re
 
 For a manifest path starting with a hyphen, pass `--uses ./-report.md FILE_URI`. The stored name is `-report.md`. When a publication records a measured Git commit, `artifact show` and its `--section versions` rows expose `repo_project` and the full `commit_oid`.
 
+On Linux, choose a new destination name that is distinct from Richi's managed paths. If both names are still absent and Richi cannot determine how the directory compares names, it also reserves case and Unicode-equivalent spellings of a managed name.
+
 A directory publication reads files in sequence. Finish writing the report, benchmark JSON and other files for one run before calling `artifact put`. Keep that directory stable until the command returns.
 
 ## Recovery

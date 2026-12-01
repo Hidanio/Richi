@@ -230,10 +230,17 @@ class StagedFile:
 
 
 class Staging:
-    def __init__(self, directory):
+    def __init__(self, directory, protected=()):
         self.directory = directory
         self._files = {}
         self.total = 0
+        self._protected_inodes = set()
+        for path in protected:
+            try:
+                info = path.stat()
+            except (FileNotFoundError, NotADirectoryError):
+                continue
+            self._protected_inodes.add((info.st_dev, info.st_ino))
 
     def __contains__(self, path):
         return path in self._files
@@ -289,8 +296,11 @@ class Staging:
                     raise ArtifactError("input_changed", "Input changed before opening") from exc
                 raise
             try:
-                if stamp(os.fstat(fd)) != stamp(before):
+                info = os.fstat(fd)
+                if stamp(info) != stamp(before):
                     raise ArtifactError("input_changed", "Input changed before reading")
+                if (info.st_dev, info.st_ino) in self._protected_inodes:
+                    raise ArtifactError("invalid_path", "Input intersects a managed workspace path")
                 yield fd
             finally:
                 os.close(fd)

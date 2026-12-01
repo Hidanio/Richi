@@ -200,7 +200,8 @@ def inspect(database, project_path=None, project_id=None, all_projects=False, li
     resources = ExitStack()
     try:
         try:
-            resources.enter_context(memory.database_guard(database))
+            database = resources.enter_context(memory.database_guard(database))
+            report["database"]["path"] = str(database)
             mode = database.stat().st_mode
         except (FileNotFoundError, ArtifactError) as exc:
             if isinstance(exc, ArtifactError) and exc.code != "not_found":

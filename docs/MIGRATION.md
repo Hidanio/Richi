@@ -44,6 +44,8 @@ In the destination profile prepare an empty destination and restore the configur
 
 ### Moving a pre-artifact database
 
+When an unregistered database has multiple hard links, Richi stops before opening SQLite. For migration, use a verified standalone backup with one filename. Make the backup with the previous runtime using the database name that owns its journals. Stop other processes first and retain the original database and its journals. Once a store is registered, Richi uses its registered name even when invoked through another link to the same file. [SQLite on database names and journals](https://sqlite.org/howtocorrupt.html#multiple_links_to_the_same_file)
+
 Choose the destination before copying the database.
 
 - For `default`, choose a permanent directory outside the source checkout, the

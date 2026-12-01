@@ -10,6 +10,7 @@ import uuid
 from . import artifact_objects as objects, output
 from .artifact_format import digest
 from .errors import ArtifactError
+from .artifact_paths import intersects_managed
 from .artifact_workspace import metadata, store_root
 
 
@@ -437,13 +438,13 @@ class Catalog:
             if args.name is not None:
                 raise ArtifactError("invalid_path", "--name is for stdin")
             input_path = objects.fullpath(args.path)
-            if any(p == input_path or p in input_path.parents or input_path in p.parents for p in blocked):
+            if intersects_managed(input_path, blocked):
                 raise ArtifactError("invalid_path", "Input intersects a managed workspace path")
         temp = self.root / "tmp"
         with objects.directory_fd(temp, create=True):
             pass
         with tempfile.TemporaryDirectory(dir=temp) as work:
-            stage = objects.Staging(Path(work))
+            stage = objects.Staging(Path(work), blocked if args.path != "-" else ())
             if args.path == "-":
                 stage.collect(args.name, sys.stdin.buffer)
             else:

@@ -9,6 +9,7 @@ from pathlib import Path
 
 from . import artifact_objects as objects, artifact_workspace as workspace, artifacts, output
 from .errors import ArtifactError
+from .artifact_paths import intersects_managed
 from .artifact_format import destination_receipt
 from . import compact
 
@@ -113,7 +114,7 @@ def protected(settings, record):
 
 def destination(value, blocked, *, directory=False):
     path = objects.fullpath(value, new_directory=directory)
-    if any(p == path or p in path.parents or path in p.parents for p in blocked):
+    if intersects_managed(path, blocked):
         raise ArtifactError("invalid_path", "Destination intersects a managed workspace path")
     try:
         with objects.directory_fd(path.parent):

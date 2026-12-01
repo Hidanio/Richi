@@ -990,14 +990,14 @@ def check_global_options(args):
 
 @contextmanager
 def database_guard(path):
-    """Guard a launcher worker reading a particular database before the map opens."""
+    """Yield the SQLite path whose operation lock and WAL belong to this reader."""
     from types import SimpleNamespace
-    from .artifact_workspace import check_pending, operation_lock
+    from .artifact_workspace import canonical_database, check_pending, operation_lock
 
-    settings = SimpleNamespace(database=Path(path).resolve())
+    settings = SimpleNamespace(database=canonical_database(Path(path).resolve()))
     with operation_lock(settings):
         check_pending(settings)
-        yield
+        yield settings.database
 
 
 def run(args, cli=None):

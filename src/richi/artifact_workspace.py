@@ -8,12 +8,13 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import stat
 import sys
-import unicodedata
 import uuid
 
 from richi_launcher.config import _platform_dirs, resolve_settings
 from . import private_files
+from .artifact_paths import folded_spelling, location_identity
 from .errors import ArtifactError
 from .artifact_format import valid_uuid
 
@@ -82,25 +83,14 @@ def _casefold_volume(path):
 
 
 def _fold_from(path, parent):
-    return parent / unicodedata.normalize("NFD", str(path.relative_to(parent))).casefold()
-
-
-def _location_identity(path):
-    try:
-        stat = path.stat()
-    except (FileNotFoundError, NotADirectoryError):
-        # A restore can address a registered location after its file is lost.
-        path = _disk_path(path)
-        volume = _casefold_volume(path)
-        return "missing", _fold_from(path, volume) if volume is not None else path
-    return "file", stat.st_dev, stat.st_ino
+    return parent / folded_spelling(str(path.relative_to(parent)))
 
 
 def _matches_location(candidate, selected, identity):
     if candidate == selected:
         return True
     try:
-        return _location_identity(candidate) == identity
+        return location_identity(candidate) == identity
     except OSError:
         # A detached or unreadable volume belonging to another workspace does
         # not prevent a lookup at the selected path, which was probed first.
@@ -109,23 +99,38 @@ def _matches_location(candidate, selected, identity):
 
 def _same_location(candidate, selected):
     selected = Path(selected)
-    return _matches_location(Path(candidate), selected, _location_identity(selected))
+    return _matches_location(Path(candidate), selected, location_identity(selected))
 
 
 def database_registration(database, records):
     selected = Path(database)
-    identity = _location_identity(selected)
+    identity = location_identity(selected)
     matches = [(k, v) for k, v in records.items() if _matches_location(Path(v["database"]), selected, identity)]
     if len(matches) > 1:
         raise ArtifactError("workspace_mismatch", "Conflicting artifact registrations")
     return matches[0] if matches else (None, None)
 
 
-def canonical_settings(settings):
+def canonical_database(database):
     # A registered spelling also preserves the original SQLite sidecar names.
-    _, record = database_registration(settings.database, registry())
-    database = Path(record["database"]) if record else _disk_path(settings.database)
-    return replace(settings, database=database)
+    _, record = database_registration(database, registry())
+    if record:
+        return Path(record["database"])
+    try:
+        info = database.stat()
+    except (FileNotFoundError, NotADirectoryError):
+        pass
+    else:
+        if stat.S_ISREG(info.st_mode) and info.st_nlink > 1:
+            raise ArtifactError(
+                "workspace_mismatch", "The unregistered database has multiple hard links. Close its readers and "
+                "writers, preserve any copies with a SQLite backup, and leave the database at one name before retrying."
+            )
+    return _disk_path(database)
+
+
+def canonical_settings(settings):
+    return replace(settings, database=canonical_database(settings.database))
 
 
 def key_for(settings):
@@ -188,8 +193,7 @@ def registration(settings, conn=None):
 
 
 def guard_path(settings):
-    _, record = database_registration(settings.database, registry())
-    database = Path(record["database"]) if record else _disk_path(settings.database)
+    database = canonical_database(settings.database)
     def lock_for(identity):
         digest = hashlib.sha256(os.fsencode(identity)).hexdigest()
         return registry_path().parent / ("artifact-" + digest + ".lock")

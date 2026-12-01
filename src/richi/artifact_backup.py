@@ -111,16 +111,18 @@ def validate_db(conn, store, api, *, expected_schema=None, layout_error="invalid
         raise ArtifactError("invalid_bundle", "Snapshot schema differs from its manifest")
     if not api.graph.has_artifact_layout(conn, version):
         raise ArtifactError(layout_error, "Snapshot is missing required schema objects or artifact identities")
-    if version != 4:
-        try:
+    try:
+        if api.backend(conn) == "fts5":
+            conn.execute("SELECT id,title,summary,jira_key,tags,aliases FROM entries_fts LIMIT 0")
+        if version != 4:
             api.require_tracker_v4(conn)
             conn.execute("SELECT task_id,stage,owner,revision,claim_id,result FROM tracker_board LIMIT 0")
-        except api.MemoryError as exc:
-            raise ArtifactError(layout_error, "Snapshot has an incomplete tracker layout") from exc
-        except sqlite3.OperationalError as exc:
-            if "no such column" not in str(exc):
-                raise
-            raise ArtifactError(layout_error, "Snapshot has an incomplete board layout") from exc
+    except api.MemoryError as exc:
+        raise ArtifactError(layout_error, "Snapshot workspace schema is unusable: " + str(exc)) from exc
+    except sqlite3.OperationalError as exc:
+        if not any(reason in str(exc) for reason in ("no such column", "no such table", "no such module")):
+            raise
+        raise ArtifactError(layout_error, "Snapshot is missing a required table, column or module") from exc
     if ws.metadata(conn, "artifact_store_uuid") != store:
         raise ArtifactError("workspace_mismatch", "Snapshot belongs to another workspace")
     if [r[0] for r in conn.execute("PRAGMA integrity_check")] != ["ok"] or conn.execute(

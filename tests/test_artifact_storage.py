@@ -12,7 +12,8 @@ import unittest
 from unittest.mock import patch
 
 from cli_environment import cli_environment
-from richi import artifact_backup, artifact_objects, artifact_workspace, memory
+from richi import artifact_backup, artifact_commands, artifact_objects, artifact_workspace, memory
+from richi.artifact_paths import intersects_managed
 
 
 class ArtifactTests(unittest.TestCase):
@@ -1106,6 +1107,80 @@ with patch.object(target,method,stop):
                 self.assertCode("not_found", self.art, "receipt", "retry")
         self.assertEqual(self.art("list")["rows"][0]["latest_version_uri"], published["version_uri"])
         self.assertEqual(self.art("verify")["orphan_count"], 0)
+
+    def test_inputs_and_destinations_compare_real_parents_of_managed_paths(self):
+        publication = self.publish()
+        uri = publication["files"][0]["uri"]
+        private = self.root / "FixtureArea"
+        private.mkdir()
+        alternate = self.root / "fixturearea"
+        same = alternate.exists() and private.samefile(alternate)
+        if not same:
+            alternate.mkdir()
+        sample = alternate / "sample.txt"
+        sample.write_text("test data")
+        options = ("--base", "0", "--project", "search", "--title", "Test", "--type", "report",
+                   "--id", "sample", "--request-id", "sample")
+        fake_paths = [private / "sample.txt", private / "future"]
+        with patch.object(artifact_commands, "protected", return_value=fake_paths):
+            if same:
+                self.assertCode("invalid_path", self.art, "put", sample, *options)
+                self.assertCode("invalid_path", self.art, "export", uri, alternate / "future")
+                self.assertCode("invalid_path", self.art, "backup", "--output", alternate / "future")
+                self.assertFalse((alternate / "future").exists())
+            else:
+                self.assertEqual(self.art("put", sample, *options)["status"], "created")
+                self.assertEqual(self.art("export", uri, alternate / "future")["status"], "ok")
+                (alternate / "future").unlink()
+                self.assertEqual(self.art("backup", "--output", alternate / "future")["status"], "created")
+            self.assertEqual(self.art("export", uri, self.root / "ordinary")["status"], "ok")
+        self.assertEqual(intersects_managed(alternate / "deep" / "new", [private]), same)
+        self.assertEqual(intersects_managed(alternate, [private / "deep" / "new"]), same)
+        witness = private / "Sample.sqlite3"
+        witness.write_text("test data")
+        # Exercise Linux's read-only case probe on the actual volume used by the fixture.
+        with patch("richi.artifact_paths.sys.platform", "linux"):
+            self.assertEqual(intersects_managed(private / "FUTURE", [private / "future", witness]), same)
+        linked_file = self.root / "another-name.txt"
+        os.link(sample, linked_file)
+        self.assertTrue(intersects_managed(linked_file, [sample]))
+
+    def test_directory_put_checks_opened_files_against_managed_inodes(self):
+        private = self.root / "fixture.txt"
+        private.write_text("test data")
+        input_tree = self.root / "inputs"
+        input_tree.mkdir()
+        nested = input_tree / "nested"
+        nested.mkdir()
+        alias = nested / "second-name.txt"
+        os.link(private, alias)
+        options = ("--base", "0", "--project", "search", "--title", "Test", "--type", "report",
+                   "--id", "sample", "--request-id", "sample")
+        with patch.object(artifact_commands, "protected", return_value=[private]):
+            self.assertCode("invalid_path", self.art, "put", input_tree, *options)
+            self.assertCode("not_found", self.art, "receipt", "sample")
+            alias.unlink()
+            ordinary = input_tree / "ordinary.txt"
+            ordinary.write_text("public sample")
+            os.link(ordinary, alias)
+            result = self.art("put", input_tree, *options)
+        self.assertEqual([row["path"] for row in result["files"]], ["nested/second-name.txt", "ordinary.txt"])
+        self.assertEqual(len({row["sha256"] for row in result["files"]}), 1)
+
+    def test_equivalent_missing_linux_service_name_without_a_case_witness_is_reserved(self):
+        empty = self.root / "fixture"
+        empty.mkdir()
+        reserved = empty / "отчёт"
+        alternate = empty / "ОТЧЕ\u0308Т"
+        with patch("richi.artifact_paths.sys.platform", "linux"):
+            self.assertTrue(intersects_managed(alternate, [reserved]))
+            self.assertFalse(intersects_managed(empty / "другой", [reserved]))
+            self.assertEqual(list(empty.iterdir()), [])
+            witness = empty / "Sample.sqlite3"
+            witness.write_text("test data")
+            real_alias = empty / witness.name.swapcase()
+            folds = real_alias.exists() and real_alias.samefile(witness)
+            self.assertEqual(intersects_managed(alternate, [reserved, witness]), folds)
 
     def test_client_paths_check_directory_components_before_normalization(self):
         options = ("--id", "path", "--base", "0", "--title", "Path", "--type", "report",
