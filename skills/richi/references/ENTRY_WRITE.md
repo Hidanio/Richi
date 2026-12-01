@@ -14,6 +14,9 @@ For an existing ID, read `entry get ID`, copy its full payload, remove only
 `expected_updated_at` to the exact `updated_at` just read. Preserve unrelated
 fields, sources and their metadata, project memberships, states and dates.
 Do not construct an update from recall, read, brief or a graph excerpt.
+
+For a tracked entry, retain its original `kind` and include every project that tracks it in `project_ids`. When the tracker records a source, keep its original reference in `sources`. This includes the source of a thought and the originating to-do of a task created by promotion. These constraints also apply with a current `expected_updated_at`. [Tracker links](GRAPH.md) · [Tracker workflow](TRACKER.md)
+
 For a new ID, use `expected_updated_at: null` (create-only).
 
 ```sh

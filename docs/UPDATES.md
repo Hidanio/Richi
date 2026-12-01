@@ -86,8 +86,8 @@ one on 1.0.1, therefore reaches the latest protocol-1 release with one
 `richi update apply` (or automatic installation), however many releases it
 skipped. Maintainers: see the [release contract](RELEASING.md#protocol-1-release-contract).
 
-The current runtime supports database schemas 1, 2 and 3. New stores are created
-at schema 3; existing stores need an explicit migration for tool cards. See
+The current runtime supports database schemas 1 through 5. New stores use schema 5.
+Project to-dos and the backlog require schema 4 or later. The board requires schema 5. Migrate an existing store explicitly to use them. See
 [graph migration](../skills/richi/references/GRAPH.md).
 
 <a id="forward-only"></a>
@@ -137,7 +137,7 @@ refusal reports that package rollback does not roll back databases; select a
 compatible release.
 
 Updaters up to 1.0.1 perform their own rollback without this check. If a store is
-at schema 3 (migrated, or created by `init` on 1.1.0 or later) and you roll back to
+at schema 3 (migrated, or created by a release whose `init` used schema 3) and you roll back to
 1.0.1, it refuses to open that store and changes nothing in it; run
 `richi update apply` to return to the latest release. Once Claude Code is
 connected, 1.0.1 refuses the rollback itself, because it cannot maintain that

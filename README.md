@@ -15,6 +15,7 @@ that context together with sources and the conditions under which knowledge appl
 <a id="что-сохраняет-richi"></a>
 ## What Richi stores
 
+- Project thoughts and backlog tasks, with assignments and results on the [project board](skills/richi/references/TRACKER.md).
 - Task outcomes, decisions, investigations and failed attempts.
 - Definitions and technical concepts scoped to a project and context.
 - [Tools](docs/TOOLS.md), practical recipes, configurations and linked project tasks.

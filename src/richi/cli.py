@@ -1,4 +1,26 @@
-"""Lazy dispatch from the selected Richi runtime to the optional map process."""
+"""CLI adapters for the map process and the project tracker."""
+
+import os
+
+
+def run_tracker(conn, args, checked_project=None):
+    from . import tracker
+    if args.action == "history":
+        return tracker.history(conn, args.id, project=args.project or checked_project,
+                               limit=args.limit, offset=args.offset)
+    if args.action == "list":
+        return tracker.list_items(conn, project=args.project or checked_project, view=args.view,
+                                  query=args.query, limit=args.limit, offset=args.offset, task_id=args.task_id,
+                                  source_ref=args.source)
+    keys = ("project", "text", "request_id", "source", "todo_id", "outcome", "task_id",
+            "revision", "claim_id", "result")
+    params = {key: getattr(args, key) for key in keys if getattr(args, key, None) is not None}
+    if args.action in {"claim", "finish", "release", "requeue"}:
+        # The installed launcher resolves the effective chat, including --chat.
+        # Keep its namespace distinct from the local operator.
+        chat_id = os.environ.get("RICHI_CHAT_ID")
+        params["actor"] = "chat:" + chat_id if chat_id else "human:local"
+    return tracker.command(conn, args.action, params)
 
 
 def run_map(args):

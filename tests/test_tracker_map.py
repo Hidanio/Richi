@@ -1,0 +1,327 @@
+"""Tracker HTTP contract on a disposable workspace, including the map's edit boundary."""
+
+from contextlib import closing
+import http.client
+import json
+from pathlib import Path
+import shlex
+import tempfile
+import threading
+import unittest
+from unittest.mock import patch
+from urllib.parse import urlencode
+
+from richi import map_access, memory, serve, tracker
+
+
+class TrackerMapTests(unittest.TestCase):
+    def setUp(self):
+        root = tempfile.TemporaryDirectory(prefix="richi-tracker-map-test-")
+        self.addCleanup(root.cleanup)
+        self.database = Path(root.name).resolve() / "store.db"
+        with closing(memory.connect(self.database, create=True)) as conn:
+            memory.initialize(conn, self.database)
+            with memory.transaction(conn):
+                for project in ("alpha", "beta"):
+                    memory.project_put(conn, {"id": project, "name": project.title()})
+                memory.entry_put(conn, {"kind": "task", "id": "task:source", "title": "Existing task",
+                                        "summary": "Existing result", "work_state": "done",
+                                        "project_ids": ["alpha"], "knowledge_state": "confirmed"})
+        self.start_server(workspace="sandbox")
+        _, answer = self.fetch("POST", "/api/session", {"ticket": map_access.issue_ticket(self.database)})
+        self.key = answer["secret"]
+
+    def start_server(self, **options):
+        server = serve.LoopbackHTTPServer(("127.0.0.1", 0), serve.handler_for(self.database, **options))
+        self.port = server.server_address[1]
+        self.origin = "http://127.0.0.1:%d" % self.port
+        worker = threading.Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+
+    def fetch(self, method, path, body=None, key=None, origin=None):
+        headers = {"Origin": origin if origin is not None else self.origin}
+        if key:
+            headers[map_access.HEADER] = key
+        encoded = None
+        if body is not None:
+            encoded = json.dumps(body).encode("utf-8")
+            headers["Content-Type"] = "application/json"
+        with closing(http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)) as client:
+            client.request(method, path, body=encoded, headers=headers)
+            response = client.getresponse()
+            raw = response.read().decode("utf-8")
+            return response.status, json.loads(raw) if response.getheader("Content-Type").startswith("application/json") else raw
+
+    def write(self, action, request_id, **params):
+        body = dict(params, action=action, request_id=request_id)
+        body.setdefault("project", "alpha")
+        status, result = self.fetch("POST", "/api/tracker", body, key=self.key)
+        self.assertEqual(status, 200, result)
+        return result
+
+    def listing(self, view, **filters):
+        status, result = self.fetch("GET", "/api/tracker?" + urlencode(dict(filters, view=view)))
+        self.assertEqual(status, 200, result)
+        return result["items"]
+
+    def test_capture_promote_or_attach_and_restore(self):
+        capture = dict(text="Investigate vector memory", source="entry:task:source")
+        receipt = self.write("capture", "capture-1", **capture)
+        self.assertEqual(self.write("capture", "capture-1", **capture), receipt)
+        todo = receipt["id"]
+        [card] = self.listing("todos", project="alpha")
+        self.assertEqual((card["id"], card["source_ref"]), (todo, "entry:task:source"))
+        self.assertEqual(self.listing("todos", project="beta"), [])
+        self.write("defer", "defer-1", todo_id=todo)
+        self.assertEqual([c["id"] for c in self.listing("deferred")], [todo])
+        self.write("restore", "restore-1", todo_id=todo)
+        first = self.write("promote", "promote-1", todo_id=todo, outcome="Measure peak RSS")
+        self.assertEqual(self.write("promote", "promote-1", todo_id=todo, outcome="Measure peak RSS"), first)
+        for action, args in [("defer", {}), ("restore", {}), ("promote", {"task_id": "task:source"})]:
+            status, conflict = self.fetch("POST", "/api/tracker", dict(args, project="alpha", action=action,
+                                          todo_id=todo, request_id="stale-" + action), key=self.key)
+            self.assertEqual((status, conflict["code"], conflict["task_id"]), (409, "conflict", first["task_id"]))
+        _, detail = self.fetch("GET", "/api/tracker/card?" + urlencode({"ref": "entry:" + todo, "project": "alpha"}))
+        history = detail["history"]["items"]
+        self.assertEqual([event["action"] for event in history], ["promote", "restore", "defer", "capture"])
+        self.assertTrue(all(event["recorded_at"] for event in history))
+        self.assertEqual(self.fetch("GET", "/api/tracker/card?" + urlencode(
+            {"ref": "entry:" + todo, "project": "beta"}))[0], 404)
+        direct = self.write("add", "add-1", project="beta", text="Artifact storage", outcome="Retrieve one artifact")
+        self.assertEqual({c["id"] for c in self.listing("backlog")}, {first["task_id"], direct["id"]})
+        _, detail = self.fetch("GET", "/api/tracker/card?" + urlencode({"ref": "entry:" + direct["id"]}))
+        for view in ("backlog", "tasks", "all"):
+            for query in (detail["card"]["id"], direct["id"]):
+                self.assertEqual([row["id"] for row in self.listing(view, project="beta", query=query)], [direct["id"]])
+        self.assertEqual([c["id"] for c in self.listing("promoted", task_id=first["task_id"])], [todo])
+        other = self.write("capture", "capture-2", text="Source from another run")["id"]
+        self.write("promote", "attach-1", todo_id=other, task_id="task:source")
+        [old] = self.listing("tasks", project="alpha", query="task:source")
+        self.assertEqual((old["title"], old["work_state"]), ("Existing task", "done"))
+
+    def test_project_knowledge_scope_and_navigation(self):
+        source = [{"reference": "https://example.test/usage"}]
+        with closing(memory.connect(self.database)) as conn, memory.transaction(conn):
+            for kind in ("tool", "concept"):
+                memory.graph.put(conn, dict(kind=kind, id=kind, title="Поиск", summary="Material",
+                                            knowledge_state="confirmed", sources=source), "entity", memory)
+            for kind, start, end in (("uses_tool", "entry:task:source", "entity:tool"),
+                                      ("used_in", "entity:concept", "project:alpha")):
+                memory.graph.put(conn, dict(id=kind, kind=kind, from_ref=start, to_ref=end,
+                                            knowledge_state="confirmed", sources=source), "edge", memory)
+            memory.entry_put(conn, dict(id="trial", kind="experiment", title="Поиск по названию", summary="Trial",
+                                        project_ids=["alpha"], knowledge_state="hypothesis"))
+        self.assertEqual(self.fetch("GET", "/project?project=alpha")[0], 200)
+        status, overview = self.fetch("GET", "/api/project?project=alpha&limit=1")
+        self.assertEqual(status, 200, overview)
+        self.assertTrue(overview["has_more"])
+        self.assertEqual(overview["counts"], {"materials": 2, "concepts": 1, "tools": 1})
+        self.assertEqual(overview["work"], {"todos": 0, "backlog": 0, "board": 0})
+        for category in ("tools", "concepts"):
+            _, catalog = self.fetch("GET", "/api/project?" + urlencode(dict(
+                project="alpha", view="knowledge", category=category, query="ПОИСК")))
+            [result] = catalog["items"]
+            ref = result["ref"]
+            self.assertEqual(self.fetch("GET", "/api/tracker/card?" + urlencode(dict(ref=ref, project="alpha")))[0], 200)
+            self.assertEqual(self.fetch("GET", "/api/tracker/card?" + urlencode(dict(ref=ref, project="beta")))[0], 404)
+        _, target = self.fetch("GET", "/api/project?project=alpha&kind=experiment&hypothesis=1")
+        self.assertEqual([row["ref"] for row in target["items"]], ["entry:trial"])
+        _, empty = self.fetch("GET", "/api/project?project=beta&view=knowledge")
+        self.assertEqual(empty["items"], [])
+        self.assertEqual(self.fetch("GET", "/api/project?project=absent")[0], 404)
+        self.assertEqual(self.fetch("GET", "/api/project?project=alpha&category=other")[0], 400)
+
+    def test_stickers_keep_origin_and_destination_through_board_transitions(self):
+        task = self.write("add", "work", text="Investigate", outcome="Record results")["id"]
+        ref = "entry:" + task
+        stickers = []
+        for i in range(6):
+            todo = self.write("capture", "sticker-" + str(i), text="Idea " + str(i), source=ref)["id"]
+            stickers.append(todo)
+        promoted = self.write("promote", "promote-sticker", todo_id=todo, outcome="Follow-up")["task_id"]
+        self.write("capture", "elsewhere", project="beta", text="Related from another project", source=ref)
+        self.write("plan", "plan-work", task_id=task)
+        assignment = self.write("claim", "take-work", task_id=task, revision=1)
+        _, board = self.fetch("GET", "/api/tracker/board?project=alpha")
+        [active] = board["columns"]["in_progress"]["items"]
+        self.assertEqual((active["id"], active["thought_count"], active["owner"]), (task, 6, "human:local"))
+        self.assertEqual([item["id"] for item in board["queue"]["items"]], [promoted])
+        _, task_card = self.fetch("GET", "/api/tracker/card?" + urlencode(dict(project="alpha", ref=ref)))
+        self.assertTrue(task_card["stickers"]["has_more"])
+        self.assertEqual(len(task_card["stickers"]["items"]), 5)
+        omitted = (set(stickers) - {s["id"] for s in task_card["stickers"]["items"]}).pop()
+        _, deep_link = self.fetch("GET", "/api/tracker/card?" + urlencode(dict(project="alpha", ref=ref, thought=omitted)))
+        self.assertEqual(deep_link["stickers"]["focused"]["id"], omitted)
+        notes = self.listing("all", project="alpha", source_ref=ref)
+        self.assertEqual(len(notes), 6)
+        self.assertEqual(len(self.listing("all", source_ref=ref)), 7)
+        _, detail = self.fetch("GET", "/api/tracker/card?" + urlencode(dict(ref="entry:" + todo, project="alpha")))
+        [origin] = detail["memberships"]
+        self.assertEqual((origin["source_ref"], origin["source_title"], origin["source_stage"], origin["source_owner"],
+                          origin["source_in_project"], origin["task_id"]),
+                         (ref, "Investigate", "in_progress", "human:local", True, promoted))
+        self.assertFalse(self.listing("todos", project="beta")[0]["source_in_project"])
+        _, overview = self.fetch("GET", "/api/project?project=alpha")
+        self.assertEqual(overview["work"], {"backlog": 1, "board": 1, "todos": 5})
+        self.write("finish", "finish-work", task_id=task, revision=assignment["revision"],
+                   claim_id=assignment["claim_id"], result="Recorded findings")
+        _, knowledge = self.fetch("GET", "/api/project?project=alpha&view=knowledge&kind=task")
+        finished = next(item for item in knowledge["items"] if item["ref"] == ref)
+        self.assertEqual((finished["board_stage"], finished["knowledge_state"]), ("done", "hypothesis"))
+
+    def test_board_directory_uses_detected_and_custom_agents(self):
+        agents = [dict(id=id_, name=id_.title(), builtin=builtin, detected=detected, connection=None)
+                  for id_, builtin, detected in (("installed", True, True), ("missing", True, False),
+                                                 ("private-assistant", False, False))]
+        with patch.object(serve.agent_commands, "listing",
+                          return_value=dict(agents=agents, problem=None, connections_problem=None)):
+            status, directory = self.fetch("GET", "/api/tracker/agents")
+        self.assertEqual(status, 200, directory)
+        self.assertEqual([agent["id"] for agent in directory["agents"]], ["installed", "private-assistant"])
+        self.assertFalse(directory["incomplete"])
+
+    def test_read_only_origin_validation_and_query_shape(self):
+        _, page = self.fetch("GET", "/tracker?project=alpha")
+        self.assertIn('id="capture"', page)
+        self.assertIn('id="lookup"', page)
+        self.assertIn("Expected outcome", page)
+        _, main = self.fetch("GET", "/")
+        self.assertIn('href="/tracker"', main)
+        self.assertIn('href="/board"', main)
+        public = self.fetch("GET", "/api/tracker?view=backlog")[1]
+        self.assertFalse(public["editing"])
+        self.assertEqual([p["id"] for p in public["projects"]], ["alpha", "beta"])
+        entitled = self.fetch("GET", "/api/tracker", key=self.key)[1]
+        self.assertTrue(entitled["editing"])
+        self.assertEqual(entitled["store_id"], public["store_id"])
+        body = dict(action="capture", project="alpha", text="One idea", request_id="must-not-apply")
+        for key, origin in ((None, self.origin), (self.key, "http://other.invalid"), (self.key, "")):
+            with self.subTest(key=bool(key), origin=origin):
+                self.assertEqual(self.fetch("POST", "/api/tracker", body, key, origin)[0], 403)
+        for invalid in ("limit=-1", "view=unknown", "project=alpha&project=beta", "bogus=1"):
+            with self.subTest(invalid=invalid):
+                self.assertEqual(self.fetch("GET", "/api/tracker?" + invalid)[0], 400)
+        self.assertEqual(self.listing("todos"), [])
+
+    def test_reading_an_older_store_requests_explicit_migration(self):
+        with closing(memory.connect(self.database)) as conn:
+            conn.execute("PRAGMA user_version = 3")
+        status, result = self.fetch("GET", "/api/tracker")
+        self.assertEqual((status, result["code"]), (409, "migration_required"))
+        self.assertEqual(shlex.split(result["migration_command"]),
+                         ["richi", "--workspace", "default", "--db", str(self.database), "migrate"])
+        self.start_server(workspace="sandbox", store=["--workspace", "sandbox"])
+        _, named = self.fetch("GET", "/api/tracker")
+        self.assertEqual(named["migration_command"], "richi --workspace sandbox migrate")
+        with closing(memory.connect(self.database, readonly=True)) as conn:
+            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 3)
+        status, card = self.fetch("GET", "/api/tracker/card?ref=entry%3Atask%3Asource")
+        self.assertEqual((status, card["card"]["native_id"]), (200, "task:source"))
+        self.assertNotIn("history", card)
+
+    def test_v4_tracker_stays_editable_and_board_requires_explicit_migration(self):
+        with closing(memory.connect(self.database)) as conn, memory.transaction(conn):
+            conn.execute("DROP TABLE tracker_board")
+            conn.execute("PRAGMA user_version=4")
+        self.start_server(workspace="sandbox", store=["--workspace", "sandbox"])
+        captured = self.write("capture", "v4-capture", text="Keep working in this store")["id"]
+        self.assertEqual([r["id"] for r in self.listing("todos")], [captured])
+        _, public = self.fetch("GET", "/api/tracker?view=backlog")
+        self.assertFalse(public["board_available"])
+        self.assertEqual(self.fetch("GET", "/board?project=alpha")[0], 200)
+        status, error = self.fetch("GET", "/api/tracker/board?project=alpha")
+        self.assertEqual((status, error["code"], error["migration_command"]),
+                         (409, "migration_required", "richi --workspace sandbox migrate"))
+        with closing(memory.connect(self.database, readonly=True)) as conn:
+            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 4)
+
+    def test_human_recovery_fences_a_claim_and_history_is_public(self):
+        task_id = self.write("add", "add-board", text="Measure vector recall", outcome="One report")["id"]
+        params = {"project": "alpha", "task_id": task_id}
+        self.write("plan", "plan", **params)
+        claim = dict(action="claim", revision=1, request_id="claim", **params)
+        self.assertEqual(self.fetch("POST", "/api/tracker", claim)[0], 403)
+        self.assertEqual(self.fetch("POST", "/api/tracker", claim, self.key, "http://other.invalid")[0], 403)
+        self.assertEqual(self.fetch("POST", "/api/tracker", dict(claim, actor="chat:agent"), self.key)[0], 400)
+        with closing(memory.connect(self.database)) as conn, memory.transaction(conn):
+            agent = tracker.command(conn, "claim", dict(params, revision=1, actor="chat:agent", request_id="agent"))
+        status, collision = self.fetch("POST", "/api/tracker", claim, self.key)
+        self.assertEqual((status, collision["code"], collision["owner"], collision["board_stage"], collision["revision"]),
+                         (409, "conflict", "chat:agent", "in_progress", 2))
+        self.assertNotIn(agent["claim_id"], json.dumps(collision))
+        returned = self.write("requeue", "return", revision=2, **params)
+        self.assertEqual((returned["actor"], returned["board_stage"]), ("human:local", "planned"))
+        human = self.write("claim", "human", revision=3, **params)
+        self.assertEqual(human["owner"], "human:local")
+        self.assertNotEqual(human["claim_id"], agent["claim_id"])
+        status, collision = self.fetch("POST", "/api/tracker", dict(params, action="finish", revision=4,
+            request_id="wrong-claim", claim_id=agent["claim_id"], result="Old result"), self.key)
+        self.assertEqual((status, collision["owner"], collision["revision"]), (409, "human:local", 4))
+        self.write("finish", "finish", revision=4, claim_id=human["claim_id"], result="Measured outcome", **params)
+        self.assertEqual(self.write("claim", "human", revision=3, **params), human)
+        for path in ("/api/tracker/board", "/api/tracker?view=all",
+                     "/api/tracker/card?" + urlencode({"ref": "entry:" + task_id})):
+            status, public = self.fetch("GET", path)
+            self.assertEqual(status, 200, public)
+            self.assertNotIn("claim_id", json.dumps(public))
+            self.assertNotIn(human["claim_id"], json.dumps(public))
+            self.assertNotIn(agent["claim_id"], json.dumps(public))
+        self.assertEqual(public["board"]["result"], "Measured outcome")
+        self.assertEqual([e["action"] for e in public["history"]["items"]],
+                         ["finish", "claim", "requeue", "claim", "plan", "add"])
+
+    def test_board_paginates_each_column_and_uses_enrolled_project_for_actions(self):
+        with closing(memory.connect(self.database)) as conn, memory.transaction(conn):
+            memory.entry_put(conn, {"kind": "task", "id": "shared", "title": "Shared task", "summary": "Input",
+                                    "project_ids": ["alpha", "beta"], "knowledge_state": "confirmed"})
+        todo = self.write("capture", "enroll", project="beta", text="Source thought")["id"]
+        self.write("promote", "attach", project="beta", todo_id=todo, task_id="shared")
+        self.assertEqual(self.listing("all", query="Shared task")[0]["project"], "beta")
+        self.write("plan", "plan-shared", project="beta", task_id="shared")
+        self.write("claim", "claim-shared", project="beta", task_id="shared", revision=1)
+        for project, enrolled in (("alpha", False), ("beta", True)):
+            _, detail = self.fetch("GET", "/api/tracker/card?" + urlencode({"project": project, "ref": "entry:shared"}))
+            self.assertEqual(detail["board"]["owner"], "human:local")
+            self.assertEqual(bool(detail["memberships"]), enrolled)
+            self.assertEqual(bool(self.listing("in_progress", project=project)), enrolled)
+        self.assertEqual(self.fetch("GET", "/api/tracker/card?project=alpha&ref=project:beta")[0], 404)
+        self.assertEqual(self.fetch("GET", "/api/tracker/card?ref=project:beta")[0], 200)
+        for n in range(2):
+            task = self.write("add", "add" + str(n), text="Planned task " + str(n), outcome="Output")["id"]
+            self.write("plan", "plan" + str(n), task_id=task)
+        _, first = self.fetch("GET", "/api/tracker/board?limit=1&query=task")
+        _, second = self.fetch("GET", "/api/tracker/board?limit=1&query=task&planned_offset=1")
+        first, second = first["columns"], second["columns"]
+        self.assertEqual(first["planned"]["next_offset"], 1)
+        self.assertNotEqual(first["planned"]["items"][0]["id"], second["planned"]["items"][0]["id"])
+        self.assertEqual(first["in_progress"], second["in_progress"])
+        self.assertEqual(first["in_progress"]["items"][0]["id"], "shared")
+        self.assertEqual(first["done"]["items"], [])
+        self.assertEqual(self.fetch("GET", "/api/tracker/board?planned_offset=-1")[0], 400)
+
+    def test_exact_cards_and_origins_across_two_project_memberships(self):
+        with closing(memory.connect(self.database)) as conn, memory.transaction(conn):
+            for task in ("ABC-1", "ABC-10"):
+                memory.entry_put(conn, {"id": task, "kind": "task", "title": task, "summary": "Unverified work",
+                                        "knowledge_state": "hypothesis", "project_ids": ["alpha", "beta"]})
+        refs = {}
+        for task, project in (("ABC-1", "alpha"), ("ABC-1", "beta"), ("ABC-10", "alpha")):
+            key = project + "-" + task
+            todo = self.write("capture", "idea-" + key, text=key, project=project)["id"]
+            self.write("promote", "link-" + key, project=project, todo_id=todo, task_id=task)
+            refs[key] = todo
+        self.assertEqual({r["id"] for r in self.listing("promoted", task_id="ABC-1")},
+                         {refs["alpha-ABC-1"], refs["beta-ABC-1"]})
+        self.assertEqual([r["id"] for r in self.listing("promoted", project="alpha", task_id="ABC-1")],
+                         [refs["alpha-ABC-1"]])
+        for ref in ("entry:ABC-1", "entry:" + refs["alpha-ABC-1"], "project:alpha"):
+            status, data = self.fetch("GET", "/api/tracker/card?" + urlencode({"ref": ref}))
+            self.assertEqual(status, 200, data)
+            self.assertEqual(data["card"]["id"], ref)
+        self.assertEqual(self.fetch("GET", "/api/tracker/card?ref=entry:ABC")[0], 404)
+        for scope, expected in (({}, {"alpha", "beta"}), ({"project": "alpha"}, {"alpha"})):
+            query = urlencode(dict(scope, ref="entry:ABC-1"))
+            _, card = self.fetch("GET", "/api/tracker/card?" + query)
+            self.assertEqual({e["project"] for e in card["history"]["items"]}, expected)

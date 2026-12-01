@@ -29,7 +29,7 @@ if getattr(style, "API", None) != API or not all(hasattr(style, name) for name i
 GROUPS = (
     ("getting started", ("setup", "agents", "init", "status")),
     ("find knowledge", ("recall", "brief", "discover", "fetch", "search", "context")),
-    ("read and write records", ("entry", "entity", "edge", "relation")),
+    ("read and write records", ("entry", "entity", "edge", "relation", "tracker")),
     ("explore and analyze", ("map", "graph", "tools", "query", "punisher")),
     ("code evidence (Git)", ("sources",)),
     ("projects, workspaces and chats", ("project", "workspace", "use", "chat", "rules", "skill-sources")),
@@ -358,7 +358,7 @@ DETAILS = {
 
         Fields: id, kind, title, summary, sources, knowledge_state, verified_at,
         tags, aliases. Confirmed entities need at least one source; tool entities
-        need schema 3.""",
+        need schema 3 or later.""",
         examples=(("", "richi entity put --json entity.json"),)),
     "entity get": dict(examples=(("", "richi entity get concept:connection-pool --history"),)),
     "edge": dict(about="""
@@ -419,6 +419,67 @@ DETAILS = {
         Large graphs are capped at 2000 nodes and 10000 edges and report
         truncation; prefer graph neighbors for a local question.""",
         examples=(("", "richi graph export"), ("", "richi graph export --project service-example"))),
+    "tracker": dict(about="""
+        Capture a project thought with an optional source. Review it later, set
+        it aside, or turn it into a task with an expected outcome. A task that
+        is already clear can go directly to the backlog. Plan it, take it on
+        the board and record the result when it is finished. Every change
+        takes a request key so it can be retried after losing a reply.""",
+        examples=(("Capture a thought", 'richi tracker capture "Store benchmark reports" --project demo --request-id example-1'),
+                  ("Read the backlog", "richi tracker list --view backlog --project demo")),
+        see=("tracker list", "tracker history", "tracker claim", "entry get"), guide="TRACKER.md"),
+    "tracker history": dict(about="""
+        Show the actions recorded by the tracker for this exact to-do or task
+        ID, newest first. A promotion records both endpoints. Replaying a
+        request key preserves its original receipt. Read earlier actions using
+        the returned next_offset.""",
+        examples=(("", "richi tracker history todo:example --project demo --limit 25"),
+                  ("Read actions involving a task", "richi tracker history task:EXAMPLE-17 --project demo")),
+        see=("tracker list", "entry get")),
+    "tracker list": dict(about="""
+        Choose todos for open thoughts, deferred for those set aside, promoted
+        for thoughts already linked to tasks, or backlog for the tracked backlog.
+        The planned, in_progress and done views list individual board columns.
+        Planned tasks also appear in the backlog. The tasks view includes existing project tasks. The all view searches
+        both to-dos and tasks. Use a returned next_offset for the next page.""",
+        examples=(("", "richi tracker list --project demo --view todos"),
+                  ("Trace a task to its to-dos", "richi tracker list --project demo --view promoted --task-id task:EXAMPLE-17"),
+                  ("Find work across the workspace", "richi tracker list --view all --query benchmark"))),
+    "tracker capture": dict(examples=(("", 'richi tracker capture "Store benchmark reports" --project demo --request-id example-1'),
+                                     ("Keep the origin", 'richi tracker capture "Compare search runs" --project demo '
+                                      '--source entry:task:EXAMPLE-17 --request-id example-2'))),
+    "tracker promote": dict(examples=(("Create a task", 'richi tracker promote todo:example --project demo '
+                                      '--outcome "Open the saved report by ID" --request-id example-3'),
+                                     ("Attach an existing task", 'richi tracker promote todo:other --project demo '
+                                      '--task-id task:EXAMPLE-17 --request-id example-4'))),
+    "tracker add": dict(examples=(("", 'richi tracker add "Measure index memory" --project demo '
+                                  '--outcome "Record peak memory on the benchmark corpus" --request-id example-5'),)),
+    "tracker defer": dict(examples=(("", "richi tracker defer todo:example --project demo --request-id example-6"),)),
+    "tracker restore": dict(examples=(("", "richi tracker restore todo:example --project demo --request-id example-7"),)),
+    "tracker plan": dict(about="""
+        Select this task for work. It appears on the board in Planned and in
+        the backlog as a selected task. Planning keeps its original ID.""",
+        examples=(("", "richi tracker plan task:EXAMPLE-17 --project demo --request-id plan-17"),)),
+    "tracker claim": dict(about="""
+        Claim the planned task for the current bound chat or local operator.
+        Keep the returned claim_id for finishing or releasing this assignment.
+        Read the current board state after a lost reply or ownership conflict.""",
+        examples=(("", "richi tracker claim task:EXAMPLE-17 --project demo --revision 1 --request-id claim-17"),)),
+    "tracker finish": dict(about="""
+        Complete this assignment using its private claim ID and revision.
+        Describe the actual result so the next reader can understand what happened.""",
+        examples=(("", 'richi tracker finish task:EXAMPLE-17 --project demo --revision 2 '
+                  '--claim-id CLAIM_ID --result "Attached the benchmark report" --request-id finish-17'),)),
+    "tracker release": dict(about="""
+        Give up this assignment. Its task returns to Planned and can be taken
+        again with a new claim.""",
+        examples=(("", "richi tracker release task:EXAMPLE-17 --project demo --revision 2 "
+                  "--claim-id CLAIM_ID --request-id release-17"),)),
+    "tracker requeue": dict(about="""
+        A person can recover an occupied task from the local terminal or an
+        editable map when its owner is unavailable. Supply the revision you
+        observed. The task returns to Planned and the previous claim expires.""",
+        examples=(("", "richi tracker requeue task:EXAMPLE-17 --project demo --revision 2 --request-id recover-17"),)),
     "tools": dict(about="""
         A tool is an entity with recorded applications: the projects it is used in,
         scenarios, configurations and the tasks that used it.""",
@@ -783,10 +844,11 @@ DETAILS = {
         examples=(("", "richi search-index build"), ("Then confirm coverage", "richi search-index status"))),
     "migrate": dict(about="""
         Writes a verified copy of the store to backups/ beside it, then upgrades
-        schema 1 or 2 to the current schema in one transaction, keeping records,
+        an older supported schema to the current schema in one transaction, keeping records,
         links, history and indexes. Before upgrading, migrate checks integrity and foreign keys.
-        The result names the copy. On the current schema it returns existing;
-        run richi check for a full integrity and foreign key check.
+        The result names the copy. On an earlier schema 5 store the same command
+        adds the index for thoughts linked to a task. Once the current layout is
+        complete it returns existing. Run richi check for a full integrity and foreign key check.
 
         Upgrades go forward only: older releases may not support the upgraded schema.
         The way back is that copy, which this release still reads.""",

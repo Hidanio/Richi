@@ -20,12 +20,44 @@ MAX_EDGES = 10000
 
 # The schema migrate produces; tests require it to equal memory.SCHEMA, so a
 # schema bump cannot ship without extending migrate.
-MIGRATION_TARGET = 3
+MIGRATION_TARGET = 5
+TRACKER_SOURCE_INDEX = "tracker_items_source"
+
+
+def index_tracker_sources(conn):
+    conn.execute("CREATE INDEX IF NOT EXISTS " + TRACKER_SOURCE_INDEX
+                 + " ON tracker_items(source_ref, project_id) WHERE role='todo' AND source_ref IS NOT NULL")
+
+
+def _tracker_source_index_present(conn, api):
+    # Tables, views and indexes share SQLite's case-insensitive name space.
+    occupied = conn.execute("SELECT 1 FROM sqlite_master WHERE name=? COLLATE NOCASE "
+                            "AND type IN ('table', 'view', 'index')", (TRACKER_SOURCE_INDEX,)).fetchone()
+    if occupied is None:
+        return False
+    index = conn.execute("""SELECT 1 FROM pragma_index_list('tracker_items')
+                            WHERE name=? COLLATE NOCASE AND "unique"=0 AND partial=1""", (TRACKER_SOURCE_INDEX,)).fetchone()
+    if index:
+        keys = [tuple(row) for row in conn.execute(
+            "SELECT name, upper(coll) FROM pragma_index_xinfo(?) WHERE key=1 ORDER BY seqno", (TRACKER_SOURCE_INDEX,))]
+        if keys == [("source_ref", "BINARY"), ("project_id", "BINARY")]:
+            # Ask SQLite if the partial predicate covers sticker lookups. Quoting,
+            # whitespace and conjunct order in a user-created definition may differ.
+            try:
+                conn.execute("EXPLAIN SELECT source_ref FROM tracker_items INDEXED BY " + TRACKER_SOURCE_INDEX
+                             + " WHERE role='todo' AND source_ref=?", ("entry:probe",))
+            except sqlite3.OperationalError as exc:
+                if str(exc) != "no query solution":
+                    raise
+            else:
+                return True
+    raise api.MemoryError("Cannot migrate: the name " + TRACKER_SOURCE_INDEX
+                          + " is used by a different schema object. The store is unchanged.")
 
 
 def require_v2(conn, api):
-    if conn.execute("PRAGMA user_version").fetchone()[0] not in {2, 3}:
-        raise api.MemoryError("Graph commands require schema 2 or 3; run richi migrate, which backs up the store first")
+    if conn.execute("PRAGMA user_version").fetchone()[0] not in range(2, MIGRATION_TARGET + 1):
+        raise api.MemoryError("Graph commands require schema 2 or later; run richi migrate, which backs up the store first")
 
 
 def _migrate_entities_v3(conn, api):
@@ -53,21 +85,28 @@ def _migrate_entities_v3(conn, api):
         conn.execute(row[0])
 
 
-def _migratable(conn, api):
-    """The store's schema version if it can be migrated or already is current;
-    stores that migrate would refuse raise before anything is written."""
+def _pending_migration(conn, api):
+    """Return the version to migrate, or None when the current layout is complete."""
     version = conn.execute("PRAGMA user_version").fetchone()[0]
-    if version not in {1, 2, 3}:
+    if version not in api.SUPPORTED_VERSIONS:
         raise api.MemoryError("Cannot migrate unknown schema version: " + str(version))
     api.backend(conn)
-    if version == MIGRATION_TARGET:
-        return version
+    if _tracker_source_index_present(conn, api) and version == MIGRATION_TARGET:
+        return None
     expected = {"projects", "entries", "entry_projects", "relations", "entry_history", "entry_events", "metadata"}
-    if version == 2:
+    if version >= 2:
         expected.update({"entities", "graph_nodes", "graph_edges", "entity_history", "edge_history"})
+    if version >= 4:
+        expected.update({"tracker_items", "tracker_receipts", "tracker_links"})
+    if version == 5:
+        expected.add("tracker_board")
     existing = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
     if not expected.issubset(existing):
         raise api.MemoryError("Schema {} is missing required tables; migration refused".format(version))
+    if version == 3:
+        entity_sql = conn.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='entities'").fetchone()[0]
+        if "'tool'" not in entity_sql:
+            raise api.MemoryError("Unrecognized schema 3 entity layout; migration refused")
     if conn.execute("PRAGMA foreign_key_check").fetchone():
         raise api.MemoryError("Existing foreign key violations; migration refused")
     if [row[0] for row in conn.execute("PRAGMA integrity_check")] != ["ok"]:
@@ -84,9 +123,9 @@ def migrate(conn, path, api):
     copy = None
     try:
         with api.transaction(conn):
-            current = _migratable(conn, api)
-            if current == MIGRATION_TARGET:
-                return {"status": "existing", "schema_version": current, "database": str(path)}
+            current = _pending_migration(conn, api)
+            if current is None:
+                return {"status": "existing", "schema_version": MIGRATION_TARGET, "database": str(path)}
             try:
                 # SQLite backup needs a reader independent of our write transaction.
                 # Keep the writer lock so the snapshot includes every pre-migration commit.
@@ -96,8 +135,13 @@ def migrate(conn, path, api):
                 raise api.MemoryError("Cannot back up the store, so migration did not start and nothing changed: " + str(exc)) from exc
             if current == 1:
                 api.execute_script(conn, (api.BASE / "graph_schema.sql").read_text(encoding="utf-8"))
-            else:
+            elif current == 2:
                 _migrate_entities_v3(conn, api)
+            if current < 4:
+                api.execute_script(conn, (api.BASE / "tracker_schema.sql").read_text(encoding="utf-8"))
+            if current < 5:
+                api.execute_script(conn, (api.BASE / "board_schema.sql").read_text(encoding="utf-8"))
+            index_tracker_sources(conn)
             if conn.execute("PRAGMA foreign_key_check").fetchone():
                 raise api.MemoryError("Migration foreign key check failed")
             if [row[0] for row in conn.execute("PRAGMA integrity_check")] != ["ok"]:
@@ -169,8 +213,8 @@ def put(conn, obj, kind, api):
         record.update(kind=api.enum(obj.get("kind"), "kind", ENTITY_KINDS),
                       title=api.string(obj.get("title"), "title"), summary=api.string(obj.get("summary"), "summary"),
                       tags=api.string_list(obj.get("tags", []), "tags"), aliases=api.string_list(obj.get("aliases", []), "aliases"))
-        if record["kind"] == "tool" and conn.execute("PRAGMA user_version").fetchone()[0] != 3:
-            raise api.MemoryError("Tool entities require schema 3; run richi migrate, which backs up the store first")
+        if record["kind"] == "tool" and conn.execute("PRAGMA user_version").fetchone()[0] < 3:
+            raise api.MemoryError("Tool entities require schema 3 or later; run richi migrate, which backs up the store first")
         table, history_table = "entities", "entity_history"
     else:
         record.update(from_ref=ref(obj.get("from_ref"), api), to_ref=ref(obj.get("to_ref"), api),
@@ -195,6 +239,10 @@ def put(conn, obj, kind, api):
         return {"id": record["id"], "status": status}
     if "expected_updated_at" in obj and expected != (old["updated_at"] if old else None):
         raise api.MemoryError("{} update conflict: expected_updated_at does not match; read the current record".format(kind))
+    if old and kind == "edge" and any(record[k] != old[k] for k in ("kind", "from_ref", "to_ref", "knowledge_state")):
+        if conn.execute("PRAGMA user_version").fetchone()[0] >= 4 and conn.execute(
+                "SELECT 1 FROM tracker_links WHERE edge_id = ?", (record["id"],)).fetchone():
+            raise api.MemoryError("A tracker link must retain its endpoints, type and knowledge state")
     record["updated_at"] = api.next_updated_at(old["updated_at"] if old else None)
     record["created_at"] = old["created_at"] if old else record["updated_at"]
     stored = dict(record)

@@ -12,7 +12,8 @@ import sys
 import time
 
 from richi_launcher.config import resolve_settings, ConfigError
-from richi_launcher.runtime import LAUNCHER_ROOT, current_runtime, preflight, runtime_command, lease_fds
+from richi_launcher.runtime import LAUNCHER_ROOT, current_runtime, runtime_command, lease_fds
+from .map_preflight import preflight
 from .memory import Parser, MemoryError
 from . import map_access
 # maps is None when the installed launcher has no map protocol or another one.
