@@ -294,6 +294,19 @@ def _first_read(conn, path, timeout):
             raise
 
 
+def connect_workspace(path, **options):
+    """Validate the identity on the same connection that will serve the command or map request."""
+    from .artifact_workspace import check_registered_database
+
+    conn = connect(path, **options)
+    try:
+        check_registered_database(path, conn)
+    except BaseException:
+        conn.close()
+        raise
+    return conn
+
+
 def _created_wal_files(conn, path, timeout):
     """True once a read-write connection made the WAL files and conn read the store."""
     try:
@@ -1071,7 +1084,9 @@ def _run_store(args, cli, settings):
     writing_tracker = args.command == "tracker" and args.action not in {"list", "history"}
     project_path = getattr(args, "project_path", None)
     writing = args.command in {"init", "migrate"} or getattr(args, "action", None) in {"put", "upsert"} or source_attach or adding_project or applying_scan or storage_apply or building_index or writing_rules or semantic_write
-    conn = connect(database, create=args.command == "init", readonly=not (writing or writing_tracker))
+    # Provisioning performs its own registration check and recovers interrupted legacy migrations.
+    open_store = connect if args.command in {"init", "migrate"} else connect_workspace
+    conn = open_store(database, create=args.command == "init", readonly=not (writing or writing_tracker))
     try:
         if args.command == "init":
             if new_file:

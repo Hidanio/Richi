@@ -205,9 +205,7 @@ def inspect(database, project_path=None, project_id=None, all_projects=False, li
             mode = database.stat().st_mode
         except (FileNotFoundError, ArtifactError) as exc:
             if isinstance(exc, ArtifactError) and exc.code != "not_found":
-                report["database"].update(status=exc.code, **exc.details)
-                report["issues"].append(dict(_issue(exc.code, str(exc), path=str(database)), **exc.details))
-                return report
+                raise
             _, registered = database_registration(database, store_registry())
             if registered and registered["state"] == "active":
                 report["database"]["status"] = "restore_required"
@@ -221,7 +219,7 @@ def inspect(database, project_path=None, project_id=None, all_projects=False, li
             return report
         if not stat.S_ISREG(mode):
             raise ValueError("Database path is not a regular file")
-        conn = memory.connect(database, readonly=True, timeout=1)
+        conn = memory.connect_workspace(database, readonly=True, timeout=1)
         resources.callback(conn.close)
         conn.set_progress_handler(lambda: int(time.monotonic() >= deadline), 1000)
         version = conn.execute("PRAGMA user_version").fetchone()[0]
@@ -282,6 +280,9 @@ def inspect(database, project_path=None, project_id=None, all_projects=False, li
                     report["issues"].append(_issue("project_inspection_incomplete", "Project diagnostics reached the time or registry limit."))
             else:
                 report["projects"]["omitted"] = registry.total
+    except ArtifactError as exc:
+        report["database"].update(status=exc.code, **exc.details)
+        report["issues"].append(dict(_issue(exc.code, str(exc), path=str(database)), **exc.details))
     except (sqlite3.Error, OSError, ValueError, RuntimeError, memory.MemoryError, _Deadline) as exc:
         report["database"].update(status="unavailable", error=str(exc) or "Inspection time limit exceeded")
         report["issues"].append(_issue("database_unavailable", "Cannot inspect workspace metadata: " + (str(exc) or "time limit exceeded"),

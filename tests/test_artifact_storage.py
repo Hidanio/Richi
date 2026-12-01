@@ -1,7 +1,7 @@
 """End-to-end store contracts in isolated profiles using only synthetic data."""
 
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing
+from contextlib import closing, contextmanager
 import errno
 import json
 import os
@@ -785,6 +785,37 @@ with patch.object(target,method,stop):
             ["text/plain", "text/csv", "application/octet-stream", "application/octet-stream"],
         )
 
+    def test_tree_limit_reserves_siblings_and_stops_directory_iteration(self):
+        nested = self.source / "first"
+        nested.mkdir()
+        for i in range(6):
+            (nested / str(i)).touch()
+        scan = os.scandir
+        read_names = []
+
+        @contextmanager
+        def observed(path):
+            with scan(path) as iterator:
+                if isinstance(path, int) and os.path.samestat(os.fstat(path), nested.stat()):
+                    def count_names():
+                        for item in iterator:
+                            read_names.append(item.name)
+                            yield item
+                    yield count_names()
+                else:
+                    yield iterator
+
+        # Two sibling files leave one slot in the nested directory. Its second entry proves overflow.
+        with patch.object(artifact_objects, "MAX_FILES", 3), patch.object(os, "scandir", observed), \
+                patch.object(artifact_objects.Staging, "collect", side_effect=AssertionError("staged input")):
+            self.assertCode("limit_exceeded", self.publish)
+        self.assertEqual(len(read_names), 2)
+        self.assertCode("not_found", self.art, "receipt", "run1")
+        for i in range(1, 6):
+            (nested / str(i)).unlink()
+        with patch.object(artifact_objects, "MAX_FILES", 3):
+            self.assertEqual([f["path"] for f in self.publish()["files"]], ["first/0", "metrics.json", "run.log"])
+
     def test_second_canonical_digest_and_duplicate_dependencies(self):
         from unittest.mock import Mock
         import uuid
@@ -1021,6 +1052,13 @@ with patch.object(target,method,stop):
         stats = self.run_cli("storage", "stats", "--files")
         self.assertEqual(stats["artifact_objects"]["logical_bytes"], size * 2)
         self.assertEqual(stats["files"]["areas"]["artifact_objects"]["bytes"], size)
+        guides = Path(__file__).resolve().parents[1]
+        for locale in ("STORAGE.md", "STORAGE.ru.md"):
+            for guide in (guides / "docs" / locale, guides / "skills" / "richi" / "references" / locale):
+                with self.subTest(guide=guide):
+                    inventory = guide.read_text(encoding="utf-8").split("`files.areas`", 1)[-1]
+                    self.assertIn("`artifact_objects`", inventory)
+                    self.assertIn("<data_dir>/artifacts/stores/<uuid>/blobs/sha256/", inventory)
         self.metrics.write_bytes(b"new bytes")
         copy = self.root / "consistent"
         real = artifact_backup.inventory

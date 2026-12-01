@@ -312,7 +312,7 @@ class Staging:
         self.total += size
         self._files[name] = StagedFile(mime(name), size, sha.hexdigest(), target)
 
-    def visit(self, parent, leaf, name, root=False):
+    def visit(self, parent, leaf, name, root=False, reserved=0):
         def inspect(operation, *args, observed=True, **kwargs):
             try:
                 return operation(leaf, *args, dir_fd=parent, **kwargs)
@@ -321,7 +321,7 @@ class Staging:
                     raise
                 raise ArtifactError("input_changed", "An observed input disappeared during collection") from exc
 
-        # The root can be missing initially. Each child has already appeared in listdir.
+        # The root can be missing initially. Each child has already appeared in its directory.
         before = inspect(os.stat, observed=not root, follow_symlinks=False)
 
         @contextlib.contextmanager
@@ -350,17 +350,26 @@ class Staging:
 
         if stat.S_ISDIR(before.st_mode):
             with opened(DIR) as fd:
-                names = os.listdir(fd)
+                # Each remaining sibling must contribute at least one file: empty directories are invalid.
+                available = MAX_FILES - len(self._files) - reserved
+                names = []
+                with os.scandir(fd) as entries:
+                    for entry in entries:
+                        if len(names) >= available:
+                            raise ArtifactError("limit_exceeded", "Too many files")
+                        names.append(entry.name)
                 if not names:
                     raise ArtifactError("invalid_path", "Empty directories cannot be represented")
                 seen = set()
-                for child in sorted(names):
+                names.sort(reverse=True)
+                while names:
+                    child = names.pop()
                     key = unicodedata.normalize("NFC", child).casefold()
                     if key in seen:
                         raise ArtifactError("invalid_path", "Names collide after Unicode normalization")
                     seen.add(key)
                     child_name = relative(child if root else name + "/" + child)
-                    self.visit(fd, child, child_name)
+                    self.visit(fd, child, child_name, reserved=reserved + len(names))
         elif stat.S_ISREG(before.st_mode):
             with opened(READ) as fd, os.fdopen(fd, "rb", closefd=False) as stream:
                 self.collect(name, stream)

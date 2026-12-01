@@ -58,7 +58,8 @@ nor physical allocation. `dbstat` excludes freelist pages, WAL and external file
 Without that SQLite capability the report says `unavailable`; it does not report
 zero bytes or enable an extension.
 
-`--files` inventories only these directories relative to the selected database:
+`--files` reports the following areas under `files.areas`. The first four paths
+start in the directory containing the selected SQLite database.
 
 | Directory | Purpose |
 |---|---|
@@ -66,6 +67,11 @@ zero bytes or enable an extension.
 | `artifacts/git/` | Captured working-tree bytes |
 | `evaluations/` | Local benchmark inputs and results |
 | `runtime/` | Workspace runtime files |
+
+For a registered artifact store, `artifact_objects` counts regular-file bytes under
+`<data_dir>/artifacts/stores/<uuid>/blobs/sha256/`. The workspace registration supplies
+`data_dir` and the store UUID. This directory can be on a different volume from SQLite.
+Multiple versions referencing the same stored object share its bytes.
 
 No file contents, card text, titles, source URLs or custom schema names are emitted.
 The workspace/database path is explicit. The inventory uses directory descriptors

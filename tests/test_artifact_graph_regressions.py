@@ -232,7 +232,9 @@ class ArtifactGraphRegressions(unittest.TestCase):
                   "--type", "report", "--project", "other", "--request-id", "other")
         with closing(memory.connect(store.db)) as conn:
             for ref in ("entity:artifact:bench", "project:search", "entry:task:compare"):
-                expected = conn.execute("SELECT * FROM graph_links WHERE from_ref=? OR to_ref=? ORDER BY id",
+                expected = conn.execute("""SELECT g.*, p.project_id FROM graph_links g
+                    LEFT JOIN artifact_projected_links p ON g.id=p.id
+                    WHERE g.from_ref=? OR g.to_ref=? ORDER BY g.id""",
                                         (ref, ref))
                 actual = graph.links_at(conn, graph.legacy_link_view(conn), ref, None)
                 self.assertEqual(list(map(dict, actual)), list(map(dict, expected)))

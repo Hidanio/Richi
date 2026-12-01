@@ -32,7 +32,7 @@ ARTIFACT_TABLES = {"artifact_catalog", "artifact_versions", "artifact_files", "a
 ARTIFACT_VIEWS = {
     "artifact_legacy_links": ("id", "native_id", "from_ref", "to_ref", "kind", "knowledge_state", "origin"),
     "artifact_projected_links": ("id", "from_ref", "to_ref", "kind", "knowledge_state", "origin", "project_id"),
-    "graph_links": ("id", "native_id", "from_ref", "to_ref", "kind", "knowledge_state", "origin", "project_id"),
+    "graph_links": ("id", "native_id", "from_ref", "to_ref", "kind", "knowledge_state", "origin"),
 }
 
 

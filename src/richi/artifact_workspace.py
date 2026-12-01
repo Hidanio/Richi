@@ -185,6 +185,18 @@ def store_root(record):
     return Path(record["data_dir"]) / "artifacts" / "stores" / record["uuid"]
 
 
+def check_uuid(conn, record):
+    if metadata(conn, "artifact_store_uuid") != record["uuid"]:
+        raise ArtifactError("workspace_mismatch", "Database UUID differs from the selected workspace")
+
+
+def check_registered_database(path, conn):
+    """Flat SQLite copies have no registration. An active registered path pins its UUID."""
+    _, record = database_registration(path, registry())
+    if record and record["state"] == "active":
+        check_uuid(conn, record)
+
+
 def registration(settings, conn=None):
     _, record = entry(settings, registry())
     if not record:
@@ -196,8 +208,8 @@ def registration(settings, conn=None):
         raise ArtifactError(
             "registration_required", "Run explicit init or migrate to register this artifact store"
         )
-    if conn is not None and metadata(conn, "artifact_store_uuid") != record["uuid"]:
-        raise ArtifactError("workspace_mismatch", "Database UUID differs from the selected workspace")
+    if conn is not None:
+        check_uuid(conn, record)
     return record
 
 
@@ -370,8 +382,8 @@ def install_schema(conn, api, store_uuid=None):
     conn.execute("DROP VIEW graph_links")
     conn.execute(legacy.replace("VIEW graph_links", "VIEW artifact_legacy_links", 1))
     conn.execute("""CREATE VIEW graph_links AS
-        SELECT *,NULL AS project_id FROM artifact_legacy_links UNION ALL
-        SELECT id,id,from_ref,to_ref,kind,knowledge_state,origin,project_id FROM artifact_projected_links""")
+        SELECT * FROM artifact_legacy_links UNION ALL
+        SELECT id,id,from_ref,to_ref,kind,knowledge_state,origin FROM artifact_projected_links""")
     for (definition,) in triggers:
         conn.execute(definition)
 

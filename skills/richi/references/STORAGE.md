@@ -21,6 +21,11 @@ capabilities. One observation is size, not a growth rate. Filesystem and databas
 observations are not one atomic snapshot. WAL, free pages, history, backups and
 evaluation files must not be conflated with current searchable knowledge.
 
+In `files.areas`, the paths for backups, Git snapshots, evaluations and runtime files
+start beside SQLite. For a registered artifact store, `artifact_objects` counts the
+files under `<data_dir>/artifacts/stores/<uuid>/blobs/sha256/` using the registered
+data directory and store UUID.
+
 `optimize` defaults to a read-only plan. Explicit `--apply` rejects
 `--project-path`, creates a verified SQLite backup, then performs supported
 FTS/planner index maintenance in an atomic transaction. SQLite planner statistics

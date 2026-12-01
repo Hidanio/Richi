@@ -24,6 +24,10 @@ edges from referring to missing nodes.
 <a id="переход-с-версии-1"></a>
 ## Migrating an existing store
 
+The public SQL view `graph_links` keeps its seven columns when a released store migrates.
+For the project of a projected artifact link, read `project_id` from `artifact_projected_links`.
+Earlier artifact development stores retain the extra `project_id` column they exposed in `graph_links`.
+
 An installation on 1.0.1 first updates with `richi update apply`. Then, from any
 working directory:
 

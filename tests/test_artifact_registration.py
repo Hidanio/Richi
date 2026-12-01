@@ -84,6 +84,35 @@ class ArtifactRegistrationTests(unittest.TestCase):
         self.assertEqual(self.run_cli("init")["status"], "created")
         self.assertEqual(len(workspace.registry()), 1)
 
+    def test_registered_metadata_readers_require_the_expected_uuid(self):
+        from richi import map_preflight, serve, status
+
+        self.run_cli("init")
+        copy = self.root / "diagnostic.sqlite3"
+        self.run_cli("backup", "--output", copy)
+        records = workspace.registry()
+        record, = records.values()
+        record["uuid"] = "1488eaed-2719-446a-aec7-3df23e8ca593"
+        workspace.persist(records)
+
+        for args in (("graph", "export"), ("query", "select", "--family", "entity"),
+                     ("project", "add", self.root, "--id", "sample")):
+            with self.subTest(args=args), self.assertRaises(workspace.ArtifactError) as refused:
+                self.run_cli(*args)
+            self.assertEqual(refused.exception.code, "workspace_mismatch")
+        report = status.inspect(self.db, all_projects=True)
+        self.assertEqual(report["database"]["status"], "workspace_mismatch")
+        self.assertIsNone(report["projects"]["total"])
+        with self.assertRaises(workspace.ArtifactError) as refused:
+            map_preflight.check_database(self.db)
+        self.assertEqual(refused.exception.code, "workspace_mismatch")
+        error = io.StringIO()
+        with redirect_stderr(error), patch.object(serve, "LoopbackHTTPServer", side_effect=AssertionError("listened")):
+            self.assertEqual(serve.main(["--db", str(self.db)]), 1)
+        self.assertIn("UUID", json.loads(error.getvalue())["error"])
+        self.assertEqual(self.run_cli("check", db=copy)["status"], "ok")
+        self.assertEqual(serve.database_schema(copy), memory.SCHEMA)
+
     def test_failed_migration_can_retry_after_restoring_its_verified_copy(self):
         for prior_state in ("new", "active", "pending"):
             with self.subTest(prior_state=prior_state):
@@ -577,6 +606,13 @@ sys.exit(memory.main(sys.argv[3:]))
         source.write_text("second")
         second = self.run_cli("artifact", "put", source, "--base", first["version_uid"], "--id", "trial",
                               "--request-id", "two", "--project", "sample")
+        # The pre-release schema exposed project_id in graph_links. Its own SQL consumers must survive restore.
+        with closing(sqlite3.connect(self.db)) as original:
+            original.execute("DROP VIEW graph_links")
+            original.execute("""CREATE VIEW graph_links AS
+                SELECT *, NULL AS project_id FROM artifact_legacy_links UNION ALL
+                SELECT id,id,from_ref,to_ref,kind,knowledge_state,origin,project_id FROM artifact_projected_links""")
+            original.execute("CREATE VIEW stored_projects AS SELECT project_id FROM graph_links")
         bundle = self.root / "bundle"
         self.run_cli("artifact", "backup", "--output", bundle)
         path, manifest_path = bundle / "database.sqlite3", bundle / "manifest.json"
@@ -625,6 +661,7 @@ sys.exit(memory.main(sys.argv[3:]))
         with closing(memory.connect(self.db, readonly=True)) as conn:
             self.assertIsNone(conn.execute("PRAGMA foreign_key_check").fetchone())
             self.assertEqual(conn.execute("SELECT count(*) FROM tracker_board").fetchone()[0], 0)
+            self.assertIn(("sample",), list(map(tuple, conn.execute("SELECT * FROM stored_projects"))))
         self.assertEqual(self.run_cli("artifact", "restore", bundle)["status"], "replayed")
 
         self.displace_database("upgraded.sqlite3")

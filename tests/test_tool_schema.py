@@ -184,6 +184,26 @@ class ToolSchemaTests(unittest.TestCase):
         with self.assertRaisesRegex(sqlite3.IntegrityError, "explicit update required"):
             self.conn.execute("UPDATE graph_links SET kind='other'")
 
+    def test_migration_keeps_positional_graph_consumers_working(self):
+        self.legacy(version=4)
+        memory.execute_script(self.conn, (memory.BASE / "board_schema.sql").read_text())
+        graph.index_tracker_sources(self.conn)
+        self.conn.execute("PRAGMA user_version=5")
+        self.conn.execute("CREATE VIEW named_links(a,b,c,d,e,f,g) AS SELECT * FROM graph_links")
+        self.conn.execute("CREATE TABLE audit AS SELECT * FROM graph_links WHERE 0")
+        self.conn.execute("""CREATE TRIGGER audit_project AFTER INSERT ON projects
+                             BEGIN INSERT INTO audit SELECT * FROM graph_links; END""")
+        before = list(map(tuple, self.conn.execute("SELECT * FROM named_links ORDER BY a")))
+        self.assertTrue(before)
+        for phase in ("before", "after"):
+            if phase == "after":
+                self.assertEqual(graph.migrate(self.conn, self.db, memory)["status"], "migrated")
+            with memory.transaction(self.conn):
+                memory.project_put(self.conn, {"id": phase, "name": phase})
+            self.assertEqual(list(map(tuple, self.conn.execute("SELECT * FROM named_links ORDER BY a"))), before)
+            self.assertEqual(list(map(tuple, self.conn.execute("SELECT * FROM audit ORDER BY id"))), before)
+            self.conn.execute("DELETE FROM audit")
+
     def test_v1_upgrades_directly_to_current_schema_and_allows_tool(self):
         self.legacy(version=1)
         result = graph.migrate(self.conn, self.db, memory)

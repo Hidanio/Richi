@@ -142,7 +142,8 @@ try:
         from richi import memory, serve
         guard = memory.database_guard(arguments[0]) if hasattr(memory, "database_guard") else nullcontext()
         # Older runtimes either have no operation guard or yield no path from it.
-        with guard as path, closing(memory.connect(pathlib.Path(path or arguments[0]), readonly=True)) as connection:
+        connect = getattr(memory, "connect_workspace", memory.connect)
+        with guard as path, closing(connect(pathlib.Path(path or arguments[0]), readonly=True)) as connection:
             memory.backend(connection)
             if connection.execute("PRAGMA user_version").fetchone()[0] < 2:
                 raise ValueError("The map requires schema 2 or later; no migration was attempted")

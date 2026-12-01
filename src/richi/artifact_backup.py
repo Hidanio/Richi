@@ -141,7 +141,10 @@ def validate_db(conn, store, api, *, expected_schema=None, layout_error="invalid
         for name, expected in (columns | api.graph.ARTIFACT_VIEWS).items():
             description = conn.execute("SELECT * FROM " + name + " LIMIT 0").description
             actual = tuple(column[0] for column in description)
-            if name in api.graph.ARTIFACT_TABLES or name in api.graph.ARTIFACT_VIEWS:
+            if name == "graph_links":
+                # Early artifact stores exposed an eighth column. Preserve it for their SQL consumers.
+                matches = actual in (expected, expected + ("project_id",))
+            elif name in api.graph.ARTIFACT_TABLES or name in api.graph.ARTIFACT_VIEWS:
                 # The catalog uses positional inserts and exports ordered projections.
                 matches = actual == expected
             else:

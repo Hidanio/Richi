@@ -12,7 +12,7 @@ ACK = "richi-map-preflight-ok"
 
 def check_database(database):
     from . import graph, memory
-    with memory.database_guard(database) as path, closing(memory.connect(path, readonly=True)) as conn:
+    with memory.database_guard(database) as path, closing(memory.connect_workspace(path, readonly=True)) as conn:
         memory.backend(conn)
         graph.require_v2(conn, memory)
     print(ACK)
