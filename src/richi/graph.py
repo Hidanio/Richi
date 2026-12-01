@@ -27,18 +27,8 @@ TRACKER_SOURCE_INDEX = "tracker_items_source"
 BASE_TABLES = {"projects", "entries", "entry_projects", "relations", "entry_history", "entry_events", "metadata"}
 GRAPH_TABLES = {"entities", "graph_nodes", "graph_edges", "entity_history", "edge_history"}
 TRACKER_TABLES = {"tracker_items", "tracker_receipts", "tracker_links"}
-# Catalog format shared by the draft and public bundles. Several writes use
-# positional VALUES, so these tables also require their original column order.
-ARTIFACT_COLUMNS = {
-    "artifact_catalog": ("entity_id", "artifact_type"),
-    "artifact_versions": ("entity_id", "version", "version_uid", "parent_uid", "request_id", "digest",
-                          "project_id", "entry_path", "repo_project", "commit_oid", "created_at", "closed"),
-    "artifact_files": ("entity_id", "version_uid", "path", "sha256", "mime"),
-    "artifact_blobs": ("sha256", "size_bytes"),
-    "artifact_projects": ("entity_id", "project_id"),
-    "artifact_tasks": ("entity_id", "version_uid", "project_id", "task_id", "role"),
-    "artifact_file_links": ("src_id", "src_version_uid", "src_path", "relation", "dst_id", "dst_version_uid", "dst_path"),
-}
+ARTIFACT_TABLES = {"artifact_catalog", "artifact_versions", "artifact_files", "artifact_blobs",
+                   "artifact_projects", "artifact_tasks", "artifact_file_links"}
 ARTIFACT_VIEWS = {
     "artifact_legacy_links": ("id", "native_id", "from_ref", "to_ref", "kind", "knowledge_state", "origin"),
     "artifact_projected_links": ("id", "from_ref", "to_ref", "kind", "knowledge_state", "origin", "project_id"),
@@ -121,7 +111,7 @@ def has_artifact_layout(conn, version):
     objects = {"table": set(), "view": set()}
     for kind, name in conn.execute("SELECT type,name FROM sqlite_master WHERE type IN ('table','view')"):
         objects[kind].add(name)
-    required = BASE_TABLES | GRAPH_TABLES | ARTIFACT_COLUMNS.keys()
+    required = BASE_TABLES | GRAPH_TABLES | ARTIFACT_TABLES
     tracker = TRACKER_TABLES | {"tracker_board"}
     if version == MIGRATION_TARGET:
         required |= tracker

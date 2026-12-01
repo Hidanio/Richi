@@ -2,6 +2,7 @@
 
 import base64
 import contextlib
+from functools import lru_cache
 import hashlib
 import json
 import os
@@ -105,6 +106,28 @@ def snapshot(path):
         yield conn
 
 
+@lru_cache(maxsize=4)
+def _required_layout(api, version, backend):
+    """Derive application tables, columns and trigger owners from the shipped SQL."""
+    scripts = ["schema.sql", "graph_schema.sql", "artifact_schema.sql"]
+    if version != 4:
+        scripts.extend(("tracker_schema.sql", "board_schema.sql"))
+    with contextlib.closing(sqlite3.connect(":memory:")) as reference:
+        for script in scripts:
+            reference.executescript((api.BASE / script).read_text(encoding="utf-8"))
+        reference.execute(api.graph.artifact_close_sql())
+        tables = [row[0] for row in reference.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name NOT GLOB 'sqlite_*'")]
+        if backend == "fts5":
+            reference.executescript(api.FTS_SQL)
+            # FTS5 owns its shadow tables. Use only its public columns and triggers.
+            tables.append("entries_fts")
+        columns = {table: tuple(row[1] for row in reference.execute("PRAGMA table_info(" + table + ")"))
+                   for table in tables}
+        triggers = set(reference.execute("SELECT name,tbl_name FROM sqlite_master WHERE type='trigger'"))
+    return columns, triggers
+
+
 def validate_db(conn, store, api, *, expected_schema=None, layout_error="invalid_bundle"):
     version = conn.execute("PRAGMA user_version").fetchone()[0]
     if expected_schema is not None and version != expected_schema:
@@ -112,17 +135,25 @@ def validate_db(conn, store, api, *, expected_schema=None, layout_error="invalid
     if not api.graph.has_artifact_layout(conn, version):
         raise ArtifactError(layout_error, "Snapshot is missing required schema objects or artifact identities")
     try:
-        # Preparing each projection also resolves the underlying views without
-        # scanning catalog rows. Both ends of a cold transfer use this check.
-        for name, expected in (api.graph.ARTIFACT_COLUMNS | api.graph.ARTIFACT_VIEWS).items():
+        columns, triggers = _required_layout(api, version, api.backend(conn))
+        # Prepare the actual tables and views without scanning rows. Older
+        # projections and triggers can use different SQL for the same interface.
+        for name, expected in (columns | api.graph.ARTIFACT_VIEWS).items():
             description = conn.execute("SELECT * FROM " + name + " LIMIT 0").description
-            if tuple(column[0] for column in description) != expected:
-                raise api.MemoryError("Unexpected catalog columns in " + name)
-        if api.backend(conn) == "fts5":
-            conn.execute("SELECT id,title,summary,jira_key,tags,aliases FROM entries_fts LIMIT 0")
-        if version != 4:
-            api.require_tracker_v4(conn)
-            conn.execute("SELECT task_id,stage,owner,revision,claim_id,result FROM tracker_board LIMIT 0")
+            actual = tuple(column[0] for column in description)
+            if name in api.graph.ARTIFACT_TABLES or name in api.graph.ARTIFACT_VIEWS:
+                # The catalog uses positional inserts and exports ordered projections.
+                matches = actual == expected
+            else:
+                matches = set(expected).issubset(actual)
+            if not matches:
+                raise api.MemoryError("Unexpected application columns in " + name)
+        installed = {tuple(row) for row in conn.execute(
+            "SELECT name,tbl_name FROM sqlite_master WHERE type='trigger'")}
+        missing = triggers - installed
+        if missing:
+            name, table = min(missing)
+            raise api.MemoryError("Missing application trigger " + name + " on " + table)
     except api.MemoryError as exc:
         raise ArtifactError(layout_error, "Snapshot workspace schema is unusable: " + str(exc)) from exc
     except sqlite3.OperationalError as exc:
@@ -273,8 +304,9 @@ def journal(settings):
 
 
 def persist(settings, entry):
-    private_files.replace(ws.journal_path(settings), json.dumps(entry, sort_keys=True))
-    ws.sync_dir(ws.journal_path(settings).parent)
+    path = ws.journal_path(settings)
+    private_files.replace(path, json.dumps(entry, sort_keys=True))
+    ws.sync_restore_journal(path, entry)
 
 
 def sidecars(db):
@@ -310,10 +342,15 @@ def sync_restored_directories(settings, record, files):
 
 def finish(settings, entry, record, api, *, installation_synced=False):
     if entry["phase"] == "done":
+        confirmed = entry.get("completion_synced") is True
+        if not confirmed:
+            ws.sync_restore_journal(ws.journal_path(settings), entry)
         with contextlib.closing(api.connect(settings.database, readonly=True)) as conn:
             if not marker(conn, entry) or ws.metadata(conn, "artifact_store_uuid") != record["uuid"]:
                 raise ArtifactError("restore_conflict", "Existing database differs from completed restore")
             needs_migration = api.graph.is_artifact_draft(conn)
+        if not confirmed:
+            persist(settings, dict(entry, completion_synced=True))
         return restored_receipt("replayed", entry, needs_migration)
     if sidecars(settings.database) or size_digest(settings.database)[1] != entry.get("prepared_sha256"):
         raise ArtifactError("restore_conflict", "Installed database differs from the prepared snapshot")
@@ -345,6 +382,9 @@ def finish(settings, entry, record, api, *, installation_synced=False):
     entry["phase"] = "done"
     entry.pop("manifest_b64", None)
     persist(settings, entry)
+    # Only the preceding directory sync makes it safe to admit ordinary
+    # writers. Losing this second replacement can now lead only to another done.
+    persist(settings, dict(entry, completion_synced=True))
     return restored_receipt("restored", entry, needs_migration)
 
 
@@ -388,19 +428,20 @@ def _restore(settings, args, api):
     exists = os.path.lexists(db)
     if not exists and sidecars(db):
         raise ArtifactError("restore_conflict", "Destination has SQLite sidecar files")
-    if args.resume_pending or args.abort_pending:
+    attempt = args.resume_pending if args.resume_pending is not None else args.abort_pending
+    if attempt is not None:
         from richi_launcher.chats import detect_chat
 
         if (
             detect_chat()
             or not entry
             or entry["store_uuid"] != record["uuid"]
-            or entry["attempt_uuid"] != (args.resume_pending or args.abort_pending)
+            or entry["attempt_uuid"] != attempt
         ):
             raise ArtifactError(
                 "restore_conflict", "Maintenance requires a terminal and a matching pending attempt"
             )
-        if args.abort_pending:
+        if args.abort_pending is not None:
             if exists or entry["phase"] == "done":
                 raise ArtifactError("restore_conflict", "Cannot cancel after installation")
             entry["phase"] = "aborted"

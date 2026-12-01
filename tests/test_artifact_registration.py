@@ -500,37 +500,26 @@ sys.exit(memory.main(sys.argv[3:]))
 
     def test_incomplete_layout_cannot_be_backed_up_or_restored_from_a_sealed_snapshot(self):
         self.run_cli("init")
+        with closing(sqlite3.connect(self.db)) as conn, conn:
+            conn.execute("CREATE TABLE user_log(message TEXT)")
+            conn.execute("CREATE TRIGGER user_project_insert AFTER INSERT ON projects BEGIN "
+                         "INSERT INTO user_log VALUES (NEW.name); END")
+            backend = conn.execute("SELECT value FROM metadata WHERE key='search_backend'").fetchone()[0]
         bundle = self.root / "healthy"
         self.run_cli("artifact", "backup", "--output", bundle)
         destination = self.root / "incomplete"
-        with closing(sqlite3.connect(self.db)) as conn:
-            backend = conn.execute("SELECT value FROM metadata WHERE key='search_backend'").fetchone()[0]
-            conn.execute("DELETE FROM metadata WHERE key='search_backend'")
-            conn.commit()
-        with self.assertRaises(workspace.ArtifactError) as rejected:
-            self.run_cli("artifact", "backup", "--output", destination)
-        self.assertEqual(rejected.exception.code, "integrity_error")
-        self.assertFalse(destination.exists())
-        with closing(sqlite3.connect(self.db)) as conn, conn:
-            conn.execute("INSERT INTO metadata VALUES('search_backend', ?)", (backend,))
-            conn.execute("ALTER TABLE artifact_catalog RENAME COLUMN artifact_type TO former_type")
-        with self.assertRaises(workspace.ArtifactError) as rejected:
-            self.run_cli("artifact", "backup", "--output", destination)
-        self.assertEqual(rejected.exception.code, "integrity_error")
-        self.assertFalse(destination.exists())
-        with closing(sqlite3.connect(self.db)) as conn, conn:
-            conn.execute("ALTER TABLE artifact_catalog RENAME COLUMN former_type TO artifact_type")
-            conn.execute("DROP TABLE tracker_board")
-        with self.assertRaises(workspace.ArtifactError) as rejected:
-            self.run_cli("artifact", "backup", "--output", destination)
-        self.assertEqual(rejected.exception.code, "integrity_error")
-        self.assertFalse(destination.exists())
-        self.displace_database("damaged.sqlite3")
-
+        self.displace_database("original.sqlite3")
         snapshot = bundle / "database.sqlite3"
         manifest_path = bundle / "manifest.json"
         good_bytes, good_manifest = snapshot.read_bytes(), manifest_path.read_bytes()
+        wrong_uuid = "UPDATE metadata SET value='invalid' WHERE key='artifact_store_uuid'"
         changes = [
+            "ALTER TABLE projects RENAME COLUMN description TO former_description",
+            "ALTER TABLE entities RENAME COLUMN title TO former_title",
+            "ALTER TABLE entries RENAME COLUMN work_state TO former_work_state",
+            "ALTER TABLE entry_events RENAME COLUMN payload_hash TO former_hash",
+            "DROP TRIGGER graph_entity_insert",
+            "DROP TRIGGER artifact_files_sealed",
             "DROP TABLE tracker_board",
             "ALTER TABLE tracker_board RENAME COLUMN revision TO private_field",
             "ALTER TABLE tracker_items RENAME COLUMN source_ref TO private_field",
@@ -542,15 +531,25 @@ sys.exit(memory.main(sys.argv[3:]))
             "DELETE FROM metadata WHERE key='artifact_generation'",
             "DELETE FROM metadata WHERE key='search_backend'",
             "UPDATE metadata SET value='unknown' WHERE key='search_backend'",
-            "UPDATE metadata SET value='invalid' WHERE key='artifact_store_uuid'",
+            wrong_uuid,
         ]
         if backend == "fts5":
             changes.append("DROP TABLE entries_fts")
+            changes.append("DROP TRIGGER entries_fts_insert")
         for change in changes:
             with self.subTest(change=change):
                 snapshot.write_bytes(good_bytes)
                 with closing(sqlite3.connect(snapshot)) as conn, conn:
                     conn.execute(change)
+                # The bundle snapshot is standalone (DELETE journal mode).
+                # Exercise the live backup path using the same damaged schema.
+                self.db.write_bytes(snapshot.read_bytes())
+                with self.assertRaises(workspace.ArtifactError) as rejected:
+                    self.run_cli("artifact", "backup", "--output", destination)
+                expected = "workspace_mismatch" if change == wrong_uuid else "integrity_error"
+                self.assertEqual(rejected.exception.code, expected)
+                self.assertFalse(destination.exists())
+                self.db.unlink()
                 size, sha = artifact_backup.size_digest(snapshot)
                 manifest = json.loads(good_manifest)
                 manifest["database"].update(size_bytes=size, sha256=sha)
@@ -564,6 +563,9 @@ sys.exit(memory.main(sys.argv[3:]))
         snapshot.write_bytes(good_bytes)
         manifest_path.write_bytes(good_manifest)
         self.assertEqual(self.run_cli("artifact", "restore", bundle)["status"], "restored")
+        self.run_cli("project", "add", self.root, "--id", "sample")
+        with closing(sqlite3.connect(self.db)) as conn:
+            self.assertEqual(conn.execute("SELECT count(*) FROM user_log").fetchone()[0], 1)
 
     def test_draft_bundle_restores_versions_and_upgrades_only_the_private_copy(self):
         self.run_cli("init")

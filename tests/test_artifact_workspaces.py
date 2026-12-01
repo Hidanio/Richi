@@ -22,26 +22,41 @@ class InstalledArtifactTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory).resolve()
             parser = memory.parser()
-            for selector in ("config", "database"):
+            for selector in ("config", "database", "named"):
                 bundle = root / ("bundle-" + selector)
                 with self.subTest(selector=selector):
                     for stage in ("old", "new"):
                         profile = root / selector / stage
                         profile.mkdir(parents=True)
-                        config = profile / "config.json"
-                        config.write_text(json.dumps({"database": "configured.sqlite3", "data_dir": "data"}))
-                        config.chmod(0o600)
-                        opts = ["--config", str(config)]
-                        database = profile / ("configured.sqlite3" if selector == "config" else "direct.sqlite3")
-                        if selector == "database":
-                            opts.extend(["--db", str(database)])
-
-                        def cli(*args):
-                            return memory.run(parser.parse_args([*opts, *map(str, args)]), parser)
-
                         with patch.dict(os.environ, cli_environment(profile), clear=True):
-                            settings = resolve_settings(config_file=str(config), db=str(database))
-                            key = selector + ":" + str(config if selector == "config" else database)
+                            if selector == "named":
+                                created = json.loads(subprocess.check_output(
+                                    [sys.executable, "-I", "-m", "richi", "workspace", "create", "trial"],
+                                    cwd=profile, text=True,
+                                ))
+                                config = Path(created["config_file"])
+                                opts = ["-w", "trial"]
+                                if stage == "old":
+                                    saved_config = config.read_bytes()
+                                else:
+                                    config.write_bytes(saved_config)
+                                database = config.parent / "memory.sqlite3"
+                            else:
+                                config = profile / "config.json"
+                                opts = ["--config", str(config)]
+                                config.write_text(json.dumps({"database": "configured.sqlite3", "data_dir": "data"}))
+                                config.chmod(0o600)
+                                database = config.parent / "configured.sqlite3"
+                            if selector == "database":
+                                database = profile / "direct.sqlite3"
+                                opts.extend(["--db", str(database)])
+                            settings = resolve_settings(workspace="trial") if selector == "named" else resolve_settings(
+                                config_file=str(config), db=str(database))
+                            key = "database:" + str(database) if selector == "database" else "config:" + str(config)
+
+                            def cli(*args):
+                                return memory.run(parser.parse_args([*opts, *map(str, args)]), parser)
+
                             if stage == "old":
                                 cli("init")
                                 cli("project", "add", profile, "--id", "trial")

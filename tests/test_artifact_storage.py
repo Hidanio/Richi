@@ -268,6 +268,38 @@ class ArtifactTests(unittest.TestCase):
         counters = failure.exception.details
         self.assertEqual((counters["corrupt"], counters["io_errors"], counters["complete"]), (1, 0, True))
 
+    def test_export_preserves_distinct_manifest_directories_or_rejects_the_destination(self):
+        import io
+
+        # A Linux source can contain both spellings. APFS can resolve them to one inode.
+        names = ("\u0390", "\u0399\u0308\u0301")
+        paths = (names[0] + "/one.txt", names[1] + "/two.txt")
+
+        def collect_manifest(stage, *args, **kwargs):
+            for name in paths:
+                stage.collect(name, io.BytesIO(name.encode("utf-8")))
+
+        with patch.object(artifact_objects.Staging, "visit", collect_manifest):
+            uri = self.publish()["version_uri"]
+        self.assertEqual({row["path"] for row in self.art("show", uri)["files"]}, set(paths))
+        probe = self.root / "volume-probe"
+        probe.mkdir()
+        (probe / names[0]).mkdir()
+        out = self.root / "out"
+        if (probe / names[1]).is_dir():
+            self.assertCode("invalid_path", self.art, "export", uri, out)
+            self.assertFalse(out.exists())
+        else:
+            self.assertEqual(self.art("export", uri, out)["file_count"], 2)
+            self.assertEqual({p.relative_to(out).as_posix() for p in out.rglob("*.txt")}, set(paths))
+
+    def test_flat_copy_guides_the_owner_to_artifact_recovery(self):
+        copy = self.root / "copy.sqlite3"
+        self.run_cli("backup", "--output", copy)
+        with self.assertRaisesRegex(memory.MemoryError, "richi help artifact restore") as caught:
+            self.run_cli("artifact", "list", db=copy)
+        self.assertEqual(caught.exception.code, "registration_required")
+
     def test_export_file_on_a_volume_without_hard_links(self):
         file = self.publish()["files"][0]
         dest = self.root / "copy.json"

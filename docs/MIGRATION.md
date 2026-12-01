@@ -40,6 +40,8 @@ knowledge, history, captured Git bytes and other local materials.
 
 For schema 6 and the earlier schema 4 artifact development store, create a bundle with `richi -w NAME artifact backup --output /path/to/bundle`. For a draft schema 4 source, create the bundle with its original runtime or migrate the source explicitly first. Save the private workspace configuration and its `artifact-stores.json` registration, including the original UUID, separately. Record a known file URI and entry ID before moving.
 
+In a clean destination profile, run `richi workspace create NAME` before copying a named workspace configuration. This registers the name in `workspaces.json`. Leave its database uninitialized.
+
 In the destination profile prepare an empty destination and restore the configuration and registration with the same UUID. Adjust the registration key and paths using the [artifact recovery procedure](../skills/richi/references/ARTIFACTS.md#recovery). Run `richi -w NAME artifact restore /path/to/bundle`. Run `artifact verify`, read the known URI with `artifact cat`, and open the entry with `entry get`. Retain the source until these checks pass. Transfer any Git snapshots awaiting attachment to an entry separately.
 
 ### Moving a pre-artifact database

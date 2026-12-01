@@ -187,7 +187,12 @@ def store_root(record):
 
 def registration(settings, conn=None):
     _, record = entry(settings, registry())
-    if not record or record["state"] != "active":
+    if not record:
+        raise ArtifactError(
+            "registration_required", "Restore the saved independent registration for this store and its artifact "
+            "bundle; see 'richi help artifact restore'."
+        )
+    if record["state"] != "active":
         raise ArtifactError(
             "registration_required", "Run explicit init or migrate to register this artifact store"
         )
@@ -359,23 +364,41 @@ def install_schema(conn, api, store_uuid=None):
     conn.execute("INSERT INTO metadata VALUES ('artifact_store_uuid', ?)", (store_uuid or str(uuid.uuid4()),))
     conn.execute("INSERT INTO metadata VALUES ('artifact_generation', ?)", (str(uuid.uuid4()),))
     legacy = conn.execute("SELECT sql FROM sqlite_master WHERE name='graph_links'").fetchone()[0]
+    # DROP VIEW removes its INSTEAD OF triggers, including those installed by the owner.
+    triggers = conn.execute("SELECT sql FROM sqlite_master WHERE type='trigger' "
+                            "AND tbl_name='graph_links' COLLATE NOCASE ORDER BY rowid").fetchall()
     conn.execute("DROP VIEW graph_links")
     conn.execute(legacy.replace("VIEW graph_links", "VIEW artifact_legacy_links", 1))
     conn.execute("""CREATE VIEW graph_links AS
         SELECT *,NULL AS project_id FROM artifact_legacy_links UNION ALL
         SELECT id,id,from_ref,to_ref,kind,knowledge_state,origin,project_id FROM artifact_projected_links""")
+    for (definition,) in triggers:
+        conn.execute(definition)
 
 
 def journal_path(settings):
     return guard_path(settings).with_suffix(".restore.json")
 
 
-def check_pending(settings):
+def sync_restore_journal(path, attempt):
     try:
-        attempt = json.loads(journal_path(settings).read_text(encoding="utf-8"))
+        sync_dir(path.parent)
+    except OSError as exc:
+        raise ArtifactError("io_error", "Cannot sync the restore journal directory: " + str(exc),
+                            attempt_uuid=attempt["attempt_uuid"], phase=attempt["phase"]) from exc
+
+
+def check_pending(settings):
+    path = journal_path(settings)
+    try:
+        attempt = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
         return
     if attempt["phase"] == "pending":
         raise ArtifactError(
             "busy", "A restore is pending", attempt_uuid=attempt["attempt_uuid"], phase=attempt["phase"]
         )
+    if attempt["phase"] == "done" and attempt.get("completion_synced") is not True:
+        # A visible replacement may have failed its sync. Older journals
+        # also carry no proof of that barrier. Ordinary reads never rewrite it.
+        sync_restore_journal(path, attempt)

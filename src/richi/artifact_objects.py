@@ -412,7 +412,7 @@ def publish_directory(src, dest):
 
 
 @contextlib.contextmanager
-def subtree(parent, components):
+def subtree(parent, components, directory_names):
     fd = os.dup(parent)
     try:
         for component in components:
@@ -421,9 +421,17 @@ def subtree(parent, components):
                 os.fsync(fd)
             except FileExistsError:
                 pass
-            child = os.open(component, DIR, dir_fd=fd)
+            try:
+                child = os.open(component, DIR, dir_fd=fd)
+            except NotADirectoryError:
+                raise ArtifactError("invalid_path", "Manifest paths collide on the destination filesystem") from None
             os.close(fd)
             fd = child
+            # A manifest from another filesystem can spell two distinct
+            # directories in a way that resolves to the same destination inode.
+            info = os.fstat(fd)
+            if directory_names.setdefault((info.st_dev, info.st_ino), component) != component:
+                raise ArtifactError("invalid_path", "Manifest directories collide on the destination filesystem")
         yield fd
     finally:
         os.close(fd)

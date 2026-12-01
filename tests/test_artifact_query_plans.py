@@ -7,7 +7,7 @@ import unittest
 from unittest.mock import patch
 
 import test_artifact_storage
-from richi import memory
+from richi import artifact_objects, memory
 
 
 # Definition distributed in the artifact draft and the first schema 6 stores.
@@ -94,6 +94,44 @@ class ArtifactQueryPlans(unittest.TestCase):
                 with closing(memory.connect(self.store.db, readonly=True)) as conn:
                     plan = [r[3] for r in conn.execute("EXPLAIN QUERY PLAN " + sql)]
                 self.assertTrue(any("SEARCH f " in step and "(" + key + ")" in step for step in plan), plan)
+
+    def test_hashing_all_verification_scopes_releases_the_wal_snapshot(self):
+        store = self.store
+        read = artifact_objects.verified
+        cases = [((), 2), ((self.first["version_uri"],), 2), ((self.first["files"][0]["uri"],), 1)]
+        for index, (scope, expected) in enumerate(cases):
+            with self.subTest(scope=scope), closing(memory.connect(store.db)) as writer:
+                writer.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+                checkpoints = []
+
+                def verify_after_write(*args, **kwargs):
+                    with memory.transaction(writer):
+                        memory.project_put(writer, dict(id=f"checkpoint-{index}-{len(checkpoints)}", name="Trial"))
+                    _, pages, copied = writer.execute("PRAGMA wal_checkpoint(PASSIVE)").fetchone()
+                    self.assertGreater(pages, 0)
+                    self.assertEqual(copied, pages)
+                    checkpoints.append(copied)
+                    return read(*args, **kwargs)
+
+                with patch.object(artifact_objects, "verified", verify_after_write):
+                    self.assertEqual(store.art("verify", *scope)["checked"], expected)
+                self.assertEqual(len(checkpoints), expected)
+
+    def test_workspace_verify_covers_multiple_digest_pages_and_counts_duplicates_once(self):
+        for index in range(260):
+            (self.store.source / str(index)).write_text(str(index))
+        self.store.art("put", self.store.source, "--id", "bench", "--base", self.first["version_uid"],
+                       "--project", "search", "--request-id", "many")
+        self.assertEqual(self.store.art("verify")["checked"], 262)
+
+    def test_explicit_empty_scope_and_restore_attempts_fail_without_scanning(self):
+        with patch.object(artifact_objects, "verified", side_effect=AssertionError("unexpected file read")):
+            self.store.assertCode("invalid_path", self.store.art, "verify", "")
+            self.store.assertCode("invalid_path", self.store.run_cli, "--project-path", self.store.root / "repo",
+                                  "artifact", "verify", "")
+            self.store.assertCode("invalid_path", self.store.art, "restore", "")
+            for flag in ("--resume-pending", "--abort-pending"):
+                self.store.assertCode("restore_conflict", self.store.art, "restore", flag, "")
 
     def test_close_checks_only_the_version_being_sealed(self):
         # The last version in index order has one file; the previous one has 1000.

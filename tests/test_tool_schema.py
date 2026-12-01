@@ -164,6 +164,26 @@ class ToolSchemaTests(unittest.TestCase):
         self.assertEqual(self.conn.execute("PRAGMA user_version").fetchone()[0], 2)
         self.assertEqual(self.conn.execute("PRAGMA foreign_keys").fetchone()[0], 1)
 
+    def test_migration_preserves_user_triggers_on_the_graph_links_view(self):
+        self.legacy(version=4)
+        self.conn.execute("CREATE TABLE observed_links(id TEXT)")
+        self.conn.execute("""CREATE TRIGGER record_insert INSTEAD OF INSERT ON graph_links
+                             BEGIN INSERT INTO observed_links VALUES (NEW.id); END""")
+        self.conn.execute("""CREATE TRIGGER reject_update INSTEAD OF UPDATE ON graph_links
+                             BEGIN SELECT RAISE(ABORT, 'explicit update required'); END""")
+        def definitions():
+            return list(self.conn.execute("SELECT name,sql FROM sqlite_master WHERE type='trigger' "
+                                          "AND tbl_name='graph_links' ORDER BY name"))
+        original = definitions()
+        self.conn.execute("INSERT INTO graph_links(id) VALUES ('before')")
+        self.assertEqual(graph.migrate(self.conn, self.db, memory)["status"], "migrated")
+        self.assertEqual(definitions(), original)
+        self.conn.execute("INSERT INTO graph_links(id) VALUES ('after')")
+        self.assertEqual([r[0] for r in self.conn.execute("SELECT id FROM observed_links ORDER BY rowid")],
+                         ["before", "after"])
+        with self.assertRaisesRegex(sqlite3.IntegrityError, "explicit update required"):
+            self.conn.execute("UPDATE graph_links SET kind='other'")
+
     def test_v1_upgrades_directly_to_current_schema_and_allows_tool(self):
         self.legacy(version=1)
         result = graph.migrate(self.conn, self.db, memory)

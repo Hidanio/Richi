@@ -7,7 +7,7 @@ import unittest
 from unittest.mock import patch
 
 import test_artifact_storage
-from richi import artifact_backup, artifact_objects, artifact_workspace
+from richi import artifact_backup, artifact_objects, artifact_workspace, memory
 from richi_launcher.config import resolve_settings
 
 
@@ -112,3 +112,46 @@ class DirectoryDurabilityTests(unittest.TestCase):
             self.fail_twice(self.put, first, first.parent, self.check_no_receipt)
             self.assertFalse(base.exists())
             self.assertEqual(self.put()["status"], "created")
+
+    def test_failed_done_sync_blocks_normal_writes_and_both_replays_before_open(self):
+        self.put()
+        bundle = self.store.root / "backup"
+        self.store.art("backup", "--output", bundle)
+        self.store.lose_db()
+        settings = resolve_settings(db=str(self.store.db))
+        journal = artifact_workspace.journal_path(settings)
+        registry_dir = journal.parent.stat()
+        real_sync = os.fsync
+        failures = []
+
+        def fail_done(fd):
+            if os.path.samestat(os.fstat(fd), registry_dir):
+                entry = artifact_backup.journal(settings)
+                if entry and entry["phase"] == "done":
+                    failures.append(entry["attempt_uuid"])
+                    raise OSError(errno.EIO, "restore journal directory sync failed")
+            return real_sync(fd)
+
+        with patch.object(os, "fsync", fail_done):
+            with self.assertRaises(artifact_workspace.ArtifactError) as failed:
+                self.store.art("restore", bundle)
+            attempt = artifact_backup.journal(settings)
+            self.assertEqual((failed.exception.code, failed.exception.details),
+                             ("io_error", {"phase": "done", "attempt_uuid": attempt["attempt_uuid"]}))
+            self.assertEqual(attempt["phase"], "done")
+            self.assertNotIn("completion_synced", attempt)
+            with patch.object(memory, "connect", side_effect=AssertionError("opened unconfirmed database")):
+                self.store.assertCode("io_error", self.store.sqlwrite, "project", dict(id="later", name="Later"))
+                self.store.assertCode("io_error", self.store.art, "restore", bundle)
+                self.store.assertCode("io_error", self.store.art, "restore", "--resume-pending", attempt["attempt_uuid"])
+        self.assertEqual(failures, [attempt["attempt_uuid"]] * 4)
+        # The legacy, unconfirmed journal admits a write after its barrier
+        # succeeds; replay must also preserve that write when upgrading the marker.
+        self.store.sqlwrite("project", dict(id="recovered", name="Recovered"))
+        self.assertEqual(self.store.art("restore", "--resume-pending", attempt["attempt_uuid"])["status"], "replayed")
+        self.assertTrue(artifact_backup.journal(settings)["completion_synced"])
+        with patch.object(artifact_workspace, "sync_dir", side_effect=AssertionError("redundant directory sync")):
+            self.assertEqual(self.store.sqlwrite("project", dict(id="later", name="Later"))["results"][0]["status"], "created")
+            self.assertIn("recovered", {p["id"] for p in self.store.run_cli("project", "list")["projects"]})
+            self.assertEqual(self.store.run_cli("check")["status"], "ok")
+            self.assertEqual(self.store.art("restore", bundle)["status"], "replayed")
