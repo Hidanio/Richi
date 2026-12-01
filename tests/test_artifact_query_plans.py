@@ -1,0 +1,132 @@
+"""Exact verification and version sealing use the immutable manifest's composite key."""
+
+from contextlib import closing
+from pathlib import Path
+import sqlite3
+import unittest
+from unittest.mock import patch
+
+import test_artifact_storage
+from richi import memory
+
+
+# Definition distributed in the artifact draft and the first schema 6 stores.
+OLD_CLOSE = """CREATE TRIGGER artifact_version_close BEFORE UPDATE OF closed ON artifact_versions WHEN NEW.closed=1 AND
+(NOT EXISTS(SELECT 1 FROM artifact_files WHERE version_uid=NEW.version_uid)
+ OR (NEW.entry_path IS NOT NULL AND NOT EXISTS(SELECT 1 FROM artifact_files WHERE version_uid=NEW.version_uid AND path=NEW.entry_path)))
+BEGIN
+    SELECT RAISE(ABORT,'Artifact version requires a complete manifest');
+END"""
+
+
+def close_definition(conn):
+    return conn.execute("SELECT sql FROM sqlite_master WHERE type='trigger' AND name='artifact_version_close'").fetchone()[0]
+
+
+class ArtifactQueryPlans(unittest.TestCase):
+    def setUp(self):
+        self.store = test_artifact_storage.ArtifactTests()
+        self.addCleanup(self.store.doCleanups)
+        self.store.setUp()
+        self.first = self.store.publish()
+
+    def install_previous_layout(self, version):
+        with closing(memory.connect(self.store.db)) as conn, memory.transaction(conn):
+            conn.execute("DROP TRIGGER artifact_version_close")
+            conn.execute(OLD_CLOSE)
+            if version == 4:
+                for table in ("tracker_board", "tracker_receipts", "tracker_links", "tracker_items"):
+                    conn.execute("DROP TABLE " + table)
+                conn.execute("PRAGMA user_version=4")
+
+    def assert_current_trigger(self):
+        with closing(memory.connect(self.store.db, readonly=True)) as conn:
+            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 6)
+            self.assertEqual(close_definition(conn), memory.graph.artifact_close_sql())
+        self.assertEqual(self.store.art("receipt", "run1")["version_uid"], self.first["version_uid"])
+        self.assertEqual(self.store.run_cli("migrate")["status"], "existing")
+
+    def check_migration(self, version):
+        self.install_previous_layout(version)
+        self.assertEqual(self.store.run_cli("check")["schema_version"], version)
+        with closing(memory.connect(self.store.db, readonly=True)) as before:
+            self.assertEqual(close_definition(before), OLD_CLOSE)
+        result = self.store.run_cli("migrate")
+        self.assertEqual((result["status"], result["from_version"]), ("migrated", version))
+        with closing(memory.connect(Path(result["backup"]), readonly=True)) as saved:
+            self.assertEqual(close_definition(saved), OLD_CLOSE)
+        self.assert_current_trigger()
+
+    def test_explicit_migrate_updates_early_schema_6_trigger_once(self):
+        self.check_migration(6)
+
+    def test_draft_migration_updates_the_stored_trigger(self):
+        self.check_migration(4)
+
+    def check_restored_trigger(self, version):
+        self.install_previous_layout(version)
+        bundle = self.store.root / "bundle"
+        with patch.object(memory, "SCHEMA", version):
+            self.store.art("backup", "--output", bundle)
+        self.store.lose_db()
+        self.assertEqual(self.store.art("restore", bundle)["status"], "restored")
+        self.assert_current_trigger()
+        with closing(sqlite3.connect((bundle / "database.sqlite3").as_uri() + "?immutable=1", uri=True)) as saved:
+            self.assertEqual(close_definition(saved), OLD_CLOSE)
+
+    def test_draft_bundle_restores_with_current_trigger(self):
+        self.check_restored_trigger(4)
+
+    def test_early_schema_6_bundle_restores_with_current_trigger(self):
+        self.check_restored_trigger(6)
+
+    def test_verify_seeks_by_manifest_and_optional_path(self):
+        cases = [(self.first["version_uri"], 2, "entity_id=? AND version_uid=?"),
+                 (self.first["files"][0]["uri"], 1, "entity_id=? AND version_uid=? AND path=?")]
+        for uri, count, key in cases:
+            with self.subTest(key=key):
+                statements = []
+                checked = memory.connect(self.store.db, readonly=True)
+                checked.set_trace_callback(statements.append)
+                with patch.object(memory, "connect", return_value=checked):
+                    self.assertEqual(self.store.art("verify", uri)["checked"], count)
+                sql = next(s for s in statements if s.startswith("SELECT DISTINCT f.sha256"))
+                with closing(memory.connect(self.store.db, readonly=True)) as conn:
+                    plan = [r[3] for r in conn.execute("EXPLAIN QUERY PLAN " + sql)]
+                self.assertTrue(any("SEARCH f " in step and "(" + key + ")" in step for step in plan), plan)
+
+    def test_close_checks_only_the_version_being_sealed(self):
+        # The last version in index order has one file; the previous one has 1000.
+        bulk = "00000000-0000-4000-8000-000000000001"
+        last = "ffffffff-ffff-4fff-bfff-ffffffffffff"
+        sha = self.first["files"][0]["sha256"]
+        with closing(memory.connect(self.store.db)) as conn, memory.transaction(conn):
+            def start(number, uid, parent, entry):
+                conn.execute("""INSERT INTO artifact_versions
+                    (entity_id,version,version_uid,parent_uid,request_id,digest,project_id,entry_path,created_at)
+                    VALUES ('artifact:bench',?,?,?,?,'test','search',?,'2026-01-01')""",
+                    (number, uid, parent, uid, entry))
+
+            def add_files(uid, names):
+                conn.executemany("INSERT INTO artifact_files VALUES ('artifact:bench',?,?,?,'text/plain')",
+                                 ((uid, name, sha) for name in names))
+
+            def seal(uid):
+                conn.execute("UPDATE artifact_versions SET closed=1 WHERE version_uid=?", (uid,))
+
+            start(2, bulk, self.first["version_uid"], None)
+            add_files(bulk, (str(i) for i in range(1000)))
+            seal(bulk)
+            start(3, last, bulk, "record")
+            # A full scan of the preceding manifest would exceed 1000 VM instructions.
+            conn.set_progress_handler(lambda: 1, 1000)
+            try:
+                with self.assertRaisesRegex(sqlite3.IntegrityError, "complete manifest"):
+                    seal(last)
+                add_files(last, ["another"])
+                with self.assertRaisesRegex(sqlite3.IntegrityError, "complete manifest"):
+                    seal(last)
+                add_files(last, ["record"])
+                seal(last)
+            finally:
+                conn.set_progress_handler(None, 0)

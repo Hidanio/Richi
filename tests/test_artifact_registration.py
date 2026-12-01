@@ -239,6 +239,33 @@ with patch.object(graph, "_migrate_entities_v3", side_effect=lambda *args: os._e
             self.run_cli("artifact", "list")
         self.assertEqual(caught.exception.code, "workspace_mismatch")
 
+    def test_registration_with_a_launcher_predating_the_environ_option(self):
+        import richi_launcher
+
+        config = self.root / "selected.json"
+        config.write_text(json.dumps({"database": str(self.db), "data_dir": str(self.root / "data")}))
+        # A dev runtime uses the installed launcher's resolver. Model its older
+        # signature in a fresh process, before any runtime module imports it.
+        runner = """
+import sys
+sys.path[:0] = sys.argv[1:3]
+from richi_launcher import config
+current = config.resolve_settings
+def legacy(db=None, config_file=None, port=None, workspace=None, config_required=None):
+    return current(db, config_file, port, workspace, config_required)
+config.resolve_settings = legacy
+from richi import memory
+sys.exit(memory.main(sys.argv[3:]))
+"""
+        argv = [sys.executable, "-I", "-B", "-c", runner, str(memory.BASE.parent),
+                str(Path(richi_launcher.__file__).resolve().parents[1]), "--config", str(config), "init"]
+        override = self.root / "override.sqlite3"
+        for env in (dict(os.environ), dict(os.environ, RICHI_DB=str(override))):
+            result = subprocess.run(argv, env=env, capture_output=True, text=True, timeout=30)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(json.loads(result.stdout)["status"], "created")
+        self.assertEqual(set(workspace.registry()), {"config:" + str(config), "database:" + str(override)})
+
     def test_database_aliases_preserve_registration_locks_and_recovery(self):
         primary = self.root / "Legacy.sqlite3"
         alias = self.root / "LEGACY.SQLITE3"
@@ -486,6 +513,13 @@ with patch.object(graph, "_migrate_entities_v3", side_effect=lambda *args: os._e
         self.assertFalse(destination.exists())
         with closing(sqlite3.connect(self.db)) as conn, conn:
             conn.execute("INSERT INTO metadata VALUES('search_backend', ?)", (backend,))
+            conn.execute("ALTER TABLE artifact_catalog RENAME COLUMN artifact_type TO former_type")
+        with self.assertRaises(workspace.ArtifactError) as rejected:
+            self.run_cli("artifact", "backup", "--output", destination)
+        self.assertEqual(rejected.exception.code, "integrity_error")
+        self.assertFalse(destination.exists())
+        with closing(sqlite3.connect(self.db)) as conn, conn:
+            conn.execute("ALTER TABLE artifact_catalog RENAME COLUMN former_type TO artifact_type")
             conn.execute("DROP TABLE tracker_board")
         with self.assertRaises(workspace.ArtifactError) as rejected:
             self.run_cli("artifact", "backup", "--output", destination)
@@ -500,6 +534,9 @@ with patch.object(graph, "_migrate_entities_v3", side_effect=lambda *args: os._e
             "DROP TABLE tracker_board",
             "ALTER TABLE tracker_board RENAME COLUMN revision TO private_field",
             "ALTER TABLE tracker_items RENAME COLUMN source_ref TO private_field",
+            "ALTER TABLE artifact_catalog RENAME COLUMN artifact_type TO former_type",
+            "ALTER TABLE artifact_versions RENAME COLUMN commit_oid TO former_oid",
+            "ALTER TABLE artifact_files RENAME COLUMN mime TO former_mime",
             "DROP VIEW artifact_projected_links",
             "DROP TABLE entry_events",
             "DELETE FROM metadata WHERE key='artifact_generation'",

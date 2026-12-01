@@ -12,7 +12,8 @@ import stat
 import sys
 import uuid
 
-from richi_launcher.config import _platform_dirs, resolve_settings
+from richi_launcher.config import ConfigError, _platform_dirs
+from richi_launcher.workspaces import _status, choose_config
 from . import private_files
 from .artifact_paths import folded_spelling, location_identity
 from .errors import ArtifactError
@@ -134,11 +135,14 @@ def canonical_settings(settings):
 
 
 def key_for(settings):
-    if settings.workspace:
-        canonical = resolve_settings(workspace=settings.workspace, environ={})
-    else:
-        canonical = resolve_settings(config_file=str(settings.config_file), config_required=False, environ={})
-    if _same_location(canonical.database, settings.database):
+    # The launcher's workspace listing resolves the configured database without
+    # process storage overrides, including on launchers predating environ=.
+    path, _, name = choose_config(workspace=settings.workspace,
+                                  config_file=None if settings.workspace else settings.config_file)
+    configured = _status(name or "default", {"config_file": str(path)})
+    if "error" in configured:
+        raise ConfigError(configured["error"])
+    if _same_location(configured["database"], settings.database):
         return "config:" + str(_disk_path(settings.config_file))
     return "database:" + str(settings.database)
 
@@ -350,6 +354,7 @@ def provision(settings, conn, action, api):
 
 def install_schema(conn, api, store_uuid=None):
     api.execute_script(conn, (api.BASE / "artifact_schema.sql").read_text(encoding="utf-8"))
+    conn.execute(api.graph.artifact_close_sql())
     conn.execute("CREATE VIEW artifact_projected_links AS " + api.graph.artifact_projection_sql())
     conn.execute("INSERT INTO metadata VALUES ('artifact_store_uuid', ?)", (store_uuid or str(uuid.uuid4()),))
     conn.execute("INSERT INTO metadata VALUES ('artifact_generation', ?)", (str(uuid.uuid4()),))

@@ -121,6 +121,34 @@ class ToolSchemaTests(unittest.TestCase):
         with self.assertRaisesRegex(memory.MemoryError, "update conflict"):
             self.put_entity(id="concept:lint", kind="concept", expected_updated_at=initial["updated_at"])
 
+    def test_migration_preserves_external_entity_references_and_connection_rename_mode(self):
+        self.legacy(version=4)
+        self.put_entity(id="concept:lint", kind="concept")
+        self.conn.execute("CREATE VIEW entity_titles AS SELECT title FROM entities")
+        self.conn.execute("CREATE TABLE observed_titles(title TEXT)")
+        self.conn.execute("""CREATE TRIGGER observe_entity_titles AFTER INSERT ON projects
+                             BEGIN INSERT INTO observed_titles SELECT title FROM entities; END""")
+        for original_mode in (0, 1):
+            with self.subTest(legacy_alter_table=original_mode):
+                path = self.db.with_name("rename-%s.sqlite3" % original_mode)
+                with closing(memory.connect(path, create=True)) as conn:
+                    self.conn.backup(conn)
+                    conn.execute("PRAGMA legacy_alter_table = " + str(original_mode))
+                    def refuse_rename(action, *args):
+                        return sqlite3.SQLITE_DENY if action == sqlite3.SQLITE_ALTER_TABLE else sqlite3.SQLITE_OK
+                    conn.set_authorizer(refuse_rename)
+                    with self.assertRaisesRegex(memory.MemoryError, "rolled back"):
+                        graph.migrate(conn, path, memory)
+                    conn.set_authorizer(lambda *args: sqlite3.SQLITE_OK)
+                    self.assertEqual(conn.execute("PRAGMA legacy_alter_table").fetchone()[0], original_mode)
+                    self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 4)
+                    self.assertEqual(conn.execute("SELECT title FROM entity_titles").fetchone()[0], "Lint Demo")
+                    self.assertEqual(graph.migrate(conn, path, memory)["status"], "migrated")
+                    self.assertEqual(conn.execute("PRAGMA legacy_alter_table").fetchone()[0], original_mode)
+                    self.assertEqual(conn.execute("SELECT title FROM entity_titles").fetchone()[0], "Lint Demo")
+                    memory.project_put(conn, {"id": "observer", "name": "Observer"})
+                    self.assertEqual(conn.execute("SELECT title FROM observed_titles").fetchone()[0], "Lint Demo")
+
     def test_failed_rebuild_rolls_back_schema_data_and_foreign_keys(self):
         self.legacy()
         self.put_entity(id="concept:lint", kind="concept")

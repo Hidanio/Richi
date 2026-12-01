@@ -144,24 +144,66 @@ def fullpath(path, *, new_directory=False):
     return p
 
 
+def _sync_directory_name(fd):
+    parent = os.open("..", DIR, dir_fd=fd)
+    try:
+        directory, ancestor = os.fstat(fd), os.fstat(parent)
+        if directory.st_dev == ancestor.st_dev and not os.path.samestat(directory, ancestor):
+            os.fsync(parent)
+    finally:
+        os.close(parent)
+
+
 @contextlib.contextmanager
-def directory_fd(path, *, create=False):
+def directory_fd(path, *, create=False, creation_base=None):
     path = fullpath(path)
+    if creation_base is not None:
+        creation_base = fullpath(creation_base)
+        path.relative_to(creation_base)
     fd = os.open("/", DIR)
     try:
-        for part in path.parts[1:]:
-            if create:
+        for depth, part in enumerate(path.parts[1:], 1):
+            try:
+                child = os.open(part, DIR, dir_fd=fd)
+            except FileNotFoundError:
+                if not create:
+                    raise
+                if creation_base is not None and 1 < depth < len(creation_base.parts):
+                    # A previous creator may have stopped just after creating the
+                    # deepest visible directory. Confirm its name before growing
+                    # that path further, even if it is above the configured store.
+                    _sync_directory_name(fd)
+                    creation_base = None
                 try:
                     os.mkdir(part, 0o700, dir_fd=fd)
-                    os.fsync(fd)
                 except FileExistsError:
                     pass
-            child = os.open(part, DIR, dir_fd=fd)
+                os.fsync(fd)
+                child = os.open(part, DIR, dir_fd=fd)
             os.close(fd)
             fd = child
         yield fd
     finally:
         os.close(fd)
+
+
+def sync_object_directories(base, parents):
+    """Make every installed object name reachable before committing its catalog."""
+    directories = set()
+    for parent in parents:
+        parent.relative_to(base)
+        while parent not in directories:
+            directories.add(parent)
+            if parent == base:
+                break
+            parent = parent.parent
+    # A retry may see names left by a failed fsync or by a concurrent link.
+    # Confirm the complete managed path once per directory, from leaves up.
+    for directory in sorted(directories, key=lambda path: len(path.parts), reverse=True):
+        with directory_fd(directory) as fd:
+            os.fsync(fd)
+            if directory == base:
+                _sync_directory_name(fd)
 
 
 def blob_path(root, sha):
@@ -230,8 +272,9 @@ class StagedFile:
 
 
 class Staging:
-    def __init__(self, directory, protected=()):
+    def __init__(self, directory, protected=(), *, data_dir):
         self.directory = directory
+        self.data_dir = data_dir
         self._files = {}
         self.total = 0
         self._protected_inodes = set()
@@ -328,6 +371,7 @@ class Staging:
 
     def install(self, root):
         installed = set()
+        parents = set()
         for file in self._files.values():
             sha = file.sha256
             if sha in installed:
@@ -336,10 +380,11 @@ class Staging:
             with directory_fd(target.parent, create=True) as parent:
                 try:
                     os.link(file.temporary_path, sha, dst_dir_fd=parent)
-                    os.fsync(parent)
                 except FileExistsError:
                     verified(target, sha, file.size)
+            parents.add(target.parent)
             installed.add(sha)
+        sync_object_directories(self.data_dir, parents)
 
 
 def rename_new(source, source_name, destination, destination_name):

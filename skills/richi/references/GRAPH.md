@@ -43,7 +43,9 @@ are preserved. Integrity and foreign keys are checked before and after the
 change. An error rolls back the transaction and names the retained copy.
 On an earlier schema 5 store, `migrate` backs up the store and adds the index for
 counting thoughts linked to a task. It preserves current board assignments and
-receipts. Once schema 6 is complete, the command returns `existing` without
+receipts. If an earlier development build created schema 6, run `richi migrate`
+to update the trigger that checks a version's manifest before publication.
+Once schema 6 is complete, the command returns `existing` without
 creating another backup. Run `richi check` to check integrity and foreign keys on the current schema.
 Unknown versions are rejected before any copy is made.
 

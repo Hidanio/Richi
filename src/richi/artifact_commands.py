@@ -205,7 +205,8 @@ def verify(catalog, args):
     where, params = "", ()
     if args.uri:
         version, file = catalog.lookup(args.uri)
-        where, params = "WHERE f.version_uid=?", (version["version_uid"],)
+        where = "WHERE f.entity_id=? AND f.version_uid=?"
+        params = (version["entity_id"], version["version_uid"])
         if file:
             where += " AND f.path=?"
             params += (file["path"],)

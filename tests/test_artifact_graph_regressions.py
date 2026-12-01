@@ -49,6 +49,23 @@ class ArtifactGraphRegressions(unittest.TestCase):
         self.assertIn("artifact_project", by_ref["entity:artifact:zzz"]["match_reasons"])
         self.assertNotIn("explicit_project_link", by_ref["entity:artifact:aaa"]["match_reasons"])
 
+    def test_project_filter_follows_catalog_links_and_ignores_manual_usage(self):
+        store = self.store
+        store.publish()
+        store.sqlwrite("edge", dict(id="manual-usage", kind="used_in", from_ref="entity:artifact:bench",
+                                    to_ref="project:other", knowledge_state="confirmed",
+                                    sources=[dict(reference="test report")]))
+
+        def artifact_refs(project):
+            page = store.run_cli("query", "select", "--family", "entity", "--where",
+                                 "kind = 'artifact' AND project = '" + project + "'")
+            return [row[0] for row in page["rows"]]
+
+        self.assertEqual(artifact_refs("search"), ["entity:artifact:bench"])
+        self.assertEqual(artifact_refs("other"), [])
+        store.art("link", "bench", "--project", "other")
+        self.assertEqual(artifact_refs("other"), ["entity:artifact:bench"])
+
     def test_graph_read_more_replays_identifiers_starting_with_dash(self):
         store = self.store
         store.sqlwrite("project", dict(id="-project", name="Project"))

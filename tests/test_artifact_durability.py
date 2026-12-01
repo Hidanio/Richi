@@ -1,0 +1,89 @@
+"""Directory entries left visible by an unsuccessful sync must be durable before a receipt."""
+
+import errno
+import hashlib
+import os
+import unittest
+from unittest.mock import patch
+
+import test_artifact_storage
+from richi import artifact_objects, artifact_workspace
+from richi_launcher.config import resolve_settings
+
+
+class DirectoryDurabilityTests(unittest.TestCase):
+    def setUp(self):
+        self.store = test_artifact_storage.ArtifactTests()
+        self.addCleanup(self.store.doCleanups)
+        self.store.setUp()
+        settings = resolve_settings(db=str(self.store.db))
+        record = artifact_workspace.registration(settings)
+        self.root = artifact_workspace.store_root(record)
+        sha = hashlib.sha256(self.store.metrics.read_bytes()).hexdigest()
+        self.blob = artifact_objects.blob_path(self.root, sha)
+
+    def put(self):
+        return self.store.art("put", self.store.metrics, "--id", "trial", "--base", "0",
+                              "--type", "report", "--title", "Trial", "--project", "search",
+                              "--request-id", "trial")
+
+    def fail_twice(self, action, visible, directory, check_uncommitted):
+        real_sync = os.fsync
+        failures = []
+
+        def inject(fd):
+            if visible.exists() and os.path.samestat(directory.stat(), os.fstat(fd)):
+                failures.append(True)
+                raise OSError(errno.EIO, "synthetic directory sync failure")
+            return real_sync(fd)
+
+        for attempt in (1, 2):
+            with patch.object(os, "fsync", inject):
+                self.store.assertCode("io_error", action)
+            self.assertTrue(visible.exists())
+            self.assertEqual(len(failures), attempt)
+            check_uncommitted()
+
+    def check_no_receipt(self):
+        self.store.assertCode("not_found", self.store.art, "receipt", "trial")
+
+    def test_put_retries_visible_blob_and_shard_sync(self):
+        self.fail_twice(self.put, self.blob, self.blob.parent, self.check_no_receipt)
+        self.assertEqual(self.put()["status"], "created")
+
+    def test_put_retries_visible_managed_directory_sync(self):
+        self.fail_twice(self.put, self.root / "blobs", self.root, self.check_no_receipt)
+        self.assertEqual(self.put()["status"], "created")
+
+    def restore_after_failure(self, visible, directory):
+        self.put()
+        bundle = self.store.root / "bundle"
+        self.store.art("backup", "--output", bundle)
+        self.store.lose_db()
+        self.root.rename(self.store.root / "displaced-objects")
+
+        def restore():
+            return self.store.art("restore", bundle)
+
+        self.fail_twice(restore, visible, directory, lambda: self.assertFalse(self.store.db.exists()))
+        self.assertEqual(restore()["status"], "restored")
+        self.assertEqual(self.store.art("verify")["checked"], 1)
+
+    def test_restore_retries_visible_blob_and_shard_sync(self):
+        self.restore_after_failure(self.blob, self.blob.parent)
+
+    def test_restore_retries_visible_managed_directory_sync(self):
+        self.restore_after_failure(self.root / "blobs", self.root)
+
+    def test_creation_resumes_below_deepest_existing_directory(self):
+        # A custom data directory can also need parents outside the managed layout.
+        first = self.store.root / "custom"
+        base = first / "nested" / "data"
+
+        self.store.db = self.store.root / "custom.sqlite3"
+        with patch.dict(os.environ, RICHI_DATA_DIR=str(base)):
+            self.store.run_cli("init")
+            self.store.sqlwrite("project", dict(id="search", name="Search"))
+            self.fail_twice(self.put, first, first.parent, self.check_no_receipt)
+            self.assertFalse(base.exists())
+            self.assertEqual(self.put()["status"], "created")

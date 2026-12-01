@@ -147,12 +147,6 @@ OR NEW.parent_uid IS NOT (SELECT version_uid FROM artifact_versions WHERE entity
 BEGIN
     SELECT RAISE(ABORT,'Artifact version must extend its current head');
 END;
-CREATE TRIGGER artifact_version_close BEFORE UPDATE OF closed ON artifact_versions WHEN NEW.closed=1 AND
-(NOT EXISTS(SELECT 1 FROM artifact_files WHERE version_uid=NEW.version_uid)
- OR (NEW.entry_path IS NOT NULL AND NOT EXISTS(SELECT 1 FROM artifact_files WHERE version_uid=NEW.version_uid AND path=NEW.entry_path)))
-BEGIN
-    SELECT RAISE(ABORT,'Artifact version requires a complete manifest');
-END;
 CREATE TRIGGER artifact_task_phase BEFORE INSERT ON artifact_tasks
 WHEN (SELECT closed FROM artifact_versions WHERE version_uid=NEW.version_uid) != (NEW.role='used')
 BEGIN

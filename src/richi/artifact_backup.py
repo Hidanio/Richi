@@ -112,6 +112,12 @@ def validate_db(conn, store, api, *, expected_schema=None, layout_error="invalid
     if not api.graph.has_artifact_layout(conn, version):
         raise ArtifactError(layout_error, "Snapshot is missing required schema objects or artifact identities")
     try:
+        # Preparing each projection also resolves the underlying views without
+        # scanning catalog rows. Both ends of a cold transfer use this check.
+        for name, expected in (api.graph.ARTIFACT_COLUMNS | api.graph.ARTIFACT_VIEWS).items():
+            description = conn.execute("SELECT * FROM " + name + " LIMIT 0").description
+            if tuple(column[0] for column in description) != expected:
+                raise api.MemoryError("Unexpected catalog columns in " + name)
         if api.backend(conn) == "fts5":
             conn.execute("SELECT id,title,summary,jira_key,tags,aliases FROM entries_fts LIMIT 0")
         if version != 4:
@@ -328,8 +334,8 @@ def finish(settings, entry, record, api):
     return restored_receipt("restored", entry, needs_migration)
 
 
-def install_file(src, dst, item):
-    with objects.directory_fd(dst.parent, create=True) as fd:
+def install_file(src, dst, item, base):
+    with objects.directory_fd(dst.parent, create=True, creation_base=base) as fd:
         if os.path.lexists(dst):
             objects.verified(dst, item["sha256"], item["size_bytes"])
             return
@@ -337,7 +343,6 @@ def install_file(src, dst, item):
             path = Path(stage) / "object"
             copy(src, path, item["sha256"], item["size_bytes"])
             os.link(path, dst.name, dst_dir_fd=fd)
-            os.fsync(fd)
 
 
 def restore(settings, args, api):
@@ -423,7 +428,7 @@ def _restore(settings, args, api):
         actual.update((Path(folder) / f).relative_to(bundle).as_posix() for f in names)
     if actual != expected_paths:
         raise ArtifactError("invalid_bundle", "Bundle contains missing or unlisted files")
-    with objects.directory_fd(db.parent, create=True):
+    with objects.directory_fd(db.parent, create=True, creation_base=db.parent):
         pass
     with tempfile.TemporaryDirectory(dir=db.parent, prefix=".richi-restore-") as temp:
         staged = Path(temp) / "database.sqlite3"
@@ -455,6 +460,8 @@ def _restore(settings, args, api):
             with api.transaction(conn):
                 if manifest["database_schema"] != api.SCHEMA:
                     api.graph.upgrade_artifact_draft(conn, api)
+                else:
+                    api.graph.upgrade_artifact_close_trigger(conn, api)
                 conn.executemany(
                     "INSERT OR REPLACE INTO metadata(key,value) VALUES (?,?)",
                     [
@@ -471,8 +478,15 @@ def _restore(settings, args, api):
                 raise ArtifactError("io_error", "Could not enable WAL for the restored workspace")
         entry["prepared_sha256"] = size_digest(staged)[1]
         persist(settings, entry)
+        data_dir = Path(record["data_dir"])
+        parents_by_base = {db.parent: {db.parent}}
         for item in manifest["files"]:
-            install_file(bundle / item["path"], target(settings, record, item), item)
+            dst = target(settings, record, item)
+            base = data_dir if item["kind"] == "artifact" else db.parent
+            install_file(bundle / item["path"], dst, item, base)
+            parents_by_base.setdefault(base, set()).add(dst.parent)
+        for base, parents in parents_by_base.items():
+            objects.sync_object_directories(base, parents)
         with objects.regular(staged) as stream:
             os.fsync(stream.fileno())
         if sidecars(db):

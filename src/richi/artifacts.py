@@ -77,6 +77,7 @@ class Catalog:
     def __init__(self, conn, record, project, api):
         self.conn = conn
         self.uid = record["uuid"]
+        self.data_dir = Path(record["data_dir"])
         self.root = store_root(record)
         self.project = project
         self.api = api
@@ -441,10 +442,10 @@ class Catalog:
             if intersects_managed(input_path, blocked):
                 raise ArtifactError("invalid_path", "Input intersects a managed workspace path")
         temp = self.root / "tmp"
-        with objects.directory_fd(temp, create=True):
+        with objects.directory_fd(temp, create=True, creation_base=self.data_dir):
             pass
         with tempfile.TemporaryDirectory(dir=temp) as work:
-            stage = objects.Staging(Path(work), blocked if args.path != "-" else ())
+            stage = objects.Staging(Path(work), blocked if args.path != "-" else (), data_dir=self.data_dir)
             if args.path == "-":
                 stage.collect(args.name, sys.stdin.buffer)
             else:

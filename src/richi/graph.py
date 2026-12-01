@@ -27,9 +27,23 @@ TRACKER_SOURCE_INDEX = "tracker_items_source"
 BASE_TABLES = {"projects", "entries", "entry_projects", "relations", "entry_history", "entry_events", "metadata"}
 GRAPH_TABLES = {"entities", "graph_nodes", "graph_edges", "entity_history", "edge_history"}
 TRACKER_TABLES = {"tracker_items", "tracker_receipts", "tracker_links"}
-ARTIFACT_TABLES = {"artifact_catalog", "artifact_versions", "artifact_files", "artifact_blobs",
-                   "artifact_projects", "artifact_tasks", "artifact_file_links"}
-ARTIFACT_VIEWS = {"artifact_legacy_links", "artifact_projected_links", "graph_links"}
+# Catalog format shared by the draft and public bundles. Several writes use
+# positional VALUES, so these tables also require their original column order.
+ARTIFACT_COLUMNS = {
+    "artifact_catalog": ("entity_id", "artifact_type"),
+    "artifact_versions": ("entity_id", "version", "version_uid", "parent_uid", "request_id", "digest",
+                          "project_id", "entry_path", "repo_project", "commit_oid", "created_at", "closed"),
+    "artifact_files": ("entity_id", "version_uid", "path", "sha256", "mime"),
+    "artifact_blobs": ("sha256", "size_bytes"),
+    "artifact_projects": ("entity_id", "project_id"),
+    "artifact_tasks": ("entity_id", "version_uid", "project_id", "task_id", "role"),
+    "artifact_file_links": ("src_id", "src_version_uid", "src_path", "relation", "dst_id", "dst_version_uid", "dst_path"),
+}
+ARTIFACT_VIEWS = {
+    "artifact_legacy_links": ("id", "native_id", "from_ref", "to_ref", "kind", "knowledge_state", "origin"),
+    "artifact_projected_links": ("id", "from_ref", "to_ref", "kind", "knowledge_state", "origin", "project_id"),
+    "graph_links": ("id", "native_id", "from_ref", "to_ref", "kind", "knowledge_state", "origin", "project_id"),
+}
 
 
 def index_tracker_sources(conn):
@@ -88,7 +102,14 @@ def _migrate_entities_v3(conn, api):
     fields = ", ".join(ENTITY_FIELDS)
     conn.execute("INSERT INTO richi_entities_v3 (rowid, " + fields + ") SELECT rowid, " + fields + " FROM entities")
     conn.execute("DROP TABLE entities")
-    conn.execute("ALTER TABLE richi_entities_v3 RENAME TO entities")
+    # Views and triggers on other tables still refer to the final name.
+    # Modern ALTER revalidates them while that name is temporarily absent.
+    legacy_alter = conn.execute("PRAGMA legacy_alter_table").fetchone()[0]
+    try:
+        conn.execute("PRAGMA legacy_alter_table = ON")
+        conn.execute("ALTER TABLE richi_entities_v3 RENAME TO entities")
+    finally:
+        conn.execute("PRAGMA legacy_alter_table = " + str(legacy_alter))
     for row in schema_objects:
         conn.execute(row[0])
 
@@ -100,13 +121,13 @@ def has_artifact_layout(conn, version):
     objects = {"table": set(), "view": set()}
     for kind, name in conn.execute("SELECT type,name FROM sqlite_master WHERE type IN ('table','view')"):
         objects[kind].add(name)
-    required = BASE_TABLES | GRAPH_TABLES | ARTIFACT_TABLES
+    required = BASE_TABLES | GRAPH_TABLES | ARTIFACT_COLUMNS.keys()
     tracker = TRACKER_TABLES | {"tracker_board"}
     if version == MIGRATION_TARGET:
         required |= tracker
     elif tracker & (objects["table"] | objects["view"]):
         return False
-    if not required.issubset(objects["table"]) or not ARTIFACT_VIEWS.issubset(objects["view"]):
+    if not required.issubset(objects["table"]) or not ARTIFACT_VIEWS.keys() <= objects["view"]:
         return False
     from .artifact_format import valid_uuid
 
@@ -130,11 +151,32 @@ def _upgrade_tracker(conn, api, prior_version):
     index_tracker_sources(conn)
 
 
+@lru_cache(maxsize=1)
+def artifact_close_sql():
+    # SQLite stores CREATE TRIGGER without its final statement terminator.
+    return Path(__file__).with_name("artifact_version_close.sql").read_text(encoding="utf-8").strip().removesuffix(";")
+
+
+def _close_trigger_current(conn, api):
+    row = conn.execute("SELECT tbl_name,sql FROM sqlite_master "
+                       "WHERE type='trigger' AND name='artifact_version_close' COLLATE NOCASE").fetchone()
+    if row and row[0] != "artifact_versions":
+        raise api.MemoryError("Cannot migrate: artifact_version_close belongs to another table")
+    return row is not None and row[1] == artifact_close_sql()
+
+
+def upgrade_artifact_close_trigger(conn, api):
+    if not _close_trigger_current(conn, api):
+        conn.execute("DROP TRIGGER IF EXISTS artifact_version_close")
+        conn.execute(artifact_close_sql())
+
+
 def upgrade_artifact_draft(conn, api):
     """Add the tracker to a verified draft store inside its migration or private restore transaction."""
     if not conn.in_transaction or not is_artifact_draft(conn):
         raise api.MemoryError("Expected the artifact schema 4 draft inside a transaction")
     _upgrade_tracker(conn, api, 3)
+    upgrade_artifact_close_trigger(conn, api)
     conn.execute("PRAGMA user_version = " + str(MIGRATION_TARGET))
 
 
@@ -144,7 +186,7 @@ def _pending_migration(conn, api):
     if version not in api.SUPPORTED_VERSIONS:
         raise api.MemoryError("Cannot migrate unknown schema version: " + str(version))
     api.backend(conn)
-    if _tracker_source_index_present(conn, api) and version == MIGRATION_TARGET:
+    if _tracker_source_index_present(conn, api) and version == MIGRATION_TARGET and _close_trigger_current(conn, api):
         return None
     expected = set(BASE_TABLES)
     if version >= 2:
@@ -197,6 +239,8 @@ def migrate(conn, path, api, store_uuid=None):
                 if current < MIGRATION_TARGET:
                     from .artifact_workspace import install_schema
                     install_schema(conn, api, store_uuid)
+                else:
+                    upgrade_artifact_close_trigger(conn, api)
             if conn.execute("PRAGMA foreign_key_check").fetchone():
                 raise api.MemoryError("Migration foreign key check failed")
             if [row[0] for row in conn.execute("PRAGMA integrity_check")] != ["ok"]:
