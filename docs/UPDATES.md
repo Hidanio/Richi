@@ -137,7 +137,7 @@ refusal reports that package rollback does not roll back databases; select a
 compatible release.
 
 Updaters up to 1.0.1 perform their own rollback without this check. If a store is
-at schema 3 (migrated, or created by `init` on 1.1.0 or later) and you roll back to
+at schema 3 (migrated, or created by a release whose `init` used schema 3) and you roll back to
 1.0.1, it refuses to open that store and changes nothing in it; run
 `richi update apply` to return to the latest release. Once Claude Code is
 connected, 1.0.1 refuses the rollback itself, because it cannot maintain that

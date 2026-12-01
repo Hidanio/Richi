@@ -1,103 +1,118 @@
-# Project to-dos and backlog
+# Project tracker and board
 
 English | [Русский](TRACKER.ru.md)
 
-Capture a thought when it occurs. Give it an expected outcome when it is ready to become a project task. Each task has one ID across project and workspace views.
+A to-do records a thought. A backlog task describes an expected outcome. Planning puts the task on the board, where one person or agent can claim it and record a result.
 
-## Capture a thought
+## From thought to result on the project page
 
-After the workspace and repository check in the skill, use the registered project ID and its path. A title is enough. If the user gives a source, or the thought came from the open task, pass its existing graph reference or HTTP(S) URL.
+1. In a regular terminal, select the intended workspace and run `richi map` to open an editable map. Select the project node and choose **Открыть страницу проекта** on its map card. On the project page, choose **EN** for English if needed.
+2. In **Overview**, choose **Capture a thought**. Enter a title and press **Capture**. The thought appears in **To-do**.
+3. For that thought, choose **Promote to task**, keep **Create a task**, enter the **Expected outcome** and press **Save**. The **Promoted** list opens. Choose **Backlog** to find the new task.
+4. Choose **Plan**. The **Board** opens with the task in **Planned**. **Claim task** moves it to **In progress** and shows the owner.
+5. To record an idea while working, open the task and choose **Capture a task thought**. The form fills in the source. Enter the thought and press **Capture**. It appears in To-do and as a sticker on the source task. If you later promote it, you can follow the links to both tasks.
+6. Return to the in-progress task. To complete it, choose **Finish**, enter the work result and confirm with **Finish**. The task moves to **Done**.
+
+The board previews the first two tasks awaiting planning. **Full backlog** opens the rest. **Workspace agents** lists integrations and custom agents. Each claim uses the identity of the caller. The editable map and regular terminal use the ID `human:local`, shown as **You (local)** on the board. A bound agent chat uses `chat:<chat ID>`.
+
+Use **Knowledge** to search the project's materials, concepts and tools. Filter by type or hypothesis and open a result to read its sources. If the tab reports a draft storage problem, copy your text before navigating away. If a command could not be sent, restore access to tab storage and submit it again.
+
+## Agent walkthrough
+
+The board requires schema 5. Start in the registered project checkout, bind the chat to the workspace chosen by the user and verify the project. Replace `demo` with its project ID. The example creates a new thought and task. Substitute the returned IDs wherever `TODO_ID`, `TASK_ID` and `CLAIM_ID` appear. Keep any chat argument your integration requires on every call. [Workspace and project checks](WORKSPACES.md)
+
+A thought can be project-wide or cite an existing graph node or HTTP(S) URL. Save a fresh `--request-id` for each intended change before sending it. If the reply is lost, resend the same arguments and key. That returns the original receipt. Read the current board row before resuming work.
+
+**Capture and promote.** Use `todo_id` from the capture receipt. Check for an existing task first. For this new task, supply the outcome and keep the returned `task_id`.
 
 ```sh
-richi --project-path /work/demo tracker capture "Keep benchmark reports" --project demo --request-id capture-demo-1
-richi --project-path /work/demo tracker capture "Compare memory across runs" --project demo --source entry:task:EXAMPLE-17 --request-id capture-demo-2
-richi --project-path /work/demo tracker list --view todos --project demo
+richi --project-path . tracker capture "Keep benchmark reports" --project demo --request-id capture-demo-1
+richi --project-path . tracker list --project demo --view tasks --query benchmark
+richi --project-path . tracker promote TODO_ID --project demo --outcome "Open a saved report from a second chat" --request-id promote-demo-1
+richi --project-path . tracker list --project demo --view backlog
 ```
 
-Use a fresh request ID for each intended change. Save it before sending the command. If a reply is lost, retry with the **same ID and arguments**. Reusing the ID with a different payload is an error. Use the IDs returned by capture or list in subsequent commands. `todo:example` below stands for a returned ID.
-
-## Review a to-do
-
-To set a thought aside, defer it. Restore returns it to the open list. Both operations keep the same to-do and its source.
+**Plan and claim.** Read `revision` from the planned row (1 for this new task). Claim it before beginning work. Only one claim can succeed at that revision. If another agent gets there first, the conflict shows the current owner. Leave the work with that owner. A successful claim returns a private `claim_id` and a new revision (2 here).
 
 ```sh
-richi --project-path /work/demo tracker defer todo:example --project demo --request-id defer-demo-1
-richi --project-path /work/demo tracker list --view deferred --project demo
-richi --project-path /work/demo tracker restore todo:example --project demo --request-id restore-demo-1
+richi --project-path . tracker plan TASK_ID --project demo --request-id plan-demo-1
+richi --project-path . tracker list --view planned --project demo
+richi --project-path . tracker claim TASK_ID --project demo --revision 1 --request-id claim-demo-1
+richi --project-path . tracker list --view in_progress --project demo
 ```
 
-When the user wants a task, check for an existing one in the project. If one fits, link it by its exact ID. Otherwise, describe the expected result and create a new task from the to-do. Choose one of the two promotion commands for a given to-do.
+**Capture a related thought and finish.** For `--source`, prefix the entire returned task ID with `entry:`. For example, `task:abc` becomes `entry:task:abc`. For board commands, `--task-id`, `entry get` and `tracker history`, use the original ID. Finish with the revision and private ID from your claim and describe the actual result.
 
 ```sh
-richi --project-path /work/demo tracker list --project demo --view tasks --query benchmark
-richi --project-path /work/demo tracker promote todo:example --project demo --task-id task:EXAMPLE-17 --request-id link-demo-1
-richi --project-path /work/demo tracker promote todo:example --project demo --outcome "Open the saved report from a second chat" --request-id promote-demo-1
-richi --project-path /work/demo tracker list --project demo --view promoted
-richi --project-path /work/demo tracker list --project demo --view promoted --task-id task:EXAMPLE-17
+richi --project-path . tracker capture "Compare memory across runs" --project demo --source entry:TASK_ID --request-id capture-demo-2
+richi --project-path . tracker finish TASK_ID --project demo --revision 2 --claim-id CLAIM_ID --result "Opened the saved report from a second chat" --request-id finish-demo-1
+richi --project-path . tracker list --project demo --view done
 ```
 
-A newly created task points back to its to-do through `originated_from`. When attaching an existing task, the to-do points to it through `linked_to_task`. This preserves the existing task's origin and recorded work state. Use the resulting task ID to open its full card and history. If the work is already defined, add it directly with a title and expected outcome.
+## Reconstruct the work
+
+Which fields changed on the task card? `entry get --history` returns the entry revisions with before/after values.
 
 ```sh
-richi --project-path /work/demo tracker add "Measure index memory" --project demo --outcome "Attach a peak-memory report for the benchmark corpus" --request-id add-demo-1
-richi --project-path /work/demo entry get task:EXAMPLE-17 --history
+richi --project-path . entry get TASK_ID --history
 ```
 
-## Work on the board
-
-The board uses schema 5. A project has three columns: Planned, In progress and Done. The project and workspace lists use one task ID, owner and board revision, including for a task that belongs to several projects. The backlog also shows the tasks selected for Planned. The board stage tracks a work assignment. A task's technical work state can independently record implementation, merge or release.
-
-The `tasks` and `all` views show the current assignment in every project the task belongs to. To claim it or change its stage, use a project whose board includes it.
-
-When asked to pick up a board task, read the planned queue and run `tracker claim` before starting work. A successful claim assigns your chat and moves the card to In progress in the same operation. On conflict, read the current assignment and leave an occupied task to its owner. A successful `tracker finish` with a result moves the card to Done. Use `tracker release` to return it to Planned. If an idea comes up during the work, pass the current task reference to `tracker capture --source`. The idea appears in the project's to-do list with its task context.
+Who took the task and what result did they record? Tracker history shows changes newest first, including the claim owner, the finish result and the history of to-dos promoted into the task. Replays and operations that changed nothing add no event. For one thought's history, pass its own `todo_id`.
 
 ```sh
-richi --project-path /work/demo tracker plan task:EXAMPLE-17 --project demo --request-id plan-demo-1
-richi --project-path /work/demo tracker list --view planned --project demo
-richi --project-path /work/demo tracker claim task:EXAMPLE-17 --project demo --revision 1 --request-id claim-demo-1
-richi --project-path /work/demo tracker list --view in_progress --project demo
+richi --project-path . tracker history TASK_ID --project demo
+richi --project-path . tracker history TODO_ID --project demo --limit 25
 ```
 
-Use the actual task revision from the list. The launcher supplies the identity of the bound chat to every command. The board shows it as `chat:<chat ID>`, or `human:local` for a person working in a regular terminal or an editable map. A successful claim returns a private `claim_id` and the new revision. Keep these with the original request key for this assignment. The public board shows the owner and revision.
-
-Use **finish** with the actual result, or **release** to let someone else take the task. The following commands show the two alternatives for the same example assignment. Substitute the private ID and revision from your claim receipt.
+Which thoughts arose while doing this task? Filter by its source reference. This finds the thought recorded during work, including after it has been promoted into a different task. To find the thoughts promoted *into* this task, filter by the destination `--task-id`.
 
 ```sh
-richi --project-path /work/demo tracker finish task:EXAMPLE-17 --project demo --revision 2 --claim-id CLAIM_ID --result "Attached the peak-memory report" --request-id finish-demo-1
-richi --project-path /work/demo tracker release task:EXAMPLE-17 --project demo --revision 2 --claim-id CLAIM_ID --request-id release-demo-1
-richi --project-path /work/demo tracker list --view done --project demo
+richi --project-path . tracker list --view all --source entry:TASK_ID --project demo
+richi --project-path . tracker list --view promoted --task-id TASK_ID --project demo
 ```
 
-If a reply is lost, retry the original command with the same arguments and request ID. Its receipt describes the original result. Read the current board row before resuming work. If another owner has taken over, stop acting on the previous assignment. When an owner disappears, the local operator can read the current revision and explicitly return the task to Planned. This action expires the old claim and records the recovery in the task history.
+## Other paths
+
+**Set aside an open thought.** Defer and later restore it. Use the `todo_id` of the second, still-open thought from the walkthrough for `OPEN_TODO_ID`.
 
 ```sh
-richi --project-path /work/demo tracker requeue task:EXAMPLE-17 --project demo --revision 2 --request-id recover-demo-1
+richi --project-path . tracker defer OPEN_TODO_ID --project demo --request-id defer-demo-1
+richi --project-path . tracker list --view deferred --project demo
+richi --project-path . tracker restore OPEN_TODO_ID --project demo --request-id restore-demo-1
 ```
 
-## Find work
-
-To recover the sequence of actions in a fresh chat, read the tracker history for the to-do or task ID. Results are newest first, with the recorded time, action and outcome. A task includes the history of its linked to-dos, back to capture, deferral and restoration. A promotion receipt identifies both endpoints. To follow just one thought, read its to-do ID. An existing task can have an empty tracker history. A delivery retry with the same request ID preserves the original time and appears once.
+**Add defined work directly.** A title and expected outcome put a new task in the backlog. A tracked task awaiting planning is eligible for `plan` if its `work_state` is empty or `planned`. A task already on the board in Planned stays there. Linking an existing `implemented` task does not make it eligible for planning.
 
 ```sh
-richi --project-path /work/demo tracker history task:EXAMPLE-17 --project demo
-richi --project-path /work/demo tracker list --view all --source entry:task:EXAMPLE-17 --project demo
-richi --project-path /work/demo tracker history todo:example --project demo --limit 25
+richi --project-path . tracker add "Measure index memory" --project demo --outcome "Attach a peak-memory report" --request-id add-demo-1
 ```
 
-A project's backlog includes tracked tasks awaiting selection or already planned. The `tasks` view includes existing tasks at any stage, and `all` also includes project to-dos. The default view is `todos`. Select a registered project for a strict scope. With a checked repository path, reads default to its project. For a workspace-wide read omit both path and project. An open or planned item can be found by ID regardless of its knowledge state.
+**Link to an existing task.** Use the restored thought and a task ID from the same project. For `DESTINATION_ID`, use the `task_id` returned by `add`. The thought keeps the task where it arose as its source. Attaching a thought keeps the task's work state. A newly created task points to its thought through `originated_from`. An attached thought points to the existing task through `linked_to_task`.
 
 ```sh
-richi --project-path /work/demo tracker list --project demo --view backlog --limit 25
+richi --project-path . tracker promote OPEN_TODO_ID --project demo --task-id DESTINATION_ID --request-id link-demo-1
+```
+
+**Release an active claim.** If the owner needs to stop before finishing, use `release` in the claiming chat. Substitute the ID, private claim ID and current revision of an **in-progress** assignment. This returns it to Planned.
+
+```sh
+richi --project-path . tracker release TASK_ID --project demo --revision 2 --claim-id CLAIM_ID --request-id release-demo-1
+```
+
+**Recover a task if the owner is unavailable.** A local operator opens the editable board or uses a regular terminal in the intended workspace. Check the owner and current revision before requeuing. Substitute that revision for the example value `2`. Recovery is recorded and expires the old claim.
+
+```sh
+richi --project-path . tracker list --view in_progress --project demo
+richi --project-path . tracker requeue TASK_ID --project demo --revision 2 --request-id recover-demo-1
+```
+
+## Project and workspace search
+
+The default list is `todos`. `backlog` includes tasks awaiting selection and those already planned. `tasks` includes existing project tasks at any stage. `all` also includes thoughts. `--query` accepts text, a native ID or its graph reference. The board assignment and revision are shared across projects for the same task. Change its stage in a project where the tracker manages it. The board tracks the assignment separately from the technical work state, such as implementation or release.
+
+A checked project path scopes reads to its project. Omit both `--project-path` and `--project` for a workspace-wide search. Follow `next_offset` while `has_more` is true. Each page reflects the state at read time. Other agents' updates can move rows between pages.
+
+```sh
 richi tracker list --view backlog
 richi tracker list --view all --query benchmark --limit 25 --offset 0
 ```
-
-Continue with the returned `next_offset` while `has_more` is true. The result is a page of current rows. Concurrent edits can move items between pages. A backlog task describes intended work. Use its sources and later results when establishing what actually happened. [Entry cards](ENTRY_WRITE.md) · [Workspace selection](WORKSPACES.md)
-
-## Project page
-
-Open a project on the map and choose **Open project page**. Overview links to To-do, Backlog, Board and Knowledge. The project catalog searches its materials, concepts and tools. Filter by type or hypothesis and open a result to read its sources. The map groups large project neighborhoods and lets you expand the original connections.
-
-The board shows the first two tasks awaiting planning above the three execution columns. Open the full backlog to see the rest. Expand **Workspace agents** to see detected integrations and custom agents. Each occupied task shows the actual claiming chat. Use **Capture a task thought** on a task card to save a sticker with its origin. After promotion you can navigate both to the original task and to the destination task.
-
-The browser keeps unfinished thoughts in the current tab, with their project and original task. If the tab reports a storage problem, copy the text before reloading. When the browser says a command could not be sent, free up tab storage and submit it again.

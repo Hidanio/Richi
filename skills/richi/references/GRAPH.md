@@ -49,16 +49,23 @@ Unknown versions are rejected before any copy is made.
 
 The current runtime reads and writes schemas 1 through 5. Graph operations require
 schema 2 or later. Writing a `tool` requires schema 3 or later. New stores use schema 5.
-An existing store is not silently upgraded by init, reads, dev mode or
-package updates. To rehearse, migrate a copy made by `richi backup` through
-`--db`. Migration takes SQLite's write lock; concurrent writers wait within
-their timeout.
+Existing stores keep their schema across init, reads, dev mode and package updates.
+To rehearse a migration, make a separate copy with `richi backup`. In a regular
+terminal, target that copy by absolute path, for example
+`richi -w default --db /tmp/demo-copy.sqlite3 migrate`. A bound agent chat
+rejects direct storage overrides such as `--db` with `chat_storage_override`.
+Migration takes SQLite's write lock. Other writers wait within their timeout.
 
-Stores upgrade forward only. Older runtimes may not support schema 3, and
-switching runtime back does not downgrade the database. The way back is the copy
-`migrate` made, which the current runtime still reads; records written after the
-migration are not in it. Putting it back is the human's decision and procedure:
-[UPDATES.md](https://github.com/Hidanio/Richi/blob/main/docs/UPDATES.md#forward-only).
+<a id="tracker-index"></a>
+If migration reports that another schema object uses `tracker_items_source`,
+the name is occupied by an object that cannot serve the required lookups.
+Migration stops before making a backup or changing the store. Preserve the
+original and investigate the custom schema on a separate copy.
+
+**Returning to an earlier runtime.** Check that it supports the store's actual
+schema. A runtime switch leaves the schema intact. The migration backup holds
+the data as of the upgrade. Preserve subsequent writes before considering a
+restore. [Backup restoration procedure](https://github.com/Hidanio/Richi/blob/main/docs/UPDATES.md#forward-only)
 
 `schema.sql` contains the shared core; `graph_schema.sql` contains the graph
 extension for new stores. Use the CLI migration for existing stores, never run
@@ -139,6 +146,8 @@ time rejects the change. `null` means the card is expected to be absent. An
 identical normalized record returns `unchanged` without changing time or history.
 The new entity/edge commands do not accept `event_id`; content provides retry
 idempotency, while `expected_updated_at` protects against stale updates.
+
+For `originated_from` and `linked_to_task` edges created by the tracker, preserve both endpoints, `kind` and `knowledge_state`. Changing any of them is rejected even with the current `expected_updated_at`. You can update descriptions and sources using the usual replacement procedure. [Promoting a thought](TRACKER.md)
 
 Existing `entry_projects` and `relations` appear automatically. An entry's
 project link is named `belongs_to_project`: it expresses entry membership, not

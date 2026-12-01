@@ -196,7 +196,7 @@ directory is portable, without links to files outside it.
 |---|---|
 | Create a database, register a project, make a backup | [CLI](../skills/richi/references/CLI.md) |
 | Load or manage the user's standing rules | [Rules](../skills/richi/references/RULES.md) |
-| Capture a project to-do, turn it into a task and review the backlog | [Project tracker](../skills/richi/references/TRACKER.md) |
+| Capture a thought, plan a backlog task, claim it on the board and record the result | [Project tracker](../skills/richi/references/TRACKER.md) |
 | Create or fully replace a record, save a task card | [Writing and conflict protection](../skills/richi/references/ENTRY_WRITE.md) |
 | Find prior work and understand result limits | [Recall](../skills/richi/references/RECALL.md) |
 | Select candidates and batch-read full records | [Discover and fetch](../skills/richi/references/RETRIEVAL_TOOLS.md) |

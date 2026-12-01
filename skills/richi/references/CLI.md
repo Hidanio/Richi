@@ -234,9 +234,7 @@ WAL, a lock wait of up to 10 seconds, foreign keys and explicit transactions are
 `check` verifies schema version, SQLite integrity and foreign keys. New databases
 use schema 5. Core commands support schemas 1 through 5. Graph commands need
 schema 2 or later, tool entities need schema 3 or later, the project tracker needs schema 4 or later, and its board needs schema 5. For an older store, migration is
-explicit: `migrate` backs the store up, then upgrades it. Unknown versions are rejected. Repeated `init`
-does not reset data; schemas 1–4 require `migrate`, and an unknown nonempty database
-is not reinitialized. Original tables are `projects`, `entries`, `entry_projects`,
+explicit. Run `migrate` to back up the store and enable features that require a newer schema. Repeated `init` preserves data and schema. An unknown nonempty database is rejected. Original tables are `projects`, `entries`, `entry_projects`,
 `relations`, `entry_history`, `entry_events`, `metadata` and, where supported,
 `entries_fts`. Schema 2 adds `entities`, `graph_nodes`, `graph_edges`, new object
 histories and the `graph_links` view. Schema 3 extends the entity-kind constraint
@@ -249,7 +247,7 @@ richi backup --output '/путь с пробелами/memory-backup.sqlite3'
 richi -w default --db '/путь с пробелами/memory-backup.sqlite3' check
 ```
 
-Without `--output`, a backup is saved in `backups/` with a UTC timestamp in its name. The SQLite backup API includes committed data from WAL and validates integrity. Existing files are not overwritten. To restore, first stop processes using the original database; the simplest safe option is to use the verified copy through `--db`. Do not copy only an active `memory.sqlite3` while ignoring `-wal` and `-shm`.
+Run the example with `--db` from a regular terminal. A bound agent chat rejects storage overrides. Without `--output`, a backup is saved in `backups/` with a UTC timestamp in its name. The SQLite backup API includes committed data from WAL and validates integrity. Existing files are not overwritten. To restore, first stop processes using the original database; the simplest safe option is to use the verified copy through `--db`. Do not copy only an active `memory.sqlite3` while ignoring `-wal` and `-shm`.
 
 Git sources additionally use local repository objects and snapshots
 in `artifacts/git/` alongside the database. SQLite backup does not include these files; preserve them

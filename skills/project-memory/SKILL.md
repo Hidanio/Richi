@@ -1,7 +1,7 @@
 ---
 name: richi
 # Previous Richi skill name: project-memory
-description: Richi (formerly project-memory). Find and record prior work, decisions, cross-project dependencies, tools and their use, and scoped technical definitions in local project memory. Capture project to-dos and manage backlog tasks. Use for project continuity and explicitly requested memory cleanup or knowledge consolidation.
+description: Richi (formerly project-memory). Find and record prior work, decisions, cross-project dependencies, tools and their use, and scoped technical definitions in local project memory. Capture project to-dos, manage the backlog and claim tasks on the board. Use for project continuity and explicitly requested memory cleanup or knowledge consolidation.
 ---
 
 # Richi
@@ -197,7 +197,7 @@ only when its specific operation or contract is needed.
 | Operation | Reference |
 |---|---|
 | Load, add, change or remove the user's standing rules | [RULES.md](references/RULES.md) |
-| Capture a project to-do, defer it, link it to a task or review the backlog | [TRACKER.md](references/TRACKER.md) |
+| Capture a to-do, plan a backlog task, claim it on the board or read its history | [TRACKER.md](references/TRACKER.md) |
 | Find candidates, then read several exact records | [RETRIEVAL_TOOLS.md](references/RETRIEVAL_TOOLS.md) |
 | Neighbors/links of a known node | [NEIGHBORS.md](references/NEIGHBORS.md) |
 | Scoped definitions or ambiguous aliases | [ENCYCLOPEDIA.md](references/ENCYCLOPEDIA.md) |
