@@ -297,7 +297,18 @@ def restored_receipt(status, entry, needs_migration):
     return receipt
 
 
-def finish(settings, entry, record, api):
+def sync_restored_directories(settings, record, files):
+    database_dir = settings.database.parent
+    data_dir = Path(record["data_dir"])
+    parents_by_base = {database_dir: {database_dir}}
+    for item in files:
+        base = data_dir if item["kind"] == "artifact" else database_dir
+        parents_by_base.setdefault(base, set()).add(target(settings, record, item).parent)
+    for base, parents in parents_by_base.items():
+        objects.sync_object_directories(base, parents)
+
+
+def finish(settings, entry, record, api, *, installation_synced=False):
     if entry["phase"] == "done":
         with contextlib.closing(api.connect(settings.database, readonly=True)) as conn:
             if not marker(conn, entry) or ws.metadata(conn, "artifact_store_uuid") != record["uuid"]:
@@ -327,7 +338,10 @@ def finish(settings, entry, record, api):
                 attempt_uuid=entry["attempt_uuid"],
                 phase="pending",
             ) from exc
-    ws.sync_dir(settings.database.parent)
+    if not installation_synced:
+        # An earlier runtime could install SQLite without syncing reused object names.
+        # This barrier also syncs the directory containing the installed database.
+        sync_restored_directories(settings, record, manifest["files"])
     entry["phase"] = "done"
     entry.pop("manifest_b64", None)
     persist(settings, entry)
@@ -479,18 +493,15 @@ def _restore(settings, args, api):
         entry["prepared_sha256"] = size_digest(staged)[1]
         persist(settings, entry)
         data_dir = Path(record["data_dir"])
-        parents_by_base = {db.parent: {db.parent}}
         for item in manifest["files"]:
             dst = target(settings, record, item)
             base = data_dir if item["kind"] == "artifact" else db.parent
             install_file(bundle / item["path"], dst, item, base)
-            parents_by_base.setdefault(base, set()).add(dst.parent)
-        for base, parents in parents_by_base.items():
-            objects.sync_object_directories(base, parents)
+        sync_restored_directories(settings, record, manifest["files"])
         with objects.regular(staged) as stream:
             os.fsync(stream.fileno())
         if sidecars(db):
             raise ArtifactError("restore_conflict", "SQLite sidecars appeared before installation")
         os.link(staged, db)
         ws.sync_dir(db.parent)
-        return finish(settings, entry, record, api)
+        return finish(settings, entry, record, api, installation_synced=True)

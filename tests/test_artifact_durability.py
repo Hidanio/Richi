@@ -7,7 +7,7 @@ import unittest
 from unittest.mock import patch
 
 import test_artifact_storage
-from richi import artifact_objects, artifact_workspace
+from richi import artifact_backup, artifact_objects, artifact_workspace
 from richi_launcher.config import resolve_settings
 
 
@@ -74,6 +74,31 @@ class DirectoryDurabilityTests(unittest.TestCase):
 
     def test_restore_retries_visible_managed_directory_sync(self):
         self.restore_after_failure(self.root / "blobs", self.root)
+
+    def test_installed_pending_restore_confirms_existing_object_names(self):
+        self.put()
+        bundle = self.store.root / "bundle"
+        self.store.art("backup", "--output", bundle)
+        self.store.lose_db()
+        # Older runtimes could install SQLite while a reused object's name was
+        # still unsynced. Keep their pending journal and resume without the bundle.
+        with patch.object(artifact_backup, "sync_restored_directories"), patch.object(
+            artifact_backup, "finish", side_effect=InterruptedError("interrupted before completion")
+        ):
+            self.store.assertCode("io_error", self.store.art, "restore", bundle)
+        settings = resolve_settings(db=str(self.store.db))
+        attempt = artifact_backup.journal(settings)["attempt_uuid"]
+        bundle.rename(self.store.root / "offline-bundle")
+
+        def resume():
+            return self.store.art("restore", "--resume-pending", attempt)
+
+        def check_pending():
+            self.assertEqual(artifact_backup.journal(settings)["phase"], "pending")
+
+        self.fail_twice(resume, self.blob, self.blob.parent, check_pending)
+        self.assertEqual(resume()["status"], "restored")
+        self.assertEqual(self.store.art("verify")["checked"], 1)
 
     def test_creation_resumes_below_deepest_existing_directory(self):
         # A custom data directory can also need parents outside the managed layout.
