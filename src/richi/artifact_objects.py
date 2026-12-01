@@ -3,6 +3,7 @@
 import codecs
 import contextlib
 import ctypes
+from dataclasses import dataclass
 import errno
 import hashlib
 import os
@@ -14,7 +15,8 @@ import unicodedata
 import uuid
 from urllib.parse import quote, unquote_to_bytes
 
-from .artifact_workspace import ArtifactError
+from .errors import ArtifactError
+from .artifact_format import valid_uuid
 
 BUFFER = 1 << 20
 MAX_FILE = 256 << 20
@@ -34,14 +36,6 @@ MIME = {
 ID = re.compile(r"[a-zA-Z0-9_-]{1,120}\Z")
 DIR = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 READ = os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW
-
-
-def valid_uuid(value):
-    try:
-        u = uuid.UUID(value)
-        return str(u) == value and u.version == 4
-    except (ValueError, AttributeError, TypeError):
-        return False
 
 
 def relative(name):
@@ -227,17 +221,32 @@ def verified(path, sha, size, *, sink=None, preview=None):
         return None if binary else bytes(prefix).decode("utf-8", errors="ignore")
 
 
+@dataclass(frozen=True)
+class StagedFile:
+    mime: str
+    size: int
+    sha256: str
+    temporary_path: Path
+
+
 class Staging:
     def __init__(self, directory):
         self.directory = directory
-        self.files = {}
+        self._files = {}
         self.total = 0
+
+    def __contains__(self, path):
+        return path in self._files
+
+    def manifest(self):
+        """Canonical digest v1 descriptors, in manifest path order."""
+        return [(name, file.mime, file.size, file.sha256) for name, file in sorted(self._files.items())]
 
     def collect(self, name, stream):
         relative(name)
-        if len(self.files) >= MAX_FILES:
+        if len(self._files) >= MAX_FILES:
             raise ArtifactError("limit_exceeded", "Too many files")
-        target = self.directory / str(len(self.files))
+        target = self.directory / str(len(self._files))
         sha = hashlib.sha256()
         size = 0
         with target.open("xb") as out:
@@ -251,7 +260,7 @@ class Staging:
             out.flush()
             os.fsync(out.fileno())
         self.total += size
-        self.files[name] = (mime(name), size, sha.hexdigest(), target)
+        self._files[name] = StagedFile(mime(name), size, sha.hexdigest(), target)
 
     def visit(self, parent, leaf, name, root=False):
         def inspect(operation, *args, observed=True, **kwargs):
@@ -309,16 +318,17 @@ class Staging:
 
     def install(self, root):
         installed = set()
-        for _, size, sha, staged in self.files.values():
+        for file in self._files.values():
+            sha = file.sha256
             if sha in installed:
                 continue
             target = blob_path(root, sha)
             with directory_fd(target.parent, create=True) as parent:
                 try:
-                    os.link(staged, sha, dst_dir_fd=parent)
+                    os.link(file.temporary_path, sha, dst_dir_fd=parent)
                     os.fsync(parent)
                 except FileExistsError:
-                    verified(target, sha, size)
+                    verified(target, sha, file.size)
             installed.add(sha)
 
 

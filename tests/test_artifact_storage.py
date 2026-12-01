@@ -258,11 +258,34 @@ class ArtifactTests(unittest.TestCase):
         self.assertCode("integrity_error", self.art, "export", file["uri"], self.root / "copy")
         self.assertCode("integrity_error", self.art, "cat", file["uri"])
         blob.mkdir()
+        self.assertCode("integrity_error", self.art, "cat", file["uri"])
+        self.assertCode("integrity_error", self.art, "export", file["uri"], self.root / "copy")
+        self.assertFalse((self.root / "copy").exists())
         with self.assertRaises(artifact_workspace.ArtifactError) as failure:
             self.art("verify", file["uri"])
         self.assertEqual(failure.exception.code, "integrity_error")
         counters = failure.exception.details
         self.assertEqual((counters["corrupt"], counters["io_errors"], counters["complete"]), (1, 0, True))
+
+    def test_export_file_on_a_volume_without_hard_links(self):
+        file = self.publish()["files"][0]
+        dest = self.root / "copy.json"
+
+        def unsupported(*args, **kwargs):
+            raise OSError(errno.EOPNOTSUPP, "Volume does not support hard links")
+
+        with patch("richi.artifact_commands.os.link", side_effect=unsupported):
+            self.art("export", file["uri"], dest)
+        self.assertEqual(dest.read_bytes(), self.metrics.read_bytes())
+        dest.unlink()
+
+        def competing_writer(*args, **kwargs):
+            dest.write_bytes(b"other writer")
+            unsupported()
+
+        with patch("richi.artifact_commands.os.link", side_effect=competing_writer):
+            self.assertCode("destination_exists", self.art, "export", file["uri"], dest)
+        self.assertEqual(dest.read_bytes(), b"other writer")
 
     def test_concurrent_writers_and_late_binary_bytes(self):
         self.metrics.write_bytes(b"A" * 70000 + b"\xff")

@@ -18,6 +18,8 @@ from . import compact
 from . import measurements
 from .compact import bounded
 from . import output
+from . import projects
+from .errors import MemoryError
 from . import revisions
 from . import decision_cards
 
@@ -64,13 +66,6 @@ CREATE TRIGGER entries_fts_update AFTER UPDATE ON entries BEGIN
 END
 ;
 """
-
-
-class MemoryError(Exception):
-    """An error reported as {"error": message, "code": code}; an error with
-    more fields keeps the whole JSON payload in details, as the launcher's
-    errors do."""
-    code = None
 
 
 class NotFoundError(MemoryError):
@@ -988,19 +983,33 @@ def run(args, cli=None):
                                 workspace=getattr(args, "workspace", None))
     from . import artifact_workspace
 
-    restoring = args.command == "artifact" and args.action == "restore"
-    exclusive = restoring or args.command in {"init", "migrate"}
-    if restoring:
-        artifact_workspace.registration(settings)
-    with artifact_workspace.operation_lock(
-        settings, exclusive=exclusive, create=restoring or args.command in {"init", "migrate"}
-    ):
-        if args.command == "artifact":
-            from . import artifact_commands
-
-            return artifact_commands.run(settings, args, sys.modules[__name__])
+    if args.command == "artifact":
+        return _run_artifact(settings, args)
+    settings = artifact_workspace.canonical_settings(settings)
+    provisioning = args.command in {"init", "migrate"}
+    with artifact_workspace.operation_lock(settings, exclusive=provisioning, create=provisioning):
         artifact_workspace.check_pending(settings)
         return _run_store(args, cli, settings)
+
+
+def _run_artifact(settings, args):
+    from . import artifact_commands, artifact_workspace as workspace
+
+    restoring = args.action == "restore"
+    try:
+        settings = workspace.canonical_settings(settings)
+        if restoring:
+            workspace.registration(settings)
+        with workspace.operation_lock(settings, exclusive=restoring, create=restoring):
+            return artifact_commands.run(settings, args, sys.modules[__name__])
+    except workspace.ArtifactError as exc:
+        if args.action == "verify" and exc.code in {"busy", "io_error"}:
+            exc.details["complete"] = False
+        raise
+    except (OSError, sqlite3.Error) as exc:
+        code = "busy" if _store_busy(exc) else "io_error"
+        details = {"complete": False} if args.action == "verify" else {}
+        raise workspace.ArtifactError(code, str(exc), **details) from exc
 
 
 def _run_store(args, cli, settings):
@@ -1118,9 +1127,7 @@ def _run_store(args, cli, settings):
                 if writing:
                     return {"results": [graph.put(conn, item, args.command, sys.modules[__name__], settings=settings) for item in items]}
                 if args.command == "graph":
-                    if checked_project:
-                        args.project = checked_project
-                    return graph.export(conn, args, sys.modules[__name__])
+                    return graph.export(conn, args, sys.modules[__name__], checked_project=checked_project)
                 return graph.get(conn, args.command, args.id, sys.modules[__name__], history=getattr(args, "history", False))
             if writing:
                 if args.command == "entry":

@@ -37,6 +37,112 @@ class CatalogRegressionTests(unittest.TestCase):
         store.assertCode("not_found", store.art, "receipt", "wrong")
         self.assertEqual(store.art("list")["rows"], [])
 
+    def test_explicit_empty_arguments_reject_writes_before_staging(self):
+        store = self.store
+        first = store.publish()
+        with patch.object(artifact_objects.Staging, "visit", side_effect=AssertionError("read input")):
+            for flags in (("--task", ""), ("--project", ""), ("--repo-project", ""), ("--commit", ""),
+                          ("--repo-project", "", "--commit", ""), ("--repo-project", "search", "--commit", "")):
+                with self.subTest(flags=flags):
+                    store.assertCode("invalid_reference", store.art, *self.create_args("rejected"), *flags)
+            store.assertCode("invalid_reference", store.art, "link", "bench", "--project", "other", "--task", "")
+            store.assertCode("invalid_reference", store.run_cli, "--project-path", store.root / "repo",
+                             "artifact", *self.create_args("rejected"), "--project", "")
+            store.assertCode("invalid_reference", store.art, "link", first["version_uri"],
+                             "--project", "search", "--task", "", "--role", "used")
+        store.assertCode("not_found", store.art, "receipt", "rejected")
+        self.assertEqual(store.art("list", "--project", "other")["rows"], [])
+        self.assertEqual(store.art("list", "--task", "task:compare", "--role", "used")["rows"], [])
+        self.assertEqual([r["latest_version_uri"] for r in store.art("list")["rows"]], [first["version_uri"]])
+
+    def test_inferred_project_remains_unique_until_publication(self):
+        store = self.store
+        first = store.publish()
+        task = dict(id="task:compare", kind="task", project_ids=["search", "other"],
+                    title="Compare", summary="Index trials", knowledge_state="confirmed")
+        install = artifact_objects.Staging.install
+        for source in ("card", "task"):
+            with self.subTest(source=source):
+                args = ["put", store.metrics, "--id", "bench", "--base", first["version_uid"], "--request-id", source]
+                if source == "task":
+                    args.extend(["--task", task["id"]])
+
+                def add_membership(staging, root):
+                    install(staging, root)
+                    if source == "card":
+                        store.art("link", "bench", "--project", "other")
+                    else:
+                        store.sqlwrite("entry", task)
+
+                with patch.object(artifact_objects.Staging, "install", add_membership):
+                    store.assertCode("project_mismatch", store.art, *args)
+                store.assertCode("not_found", store.art, "receipt", source)
+        history = store.art("show", first["version_uri"], "--section", "versions")["versions"]
+        self.assertEqual([row["version_uid"] for row in history], [first["version_uid"]])
+        self.assertEqual(store.publish()["status"], "replayed")
+        self.assertEqual(store.run_cli("--project-path", store.root / "other", "artifact", *args)["project_id"], "other")
+
+    def test_concurrent_receipt_owns_its_original_inferred_project(self):
+        store = self.store
+        task = dict(id="movable", kind="task", project_ids=["search"], title="Measure", summary="Trial")
+        store.sqlwrite("entry", task)
+        args = ["put", store.metrics, "--id", "trial", "--base", "0", "--type", "report",
+                "--title", "Trial", "--task", "movable", "--request-id", "raced"]
+        install = artifact_objects.Staging.install
+
+        def finish_other_publication(staging, root):
+            install(staging, root)
+            store.sqlwrite("entry", dict(task, project_ids=["other"]))
+            with patch.object(artifact_objects.Staging, "install", install):
+                self.assertEqual(store.art(*args)["status"], "created")
+
+        with patch.object(artifact_objects.Staging, "install", finish_other_publication):
+            receipt = store.art(*args)
+        self.assertEqual((receipt["status"], receipt["project_id"], receipt["version"]), ("replayed", "other", 1))
+
+    def test_measured_project_reassignment_checks_repository_and_commit(self):
+        store = self.store
+        repo = store.root / "repo"
+        separate = store.root / "other"
+        clone = store.root / "clone"
+        linked = store.root / "linked"
+
+        def git(path, *args):
+            return subprocess.check_output(["git", "-C", str(path), "-c", "user.name=Fixture",
+                                            "-c", "user.email=fixture@example.test", *map(str, args)], text=True).strip()
+
+        git(repo, "init", "-q")
+        git(repo, "commit", "--allow-empty", "-qm", "measured")
+        oid = git(repo, "rev-parse", "HEAD")
+        git(repo, "worktree", "add", "-q", "--detach", linked, oid)
+        git(repo, "clone", "--quiet", "--local", repo, clone)
+        git(separate, "init", "-q")
+        git(separate, "commit", "--allow-empty", "-qm", "other")
+        install = artifact_objects.Staging.install
+
+        def register(path):
+            store.sqlwrite("project", dict(id="measured", name="Measured", repo_path=str(path)))
+
+        for target in (separate, clone, linked):
+            with self.subTest(target=target.name):
+                register(repo)
+                args = [*self.create_args(target.name), "--repo-project", "measured", "--commit", oid]
+
+                def reassign(staging, root):
+                    install(staging, root)
+                    register(target)
+
+                with patch.object(artifact_objects.Staging, "install", reassign):
+                    if target == linked:
+                        self.assertEqual(store.art(*args)["status"], "created")
+                    else:
+                        store.assertCode("invalid_reference", store.art, *args)
+                        store.assertCode("not_found", store.art, "receipt", target.name)
+
+        linked.rename(store.root / "offline")
+        with patch.object(artifacts, "measured_repository", side_effect=AssertionError("rechecked Git on replay")):
+            self.assertEqual(store.art(*args)["status"], "replayed")
+
     def test_scoped_read_and_link_resolve_checkout_in_their_own_transaction(self):
         from richi import projects
 

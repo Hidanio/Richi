@@ -1,7 +1,10 @@
 """Regression tests for the lifecycle of the independent workspace registration."""
 
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing
+from contextlib import closing, redirect_stderr
+import errno
+import hashlib
+import io
 import json
 import os
 import shutil
@@ -225,6 +228,99 @@ with patch.object(graph, "_migrate_entities_v3", side_effect=lambda *args: os._e
             self.run_cli("artifact", "list")
         self.assertEqual(caught.exception.code, "workspace_mismatch")
 
+    def test_database_aliases_preserve_registration_locks_and_recovery(self):
+        primary = self.root / "Legacy.sqlite3"
+        alias = self.root / "LEGACY.SQLITE3"
+        self.legacy_store(primary)
+        original = resolve_settings(db=str(primary))
+        alternate = resolve_settings(db=str(alias))
+        if not alias.exists():
+            self.run_cli("migrate", db=primary)
+            self.run_cli("init", db=alias)
+            self.assertNotEqual(workspace.guard_path(original), workspace.guard_path(alternate))
+            self.assertNotEqual(workspace.registration(original)["uuid"], workspace.registration(alternate)["uuid"])
+            return
+        self.assertTrue(primary.samefile(alias))
+        self.assertEqual(workspace.guard_path(original), workspace.guard_path(alternate))
+        with memory.database_guard(alias):
+            with self.assertRaises(workspace.ArtifactError) as busy:
+                self.run_cli("migrate", db=primary)
+        self.assertEqual(busy.exception.code, "busy")
+        self.run_cli("migrate", db=primary)
+        self.assertEqual(self.run_cli("migrate", db=alias)["status"], "existing")
+        record = workspace.registration(alternate)
+        self.assertEqual(record, workspace.registration(original))
+        self.assertEqual(len(workspace.registry()), 1)
+        self.run_cli("project", "add", self.root, "--id", "sample", db=primary)
+        source = self.root / "result.txt"
+        source.write_text("trial")
+        receipt = self.run_cli("artifact", "put", source, "--id", "result", "--type", "report",
+                               "--project", "sample", "--base", "0", "--title", "Result",
+                               "--request-id", "trial", db=primary)
+        uri = receipt["files"][0]["uri"]
+        self.assertEqual(self.run_cli("artifact", "cat", uri, db=alias)["text"], "trial")
+        # A previous runtime may already have durable coordination files under
+        # the registered spelling, including a restore journal after a crash.
+        old = workspace.registry_path().parent / (
+            "artifact-" + hashlib.sha256(os.fsencode(primary)).hexdigest() + ".lock"
+        )
+        guard = workspace.guard_path(original)
+        if guard != old:
+            guard.rename(old)
+            guard.with_suffix(".inventory.lock").rename(old.with_suffix(".inventory.lock"))
+        self.assertEqual(workspace.guard_path(alternate), old)
+        bundle = self.root / "bundle"
+        self.run_cli("artifact", "backup", "--output", bundle, db=alias)
+        with closing(memory.connect(primary)) as conn:
+            conn.execute("PRAGMA journal_mode=DELETE").fetchone()
+        primary.rename(self.root / "lost.sqlite3")
+        self.assertEqual(workspace.guard_path(alternate), old)
+        self.assertEqual(self.run_cli("artifact", "restore", bundle, db=alias)["status"], "restored")
+        self.assertEqual(self.run_cli("artifact", "cat", uri, db=primary)["text"], "trial")
+        self.assertEqual(workspace.registration(alternate), record)
+
+    def test_artifact_errors_include_outer_io_and_incomplete_verification(self):
+        self.run_cli("init")
+        guard = workspace.guard_path(resolve_settings(db=str(self.db)))
+        open_file = os.open
+
+        def denied(path, *args, **kwargs):
+            if path == guard:
+                raise PermissionError(errno.EACCES, "guard access denied")
+            return open_file(path, *args, **kwargs)
+
+        def diagnostic(*args):
+            stderr = io.StringIO()
+            with redirect_stderr(stderr):
+                self.assertEqual(memory.main(["--db", str(self.db), "artifact", *args]), 1)
+            return json.loads(stderr.getvalue())
+
+        with patch.object(os, "open", side_effect=denied):
+            self.assertEqual(diagnostic("list")["code"], "io_error")
+            error = diagnostic("verify")
+            self.assertEqual((error["code"], error["complete"]), ("io_error", False))
+        with closing(sqlite3.connect(self.db, isolation_level=None)) as locker:
+            locker.execute("PRAGMA locking_mode=EXCLUSIVE")
+            locker.execute("BEGIN EXCLUSIVE")
+            connect = memory.connect
+            with patch.object(memory, "connect", side_effect=lambda *a, **kw: connect(*a, timeout=0, **kw)):
+                error = diagnostic("verify")
+            self.assertEqual((error["code"], error["complete"]), ("busy", False))
+        bundle = self.root / "bundle"
+        self.run_cli("artifact", "backup", "--output", bundle)
+        with closing(memory.connect(self.db)) as conn:
+            conn.execute("PRAGMA journal_mode=DELETE").fetchone()
+        self.db.rename(self.root / "saved.sqlite3")
+        for suffix in ("-shm", "-wal", "-journal"):
+            sidecar = Path(str(self.db) + suffix)
+            if sidecar.exists():
+                sidecar.rename(self.root / ("saved.sqlite3" + suffix))
+        with patch.object(artifact_backup, "finish", side_effect=InterruptedError("interrupted restore")):
+            failure = diagnostic("restore", str(bundle))
+        error = diagnostic("verify")
+        self.assertEqual((error["code"], error["complete"], error["phase"]), ("busy", False, "pending"))
+        self.assertEqual(error["attempt_uuid"], failure["attempt_uuid"])
+
     def test_slow_migration_allows_provisioning_of_other_workspaces(self):
         legacy = self.root / "legacy.sqlite3"
         fresh = self.root / "fresh.sqlite3"
@@ -253,6 +349,8 @@ with patch.object(graph, "_migrate_entities_v3", side_effect=lambda *args: os._e
         self.assertTrue(all(v["state"] == "active" for v in records.values()))
 
     def test_status_reports_pending_with_working_release_and_dev_runtimes(self):
+        fresh = self.installed("status")
+        self.assertIn("initialize", [a["code"] for a in fresh["next_actions"]])
         self.run_cli("init")
         bundle = self.root / "bundle"
         self.run_cli("artifact", "backup", "--output", bundle)
@@ -263,6 +361,11 @@ with patch.object(graph, "_migrate_entities_v3", side_effect=lambda *args: os._e
             sidecar = Path(str(self.db) + suffix)
             if sidecar.exists():
                 sidecar.rename(self.root / ("original.sqlite3" + suffix))
+        missing = self.installed("status")
+        self.assertEqual(missing["diagnostics"]["database"]["status"], "restore_required")
+        actions = {a["code"]: a["argv"] for a in missing["next_actions"]}
+        self.assertNotIn("initialize", actions)
+        self.assertEqual(actions["restore_required"][-3:], ["help", "artifact", "restore"])
         with patch.object(artifact_backup, "finish", side_effect=InterruptedError("simulated interruption")):
             with self.assertRaisesRegex(workspace.ArtifactError, "simulated interruption"):
                 self.run_cli("artifact", "restore", bundle)

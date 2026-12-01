@@ -11,8 +11,9 @@ import sqlite3
 import tempfile
 import uuid
 
-from . import artifact_objects as objects, artifact_workspace as ws, git_evidence, git_sources, private_files
-from .artifact_workspace import ArtifactError
+from . import artifact_objects as objects, artifact_workspace as ws, git_evidence, private_files
+from .errors import ArtifactError
+from .artifact_format import destination_receipt
 
 
 def unique(pairs):
@@ -81,7 +82,7 @@ def relpath(kind, sha):
 def target(settings, record, item):
     if item["kind"] == "artifact":
         return objects.blob_path(ws.store_root(record), item["sha256"])
-    return git_sources._artifacts(settings.database) / (item["sha256"] + ".blob")
+    return git_evidence.snapshot_directory(settings.database) / (item["sha256"] + ".blob")
 
 
 def copy(src, dst, sha, size):
@@ -119,8 +120,6 @@ def validate_db(conn, store, api):
 
 
 def backup(settings, conn, record, destination, api, max_chars):
-    from .artifact_commands import destination_receipt
-
     # The digest length is fixed; SQLite row counts fit in a signed 64-bit integer.
     result = dict(
         status="created",

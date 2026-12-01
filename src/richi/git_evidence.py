@@ -19,6 +19,10 @@ import subprocess
 import time
 
 
+def snapshot_directory(database):
+    return Path(database).expanduser().resolve().parent / "artifacts" / "git"
+
+
 MAX_FILE_BYTES = 8 * 1024 * 1024
 MAX_GIT_OUTPUT = MAX_FILE_BYTES + 65536
 MAX_DIFF_BYTES = 1024 * 1024

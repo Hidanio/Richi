@@ -1,23 +1,16 @@
 """Workspace-scoped publication and reads of immutable artifact versions."""
 
-import hashlib
-import json
 from pathlib import Path
 import re
 import sys
 import tempfile
+import time
 import uuid
 
 from . import artifact_objects as objects, output
-from .artifact_workspace import ArtifactError, metadata, store_root
-
-
-def canonical(value):
-    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
-
-
-def digest(value):
-    return hashlib.sha256(canonical(value)).hexdigest()
+from .artifact_format import digest
+from .errors import ArtifactError
+from .artifact_workspace import metadata, store_root
 
 
 def validate_title(title):
@@ -41,6 +34,44 @@ def require_task(conn, task, project):
         (task, project),
     ).fetchone():
         raise ArtifactError("project_mismatch", "Task does not belong to the selected project")
+
+
+def inferred_project(conn, entity, task):
+    if task is None:
+        rows = conn.execute("SELECT project_id FROM artifact_projects WHERE entity_id=? LIMIT 2", (entity,))
+    else:
+        rows = conn.execute("SELECT project_id FROM entry_projects WHERE entry_id=? LIMIT 2", (task,))
+    candidates = rows.fetchall()
+    if len(candidates) != 1:
+        raise ArtifactError("project_mismatch", "Specify one project for the publication")
+    return candidates[0][0]
+
+
+def measured_repository(path, commit):
+    from . import git_evidence
+
+    if not path:
+        raise ArtifactError("invalid_reference", "The measured project has no registered repository")
+    try:
+        repo = git_evidence.identify(path)
+        resolved = git_evidence._resolve(repo["root"], commit)
+        common = Path(repo["common_dir"]).stat()
+    except (git_evidence.GitEvidenceError, OSError) as exc:
+        raise ArtifactError("invalid_reference", "Cannot resolve the measured Git commit: " + str(exc)) from exc
+    if resolved != commit:
+        raise ArtifactError("invalid_reference", "Measured commit does not match the supplied OID")
+    return common.st_dev, common.st_ino
+
+
+def recheck_measured_repository(path, checked_path, identity, commit):
+    if path == checked_path:
+        return
+    from . import git_evidence
+
+    # A moved registration may designate a linked worktree. Bound total Git time under the writer lock.
+    with git_evidence.operation_deadline(time.monotonic() + 2):
+        if measured_repository(path, commit) != identity:
+            raise ArtifactError("invalid_reference", "The measured repository has changed")
 
 
 class Catalog:
@@ -324,8 +355,10 @@ class Catalog:
         return self.page({"status": "ok"}, "rows", rows(), args, scope_key)
 
     def link(self, args):
+        if args.task is not None:
+            self.api.identifier(args.task, "task")
         self.api.require_project(self.conn, args.project)
-        if args.task or args.role or args.target.startswith("richi:"):
+        if args.task is not None or args.role is not None or args.target.startswith("richi:"):
             if not (args.task and args.role == "used"):
                 raise ArtifactError("invalid_reference", "Link an exact version with --task and --role used")
             version, file = self.lookup(args.target)
@@ -360,8 +393,12 @@ class Catalog:
             raise ArtifactError("invalid_reference", "Invalid publication metadata")
         if args.title is not None:
             validate_title(args.title)
-        if bool(args.repo_project) != bool(args.commit) or (
-            args.commit and not re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", args.commit)
+        for field in ("project", "task", "repo_project"):
+            value = getattr(args, field)
+            if value is not None:
+                self.api.identifier(value, field)
+        if (args.repo_project is None) != (args.commit is None) or (
+            args.commit is not None and not re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", args.commit)
         ):
             raise ArtifactError(
                 "invalid_reference", "Use a repository project and its full hexadecimal commit ID together"
@@ -369,30 +406,20 @@ class Catalog:
         if args.entry_path is not None:
             objects.relative(args.entry_path)
         entity = "artifact:" + args.id
-        saved = self.publication(args.request_id)
-        project = args.project or self.project
-        if saved:
-            if project and saved["project_id"] != project:
-                raise ArtifactError("not_found", "Publication receipt not found")
-            project = saved["project_id"]
-        if not project:
-            possible = (
-                sorted(
-                    r[0]
-                    for r in self.conn.execute(
-                        "SELECT project_id FROM entry_projects WHERE entry_id=?", (args.task,)
-                    )
-                )
-                if args.task
-                else projects(self.conn, entity)
-            )
-            if len(possible) != 1:
-                raise ArtifactError("project_mismatch", "Specify one project for the publication")
-            project = possible[0]
-        self.api.require_project(self.conn, project)
-        memberships = projects(self.conn, entity)
-        if saved is None and memberships and project not in memberships:
-            raise ArtifactError("project_mismatch", "First link this artifact to the publication project")
+        selected_project = args.project or self.project
+        with self.api.transaction(self.conn, write=False):
+            saved = self.publication(args.request_id)
+            project = selected_project
+            if saved:
+                if project is not None and saved["project_id"] != project:
+                    raise ArtifactError("not_found", "Publication receipt not found")
+                project = saved["project_id"]
+            if project is None:
+                project = inferred_project(self.conn, entity, args.task)
+            self.api.require_project(self.conn, project)
+            memberships = projects(self.conn, entity)
+            if saved is None and memberships and project not in memberships:
+                raise ArtifactError("project_mismatch", "First link this artifact to the publication project")
         uses = set()
         for source, uri in args.uses:
             target, uid, path = objects.parse(uri, self.uid)
@@ -408,7 +435,7 @@ class Catalog:
                 raise ArtifactError("invalid_path", "Stdin requires --name")
             objects.relative(args.name)
         else:
-            if args.name:
+            if args.name is not None:
                 raise ArtifactError("invalid_path", "--name is for stdin")
             input_path = objects.fullpath(args.path)
             if any(p == input_path or p in input_path.parents or input_path in p.parents for p in blocked):
@@ -423,6 +450,7 @@ class Catalog:
             else:
                 with objects.directory_fd(input_path.parent) as fd:
                     stage.visit(fd, input_path.name, input_path.name, root=True)
+            manifest = stage.manifest()
             request = dict(
                 format=1,
                 id=args.id,
@@ -436,33 +464,35 @@ class Catalog:
                 commit=args.commit,
                 entry=args.entry_path,
                 uses=sorted(uses),
-                files=[[p, *stage.files[p][:3]] for p in sorted(stage.files)],
+                files=manifest,
             )
             fingerprint = digest(request)
 
             def check():
                 if getattr(args, "project_path", None):
-                    from .projects import ensure_project_context
-
                     try:
-                        ensure_project_context(self.conn, args.project_path, expected_id=project)
+                        self.api.projects.ensure_project_context(self.conn, args.project_path, expected_id=project)
                     except self.api.MemoryError as exc:
                         raise ArtifactError(
                             "project_mismatch", "Checkout no longer identifies the publication project"
                         ) from exc
                 existing = self.publication(args.request_id)
                 if existing:
-                    if existing["project_id"] != project:
+                    if selected_project is not None and existing["project_id"] != selected_project:
                         raise ArtifactError("not_found", "Publication receipt not found")
-                    if existing["digest"] != fingerprint:
+                    # A concurrent publication may have inferred its project before membership changed.
+                    expected = fingerprint if existing["project_id"] == project else digest(
+                        dict(request, project=existing["project_id"])
+                    )
+                    if existing["digest"] != expected:
                         raise ArtifactError(
                             "request_conflict", "Request key already identifies different input"
                         )
                     return existing
+                if selected_project is None and inferred_project(self.conn, entity, args.task) != project:
+                    raise ArtifactError("project_mismatch", "The inferred publication project has changed")
                 if args.task:
                     require_task(self.conn, args.task, project)
-                if args.repo_project:
-                    self.api.require_project(self.conn, args.repo_project)
                 head = self.conn.execute(
                     """SELECT v.version_uid,e.title,c.artifact_type FROM artifact_versions v
                     JOIN entities e ON e.id=v.entity_id JOIN artifact_catalog c USING(entity_id)
@@ -489,10 +519,10 @@ class Catalog:
                     raise ArtifactError(
                         "invalid_reference", "Publication metadata conflicts with the existing artifact"
                     )
-                if args.entry_path and args.entry_path not in stage.files:
+                if args.entry_path and args.entry_path not in stage:
                     raise ArtifactError("invalid_reference", "Entry path is absent from the manifest")
                 for path, uri in uses:
-                    if path not in stage.files:
+                    if path not in stage:
                         raise ArtifactError(
                             "invalid_reference", "Dependency source is absent from the manifest"
                         )
@@ -501,32 +531,25 @@ class Catalog:
 
             with self.api.transaction(self.conn, write=False):
                 existing = check()
+                if not existing and args.repo_project:
+                    repo_path = self.api.require_project(self.conn, args.repo_project)["repo_path"]
             if not existing:
                 if args.repo_project:
-                    from . import git_sources, git_evidence
-
-                    try:
-                        repo = git_sources._repository(self.conn, args.repo_project, None, self.api)
-                        measured = git_evidence._resolve(repo, args.commit)
-                    except git_evidence.GitEvidenceError as exc:
-                        raise ArtifactError(
-                            "invalid_reference", "Cannot resolve the measured Git commit: " + str(exc)
-                        ) from exc
-                    if measured != args.commit:
-                        raise ArtifactError(
-                            "invalid_reference", "Measured commit does not match the supplied OID"
-                        )
+                    measured = measured_repository(repo_path, args.commit)
                 stage.install(self.root)
                 with self.api.transaction(self.conn):
                     existing = check()
                     if not existing:
-                        self.publish(args, entity, project, fingerprint, stage, uses)
+                        if args.repo_project:
+                            current_path = self.api.require_project(self.conn, args.repo_project)["repo_path"]
+                            recheck_measured_repository(current_path, repo_path, measured, args.commit)
+                        self.publish(args, entity, project, fingerprint, manifest, uses)
             version = self.publication(args.request_id)
             receipt = self.receipt(version, "replayed" if existing else "created")
             scope_key, _ = self.cursor(args, [self.uri(version), "files"], file_key=True)
             return self.page(receipt, "files", self.file_rows(version), args, scope_key, allow_empty=True)
 
-    def publish(self, args, entity, project, fingerprint, stage, uses):
+    def publish(self, args, entity, project, fingerprint, manifest, uses):
         uid = str(uuid.uuid4())
         head = self.conn.execute(
             "SELECT max(version) FROM artifact_versions WHERE entity_id=?", (entity,)
@@ -566,7 +589,7 @@ class Catalog:
                 self.api.now(),
             ),
         )
-        for path, (mime, size, sha, _) in stage.files.items():
+        for path, mime, size, sha in manifest:
             self.conn.execute("INSERT OR IGNORE INTO artifact_blobs VALUES (?,?)", (sha, size))
             self.conn.execute("INSERT INTO artifact_files VALUES (?,?,?,?,?)", (entity, uid, path, sha, mime))
         if args.task:

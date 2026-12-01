@@ -1,23 +1,21 @@
 """Independent workspace identity and operation locks for the file catalog."""
 
 import contextlib
+import ctypes
+from dataclasses import replace
 import fcntl
 import hashlib
 import json
 import os
 from pathlib import Path
+import sys
+import unicodedata
 import uuid
 
 from richi_launcher.config import _platform_dirs, resolve_settings
 from . import private_files
-from .memory import MemoryError
-
-
-class ArtifactError(MemoryError):
-    def __init__(self, code, message, **details):
-        super().__init__(message)
-        self.code = code
-        self.details = details
+from .errors import ArtifactError
+from .artifact_format import valid_uuid
 
 
 def metadata(conn, name):
@@ -43,11 +41,68 @@ def registry():
         for record in records.values()
     ):
         raise ArtifactError("workspace_mismatch", "Invalid independent store registration")
-    from .artifact_objects import valid_uuid
-
     if any(not valid_uuid(record["uuid"]) for record in records.values()):
         raise ArtifactError("workspace_mismatch", "Invalid independent store UUID")
     return records
+
+
+def _disk_path(path):
+    """Darwin realpath returns the volume's preserved spelling, even for an alias."""
+    if sys.platform != "darwin":
+        return path
+    libc = ctypes.CDLL(None, use_errno=True)
+    realpath = libc.realpath
+    realpath.argtypes = (ctypes.c_char_p, ctypes.c_char_p)
+    realpath.restype = ctypes.c_char_p
+    # Darwin's realpath(3) writes at most PATH_MAX bytes, including NUL.
+    buffer = ctypes.create_string_buffer(1024)
+    for ancestor in (path, *path.parents):
+        if realpath(os.fsencode(ancestor), buffer):
+            return Path(os.fsdecode(buffer.value)) / path.relative_to(ancestor)
+    return path
+
+
+def _lock_identity(path):
+    if sys.platform != "darwin":
+        return path
+    # A missing leaf must get the same lock before and after the first init.
+    # Darwin exposes _PC_CASE_SENSITIVE as 11 in sys/unistd.h.
+    for parent in path.parents:
+        try:
+            if os.pathconf(parent, 11) == 0:
+                suffix = unicodedata.normalize("NFD", str(path.relative_to(parent))).casefold()
+                return _disk_path(parent) / suffix
+            break
+        except FileNotFoundError:
+            continue
+    return path
+
+
+def _same_location(left, right):
+    left, right = Path(left), Path(right)
+    if left == right:
+        return True
+    try:
+        return left.samefile(right)
+    except (FileNotFoundError, NotADirectoryError):
+        # A restore can address a registered location after its file is lost.
+        if sys.platform != "darwin" or left.name == "" or right.name == "":
+            return False
+    return _lock_identity(left) == _lock_identity(right)
+
+
+def database_registration(database, records):
+    matches = [(k, v) for k, v in records.items() if _same_location(v["database"], database)]
+    if len(matches) > 1:
+        raise ArtifactError("workspace_mismatch", "Conflicting artifact registrations")
+    return matches[0] if matches else (None, None)
+
+
+def canonical_settings(settings):
+    # A registered spelling also preserves the original SQLite sidecar names.
+    _, record = database_registration(settings.database, registry())
+    database = Path(record["database"]) if record else _disk_path(settings.database)
+    return replace(settings, database=database)
 
 
 def key_for(settings):
@@ -55,24 +110,23 @@ def key_for(settings):
         canonical = resolve_settings(workspace=settings.workspace, environ={})
     else:
         canonical = resolve_settings(config_file=str(settings.config_file), config_required=False, environ={})
-    if canonical.database == settings.database:
-        return "config:" + str(settings.config_file)
+    if _same_location(canonical.database, settings.database):
+        return "config:" + str(_disk_path(settings.config_file))
     return "database:" + str(settings.database)
 
 
 def entry(settings, records):
     key = key_for(settings)
-    by_path = [k for k, v in records.items() if v["database"] == str(settings.database)]
-    if by_path and by_path != [key]:
-        # A database first opened by an explicit path may subsequently become
-        # the configured default. Both selectors still name its original store.
-        database_key = "database:" + str(settings.database)
-        if len(by_path) != 1 or key in records or database_key not in (key, by_path[0]):
+    stored_key, record = database_registration(settings.database, records)
+    if record and stored_key != key:
+        if key in records or (stored_key.startswith("config:") and key.startswith("config:")
+                              and not _same_location(stored_key[7:], key[7:])):
             raise ArtifactError("workspace_mismatch", "Conflicting artifact registrations")
-        key = by_path[0]
+        key = stored_key
     record = records.get(key)
     if record and (
-        record["database"] != str(settings.database) or record["data_dir"] != str(settings.data_dir)
+        not _same_location(record["database"], settings.database)
+        or not _same_location(record["data_dir"], settings.data_dir)
     ):
         raise ArtifactError(
             "workspace_mismatch", "Database or artifact directory differs from its registration"
@@ -111,8 +165,17 @@ def registration(settings, conn=None):
 
 
 def guard_path(settings):
-    digest = hashlib.sha256(os.fsencode(settings.database)).hexdigest()
-    return registry_path().parent / ("artifact-" + digest + ".lock")
+    _, record = database_registration(settings.database, registry())
+    database = Path(record["database"]) if record else _disk_path(settings.database)
+    def lock_for(identity):
+        digest = hashlib.sha256(os.fsencode(identity)).hexdigest()
+        return registry_path().parent / ("artifact-" + digest + ".lock")
+
+    previous = lock_for(database)
+    # Keep guards and restore journals created before case aliases shared a key.
+    if previous.exists() or previous.with_suffix(".restore.json").exists():
+        return previous
+    return lock_for(_lock_identity(database))
 
 
 @contextlib.contextmanager
@@ -128,7 +191,8 @@ def operation_lock(settings, *, exclusive=False, create=False, inventory=False):
         fd = os.open(path, flags, 0o600)
     except FileNotFoundError:
         # A copied registration needs explicit provisioning or restore.
-        if any(v["database"] == str(settings.database) for v in registry().values()):
+        _, record = database_registration(settings.database, registry())
+        if record and os.path.lexists(settings.database):
             raise ArtifactError(
                 "busy", "The registered store is waiting for its operation lock", complete=False
             )

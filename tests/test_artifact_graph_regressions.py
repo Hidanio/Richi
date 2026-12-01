@@ -1,10 +1,12 @@
 """Regressions for reading artifact memberships through the ordinary graph and recall APIs."""
 
 from contextlib import closing
+import json
 import unittest
+from unittest.mock import patch
 
 import test_artifact_storage
-from richi import graph, memory
+from richi import graph, memory, source_watch
 
 
 class ArtifactGraphRegressions(unittest.TestCase):
@@ -75,14 +77,111 @@ class ArtifactGraphRegressions(unittest.TestCase):
                     memory.execute_script(conn, graph_ddl)
                     conn.execute("INSERT INTO metadata VALUES ('search_backend','scan')")
                     conn.execute("PRAGMA user_version=" + str(schema))
-                    memory.project_put(conn, dict(id="legacy", name="Legacy"))
+                    memory.project_put(conn, dict(id="legacy", name="Legacy", repo_path=str(store.root / "repo")))
+                    memory.project_put(conn, dict(id="isolated", name="Isolated"))
                     memory.entry_put(conn, dict(id="trial", kind="task", title="Trial", summary="Trial",
                                                 project_ids=["legacy"], knowledge_state="confirmed"))
+                guarded = store.run_cli("--project-path", store.root / "repo", "graph", "export", db=database)
+                self.assertEqual(guarded["scope"]["selection"], "all")
+                self.assertIn("project:isolated", {n["id"] for n in guarded["nodes"]})
+                manifest = store.root / ("watch-" + str(schema))
+                store.run_cli("sources", "snapshot", "--project", "legacy", "--output", manifest, db=database)
+                self.assertEqual(store.run_cli("sources", "check", "--manifest", manifest, db=database)["status"],
+                                 "unchanged")
                 for view in ("compact", "full"):
                     result = store.run_cli("graph", "neighbors", "project:legacy", "--view", view, db=database)
                     self.assertEqual({n["id"] for n in result["nodes"]}, {"project:legacy", "entry:trial"})
                     self.assertEqual([e["origin"] for e in result["edges"]], ["entry_project"])
                     self.assertNotIn("project_id", result["edges"][0])
+
+    def test_checked_export_preserves_ordinary_nodes_and_filters_artifacts_before_limit(self):
+        store = self.store
+        for identity, project in (("aaa", "other"), ("zzz", "search")):
+            store.art("put", store.metrics, "--id", identity, "--title", identity, "--type", "report",
+                      "--project", project, "--request-id", identity, "--base", "0")
+        store.sqlwrite("entity", dict(id="isolated", title="Isolated", kind="document", summary="Outside",
+                                      knowledge_state="confirmed", sources=[dict(reference="index")]))
+        store.art("link", "zzz", "--project", "other")
+        context = ["--project-path", store.root / "repo"]
+        with patch.object(graph, "MAX_NODES", 5):
+            result = store.run_cli(*context, "graph", "export")
+        self.assertEqual(result["scope"]["selection"], "all")
+        self.assertFalse(result["truncated"])
+        self.assertEqual({n["id"] for n in result["nodes"]},
+                         {"entity:artifact:zzz", "entity:isolated", "project:other", "project:search",
+                          "entry:task:compare"})
+        self.assertEqual([edge["project_id"] for edge in result["edges"] if edge["origin"] == "artifact_project"],
+                         ["search"])
+        component = store.run_cli(*context, "graph", "export", "--project", "search")
+        self.assertEqual(component["scope"]["selection"], "connected_component")
+        self.assertNotIn("entity:isolated", {n["id"] for n in component["nodes"]})
+        with self.assertRaises(memory.MemoryError):
+            store.run_cli(*context, "graph", "export", "--project", "other")
+        with self.assertRaises(memory.MemoryError):
+            store.run_cli("--project-path", store.root / "data", "graph", "export")
+
+    def test_source_watch_tracks_canonical_artifact_membership_and_bounds_scope(self):
+        store = self.store
+        store.publish()
+        store.sqlwrite("edge", dict(id="comparison", kind="used_in", from_ref="entity:artifact:bench",
+                                    to_ref="project:other", knowledge_state="confirmed",
+                                    sources=[dict(reference="comparison")]))
+
+        def snapshot(project):
+            manifest = store.root / ("watch-" + project)
+            store.run_cli("sources", "snapshot", "--project", project, "--output", manifest)
+            return manifest
+
+        other = snapshot("other")
+        self.assertEqual([row["ref"] for row in json.loads(other.read_text())["records"]], ["project:other"])
+        search = snapshot("search")
+        store.art("link", "bench", "--project", "other")
+        store.art("put", store.metrics, "--id", "fresh", "--base", "0", "--project", "other",
+                  "--type", "report", "--title", "New", "--request-id", "fresh")
+        changes = store.run_cli("sources", "check", "--manifest", other)
+        self.assertEqual(changes["records"]["added"], ["entity:artifact:bench", "entity:artifact:fresh"])
+        self.assertTrue(changes["coverage"]["database_selection_complete"])
+        self.assertEqual(store.run_cli("sources", "check", "--manifest", search)["records"]["changed"],
+                         ["entity:artifact:bench"])
+        with patch.object(source_watch, "MAX_REFS", 2), self.assertRaisesRegex(ValueError, "record limit"):
+            store.run_cli("sources", "check", "--manifest", other)
+
+    def test_edge_put_uses_endpoint_lookups_independent_of_artifact_count(self):
+        store = self.store
+        store.sqlwrite("entity", dict(id="manual", title="Manual", kind="document", summary="Guide"))
+        with closing(memory.connect(store.db)) as conn:
+            def write_steps(identity, kind):
+                payload = dict(id=identity, from_ref="entry:task:compare", to_ref="entity:manual", kind=kind)
+                count = [0]
+
+                def step():
+                    count[0] += 1
+                    return 0
+
+                conn.set_progress_handler(step, 10)
+                try:
+                    with memory.transaction(conn):
+                        graph.put(conn, payload, "edge", memory)
+                finally:
+                    conn.set_progress_handler(None, 0)
+                return count[0]
+
+            kinds = ("mentions", "used_artifact")
+            before = [write_steps("before-" + kind, kind) for kind in kinds]
+            for i in range(100):
+                identity = "row-" + str(i)
+                store.art("put", store.metrics, "--id", identity, "--title", identity, "--base", "0",
+                          "--type", "report", "--project", "search", "--request-id", identity)
+            for kind, baseline in zip(kinds, before):
+                self.assertLess(write_steps("after-" + kind, kind), baseline + 30)
+            for kind in ("produced_artifact", "used_artifact", "belongs_to_project"):
+                with self.assertRaisesRegex(memory.MemoryError, "derived"):
+                    graph.put(conn, dict(id="fake", from_ref="entry:task:compare",
+                                         to_ref="entity:artifact:row-99", kind=kind), "edge", memory)
+            store.sqlwrite("relation", dict(id="pair", from_project="search", to_project="other", kind="depends_on"))
+            with self.assertRaisesRegex(memory.MemoryError, "relation:pair"):
+                graph.put(conn, dict(id="copy", from_ref="project:search", to_ref="project:other",
+                                     kind="depends_on"), "edge", memory)
 
     def test_scoped_graph_queries_match_the_view_and_skip_unrelated_memberships(self):
         store = self.store

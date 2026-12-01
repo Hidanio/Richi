@@ -181,7 +181,7 @@ def _bound(response, maximum, tree_ids, selected_count, edge_count):
     return value
 
 
-def neighbors(conn, args, api):
+def neighbors(conn, args, api, *, project=None):
     maximum = getattr(args, "max_chars", None)
     maximum = 16000 if maximum is None else maximum
     if not 2000 <= maximum <= 100000:
@@ -191,7 +191,6 @@ def neighbors(conn, args, api):
     root = args.ref
     graph.require_node(conn, root, api)
     states = graph.allowed_states(args)
-    project = getattr(args, "project", None)
     selected, nodes_truncated = graph.traverse(conn, root, states, args.depth, args.limit, project)
     links, edges_truncated = graph.selected_links(conn, selected, states, project)
     connected, tree_ids = _connected(root, selected, links)

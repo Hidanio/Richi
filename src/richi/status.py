@@ -7,7 +7,7 @@ import stat
 import time
 
 from . import git_evidence, memory, projects
-from .artifact_workspace import ArtifactError
+from .artifact_workspace import ArtifactError, database_registration, registry as store_registry
 
 
 OPERATION_SECONDS = 10
@@ -206,6 +206,13 @@ def inspect(database, project_path=None, project_id=None, all_projects=False, li
             if isinstance(exc, ArtifactError) and exc.code != "not_found":
                 report["database"].update(status=exc.code, **exc.details)
                 report["issues"].append(dict(_issue(exc.code, str(exc), path=str(database)), **exc.details))
+                return report
+            _, registered = database_registration(database, store_registry())
+            if registered and registered["state"] == "active":
+                report["database"]["status"] = "restore_required"
+                report["issues"].append(_issue("restore_required", "The registered workspace database is missing.",
+                                               severity="error", path=str(database),
+                                               suggestion="Restore its verified artifact bundle."))
                 return report
             report["database"]["status"] = "missing"
             report["issues"].append(_issue("database_missing", "Workspace database is not initialized.",

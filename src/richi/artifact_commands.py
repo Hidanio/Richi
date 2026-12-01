@@ -8,7 +8,8 @@ import os
 from pathlib import Path
 
 from . import artifact_objects as objects, artifact_workspace as workspace, artifacts, output
-from .artifact_workspace import ArtifactError
+from .errors import ArtifactError
+from .artifact_format import destination_receipt
 from . import compact
 
 ACTIONS = {
@@ -110,15 +111,6 @@ def protected(settings, record):
     ]
 
 
-def destination_receipt(result, budget):
-    length = len(output.rendered(result))
-    if length > 100000:
-        raise ArtifactError("limit_exceeded", "Choose a shorter destination path")
-    if length > budget:
-        raise ArtifactError("budget_too_small", "Increase --max-chars", required_chars=length)
-    return result
-
-
 def destination(value, blocked, *, directory=False):
     path = objects.fullpath(value, new_directory=directory)
     if any(p == path or p in path.parents or path in p.parents for p in blocked):
@@ -138,8 +130,14 @@ def read_published(catalog, file, **options):
         return objects.verified(
             objects.blob_path(catalog.root, file["sha256"]), file["sha256"], file["size_bytes"], **options
         )
-    except FileNotFoundError as exc:
-        raise ArtifactError("integrity_error", "Published object is missing") from exc
+    except ArtifactError as exc:
+        if exc.code != "invalid_path":
+            raise
+        raise ArtifactError("integrity_error", "Published object has an invalid file type") from exc
+    except OSError as exc:
+        if exc.errno not in (errno.ENOENT, errno.ELOOP, errno.ENOTDIR):
+            raise
+        raise ArtifactError("integrity_error", "Published object is missing or has an invalid path") from exc
 
 
 def cat(catalog, args, version, file):
@@ -190,7 +188,12 @@ def export(catalog, args, blocked, files, *, single_file):
                         os.link("output", path.name, src_dir_fd=tree_fd, dst_dir_fd=destination_fd)
                     except FileExistsError:
                         raise ArtifactError("destination_exists", "Destination already exists") from None
-                    os.fsync(destination_fd)
+                    except OSError as exc:
+                        if exc.errno not in (errno.EOPNOTSUPP, errno.EPERM, errno.ENOSYS):
+                            raise
+                        objects.rename_new(tree_fd, "output", destination_fd, path.name)
+                    else:
+                        os.fsync(destination_fd)
                 else:
                     objects.rename_new(staging_fd, "tree", destination_fd, path.name)
     return result
@@ -305,9 +308,9 @@ def verify(catalog, args):
 def scoped_catalog(conn, record, args, api):
     project = None
     if args.project_path:
-        from .projects import ensure_project_context
-
-        project = ensure_project_context(conn, args.project_path)["id"]
+        if getattr(args, "project", None) is not None:
+            api.identifier(args.project, "project")
+        project = api.projects.ensure_project_context(conn, args.project_path)["id"]
         if getattr(args, "project", None) not in (None, project):
             raise ArtifactError("project_mismatch", "Explicit project differs from repository context")
     return artifacts.Catalog(conn, record, project, api)

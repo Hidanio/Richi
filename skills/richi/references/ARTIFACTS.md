@@ -21,11 +21,13 @@ Create with `--base 0`. For an update use the previous receipt's version_uid, re
 
 For a manifest path starting with a hyphen, pass `--uses ./-report.md FILE_URI`. The stored name is `-report.md`. When a publication records a measured Git commit, `artifact show` and its `--section versions` rows expose `repo_project` and the full `commit_oid`.
 
+A directory publication reads files in sequence. Finish writing the report, benchmark JSON and other files for one run before calling `artifact put`. Keep that directory stable until the command returns.
+
 ## Recovery
 
 When moving to another home directory, edit the outer JSON key for the registration as well as its fields. For a configured workspace, replace `config:/old/profile/config.json` with `config:/new/profile/config.json` using the absolute path to the restored config. For a database selected directly, replace `database:/old/data/memory.sqlite3` with `database:/new/data/memory.sqlite3` using the absolute destination database path. Update `database` and `data_dir` inside the same record to match the new configuration. Preserve its `uuid`, its active state and all unrelated registrations. Remove the old key when renaming it. Perform the move with Richi stopped.
 
-Before upgrading an older workspace, use the explicit migrate command. A flat database backup contains SQLite only. An artifact backup includes the workspace database, all reachable object versions, captured Git bytes and a manifest. Keep the independent registration and workspace config separately. The owner should preserve the private `artifact-stores.json` next to `workspaces.json`. In a clean offline profile restore the matching config and its registration entry, preserve its UUID, and map the database and data_dir fields to the empty destination. Keep registry and config owner-only (0600). Keep a single registration for each UUID. Restore checks the database path and all SQLite sidecars and refuses to replace a live store. Re-run the same bundle to finish an interrupted restore. Terminal maintenance supports `--resume-pending ATTEMPT_UUID` after installation and `--abort-pending ATTEMPT_UUID` before installation. After restoration, read a known historical file URI and a known entry.
+Before upgrading an older workspace, use the explicit migrate command. A flat database backup contains SQLite only. An artifact backup includes the workspace database, all reachable artifact versions, Git snapshots referenced by entries or their history, and a manifest. A standalone `sources capture --worktree` can produce a snapshot before an entry references it. Attach it to an entry before backup or save the returned snapshot bytes separately. Keep the independent registration and workspace config separately. The owner should preserve the private `artifact-stores.json` next to `workspaces.json`. In a clean offline profile restore the matching config and its registration entry, preserve its UUID, and map the database and data_dir fields to the empty destination. Keep registry and config owner-only (0600). Keep a single registration for each UUID. Restore checks the database path and all SQLite sidecars and refuses to replace a live store. Re-run the same bundle to finish an interrupted restore. Terminal maintenance supports `--resume-pending ATTEMPT_UUID` after installation and `--abort-pending ATTEMPT_UUID` before installation. After restoration, read a known historical file URI and a known entry.
 
 <a id="pending-legacy-copy"></a>
 ### Recovering an interrupted first migration from a replacement file
@@ -44,7 +46,7 @@ matching database or artifact bundle.
    workspace config (if present), the entire `artifact-stores.json` beside `workspaces.json`,
    and the verified pre-migration backup. Keep any displaced database together
    with its SQLite sidecars.
-2. Check the restored file offline. `PRAGMA user_version` must be 1, 2 or 3.
+2. Check the restored file offline. `PRAGMA user_version` must be between 1 and 5.
    `SELECT value FROM metadata WHERE key='artifact_store_uuid'` must return no
    rows. Verify a known workspace record against the pre-migration backup. Close
    the database before editing the registry.

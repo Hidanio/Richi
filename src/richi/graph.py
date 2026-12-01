@@ -180,14 +180,20 @@ def put(conn, obj, kind, api, *, publishing=False, settings=None):
         record.update(from_ref=ref(obj.get("from_ref"), api), to_ref=ref(obj.get("to_ref"), api),
                       kind=api.identifier(obj.get("kind"), "kind"),
                       description=api.string(obj.get("description", ""), "description", empty=True))
+        reserved = record["kind"] in {"belongs_to_project", "produced_artifact", "used_artifact"}
         for endpoint in (record["from_ref"], record["to_ref"]):
-            require_node(conn, endpoint, api)
+            node = require_node(conn, endpoint, api)
+            if reserved and node["entity_id"] is not None and conn.execute(
+                "SELECT 1 FROM entities WHERE id=? AND kind='artifact'", (node["entity_id"],)
+            ).fetchone():
+                raise api.MemoryError("Artifact membership and task roles are derived")
         if record["kind"] == "belongs_to_project" and record["from_ref"].startswith("entry:") and record["to_ref"].startswith("project:"):
             raise api.MemoryError("Entry/project membership is derived; use entry put project_ids instead")
-        duplicate = conn.execute("SELECT id FROM graph_links WHERE 1=1 AND origin <> 'explicit' AND from_ref = ? AND to_ref = ? AND kind = ?",
-                                 (record["from_ref"], record["to_ref"], record["kind"])).fetchone()
-        if duplicate:
-            raise api.MemoryError("This edge already exists as a derived relationship: " + duplicate[0])
+        if record["from_ref"].startswith("project:") and record["to_ref"].startswith("project:"):
+            duplicate = conn.execute("SELECT id FROM relations WHERE from_project=? AND to_project=? AND kind=?",
+                                     (record["from_ref"][8:], record["to_ref"][8:], record["kind"])).fetchone()
+            if duplicate:
+                raise api.MemoryError("This edge already exists as a derived relationship: relation:" + duplicate[0])
         table, history_table = "graph_edges", "edge_history"
     expected = api.timestamp(obj.get("expected_updated_at"), "expected_updated_at")
     exists = conn.execute("SELECT id FROM " + table + " WHERE 1=1 AND id = ?", (record["id"],)).fetchone()
@@ -201,14 +207,6 @@ def put(conn, obj, kind, api, *, publishing=False, settings=None):
         from .artifacts import validate_title
 
         validate_title(record["title"])
-    if kind == "edge" and record["kind"] in {"belongs_to_project", "produced_artifact", "used_artifact"}:
-        if any(
-            conn.execute(
-                "SELECT 1 FROM entities WHERE kind='artifact' AND 'entity:'||id=?", (record[k],)
-            ).fetchone()
-            for k in ("from_ref", "to_ref")
-        ):
-            raise api.MemoryError("Artifact membership and task roles are derived")
     if not publishing:
         from .artifacts import validate_sources
 
@@ -331,8 +329,14 @@ def artifact_projection_sql(memberships="1", tasks="1"):
     return template.format(memberships=memberships, tasks=tasks)
 
 
+def has_artifacts(conn):
+    return conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='artifact_catalog'"
+    ).fetchone() is not None
+
+
 def legacy_link_view(conn):
-    return "artifact_legacy_links" if conn.execute("PRAGMA user_version").fetchone()[0] >= 4 else "graph_links"
+    return "artifact_legacy_links" if has_artifacts(conn) else "graph_links"
 
 
 def links_at(conn, legacy_view, start, project, origin=None):
@@ -413,8 +417,10 @@ def traverse(conn, seed, states, depth, cap, project=None):
     return selected, False
 
 
-def export(conn, args, api):
+def export(conn, args, api, *, checked_project=None):
     require_v2(conn, api)
+    root_project = getattr(args, "project", None)
+    artifact_project = checked_project or root_project
     if args.action == "neighbors":
         view = getattr(args, "view", "full")
         maximum = getattr(args, "max_chars", None)
@@ -424,29 +430,37 @@ def export(conn, args, api):
             raise api.MemoryError("Graph --max-chars requires --view compact")
         if view == "compact":
             from . import graph_view
-            return graph_view.neighbors(conn, args, api)
+            return graph_view.neighbors(conn, args, api, project=artifact_project)
     states = allowed_states(args)
     is_neighbors = args.action == "neighbors"
     cap = args.limit if is_neighbors else MAX_NODES
-    root = args.ref if is_neighbors else "project:" + args.project if getattr(args, "project", None) else None
+    root = args.ref if is_neighbors else "project:" + root_project if root_project else None
     if root:
         require_node(conn, root, api)
-        selected, truncated = traverse(conn, root, states, args.depth if is_neighbors else None, cap, getattr(args, "project", None))
+        selected, truncated = traverse(conn, root, states, args.depth if is_neighbors else None, cap, artifact_project)
     else:
         placeholders = ",".join("?" for _ in states)
-        rows = conn.execute("""
+        # A checked checkout limits artifact visibility while preserving the workspace-wide
+        # selection of ordinary nodes. Apply it before counting the extra truncation row.
+        visibility = ""
+        params = list(states)
+        if artifact_project and has_artifacts(conn):
+            visibility = """ AND (ent.kind IS NOT 'artifact' OR EXISTS (
+                SELECT 1 FROM artifact_projects p WHERE p.entity_id=ent.id AND p.project_id=?))"""
+            params.append(artifact_project)
+        rows = conn.execute(f"""
             SELECT gn.ref
             FROM graph_nodes gn
                 LEFT JOIN entries  e   ON e.id = gn.entry_id
                 LEFT JOIN entities ent ON ent.id = gn.entity_id
-            WHERE 1=1 AND coalesce(e.knowledge_state, ent.knowledge_state, 'confirmed') IN (""" + placeholders + """ )
+            WHERE coalesce(e.knowledge_state, ent.knowledge_state, 'confirmed') IN ({placeholders}) {visibility}
             ORDER BY CASE WHEN gn.project_id IS NOT NULL THEN 0 WHEN gn.entry_id IS NOT NULL THEN 1 ELSE 2 END, gn.ref
             LIMIT ?
-        """, states + [cap + 1]).fetchall()
+        """, params + [cap + 1]).fetchall()
         selected = [row[0] for row in rows[:cap]]
         truncated = len(rows) > cap
     nodes = {item: node(conn, item, api) for item in selected}
-    links, edges_truncated = selected_links(conn, selected, states, getattr(args, "project", None))
+    links, edges_truncated = selected_links(conn, selected, states, artifact_project)
     result_edges = [edge(conn, link, api, owner=nodes[link["from_ref"]]) for link in links]
     return {"schema_version": MAP_SCHEMA_VERSION, "generated_at": api.now(), "nodes": list(nodes.values()),
             "edges": result_edges, "truncated": truncated or edges_truncated,
