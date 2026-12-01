@@ -144,6 +144,34 @@ class CatalogRegressionTests(unittest.TestCase):
         with patch.object(artifacts, "measured_repository", side_effect=AssertionError("rechecked Git on replay")):
             self.assertEqual(store.art(*args)["status"], "replayed")
 
+    def test_measured_checkout_replaced_at_unchanged_path(self):
+        store = self.store
+        repo = store.root / "repo"
+        replacement = store.root / "other"
+
+        def git(*args):
+            return subprocess.check_output(
+                ["git", "-C", str(repo), "-c", "user.name=Fixture",
+                 "-c", "user.email=fixture@example.test", *map(str, args)], text=True
+            ).strip()
+
+        git("init", "-q")
+        git("commit", "--allow-empty", "-qm", "measured")
+        oid = git("rev-parse", "HEAD")
+        # Even a clone containing the identical OID is a separate registered repository.
+        git("clone", "--quiet", "--local", repo, replacement)
+        install = artifact_objects.Staging.install
+
+        def replace_checkout(stage, root):
+            install(stage, root)
+            repo.rename(store.root / "old-checkout")
+            replacement.rename(repo)
+
+        args = [*self.create_args("replaced"), "--repo-project", "search", "--commit", oid]
+        with patch.object(artifact_objects.Staging, "install", replace_checkout):
+            store.assertCode("invalid_reference", store.art, *args)
+        store.assertCode("not_found", store.art, "receipt", "replaced")
+
     def test_scoped_read_and_link_resolve_checkout_in_their_own_transaction(self):
         from richi import projects
 
@@ -261,6 +289,21 @@ class CatalogRegressionTests(unittest.TestCase):
         self.assertEqual(row["title"], "A" * 512)
         self.assertEqual(store.run_cli(*row["read_more"]["args"])["title"], "A" * 100001)
         self.assertEqual(store.art("list", "--after", first["next_after"])["rows"][0]["artifact_id"], "bbb")
+
+    def test_exact_replay_of_a_draft_title_with_trailing_space(self):
+        store = self.store
+        args = self.create_args("padded")
+        title_arg = args.index("--title") + 1
+        args[title_arg] = "A" * 512 + " "
+        # The draft validated the trimmed length and included the literal title in the digest.
+        with patch.object(artifacts, "validate_title", lambda title: self.assertLessEqual(len(title.strip()), 512)):
+            original = store.art(*args)
+        replay = store.art(*args)
+        self.assertEqual((replay["status"], replay["version_uid"]), ("replayed", original["version_uid"]))
+        args[title_arg] = "B" * 512 + " "
+        store.assertCode("request_conflict", store.art, *args)
+        args[args.index("--request-id") + 1] = "new-padded"
+        store.assertCode("invalid_reference", store.art, *args)
 
     def test_file_pages_seek_without_rebuilding_prior_descriptors(self):
         store = self.store

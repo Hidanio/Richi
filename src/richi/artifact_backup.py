@@ -105,12 +105,22 @@ def snapshot(path):
         yield conn
 
 
-def validate_db(conn, store, api, *, expected_schema=None):
+def validate_db(conn, store, api, *, expected_schema=None, layout_error="invalid_bundle"):
     version = conn.execute("PRAGMA user_version").fetchone()[0]
     if expected_schema is not None and version != expected_schema:
         raise ArtifactError("invalid_bundle", "Snapshot schema differs from its manifest")
-    if version != api.SCHEMA and not api.graph.is_artifact_draft(conn):
-        raise ArtifactError("invalid_bundle", "Snapshot does not have a supported artifact catalog")
+    if not api.graph.has_artifact_layout(conn, version):
+        raise ArtifactError(layout_error, "Snapshot is missing required schema objects or artifact identities")
+    if version != 4:
+        try:
+            api.require_tracker_v4(conn)
+            conn.execute("SELECT task_id,stage,owner,revision,claim_id,result FROM tracker_board LIMIT 0")
+        except api.MemoryError as exc:
+            raise ArtifactError(layout_error, "Snapshot has an incomplete tracker layout") from exc
+        except sqlite3.OperationalError as exc:
+            if "no such column" not in str(exc):
+                raise
+            raise ArtifactError(layout_error, "Snapshot has an incomplete board layout") from exc
     if ws.metadata(conn, "artifact_store_uuid") != store:
         raise ArtifactError("workspace_mismatch", "Snapshot belongs to another workspace")
     if [r[0] for r in conn.execute("PRAGMA integrity_check")] != ["ok"] or conn.execute(
@@ -143,7 +153,7 @@ def backup(settings, conn, record, destination, api, max_chars):
         # Darwin can retain an unused SHM file after switching a private snapshot to DELETE.
         Path(str(database) + "-shm").unlink(missing_ok=True)
         with snapshot(database) as saved:
-            validate_db(saved, record["uuid"], api)
+            validate_db(saved, record["uuid"], api, layout_error="integrity_error")
             blobs, git, external = inventory(saved)
         files = []
         for kind, shas in (("artifact", blobs), ("git_snapshot", git)):

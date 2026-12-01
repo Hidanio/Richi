@@ -287,6 +287,91 @@ with patch.object(graph, "_migrate_entities_v3", side_effect=lambda *args: os._e
         self.assertEqual(self.run_cli("artifact", "cat", uri, db=primary)["text"], "trial")
         self.assertEqual(workspace.registration(alternate), record)
 
+    def test_unavailable_workspace_does_not_block_another_registered_database(self):
+        self.run_cli("init")
+        other = self.root / "volume" / "other.sqlite3"
+        self.run_cli("init", db=other)
+        settings = resolve_settings(db=str(self.db))
+        record = workspace.registration(settings)
+        guard = workspace.guard_path(settings)
+        stat = Path.stat
+
+        def offline(path, *args, **kwargs):
+            if path == other:
+                raise PermissionError(errno.EACCES, "Volume is unavailable", str(path))
+            return stat(path, *args, **kwargs)
+
+        with patch.object(Path, "stat", offline):
+            self.assertEqual(self.run_cli("project", "list")["projects"], [])
+            self.assertTrue(self.run_cli("artifact", "verify")["complete"])
+            self.assertEqual(workspace.registration(settings), record)
+            self.assertEqual(workspace.guard_path(settings), guard)
+            self.assertEqual(workspace.journal_path(settings), guard.with_suffix(".restore.json"))
+            with self.assertRaises(workspace.ArtifactError) as denied:
+                self.run_cli("artifact", "verify", db=other)
+            self.assertEqual((denied.exception.code, denied.exception.details["complete"]), ("io_error", False))
+
+        # An accessible alias really does name the selected file. Detect its
+        # duplicate registration even when the exact spelling already matched.
+        alias = self.root / "another-name.sqlite3"
+        os.link(self.db, alias)
+        records = workspace.registry()
+        other_key, = [k for k, row in records.items() if row["database"] == str(other)]
+        records[other_key]["database"] = str(alias)
+        workspace.persist(records)
+        with self.assertRaisesRegex(workspace.ArtifactError, "Conflicting artifact registrations") as conflict:
+            self.run_cli("artifact", "list")
+        self.assertEqual(conflict.exception.code, "workspace_mismatch")
+
+    def test_fresh_guard_and_pending_journal_survive_loss_of_database(self):
+        primary = self.root / "Fresh.sqlite3"
+        self.run_cli("init", db=primary)
+        alias = self.root / "FRESH.SQLITE3"
+        selected = alias if alias.exists() else primary
+        original = resolve_settings(db=str(primary))
+        alternate = resolve_settings(db=str(selected))
+        guard = workspace.guard_path(original)
+        self.assertEqual(workspace.guard_path(alternate), guard)
+        primary.rename(self.root / "removed.sqlite3")
+        self.assertEqual(workspace.guard_path(alternate), guard)
+        attempt = "72c394f0-f3f4-4604-a850-a33e5ff935fe"
+        artifact_backup.persist(original, {"phase": "pending", "attempt_uuid": attempt})
+        with self.assertRaises(workspace.ArtifactError) as pending:
+            self.run_cli("artifact", "verify", db=selected)
+        self.assertEqual((pending.exception.code, pending.exception.details["attempt_uuid"]), ("busy", attempt))
+
+    def test_guard_key_survives_creation_of_nested_workspace_directories(self):
+        from richi_launcher import workspaces
+
+        for name in ("default", "named"):
+            home = self.root / name / "Mixed Case Home"
+            with self.subTest(name=name), patch.dict(os.environ, cli_environment(home), clear=True):
+                initial = resolve_settings()
+                database = initial.database
+                if name != "default":
+                    database = initial.data_dir / "workspaces" / name / "memory.sqlite3"
+                first = resolve_settings(db=str(database))
+                self.assertFalse(database.parent.exists())
+                guard = workspace.guard_path(first)
+                if name != "default":
+                    workspaces.create_workspace(name)
+                args = self.parser.parse_args(["--workspace", name, "init"])
+                self.assertEqual(memory.run(args, self.parser)["status"], "created")
+                settings = resolve_settings(workspace=name)
+                self.assertTrue(guard.exists())
+                self.assertEqual(workspace.guard_path(settings), guard)
+                self.assertEqual(workspace.journal_path(settings), guard.with_suffix(".restore.json"))
+                args = self.parser.parse_args(["--workspace", name, "project", "list"])
+                self.assertEqual(memory.run(args, self.parser)["projects"], [])
+                if sys.platform == "darwin" and os.pathconf(home, 11) == 0:
+                    # A previous build initialized this profile when just HOME existed.
+                    old_key = home / str(database.relative_to(home)).casefold()
+                    digest = hashlib.sha256(os.fsencode(old_key)).hexdigest()
+                    old = guard.with_name("artifact-" + digest + ".lock")
+                    guard.rename(old)
+                    self.assertEqual(workspace.guard_path(settings), old)
+                    self.assertEqual(memory.run(args, self.parser)["projects"], [])
+
     def test_artifact_errors_include_outer_io_and_incomplete_verification(self):
         self.run_cli("init")
         guard = workspace.guard_path(resolve_settings(db=str(self.db)))
@@ -322,6 +407,49 @@ with patch.object(graph, "_migrate_entities_v3", side_effect=lambda *args: os._e
         error = diagnostic("verify")
         self.assertEqual((error["code"], error["complete"], error["phase"]), ("busy", False, "pending"))
         self.assertEqual(error["attempt_uuid"], failure["attempt_uuid"])
+
+    def test_incomplete_layout_cannot_be_backed_up_or_restored_from_a_sealed_snapshot(self):
+        self.run_cli("init")
+        bundle = self.root / "healthy"
+        self.run_cli("artifact", "backup", "--output", bundle)
+        with closing(sqlite3.connect(self.db)) as conn:
+            conn.execute("DROP TABLE tracker_board")
+        destination = self.root / "incomplete"
+        with self.assertRaises(workspace.ArtifactError) as rejected:
+            self.run_cli("artifact", "backup", "--output", destination)
+        self.assertEqual(rejected.exception.code, "integrity_error")
+        self.assertFalse(destination.exists())
+        self.displace_database("damaged.sqlite3")
+
+        snapshot = bundle / "database.sqlite3"
+        manifest_path = bundle / "manifest.json"
+        good_bytes, good_manifest = snapshot.read_bytes(), manifest_path.read_bytes()
+        for change in (
+            "DROP TABLE tracker_board",
+            "ALTER TABLE tracker_board RENAME COLUMN revision TO private_field",
+            "ALTER TABLE tracker_items RENAME COLUMN source_ref TO private_field",
+            "DROP VIEW artifact_projected_links",
+            "DROP TABLE entry_events",
+            "DELETE FROM metadata WHERE key='artifact_generation'",
+            "UPDATE metadata SET value='invalid' WHERE key='artifact_store_uuid'",
+        ):
+            with self.subTest(change=change):
+                snapshot.write_bytes(good_bytes)
+                with closing(sqlite3.connect(snapshot)) as conn, conn:
+                    conn.execute(change)
+                size, sha = artifact_backup.size_digest(snapshot)
+                manifest = json.loads(good_manifest)
+                manifest["database"].update(size_bytes=size, sha256=sha)
+                manifest_path.write_text(json.dumps(manifest))
+                with self.assertRaises(workspace.ArtifactError) as rejected:
+                    self.run_cli("artifact", "restore", bundle)
+                self.assertEqual(rejected.exception.code, "invalid_bundle")
+                self.assertFalse(self.db.exists())
+                self.assertFalse(workspace.journal_path(resolve_settings(db=str(self.db))).exists())
+
+        snapshot.write_bytes(good_bytes)
+        manifest_path.write_bytes(good_manifest)
+        self.assertEqual(self.run_cli("artifact", "restore", bundle)["status"], "restored")
 
     def test_draft_bundle_restores_versions_and_upgrades_only_the_private_copy(self):
         self.run_cli("init")

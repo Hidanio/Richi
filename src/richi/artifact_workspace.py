@@ -62,37 +62,60 @@ def _disk_path(path):
     return path
 
 
-def _lock_identity(path):
+def _casefold_volume(path):
     if sys.platform != "darwin":
-        return path
-    # A missing leaf must get the same lock before and after the first init.
+        return None
     # Darwin exposes _PC_CASE_SENSITIVE as 11 in sys/unistd.h.
     for parent in path.parents:
         try:
-            if os.pathconf(parent, 11) == 0:
-                suffix = unicodedata.normalize("NFD", str(path.relative_to(parent))).casefold()
-                return _disk_path(parent) / suffix
-            break
-        except FileNotFoundError:
+            if os.pathconf(parent, 11) != 0:
+                return None
+            device = parent.stat().st_dev
+        except (FileNotFoundError, NotADirectoryError):
             continue
-    return path
+        # Use the same boundary before and after init creates intermediate
+        # directories (e.g. Library/Application Support/Richi/workspaces).
+        while parent != parent.parent and parent.parent.stat().st_dev == device:
+            parent = parent.parent
+        return parent
+    return None
 
 
-def _same_location(left, right):
-    left, right = Path(left), Path(right)
-    if left == right:
-        return True
+def _fold_from(path, parent):
+    return parent / unicodedata.normalize("NFD", str(path.relative_to(parent))).casefold()
+
+
+def _location_identity(path):
     try:
-        return left.samefile(right)
+        stat = path.stat()
     except (FileNotFoundError, NotADirectoryError):
         # A restore can address a registered location after its file is lost.
-        if sys.platform != "darwin" or left.name == "" or right.name == "":
-            return False
-    return _lock_identity(left) == _lock_identity(right)
+        path = _disk_path(path)
+        volume = _casefold_volume(path)
+        return "missing", _fold_from(path, volume) if volume is not None else path
+    return "file", stat.st_dev, stat.st_ino
+
+
+def _matches_location(candidate, selected, identity):
+    if candidate == selected:
+        return True
+    try:
+        return _location_identity(candidate) == identity
+    except OSError:
+        # A detached or unreadable volume belonging to another workspace does
+        # not prevent a lookup at the selected path, which was probed first.
+        return False
+
+
+def _same_location(candidate, selected):
+    selected = Path(selected)
+    return _matches_location(Path(candidate), selected, _location_identity(selected))
 
 
 def database_registration(database, records):
-    matches = [(k, v) for k, v in records.items() if _same_location(v["database"], database)]
+    selected = Path(database)
+    identity = _location_identity(selected)
+    matches = [(k, v) for k, v in records.items() if _matches_location(Path(v["database"]), selected, identity)]
     if len(matches) > 1:
         raise ArtifactError("workspace_mismatch", "Conflicting artifact registrations")
     return matches[0] if matches else (None, None)
@@ -171,11 +194,28 @@ def guard_path(settings):
         digest = hashlib.sha256(os.fsencode(identity)).hexdigest()
         return registry_path().parent / ("artifact-" + digest + ".lock")
 
+    def established(path):
+        return path.exists() or path.with_suffix(".restore.json").exists()
+
     previous = lock_for(database)
     # Keep guards and restore journals created before case aliases shared a key.
-    if previous.exists() or previous.with_suffix(".restore.json").exists():
+    if established(previous):
         return previous
-    return lock_for(_lock_identity(database))
+    canonical = _disk_path(database)
+    volume = _casefold_volume(canonical)
+    if volume is None:
+        return previous
+    stable = lock_for(_fold_from(canonical, volume))
+    if not established(stable):
+        # Earlier builds folded the suffix below the deepest existing parent at
+        # first init. Keep its guard even if more directories now exist or were lost.
+        for parent in canonical.parents:
+            if parent == volume:
+                break
+            legacy = lock_for(_fold_from(canonical, parent))
+            if established(legacy):
+                return legacy
+    return stable
 
 
 @contextlib.contextmanager

@@ -63,12 +63,10 @@ def measured_repository(path, commit):
     return common.st_dev, common.st_ino
 
 
-def recheck_measured_repository(path, checked_path, identity, commit):
-    if path == checked_path:
-        return
+def recheck_measured_repository(path, identity, commit):
     from . import git_evidence
 
-    # A moved registration may designate a linked worktree. Bound total Git time under the writer lock.
+    # A checkout can move on disk while its registered path stays the same.
     with git_evidence.operation_deadline(time.monotonic() + 2):
         if measured_repository(path, commit) != identity:
             raise ArtifactError("invalid_reference", "The measured repository has changed")
@@ -391,8 +389,6 @@ class Catalog:
             or (args.type is not None and not re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", args.type))
         ):
             raise ArtifactError("invalid_reference", "Invalid publication metadata")
-        if args.title is not None:
-            validate_title(args.title)
         for field in ("project", "task", "repo_project"):
             value = getattr(args, field)
             if value is not None:
@@ -409,6 +405,9 @@ class Catalog:
         selected_project = args.project or self.project
         with self.api.transaction(self.conn, write=False):
             saved = self.publication(args.request_id)
+            # Older receipts keep their original title bytes in the request digest.
+            if saved is None and args.title is not None:
+                validate_title(args.title)
             project = selected_project
             if saved:
                 if project is not None and saved["project_id"] != project:
@@ -542,7 +541,7 @@ class Catalog:
                     if not existing:
                         if args.repo_project:
                             current_path = self.api.require_project(self.conn, args.repo_project)["repo_path"]
-                            recheck_measured_repository(current_path, repo_path, measured, args.commit)
+                            recheck_measured_repository(current_path, measured, args.commit)
                         self.publish(args, entity, project, fingerprint, manifest, uses)
             version = self.publication(args.request_id)
             receipt = self.receipt(version, "replayed" if existing else "created")

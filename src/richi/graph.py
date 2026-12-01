@@ -24,6 +24,12 @@ MAX_EDGES = 10000
 # schema bump cannot ship without extending migrate.
 MIGRATION_TARGET = 6
 TRACKER_SOURCE_INDEX = "tracker_items_source"
+BASE_TABLES = {"projects", "entries", "entry_projects", "relations", "entry_history", "entry_events", "metadata"}
+GRAPH_TABLES = {"entities", "graph_nodes", "graph_edges", "entity_history", "edge_history"}
+TRACKER_TABLES = {"tracker_items", "tracker_receipts", "tracker_links"}
+ARTIFACT_TABLES = {"artifact_catalog", "artifact_versions", "artifact_files", "artifact_blobs",
+                   "artifact_projects", "artifact_tasks", "artifact_file_links"}
+ARTIFACT_VIEWS = {"artifact_legacy_links", "artifact_projected_links", "graph_links"}
 
 
 def index_tracker_sources(conn):
@@ -87,22 +93,33 @@ def _migrate_entities_v3(conn, api):
         conn.execute(row[0])
 
 
-def is_artifact_draft(conn):
-    """Distinguish the published tracker schema 4 from the pre-release artifact layout."""
-    if conn.execute("PRAGMA user_version").fetchone()[0] != 4 or not has_artifacts(conn):
+def has_artifact_layout(conn, version):
+    """Check the application objects and identities required by this snapshot format."""
+    if version not in (4, MIGRATION_TARGET):
         return False
-    names = {row[0] for row in conn.execute(
-        "SELECT name FROM sqlite_master WHERE type IN ('table','view')")}
-    required = {"metadata", "artifact_catalog", "artifact_versions", "artifact_files", "artifact_blobs",
-                "artifact_projects", "artifact_tasks", "artifact_file_links", "artifact_legacy_links",
-                "artifact_projected_links", "graph_links"}
-    if not required.issubset(names) or names.intersection({"tracker_items", "tracker_receipts", "tracker_links", "tracker_board"}):
+    objects = {"table": set(), "view": set()}
+    for kind, name in conn.execute("SELECT type,name FROM sqlite_master WHERE type IN ('table','view')"):
+        objects[kind].add(name)
+    required = BASE_TABLES | GRAPH_TABLES | ARTIFACT_TABLES
+    tracker = TRACKER_TABLES | {"tracker_board"}
+    if version == MIGRATION_TARGET:
+        required |= tracker
+    elif tracker & (objects["table"] | objects["view"]):
+        return False
+    if not required.issubset(objects["table"]) or not ARTIFACT_VIEWS.issubset(objects["view"]):
         return False
     from .artifact_format import valid_uuid
 
-    identities = list(conn.execute(
-        "SELECT value FROM metadata WHERE key IN ('artifact_store_uuid','artifact_generation')"))
-    return len(identities) == 2 and all(valid_uuid(row[0]) for row in identities)
+    if not {"key", "value"}.issubset({row[1] for row in conn.execute("PRAGMA table_info(metadata)")}):
+        return False
+    identities = dict(conn.execute(
+        "SELECT key,value FROM metadata WHERE key IN ('artifact_store_uuid','artifact_generation')"))
+    return all(valid_uuid(identities.get(key)) for key in ("artifact_store_uuid", "artifact_generation"))
+
+
+def is_artifact_draft(conn):
+    """Distinguish the published tracker schema 4 from the pre-release artifact layout."""
+    return conn.execute("PRAGMA user_version").fetchone()[0] == 4 and has_artifact_layout(conn, 4)
 
 
 def _upgrade_tracker(conn, api, prior_version):
@@ -129,11 +146,11 @@ def _pending_migration(conn, api):
     api.backend(conn)
     if _tracker_source_index_present(conn, api) and version == MIGRATION_TARGET:
         return None
-    expected = {"projects", "entries", "entry_projects", "relations", "entry_history", "entry_events", "metadata"}
+    expected = set(BASE_TABLES)
     if version >= 2:
-        expected.update({"entities", "graph_nodes", "graph_edges", "entity_history", "edge_history"})
+        expected.update(GRAPH_TABLES)
     if version >= 4 and not is_artifact_draft(conn):
-        expected.update({"tracker_items", "tracker_receipts", "tracker_links"})
+        expected.update(TRACKER_TABLES)
     if version >= 5:
         expected.add("tracker_board")
     existing = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
@@ -412,9 +429,9 @@ def artifact_projection_sql(memberships="1", tasks="1"):
 
 
 def has_artifacts(conn):
-    return conn.execute(
-        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='artifact_catalog'"
-    ).fetchone() is not None
+    """Public stores acquire the catalog at schema 6. Only the artifact draft had it earlier."""
+    version = conn.execute("PRAGMA user_version").fetchone()[0]
+    return version == MIGRATION_TARGET or (version == 4 and is_artifact_draft(conn))
 
 
 def legacy_link_view(conn):

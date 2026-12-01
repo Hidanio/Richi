@@ -2,6 +2,7 @@
 
 from contextlib import closing
 import json
+import sqlite3
 import unittest
 from unittest.mock import patch
 
@@ -64,7 +65,7 @@ class ArtifactGraphRegressions(unittest.TestCase):
         for argv in actions.values():
             self.assertEqual(store.run_cli(*argv)["rows"][0]["matched_version_uri"], version["version_uri"])
 
-    def test_legacy_graph_views_still_read_membership_before_migration(self):
+    def test_legacy_reads_preserve_a_user_table_named_artifact_catalog(self):
         store = self.store
         for schema in (2, 3, 4, 5):
             with self.subTest(schema=schema):
@@ -80,6 +81,8 @@ class ArtifactGraphRegressions(unittest.TestCase):
                     if schema >= 5:
                         memory.execute_script(conn, (memory.BASE / "board_schema.sql").read_text())
                         graph.index_tracker_sources(conn)
+                    conn.execute("CREATE TABLE artifact_catalog (id INTEGER PRIMARY KEY, title TEXT)")
+                    conn.execute("INSERT INTO artifact_catalog VALUES (11,'Private inventory')")
                     conn.execute("INSERT INTO metadata VALUES ('search_backend','scan')")
                     conn.execute("PRAGMA user_version=" + str(schema))
                     memory.project_put(conn, dict(id="legacy", name="Legacy", repo_path=str(store.root / "repo")))
@@ -88,6 +91,8 @@ class ArtifactGraphRegressions(unittest.TestCase):
                                                 project_ids=["legacy"], knowledge_state="confirmed"))
                 count = store.run_cli("query", "count", "--family", "all", "--project", "legacy", db=database)
                 self.assertEqual(count["count"], 1)
+                stats = store.run_cli("storage", "stats", "--files", db=database)
+                self.assertNotIn("artifact_objects", stats)
                 guarded = store.run_cli("--project-path", store.root / "repo", "graph", "export", db=database)
                 self.assertEqual(guarded["scope"]["selection"], "all")
                 self.assertIn("project:isolated", {n["id"] for n in guarded["nodes"]})
@@ -100,6 +105,19 @@ class ArtifactGraphRegressions(unittest.TestCase):
                     self.assertEqual({n["id"] for n in result["nodes"]}, {"project:legacy", "entry:trial"})
                     self.assertEqual([e["origin"] for e in result["edges"]], ["entry_project"])
                     self.assertNotIn("project_id", result["edges"][0])
+                with closing(memory.connect(database, readonly=True)) as conn:
+                    self.assertEqual([tuple(row) for row in conn.execute("SELECT id,title FROM artifact_catalog")],
+                                     [(11, "Private inventory")])
+                    self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], schema)
+
+    def test_incomplete_current_catalog_does_not_fall_back_to_legacy_reporting(self):
+        store = self.store
+        with closing(memory.connect(store.db)) as conn:
+            conn.execute("DROP TABLE artifact_catalog")
+            conn.execute("DROP TABLE artifact_blobs")
+        with self.assertRaisesRegex(sqlite3.OperationalError, "no such table: artifact_blobs"):
+            store.run_cli("storage", "stats")
+        store.assertCode("io_error", store.art, "list")
 
     def test_checked_export_preserves_ordinary_nodes_and_filters_artifacts_before_limit(self):
         store = self.store
