@@ -613,8 +613,8 @@ def validate_sources(conn, sources, old, settings=None):
             continue
         if old and source in old["sources"]:
             continue
-        if conn.execute("PRAGMA user_version").fetchone()[0] < 4:
-            raise ArtifactError("migration_required", "Adding an artifact source requires schema 4")
+        if conn.execute("PRAGMA user_version").fetchone()[0] < 6:
+            raise ArtifactError("migration_required", "Adding an artifact source requires schema 6; run richi migrate")
         if settings:
             from .artifact_workspace import registration
 

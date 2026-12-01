@@ -255,6 +255,11 @@ class InstalledArtifactTests(unittest.TestCase):
                     started["url"].rstrip("/") + "/api/graph", timeout=10
                 ) as response:
                     view = json.load(response)
+                card_url = started["url"].rstrip("/") + "/api/tracker/card?ref=entity:artifact:report&project=search"
+                with urllib.request.urlopen(card_url, timeout=10) as response:
+                    card = json.load(response)
+                self.assertEqual(card["card"]["project_ids"], ["search"])
+                self.assertTrue(card["board_available"])
                 self.assertEqual(command("-w", "alpha", "artifact", "verify")["status"], "ok")
                 self.assertIn("entity:artifact:report", {node["id"] for node in view["nodes"]})
                 self.assertIn("artifact_task", {edge["origin"] for edge in view["edges"]})

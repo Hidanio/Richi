@@ -49,6 +49,56 @@ LAUNCHER_COMMANDS = {
 }
 
 
+def add_tracker_commands(commands, limit, positive_int):
+    actions = commands.add_parser("tracker", help="Capture project to-dos and organize backlog tasks").add_subparsers(
+        dest="action", required=True)
+    listing = actions.add_parser("list", help="Browse or search a page of to-dos and tasks")
+    history = actions.add_parser("history", help="Read the recorded tracker actions for a to-do or task")
+    history.add_argument("id", help="Exact to-do or task ID")
+    for action in (listing, history):
+        action.add_argument("--project", help="Restrict results to this registered project")
+        action.add_argument("--limit", type=limit, default=50, help="Maximum items to return, {range} (default: %(default)s)")
+        action.add_argument("--offset", type=int, default=0, help="Start at this zero-based offset (default: %(default)s)")
+    views = ("todos", "deferred", "promoted", "backlog", "planned", "in_progress", "done", "tasks", "all")
+    listing.add_argument("--view", choices=views, metavar="VIEW", default="todos",
+                         help="Work to include: " + ", ".join(views) + " (default: %(default)s)")
+    listing.add_argument("--query", help="Look up an ID or search tracker text within the chosen view")
+    listing.add_argument("--source", metavar="REF_OR_URL", help="Filter thoughts by their exact recorded origin")
+    listing.add_argument("--task-id", metavar="ID", help="With --view promoted, return to-dos linked to this exact task ID")
+
+    capture = actions.add_parser("capture", help="Save a thought in a project's To-do list")
+    capture.add_argument("text", help="The thought to capture")
+    capture.add_argument("--source", metavar="REF_OR_URL", help="Existing entry:, entity: or project: reference, or an HTTP(S) URL")
+    add = actions.add_parser("add", help="Create a task directly in the project backlog")
+    add.add_argument("text", metavar="TITLE", help="Task title")
+    add.add_argument("--outcome", required=True, help="Expected result of the task")
+    promote = actions.add_parser("promote", help="Turn a to-do into a task or link it to an existing task")
+    target = promote.add_mutually_exclusive_group(required=True)
+    target.add_argument("--outcome", help="Expected result for a new task based on this to-do")
+    target.add_argument("--task-id", metavar="ID", help="ID of an existing task in this project")
+    defer = actions.add_parser("defer", help="Set a to-do aside for later")
+    restore = actions.add_parser("restore", help="Return a deferred to-do to the open list")
+    for action in (promote, defer, restore):
+        action.add_argument("todo_id", metavar="TODO_ID", help="The to-do's ID from capture or list")
+    plan = actions.add_parser("plan", help="Select a backlog task for the Planned board column")
+    claim = actions.add_parser("claim", help="Take a planned task and receive its private claim ID")
+    finish = actions.add_parser("finish", help="Complete your claimed task and record the result")
+    release = actions.add_parser("release", help="Return your claimed task to Planned")
+    requeue = actions.add_parser("requeue", help="As the local operator, return an occupied task to Planned")
+    for action in (plan, claim, finish, release, requeue):
+        action.add_argument("task_id", metavar="TASK_ID", help="Exact ID of the enrolled project task")
+    for action in (claim, finish, release, requeue):
+        action.add_argument("--revision", required=True, type=positive_int, metavar="N",
+                            help="Expected board revision, from the current task or claim receipt")
+    for action in (finish, release):
+        action.add_argument("--claim-id", required=True, metavar="ID", help="Private ID in your successful claim receipt")
+    finish.add_argument("--result", required=True, help="Actual outcome to record with completion")
+    for action in (capture, add, promote, defer, restore, plan, claim, finish, release, requeue):
+        action.add_argument("--project", required=True, help="Registered project ID")
+        action.add_argument("--request-id", required=True, metavar="KEY",
+                            help="Unique key for this change; reuse it with identical arguments when retrying")
+
+
 def build_parser(parser_class, *, limit, positive_int, scan_depth, bounded):
     from . import __version__
     argument_types = SimpleNamespace(limit=limit, compact=compact)
@@ -271,6 +321,7 @@ def build_parser(parser_class, *, limit, positive_int, scan_depth, bounded):
     from . import artifact_commands
     artifact_commands.add_commands(commands, limit, bounded)
     graph.add_commands(commands, limit)
+    add_tracker_commands(commands, limit, positive_int)
     from . import tool_catalog
     tool_catalog.add_commands(commands, limit)
     # Words after the first one stay words, so `richi help recall --help`

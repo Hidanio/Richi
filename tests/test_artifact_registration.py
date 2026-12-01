@@ -50,6 +50,14 @@ class ArtifactRegistrationTests(unittest.TestCase):
             conn.execute("INSERT INTO metadata VALUES ('search_backend', 'scan')")
             conn.execute("PRAGMA user_version=3")
 
+    def displace_database(self, destination):
+        with closing(memory.connect(self.db)) as conn:
+            conn.execute("PRAGMA journal_mode=DELETE").fetchone()
+        for suffix in ("", "-wal", "-shm", "-journal"):
+            old = Path(str(self.db) + suffix)
+            if old.exists():
+                old.rename(self.root / (destination + suffix))
+
     def test_live_legacy_map_guards_first_migration(self):
         self.legacy_store(self.db)
         self.assertFalse(workspace.registry_path().exists())
@@ -308,18 +316,84 @@ with patch.object(graph, "_migrate_entities_v3", side_effect=lambda *args: os._e
             self.assertEqual((error["code"], error["complete"]), ("busy", False))
         bundle = self.root / "bundle"
         self.run_cli("artifact", "backup", "--output", bundle)
-        with closing(memory.connect(self.db)) as conn:
-            conn.execute("PRAGMA journal_mode=DELETE").fetchone()
-        self.db.rename(self.root / "saved.sqlite3")
-        for suffix in ("-shm", "-wal", "-journal"):
-            sidecar = Path(str(self.db) + suffix)
-            if sidecar.exists():
-                sidecar.rename(self.root / ("saved.sqlite3" + suffix))
+        self.displace_database("saved.sqlite3")
         with patch.object(artifact_backup, "finish", side_effect=InterruptedError("interrupted restore")):
             failure = diagnostic("restore", str(bundle))
         error = diagnostic("verify")
         self.assertEqual((error["code"], error["complete"], error["phase"]), ("busy", False, "pending"))
         self.assertEqual(error["attempt_uuid"], failure["attempt_uuid"])
+
+    def test_draft_bundle_restores_versions_and_upgrades_only_the_private_copy(self):
+        self.run_cli("init")
+        self.run_cli("project", "add", self.root, "--id", "sample")
+        source = self.root / "trial.txt"
+        source.write_text("first")
+        first = self.run_cli("artifact", "put", source, "--base", "0", "--id", "trial", "--title", "Trial",
+                             "--type", "report", "--request-id", "one", "--project", "sample")
+        source.write_text("second")
+        second = self.run_cli("artifact", "put", source, "--base", first["version_uid"], "--id", "trial",
+                              "--request-id", "two", "--project", "sample")
+        bundle = self.root / "bundle"
+        self.run_cli("artifact", "backup", "--output", bundle)
+        path, manifest_path = bundle / "database.sqlite3", bundle / "manifest.json"
+        manifest = json.loads(manifest_path.read_text())
+        self.assertEqual(manifest["database_schema"], 6)
+        with closing(sqlite3.connect(path)) as draft:
+            for table in ("tracker_board", "tracker_receipts", "tracker_links", "tracker_items"):
+                draft.execute("DROP TABLE " + table)
+            draft.execute("PRAGMA user_version=4")
+        manifest["database_schema"] = 4
+
+        def seal_snapshot():
+            data = path.read_bytes()
+            manifest["database"].update(size_bytes=len(data), sha256=hashlib.sha256(data).hexdigest())
+            manifest_path.write_text(json.dumps(manifest))
+
+        seal_snapshot()
+        draft_snapshot = path.read_bytes()
+        self.displace_database("displaced.sqlite3")
+        # The public tracker release also used schema number 4, without an
+        # artifact identity or catalog. Its database cannot stand in for the draft.
+        path.unlink()
+        with closing(sqlite3.connect(path)) as public:
+            memory.execute_script(public, (memory.BASE / "schema.sql").read_text())
+            memory.execute_script(public, (memory.BASE / "graph_schema.sql").read_text().replace(", 'artifact'", ""))
+            memory.execute_script(public, (memory.BASE / "tracker_schema.sql").read_text())
+            public.execute("PRAGMA user_version=4")
+        seal_snapshot()
+        with self.assertRaises(workspace.ArtifactError) as invalid:
+            self.run_cli("artifact", "restore", bundle)
+        self.assertEqual(invalid.exception.code, "invalid_bundle")
+        self.assertFalse(self.db.exists())
+        self.assertFalse(workspace.journal_path(resolve_settings(db=str(self.db))).exists())
+
+        path.write_bytes(draft_snapshot)
+        seal_snapshot()
+        result = self.run_cli("artifact", "restore", bundle)
+        self.assertEqual(result["status"], "restored")
+        self.assertEqual(path.read_bytes(), draft_snapshot)
+        self.assertEqual(self.run_cli("check")["schema_version"], 6)
+        for version, text, key in ((first, "first", "one"), (second, "second", "two")):
+            self.assertEqual(self.run_cli("artifact", "cat", version["files"][0]["uri"])["text"], text)
+            self.assertEqual(self.run_cli("artifact", "receipt", key)["version_uid"], version["version_uid"])
+        with closing(memory.connect(self.db, readonly=True)) as conn:
+            self.assertIsNone(conn.execute("PRAGMA foreign_key_check").fetchone())
+            self.assertEqual(conn.execute("SELECT count(*) FROM tracker_board").fetchone()[0], 0)
+        self.assertEqual(self.run_cli("artifact", "restore", bundle)["status"], "replayed")
+
+        self.displace_database("upgraded.sqlite3")
+        # A draft writer installed a schema-4 snapshot and exited before "done".
+        # Its saved digest covers those exact bytes. Recovery must work without the bundle.
+        with patch.object(memory, "SCHEMA", 4), patch.object(artifact_backup, "finish", side_effect=InterruptedError):
+            with self.assertRaises(workspace.ArtifactError) as interrupted:
+                self.run_cli("artifact", "restore", bundle)
+        bundle.rename(self.root / "offline-bundle")
+        attempt = interrupted.exception.details["attempt_uuid"]
+        resumed = self.run_cli("artifact", "restore", "--resume-pending", attempt)
+        self.assertEqual((resumed["status"], resumed["schema_version"], resumed["next_command"]),
+                         ("restored", 4, "richi migrate"))
+        self.assertEqual(self.run_cli("migrate")["schema_version"], 6)
+        self.assertEqual(self.run_cli("artifact", "cat", first["files"][0]["uri"])["text"], "first")
 
     def test_slow_migration_allows_provisioning_of_other_workspaces(self):
         legacy = self.root / "legacy.sqlite3"
@@ -354,13 +428,7 @@ with patch.object(graph, "_migrate_entities_v3", side_effect=lambda *args: os._e
         self.run_cli("init")
         bundle = self.root / "bundle"
         self.run_cli("artifact", "backup", "--output", bundle)
-        with closing(memory.connect(self.db)) as conn:
-            conn.execute("PRAGMA journal_mode=DELETE").fetchone()
-        self.db.rename(self.root / "original.sqlite3")
-        for suffix in ("-shm", "-wal", "-journal"):
-            sidecar = Path(str(self.db) + suffix)
-            if sidecar.exists():
-                sidecar.rename(self.root / ("original.sqlite3" + suffix))
+        self.displace_database("original.sqlite3")
         missing = self.installed("status")
         self.assertEqual(missing["diagnostics"]["database"]["status"], "restore_required")
         actions = {a["code"]: a["argv"] for a in missing["next_actions"]}

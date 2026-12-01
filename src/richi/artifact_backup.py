@@ -105,12 +105,14 @@ def snapshot(path):
         yield conn
 
 
-def validate_db(conn, store, api):
-    if (
-        conn.execute("PRAGMA user_version").fetchone()[0] != api.SCHEMA
-        or ws.metadata(conn, "artifact_store_uuid") != store
-    ):
-        raise ArtifactError("workspace_mismatch", "Snapshot schema or workspace does not match")
+def validate_db(conn, store, api, *, expected_schema=None):
+    version = conn.execute("PRAGMA user_version").fetchone()[0]
+    if expected_schema is not None and version != expected_schema:
+        raise ArtifactError("invalid_bundle", "Snapshot schema differs from its manifest")
+    if version != api.SCHEMA and not api.graph.is_artifact_draft(conn):
+        raise ArtifactError("invalid_bundle", "Snapshot does not have a supported artifact catalog")
+    if ws.metadata(conn, "artifact_store_uuid") != store:
+        raise ArtifactError("workspace_mismatch", "Snapshot belongs to another workspace")
     if [r[0] for r in conn.execute("PRAGMA integrity_check")] != ["ok"] or conn.execute(
         "PRAGMA foreign_key_check"
     ).fetchone():
@@ -194,7 +196,7 @@ def validate_manifest(manifest, record, api):
         raise ArtifactError("invalid_bundle", "Unexpected manifest fields")
     if manifest["store_uuid"] != record["uuid"]:
         raise ArtifactError("workspace_mismatch", "Bundle belongs to a different registered workspace")
-    if type(manifest["database_schema"]) is not int or manifest["database_schema"] != api.SCHEMA:
+    if type(manifest["database_schema"]) is not int or manifest["database_schema"] not in (4, api.SCHEMA):
         raise ArtifactError("invalid_bundle", "Unsupported database schema")
     db = manifest["database"]
     if (
@@ -268,12 +270,22 @@ def marker(conn, entry):
     )
 
 
+def restored_receipt(status, entry, needs_migration):
+    receipt = dict(status=status, bundle_id=entry["bundle_id"], attempt_uuid=entry["attempt_uuid"])
+    if needs_migration:
+        # An older runtime may have installed its draft snapshot before stopping.
+        # Finish that exact attempt before offering a separate live migration.
+        receipt.update(schema_version=4, next_command="richi migrate")
+    return receipt
+
+
 def finish(settings, entry, record, api):
     if entry["phase"] == "done":
         with contextlib.closing(api.connect(settings.database, readonly=True)) as conn:
             if not marker(conn, entry) or ws.metadata(conn, "artifact_store_uuid") != record["uuid"]:
                 raise ArtifactError("restore_conflict", "Existing database differs from completed restore")
-        return dict(status="replayed", bundle_id=entry["bundle_id"], attempt_uuid=entry["attempt_uuid"])
+            needs_migration = api.graph.is_artifact_draft(conn)
+        return restored_receipt("replayed", entry, needs_migration)
     if sidecars(settings.database) or size_digest(settings.database)[1] != entry.get("prepared_sha256"):
         raise ArtifactError("restore_conflict", "Installed database differs from the prepared snapshot")
     raw = base64.b64decode(entry["manifest_b64"], validate=True)
@@ -286,6 +298,7 @@ def finish(settings, entry, record, api):
             raise ArtifactError("restore_conflict", "Database has a different restore marker")
         validate_db(conn, record["uuid"], api)
         closure(conn, manifest)
+        needs_migration = api.graph.is_artifact_draft(conn)
     for item in manifest["files"]:
         try:
             objects.verified(target(settings, record, item), item["sha256"], item["size_bytes"])
@@ -300,7 +313,7 @@ def finish(settings, entry, record, api):
     entry["phase"] = "done"
     entry.pop("manifest_b64", None)
     persist(settings, entry)
-    return dict(status="restored", bundle_id=entry["bundle_id"], attempt_uuid=entry["attempt_uuid"])
+    return restored_receipt("restored", entry, needs_migration)
 
 
 def install_file(src, dst, item):
@@ -318,10 +331,10 @@ def install_file(src, dst, item):
 def restore(settings, args, api):
     try:
         return _restore(settings, args, api)
-    except (ArtifactError, ValueError, sqlite3.DatabaseError, OSError) as exc:
+    except (api.MemoryError, ValueError, sqlite3.DatabaseError, OSError) as exc:
         if isinstance(exc, ArtifactError):
             error = exc
-        elif isinstance(exc, (ValueError, sqlite3.DatabaseError, FileNotFoundError)):
+        elif isinstance(exc, (api.MemoryError, ValueError, sqlite3.DatabaseError, FileNotFoundError)):
             error = ArtifactError("invalid_bundle", "A restore file is missing or malformed")
         else:
             error = ArtifactError("io_error", str(exc))
@@ -405,7 +418,7 @@ def _restore(settings, args, api):
         desc = manifest["database"]
         copy(bundle / desc["path"], staged, desc["sha256"], desc["size_bytes"])
         with snapshot(staged) as conn:
-            validate_db(conn, record["uuid"], api)
+            validate_db(conn, record["uuid"], api, expected_schema=manifest["database_schema"])
             closure(conn, manifest)
         for item in manifest["files"]:
             objects.verified(bundle / item["path"], item["sha256"], item["size_bytes"])
@@ -426,7 +439,10 @@ def _restore(settings, args, api):
                 manifest_b64=base64.b64encode(raw).decode("ascii"),
             )
         with contextlib.closing(sqlite3.connect(staged)) as conn:
-            with conn:
+            conn.row_factory = sqlite3.Row
+            with api.transaction(conn):
+                if manifest["database_schema"] != api.SCHEMA:
+                    api.graph.upgrade_artifact_draft(conn, api)
                 conn.executemany(
                     "INSERT OR REPLACE INTO metadata(key,value) VALUES (?,?)",
                     [
@@ -435,6 +451,9 @@ def _restore(settings, args, api):
                         ("artifact_generation", entry["attempt_uuid"]),
                     ],
                 )
+            if manifest["database_schema"] != api.SCHEMA:
+                validate_db(conn, record["uuid"], api, expected_schema=api.SCHEMA)
+                closure(conn, manifest)
             # Hash and install the final live database header. The bundle stays standalone.
             if conn.execute("PRAGMA journal_mode=WAL").fetchone()[0] != "wal":
                 raise ArtifactError("io_error", "Could not enable WAL for the restored workspace")

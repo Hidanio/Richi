@@ -66,7 +66,7 @@ class ArtifactGraphRegressions(unittest.TestCase):
 
     def test_legacy_graph_views_still_read_membership_before_migration(self):
         store = self.store
-        for schema in (2, 3):
+        for schema in (2, 3, 4, 5):
             with self.subTest(schema=schema):
                 database = store.root / ("legacy-" + str(schema) + ".sqlite3")
                 with closing(memory.connect(database, create=True)) as conn:
@@ -75,12 +75,19 @@ class ArtifactGraphRegressions(unittest.TestCase):
                     if schema == 2:
                         graph_ddl = graph_ddl.replace(", 'tool'", "")
                     memory.execute_script(conn, graph_ddl)
+                    if schema >= 4:
+                        memory.execute_script(conn, (memory.BASE / "tracker_schema.sql").read_text())
+                    if schema >= 5:
+                        memory.execute_script(conn, (memory.BASE / "board_schema.sql").read_text())
+                        graph.index_tracker_sources(conn)
                     conn.execute("INSERT INTO metadata VALUES ('search_backend','scan')")
                     conn.execute("PRAGMA user_version=" + str(schema))
                     memory.project_put(conn, dict(id="legacy", name="Legacy", repo_path=str(store.root / "repo")))
                     memory.project_put(conn, dict(id="isolated", name="Isolated"))
                     memory.entry_put(conn, dict(id="trial", kind="task", title="Trial", summary="Trial",
                                                 project_ids=["legacy"], knowledge_state="confirmed"))
+                count = store.run_cli("query", "count", "--family", "all", "--project", "legacy", db=database)
+                self.assertEqual(count["count"], 1)
                 guarded = store.run_cli("--project-path", store.root / "repo", "graph", "export", db=database)
                 self.assertEqual(guarded["scope"]["selection"], "all")
                 self.assertIn("project:isolated", {n["id"] for n in guarded["nodes"]})

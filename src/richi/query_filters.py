@@ -21,6 +21,8 @@ accept either direction. No knowledge-state policy is bypassed by this filter.
 import re
 import sqlite3
 
+from . import graph
+
 
 MAX_CHARS = 4000
 MAX_NODES = 128
@@ -254,7 +256,7 @@ class ParsedFilter:
     def prepare(self, conn):
         if conn not in self._prepared:
             prepare(conn, self.api, need_json=self.requires_json, need_dates=self.requires_dates)
-            self._prepared[conn] = conn.execute("PRAGMA user_version").fetchone()[0] >= 4
+            self._prepared[conn] = graph.has_artifacts(conn)
         self._artifacts = self._prepared[conn]
 
     def sql(self, family, alias="e"):

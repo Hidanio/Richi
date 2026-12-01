@@ -488,6 +488,13 @@ def rollback_allowed(source, candidate):
     return not set(candidate.schemas) - set(source.schemas) or source.key < ROLLBACK_SCHEMA_CHECK
 
 
+def assert_schema_rollback_refused(source, candidate, home):
+    refused = home.cli("update", "rollback", ok=False)
+    missing = ", ".join(str(schema) for schema in sorted(set(candidate.schemas) - set(source.schemas)))
+    assert "drops database schema support for " + missing + "." in refused.stdout + refused.stderr, refused.stderr
+    assert home.version() == "Richi " + candidate.version
+
+
 def prepare(home, source):
     home.connect_agents()
     home.create_state()
@@ -507,12 +514,11 @@ def direct(source, candidate, home):
         home.apply(candidate)
         migrated_store(source, candidate, home)
     else:
-        refused = home.cli("update", "rollback", ok=False)
-        assert "drops database schema support" in refused.stdout + refused.stderr, refused.stderr
+        assert_schema_rollback_refused(source, candidate, home)
         home.assert_map(home.map)
         home.verify(candidate)
     if set(home.offered_agents()) - set(home.agents):
-        new_agents_block_rollback(candidate, home)
+        rollback_with_new_agents(source, candidate, home)
     home.stop_map()
 
 
@@ -540,12 +546,17 @@ def migrated_store(source, candidate, home):
     assert home.json("--workspace", "alpha", "check")["status"] == "ok"
 
 
-def new_agents_block_rollback(candidate, home):
-    """A source that cannot maintain newly connected agents refuses the rollback."""
+def rollback_with_new_agents(source, candidate, home):
+    """Keep integrations intact when rollback is rejected by the schema or agent check."""
     home.connect_agents()
     settings = (home.profile / "settings.json").read_bytes()
-    home.cli("update", "rollback", ok=False)
-    assert home.version() == "Richi " + candidate.version
+    if rollback_allowed(source, candidate):
+        refused = home.cli("update", "rollback", ok=False)
+        error = refused.stdout + refused.stderr
+        assert "Invalid agent setup metadata" in error and "unsupported" in error, error
+        assert home.version() == "Richi " + candidate.version
+    else:
+        assert_schema_rollback_refused(source, candidate, home)
     assert (home.profile / "settings.json").read_bytes() == settings
     for agent in home.agents:
         assert home.setup_status(agent, candidate) == ("configured", []), agent
@@ -575,6 +586,8 @@ def legacy_skill_collision(source, candidate, home):
         home.cli("setup", "--agent", "cursor", "--yes", "--no-path")
     discovery = Path(home.env["HOME"]) / ".agents/skills"
     managed = discovery / "project-memory/SKILL.md"
+    original_target = managed.resolve()
+    assert managed.read_bytes() == source.skill
     foreign = discovery / "richi"
     foreign.mkdir()
     local_skill = b"---\nname: richi\ndescription: Independent user skill\n---\n"
@@ -595,12 +608,12 @@ def legacy_skill_collision(source, candidate, home):
     assert all(item["conflicting_paths"] == [str(foreign)] and "preview_command" not in item for item in notices)
     if rollback_allowed(source, candidate):
         home.cli("update", "rollback")
-        assert managed.read_bytes() == source.skill
+        assert home.version() == "Richi " + source.version
+        assert managed.resolve() == original_target and managed.read_bytes() == source.skill
     else:
-        refused = home.cli("update", "rollback", ok=False)
-        assert "drops database schema support" in refused.stderr, refused.stderr
-        assert home.version() == "Richi " + candidate.version
-        assert managed.read_bytes() == candidate.skill
+        candidate_target = managed.resolve()
+        assert_schema_rollback_refused(source, candidate, home)
+        assert managed.resolve() == candidate_target and managed.read_bytes() == candidate.skill
     assert (foreign / "SKILL.md").read_bytes() == local_skill
 
 
@@ -644,10 +657,9 @@ def main(argv=None):
         runs += [("automatic " + tag, "auto-" + tag, sources[tag], partial(automatic, sources[tag], candidate))
                  for tag in selected]
         legacy = [sources[tag] for tag in selected if b"\nname: project-memory\n" in sources[tag].skill]
-        if legacy and b"\nname: richi\n" in candidate.skill:
-            # Exercise both outcomes when the release adds a database schema.
-            collision_sources = {rollback_allowed(source, candidate): source for source in legacy}
-            for source in collision_sources.values():
+        if b"\nname: richi\n" in candidate.skill:
+            # Keep the latest published source for each actual rollback outcome.
+            for source in {rollback_allowed(release, candidate): release for release in legacy}.values():
                 runs.append(("user skill collision from " + source.tag, "skill-collision-" + source.tag, source,
                              partial(legacy_skill_collision, source, candidate)))
         if not args.only and len(tags) > 1:

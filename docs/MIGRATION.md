@@ -36,6 +36,14 @@ knowledge, history, captured Git bytes and other local materials.
 <a id="перенос-данных"></a>
 ## Moving data
 
+### Moving a registered artifact store
+
+For schema 6 and the earlier schema 4 artifact development store, create a bundle with `richi -w NAME artifact backup --output /path/to/bundle`. For a draft schema 4 source, create the bundle with its original runtime or migrate the source explicitly first. Save the private workspace configuration and its `artifact-stores.json` registration, including the original UUID, separately. Record a known file URI and entry ID before moving.
+
+In the destination profile prepare an empty destination and restore the configuration and registration with the same UUID. Adjust the registration key and paths using the [artifact recovery procedure](../skills/richi/references/ARTIFACTS.md#recovery). Run `richi -w NAME artifact restore /path/to/bundle`. Run `artifact verify`, read the known URI with `artifact cat`, and open the entry with `entry get`. Retain the source until these checks pass. Transfer any Git snapshots awaiting attachment to an entry separately.
+
+### Moving a pre-artifact database
+
 Choose the destination before copying the database.
 
 - For `default`, choose a permanent directory outside the source checkout, the
@@ -117,15 +125,19 @@ automatically treated as the same repository. See the
 <a id="схема-базы-и-исправление-ошибок-переноса"></a>
 ## Database schema and migration recovery
 
-Changing the invocation method or switching `dev` does not alter the SQLite
-schema, selected database or Git-source format. Run `richi config set dev false`
-to return to installed code; restoring an older database copy is unnecessary.
-Richi continues reading existing knowledge, including previously recorded `git:`
-references.
-If `check` reports an unknown schema, preserve the database and investigate the
-version it reports. To upgrade schema 1 or 2 to schema 3, run
-`richi migrate` on the intended workspace. It backs up the store before upgrading it. See the
-[graph reference](../skills/richi/references/GRAPH.md).
+In a regular terminal, run `richi -w NAME config show` to verify the workspace,
+database path and selected runtime. Use `richi -w NAME check` to check the store
+with that runtime. Replace `NAME` with the workspace you intend to change.
+
+To upgrade schemas 1–5, run `richi -w NAME migrate` with a runtime that supports schema 6. It creates a verified SQLite backup, reports its path and preserves tracker cards, board assignments and receipts. An earlier schema 4 artifact catalog upgrades using its original registration and UUID. Run `richi -w NAME check` afterwards. Repeating migration on the complete schema 6 returns `existing`. [Migration diagnostics](../skills/richi/references/GRAPH.md#tracker-index)
+
+Switching `dev` changes the runtime and leaves the database at its current schema.
+Before switching back, check the installed release's supported schemas. For
+example, 1.2.2 supports schemas 1–3. If it refuses a schema 5 store after
+`richi -w NAME config set dev false`, re-enable the development runtime that
+supported it or install a compatible release. Then verify the path and run
+`check` again. To recover data as of the migration, follow the
+[backup restoration procedure](UPDATES.md#forward-only).
 
 Before writes resume, you can return to the original workspace or restore the
 previous `database` setting in `default`. After new entries appear in the new store,

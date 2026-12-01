@@ -4,7 +4,7 @@
 English | [Русский](STORAGE.ru.md)
 
 The workspace artifact store keeps versioned reports, benchmarks and their files.
-Schema 4 records project membership, task participation and exact file dependencies in SQLite.
+Schema 6 records project membership, task participation and exact file dependencies in SQLite.
 File bytes live at `<data_dir>/artifacts/stores/<uuid>/blobs/sha256/<prefix>/<sha256>`.
 Use `richi artifact backup` to capture the catalog, reachable files and Git snapshots referenced by entries or their history together. Attach standalone worktree captures to an entry before backup, or save their bytes separately.
 [Artifact commands and recovery](../skills/richi/references/ARTIFACTS.md)

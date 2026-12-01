@@ -143,7 +143,7 @@ try:
         guard = memory.database_guard(arguments[0]) if hasattr(memory, "database_guard") else nullcontext()
         with guard, closing(memory.connect(pathlib.Path(arguments[0]), readonly=True)) as connection:
             memory.backend(connection)
-            if connection.execute("PRAGMA user_version").fetchone()[0] not in (2, 3, 4):
+            if connection.execute("PRAGMA user_version").fetchone()[0] < 2:
                 raise ValueError("The map requires schema 2 or later; no migration was attempted")
         result = 0
     elif action == "serve":

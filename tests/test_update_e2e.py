@@ -184,12 +184,19 @@ class UpdateWheelLifecycleTests(unittest.TestCase):
         if storage_schema is not None:
             # An older runtime whose newest storage schema is lower, as in 1.0.1.
             memory = files["richi/memory.py"].decode("utf-8")
-            self.assertIn("SCHEMA = 4\n", memory)
-            memory = memory.replace("SCHEMA = 4\n", "SCHEMA = %d\n" % storage_schema, 1)
-            # This synthetic older wheel predates the artifact catalog and its registration.
-            memory = memory.replace("        install_schema(conn, sys.modules[__name__], store_uuid)\n", "")
-            memory = memory.replace('artifact_workspace.provision(settings, conn, "init", sys.modules[__name__])',
-                                    "initialize(conn, database)")
+            memory, count = re.subn(r"(?m)^SCHEMA = [0-9]+$", "SCHEMA = %d" % storage_schema, memory)
+            self.assertEqual(count, 1)
+            if storage_schema < 4:
+                memory = "\n".join(line for line in memory.split("\n") if 'BASE / "tracker_schema.sql"' not in line)
+            if storage_schema < 5:
+                v5_setup = ('BASE / "board_schema.sql"', "graph.index_tracker_sources(conn)")
+                memory = "\n".join(line for line in memory.split("\n")
+                                   if not any(marker in line for marker in v5_setup))
+            if storage_schema < 6:
+                # This synthetic older wheel predates the artifact catalog and its registration.
+                memory = memory.replace("        install_schema(conn, sys.modules[__name__], store_uuid)\n", "")
+                memory = memory.replace('artifact_workspace.provision(settings, conn, "init", sys.modules[__name__])',
+                                        "initialize(conn, database)")
             files["richi/memory.py"] = memory.encode()
         files["richi_bootstrap.py"] = Path(richi_bootstrap.__file__).read_bytes()
         files.update(extra or {})
@@ -346,7 +353,7 @@ class UpdateWheelLifecycleTests(unittest.TestCase):
             self.console("update", "rollback")
             check("richi", "richi")
 
-    def test_schema_three_release_installs_in_place_and_blocks_rollback(self):
+    def test_current_schema_release_installs_in_place_and_blocks_rollback(self):
         # The manifest keeps the [1, 2] declaration that 1.0.1 updaters require;
         # the manager learns real support from the release's self-check.
         with tempfile.TemporaryDirectory(prefix="richi-schema-in-place-") as temporary:
@@ -376,7 +383,8 @@ class UpdateWheelLifecycleTests(unittest.TestCase):
             self.console("--chat", "example:review", "entry", "put", "--json", preference)
             updated = json.loads(self.run_process([self.python, "-I", "-B", runner, feed, "--chat", "example:review",
                                                    "update", "apply", "--review-preferences"]).stdout)
-            self.assertEqual((updated["current"]["version"], updated["current"]["database_schemas"]), ("0.2.0", [1, 2, 3, 4]))
+            self.assertEqual(updated["current"]["version"], "0.2.0")
+            self.assertEqual(updated["current"]["database_schemas"], [1, 2, 3, 4, 5, 6])
             review = updated["preference_review"]
             self.assertEqual(review["workspace"], "example")
             candidate, = review["candidates"]
@@ -579,7 +587,9 @@ class UpdateWheelLifecycleTests(unittest.TestCase):
             self.assertEqual(json.loads(self.run_process([self.python, "-I", "-B", offline, self.feed_fixture(
                 newer, "0.2.0"), "update", "apply"]).stdout)["status"], "updated")
             self.console("backup")
-            self.assertEqual(self.console_json("migrate")["schema_version"], 4)
+            from richi import memory
+            schema = memory.SCHEMA
+            self.assertEqual(self.console_json("migrate")["schema_version"], schema)
             started = self.console_json("map", "--no-open")
             pid = started["pid"]
             log = next(self.root.rglob("runtime/map-server.log"))
@@ -592,14 +602,15 @@ class UpdateWheelLifecycleTests(unittest.TestCase):
                 self.assertEqual(swapped.returncode, 0, swapped.stdout + swapped.stderr)
                 self.assertEqual(json.loads(swapped.stdout)["current"]["version"], "0.1.0")
                 deadline = time.monotonic() + 20
-                while "cannot read database schema 4" not in log.read_text():
+                refusal = "cannot read database schema %d" % schema
+                while refusal not in log.read_text():
                     self.assertLess(time.monotonic(), deadline, log.read_text())
                     time.sleep(0.1)
                 # The map keeps serving the store on its version instead of exiting.
                 time.sleep(2)
                 current = maps.read_health(port, timeout=2)
                 self.assertEqual((current["pid"], current["runtime"]["version"]), (pid, "0.2.0"))
-                self.assertEqual(log.read_text().count("cannot read database schema 4"), 1)
+                self.assertEqual(log.read_text().count(refusal), 1)
                 # Rolling forward again needs no restart.
                 forward = self.console_json("update", "rollback")
                 self.assertEqual((forward["current"]["version"], forward["restart_maps_required"]), ("0.2.0", False))

@@ -1,0 +1,742 @@
+{
+  "python": "3.9.6",
+  "sqlite": "3.43.2",
+  "machine": "arm64",
+  "os": "Darwin",
+  "reads": [
+    {
+      "tasks": 1000,
+      "fixture_bytes_before_projection": 1187840,
+      "explicit_edges": 2062,
+      "board": {
+        "rows": 16,
+        "baseline": {
+          "n": 31,
+          "p50_ms": 0.0304,
+          "p95_ms": 0.0417,
+          "p99_ms": 0.4813,
+          "max_ms": 0.4813
+        },
+        "candidate": {
+          "n": 31,
+          "p50_ms": 0.0067,
+          "p95_ms": 0.0075,
+          "p99_ms": 0.0083,
+          "max_ms": 0.0083
+        },
+        "baseline_plan": [
+          "SEARCH ep USING COVERING INDEX entry_projects_project (project_id=?)",
+          "SEARCH e USING INDEX sqlite_autoindex_entries_1 (id=?)",
+          "USE TEMP B-TREE FOR ORDER BY"
+        ],
+        "candidate_plan": [
+          "SEARCH board_page USING COVERING INDEX board_order (project_id=? AND work_state=?)"
+        ]
+      },
+      "leaf_edges": {
+        "rows": 5,
+        "baseline": {
+          "n": 31,
+          "p50_ms": 0.3013,
+          "p95_ms": 0.3108,
+          "p99_ms": 0.3112,
+          "max_ms": 0.3112
+        },
+        "candidate": {
+          "n": 31,
+          "p50_ms": 0.0182,
+          "p95_ms": 0.0216,
+          "p99_ms": 0.0223,
+          "max_ms": 0.0223
+        },
+        "baseline_plan": [
+          "CO-ROUTINE graph_links",
+          "COMPOUND QUERY",
+          "LEFT-MOST SUBQUERY",
+          "MULTI-INDEX OR",
+          "INDEX 1",
+          "SEARCH graph_edges USING INDEX graph_edges_from (from_ref=?)",
+          "INDEX 2",
+          "SEARCH graph_edges USING INDEX graph_edges_to (to_ref=?)",
+          "UNION ALL",
+          "SCAN relations",
+          "UNION ALL",
+          "SCAN e",
+          "SEARCH ep USING COVERING INDEX sqlite_autoindex_entry_projects_1 (entry_id=?)",
+          "SCAN graph_links",
+          "USE TEMP B-TREE FOR ORDER BY"
+        ],
+        "candidate_plan": [
+          "MERGE (UNION ALL)",
+          "LEFT",
+          "MULTI-INDEX OR",
+          "INDEX 1",
+          "SEARCH graph_edges USING INDEX graph_edges_from (from_ref=?)",
+          "INDEX 2",
+          "SEARCH graph_edges USING INDEX graph_edges_to (to_ref=?)",
+          "USE TEMP B-TREE FOR ORDER BY",
+          "RIGHT",
+          "SEARCH e USING INDEX sqlite_autoindex_entries_1 (id=?)",
+          "SEARCH ep USING COVERING INDEX sqlite_autoindex_entry_projects_1 (entry_id=?)",
+          "USE TEMP B-TREE FOR ORDER BY"
+        ]
+      },
+      "hub_edges": {
+        "rows": 51,
+        "baseline": {
+          "n": 31,
+          "p50_ms": 0.356,
+          "p95_ms": 0.3872,
+          "p99_ms": 0.394,
+          "max_ms": 0.394
+        },
+        "candidate": {
+          "n": 31,
+          "p50_ms": 0.0572,
+          "p95_ms": 0.0682,
+          "p99_ms": 0.163,
+          "max_ms": 0.163
+        },
+        "baseline_plan": [
+          "CO-ROUTINE graph_links",
+          "COMPOUND QUERY",
+          "LEFT-MOST SUBQUERY",
+          "MULTI-INDEX OR",
+          "INDEX 1",
+          "SEARCH graph_edges USING INDEX graph_edges_from (from_ref=?)",
+          "INDEX 2",
+          "SEARCH graph_edges USING INDEX graph_edges_to (to_ref=?)",
+          "UNION ALL",
+          "SCAN relations",
+          "UNION ALL",
+          "SCAN e",
+          "SEARCH ep USING COVERING INDEX sqlite_autoindex_entry_projects_1 (entry_id=?)",
+          "SCAN graph_links",
+          "USE TEMP B-TREE FOR ORDER BY"
+        ],
+        "candidate_plan": [
+          "MERGE (UNION ALL)",
+          "LEFT",
+          "MULTI-INDEX OR",
+          "INDEX 1",
+          "SEARCH graph_edges USING INDEX graph_edges_from (from_ref=?)",
+          "INDEX 2",
+          "SEARCH graph_edges USING INDEX graph_edges_to (to_ref=?)",
+          "USE TEMP B-TREE FOR ORDER BY",
+          "RIGHT",
+          "SEARCH e USING INDEX sqlite_autoindex_entries_1 (id=?)",
+          "SEARCH ep USING COVERING INDEX sqlite_autoindex_entry_projects_1 (entry_id=?)",
+          "USE TEMP B-TREE FOR ORDER BY"
+        ]
+      },
+      "task_get": {
+        "n": 100,
+        "p50_ms": 0.0114,
+        "p95_ms": 0.012,
+        "p99_ms": 0.014,
+        "max_ms": 0.0149
+      },
+      "compact_depth2": {
+        "n": 7,
+        "p50_ms": 12.0486,
+        "p95_ms": 12.1181,
+        "p99_ms": 12.1181,
+        "max_ms": 12.1181,
+        "shown_nodes": 11,
+        "shown_edges": 10,
+        "truncated": true
+      },
+      "fixture_fts_exact_term": {
+        "n": 31,
+        "p50_ms": 0.0224,
+        "p95_ms": 0.0315,
+        "p99_ms": 0.1338,
+        "max_ms": 0.1338,
+        "rows": 1
+      }
+    },
+    {
+      "tasks": 10000,
+      "fixture_bytes_before_projection": 9924608,
+      "explicit_edges": 20624,
+      "board": {
+        "rows": 25,
+        "baseline": {
+          "n": 31,
+          "p50_ms": 0.2389,
+          "p95_ms": 0.2643,
+          "p99_ms": 0.2756,
+          "max_ms": 0.2756
+        },
+        "candidate": {
+          "n": 31,
+          "p50_ms": 0.0095,
+          "p95_ms": 0.011,
+          "p99_ms": 0.0117,
+          "max_ms": 0.0117
+        },
+        "baseline_plan": [
+          "SEARCH ep USING COVERING INDEX entry_projects_project (project_id=?)",
+          "SEARCH e USING INDEX sqlite_autoindex_entries_1 (id=?)",
+          "USE TEMP B-TREE FOR ORDER BY"
+        ],
+        "candidate_plan": [
+          "SEARCH board_page USING COVERING INDEX board_order (project_id=? AND work_state=?)"
+        ]
+      },
+      "leaf_edges": {
+        "rows": 5,
+        "baseline": {
+          "n": 31,
+          "p50_ms": 3.1565,
+          "p95_ms": 3.1883,
+          "p99_ms": 3.1944,
+          "max_ms": 3.1944
+        },
+        "candidate": {
+          "n": 31,
+          "p50_ms": 0.0224,
+          "p95_ms": 0.0303,
+          "p99_ms": 0.042,
+          "max_ms": 0.042
+        },
+        "baseline_plan": [
+          "CO-ROUTINE graph_links",
+          "COMPOUND QUERY",
+          "LEFT-MOST SUBQUERY",
+          "MULTI-INDEX OR",
+          "INDEX 1",
+          "SEARCH graph_edges USING INDEX graph_edges_from (from_ref=?)",
+          "INDEX 2",
+          "SEARCH graph_edges USING INDEX graph_edges_to (to_ref=?)",
+          "UNION ALL",
+          "SCAN relations",
+          "UNION ALL",
+          "SCAN e",
+          "SEARCH ep USING COVERING INDEX sqlite_autoindex_entry_projects_1 (entry_id=?)",
+          "SCAN graph_links",
+          "USE TEMP B-TREE FOR ORDER BY"
+        ],
+        "candidate_plan": [
+          "MERGE (UNION ALL)",
+          "LEFT",
+          "MULTI-INDEX OR",
+          "INDEX 1",
+          "SEARCH graph_edges USING INDEX graph_edges_from (from_ref=?)",
+          "INDEX 2",
+          "SEARCH graph_edges USING INDEX graph_edges_to (to_ref=?)",
+          "USE TEMP B-TREE FOR ORDER BY",
+          "RIGHT",
+          "SEARCH e USING INDEX sqlite_autoindex_entries_1 (id=?)",
+          "SEARCH ep USING COVERING INDEX sqlite_autoindex_entry_projects_1 (entry_id=?)",
+          "USE TEMP B-TREE FOR ORDER BY"
+        ]
+      },
+      "hub_edges": {
+        "rows": 51,
+        "baseline": {
+          "n": 31,
+          "p50_ms": 3.4465,
+          "p95_ms": 3.4805,
+          "p99_ms": 3.7843,
+          "max_ms": 3.7843
+        },
+        "candidate": {
+          "n": 31,
+          "p50_ms": 0.2403,
+          "p95_ms": 0.2914,
+          "p99_ms": 0.3164,
+          "max_ms": 0.3164
+        },
+        "baseline_plan": [
+          "CO-ROUTINE graph_links",
+          "COMPOUND QUERY",
+          "LEFT-MOST SUBQUERY",
+          "MULTI-INDEX OR",
+          "INDEX 1",
+          "SEARCH graph_edges USING INDEX graph_edges_from (from_ref=?)",
+          "INDEX 2",
+          "SEARCH graph_edges USING INDEX graph_edges_to (to_ref=?)",
+          "UNION ALL",
+          "SCAN relations",
+          "UNION ALL",
+          "SCAN e",
+          "SEARCH ep USING COVERING INDEX sqlite_autoindex_entry_projects_1 (entry_id=?)",
+          "SCAN graph_links",
+          "USE TEMP B-TREE FOR ORDER BY"
+        ],
+        "candidate_plan": [
+          "MERGE (UNION ALL)",
+          "LEFT",
+          "MULTI-INDEX OR",
+          "INDEX 1",
+          "SEARCH graph_edges USING INDEX graph_edges_from (from_ref=?)",
+          "INDEX 2",
+          "SEARCH graph_edges USING INDEX graph_edges_to (to_ref=?)",
+          "USE TEMP B-TREE FOR ORDER BY",
+          "RIGHT",
+          "SEARCH e USING INDEX sqlite_autoindex_entries_1 (id=?)",
+          "SEARCH ep USING COVERING INDEX sqlite_autoindex_entry_projects_1 (entry_id=?)",
+          "USE TEMP B-TREE FOR ORDER BY"
+        ]
+      },
+      "task_get": {
+        "n": 100,
+        "p50_ms": 0.013,
+        "p95_ms": 0.0147,
+        "p99_ms": 0.0163,
+        "max_ms": 0.0183
+      },
+      "compact_depth2": {
+        "n": 7,
+        "p50_ms": 66.9548,
+        "p95_ms": 68.8845,
+        "p99_ms": 68.8845,
+        "max_ms": 68.8845,
+        "shown_nodes": 11,
+        "shown_edges": 10,
+        "truncated": true
+      },
+      "fixture_fts_exact_term": {
+        "n": 31,
+        "p50_ms": 0.0244,
+        "p95_ms": 0.0336,
+        "p99_ms": 0.0427,
+        "max_ms": 0.0427,
+        "rows": 1
+      }
+    },
+    {
+      "tasks": 100000,
+      "fixture_bytes_before_projection": 100130816,
+      "explicit_edges": 206249,
+      "board": {
+        "rows": 25,
+        "baseline": {
+          "n": 31,
+          "p50_ms": 5.9966,
+          "p95_ms": 6.2797,
+          "p99_ms": 6.5236,
+          "max_ms": 6.5236
+        },
+        "candidate": {
+          "n": 31,
+          "p50_ms": 0.0136,
+          "p95_ms": 0.019,
+          "p99_ms": 0.0237,
+          "max_ms": 0.0237
+        },
+        "baseline_plan": [
+          "SEARCH ep USING COVERING INDEX entry_projects_project (project_id=?)",
+          "SEARCH e USING INDEX sqlite_autoindex_entries_1 (id=?)",
+          "USE TEMP B-TREE FOR ORDER BY"
+        ],
+        "candidate_plan": [
+          "SEARCH board_page USING COVERING INDEX board_order (project_id=? AND work_state=?)"
+        ]
+      },
+      "leaf_edges": {
+        "rows": 5,
+        "baseline": {
+          "n": 31,
+          "p50_ms": 37.1467,
+          "p95_ms": 39.5365,
+          "p99_ms": 39.9821,
+          "max_ms": 39.9821
+        },
+        "candidate": {
+          "n": 31,
+          "p50_ms": 0.0427,
+          "p95_ms": 0.0686,
+          "p99_ms": 0.1383,
+          "max_ms": 0.1383
+        },
+        "baseline_plan": [
+          "CO-ROUTINE graph_links",
+          "COMPOUND QUERY",
+          "LEFT-MOST SUBQUERY",
+          "MULTI-INDEX OR",
+          "INDEX 1",
+          "SEARCH graph_edges USING INDEX graph_edges_from (from_ref=?)",
+          "INDEX 2",
+          "SEARCH graph_edges USING INDEX graph_edges_to (to_ref=?)",
+          "UNION ALL",
+          "SCAN relations",
+          "UNION ALL",
+          "SCAN e",
+          "SEARCH ep USING COVERING INDEX sqlite_autoindex_entry_projects_1 (entry_id=?)",
+          "SCAN graph_links",
+          "USE TEMP B-TREE FOR ORDER BY"
+        ],
+        "candidate_plan": [
+          "MERGE (UNION ALL)",
+          "LEFT",
+          "MULTI-INDEX OR",
+          "INDEX 1",
+          "SEARCH graph_edges USING INDEX graph_edges_from (from_ref=?)",
+          "INDEX 2",
+          "SEARCH graph_edges USING INDEX graph_edges_to (to_ref=?)",
+          "USE TEMP B-TREE FOR ORDER BY",
+          "RIGHT",
+          "SEARCH ep USING COVERING INDEX sqlite_autoindex_entry_projects_1 (entry_id=?)",
+          "SEARCH e USING INDEX sqlite_autoindex_entries_1 (id=?)",
+          "USE TEMP B-TREE FOR ORDER BY"
+        ]
+      },
+      "hub_edges": {
+        "rows": 51,
+        "baseline": {
+          "n": 31,
+          "p50_ms": 45.295,
+          "p95_ms": 47.8788,
+          "p99_ms": 47.979,
+          "max_ms": 47.979
+        },
+        "candidate": {
+          "n": 31,
+          "p50_ms": 6.5476,
+          "p95_ms": 7.3085,
+          "p99_ms": 7.392,
+          "max_ms": 7.392
+        },
+        "baseline_plan": [
+          "CO-ROUTINE graph_links",
+          "COMPOUND QUERY",
+          "LEFT-MOST SUBQUERY",
+          "MULTI-INDEX OR",
+          "INDEX 1",
+          "SEARCH graph_edges USING INDEX graph_edges_from (from_ref=?)",
+          "INDEX 2",
+          "SEARCH graph_edges USING INDEX graph_edges_to (to_ref=?)",
+          "UNION ALL",
+          "SCAN relations",
+          "UNION ALL",
+          "SCAN e",
+          "SEARCH ep USING COVERING INDEX sqlite_autoindex_entry_projects_1 (entry_id=?)",
+          "SCAN graph_links",
+          "USE TEMP B-TREE FOR ORDER BY"
+        ],
+        "candidate_plan": [
+          "MERGE (UNION ALL)",
+          "LEFT",
+          "MULTI-INDEX OR",
+          "INDEX 1",
+          "SEARCH graph_edges USING INDEX graph_edges_from (from_ref=?)",
+          "INDEX 2",
+          "SEARCH graph_edges USING INDEX graph_edges_to (to_ref=?)",
+          "USE TEMP B-TREE FOR ORDER BY",
+          "RIGHT",
+          "SEARCH ep USING COVERING INDEX sqlite_autoindex_entry_projects_1 (entry_id=?)",
+          "SEARCH e USING INDEX sqlite_autoindex_entries_1 (id=?)",
+          "USE TEMP B-TREE FOR ORDER BY"
+        ]
+      },
+      "task_get": {
+        "n": 100,
+        "p50_ms": 0.0126,
+        "p95_ms": 0.0145,
+        "p99_ms": 0.016,
+        "max_ms": 0.0194
+      },
+      "compact_depth2": {
+        "n": 7,
+        "p50_ms": 351.8919,
+        "p95_ms": 358.9867,
+        "p99_ms": 358.9867,
+        "max_ms": 358.9867,
+        "shown_nodes": 11,
+        "shown_edges": 10,
+        "truncated": true
+      },
+      "fixture_fts_exact_term": {
+        "n": 31,
+        "p50_ms": 0.085,
+        "p95_ms": 0.1058,
+        "p99_ms": 0.1111,
+        "max_ms": 0.1111,
+        "rows": 7
+      }
+    }
+  ],
+  "writes": [
+    {
+      "writers": 1,
+      "rounds": 40,
+      "held_ms": 0,
+      "writer_synchronous": [
+        1
+      ],
+      "commits_per_second_in_bursts": 4207.2,
+      "same_project": true,
+      "requested_full": false,
+      "busy": 0,
+      "lock_wait": {
+        "n": 40,
+        "p50_ms": 0.0037,
+        "p95_ms": 0.0048,
+        "p99_ms": 0.0443,
+        "max_ms": 0.0443
+      },
+      "committed": {
+        "n": 40,
+        "p50_ms": 0.149,
+        "p95_ms": 0.308,
+        "p99_ms": 1.9254,
+        "max_ms": 1.9254
+      },
+      "concurrent_map": null
+    },
+    {
+      "writers": 4,
+      "rounds": 40,
+      "held_ms": 0,
+      "writer_synchronous": [
+        1
+      ],
+      "commits_per_second_in_bursts": 519.6,
+      "same_project": true,
+      "requested_full": false,
+      "busy": 0,
+      "lock_wait": {
+        "n": 160,
+        "p50_ms": 0.5376,
+        "p95_ms": 4.015,
+        "p99_ms": 5.6349,
+        "max_ms": 5.6494
+      },
+      "committed": {
+        "n": 160,
+        "p50_ms": 1.6805,
+        "p95_ms": 4.2595,
+        "p99_ms": 6.1599,
+        "max_ms": 6.4618
+      },
+      "concurrent_map": null
+    },
+    {
+      "writers": 16,
+      "rounds": 40,
+      "held_ms": 0,
+      "writer_synchronous": [
+        1
+      ],
+      "commits_per_second_in_bursts": 416.2,
+      "same_project": true,
+      "requested_full": false,
+      "busy": 0,
+      "lock_wait": {
+        "n": 640,
+        "p50_ms": 4.154,
+        "p95_ms": 22.4761,
+        "p99_ms": 24.6688,
+        "max_ms": 43.0126
+      },
+      "committed": {
+        "n": 640,
+        "p50_ms": 4.4686,
+        "p95_ms": 22.8733,
+        "p99_ms": 25.8475,
+        "max_ms": 43.3212
+      },
+      "concurrent_map": null
+    },
+    {
+      "writers": 16,
+      "rounds": 40,
+      "held_ms": 0,
+      "writer_synchronous": [
+        1
+      ],
+      "commits_per_second_in_bursts": 421.5,
+      "same_project": false,
+      "requested_full": false,
+      "busy": 0,
+      "lock_wait": {
+        "n": 640,
+        "p50_ms": 4.116,
+        "p95_ms": 22.603,
+        "p99_ms": 38.8792,
+        "max_ms": 41.5084
+      },
+      "committed": {
+        "n": 640,
+        "p50_ms": 4.3895,
+        "p95_ms": 23.2954,
+        "p99_ms": 39.2043,
+        "max_ms": 41.7892
+      },
+      "concurrent_map": null
+    },
+    {
+      "writers": 16,
+      "rounds": 40,
+      "held_ms": 0,
+      "writer_synchronous": [
+        1
+      ],
+      "commits_per_second_in_bursts": 379.5,
+      "same_project": true,
+      "requested_full": false,
+      "busy": 0,
+      "lock_wait": {
+        "n": 640,
+        "p50_ms": 4.6234,
+        "p95_ms": 23.5168,
+        "p99_ms": 39.4323,
+        "max_ms": 42.683
+      },
+      "committed": {
+        "n": 640,
+        "p50_ms": 5.0167,
+        "p95_ms": 24.0438,
+        "p99_ms": 40.2536,
+        "max_ms": 43.7057
+      },
+      "concurrent_map": {
+        "n": 121,
+        "p50_ms": 11.1282,
+        "p95_ms": 11.6402,
+        "p99_ms": 12.3467,
+        "max_ms": 12.8346
+      }
+    },
+    {
+      "writers": 32,
+      "rounds": 20,
+      "held_ms": 0,
+      "writer_synchronous": [
+        1
+      ],
+      "commits_per_second_in_bursts": 275.2,
+      "same_project": true,
+      "requested_full": false,
+      "busy": 0,
+      "lock_wait": {
+        "n": 640,
+        "p50_ms": 13.1406,
+        "p95_ms": 66.3192,
+        "p99_ms": 98.9322,
+        "max_ms": 130.0054
+      },
+      "committed": {
+        "n": 640,
+        "p50_ms": 13.6538,
+        "p95_ms": 68.2151,
+        "p99_ms": 99.7366,
+        "max_ms": 130.7469
+      },
+      "concurrent_map": null
+    },
+    {
+      "writers": 16,
+      "rounds": 12,
+      "held_ms": 10,
+      "writer_synchronous": [
+        1
+      ],
+      "commits_per_second_in_bursts": 63.7,
+      "same_project": true,
+      "requested_full": false,
+      "busy": 0,
+      "lock_wait": {
+        "n": 192,
+        "p50_ms": 97.2689,
+        "p95_ms": 189.8698,
+        "p99_ms": 204.7994,
+        "max_ms": 205.4762
+      },
+      "committed": {
+        "n": 192,
+        "p50_ms": 109.6105,
+        "p95_ms": 202.6831,
+        "p99_ms": 220.1408,
+        "max_ms": 221.479
+      },
+      "concurrent_map": null
+    },
+    {
+      "writers": 16,
+      "rounds": 40,
+      "held_ms": 0,
+      "writer_synchronous": [
+        2
+      ],
+      "commits_per_second_in_bursts": 450.5,
+      "same_project": true,
+      "requested_full": true,
+      "busy": 0,
+      "lock_wait": {
+        "n": 640,
+        "p50_ms": 4.2215,
+        "p95_ms": 22.631,
+        "p99_ms": 26.9088,
+        "max_ms": 45.6427
+      },
+      "committed": {
+        "n": 640,
+        "p50_ms": 4.597,
+        "p95_ms": 23.5085,
+        "p99_ms": 27.2588,
+        "max_ms": 46.0078
+      },
+      "concurrent_map": null
+    }
+  ],
+  "runtime_sha256": {
+    "richi.memory": "cba2465bbb6fc53227fe9cc41037de9d81b7268a89ff027a7a3308055ab7debf",
+    "richi.graph": "926d3e682c77de9ef81ad872ae1872af3ef1cd5d4625c3a6d473b034850d8e4f"
+  },
+  "pragmas": {
+    "journal_mode": "wal",
+    "synchronous": 1,
+    "busy_timeout": 10000,
+    "page_size": 4096,
+    "wal_autocheckpoint": 1000
+  },
+  "sqlite_source_id": "2023-10-10 13:08:14 1b37c146ee9ebb7acd0160c0ab1fd11017a419fa8a3187386ed8cb32b709aapl",
+  "fresh_cli": [
+    {
+      "n": 8,
+      "p50_ms": 397.4848,
+      "p95_ms": 420.8182,
+      "p99_ms": 420.8182,
+      "max_ms": 420.8182,
+      "writers": 1,
+      "rounds": 8
+    },
+    {
+      "n": 128,
+      "p50_ms": 847.3892,
+      "p95_ms": 1064.273,
+      "p99_ms": 1083.4697,
+      "max_ms": 1174.2242,
+      "writers": 16,
+      "rounds": 8
+    }
+  ],
+  "correctness": {
+    "stale_version_race": 7,
+    "accepted": 1,
+    "rolled_back_task_edge_history": true
+  },
+  "wal_reader": {
+    "writes": 96,
+    "wal_bytes_pinned": 6373672,
+    "passive_checkpoint": [
+      0,
+      1547,
+      0
+    ],
+    "checkpoint_after_reader": [
+      0,
+      0,
+      0
+    ],
+    "wal_bytes_after": 0
+  },
+  "worker_exit": {
+    "exit_before_commit": "absent",
+    "exit_after_commit": "task_and_edge_once",
+    "entry_only_retry_after_lost_reply": "replayed"
+  }
+}

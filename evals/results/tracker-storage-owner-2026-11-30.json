@@ -1,0 +1,266 @@
+{
+  "python": "3.15.2",
+  "sqlite": "3.54.1",
+  "machine": "arm64",
+  "os": "Darwin",
+  "reads": [],
+  "writes": [],
+  "runtime_sha256": {
+    "richi.memory": "cba2465bbb6fc53227fe9cc41037de9d81b7268a89ff027a7a3308055ab7debf",
+    "richi.graph": "926d3e682c77de9ef81ad872ae1872af3ef1cd5d4625c3a6d473b034850d8e4f"
+  },
+  "owner_comparison": [
+    {
+      "kind": "direct",
+      "metrics": {
+        "writers": 1,
+        "rounds": 40,
+        "held_ms": 0,
+        "writer_synchronous": [
+          2
+        ],
+        "commits_per_second_in_bursts": 3598.7,
+        "same_project": true,
+        "requested_full": true,
+        "busy": 0,
+        "lock_wait": {
+          "n": 40,
+          "p50_ms": 0.0021,
+          "p95_ms": 0.0042,
+          "p99_ms": 0.008,
+          "max_ms": 0.008
+        },
+        "committed": {
+          "n": 40,
+          "p50_ms": 0.2155,
+          "p95_ms": 0.3362,
+          "p99_ms": 0.9842,
+          "max_ms": 0.9842
+        },
+        "concurrent_map": null
+      }
+    },
+    {
+      "kind": "owner",
+      "metrics": {
+        "n": 40,
+        "p50_ms": 0.2434,
+        "p95_ms": 0.3742,
+        "p99_ms": 1.6492,
+        "max_ms": 1.6492,
+        "writers": 1,
+        "rounds": 40
+      }
+    },
+    {
+      "kind": "owner",
+      "metrics": {
+        "n": 40,
+        "p50_ms": 0.2278,
+        "p95_ms": 0.4537,
+        "p99_ms": 1.0278,
+        "max_ms": 1.0278,
+        "writers": 1,
+        "rounds": 40
+      }
+    },
+    {
+      "kind": "direct",
+      "metrics": {
+        "writers": 1,
+        "rounds": 40,
+        "held_ms": 0,
+        "writer_synchronous": [
+          2
+        ],
+        "commits_per_second_in_bursts": 3575.3,
+        "same_project": true,
+        "requested_full": true,
+        "busy": 0,
+        "lock_wait": {
+          "n": 40,
+          "p50_ms": 0.0018,
+          "p95_ms": 0.0038,
+          "p99_ms": 0.009,
+          "max_ms": 0.009
+        },
+        "committed": {
+          "n": 40,
+          "p50_ms": 0.2342,
+          "p95_ms": 0.3653,
+          "p99_ms": 0.963,
+          "max_ms": 0.963
+        },
+        "concurrent_map": null
+      }
+    },
+    {
+      "kind": "direct",
+      "metrics": {
+        "writers": 16,
+        "rounds": 40,
+        "held_ms": 0,
+        "writer_synchronous": [
+          2
+        ],
+        "commits_per_second_in_bursts": 136.7,
+        "same_project": true,
+        "requested_full": true,
+        "busy": 0,
+        "lock_wait": {
+          "n": 640,
+          "p50_ms": 36.7981,
+          "p95_ms": 94.1443,
+          "p99_ms": 121.088,
+          "max_ms": 149.7132
+        },
+        "committed": {
+          "n": 640,
+          "p50_ms": 37.174,
+          "p95_ms": 94.4964,
+          "p99_ms": 121.4402,
+          "max_ms": 150.1156
+        },
+        "concurrent_map": null
+      }
+    },
+    {
+      "kind": "owner",
+      "metrics": {
+        "n": 640,
+        "p50_ms": 1.9484,
+        "p95_ms": 3.5814,
+        "p99_ms": 4.5392,
+        "max_ms": 5.8623,
+        "writers": 16,
+        "rounds": 40
+      }
+    },
+    {
+      "kind": "owner",
+      "metrics": {
+        "n": 640,
+        "p50_ms": 2.047,
+        "p95_ms": 3.6992,
+        "p99_ms": 4.09,
+        "max_ms": 4.8606,
+        "writers": 16,
+        "rounds": 40
+      }
+    },
+    {
+      "kind": "direct",
+      "metrics": {
+        "writers": 16,
+        "rounds": 40,
+        "held_ms": 0,
+        "writer_synchronous": [
+          2
+        ],
+        "commits_per_second_in_bursts": 144.4,
+        "same_project": true,
+        "requested_full": true,
+        "busy": 0,
+        "lock_wait": {
+          "n": 640,
+          "p50_ms": 35.8753,
+          "p95_ms": 91.7793,
+          "p99_ms": 122.338,
+          "max_ms": 203.1939
+        },
+        "committed": {
+          "n": 640,
+          "p50_ms": 36.2812,
+          "p95_ms": 92.2385,
+          "p99_ms": 122.7134,
+          "max_ms": 203.5961
+        },
+        "concurrent_map": null
+      }
+    },
+    {
+      "kind": "direct",
+      "metrics": {
+        "writers": 32,
+        "rounds": 40,
+        "held_ms": 0,
+        "writer_synchronous": [
+          2
+        ],
+        "commits_per_second_in_bursts": 146.8,
+        "same_project": true,
+        "requested_full": true,
+        "busy": 0,
+        "lock_wait": {
+          "n": 1280,
+          "p50_ms": 57.6357,
+          "p95_ms": 150.6967,
+          "p99_ms": 253.0882,
+          "max_ms": 563.0474
+        },
+        "committed": {
+          "n": 1280,
+          "p50_ms": 58.0236,
+          "p95_ms": 151.0974,
+          "p99_ms": 253.7512,
+          "max_ms": 564.2394
+        },
+        "concurrent_map": null
+      }
+    },
+    {
+      "kind": "owner",
+      "metrics": {
+        "n": 1280,
+        "p50_ms": 3.9362,
+        "p95_ms": 7.5586,
+        "p99_ms": 9.5035,
+        "max_ms": 10.6021,
+        "writers": 32,
+        "rounds": 40
+      }
+    },
+    {
+      "kind": "owner",
+      "metrics": {
+        "n": 1280,
+        "p50_ms": 3.9313,
+        "p95_ms": 7.5926,
+        "p99_ms": 8.9665,
+        "max_ms": 14.161,
+        "writers": 32,
+        "rounds": 40
+      }
+    },
+    {
+      "kind": "direct",
+      "metrics": {
+        "writers": 32,
+        "rounds": 40,
+        "held_ms": 0,
+        "writer_synchronous": [
+          2
+        ],
+        "commits_per_second_in_bursts": 175.2,
+        "same_project": true,
+        "requested_full": true,
+        "busy": 0,
+        "lock_wait": {
+          "n": 1280,
+          "p50_ms": 42.9816,
+          "p95_ms": 142.6253,
+          "p99_ms": 200.0191,
+          "max_ms": 280.5904
+        },
+        "committed": {
+          "n": 1280,
+          "p50_ms": 43.4514,
+          "p95_ms": 142.9711,
+          "p99_ms": 200.4907,
+          "max_ms": 281.0583
+        },
+        "concurrent_map": null
+      }
+    }
+  ]
+}

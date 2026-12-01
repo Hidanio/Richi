@@ -12,9 +12,11 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest.mock import patch
 
-from richi import memory, serve
+from richi import map_preflight, memory, serve
 import richi_launcher
+from richi_launcher.config import ConfigError
 from richi_launcher.runtime import current_runtime, describe_runtime
 
 from cli_environment import cli_environment, free_port, isolate_cli
@@ -56,6 +58,36 @@ class MapDevelopmentTests(unittest.TestCase):
     def isolated_command(installed):
         runner = "import sys;sys.path.insert(0,sys.argv[1]);from richi_launcher.cli import main;sys.exit(main(sys.argv[2:]))"
         return [sys.executable, "-I", "-B", "-c", runner, str(installed)]
+
+    def test_current_dev_preflight_works_with_an_older_launcher_and_checks_the_store(self):
+        with tempfile.TemporaryDirectory(prefix="richi-map-dev-preflight-") as temporary:
+            root = Path(temporary)
+            isolate_cli(self, root)
+            _installed, checkout, package = self.copied_installation(root)
+            target = describe_runtime(package, "dev", checkout)
+            database = root / "store.sqlite3"
+            with closing(memory.connect(database, create=True)) as conn:
+                memory.initialize(conn, database)
+                self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], memory.SCHEMA)
+            with patch.object(map_preflight, "launcher_preflight", side_effect=ConfigError("Legacy schema check")) as legacy:
+                self.assertTrue(map_preflight.preflight(target, database))
+                from richi import artifact_workspace
+                from richi_launcher.config import resolve_settings
+                with artifact_workspace.operation_lock(resolve_settings(db=str(database)), exclusive=True, create=True):
+                    with self.assertRaisesRegex(ConfigError, "workspace is busy"):
+                        map_preflight.preflight(target, database)
+                with closing(memory.connect(database)) as conn:
+                    conn.execute("PRAGMA user_version=99")
+                with self.assertRaisesRegex(ConfigError, "Unsupported schema version 99"):
+                    map_preflight.preflight(target, database)
+                with closing(memory.connect(database, readonly=True)) as conn:
+                    self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 99)
+                legacy.assert_not_called()
+                # A checkout that predates the worker still asks its own launcher.
+                (package / "map_preflight.py").unlink()
+                with self.assertRaisesRegex(ConfigError, "Legacy schema check"):
+                    map_preflight.preflight(target, database)
+                legacy.assert_called_once_with(target, database, config_file=None)
 
     def test_graph_worker_uses_pinned_runtime_when_config_selects_another(self):
         with tempfile.TemporaryDirectory(prefix="richi-map-pinned-") as temporary:

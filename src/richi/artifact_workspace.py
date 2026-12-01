@@ -212,13 +212,13 @@ def operation_lock(settings, *, exclusive=False, create=False, inventory=False):
         os.close(fd)
 
 
-def _discard_uncommitted_reservation(conn, path, key, reservation):
+def _discard_uncommitted_reservation(conn, path, key, reservation, target_schema):
     # A schema commit can succeed even when its caller receives an exception.
     # In that case the saved UUID is needed to finish activation on a retry.
     if conn.in_transaction:
         return
     version = conn.execute("PRAGMA user_version").fetchone()[0]
-    if version not in (0, 1, 2, 3) or (version and metadata(conn, "artifact_store_uuid") is not None):
+    if version not in range(target_schema) or (version and metadata(conn, "artifact_store_uuid") is not None):
         return
     with private_files.locked(path):
         records = registry()
@@ -230,12 +230,14 @@ def _discard_uncommitted_reservation(conn, path, key, reservation):
 def provision(settings, conn, action, api):
     """Reserve before the schema commit, then activate the same identity."""
     version = conn.execute("PRAGMA user_version").fetchone()[0]
-    if version not in {0, 1, 2, 3, 4}:
+    if version != 0 and version not in api.SUPPORTED_VERSIONS:
         raise ArtifactError("migration_required", "Cannot migrate unknown schema version: " + str(version))
     if action == "init":
         api.check_initializable(conn)
     stored = metadata(conn, "artifact_store_uuid") if version else None
-    restoring_legacy = action == "migrate" and 1 <= version <= 3 and stored is None
+    restoring_legacy = action == "migrate" and 0 < version < api.SCHEMA and stored is None
+    if version == api.SCHEMA and not stored:
+        raise ArtifactError("workspace_mismatch", "The current database has no artifact store UUID")
     stat = settings.database.stat()
     identity = [stat.st_dev, stat.st_ino]
     path = registry_path()
@@ -286,7 +288,7 @@ def provision(settings, conn, action, api):
         if reservation is not None:
             # Keep the provisioning error if the store or registry is unreadable.
             with contextlib.suppress(Exception):
-                _discard_uncommitted_reservation(conn, path, key, reservation)
+                _discard_uncommitted_reservation(conn, path, key, reservation, api.SCHEMA)
         raise
     with operation_lock(settings, create=True, inventory=True):
         pass

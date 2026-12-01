@@ -14,6 +14,7 @@ import stat
 import tempfile
 
 from . import graph, measurements
+from .memory import SUPPORTED_VERSIONS
 from .output import rendered
 
 
@@ -64,8 +65,8 @@ def _database(conn, db_path):
     if not actual or str(Path(actual).resolve()) != path:
         raise ValueError("Source-watch database path does not match the open connection")
     version = conn.execute("PRAGMA user_version").fetchone()[0]
-    if version not in (1, 2, 3, 4):
-        raise ValueError("Source-watch supports database schemas 1 through 4")
+    if version not in SUPPORTED_VERSIONS:
+        raise ValueError("Unsupported source-watch database schema")
     return path, version
 
 
@@ -186,7 +187,7 @@ LIMIT ?
 ;
 """, (project, MAX_REFS + 1)).fetchall()
     refs.update("entry:" + row[0] for row in entries)
-    if version in (2, 3, 4):
+    if version >= 2:
         # Artifact scope comes from its catalog membership, including when an
         # explicit used_in edge names a different project.
         if graph.has_artifacts(conn):
@@ -234,7 +235,7 @@ def _collect(conn, selection, version, *, require_all):
         records.append({"ref": ref, "sha256": _hash(record)})
         _register_sources(owners, record, ref, evidence_bytes)
     edges = []
-    if version in (2, 3, 4) and requested:
+    if version >= 2 and requested:
         marks = ",".join("?" for _ in requested)
         rows = _rows(conn, f"""
 SELECT
@@ -440,7 +441,7 @@ def _validate_manifest(value):
                   "selection", "records", "edges", "sources", "limits", "notice"))
     if value["format"] != FORMAT or type(value["version"]) is not int or value["version"] != VERSION:
         raise ValueError("Unsupported source-watch manifest format/version")
-    if type(value["database_schema_version"]) is not int or value["database_schema_version"] not in (1, 2, 3, 4):
+    if type(value["database_schema_version"]) is not int or value["database_schema_version"] not in SUPPORTED_VERSIONS:
         raise ValueError("Invalid manifest database schema")
     _text(value["created_at"], "manifest timestamp", 100)
     _text(value["notice"], "manifest notice", 1000)

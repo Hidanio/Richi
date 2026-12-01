@@ -245,6 +245,25 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
 .index-feedback{color:var(--ink);margin:10px 0;overflow-wrap:anywhere}.index-feedback:empty{display:none}
 .index-settings>a{display:inline-block;margin-top:8px}
 </style>
+<style>
+.project-action,.project-group-link{display:inline-flex;align-items:center;min-height:40px;gap:6px;padding:7px 11px;border:1px solid var(--line);border-radius:8px;text-decoration:none;color:var(--accent);background:var(--panel-soft);font-weight:600}.project-action:hover,.project-group-link:hover,.project-action:focus-visible,.project-group-link:focus-visible{background:var(--accent-soft)}
+.project-action.prominent{background:var(--accent-soft);border-color:var(--accent)}.project-links{display:flex;flex-wrap:wrap;gap:7px;margin:14px 0}.project-groups{display:grid;align-content:center;justify-items:center;gap:16px;position:absolute;inset:62px 12px 75px;text-align:center;overflow:auto}.project-groups[hidden]{display:none}.project-groups h2{margin:0}.project-groups .project-links{justify-content:center;margin:0}
+#collapse-project{position:absolute;z-index:2;right:12px;bottom:54px}.project-count{font-size:11px;font-variant-numeric:tabular-nums;color:var(--muted)}.project-groups h2{border:1px solid var(--project);border-radius:10px;padding:10px 20px;background:var(--panel)}.project-groups>.project-links{padding-top:16px;position:relative}.project-groups>.project-links:before{content:"";position:absolute;height:25px;left:50%;top:-12px;border-left:1px solid var(--edge)}.project-groups>.project-links>a{position:relative;z-index:1;background:var(--panel)}
+#canvas.grouped .graph,#canvas.grouped .canvas-bottom,#canvas.grouped #depth-bar{visibility:hidden}.project-related{margin-top:18px}.project-related summary{cursor:pointer;padding:10px 0;color:var(--accent)}.panel-grip{display:none}
+@media(min-width:961px){.main:not(.sidebar-closed):has(>.sidebar:not([hidden])):not(.rules-mode):not(.settings-mode):not(.agents-mode):not(.tools-mode){grid-template-columns:minmax(0,1fr) clamp(360px,var(--card-width,480px),52%)}.sidebar{position:relative}.panel-grip{position:absolute;top:0;bottom:0;left:0;width:10px;cursor:col-resize;touch-action:none;display:block}.panel-grip:after{content:"";position:sticky;top:48%;display:block;background:var(--line);height:45px;width:3px;margin:0 2px;border-radius:4px}.panel-grip:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}}
+.project-section{margin:20px 0}.detail .project-section h3{margin:0;font-size:16px;line-height:1.35;font-weight:650;color:var(--ink);letter-spacing:-.025em;text-transform:none}
+.panel-work{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;margin-top:10px}
+.panel-work-item{display:grid;grid-template-columns:minmax(0,1fr) auto;grid-template-areas:"icon count" "label label";align-items:center;align-content:space-between;gap:10px 4px;min-width:0;min-height:70px;padding:9px 10px;border:1px solid var(--line);border-radius:9px;color:var(--ink);background:var(--panel-soft);text-decoration:none}
+.panel-work-item svg{grid-area:icon;width:17px;height:17px;fill:none;stroke:currentColor;stroke-width:1.65;stroke-linejoin:round;stroke-linecap:round;color:var(--project)}.panel-work-item[data-view=backlog] svg{color:var(--entity)}.panel-work-item[data-view=board] svg{color:var(--record)}
+.work-label{grid-area:label;font-size:13px;font-weight:620;overflow-wrap:anywhere}.panel-work-item .project-count{grid-area:count;align-self:start;line-height:1.1;font-size:17px;letter-spacing:-.035em;font-weight:620;color:var(--ink)}
+.composition-head{display:flex;justify-content:space-between;align-items:baseline;gap:8px;margin-bottom:10px}.composition-total{font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums}
+.panel-meter{display:flex;gap:2px;height:5px;border-radius:5px;overflow:hidden;margin-bottom:6px}.panel-meter[hidden]{display:none}
+.project-section [data-category=materials]{--category-color:var(--project)}.project-section [data-category=concepts]{--category-color:var(--record)}.project-section [data-category=tools]{--category-color:var(--entity)}
+.panel-meter i{flex-basis:0;background:var(--category-color)}
+.composition-row{display:grid;grid-template-columns:8px minmax(0,1fr) auto 7px;gap:10px;align-items:center;min-height:40px;padding:7px 9px;color:var(--ink);border-radius:7px;text-decoration:none;font-size:14px}
+.composition-row:before{content:"";width:7px;height:7px;border-radius:2px;background:var(--category-color)}.composition-row:after{content:"";grid-column:4;width:5px;height:5px;border:solid var(--muted);border-width:1.5px 1.5px 0 0;transform:rotate(45deg)}.composition-row .project-count{grid-column:3;font-size:13px;font-variant-numeric:tabular-nums}
+.composition-row:hover,.panel-work-item:hover{background:var(--accent-soft)}.panel-work-item:hover{border-color:var(--project)}.project-section a:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+</style>
 </head>
 <body>
 <header>
@@ -252,6 +271,8 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
   <div class="header-actions">
     <div class="timestamp" id="updated-at">Данные ещё не загружены</div>
     <button type="button" id="refresh">↻ Обновить</button>
+    <a class="settings-link" href="/tracker">Бэклог</a>
+    <a class="settings-link" href="/board">Доска</a>
     <a class="settings-link" id="settings-link" href="#settings" aria-label="Настройки" title="Настройки" aria-controls="settings-panel">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9.5 3-.5 2a8 8 0 0 0-2 1.2l-2-.6-2 3.5 1.5 1.4a8 8 0 0 0 0 3L3 14.9l2 3.5 2-.6A8 8 0 0 0 9 19l.5 2h5l.5-2a8 8 0 0 0 2-1.2l2 .6 2-3.5-1.5-1.4a8 8 0 0 0 0-3L21 9.1l-2-3.5-2 .6A8 8 0 0 0 15 5l-.5-2z"/><circle cx="12" cy="12" r="3"/></svg>
       <span>Настройки</span>
@@ -276,6 +297,8 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
   <div class="main" id="main">
     <section class="canvas" id="canvas" role="tabpanel" aria-labelledby="map-tab" aria-label="Интерактивная карта знаний">
       <svg class="graph" id="graph" role="group" aria-label="Граф связей. Выберите узел для подробностей; используйте кнопки масштаба или колесо мыши."><defs><pattern id="dots" width="24" height="24" patternUnits="userSpaceOnUse"><circle class="grid-dot" cx="1" cy="1" r=".7"/></pattern><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0L10 5L0 10Z" fill="var(--edge)"/></marker></defs><rect class="graph-bg" width="100%" height="100%"/><rect width="100%" height="100%" fill="url(#dots)"/><g id="viewport"><g id="edges"></g><g id="nodes"></g></g></svg>
+      <button type="button" class="small" id="collapse-project" hidden>Сгруппировать связи</button>
+      <div class="project-groups" id="project-groups" hidden></div>
       <div class="graph-top"><div class="view-info"><div class="view-label" id="view-label">Обзор</div><div class="view-title" id="view-title">Все проекты</div><div class="view-sub" id="view-sub">Выберите проект, чтобы раскрыть знания</div><div class="depth-bar" id="depth-bar" hidden><span>Глубина связей</span><button class="depth-button" data-depth="1" type="button" aria-pressed="true">1</button><button class="depth-button" data-depth="2" type="button" aria-pressed="false">2</button><button class="depth-button" data-depth="3" type="button" aria-pressed="false">3</button></div></div><button class="overview-button" id="reset" type="button">⌂ Все проекты</button></div>
       <button class="open-details" id="open-details" type="button" hidden>Открыть карточку</button>
       <div class="message" id="message"><div class="message-card"><div class="message-icon" id="message-icon">◌</div><div class="message-title" id="message-title">Загружаем карту</div><p class="message-text" id="message-text">Читаем актуальные знания из локальной памяти.</p><button id="message-action" type="button" hidden>Повторить</button></div></div>
@@ -325,7 +348,7 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
         <a href="/guides/search-indexes">Как включить и обновить индексы поиска →</a>
       </div>
     </section>
-    <aside class="sidebar" id="sidebar" aria-label="Карточка выбранного объекта"><div class="sidebar-heading"><span id="detail-label">Как читать карту</span><button class="icon" id="close-details" type="button" title="Свернуть карточку" aria-label="Свернуть карточку">×</button></div><div class="detail" id="detail"></div></aside>
+    <aside class="sidebar" id="sidebar" aria-label="Карточка выбранного объекта"><span id="panel-grip" class="panel-grip" role="separator" tabindex="0" aria-label="Ширина карточки" aria-orientation="vertical" aria-controls="sidebar" aria-valuemin="360" aria-valuemax="640" aria-valuenow="480"></span><div class="sidebar-heading"><span id="detail-label">Как читать карту</span><button class="icon" id="close-details" type="button" title="Свернуть карточку" aria-label="Свернуть карточку">×</button></div><div class="detail" id="detail"></div></aside>
   </div>
   <div class="notice"><span id="data-note">Локальная память · только чтение</span><span id="view-hint">Перетаскивайте карту и узлы · колесо — масштаб</span></div>
 </div></div>
@@ -531,6 +554,101 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
   $('git-controls').addEventListener('submit',event=>{event.preventDefault();requestGit();});
   $('git-worktree').addEventListener('change',()=>{$('git-target').disabled=$('git-worktree').checked;});
 
+  let panelWidth=480,expandedProject='';
+  try{panelWidth=Number(sessionStorage.getItem('richi-project-panel-width'))||480;}catch{}
+  const grip=$('panel-grip');
+  function setPanelWidth(value){
+    panelWidth=Math.max(360,Math.min(640,value));
+    document.documentElement.style.setProperty('--card-width',panelWidth+'px');
+    grip.setAttribute('aria-valuenow',String(panelWidth));
+    try{sessionStorage.setItem('richi-project-panel-width',String(panelWidth));}catch{}
+  }
+  setPanelWidth(panelWidth);
+  grip.onkeydown=e=>{
+    const next={ArrowLeft:panelWidth+16,ArrowRight:panelWidth-16,Home:360,End:640}[e.key];
+    if(next!==undefined){e.preventDefault();setPanelWidth(next);}
+  };
+  grip.onpointerdown=e=>{
+    if(e.button!==0)return;
+    const start=e.clientX,width=$('sidebar').getBoundingClientRect().width;grip.setPointerCapture(e.pointerId);
+    grip.onpointermove=v=>{if(grip.hasPointerCapture(v.pointerId))setPanelWidth(width+start-v.clientX);};
+    grip.onlostpointercapture=()=>{grip.onpointermove=null;};
+  };
+  function projectLink(id,view,label,extra={}){
+    const a=make('a','project-action',label);
+    a.href=(view==='board'?'/board':'/project')+'?'+new URLSearchParams({project:id.slice(8),view,...extra});return a;
+  }
+  const projectSummaries=new Map();
+  function projectSummary(id){
+    if(!projectSummaries.has(id)){
+      const q=new URLSearchParams({project:id.slice(8),limit:'1'});
+      const read=fetch('/api/project?'+q,{cache:'no-store'}).then(r=>{
+        if(!r.ok)throw Error();return r.json();
+      }).catch(()=>{projectSummaries.delete(id);return null;});
+      projectSummaries.set(id,read);
+    }
+    return projectSummaries.get(id);
+  }
+  function addProjectCount(link,promise,key,field){
+    promise.then(data=>{
+      const count=data?.[key]?.[field];
+      if(typeof count==='number')link.append(make('span','project-count',String(count)));
+    });
+    return link;
+  }
+  const projectCategories=[['materials','Материалы'],['concepts','Понятия'],['tools','Инструменты']];
+  function groupLinks(id){
+    const links=make('div','project-links');
+    for(const [category,label] of projectCategories)
+      links.append(addProjectCount(projectLink(id,'knowledge',label,{category}),projectSummary(id),'counts',category));
+    return links;
+  }
+  function projectPanelSections(id){
+    const summary=projectSummary(id),work=make('section','project-section'),workGrid=make('div','panel-work');
+    work.append(make('h3','','Работа проекта'),workGrid);
+    const destinations=[
+      ['todos','To-do','M4 5h16v12l-4 3H4z M8 10h8 M8 14h5'],
+      ['backlog','Бэклог','m3 7 9-4 9 4-9 4z M3 12l9 4 9-4 M3 17l9 4 9-4'],
+      ['board','Доска','M3 4h18v16H3z M9 4v16 M15 4v16']
+    ];
+    for(const [view,label,path] of destinations){
+      const a=projectLink(id,view,label),mark=makeSvg('svg',{viewBox:'0 0 24 24','aria-hidden':'true'});
+      mark.append(makeSvg('path',{d:path}));a.className='panel-work-item';a.dataset.view=view;
+      a.replaceChildren(mark,make('span','work-label',label));
+      workGrid.append(addProjectCount(a,summary,'work',view));
+    }
+    const contents=make('section','project-section'),head=make('div','composition-head');
+    const total=make('span','composition-total'),meter=make('div','panel-meter'),rows=make('div','panel-contents');
+    meter.hidden=true;meter.setAttribute('aria-hidden','true');head.append(make('h3','','Состав проекта'),total);
+    contents.append(head,meter,rows);
+    for(const [category,label] of projectCategories){
+      const a=projectLink(id,'knowledge',label,{category});a.className='composition-row';a.dataset.category=category;
+      rows.append(addProjectCount(a,summary,'counts',category));
+    }
+    summary.then(data=>{
+      if(!data?.counts)return;
+      const n=projectCategories.reduce((sum,[key])=>sum+data.counts[key],0);
+      total.textContent='Всего '+n.toLocaleString('ru');meter.hidden=n===0;
+      for(const [key] of projectCategories){
+        if(!data.counts[key])continue;
+        const segment=make('i');segment.dataset.category=key;segment.style.flexGrow=String(data.counts[key]);meter.append(segment);
+      }
+    });
+    return [work,contents];
+  }
+  function renderProjectGroups(root){
+    const box=$('project-groups');box.replaceChildren();
+    const grouped=Boolean(root&&groupFor(root)==='project'&&expandedProject!==root.id);
+    const collapse=$('collapse-project');collapse.hidden=!root||groupFor(root)!=='project'||grouped;
+    collapse.onclick=()=>{expandedProject='';renderGraph(true);};
+    box.hidden=!grouped;$('canvas').classList.toggle('grouped',grouped);
+    if(grouped){
+      const full=make('button','small','Раскрыть связи на графе');full.type='button';
+      full.onclick=()=>{expandedProject=root.id;renderGraph(true);};
+      box.append(make('h2','',titleFor(root)),groupLinks(root.id),full);
+    }
+    return grouped;
+  }
   function openSidebar(){state.sidebarOpen=true;$('main').classList.remove('sidebar-closed');$('main').classList.toggle('tools-reading',state.mode==='tools');$('open-details').hidden=true;}
   function showIntro(){
     if(state.mode==='encyclopedia'){
@@ -540,11 +658,26 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
       d.append(tips,make('p','detail-note','Краткий текст в списке — начало определения. Для выводов прочитайте полную карточку и источники.'));return;
     }
     $('detail-label').textContent='Как читать карту';const d=$('detail');d.replaceChildren();d.append(make('div','intro-symbol','◉'),make('h2','','Контекст связан между собой'),make('p','','Начните с проекта или найдите задачу, решение и другой объект в строке поиска.'));
-    const tips=make('ul','tips');for(const tip of ['Выберите проект, чтобы раскрыть его записи и связи.','Нажмите на линию — увидите тип связи и её источник.','Глубина 1–3 показывает соседей по сохранённым связям.','Пунктир обозначает гипотезу. Бледные линии связывают запись с её проектом.'])tips.append(make('li','',tip));d.append(tips,make('p','detail-note','Карта отображает записи локальной памяти. Обновляйте данные кнопкой сверху; изменения в базу с этой страницы не записываются.'));
+    const tips=make('ul','tips');for(const tip of ['Выберите проект, чтобы открыть его материалы, понятия и инструменты.','Нажмите на линию — увидите тип связи и её источник.','Глубина 1–3 показывает соседей по сохранённым связям.','Пунктир обозначает гипотезу. Бледные линии связывают запись с её проектом.'])tips.append(make('li','',tip));d.append(tips,make('p','detail-note','Карта отображает записи локальной памяти. Обновляйте данные кнопкой сверху; изменения в базу с этой страницы не записываются.'));
   }
   function renderNodeDetail(node){
     openSidebar();$('detail-label').textContent=kindFor(node)==='concept'?'Определение понятия':'Карточка узла';const d=$('detail');d.replaceChildren();const badges=make('div','badges');addBadge(badges,kindLabel(kindFor(node),true));if(node.knowledge_state)addBadge(badges,stateNames[node.knowledge_state] || node.knowledge_state,node.knowledge_state);if(node.work_state)addBadge(badges,workNames[node.work_state] || node.work_state);d.append(badges,make('h2','',titleFor(node)));
     const actions=make('div','detail-actions');const focus=make('button','small primary',state.mode==='encyclopedia'?'Открыть на карте':state.focus===node.id?'Фокус на этом узле':'Показать связи узла');focus.type='button';focus.disabled=state.mode==='map'&&state.focus===node.id;focus.addEventListener('click',()=>focusNode(node.id));actions.append(focus);if(kindFor(node)==='tool')actions.append(toolButton('Открыть инструмент',()=>{const id=node.id.replace(/^entity:/,'');state.toolId=id;state.toolProject='';setMode('tools',false);openTool(id);},'small'));d.append(actions);
+    if(groupFor(node)==='project'){
+      $('detail-label').textContent='Карточка проекта';
+      const home=projectLink(node.id,'overview','Открыть страницу проекта');home.classList.add('prominent');
+      actions.replaceChildren(home);
+      d.append(...projectPanelSections(node.id));
+    }else if(groupFor(node)==='record'){
+      const params=new URLSearchParams({view:'todos',source:node.id});
+      const projects=list(state.adjacency.get(node.id)).filter(e=>e.origin==='entry_project'&&e.from_ref===node.id);
+      if(projects.length===1)params.set('project',projects[0].to_ref.slice(8));
+      if(kindFor(node)==='task'){
+        const detail=make('a','project-action','Карточка задачи и мысли'),q=new URLSearchParams({view:'tasks',ref:node.id});
+        if(params.has('project'))q.set('project',params.get('project'));detail.href='/tracker?'+q;actions.append(detail);
+      }
+      const capture=make('a','small','To-do из этой записи');capture.href='/tracker?'+params;actions.append(capture);
+    }
     if(kindFor(node)==='concept'){d.append(make('div','scope-list',scopeLabel(node)));}
     if(node.summary)d.append(make('div','summary',node.summary));else d.append(make('p','','Описание пока не добавлено.'));
     addMeta(d,'Идентификатор',node.id);if(node.verified_at)addMeta(d,'Последняя проверка',dateText(node.verified_at));
@@ -552,11 +685,15 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
     const aliases=list(node.aliases);if(aliases.length){addSection(d,'Другие названия');d.append(make('p','',aliases.join(' · ')));}
     if(kindFor(node)==='concept')addAlternativeDefinitions(d,node);
     addSources(d,node.sources,nodeSourceOwner(node));
-    const related=list(state.adjacency.get(node.id));addSection(d,`Связи · ${related.length}`);
+    const related=list(state.adjacency.get(node.id));
+    let target=d;
+    if(groupFor(node)==='project'){
+      target=make('details','project-related');target.append(make('summary','',`Связи в загруженной карте · ${related.length}`));d.append(target);
+    }else addSection(d,`Связи · ${related.length}`);
     if(!related.length)d.append(make('p','detail-empty','Связей в загруженных данных пока нет.'));
     const rows=make('div','related');
     for(const edge of related){const outgoing=edge.from_ref===node.id;const other=state.nodeMap.get(outgoing?edge.to_ref:edge.from_ref);if(!other)continue;const row=make('div','related-row');const btn=make('button','related-node',titleFor(other));btn.type='button';btn.addEventListener('click',()=>state.mode==='encyclopedia'?selectNode(other.id):focusNode(other.id));const relation=make('button','related-edge',(outgoing?'→ ':'← ')+edgeLabel(edge)+(edge.knowledge_state==='hypothesis'?' · гипотеза':''));relation.type='button';relation.title='Открыть основание связи';relation.addEventListener('click',()=>selectEdge(edge.id));row.append(btn,relation);rows.append(row);}
-    d.append(rows);$('sidebar').scrollTop=0;
+    target.append(rows);$('sidebar').scrollTop=0;
   }
   const derivedOrigins = {
     entry_project: {label:'Привязка записи к проекту', summary:'Запись относится к контексту этого проекта.'},
@@ -620,7 +757,9 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
   }
   function renderGraph(fit=false){
     if(!state.loaded)return;
-    const view=computeVisible();state.visibleNodes=view.nodes;state.visibleEdges=view.edges;state.positions=layout(view.nodes,view.distance);
+    const root=state.nodeMap.get(state.focus);
+    const grouped=renderProjectGroups(root);
+    const view=grouped?{nodes:[root],edges:[],distance:new Map([[root.id,0]])}:computeVisible();state.visibleNodes=view.nodes;state.visibleEdges=view.edges;state.positions=layout(view.nodes,view.distance);
     $('nodes').replaceChildren();$('edges').replaceChildren();
     for(const edge of view.edges){const selected=state.selection?.type==='edge'&&state.selection.id===edge.id;const g=makeSvg('g',{class:'edge-group '+(derivedOrigins[edge.origin]?'derived ':'')+(edge.knowledge_state||'')+(selected?' selected':''),'data-id':edge.id,tabindex:'0',role:'button','aria-label':`${titleFor(state.nodeMap.get(edge.from_ref))} — ${edgeLabel(edge)} — ${titleFor(state.nodeMap.get(edge.to_ref))}`});const title=makeSvg('title');title.textContent=edgeLabel(edge)+(edge.description?' · '+edge.description:'');g.append(title,makeSvg('path',{class:'edge-line','marker-end':'url(#arrow)'}),makeSvg('path',{class:'edge-hit'}));if(!state.focus&&view.edges.length<=16){const label=makeSvg('text',{class:'edge-label','text-anchor':'middle'});label.textContent=cut(edgeLabel(edge),25);g.append(label);}g.addEventListener('click',e=>{e.stopPropagation();if(!state.suppressClick)selectEdge(edge.id);});g.addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();selectEdge(edge.id);}});$('edges').append(g);}
     for(const node of view.nodes){const selected=state.selection?.type==='node'&&state.selection.id===node.id;const g=makeSvg('g',{class:'node '+(node.knowledge_state||'')+(selected?' selected':'')+(state.focus===node.id?' focus':''),'data-id':node.id,tabindex:'0',role:'button','aria-label':`${kindLabel(kindFor(node),true)}: ${titleFor(node)}`});const width=nodeWidth(node);const rect=makeSvg('rect',{class:'node-rect',x:-width/2,y:-25,width,height:50,rx:9});const dot=makeSvg('circle',{class:'node-dot',cx:-width/2+13,cy:-5,r:3.5,fill:colorFor(node)});const title=makeSvg('text',{class:'node-title',x:-width/2+23,y:-2});title.textContent=groupFor(node)==='project'?cutMiddle(titleFor(node),26):cut(titleFor(node),21);const kind=makeSvg('text',{class:'node-kind',x:-width/2+13,y:14});const count=list(state.adjacency.get(node.id)).length;kind.textContent=kindLabel(kindFor(node),true)+(count?' · '+count+' связ.':'');const tooltip=makeSvg('title');tooltip.textContent=titleFor(node);g.append(rect,dot,title,kind,tooltip);g.addEventListener('click',e=>{e.stopPropagation();if(state.suppressClick)return;if(!state.focus)focusNode(node.id);else selectNode(node.id);});g.addEventListener('dblclick',e=>{e.stopPropagation();if(!state.suppressClick)focusNode(node.id);});g.addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();if(!state.focus)focusNode(node.id);else selectNode(node.id);}});$('nodes').append(g);}
@@ -633,7 +772,7 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
   function selectNode(id){const node=state.nodeMap.get(id);if(!node)return;state.selection={type:'node',id};updateSelectionClasses();updateConceptSelection();renderNodeDetail(node);announce('Выбран узел: '+titleFor(node));}
   function selectEdge(id){const edge=state.edgeMap.get(id);if(!edge)return;state.selection={type:'edge',id};updateSelectionClasses();renderEdgeDetail(edge);announce('Выбрана связь: '+edgeLabel(edge));}
   function focusNode(id){const node=state.nodeMap.get(id);if(!node)return;if(state.mode!=='map')setMode('map');state.disabledKinds.delete(kindFor(node));state.focus=id;state.selection={type:'node',id};renderFilters();renderProjectOptions();hideSearch();renderNodeDetail(node);renderGraph(true);announce('Показаны связи узла: '+titleFor(node));}
-  function resetView(clearFilters=true){state.focus=null;state.selection=null;state.depth=1;if(clearFilters)state.disabledKinds.clear();$('search').value='';hideSearch();renderProjectOptions();renderFilters();showIntro();renderGraph(true);announce('Обзор всех проектов');}
+  function resetView(clearFilters=true){expandedProject='';state.focus=null;state.selection=null;state.depth=1;if(clearFilters)state.disabledKinds.clear();$('search').value='';hideSearch();renderProjectOptions();renderFilters();showIntro();renderGraph(true);announce('Обзор всех проектов');}
   function applyCamera(){const c=state.camera;$('viewport').setAttribute('transform',`translate(${c.x},${c.y}) scale(${c.k})`);$('zoom-value').textContent=Math.round(c.k*100)+'%';}
   function fitGraph(){
     if(!state.positions.size)return;const width=$('canvas').clientWidth,height=$('canvas').clientHeight;const points=[...state.positions.values()];const minX=Math.min(...points.map(p=>p.x))-98,maxX=Math.max(...points.map(p=>p.x))+98,minY=Math.min(...points.map(p=>p.y))-48,maxY=Math.max(...points.map(p=>p.y))+48;
@@ -841,6 +980,11 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
   }
   function applyToolsLocation(){
     if(location.hash==='#tools'||location.hash.startsWith('#tools?')){const params=new URLSearchParams(location.hash.split('?')[1]||'');state.toolId=params.get('tool')||'';state.toolProject=params.get('project')||'';closeToolRecord();if(state.mode!=='tools')setMode('tools',false);else{renderTools();ensureToolDetail();}}
+    else if(location.hash.startsWith('#map?')){
+      if(state.mode!=='map')setMode('map',false);
+      const id=new URLSearchParams(location.hash.slice(5)).get('project');
+      if(id&&state.loaded&&state.nodeMap.has('project:'+id))focusNode('project:'+id);
+    }
     else if(location.hash==='#rules'){if(state.mode!=='rules')setMode('rules',false);}
     else if(location.hash==='#agents'){if(state.mode!=='agents')setMode('agents',false);}
     else if(location.hash==='#settings'){if(state.mode!=='settings')setMode('settings',false);}
@@ -884,6 +1028,7 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
   }
 
   async function loadGraph(){
+    projectSummaries.clear();
     // «Обновить» answers the note a save left (rulesState.outcome); the save's own reload keeps it.
     rulesState.outcome='';
     loadWorkspace();if(state.mode==='tools'&&(!state.toolsLoading||state.toolsRequestedFlags!==toolsFilterKey()))loadTools();if(state.mode==='rules'){loadRules();loadSkills();}if(state.mode==='agents'){loadAgents();loadRules();}
@@ -892,6 +1037,10 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
     const controller=new AbortController();const timeout=setTimeout(()=>controller.abort(),20000);
     try{const params=new URLSearchParams({include_hypotheses:$('hypotheses').checked?'1':'0',include_superseded:$('superseded').checked?'1':'0'});const response=await fetch('/api/graph?'+params,{cache:'no-store',signal:controller.signal});if(!response.ok)throw new Error('Сервер вернул HTTP '+response.status);const data=await response.json();if(!data||!Array.isArray(data.nodes)||!Array.isArray(data.edges))throw new Error('Неожиданный формат ответа сервера');if(request!==state.request)return;
       state.nodes=data.nodes.filter(n=>n&&typeof n.id==='string');state.nodeMap=new Map(state.nodes.map(n=>[n.id,n]));state.edges=data.edges.filter(e=>e&&typeof e.id==='string'&&state.nodeMap.has(e.from_ref)&&state.nodeMap.has(e.to_ref));state.edgeMap=new Map(state.edges.map(e=>[e.id,e]));state.adjacency=new Map(state.nodes.map(n=>[n.id,[]]));for(const edge of state.edges){state.adjacency.get(edge.from_ref).push(edge);if(edge.to_ref!==edge.from_ref)state.adjacency.get(edge.to_ref).push(edge);}state.kinds=new Set(state.nodes.map(kindFor));state.loaded=true;state.loading=false;state.truncated=Boolean(data.truncated);state.lastError='';if(state.conceptProject&&!state.nodeMap.has(state.conceptProject))state.conceptProject='';
+      if(location.hash.startsWith('#map?')&&!state.focus){
+        const id=new URLSearchParams(location.hash.slice(5)).get('project');
+        if(id&&state.nodeMap.has('project:'+id)){state.focus='project:'+id;state.selection={type:'node',id:state.focus};}
+      }
       if(state.focus&&!state.nodeMap.has(state.focus))state.focus=null;if(state.selection&&!(state.selection.type==='node'?state.nodeMap:state.edgeMap).has(state.selection.id))state.selection=null;
       $('updated-at').textContent='Снимок: '+dateText(data.generated_at);state.dataNote=data.truncated?'Локальная память · только чтение · ответ ограничен, показана часть данных':'Локальная память · только чтение';$('data-note').textContent=state.mode==='rules'?rulesNote():state.mode==='agents'?agentsNote():state.dataNote;renderFilters();renderProjectOptions();renderGraph(true);renderEncyclopedia();if(state.mode==='rules')renderRules();if(state.mode==='agents')renderAgents();if(state.mode==='tools'){renderTools();}else if(state.selection?.type==='node')renderNodeDetail(state.nodeMap.get(state.selection.id));else if(state.selection?.type==='edge')renderEdgeDetail(state.edgeMap.get(state.selection.id));else showIntro();if($('search').value&&state.mode!=='tools')runSearch();announce(`Загружено ${state.nodes.length} узлов и ${state.edges.length} связей`);
     }catch(error){if(request!==state.request)return;state.loading=false;const detail=error.name==='AbortError'?'Сервер не ответил за 20 секунд.':error.message;state.lastError=detail;renderEncyclopedia();if(state.loaded){$('error-banner').textContent='Не удалось обновить: '+detail+' На карте остался предыдущий снимок.';$('error-banner').hidden=false;}else showMessage('Не удалось загрузить карту',detail+' Проверьте, что локальный сервер работает.','retry');announce('Не удалось загрузить карту');}

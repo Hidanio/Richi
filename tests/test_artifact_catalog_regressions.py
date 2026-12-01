@@ -3,6 +3,7 @@
 from contextlib import closing, redirect_stderr, redirect_stdout
 import io
 import json
+from pathlib import Path
 import subprocess
 import unittest
 from unittest.mock import patch
@@ -161,6 +162,68 @@ class CatalogRegressionTests(unittest.TestCase):
             self.assertEqual(store.run_cli(*scope, "link", "bench", "--project", "search")["status"],
                              "existing")
         self.assertEqual(observed, [True, True])
+
+    def test_artifact_draft_migration_preserves_publication_and_adds_tracker(self):
+        store = self.store
+        first = store.publish()
+        uri = first["files"][0]["uri"]
+        second = store.art("put", store.metrics, "--id", "bench", "--base", first["version_uid"],
+                           "--project", "search", "--request-id", "second")
+        # Schema 4 on the artifact branch had the published catalog and neither tracker generation.
+        with closing(memory.connect(store.db)) as conn, memory.transaction(conn):
+            for table in ("tracker_board", "tracker_receipts", "tracker_links", "tracker_items"):
+                conn.execute("DROP TABLE " + table)
+            conn.execute("PRAGMA user_version=4")
+            self.assertTrue(memory.graph.is_artifact_draft(conn))
+            before = list(map(tuple, conn.execute("SELECT * FROM metadata ORDER BY key")))
+        stats = store.run_cli("storage", "stats")
+        self.assertIn("artifact_objects", stats)
+        self.assertNotIn("tracker_items", stats["counts"])
+        store.assertCode("migration_required", store.run_cli, "tracker", "list", "--project", "search")
+
+        result = store.run_cli("migrate")
+        self.assertEqual((result["from_version"], result["schema_version"]), (4, memory.SCHEMA))
+        with closing(memory.connect(Path(result["backup"]), readonly=True)) as old:
+            self.assertTrue(memory.graph.is_artifact_draft(old))
+        with closing(memory.connect(store.db, readonly=True)) as now:
+            self.assertFalse(memory.graph.is_artifact_draft(now))
+            self.assertEqual(list(map(tuple, now.execute("SELECT * FROM metadata ORDER BY key"))), before)
+            self.assertEqual(now.execute("SELECT count(*) FROM tracker_board").fetchone()[0], 0)
+        self.assertEqual(store.run_cli("tracker", "list", "--project", "search")["items"], [])
+        self.assertEqual(store.art("cat", uri)["text"], '{"p95_ms":8.4}')
+        self.assertEqual(store.art("receipt", "second")["version_uri"], second["version_uri"])
+        self.assertEqual(store.run_cli("migrate")["status"], "existing")
+
+    def test_public_tracker_stores_register_artifacts_only_on_explicit_migrate(self):
+        store = self.store
+        from richi import tracker
+
+        for version in (4, 5):
+            with self.subTest(version=version):
+                db = store.root / ("tracker-%s.sqlite3" % version)
+                with closing(memory.connect(db, create=True)) as conn, memory.transaction(conn):
+                    for schema in ("schema.sql", "graph_schema.sql", "tracker_schema.sql"):
+                        ddl = (memory.BASE / schema).read_text().replace(", 'artifact'", "")
+                        memory.execute_script(conn, ddl)
+                    if version == 5:
+                        memory.execute_script(conn, (memory.BASE / "board_schema.sql").read_text())
+                        memory.graph.index_tracker_sources(conn)
+                    conn.execute("INSERT INTO metadata VALUES ('search_backend','scan')")
+                    conn.execute("PRAGMA user_version=" + str(version))
+                    memory.project_put(conn, {"id": "search", "name": "Search"})
+                    add = dict(project="search", text="Measured task", outcome="Record it", request_id="task1")
+                    task = tracker.command(conn, "add", add)
+                stats = store.run_cli("storage", "stats", "--files", db=db)
+                self.assertIn("tracker_items", stats["counts"])
+                self.assertNotIn("artifact_objects", stats)
+                store.assertCode("migration_required", lambda: store.run_cli("artifact", "list", db=db))
+                migrated = store.run_cli("migrate", db=db)
+                self.assertEqual((migrated["from_version"], migrated["schema_version"]), (version, 6))
+                with closing(memory.connect(db)) as conn, memory.transaction(conn):
+                    self.assertEqual(tracker.command(conn, "add", add), task)
+                receipt = store.run_cli("artifact", *self.create_args("first"), "--task", task["task_id"], db=db)
+                scoped = store.run_cli("artifact", "list", "--task", task["task_id"], "--role", "produced", db=db)
+                self.assertEqual([r["matched_version_uri"] for r in scoped["rows"]], [receipt["version_uri"]])
 
     def test_existing_graph_entity_refuses_input_before_installation(self):
         store = self.store
