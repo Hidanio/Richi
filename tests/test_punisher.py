@@ -4,6 +4,7 @@ from argparse import Namespace
 from contextlib import closing
 import json
 from pathlib import Path
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -93,6 +94,36 @@ class PunisherTests(unittest.TestCase):
         self.assertEqual(first["findings"], [])
         self.assertEqual(list(self.conn.iterdump()), before)
         self.assertFalse(first["coverage"]["source_content_checked"])
+
+    def test_map_counts_all_findings_and_signs_only_items_needing_review(self):
+        for index in range(24):
+            self.entry("checked-" + str(index), verified_at=None)
+        first = punisher.map_report(self.conn, memory)
+        group, = first["groups"]
+        self.assertEqual((group["code"], group["count"], len(group["refs"])), ("verification_date_missing", 24, 3))
+        self.assertEqual(first["actionable"], 24)
+        self.entry("idea", knowledge_state="hypothesis", verified_at=None)
+        second = punisher.map_report(self.conn, memory)
+        self.assertEqual(second["signature"], first["signature"])
+        self.assertEqual((second["actionable"], second["info"]), (24, 1))
+        self.entry("another", verified_at=None)
+        self.assertNotEqual(punisher.map_report(self.conn, memory)["signature"], first["signature"])
+
+    def test_map_signature_includes_duplicate_members_beyond_the_cli_sample(self):
+        for index in range(10):
+            self.entry("member-%02d" % index, summary="same")
+        self.entry("member-10", summary="unique")
+        before = punisher.map_report(self.conn, memory)
+        cli_group, = self.findings(self.report(), "exact_content_candidate")
+
+        self.entry("member-09", summary="unique")
+        self.entry("member-10", summary="same")
+        after = punisher.map_report(self.conn, memory)
+        self.assertNotEqual(before["signature"], after["signature"])
+        self.assertEqual(before["groups"], after["groups"])
+        self.assertEqual(self.findings(self.report(), "exact_content_candidate"), [cli_group])
+        self.assertEqual(len(cli_group["refs"]), 8)
+        self.assertEqual(cli_group["details"]["omitted_members"], 2)
 
     def test_age_missing_future_and_invalid_dates_have_different_meaning(self):
         self.entry("old", verified_at="2026-04-04")
@@ -237,7 +268,7 @@ WHERE 1=1
         self.entry("verify-cli", verified_at=None)
         process = subprocess.run(
             [sys.executable, "-m", "richi", "--db", str(self.db), "punisher",
-             "--project", "alpha", "--as-of", "2026-10-01", "--limit", "3", "--max-chars", "2000"],
+             "--project", "alpha", "--as-of", "2026-10-01", "--limit", "3", "--offset", "1", "--max-chars", "2000"],
             capture_output=True, text=True, timeout=20, env=cli_environment(self.db.parent)
         )
         self.assertEqual(process.returncode, 0, process.stderr)
@@ -246,6 +277,9 @@ WHERE 1=1
         self.assertEqual(result["budget"]["output_chars"], len(process.stdout))
         self.assertLessEqual(len(process.stdout), 2000)
         self.assertEqual(result["candidate_count"], 1)
+        self.assertEqual(result["offset"], 1)
+        self.assertEqual(result["findings"], [])
+        self.assertIsNone(result["next_offset"])
 
     def test_foreign_key_integrity_is_database_wide_even_with_project_filter(self):
         self.entry("fine")
@@ -290,6 +324,43 @@ WHERE 1=1
                 self.assertEqual(result["candidate_count"], limited["candidate_count"])
                 self.assertEqual(result["health"]["counts"]["entries"], 18)
 
+    def test_follow_offset_past_limit_and_json_budget_into_a_later_category(self):
+        for index in range(201):
+            self.entry("old-%03d" % index, verified_at="2000-01-01")
+        for index in range(5):
+            self.entry("missing-%d" % index, verified_at=None)
+        first = self.report()
+        self.assertEqual((len(first["findings"]), first["next_offset"]), (200, 200))
+        page = self.report(offset=first["next_offset"], max_chars=2500)
+        self.assertGreater(page["next_offset"], 200)
+        self.assertLess(page["next_offset"], 206)
+        self.assertEqual(page["next_offset"], 200 + len(page["findings"]))
+        last = self.report(offset=page["next_offset"])
+        self.assertIsNone(last["next_offset"])
+        self.assertEqual([item["refs"][0] for item in page["findings"] + last["findings"]],
+                         ["entry:old-200"] + ["entry:missing-%d" % index for index in range(5)])
+        self.assertTrue(last["coverage"]["complete"])
+        beyond = self.report(offset=300)
+        self.assertEqual(beyond["findings"], [])
+        self.assertIsNone(beyond["next_offset"])
+
+    def test_oversized_first_finding_can_be_retried_or_passed(self):
+        for index in range(10):
+            self.entry("member-%d" % index, summary="same", title="x" * 220)
+        self.entry("after-group", verified_at=None)
+        small = self.report(max_chars=2000)
+        self.assertEqual(small["findings"], [])
+        oversized = small["oversized"]
+        self.assertEqual((oversized["offset"], oversized["code"]), (0, "exact_content_candidate"))
+        self.assertEqual(len(oversized["refs"]) + oversized["omitted_refs"], 8)
+        self.assertEqual(small["next_offset"], 1)
+        complete = self.report(offset=oversized["offset"])
+        self.assertEqual(complete["findings"][0]["code"], oversized["code"])
+        self.assertEqual(complete["findings"][0]["details"]["omitted_members"], 2)
+        tail = self.report(offset=small["next_offset"])
+        self.assertEqual(self.refs(tail), {"entry:after-group"})
+        self.assertIsNone(tail["next_offset"])
+
     def test_group_caps_are_visible_and_never_change_candidate_to_singleton(self):
         for index in range(12):
             self.entity("meaning-" + str(index), aliases=["same-name"])
@@ -329,7 +400,8 @@ WHERE 1=1
 
     def test_invalid_args_and_unknown_project_fail_without_changes(self):
         before = list(self.conn.iterdump())
-        for arguments in ({"limit": 0}, {"limit": True}, {"max_chars": 1999}, {"stale_days": 0},
+        for arguments in ({"limit": 0}, {"limit": True}, {"offset": -1}, {"offset": True}, {"offset": 2**63},
+                          {"max_chars": 1999}, {"stale_days": 0},
                           {"as_of": "20261001"}, {"as_of": "2026-02-30"}, {"project": "not-a-project"}):
             with self.subTest(arguments=arguments), self.assertRaises(memory.MemoryError):
                 self.report(**arguments)
@@ -582,6 +654,155 @@ class PunisherWorkspaceTests(unittest.TestCase):
         rejected = fixture.command("-w", "beta", "punisher", chat="alpha", ok=False)
         self.assertEqual(rejected["code"], "chat_workspace_conflict")
         fixture.command("--project-path", repositories["beta"], "punisher", "--project", "shared", chat="alpha", ok=False)
+
+
+@unittest.skipUnless(shutil.which("node"), "Node.js is needed for map notification checks")
+class PunisherNotificationTests(unittest.TestCase):
+    def test_returning_to_settings_reads_latest_and_failed_restart_retains_findings(self):
+        page = (Path(punisher.__file__).parent / "map.html").read_text(encoding="utf-8")
+        behavior = page[page.index("  function reconnectPunisher("):page.index("  const reportGroup=")]
+        script = """
+          const assert = require('node:assert/strict');
+          const scope = {database:'db',workspace:'w'}, storeKey='a'.repeat(64);
+          const old={actionable:1}, fresh={actionable:2};
+          let audit={...scope,storeKey,report:old,interval:86400}, auditTimer, mapStoreChanged=false, acknowledge=0, reconnect=0;
+          const renderPunisher=()=>{}, schedulePunisher=()=>{}, inPunisher=()=>true;
+          const acknowledgeVisibleReport=()=>{acknowledge++;};
+          const location={reload(){reconnect++;}}, state={request:0}, agentsState={folderDraft:''}, modelDraft=false;
+          const dialog={open:false,querySelector:()=>({before:node=>{dialog.notice=node;}}),
+            addEventListener:()=>assert.fail('an inline draft must outlive the modal')};
+          const banner={replaceChildren(){},hidden:true}, $=id=>id==='rule-dialog'?dialog:banner;
+          const docHead=[], submit={}, document={createElement:()=>({}),head:{append:node=>docHead.push(node)},
+            addEventListener(){},querySelectorAll:()=>[submit]};
+          const toolButton=()=>({}), make=()=>({setAttribute(){}});
+          const storeRuleSecret=value=>assert.equal(value,'');
+          const requests=[], replies=[];
+          const readMapData=(path,headers)=>{
+            assert.deepEqual(headers,{'X-Richi-Punisher-Store':storeKey,'X-Richi-Punisher-Interval':'86400'});
+            requests.push(path);
+            return replies.shift()();
+          };
+        """ + behavior + """
+          (async()=>{
+            replies.push(()=>({...scope,error:'failed',report:null,check_after_seconds:300}));
+            await runPunisher('refresh');
+            assert.equal(audit.report,old); assert.ok(audit.error);
+            let release;
+            replies.push(()=>new Promise(resolve=>{release=resolve;}),
+              ()=>({...scope,error:null,report:fresh,check_after_seconds:3400}));
+            const first=runPunisher('cached'); await runPunisher('cached');
+            release({...scope,error:null,report:old,check_after_seconds:3500});
+            await first; await new Promise(resolve=>setImmediate(resolve));
+            assert.equal(audit.report,fresh); assert.equal(acknowledge,2);
+            assert.deepEqual(requests,['/api/punisher?refresh=1','/api/punisher?cached=1','/api/punisher?cached=1']);
+            replies.push(()=>Promise.reject(Object.assign(new Error('store changed'),{status:409})));
+            await runPunisher('refresh');
+            assert.equal(reconnect,1); assert.equal(audit,null); assert.equal(requests.length,4);
+            mapStoreChanged=false; agentsState.folderDraft='~/work/team-skills';
+            reconnectPunisher();
+            assert.equal(reconnect,1); assert.equal(agentsState.folderDraft,'~/work/team-skills');
+            assert.equal(banner.hidden,false); assert.equal(submit.disabled,true);
+            assert.equal(docHead[0].content,"connect-src 'none'");
+            mapStoreChanged=false; dialog.open=true;
+            reconnectPunisher(); assert.ok(dialog.notice); assert.equal(reconnect,1);
+          })().catch(error=>{console.error(error);process.exitCode=1;});
+        """
+        subprocess.run([shutil.which("node"), "-e", script], check=True, timeout=10)
+
+    def test_schedule_and_legacy_opt_out_follow_the_store_across_ports(self):
+        page = (Path(punisher.__file__).parent / "map.html").read_text(encoding="utf-8")
+        behavior = page[page.index("  const maxPunisherInterval="):page.index("  function connectPunisher(")]
+        script = """
+          const assert = require('node:assert/strict');
+          const cookies = new Map(), local = new Map([['auto','off']]);
+          const initial = {enabled:true,storeKey:'store1',checked:0,serverNext:0,retryAt:0,interval:7*86400};
+          let audit = {...initial};
+          const unit = {options:[60,3600,86400,604800].map(value=>({value:String(value)}))};
+          const count = {}, saved = {};
+          const $ = id=>({'punisher-unit':unit,'punisher-count':count,'punisher-saved':saved})[id];
+          const auditPreference = key => local.get(key)??null;
+          const saveAuditPreference = (key,value) => local.set(key,value);
+          const document = {
+            get cookie(){return [...cookies].map(([k,v])=>k+'='+v).join('; ');},
+            set cookie(entry){const [k,v]=entry.split(';')[0].split('='); cookies.set(k,v);}
+          };
+        """ + behavior + """
+          loadPunisherPreferences();
+          assert.equal(audit.enabled,false); // migrate the existing local opt-out
+          assert.equal(cookies.get('richi_punisher_store1'),'off');
+          const checked=Date.now()-1000;
+          saveStorePreference('interval','7200');
+          saveStorePreference('checked',String(checked));
+          local.clear(); audit={...initial}; // another port and a fresh map server
+          loadPunisherPreferences();
+          assert.equal(audit.enabled,false);
+          assert.equal(nextPunisherCheck(),checked+7200000);
+          assert.equal(unit.value,'3600'); assert.equal(count.value,2);
+          saveStorePreference('auto','on');
+          local.set('auto','off'); loadPunisherPreferences();
+          assert.equal(audit.enabled,true); // old origin with a stale local opt-out
+          local.clear(); audit={...initial,storeKey:'other'};
+          loadPunisherPreferences();
+          assert.equal(audit.enabled,true); assert.equal(audit.interval,604800);
+          assert.equal(nextPunisherCheck(),0);
+          Object.defineProperty(document,'cookie',{
+            get(){throw Error('cookies blocked');}, set(){throw Error('cookies blocked');}
+          });
+          local.set('auto','off'); local.set('interval','0'); loadPunisherPreferences();
+          assert.equal(audit.enabled,false); assert.equal(audit.interval,604800);
+          saveStorePreference('interval','86400'); loadPunisherPreferences();
+          assert.equal(audit.interval,86400); // same origin without cookies
+          local.clear(); loadPunisherPreferences(); assert.equal(audit.enabled,false);
+        """
+        subprocess.run([shutil.which("node"), "-e", script], check=True, timeout=10)
+
+    def test_viewed_reports_and_late_tabs_do_not_repeat_notifications(self):
+        page = (Path(punisher.__file__).parent / "map.html").read_text(encoding="utf-8")
+        start = page.index("  function rememberPunisher()")
+        behavior = page[start:page.index("  async function runPunisher(", start)]
+        script = """
+          const assert = require('node:assert/strict');
+          const notice = {}, title = {}, document = {hidden:false};
+          const $ = id => id === 'punisher-notice' ? notice : title;
+          let open = false, writes = 0;
+          const inPunisher = () => open;
+          let stored = null;
+          const saveAuditPreference = (_key,value) => {writes++;stored=JSON.parse(value);};
+          const lastViewedReport = () => stored;
+          const report = {actionable:2, signature:'first', checked_at:'2026-01-01'};
+          const audit = {report, enabled:true};
+        """ + behavior + """
+          updatePunisherNotice();
+          assert.equal(notice.hidden,false);
+          open=true; acknowledgeVisibleReport(); updatePunisherNotice();
+          open=false; updatePunisherNotice();
+          assert.equal(notice.hidden,true);
+          // Viewing an identical but newer result moves the acknowledgement
+          // forward. A delayed tab can no longer publish an older finding.
+          open=true; report.checked_at='2026-01-03'; acknowledgeVisibleReport();
+          assert.equal(stored.at,'2026-01-03'); assert.equal(writes,2);
+          open=false; report.signature='second'; report.checked_at='2026-01-02';
+          audit.seen=null; open=true; acknowledgeVisibleReport(); open=false;
+          updatePunisherNotice(); assert.equal(notice.hidden,true); assert.equal(writes,2);
+          report.checked_at='2026-01-04';
+          updatePunisherNotice();
+          assert.equal(notice.hidden,false);
+          audit.error='unavailable'; updatePunisherNotice();
+          assert.equal(notice.hidden,false); assert.match(title.textContent,/Последняя проверка/);
+          // Another tab has already seen a newer report. This tab can render
+          // its old copy without restoring the previous acknowledgement.
+          audit.seen={signature:'third',at:'2026-01-05'};
+          open=true; acknowledgeVisibleReport(); updatePunisherNotice();
+          open=false; updatePunisherNotice();
+          assert.equal(notice.hidden,true); assert.equal(writes,2);
+          report.checked_at='2026-01-06'; report.actionable=0; updatePunisherNotice();
+          assert.equal(notice.hidden,true);
+          audit.report=null; audit.errorSeen=false; updatePunisherNotice();
+          assert.equal(notice.hidden,false); assert.match(title.textContent,/Проверка недоступна/);
+          open=true; acknowledgeVisibleReport(); open=false; updatePunisherNotice();
+          assert.equal(notice.hidden,true);
+        """
+        subprocess.run([shutil.which("node"), "-e", script], check=True, timeout=10)
 
 
 if __name__ == "__main__":

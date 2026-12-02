@@ -16,6 +16,7 @@ import argparse
 from contextlib import closing
 import hashlib
 import json
+import math
 import os
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -93,7 +94,8 @@ def handoff_supported():
 # default action of that signal would terminate it.
 CAPABILITIES = (["git_source_viewer", "legacy_git_source_viewer", "standalone_runtime",
                  "runtime_selection", "runtime_reload", "workspace_selection", "tool_catalog", "rules_editor",
-                 "agents_editor", "search_index_status", "search_index_build", "project_tracker", "tracker_board", "project_page"]
+                 "agents_editor", "search_index_status", "search_index_build", "project_tracker", "tracker_board",
+                 "project_page", "punisher_report"]
                 + ([maps.HANDOFF_CAPABILITY] if handoff_supported() else []))
 
 
@@ -146,6 +148,9 @@ GIT_OPERATION_TIMEOUT = 25
 GIT_WORKER_TIMEOUT = 30
 GIT_WORKER_OUTPUT_LIMIT = 450000
 GRAPH_WORKER_TIMEOUT = 20
+PUNISHER_INTERVAL = 7 * 24 * 3600
+PUNISHER_MAX_INTERVAL = 365 * 24 * 3600
+PUNISHER_RETRY_INTERVAL = 300
 GRAPH_WORKER_OUTPUT_LIMIT = 32 * 1024 * 1024
 RULES_BODY_LIMIT = 64 * 1024
 RULES_WORKER_TIMEOUT = 20
@@ -547,32 +552,35 @@ def _rules_list_worker(database, workspace):
     return 0
 
 
-def _index_status_worker(database):
-    """Read both optional indexes from one snapshot of the map's store."""
-    from . import memory, search_index, semantic_index
+def _report_worker(operation, database):
+    """Read one snapshot of the selected store in a bounded child process."""
+    from . import memory, punisher, search_index, semantic_index
 
     with closing(memory.connect_workspace(Path(database), readonly=True)) as conn, memory.transaction(conn, write=False):
         memory.backend(conn)
-        report = {"search": search_index.status(conn), "semantic": semantic_index.status(conn)}
+        if operation == "_punisher_report":
+            report = punisher.map_report(conn, memory)
+        else:
+            report = {"search": search_index.status(conn), "semantic": semantic_index.status(conn)}
     print(json.dumps(report))
     return 0
 
 
-def _run_index_status(database, runtime, config_file, workspace, config_required):
+def _run_report(operation, database, runtime, config_file, workspace, config_required):
+    label = "Punisher" if operation == "_punisher_report" else "Search index status"
     try:
         process = subprocess.Popen(
-            runtime_command(runtime, ["_index_status", str(database)], action="serve"),
+            runtime_command(runtime, [operation, str(database)], action="serve"),
             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, pass_fds=lease_fds(),
             env=worker_environment(config_file, workspace, config_required))
-        status, output, _ = _read_worker_output(process, label="Search index status",
-                                                timeout=GRAPH_WORKER_TIMEOUT, maximum=65536)
+        status, output, _ = _read_worker_output(process, label=label, timeout=GRAPH_WORKER_TIMEOUT, maximum=131072)
         if not status:
-            return 200, output
+            return 200, json.loads(output)
     except (TimeoutError, subprocess.TimeoutExpired):
-        return 503, {"error": "Reading index status timed out", "code": "timeout"}
+        return 503, {"error": label + " timed out", "code": "timeout"}
     except (OSError, ValueError):
         pass
-    return 503, {"error": "Could not read index status", "code": "unavailable"}
+    return 503, {"error": label + " unavailable", "code": "unavailable"}
 
 
 def _index_operation(body):
@@ -713,6 +721,13 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
     # A running map may withdraw a capability it can no longer provide.
     capabilities = list(CAPABILITIES) if capabilities is None else capabilities
     export_lock = threading.Lock()
+    punisher_lock = threading.Lock()
+    store_identity = json.dumps([workspace, str(database)], ensure_ascii=True, separators=(",", ":"))
+    punisher_store_key = hashlib.sha256(store_identity.encode("ascii")).hexdigest()
+    last_punisher_report = None
+    punisher_error = None
+    punisher_finished = None
+    punisher_attempts = 0
     tools_lock = threading.Lock()
     index_lock = threading.Lock()
     build_lock = threading.Lock()
@@ -800,6 +815,49 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
                 return False
             return self.headers.get("Sec-Fetch-Site") != "cross-site"
 
+        def punisher_report(self, query):
+            nonlocal last_punisher_report, punisher_error, punisher_finished, punisher_attempts
+            expected_store = self.headers.get("X-Richi-Punisher-Store")
+            if expected_store is not None and expected_store != punisher_store_key:
+                return self.send_data(409, {"error": "The map now serves a different store", "code": "store_changed"})
+            if query not in ("", "refresh=1", "cached=1"):
+                return self.send_data(400, {"error": "Unknown Punisher option"})
+            interval = PUNISHER_INTERVAL
+            raw_interval = self.headers.get("X-Richi-Punisher-Interval")
+            if raw_interval is not None:
+                interval = int(raw_interval) if re.fullmatch(r"[0-9]{1,8}", raw_interval) else 0
+                if not 60 <= interval <= PUNISHER_MAX_INTERVAL:
+                    return self.send_data(400, {"error": f"Punisher interval must be between 60 and {PUNISHER_MAX_INTERVAL} seconds"})
+            # Calendar intervals include time spent asleep. Requests already waiting
+            # when a scan finishes share its result, even if the system clock changes.
+            previous_attempts = punisher_attempts
+            requested = time.time()
+            if not punisher_lock.acquire(timeout=GRAPH_WORKER_TIMEOUT + 1):
+                return self.send_data(503, {"error": "Punisher is busy", "code": "busy"})
+            try:
+                cooldown = PUNISHER_RETRY_INTERVAL if punisher_error else interval
+                due = punisher_finished is None or requested >= punisher_finished + cooldown
+                if query != "cached=1" and previous_attempts == punisher_attempts and (due or query == "refresh=1"):
+                    status, payload = _run_report("_punisher_report", database, runtime, config_file,
+                                                  workspace, config_required)
+                    if status == 200:
+                        last_punisher_report = payload
+                        punisher_error = None
+                    else:
+                        punisher_error = payload["error"]
+                    punisher_finished = time.time()
+                    punisher_attempts += 1
+                remaining = 0
+                if punisher_finished is not None:
+                    cooldown = PUNISHER_RETRY_INTERVAL if punisher_error else interval
+                    remaining = max(0, math.ceil(punisher_finished + cooldown - time.time()))
+                answer = {"report": last_punisher_report, "error": punisher_error,
+                          "database": str(database), "workspace": workspace,
+                          "check_after_seconds": remaining}
+            finally:
+                punisher_lock.release()
+            return self.send_data(200, answer)
+
         def do_GET(self):
             return self.answer(self.get)
 
@@ -826,6 +884,8 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
                 return self.tracker_request(query=url.query, card=True)
             if url.path == "/api/tracker/board":
                 return self.tracker_request(query=url.query, board=True)
+            if url.path == "/api/punisher":
+                return self.punisher_report(url.query)
             if url.path == "/favicon.ico":
                 return self.send_data(204, b"", "image/x-icon")
             if url.path == "/guides/search-indexes" and not url.query:
@@ -844,9 +904,9 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
                 if not index_lock.acquire(blocking=False):
                     return self.send_data(503, {"error": "Index status is being read", "code": "busy"})
                 try:
-                    status, payload = _run_index_status(database, runtime, config_file, workspace, config_required)
+                    status, payload = _run_report("_index_status", database, runtime, config_file, workspace,
+                                                  config_required)
                     if status == 200:
-                        payload = json.loads(payload)
                         with build_lock:
                             payload.update(editing=editing, build=build.copy() if editing else None)
                     return self.send_data(status, payload)
@@ -860,6 +920,7 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
                 return
             if url.path == "/api/health" and not url.query:
                 return self.send_data(200, {"application": "project-memory-map", "database": str(database),
+                                            "punisher_store_key": punisher_store_key,
                                             "api_version": API_VERSION, "capabilities": list(capabilities),
                                             "runtime": runtime.as_dict(), "workspace": workspace, "pid": os.getpid(),
                                             "launcher": str(LAUNCHER_ROOT),
@@ -1665,8 +1726,8 @@ def main(argv=None):
     try:
         if argv and argv[0] == "_preflight" and len(argv) == 2:
             return check_database(argv[1])
-        if argv and argv[0] == "_index_status" and len(argv) == 2:
-            return _index_status_worker(argv[1])
+        if argv and argv[0] in ("_index_status", "_punisher_report") and len(argv) == 2:
+            return _report_worker(argv[0], argv[1])
         if argv and argv[0] == "_rules_list" and len(argv) == 3:
             return _rules_list_worker(argv[1], argv[2] or None)
         return _main(argv) or 0

@@ -32,7 +32,9 @@ verification or long summaries are prompts to inspect, not proven defects.
 history, poor quality or a need to split. For exact finding contracts and scan
 caps see [DIAGNOSTICS.md](DIAGNOSTICS.md#кандидаты-для-ручного-обслуживания).
 
-Check `coverage.complete`, `truncated`, `budget`, omitted findings and graph
+Before editing, pass each `next_offset` to `punisher --offset` until it is null.
+Use the first page's `as_of` date with `--as-of` throughout and keep the same scope.
+Review any `oversized` finding separately. Check `coverage.complete`, `truncated`, `budget`, omitted findings and graph
 limits before claiming coverage. Work in small groups; read full candidate
 payloads and relevant incident links via [NEIGHBORS.md](NEIGHBORS.md). A bounded
 report does not prove no other candidates exist. For full-scope review, narrow

@@ -1,5 +1,7 @@
 """Explicit configuration must survive both detached map and graph workers."""
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, redirect_stdout
+import hashlib
 import http.client
 import html
 import io
@@ -110,12 +112,29 @@ class MapConfigTests(unittest.TestCase):
                     health = json.loads(health_response.read())
                     self.assertEqual(health_response.status, 200, health)
                     self.assertEqual(health["database"], str(database))
+                    identity = json.dumps([health["workspace"], str(database)], separators=(",", ":"))
+                    self.assertEqual(health["punisher_store_key"], hashlib.sha256(identity.encode("ascii")).hexdigest())
                     self.assertIn("standalone_runtime", health["capabilities"])
                     connection.request("GET", "/api/graph")
                     graph_response = connection.getresponse()
                     graph = json.loads(graph_response.read())
                     self.assertEqual(graph_response.status, 200, graph)
                     self.assertEqual([node["id"] for node in graph["nodes"]], ["project:demo"])
+                    def audit(query=""):
+                        connection.request("GET", "/api/punisher" + query,
+                                           headers={"X-Richi-Punisher-Store": health["punisher_store_key"]})
+                        response = connection.getresponse()
+                        data = json.loads(response.read())
+                        self.assertEqual(response.status, 200, data)
+                        self.assertEqual(data["database"], str(database))
+                        self.assertIsNone(data["error"])
+                        return data["report"]
+
+                    self.assertIsNone(audit("?cached=1"))
+                    first = audit()
+                    self.assertEqual(first["actionable"], 0)
+                    self.assertEqual(audit(), first)
+                    self.assertNotEqual(audit("?refresh=1")["checked_at"], first["checked_at"])
                     for expected in ("absent", "ready"):
                         connection.request("GET", "/api/search-indexes")
                         response = connection.getresponse()
@@ -139,6 +158,127 @@ class MapConfigTests(unittest.TestCase):
             finally:
                 if started is not None:
                     stop_test_map(started, database)
+
+
+class PunisherCacheTests(unittest.TestCase):
+    def setUp(self):
+        self.handler = serve.handler_for("/synthetic-punisher-cache.sqlite3", store=[], runtime=mock.Mock())
+
+    def request(self, query="", headers=None, expected_status=200):
+        page = object.__new__(self.handler)
+        page.headers = headers or {}
+        page.send_data = lambda status, data: (status, data)
+        status, data = page.punisher_report(query)
+        self.assertEqual(status, expected_status, data)
+        return data
+
+    def test_tab_from_previous_store_cannot_start_or_read_a_scan(self):
+        previous_handler = serve.handler_for("/synthetic-previous.sqlite3", store=[], runtime=mock.Mock())
+        page = object.__new__(previous_handler)
+        page.allowed_origin = lambda: True
+        page.path = "/api/health"
+        page.send_data = lambda status, data: data
+        previous_key = page.get()["punisher_store_key"]
+        with mock.patch.object(serve, "_run_report") as worker:
+            for query in ("", "refresh=1", "cached=1"):
+                with self.subTest(query=query):
+                    data = self.request(query, {"X-Richi-Punisher-Store": previous_key}, expected_status=409)
+                    self.assertEqual(data["code"], "store_changed")
+                    self.assertNotIn("report", data)
+            worker.assert_not_called()
+
+    def test_waiting_refresh_shares_failed_attempt_and_later_manual_retry_recovers(self):
+        started, queued = threading.Event(), threading.Event()
+        now = 10
+
+        def clock():
+            value = now
+            if started.is_set():
+                queued.set()  # The second request has taken its arrival timestamp.
+            return value
+
+        def fail(*args):
+            nonlocal now
+            started.set()
+            self.assertTrue(queued.wait(5))
+            now = 20
+            return 503, {"error": "Punisher timed out", "code": "timeout"}
+
+        with mock.patch.object(serve, "time", time=clock), \
+                mock.patch.object(serve, "_run_report", side_effect=fail) as worker, ThreadPoolExecutor(2) as pool:
+            first = pool.submit(self.request)
+            self.assertTrue(started.wait(5))
+            waiting = pool.submit(self.request, "refresh=1")
+            failure = first.result(timeout=5)
+            self.assertEqual(waiting.result(timeout=5), failure)
+            self.assertIsNone(failure["report"])
+            self.assertEqual(failure["error"], "Punisher timed out")
+            self.assertEqual(failure["check_after_seconds"], serve.PUNISHER_RETRY_INTERVAL)
+            now = 21
+            self.assertEqual(self.request()["error"], failure["error"])
+            self.assertEqual(self.request("cached=1")["error"], failure["error"])
+            worker.assert_called_once()
+
+            worker.side_effect = None
+            worker.return_value = (200, {"checked_at": "new"})
+            recovered = self.request("refresh=1")
+            self.assertEqual(recovered["report"], {"checked_at": "new"})
+            self.assertIsNone(recovered["error"])
+            self.assertEqual(recovered["check_after_seconds"], serve.PUNISHER_INTERVAL)
+            self.assertEqual(worker.call_count, 2)
+
+    def test_schedule_changes_use_the_last_scan_and_manual_checks_restart_the_interval(self):
+        now = 100
+        daily = {"X-Richi-Punisher-Interval": "86400"}
+        weekly = 7 * 86400
+        with mock.patch.object(serve, "time", time=lambda: now, monotonic=lambda: 100), \
+                mock.patch.object(serve, "_run_report", return_value=(200, {"checked_at": "new"})) as worker:
+            self.assertEqual(self.request()["check_after_seconds"], weekly)
+            now += 86400 - 1
+            self.assertEqual(self.request(headers=daily)["check_after_seconds"], 1)
+            now += 1
+            self.assertEqual(self.request("cached=1", daily)["check_after_seconds"], 0)
+            self.assertEqual(self.request()["check_after_seconds"], weekly - 86400)
+            worker.assert_called_once()
+            self.assertEqual(self.request(headers=daily)["check_after_seconds"], 86400)
+            now += 1
+            self.assertEqual(self.request("refresh=1", daily)["check_after_seconds"], 86400)
+            self.assertEqual(self.request()["check_after_seconds"], weekly)
+            self.assertEqual(worker.call_count, 3)
+
+    def test_interval_boundaries_and_shared_retry_after_failure(self):
+        with mock.patch.object(serve, "time", time=lambda: 100), \
+                mock.patch.object(serve, "_run_report", return_value=(503, {"error": "failed"})) as worker:
+            for value in ("0", "59", "-1", "1.5", "nan", "31536001", "9" * 100):
+                with self.subTest(value=value):
+                    self.request(headers={"X-Richi-Punisher-Interval": value}, expected_status=400)
+            worker.assert_not_called()
+            for value in ("60", "31536000"):
+                result = self.request(headers={"X-Richi-Punisher-Interval": value})
+                self.assertEqual(result["check_after_seconds"], serve.PUNISHER_RETRY_INTERVAL)
+            worker.assert_called_once()
+
+    def test_failed_automatic_refresh_keeps_report_until_next_eligible_attempt(self):
+        now = 100
+        previous, current = {"checked_at": "previous"}, {"checked_at": "current"}
+        outcomes = [(200, previous), (503, {"error": "Punisher unavailable"}), (200, current)]
+        with mock.patch.object(serve, "time", time=lambda: now), \
+                mock.patch.object(serve, "_run_report", side_effect=outcomes) as worker:
+            self.assertIsNone(self.request("cached=1")["report"])
+            self.assertEqual(self.request()["report"], previous)
+            now += serve.PUNISHER_INTERVAL
+            failed = self.request()
+            self.assertEqual((failed["report"], failed["error"]), (previous, "Punisher unavailable"))
+            now += serve.PUNISHER_RETRY_INTERVAL - 1
+            self.assertEqual(self.request()["check_after_seconds"], 1)
+            now += 1
+            cached = self.request("cached=1")
+            self.assertEqual((cached["report"], cached["error"], cached["check_after_seconds"]),
+                             (previous, failed["error"], 0))
+            self.assertEqual(worker.call_count, 2)
+            recovered = self.request()
+            self.assertEqual((recovered["report"], recovered["error"]), (current, None))
+            self.assertEqual(worker.call_count, 3)
 
 
 if __name__ == "__main__":
