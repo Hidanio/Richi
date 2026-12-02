@@ -308,15 +308,19 @@ def _named_guard(settings):
     return stable
 
 
-def _legacy_inode_guard(settings):
-    if sys.platform != "linux" or database_registration(settings.database, registry())[1]:
-        return None
+def _inode_guard(database):
     try:
-        info = settings.database.stat()
+        info = database.stat()
     except (FileNotFoundError, NotADirectoryError):
         return None
     if stat.S_ISREG(info.st_mode):
         return _lock_for("inode:{0}:{1}".format(info.st_dev, info.st_ino))
+    return None
+
+
+def _legacy_inode_guard(settings):
+    if sys.platform == "linux" and not database_registration(settings.database, registry())[1]:
+        return _inode_guard(settings.database)
     return None
 
 
@@ -339,6 +343,23 @@ def operation_lock(settings, *, exclusive=False, create=False, inventory=False):
             locks.enter_context(_locked(settings, path, exclusive=exclusive, create=create))
         if legacy and _named_guard(settings) != named:
             raise ArtifactError("busy", "Workspace registration changed; retry the operation")
+        yield named, legacy
+
+
+@contextlib.contextmanager
+def initialization_lock(settings, held_guards):
+    """A first init acquires the common inode guard as soon as SQLite creates the file."""
+    if sys.platform != "linux":
+        yield
+        return
+    named, held_inode = held_guards
+    inode = _inode_guard(settings.database)
+    if inode is None:
+        raise ArtifactError("workspace_mismatch", "The database file disappeared during initialization")
+    guard = contextlib.nullcontext() if inode == held_inode else _locked(settings, inode, exclusive=True, create=True)
+    with guard:
+        if _named_guard(settings) != named:
+            raise ArtifactError("busy", "Workspace registration changed; retry initialization")
         yield
 
 

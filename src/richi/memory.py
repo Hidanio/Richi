@@ -1035,9 +1035,9 @@ def run(args, cli=None):
         return _run_artifact(settings, args)
     settings = artifact_workspace.canonical_settings(settings)
     provisioning = args.command in {"init", "migrate"}
-    with artifact_workspace.operation_lock(settings, exclusive=provisioning, create=provisioning):
+    with artifact_workspace.operation_lock(settings, exclusive=provisioning, create=provisioning) as held_guards:
         artifact_workspace.check_pending(settings)
-        return _run_store(args, cli, settings)
+        return _run_store(args, cli, settings, held_guards)
 
 
 def _run_artifact(settings, args):
@@ -1060,7 +1060,7 @@ def _run_artifact(settings, args):
         raise workspace.ArtifactError(code, str(exc), **details) from exc
 
 
-def _run_store(args, cli, settings):
+def _run_store(args, cli, settings, held_guards):
     from . import artifact_workspace, rules
     database = settings.database
     new_file = not database.exists()
@@ -1091,7 +1091,8 @@ def _run_store(args, cli, settings):
         if args.command == "init":
             if new_file:
                 os.chmod(database, 0o600)
-            return artifact_workspace.provision(settings, conn, "init", sys.modules[__name__])
+            with artifact_workspace.initialization_lock(settings, held_guards):
+                return artifact_workspace.provision(settings, conn, "init", sys.modules[__name__])
         search_backend = backend(conn)
         if args.command == "migrate":
             return artifact_workspace.provision(settings, conn, "migrate", sys.modules[__name__])

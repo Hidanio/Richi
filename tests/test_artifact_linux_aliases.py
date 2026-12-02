@@ -1,6 +1,8 @@
 """Workspace locks and cold recovery on Linux directories with different case semantics."""
 from contextlib import closing
+from concurrent.futures import ThreadPoolExecutor
 import sqlite3
+import threading
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -90,3 +92,57 @@ class LinuxDatabaseAliasTests(unittest.TestCase):
         with private_files.locked(registry):
             with self.assertRaises(TimeoutError), private_files.locked(registry, timeout=0):
                 self.fail("Both registration writers acquired the lock")
+
+    def test_two_first_inits_share_the_new_inode_before_reserving(self):
+        if not self.alias.exists():
+            self.skipTest("requires a case-insensitive directory")
+        for fail in (False, True):
+            with self.subTest(sqlite_busy=fail):
+                db = self.directory / ("First%d.sqlite3" % fail)
+                alias = db.with_name(db.name.upper())
+                before_open, after_open = threading.Barrier(2), threading.Barrier(2)
+                reserved, competitor_done = threading.Event(), threading.Event()
+                open_db, initialize = memory.connect, memory.initialize
+
+                def open_together(path, **options):
+                    before_open.wait(10)
+                    conn = open_db(path, **options)
+                    after_open.wait(10)
+                    if path == alias:
+                        self.assertTrue(reserved.wait(10))
+                    return conn
+
+                def first_writer(conn, path, store_uuid):
+                    self.assertEqual(path, db, "Two writers entered the same pending reservation")
+                    reserved.set()
+                    self.assertTrue(competitor_done.wait(10))
+                    if fail:
+                        with closing(sqlite3.connect(path)) as other:
+                            other.execute("BEGIN IMMEDIATE")
+                            conn.execute("PRAGMA busy_timeout=1")
+                            return initialize(conn, path, store_uuid)
+                    return initialize(conn, path, store_uuid)
+
+                with patch.object(memory, "connect", open_together), patch.object(memory, "initialize", first_writer):
+                    with ThreadPoolExecutor(2) as pool:
+                        writer = pool.submit(self.store.run_cli, "init", db=db)
+                        second = pool.submit(self.store.run_cli, "init", db=alias)
+                        try:
+                            with self.assertRaises(workspace.ArtifactError) as busy:
+                                second.result(15)
+                            self.assertEqual(busy.exception.code, "busy")
+                        finally:
+                            competitor_done.set()
+                        if fail:
+                            with self.assertRaisesRegex(sqlite3.OperationalError, "locked"):
+                                writer.result(15)
+                        else:
+                            self.assertEqual(writer.result(15)["status"], "created")
+                if fail:
+                    self.assertIsNone(workspace.database_registration(db, workspace.registry())[1])
+                    self.assertEqual(self.store.run_cli("init", db=db)["status"], "created")
+                self.assertEqual(self.store.run_cli("init", db=alias)["status"], "existing")
+                record = workspace.database_registration(db, workspace.registry())[1]
+                with closing(sqlite3.connect(db)) as conn:
+                    self.assertEqual(workspace.metadata(conn, "artifact_store_uuid"), record["uuid"])
+                    self.assertEqual(record["state"], "active")
