@@ -128,7 +128,7 @@ def _required_layout(api, version, backend):
     return columns, triggers
 
 
-def validate_db(conn, store, api, *, expected_schema=None, layout_error="invalid_bundle"):
+def validate_db(conn, store, api, *, expected_schema=None, layout_error="invalid_bundle", check_contents=True):
     version = conn.execute("PRAGMA user_version").fetchone()[0]
     if expected_schema is not None and version != expected_schema:
         raise ArtifactError("invalid_bundle", "Snapshot schema differs from its manifest")
@@ -163,6 +163,8 @@ def validate_db(conn, store, api, *, expected_schema=None, layout_error="invalid
         raise ArtifactError(layout_error, "Snapshot is missing a required table, column or module") from exc
     if ws.metadata(conn, "artifact_store_uuid") != store:
         raise ArtifactError("workspace_mismatch", "Snapshot belongs to another workspace")
+    if not check_contents:
+        return
     if [r[0] for r in conn.execute("PRAGMA integrity_check")] != ["ok"] or conn.execute(
         "PRAGMA foreign_key_check"
     ).fetchone():
@@ -497,9 +499,12 @@ def _restore(settings, args, api):
     bundle = objects.fullpath(args.bundle)
     with objects.regular(bundle / "manifest.json") as stream:
         raw = stream.read()
-    manifest = json.loads(raw, object_pairs_hook=unique)
-    expected_paths = validate_manifest(manifest, record, api)
     bundle_id = hashlib.sha256(raw).hexdigest()
+    # Older readers accepted UTF-16/32. Keep an already admitted attempt
+    # recoverable by its exact bytes while enforcing format 1 for new bundles.
+    admitted = entry and entry["bundle_id"] == bundle_id and entry["phase"] in ("pending", "done")
+    manifest = json.loads(raw if admitted else raw.decode("utf-8-sig"), object_pairs_hook=unique)
+    expected_paths = validate_manifest(manifest, record, api)
     if exists:
         if not entry or entry["bundle_id"] != bundle_id:
             raise ArtifactError("restore_conflict", "Refusing to replace an existing database")

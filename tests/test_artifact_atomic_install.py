@@ -106,6 +106,24 @@ class AtomicInstallationTests(TestCase):
                 self.assertEqual(self.store.art("restore", "--abort-pending", attempts[0])["status"], "aborted")
             self.assertEqual(self.store.art("restore", bundle)["status"], "restored")
 
+    def test_export_cleanup_tolerates_disappearing_sidecars(self):
+        uri = self.store.publish()["files"][0]["uri"]
+        destination = self.store.root / "result"
+        listdir = os.listdir
+
+        def with_sidecar(fd):
+            return listdir(fd) + ["._removed-with-file"]
+
+        with patch.object(os, "listdir", side_effect=with_sidecar):
+            with patch.object(os, "link", side_effect=self.no_links), patch.object(
+                objects, "_rename_exclusive", side_effect=objects.ArtifactError("unsupported_filesystem", "no rename")
+            ):
+                self.store.assertCode("unsupported_filesystem", self.store.art, "export", uri, destination)
+            self.assertFalse(destination.exists())
+            self.store.art("export", uri, destination)
+        self.assertEqual(destination.read_bytes(), self.store.metrics.read_bytes())
+        self.assertFalse(any(self.store.root.glob(".richi-export-*")))
+
     def test_exclusive_rename_reports_unsupported_volume_errors(self):
         for code in {errno.ENOSYS, errno.ENOTSUP, errno.EOPNOTSUPP, errno.EINVAL}:
             with self.subTest(code=code):

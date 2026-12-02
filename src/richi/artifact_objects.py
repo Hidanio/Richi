@@ -475,15 +475,17 @@ def scratch_directory(parent):
 
     def empty(directory):
         for item in os.listdir(directory):
-            if stat.S_ISDIR(os.stat(item, dir_fd=directory, follow_symlinks=False).st_mode):
-                child = os.open(item, DIR, dir_fd=directory)
-                try:
-                    empty(child)
-                finally:
-                    os.close(child)
-                os.rmdir(item, dir_fd=directory)
-            else:
-                os.unlink(item, dir_fd=directory)
+            # macOS can remove a listed AppleDouble sidecar with its main file.
+            with contextlib.suppress(FileNotFoundError):
+                if stat.S_ISDIR(os.stat(item, dir_fd=directory, follow_symlinks=False).st_mode):
+                    child = os.open(item, DIR, dir_fd=directory)
+                    try:
+                        empty(child)
+                    finally:
+                        os.close(child)
+                    os.rmdir(item, dir_fd=directory)
+                else:
+                    os.unlink(item, dir_fd=directory)
 
     try:
         yield fd

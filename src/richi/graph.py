@@ -228,6 +228,27 @@ def _pending_migration(conn, api):
     return version
 
 
+def _check_migration_snapshot(conn, store_uuid, api, *, changed):
+    from . import artifact_backup, artifact_workspace
+
+    # Check the uncommitted layout under the same SQLite policy used for
+    # offline bundles. Keep the caller's setting for its ordinary SQL clients.
+    trust = conn.execute("PRAGMA trusted_schema").fetchone()
+    try:
+        conn.execute("PRAGMA trusted_schema=OFF")
+        artifact_backup.validate_db(
+            conn, store_uuid if store_uuid is not None else artifact_workspace.metadata(conn, "artifact_store_uuid"),
+            api, expected_schema=MIGRATION_TARGET, layout_error="migration_required", check_contents=changed,
+        )
+    except sqlite3.DatabaseError as exc:
+        if "unsafe use of" in str(exc):
+            raise api.MemoryError("The schema cannot be read in an artifact backup: " + str(exc)) from exc
+        raise
+    finally:
+        if trust and trust[0]:
+            conn.execute("PRAGMA trusted_schema=ON")
+
+
 def migrate(conn, path, api, store_uuid=None):
     """Reserve the writer slot through the snapshot and schema change."""
     if conn.in_transaction:
@@ -239,7 +260,7 @@ def migrate(conn, path, api, store_uuid=None):
         with api.transaction(conn):
             current = _pending_migration(conn, api)
             if current is None:
-                require_artifact_views(conn, api)
+                _check_migration_snapshot(conn, store_uuid, api, changed=False)
                 return {"status": "existing", "schema_version": MIGRATION_TARGET, "database": str(path)}
             try:
                 # SQLite backup needs a reader independent of our write transaction.
@@ -261,12 +282,8 @@ def migrate(conn, path, api, store_uuid=None):
                     install_schema(conn, api, store_uuid)
                 else:
                     upgrade_artifact_close_trigger(conn, api)
-            require_artifact_views(conn, api)
-            if conn.execute("PRAGMA foreign_key_check").fetchone():
-                raise api.MemoryError("Migration foreign key check failed")
-            if [row[0] for row in conn.execute("PRAGMA integrity_check")] != ["ok"]:
-                raise api.MemoryError("Migration integrity check failed")
             conn.execute("PRAGMA user_version = " + str(MIGRATION_TARGET))
+            _check_migration_snapshot(conn, store_uuid, api, changed=True)
         return {"status": "migrated", "from_version": current, "schema_version": MIGRATION_TARGET, "database": str(path),
                 "backup": copy}
     except (api.MemoryError, sqlite3.Error, OSError) as exc:

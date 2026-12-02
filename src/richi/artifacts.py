@@ -54,9 +54,10 @@ def measured_repository(path, commit):
     if not path:
         raise ArtifactError("invalid_reference", "The measured project has no registered repository")
     try:
-        repo = git_evidence.identify(path)
-        resolved = git_evidence._resolve(repo["root"], commit)
-        common = Path(repo["common_dir"]).stat()
+        common = git_evidence.local_common_dir(path).stat()
+        resolved = git_evidence._resolve(path, commit)
+    except git_evidence.GitTimeoutError as exc:
+        raise ArtifactError("busy", "Local Git validation timed out; retry publication") from exc
     except (git_evidence.GitEvidenceError, OSError) as exc:
         raise ArtifactError("invalid_reference", "Cannot resolve the measured Git commit: " + str(exc)) from exc
     if resolved != commit:

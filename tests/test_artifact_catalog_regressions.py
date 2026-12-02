@@ -9,7 +9,7 @@ import unittest
 from unittest.mock import patch
 
 import test_artifact_storage
-from richi import artifact_commands, artifact_objects, artifacts, memory
+from richi import artifact_commands, artifact_objects, artifacts, git_evidence, memory
 
 
 class CatalogRegressionTests(unittest.TestCase):
@@ -143,6 +143,27 @@ class CatalogRegressionTests(unittest.TestCase):
         linked.rename(store.root / "offline")
         with patch.object(artifacts, "measured_repository", side_effect=AssertionError("rechecked Git on replay")):
             self.assertEqual(store.art(*args)["status"], "replayed")
+
+    def test_measured_commit_recheck_bounds_git_startups_inside_writer(self):
+        repo = self.store.root / "repo"
+        subprocess.run(["git", "init", "-q", str(repo)], check=True)
+        subprocess.run(["git", "-C", str(repo), "-c", "user.name=Fixture",
+                        "-c", "user.email=fixture@example.test", "commit", "--allow-empty", "-qm", "baseline"],
+                       check=True)
+        oid = subprocess.check_output(["git", "-C", str(repo), "rev-parse", "HEAD"], text=True).strip()
+        subdirectory = repo / "work"
+        subdirectory.mkdir()
+        identity = artifacts.measured_repository(repo, oid)
+        with patch.object(git_evidence, "_git", wraps=git_evidence._git) as calls:
+            artifacts.recheck_measured_repository(subdirectory, identity, oid)
+        # macOS can spend hundreds of milliseconds starting each system Git.
+        # Only the object store, its local availability and the commit are needed.
+        self.assertLessEqual(calls.call_count, 3)
+        args = [*self.create_args("timed"), "--repo-project", "search", "--commit", oid]
+        with patch.object(git_evidence, "TIMEOUT", 0):
+            self.store.assertCode("busy", self.store.art, *args)
+        self.store.assertCode("not_found", self.store.art, "receipt", "timed")
+        self.assertEqual(self.store.art(*args)["status"], "created")
 
     def test_measured_checkout_replaced_at_unchanged_path(self):
         store = self.store

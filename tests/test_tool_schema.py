@@ -261,6 +261,31 @@ class ToolSchemaTests(unittest.TestCase):
                     self.assertEqual([row[0] for row in conn.execute("SELECT id FROM graph_links ORDER BY id")],
                                      ["after", "before"])
 
+    @unittest.skipIf(sqlite3.sqlite_version_info < (3, 31), "SQLite lacks trusted_schema")
+    def test_migration_refuses_graph_view_that_a_bundle_cannot_read(self):
+        self.legacy(version=5)
+        conn = self.conn
+        canonical = conn.execute("SELECT sql FROM sqlite_master WHERE type='view' AND name='graph_links'").fetchone()[0]
+        conn.execute("DROP VIEW graph_links")
+        conn.execute(canonical.replace("CREATE VIEW graph_links", "CREATE VIEW owner_links", 1))
+        conn.execute("""CREATE VIEW graph_links AS SELECT * FROM owner_links WHERE native_id IN
+                        (SELECT id FROM entries_fts WHERE entries_fts MATCH 'formatting')""")
+        select = "SELECT native_id FROM graph_links"
+        self.assertEqual([row[0] for row in conn.execute(select)], ["task:demo"])
+        with self.assertRaisesRegex(memory.MemoryError, "artifact backup.*unsafe use"):
+            graph.migrate(conn, self.db, memory)
+        self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 5)
+        self.assertEqual(conn.execute("PRAGMA trusted_schema").fetchone()[0], 1)
+        self.assertEqual([row[0] for row in conn.execute(select)], ["task:demo"])
+        backup, = self.backups()
+        with closing(sqlite3.connect(backup)) as saved:
+            self.assertEqual(saved.execute(select).fetchall(), [("task:demo",)])
+
+        conn.execute("DROP VIEW graph_links")
+        conn.execute(canonical)
+        self.assertEqual(graph.migrate(conn, self.db, memory)["status"], "migrated")
+        self.assertEqual([row[0] for row in conn.execute(select)], ["task:demo"])
+
     def test_artifact_draft_requires_ordered_graph_views_and_keeps_its_public_project_id(self):
         memory.initialize(self.conn, self.db)
         for table in ("tracker_board", "tracker_receipts", "tracker_links", "tracker_items"):

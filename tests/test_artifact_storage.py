@@ -747,6 +747,35 @@ with patch.object(target,method,stop):
         self.assertCode("integrity_error", self.art, "restore", bundle)
         self.assertFalse(self.db.exists())
 
+    def test_manifest_encoding_and_recovery_of_previously_admitted_bytes(self):
+        import base64
+        import hashlib
+        import uuid
+        from richi_launcher.config import resolve_settings
+
+        first = self.publish()
+        bundle = self.root / "backup"
+        self.art("backup", "--output", bundle)
+        manifest = bundle / "manifest.json"
+        original = manifest.read_text(encoding="utf-8")
+        self.lose_db()
+        settings = resolve_settings(db=str(self.db))
+        for encoding in ("utf-32", "utf-16"):
+            raw = original.encode(encoding)
+            manifest.write_bytes(raw)
+            self.assertCode("invalid_bundle", self.art, "restore", bundle)
+            self.assertFalse(self.db.exists())
+            self.assertIsNone(artifact_backup.journal(settings))
+
+        previous = dict(phase="pending", attempt_uuid=str(uuid.uuid4()),
+                        store_uuid=json.loads(original)["store_uuid"],
+                        bundle_id=hashlib.sha256(raw).hexdigest(),
+                        manifest_b64=base64.b64encode(raw).decode("ascii"))
+        artifact_backup.persist(settings, previous)
+        self.assertEqual(self.art("restore", bundle)["attempt_uuid"], previous["attempt_uuid"])
+        self.assertEqual(self.art("restore", bundle)["status"], "replayed")
+        self.assertEqual(self.art("cat", first["files"][0]["uri"])["text"], self.metrics.read_text())
+
     def test_input_limits_include_the_boundary_and_rollback(self):
         for option, limit, extra in (
             ("MAX_FILE", self.metrics.stat().st_size, 1),
