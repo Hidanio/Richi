@@ -160,6 +160,25 @@ await loadWritingSkill();
 assert.equal($('writing-access').hidden,true);
 """)
 
+    def test_refresh_writing_settings_selects_the_installed_namesake_by_label(self):
+        self.writing_page("""
+await loadWritingSkill();
+// Another tab changed the preference and the catalog now includes the namesake.
+selected='@none';
+catalog={skills:[{name:'engineering-writing'}]};
+$('refresh').click();
+await new Promise(setImmediate);
+assert.equal($('writing-skill').value,'@none');
+const installed=$('writing-skill').options.find(option=>option?.text.includes('установленный навык'));
+assert.ok(installed);
+choose(installed.value);
+await submit();
+choose('@builtin');
+await submit();
+assert.deepEqual(requests,[{selected:'engineering-writing',expected:'@none'},
+                           {selected:'@builtin',expected:'engineering-writing'}]);
+""")
+
     def test_return_to_writing_during_save_reconciles_before_the_next_choice(self):
         self.writing_page("""
 await loadWritingSkill();
