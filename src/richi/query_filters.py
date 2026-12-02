@@ -22,6 +22,7 @@ import re
 import sqlite3
 
 from . import graph
+from .errors import require_json1
 
 
 MAX_CHARS = 4000
@@ -202,10 +203,7 @@ def prepare(conn, api=None, *, need_json=True, need_dates=False):
     if api is None:
         from . import memory as api
     if need_json:
-        try:
-            conn.execute("SELECT json_array_length('[]'), value FROM json_each('[1]')").fetchone()
-        except sqlite3.Error as exc:
-            raise api.MemoryError("Composite collection filters require SQLite JSON1 support") from exc
+        require_json1(conn, api.MemoryError)
     if need_dates:
         # Re-registering a function fails while another cursor is using it.
         # The connection-local helper is shared by all parsed date filters;

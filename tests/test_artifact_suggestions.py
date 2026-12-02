@@ -1,0 +1,155 @@
+"""Catalog autocomplete uses visible version metadata, including historical task results."""
+
+import sqlite3
+import unittest
+from unittest.mock import patch
+
+import test_artifact_storage
+from richi import artifact_objects, memory, output
+
+
+class ArtifactSuggestionTests(unittest.TestCase):
+    def setUp(self):
+        self.store = test_artifact_storage.ArtifactTests()
+        self.addCleanup(self.store.doCleanups)
+        self.store.setUp()
+
+    def put(self, identity, title, *, project="search", path=None):
+        return self.store.art("put", path or self.store.metrics, "--id", identity, "--base", "0",
+                              "--request-id", identity, "--type", "report", "--title", title,
+                              "--project", project)
+
+    def mark(self, identity, tag):
+        card = self.store.run_cli("entity", "get", "artifact:" + identity)
+        self.store.art("tag", identity, "--add", tag, "--expected-updated-at", card["updated_at"])
+
+    def test_used_task_returns_exact_files_and_hides_other_projects(self):
+        store = self.store
+        store.sqlwrite("entry", dict(id="task:audit", kind="task", project_ids=["other"],
+                                     title="Audit", summary="Compare baseline"))
+        for directory in ("cold", "warm"):
+            (store.source / directory).mkdir()
+            (store.source / directory / "metrics.json").write_text("baseline")
+        first = store.publish()
+        store.art("link", "bench", "--project", "other")
+        store.art("link", first["version_uri"], "--project", "other", "--task", "task:audit", "--role", "used")
+        store.metrics.write_text("updated")
+        second = store.art("put", store.metrics, "--id", "bench", "--base", first["version_uid"],
+                           "--request-id", "second", "--project", "search", "--task", "task:compare")
+        self.put("secret", "Secret metrics", project="search")
+        with patch.object(artifact_objects, "regular", side_effect=AssertionError("opened an object")):
+            for scope in (("--task", "task:audit", "--role", "used"),
+                          ("--project", "other", "--task", "task:audit")):
+                result = store.art("suggest", "METR", *scope)
+                files = result["suggestions"]
+                self.assertEqual(len(files), 3)
+                self.assertEqual({row["file_uri"] for row in files},
+                                 {f["uri"] for f in first["files"] if f["path"].endswith("metrics.json")})
+                for row in files:
+                    self.assertEqual((row["kind"], row["version"], row["matched_version_uri"], row["latest_version_uri"]),
+                                     ("file", 1, first["version_uri"], second["version_uri"]))
+                    self.assertEqual((row["project_id"], row["task_id"]), ("other", "task:audit"))
+                    self.assertTrue(row["external_project"])
+                    self.assertNotIn("publication_project", row)
+            # The same globally latest version is visible through a linked project,
+            # but its publishing task belongs to a different project.
+            scoped = store.art("suggest", "metr", "--project", "other", "--general")["suggestions"]
+            self.assertEqual([(r["version"], r["project_id"], r["task_id"]) for r in scoped], [(2, "other", None)])
+            self.assertTrue(scoped[0]["external_project"])
+            self.assertFalse(store.art("suggest", "secret", "--project", "other")["suggestions"])
+            self.assertFalse(store.art("suggest", "cold", "--project", "other", "--task", "task:audit")["suggestions"])
+
+        # A task may itself belong to two projects. A task-only suggestion
+        # must not invent a single project when there are two matching uses.
+        task = store.run_cli("entry", "get", "task:audit")
+        task["expected_updated_at"] = task.pop("updated_at")
+        task.pop("created_at")
+        store.sqlwrite("entry", dict(task, project_ids=["search", "other"]))
+        store.art("link", first["version_uri"], "--project", "search", "--task", "task:audit", "--role", "used")
+        ambiguous = store.art("suggest", "metr", "--task", "task:audit", "--role", "used")
+        self.assertEqual({r["project_id"] for r in ambiguous["suggestions"]}, {None})
+
+    def test_word_prefixes_tags_and_full_filtered_catalog(self):
+        store = self.store
+        self.put("aaa", "Первый")
+        self.put("bbb", "Второй")
+        self.put("zzz", "Итоговыи\u0306 ОТЧЁТ по индексам")
+        self.put("hidden", "Отчёт другой команды", project="other")
+        self.mark("aaa", "Ёмкость")
+        self.mark("zzz", "Ёмкость")
+        self.mark("hidden", "Ёмкость скрытая")
+        with patch.object(artifact_objects, "regular", side_effect=AssertionError("opened an object")):
+            for prefix in ("отче", "ОТЧЁ", "итоговый"):
+                result = store.art("suggest", prefix, "--project", "search", "--tag", "Ёмкость", "--limit", 1)
+                self.assertEqual([r["artifact_id"] for r in result["suggestions"]], ["zzz"])
+                self.assertFalse(result["truncated"])
+            tags = store.art("suggest", "ЕМКО", "--project", "search")["suggestions"]
+            self.assertEqual(tags, [{"kind": "tag", "label": "Ёмкость"}])
+            self.assertFalse(store.art("suggest", "ндекса", "--project", "search")["suggestions"])
+            self.assertFalse(store.art("suggest", "%", "--project", "search")["suggestions"])
+            files = store.art("suggest", "metrics.json", "--project", "search", "--limit", 2)
+            self.assertTrue(files["truncated"])
+            self.assertEqual(len(files["suggestions"]), 2)
+            store.assertCode("invalid_reference", store.art, "suggest", " ")
+
+    def test_response_honors_character_budget_and_retains_file_identity(self):
+        store = self.store
+        for index in range(7):
+            self.put("trial-" + str(index), "Long " + "x" * 250)
+        result = store.art("suggest", "metr", "--max-chars", 2000)
+        self.assertTrue(result["suggestions"])
+        self.assertTrue(result["truncated"])
+        self.assertLessEqual(len(output.rendered(result)), 2000)
+        for row in result["suggestions"]:
+            self.assertEqual(store.art("show", row["file_uri"])["file"]["path"], row["path"])
+
+    def test_actionable_title_survives_higher_ranked_oversized_tags(self):
+        store = self.store
+        self.put("zorro", "Old Zorro")
+        card = store.run_cli("entity", "get", "artifact:zorro")
+        card["expected_updated_at"] = card.pop("updated_at")
+        card.pop("created_at")
+        long_tags = ["z" + "x" * 100001] + ["z" + str(i) + '"' * 1500 for i in range(12)]
+        store.sqlwrite("entity", dict(card, tags=long_tags))
+        result = store.art("suggest", "z", "--limit", 1, "--max-chars", 2000)
+        self.assertTrue(result["truncated"])
+        self.assertEqual([(r["kind"], r["label"]) for r in result["suggestions"]], [("title", "Old Zorro")])
+        only_oversized = store.art("suggest", "zx", "--max-chars", 2000)
+        self.assertEqual(only_oversized, dict(status="ok", suggestions=[], truncated=True))
+
+    def test_budget_skips_file_paths_whose_exact_uri_will_not_fit(self):
+        store = self.store
+        directory = store.source
+        for i in range(4):
+            directory = directory / ("в" * 88)
+            directory.mkdir()
+        for i in range(4):
+            (directory / ("z%d.json" % i)).write_text("{}")
+        self.put("zorro", "Old Zorro", path=store.source)
+        result = store.art("suggest", "z", "--limit", 1, "--max-chars", 2000)
+        self.assertEqual([r["label"] for r in result["suggestions"]], ["Old Zorro"])
+        self.assertTrue(result["truncated"])
+
+    def test_tag_readers_report_json1_capability_when_unavailable(self):
+        store = self.store
+        self.put("report", "Report")
+        for action in (("list", "--tag", "trial"), ("suggest", "report")):
+            conn = memory.connect(store.db, readonly=True)
+            conn.set_authorizer(lambda event, name, function, db, trigger:
+                                sqlite3.SQLITE_DENY if event == sqlite3.SQLITE_FUNCTION and
+                                function == "json_array_length" else sqlite3.SQLITE_OK)
+            with self.subTest(action=action), patch.object(memory, "connect", return_value=conn):
+                with self.assertRaisesRegex(memory.MemoryError, "SQLite JSON1 support"):
+                    store.art(*action)
+
+    def test_prefix_reaches_beyond_first_catalog_page(self):
+        store = self.store
+        for index in range(50):
+            self.put("a-%02d" % index, "Earlier card")
+        filename = store.root / "прогон_отчёт.JSON"
+        filename.write_text("{}")
+        receipt = self.put("last", "Last card", path=filename)
+        with patch.object(artifact_objects, "regular", side_effect=AssertionError("opened an object")):
+            result = store.art("suggest", "ОТЧЕ", "--limit", 1)
+            self.assertFalse(result["truncated"])
+            self.assertEqual([r["file_uri"] for r in result["suggestions"]], [receipt["files"][0]["uri"]])

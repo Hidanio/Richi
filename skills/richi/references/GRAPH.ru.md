@@ -109,6 +109,8 @@ richi entity get pr:example-42
 
 Обязательны `id`, `kind`, `title`, `summary`. Допустимые kind: `pull_request`, `metric`, `component`, `concept`, `tool`, `document`, `jira`. Остальные поля: `sources`, `knowledge_state` (по умолчанию `hypothesis`), `verified_at`, `tags`, `aliases`, `expected_updated_at`.
 
+Сущность `artifact` создаётся при публикации файлов. Чтобы изменить заголовок или теги, сохраните полный состав карточки и передайте её `expected_updated_at`. Добавить или снять только теги можно через `artifact tag`. [Артефакты workspace](ARTIFACTS.ru.md)
+
 Источники имеют тот же формат, что у entries: массив объектов с обязательным `reference` и необязательными `label`, `type`, `observed_at`. Для любой новой сущности `confirmed` обязателен хотя бы один источник. Это проверка наличия ссылки, а не автоматическая верификация утверждений.
 
 Инструменты и их сценарии используют те же поля, источники и историю; правила

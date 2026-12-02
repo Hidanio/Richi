@@ -118,6 +118,8 @@ Required fields are `id`, `kind`, `title`, `summary`. Allowed kinds:
 are `sources`, `knowledge_state` (default `hypothesis`), `verified_at`, `tags`,
 `aliases`, `expected_updated_at`.
 
+An `artifact` entity is created when files are published. To edit its title or tags, preserve the full entity payload and supply its `expected_updated_at`. For a tag-only change, `artifact tag` accepts additions and removals directly. [Workspace artifacts](ARTIFACTS.md)
+
 Sources use the same format as entries: an array of objects with required
 `reference` and optional `label`, `type`, `observed_at`. Every new `confirmed`
 entity requires at least one source. This checks that a reference exists;

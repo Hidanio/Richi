@@ -1,0 +1,101 @@
+"""Prefix suggestions over the selected catalog versions and their manifests."""
+
+import re
+import unicodedata
+
+from . import artifact_catalog, artifact_objects, output
+from .errors import ArtifactError
+
+
+def folded(value):
+    return unicodedata.normalize("NFKC", value).casefold().replace("ё", "е")
+
+
+def ranked_rows(conn, sql, params, limit):
+    # The common case uses SQLite's bounded top-N sort. An individually oversized
+    # hit can leave a slot open; only then step past the first batch in the same snapshot.
+    count = 0
+    for row in conn.execute(sql, dict(params, fetch=limit + 1, skip=0)):
+        count += 1
+        yield row
+    if count == limit + 1:
+        yield from conn.execute(sql, dict(params, fetch=-1, skip=count))
+
+
+def suggest(catalog, args):
+    filters = artifact_catalog.filters_for(args, catalog.project or args.project)
+    selection, params = artifact_catalog.selection_sql(filters)
+    prefix = folded(args.prefix.strip())
+    if not prefix:
+        raise ArtifactError("invalid_reference", "Enter a nonempty suggestion prefix")
+    # Match at the start of any word, including one following an underscore in a filename.
+    word_start = re.compile(r"(?<![^\W_])" + re.escape(prefix))
+
+    def rank(value):
+        value = folded(value)
+        if value == prefix:
+            return 1
+        if value.startswith(prefix):
+            return 2
+        return 3 if word_start.search(value) else 0
+
+    conn = catalog.conn
+    conn.create_function("artifact_prefix_rank", 1, rank, deterministic=True)
+    conn.create_function("artifact_basename", 1, lambda path: path.rsplit("/", 1)[-1], deterministic=True)
+    # Keep the version selection from being flattened into a scan of all historical
+    # manifests; SQLite can reuse it for titles, files and tags. Limit actual hits last.
+    order = "label IS NULL, score, kind_order, label, uid, path"
+    sql = f"""
+        WITH selected AS ({selection} LIMIT -1 OFFSET 0), candidates(kind_order,label,uid,path,score) AS (
+            SELECT 0,s.title,s.version_uid,NULL,artifact_prefix_rank(e.title)
+            FROM selected s JOIN entities e ON e.id=s.entity_id
+            UNION ALL
+            SELECT 1,artifact_basename(f.path),s.version_uid,f.path,
+                   artifact_prefix_rank(artifact_basename(f.path))
+            FROM selected s CROSS JOIN artifact_files f
+                ON f.entity_id=s.entity_id AND f.version_uid=s.version_uid
+            UNION ALL
+            SELECT DISTINCT 2,CASE WHEN length(t.value)<=:budget THEN t.value END,NULL,NULL,
+                   artifact_prefix_rank(t.value)
+            FROM selected s JOIN entities e ON e.id=s.entity_id, json_each(e.tags) t
+        ), best AS (
+            SELECT * FROM candidates WHERE score>0 ORDER BY {order} LIMIT :fetch OFFSET :skip
+        )
+        SELECT b.*,s.entity_id,s.version_uid,s.version,s.title,s.long_title,s.head,s.project_id,s.publication_project,
+               coalesce(:task, (SELECT t.task_id FROM artifact_tasks t
+                   WHERE t.entity_id=s.entity_id AND t.version_uid=s.version_uid
+                     AND t.project_id=coalesce(:project,s.publication_project)
+                     AND t.role='produced')) AS task_id
+        FROM best b LEFT JOIN selected s ON s.version_uid=b.uid
+        ORDER BY {order}
+    """
+    result = {"status": "ok", "suggestions": [], "truncated": False}
+    items = result["suggestions"]
+    for row in ranked_rows(conn, sql, dict(params, budget=args.max_chars), args.limit):
+        if len(items) == args.limit or row["label"] is None:
+            result["truncated"] = True
+            break
+        kind = ("title", "file", "tag")[row["kind_order"]]
+        item = {"kind": kind, "label": row["label"]}
+        if kind != "tag":
+            item.update(artifact_id=row["entity_id"][9:], title=row["title"], version=row["version"],
+                        matched_version_uri=catalog.uri(row),
+                        latest_version_uri=artifact_objects.address(catalog.uid, row["entity_id"], row["head"]),
+                        project_id=row["project_id"], task_id=row["task_id"])
+            if row["long_title"]:
+                item["title_truncated"] = True
+            if row["project_id"] is not None and row["project_id"] != row["publication_project"]:
+                item["external_project"] = True
+        if kind == "file":
+            item.update(path=row["path"], file_uri=catalog.uri(row, row["path"]))
+        items.append(item)
+        required = len(output.rendered(result))
+        if required > args.max_chars:
+            items.pop()
+            result["truncated"] = True
+            if items and len(output.rendered(dict(result, suggestions=[item]))) <= args.max_chars:
+                # This actionable hit fits alone; the previous ranked hits consumed its budget.
+                break
+        if len(items) == args.limit and result["truncated"]:
+            break
+    return result
