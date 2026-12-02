@@ -2,7 +2,7 @@
 """Loopback viewer for project memory. Python standard library only.
 
 A page opened by `richi map` (map_access) can update the project tracker,
-build derived indexes and change the user's standing rules and agent settings.
+build derived indexes and change standing rules, agent settings and the workspace writing skill.
 
 Like the knowledge itself, the rules, the agents with their skill folders (as
 the user wrote them, under the home directory as ~/...) and the names and
@@ -95,7 +95,7 @@ def handoff_supported():
 CAPABILITIES = (["git_source_viewer", "legacy_git_source_viewer", "standalone_runtime",
                  "runtime_selection", "runtime_reload", "workspace_selection", "tool_catalog", "rules_editor",
                  "agents_editor", "search_index_status", "search_index_build", "project_tracker", "tracker_board",
-                 "project_page", "punisher_report"]
+                 "project_page", "punisher_report", "writing_skill"]
                 + ([maps.HANDOFF_CAPABILITY] if handoff_supported() else []))
 
 
@@ -162,7 +162,7 @@ CHANGE_ERROR_STATUS = {"not_found": 404, "conflict": 409, "exists": 409, "settin
 # How long a request waits for its turn: reading for another reading, a change for another change.
 TURN_TIMEOUT = RULES_WORKER_TIMEOUT + 5
 RULES_SOURCE = "richi map"
-CHANGES_ONLY = "The map changes only tracker items, standing rules, agent settings and search indexes"
+CHANGES_ONLY = "The map changes only tracker items, standing rules, agent settings, the writing skill and search indexes"
 # What a page that may not edit is told about agent settings that cannot be used: the full text names the file.
 SETTINGS_PROBLEM = "The agent settings cannot be used now"
 # No change the page sends nests deeper; a deeper body is refused before anything else reads it.
@@ -941,6 +941,8 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
                     return self.send_data(503, {"error": "Git navigation is unavailable", "code": "git_unavailable"})
                 finally:
                     git_lock.release()
+            if url.path == "/api/writing-skill" and not url.query:
+                return self.writing_preference()
             if url.path == "/api/rules" and not url.query:
                 editing = self.edit_key()
                 if editing is None:
@@ -1056,7 +1058,7 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
 
         def post(self):
             path = urlsplit(self.path)
-            if path.path not in {"/api/session", "/api/rules", "/api/agents", "/api/search-indexes/build", "/api/tracker"} or path.query:
+            if path.path not in {"/api/session", "/api/rules", "/api/agents", "/api/search-indexes/build", "/api/tracker", "/api/writing-skill"} or path.query:
                 return self.send_data(405, {"error": CHANGES_ONLY})
             raw = self.read_change()
             if raw is None:
@@ -1081,6 +1083,8 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
             body = self.parse_change(raw)
             if body is INVALID:
                 return None
+            if path.path == "/api/writing-skill":
+                return self.writing_preference(body)
             if path.path == "/api/tracker":
                 return self.tracker_request(body=body)
             if path.path == "/api/search-indexes/build":
@@ -1107,6 +1111,27 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
             finally:
                 lock.release()
             return self.send_data(status, payload)
+
+        def writing_preference(self, body=None):
+            from . import memory
+
+            writing = self.command == "POST"
+            editing = self.edit_key()
+            if editing is None:
+                return
+            try:
+                with closing(memory.connect_workspace(database, readonly=not writing)) as conn, memory.transaction(conn, write=writing):
+                    memory.backend(conn)
+                    if writing and not self.require_edit_key():
+                        return
+                    selected = rules.change_writing_skill(conn, body) if writing else rules.writing_selection(conn)
+            except rules.WritingSelectionChanged as exc:
+                return self.send_data(409, {"error": str(exc), "code": "conflict"})
+            except ValueError as exc:
+                return self.send_data(400, {"error": str(exc), "code": "invalid_request"})
+            except (MemoryError, sqlite3.Error, OSError):
+                return self.send_data(503, {"error": "Writing settings are unavailable", "code": "unavailable"})
+            return self.send_data(200, {"selected": selected, "editing": editing})
 
         def tracker_request(self, *, query=None, body=None, card=False, board=False, project_page=False):
             from . import graph, memory, project_page as pages, recall, tracker

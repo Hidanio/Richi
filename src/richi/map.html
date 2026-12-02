@@ -241,6 +241,9 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
 .index-status{font-size:13px;font-weight:600;color:var(--accent)}
 .index-detail{color:var(--muted);margin-top:8px;overflow-wrap:anywhere}
 .index-form{border:0;padding:0;margin:0;min-width:0}
+#writing-actions label{display:block;margin-bottom:6px}
+#writing-skill{width:min(100%,28rem);max-width:100%}
+#writing-save{display:block}
 .index-form button{margin-top:14px;min-height:38px}
 .index-form details{margin-top:12px}.index-form summary{cursor:pointer;color:var(--accent);width:fit-content}
 .index-fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(195px,100%),1fr));gap:12px;margin:12px 0}
@@ -337,6 +340,7 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
         <h2 id="settings-heading" tabindex="-1">Настройки</h2>
         <nav class="settings-sections" aria-label="Разделы настроек">
           <a id="indexes-link" href="#settings" aria-current="page">Индексы поиска</a>
+          <a id="writing-link" href="#settings/writing">Технические тексты</a>
           <a id="punisher-link" href="#settings/punisher">Punisher</a>
         </nav>
         <div id="indexes-section">
@@ -369,6 +373,20 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
         <button type="button" id="index-retry" hidden>Повторить проверку</button>
         <a href="/guides/search-indexes">Как включить и обновить индексы поиска →</a>
         </div>
+        <form id="writing-section" class="tools-panel" aria-labelledby="writing-heading" hidden>
+          <h3 id="writing-heading" tabindex="-1">Технические тексты</h3>
+          <fieldset id="writing-actions" class="index-form" disabled>
+            <label for="writing-skill">При написании отчётов, планов и документации использовать</label>
+            <select id="writing-skill">
+              <option value="@builtin">engineering-writing (встроен в Richi)</option>
+              <option value="@none">Без навыка</option>
+            </select>
+            <button type="submit" id="writing-save" disabled>Сохранить</button>
+          </fieldset>
+          <p class="index-detail">Выбор действует для агентов этого рабочего пространства.</p>
+          <p id="writing-status" class="index-feedback" role="status"></p>
+          <button type="button" id="writing-retry" hidden>Повторить загрузку</button>
+        </form>
         <section id="punisher-section" class="tools-panel" aria-labelledby="punisher-heading" hidden>
           <h3 id="punisher-heading" tabindex="-1">Punisher</h3>
           <p class="index-detail">Punisher ищет возможные дубли, карточки без источников и записи, которые пора перепроверить. Сама проверка только читает базу.</p>
@@ -1043,9 +1061,9 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
     }
     else if(location.hash==='#rules'){if(state.mode!=='rules')setMode('rules',false);}
     else if(location.hash==='#agents'){if(state.mode!=='agents')setMode('agents',false);}
-    else if(['#settings','#settings/punisher'].includes(location.hash)){
+    else if(['#settings','#settings/punisher','#settings/writing'].includes(location.hash)){
       if(state.mode!=='settings')setMode('settings',false);
-      else if($('punisher-section').hidden===inPunisher())showSettingsSection();
+      else if($(settingsSection()+'-section').hidden)showSettingsSection();
     }
     else if(['#map','#encyclopedia',''].includes(location.hash))setMode(location.hash==='#encyclopedia'?'encyclopedia':'map',false);
   }
@@ -1153,15 +1171,62 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
   };
   let audit=null,auditTimer,mapStoreChanged=false;
   const inPunisher=()=>state.mode==='settings'&&location.hash==='#settings/punisher';
+  const settingsSection=()=>inPunisher()?'punisher':location.hash==='#settings/writing'?'writing':'indexes';
   function showSettingsSection(){
-    const show=inPunisher();
-    $('punisher-section').hidden=!show;
-    $('indexes-section').hidden=show;
-    (show?$('indexes-link'):$('punisher-link')).removeAttribute('aria-current');
-    (show?$('punisher-link'):$('indexes-link')).setAttribute('aria-current','page');
-    if(show)runPunisher('cached');
+    const active=settingsSection();
+    for(const section of ['indexes','writing','punisher']){
+      $(section+'-section').hidden=section!==active;
+      if(section===active)$(section+'-link').setAttribute('aria-current','page');
+      else $(section+'-link').removeAttribute('aria-current');
+    }
+    if(active==='punisher')runPunisher('cached');
+    else if(active==='writing')loadWritingSkill();
     else loadIndexes();
   }
+  let writingSelection=null,writingRequest=0;
+  const writingSelect=$('writing-skill');
+  async function loadWritingSkill(message=''){
+    const request=++writingRequest;
+    $('writing-actions').disabled=true;
+    $('writing-retry').hidden=true;
+    $('writing-status').textContent='Загрузка…';
+    try{
+      const [setting,catalog]=await Promise.all([readMapData('/api/writing-skill'),readMapData('/api/skills').catch(()=>null)]);
+      if(request!==writingRequest)return;
+      writingSelection=setting.selected;
+      const names=new Set(list(catalog?.skills).map(item=>item.name));
+      if(!['@builtin','@none'].includes(writingSelection))names.add(writingSelection);
+      writingSelect.length=2;
+      for(const name of [...names].sort()){
+        writingSelect.add(new Option(name==='engineering-writing'?name+' (установленный навык)':name,name));
+      }
+      writingSelect.value=writingSelection;
+      $('writing-save').disabled=true;
+      $('writing-actions').disabled=!setting.editing;
+      const hint=!setting.editing?'Чтобы изменить выбор, откройте карту командой richi map.':
+        !catalog?'Не удалось загрузить список установленных навыков.':'';
+      $('writing-status').textContent=[message,hint].filter(Boolean).join(' ');
+      $('writing-retry').hidden=Boolean(catalog);
+    }catch{
+      if(request!==writingRequest)return;
+      $('writing-status').textContent='Не удалось прочитать настройку.';
+      $('writing-retry').hidden=false;
+    }
+  }
+  writingSelect.addEventListener('change',()=>{$('writing-save').disabled=writingSelect.value===writingSelection;});
+  $('writing-retry').addEventListener('click',()=>loadWritingSkill());
+  $('writing-section').addEventListener('submit',async event=>{
+    event.preventDefault();
+    const selected=writingSelect.value,request=++writingRequest;
+    $('writing-actions').disabled=true;
+    $('writing-status').textContent='Сохранение…';
+    try{
+      await sendMapChange('/api/writing-skill',{selected,expected:writingSelection});
+      if(request===writingRequest)await loadWritingSkill('Выбор сохранён.');
+    }catch(error){
+      if(request===writingRequest)await loadWritingSkill(error.code==='conflict'?'Выбор изменили в другом окне. Проверьте текущее значение.':'Не удалось подтвердить сохранение. Проверьте текущее значение.');
+    }
+  });
   function auditPreference(key){
     try{return localStorage.getItem(audit.key+key);}catch{return null;}
   }
@@ -1928,7 +1993,7 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
     }catch{if(request===ticketRequest)rulesState.notice='unavailable';}
     finally{
       clearTimeout(timeout);
-      if(request===ticketRequest){if(state.mode==='rules'||rulesState.data)loadRules();if(state.mode==='agents'||agentsState.data)loadAgents();if(state.mode==='settings')loadIndexes();}
+      if(request===ticketRequest){if(state.mode==='rules'||rulesState.data)loadRules();if(state.mode==='agents'||agentsState.data)loadAgents();if(state.mode==='settings')showSettingsSection();}
     }
   }
   const sendRuleChange=change=>sendMapChange('/api/rules',change);
@@ -2631,14 +2696,14 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
     setMode('settings');
     $('settings-heading').focus();
   });
-  for(const id of ['indexes-link','punisher-link','punisher-open']){
+  for(const id of ['indexes-link','writing-link','punisher-link','punisher-open']){
     $(id).addEventListener('click',event=>{
       if(event.button!==0||event.ctrlKey||event.metaKey||event.shiftKey||event.altKey)return;
       event.preventDefault();
       const hash=event.currentTarget.hash;
       if(location.hash!==hash)history.pushState({fromRichiView:true},'',hash);
       applyToolsLocation();
-      (inPunisher()?$('punisher-heading'):$('settings-heading')).focus();
+      ($(settingsSection()+'-heading')||$('settings-heading')).focus();
     });
   }
   $('settings-back').addEventListener('click',()=>{

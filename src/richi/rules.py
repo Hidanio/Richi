@@ -25,6 +25,7 @@ import json
 import os
 import re
 import sys
+from pathlib import Path
 from typing import NamedTuple, Optional
 
 from . import agents, skill_catalog
@@ -350,6 +351,48 @@ def _skill_setting(shared, own, api, kept=(), settings=None):
             shared = given.pop()
     own = {agent: name for agent, name in own.items() if name != shared or (name is None and agent not in known)}
     return shared, (dict(sorted(own.items())) or None)
+
+
+WRITING_KEY = "writing_skill"
+BUILTIN_WRITING = "@builtin"
+NO_WRITING_SKILL = "@none"
+WRITING_NAME = "engineering-writing"
+
+
+def writing_selection(conn):
+    row = conn.execute("SELECT value FROM metadata WHERE key = ?", (WRITING_KEY,)).fetchone()
+    return row[0] if row is not None else BUILTIN_WRITING
+
+
+class WritingSelectionChanged(ValueError):
+    pass
+
+
+def change_writing_skill(conn, request):
+    """The caller holds a write transaction through the comparison and update."""
+    if not isinstance(request, dict) or set(request) != {"selected", "expected"}:
+        raise ValueError("Provide the selected skill and the previous selection")
+    selected = request["selected"]
+    if selected not in (BUILTIN_WRITING, NO_WRITING_SKILL) and not valid_skill(selected):
+        raise ValueError("Invalid writing skill name")
+    if writing_selection(conn) != request["expected"]:
+        raise WritingSelectionChanged("The writing skill was changed elsewhere")
+    if selected == BUILTIN_WRITING:
+        conn.execute("DELETE FROM metadata WHERE key = ?", (WRITING_KEY,))
+    else:
+        conn.execute("INSERT INTO metadata(key, value) VALUES (?, ?) "
+                     "ON CONFLICT(key) DO UPDATE SET value = excluded.value", (WRITING_KEY, selected))
+    return selected
+
+
+def writing_context(conn):
+    selected = writing_selection(conn)
+    if selected == BUILTIN_WRITING:
+        bundle = Path(__file__).resolve().parent / "builtin-skills"
+        return {"source": "builtin", "name": WRITING_NAME, "path": str(bundle / WRITING_NAME / "SKILL.md")}
+    if valid_skill(selected):
+        return {"source": "agent", "name": selected}
+    return None
 
 
 def skill_for(rule, agent):
@@ -763,6 +806,10 @@ def show(conn, api, workspace, project_id, agent=None, unmatched_path=None):
         agents=", ".join(item["id"] + ": " + item["name"] for item in known))
     result = {"view": "rules", "workspace": workspace, "project": project_id, "agent": agent, "rules": applicable,
               "note": NOTE.format(project=" and project " + project_id if project_id else "", skills=skill_note)}
+    result["writing_skill"] = writing_context(conn)
+    if result["writing_skill"]:
+        result["note"] += (" When writing or editing reports, plans or documentation, use writing_skill. "
+                           "For the built-in skill read the file at its path.")
     if project_id is None:
         others = sorted({rule["project_id"] for rule in rules if rule["scope"] == "project"})
         if others:

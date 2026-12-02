@@ -89,6 +89,12 @@ standing rules, loaded with `rules show`.
    (Richi cannot use the agent settings, all or some agents'; its `next` says what
    to tell the user).
 
+When drafting or editing a report, plan or technical document, use the workspace's
+`writing_skill` from `rules_context` (or `richi rules show`). Open the built-in skill
+at its returned `path`, or invoke the selected agent skill by `name`. If that named
+skill is unavailable, tell the user. An empty selection leaves the writing method
+to the current request. The map setting is under Settings → Technical writing.
+
 ## Retrieve the evidence needed
 
 Prefer built-in operations for metadata analysis before writing one-off scripts.

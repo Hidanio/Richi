@@ -894,6 +894,34 @@ class MapRulesAPITests(unittest.TestCase):
         self.assertEqual(status, 200, payload)
         return payload
 
+    def test_workspace_writing_choice_reaches_agent_context(self):
+        url = "/api/writing-skill"
+        def context():
+            conn = memory.connect(self.database, readonly=True)
+            try:
+                return rules.show(conn, memory, "default", "service", "codex")["writing_skill"]
+            finally:
+                conn.close()
+
+        builtin = context()
+        self.assertEqual((builtin["source"], builtin["name"]), ("builtin", "engineering-writing"))
+        entry = Path(builtin["path"])
+        self.assertTrue(entry.is_file())
+        self.assertTrue((entry.parent / "references" / "long-documents.md").is_file())
+        self.assertEqual(self.request("GET", url), (200, {"selected": "@builtin", "editing": False}))
+        choose = {"selected": "pr-description", "expected": "@builtin"}
+        self.assertEqual(self.request("POST", url, choose)[0], 403)
+        headers = {map_access.HEADER: self.secret()}
+        self.assertEqual(self.request("POST", url, choose, headers)[0], 200)
+        self.assertEqual(context(), {"source": "agent", "name": "pr-description"})
+        self.assertEqual(self.request("POST", url, {"selected": "@none", "expected": "@builtin"}, headers)[0], 409)
+        self.assertEqual(self.request("POST", url, {"selected": "../invalid", "expected": "pr-description"}, headers)[0], 400)
+        self.assertEqual(self.request("GET", url, headers=headers)[1]["selected"], "pr-description")
+        self.assertEqual(self.request("POST", url, {"selected": "@none", "expected": "pr-description"}, headers)[0], 200)
+        self.assertIsNone(context())
+        self.assertEqual(self.request("POST", url, {"selected": "@builtin", "expected": "@none"}, headers)[0], 200)
+        self.assertEqual(context(), builtin)
+
     def test_branch_check_is_visible_and_editable_with_the_map(self):
         secret = self.secret()
         check = {"action": "branch-name", "format": "EX-{number}"}
