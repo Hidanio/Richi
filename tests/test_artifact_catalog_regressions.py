@@ -165,6 +165,20 @@ class CatalogRegressionTests(unittest.TestCase):
         self.store.assertCode("not_found", self.store.art, "receipt", "timed")
         self.assertEqual(self.store.art(*args)["status"], "created")
 
+    def test_measured_publication_accepts_home_relative_registered_checkout(self):
+        repo = Path.home() / "src" / "example"
+        repo.mkdir(parents=True)
+        subprocess.run(["git", "init", "-q", str(repo)], check=True)
+        subprocess.run(["git", "-C", str(repo), "-c", "user.name=Fixture",
+                        "-c", "user.email=fixture@example.test", "commit", "--allow-empty", "-qm", "measured"],
+                       check=True)
+        oid = subprocess.check_output(["git", "-C", str(repo), "rev-parse", "HEAD"], text=True).strip()
+        self.store.sqlwrite("project", dict(id="measured", name="Measured", repo_path="~/src/example"))
+        self.assertEqual(self.store.run_cli("project", "check", repo, "--id", "measured")["status"], "matched")
+        result = self.store.art(*self.create_args("report"), "--repo-project", "measured", "--commit", oid)
+        version = self.store.art("show", result["version_uri"])
+        self.assertEqual((result["status"], version["repo_project"], version["commit_oid"]), ("created", "measured", oid))
+
     def test_measured_checkout_replaced_at_unchanged_path(self):
         store = self.store
         repo = store.root / "repo"
