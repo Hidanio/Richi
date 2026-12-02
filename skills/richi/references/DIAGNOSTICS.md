@@ -77,9 +77,13 @@ The map’s **Settings → Punisher** shows the last workspace-wide check, count
 category, a few example IDs and whether the scan covered the full store. The
 map requests a check on opening and hourly while visible. Tabs share a recent
 result from the same map server. Turn off automatic checks in this section or
-run a fresh check manually. The browser remembers the switch and which findings
-you have viewed or dismissed for this store. Informational findings appear in
-the report. Errors and review items trigger a notification when the set changes.
+run a fresh check manually. Opening this section reads the latest result shared
+by the tabs. If a check fails, the notification shows the failure and the time
+of the last successful report when available. Automatic retries share a five-minute
+cooldown. You can retry manually at once.
+The browser remembers the switch for this store across map ports when cookies
+are available. Viewed and dismissed findings are remembered at this map address.
+Informational findings appear in the report. Errors and review items trigger a notification when the set changes.
 Copy the report’s prompt into an agent chat to act on those findings using the
 maintenance procedure. The map check itself only reads the store.
 
@@ -88,6 +92,7 @@ richi punisher --project service-example --limit 20 --max-chars 16000
 richi --project-path /actual/checkout punisher --project service-example \
   --summary-warn-chars 6000
 richi punisher --stale-days 180 --as-of 2026-10-01
+richi punisher --stale-days 180 --as-of 2026-10-01 --offset 20
 ```
 
 `health` contains SQLite status and counters; `findings` contains short candidates
@@ -105,13 +110,23 @@ selected scope. `--as-of` fixes the date for a reproducible report.
 Check `coverage`, `truncated` and `budget`: a bounded report does not prove that
 other candidates are absent. `candidate_count` and `finding_counts` count all
 findings within the scope actually examined before output limits;
-`budget.omitted_findings` counts findings excluded by `--limit` or `--max-chars`.
+`budget.omitted_findings` counts all findings outside this page's `findings` array.
 If the counters themselves are shortened, `finding_counts_omitted` is present.
 The current candidate count does not expand scan caps: up to 5000 records per
 table and 10000 explicit edges. Incomplete scanning is marked in
 `coverage.complete`, separately from the number of findings shown. Ordering is
 stable: level (`error`, `review`, `info`), code, refs. A finding may be omitted
 entirely to fit the budget; identifiers are never shortened.
+
+Collect all pages before editing. Start at offset zero and pass each numeric
+`next_offset` as `--offset` on the next call. A null value ends the list. Keep
+the project, thresholds and `--as-of` date fixed. Each call reads a new snapshot,
+so restart the enumeration if the store changes. When the first finding on a
+page exceeds its budget, `oversized` gives its offset, level, code and any
+example refs that fit. `omitted_refs` counts omitted refs from that finding's
+sample. The cursor advances one position. Retry that offset with a larger
+`--max-chars` or inspect the listed refs and record any outstanding gaps.
+Pagination preserves the scan limits and each group's eight-member sample.
 
 Punisher does not merge, delete or change records, history, links, states,
 verification dates, FTS or the schema version. It supports schemas 1 through 6 and

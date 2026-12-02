@@ -1124,11 +1124,8 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
     $('indexes-section').hidden=show;
     (show?$('indexes-link'):$('punisher-link')).removeAttribute('aria-current');
     (show?$('punisher-link'):$('indexes-link')).setAttribute('aria-current','page');
-    if(show){
-      acknowledgeVisibleReport();
-      updatePunisherNotice();
-      if(audit&&!audit.report&&!audit.error)runPunisher(audit.enabled?'auto':'cached');
-    }else loadIndexes();
+    if(show)runPunisher('cached');
+    else loadIndexes();
   }
   function auditPreference(key){
     try{return localStorage.getItem(audit.key+key);}catch{return null;}
@@ -1139,16 +1136,38 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
   function lastViewedReport(){
     try{return JSON.parse(auditPreference('seen'));}catch{return null;}
   }
+  function writeAutoCookie(value){
+    if(!audit.autoCookie)return;
+    try{document.cookie=audit.autoCookie+'='+value+'; Path=/; Max-Age=34560000; SameSite=Strict';}
+    catch{/* Fall back to the preference in this origin or tab. */}
+  }
+  function readAutoPreference(){
+    if(audit.autoCookie){
+      try{
+        const prefix=audit.autoCookie+'=';
+        const value=document.cookie.split(';').map(part=>part.trim()).find(part=>part.startsWith(prefix))?.slice(prefix.length);
+        if(value==='on'||value==='off')return value==='on';
+      }catch{/* Cookies may be unavailable in this profile. */}
+    }
+    const saved=auditPreference('auto');
+    if(saved==='on'||saved==='off'){
+      writeAutoCookie(saved);
+      return saved==='on';
+    }
+    return audit.enabled;
+  }
   function connectPunisher(health){
     const key='richi.punisher.'+JSON.stringify([health.workspace,health.database])+'.';
     if(audit?.key===key)return;
     clearTimeout(auditTimer);
-    audit={key,database:health.database,workspace:health.workspace,report:null,pending:false,next:0,error:''};
-    audit.enabled=auditPreference('auto')!=='off';
+    const autoCookie=/^[a-f0-9]{64}$/.test(health.punisher_store_key)?'richi_punisher_'+health.punisher_store_key:null;
+    audit={key,autoCookie,database:health.database,workspace:health.workspace,enabled:true,
+      report:null,pending:false,next:0,error:'',errorSeen:false,readAfterRequest:false};
+    audit.enabled=readAutoPreference();
     audit.seen=lastViewedReport();
     renderPunisher();
-    if(audit.enabled)schedulePunisher();
-    else if(inPunisher())runPunisher('cached');
+    if(inPunisher())runPunisher('cached');
+    else schedulePunisher();
   }
   function schedulePunisher(){
     clearTimeout(auditTimer);
@@ -1157,27 +1176,44 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
   }
   function rememberPunisher(){
     const report=audit.report;
-    if(audit.seen?.signature===report.signature||audit.seen?.at>report.checked_at)return;
+    if(!report)return;
+    const saved=lastViewedReport();
+    if(saved?.at&&(!audit.seen||saved.at>audit.seen.at))audit.seen=saved;
+    if(audit.seen?.at>=report.checked_at)return;
     audit.seen={signature:report.signature,at:report.checked_at};
     saveAuditPreference('seen',JSON.stringify(audit.seen));
   }
   function acknowledgeVisibleReport(){
-    if(audit?.report&&!document.hidden&&inPunisher())rememberPunisher();
+    if(audit&&!document.hidden&&inPunisher()){
+      rememberPunisher();
+      if(audit.error)audit.errorSeen=true;
+    }
   }
   function updatePunisherNotice(){
     const report=audit?.report;
     const seen=audit?.seen;
-    const show=audit?.enabled&&report?.actionable>0&&!audit.error&&!inPunisher()&&
-      report.signature!==seen?.signature&&!(seen?.at>report.checked_at);
+    const unread=report?.actionable>0&&report.signature!==seen?.signature&&!(seen?.at>report.checked_at);
+    const show=audit?.enabled&&!inPunisher()&&(unread||(audit.error&&!audit.errorSeen));
     $('punisher-notice').hidden=!show;
-    if(show)$('punisher-notice-text').textContent='Punisher · требуют разбора: '+report.actionable;
+    if(show){
+      const message=unread?'Punisher · требуют разбора: '+report.actionable:'Punisher';
+      const previous=report?' Последняя проверка: '+new Date(report.checked_at).toLocaleString('ru-RU')+'.':'';
+      $('punisher-notice-text').textContent=audit.error?message+'. Проверка недоступна.'+previous:message;
+    }
   }
   async function runPunisher(mode){
     const current=audit;
-    if(!current||current.pending||(mode==='auto'&&(!current.enabled||document.hidden)))return;
+    if(!current)return;
+    if(current.pending){
+      if(mode==='cached'&&current.pending!=='cached')current.readAfterRequest=true;
+      return;
+    }
+    if(mode==='auto'){
+      current.enabled=readAutoPreference();
+      if(!current.enabled||document.hidden){renderPunisher();return;}
+    }
     clearTimeout(auditTimer);
-    current.pending=true;
-    current.error='';
+    current.pending=mode;
     renderPunisher();
     try{
       const suffix=mode==='refresh'?'?refresh=1':mode==='cached'?'?cached=1':'';
@@ -1190,15 +1226,21 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
         return;
       }
       current.report=data.report;
+      current.error=data.error?'Последняя попытка проверки не удалась. Можно повторить проверку.':'';
+      if(!current.error)current.errorSeen=false;
       current.next=Date.now()+data.check_after_seconds*1000;
       if(data.report&&!data.report.actionable)rememberPunisher();
-      else acknowledgeVisibleReport();
     }catch{
       current.error='Не удалось получить новый отчёт. Можно повторить проверку.';
       current.next=Date.now()+60000;
     }finally{
       current.pending=false;
-      if(current===audit){renderPunisher();schedulePunisher();}
+      if(current===audit){
+        const reread=current.readAfterRequest&&inPunisher();
+        current.readAfterRequest=false;
+        if(reread)runPunisher('cached');
+        else{acknowledgeVisibleReport();renderPunisher();schedulePunisher();}
+      }
     }
   }
   const reportGroup=group=>(findingLabels[group.code]||group.code)+' — '+group.count;
@@ -1210,7 +1252,9 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
       scope+' Сначала сверь привязку чата и базу через richi chat current и richi config show. Если они не совпадают с картой, остановись и уточни пространство.',
       'Отчёт по всему пространству от '+report.checked_at+'. Требуют разбора: '+report.actionable+'.',
       ...groups,report.coverage.complete?'':'Обход был частичным. Укажи пределы проверки.',
-      'Повтори richi punisher --limit 200 --max-chars 100000. ID выше служат примерами. Прочитай полные записи, связи и источники, проверь область и версию.',
+      'До правок собери все страницы: richi punisher --as-of '+(report.as_of||report.checked_at.slice(0,10))+' --limit 200 --max-chars 100000. Если next_offset — число, повтори тот же запрос с --offset N, подставив это число. Продолжай до next_offset=null. Между страницами база может измениться.',
+      'Если версия CLI не возвращает next_offset и budget.omitted_findings больше нуля, следуй MEMORY_AUDIT для обхода по областям или проверки согласованного снимка и укажи остаток.',
+      'ID в отчёте — примеры. Учитывай oversized, omitted_members и coverage.complete. Для пропущенных деталей прочитай полные записи и источники по ID, при необходимости проверь состав группы по снимку. Укажи непроверенный остаток. Перед правкой сверь область и версию.',
       'Используй процедуры аудита и обслуживания навыка richi. Перед правками сделай резервную копию. Сохрани значимые детали, ID, источники и историю, учитывай параллельные правки. Спорные случаи оставь для обсуждения. Ошибки SQLite сообщи отдельно.',
       'Повтори диагностику и затронутые поисковые запросы. Перечисли, что исправлено и что ещё требует решения.'].filter(Boolean).join('\n');
   }
@@ -1223,8 +1267,9 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
     const root=$('punisher-results');
     root.replaceChildren();
     $('punisher-handoff').hidden=!report;
+    $('punisher-copy').disabled=Boolean(audit?.pending);
     $('punisher-copied').textContent='';
-    $('punisher-prompt').value=report?maintenancePrompt(report):'';
+    $('punisher-prompt').value=report&&!audit.pending?maintenancePrompt(report):'';
     if(report){
       const scanned=report.coverage.scanned;
       root.append(make('p','index-detail',(report.coverage.complete?'Проверено':'Частичный обход')+' · записи: '+scanned.entries+', сущности: '+scanned.entities+', рёбра: '+scanned.edges+', отношения: '+scanned.relations+'. SQLite: '+(report.health==='ok'?'в порядке.':'ошибка.')));
@@ -1245,12 +1290,13 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
   }
   $('punisher-auto').addEventListener('change',()=>{
     audit.enabled=$('punisher-auto').checked;
+    writeAutoCookie(audit.enabled?'on':'off');
     saveAuditPreference('auto',audit.enabled?'on':'off');
     schedulePunisher();
     updatePunisherNotice();
   });
   $('punisher-run').addEventListener('click',()=>runPunisher('refresh'));
-  $('punisher-dismiss').addEventListener('click',()=>{rememberPunisher();updatePunisherNotice();});
+  $('punisher-dismiss').addEventListener('click',()=>{rememberPunisher();if(audit.error)audit.errorSeen=true;updatePunisherNotice();});
   $('punisher-copy').addEventListener('click',async()=>{
     const field=$('punisher-prompt');
     try{await navigator.clipboard.writeText(field.value);$('punisher-copied').textContent='Скопировано';}
@@ -1258,11 +1304,15 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
   });
   document.addEventListener('visibilitychange',()=>{
     if(!audit){if(!document.hidden)loadWorkspace();return;}
-    acknowledgeVisibleReport();schedulePunisher();updatePunisherNotice();
+    if(!document.hidden){
+      audit.enabled=readAutoPreference();
+      if(inPunisher()){runPunisher('cached');return;}
+    }
+    schedulePunisher();renderPunisher();
   });
   window.addEventListener('storage',event=>{
     if(!audit||(event.key!==null&&!event.key.startsWith(audit.key)))return;
-    audit.enabled=auditPreference('auto')!=='off';
+    audit.enabled=readAutoPreference();
     audit.seen=lastViewedReport();
     renderPunisher();schedulePunisher();
   });

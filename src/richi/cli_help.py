@@ -525,8 +525,11 @@ DETAILS = {
         as old verification dates (--stale-days), missing sources, duplicate-looking
         content, shared aliases, orphan entities and summaries longer than
         --summary-warn-chars. Candidates are prompts to look, not verdicts; nothing
-        is changed.""",
+        is changed. Follow next_offset with --offset until it is null. Keep --as-of
+        and the scope fixed and collect pages before editing. A finding too large
+        for one page is reported under oversized and consumes one position.""",
         examples=(("", "richi punisher --limit 20"),
+                  ("Continue at the returned position", "richi punisher --as-of 2026-11-01 --offset 20"),
                   ("", "richi punisher --project service-example --stale-days 90"),
                   ("Reproducible ages", "richi punisher --as-of 2026-11-01")),
         see=("check", "storage")),

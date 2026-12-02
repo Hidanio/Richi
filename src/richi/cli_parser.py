@@ -241,6 +241,8 @@ def build_parser(parser_class, *, limit, positive_int, scan_depth, bounded):
     punisher_cmd = commands.add_parser("punisher", help="Find stale, conflicting or oversized knowledge to review")
     punisher_cmd.add_argument("--project", help="Inspect strict membership/scope, not the connected component")
     punisher_cmd.add_argument("--limit", type=limit, default=20)
+    punisher_cmd.add_argument("--offset", type=int, default=0,
+                              help="Start at this zero-based finding position; use next_offset to continue (default: 0)")
     punisher_cmd.add_argument("--max-chars", type=compact.max_chars, default=16000)
     punisher_cmd.add_argument("--stale-days", type=positive_int, default=180,
                               help="Report verification dates older than this many days (default: %(default)s)")

@@ -76,23 +76,29 @@ def _card(record):
     return result
 
 
-def _group(code, reason, records, **details):
+def _group(code, reason, records, *, full_refs=False, **details):
     records = sorted(records, key=lambda record: record["ref"])
-    members = [_card(record) for record in records[:GROUP_MEMBER_LIMIT]]
+    sample = records[:GROUP_MEMBER_LIMIT]
+    members = [_card(record) for record in sample]
     return {"code": code, "level": "review", "reason": reason,
-            "refs": [member["ref"] for member in members],
+            "refs": [record["ref"] for record in (records if full_refs else sample)],
             "details": dict(details, member_count=len(records), members=members,
                             omitted_members=max(0, len(records) - len(members)))}
 
 
-def _fit(response, limit, maximum):
-    """Fit *actual* pretty-printed CLI JSON; never truncate identifiers."""
+def _fit(response, offset, limit, maximum):
+    """Fit a page to the actual CLI JSON budget without cutting an identifier."""
     findings = response["findings"]
     response["candidate_count"] = len(findings)
-    response["findings"] = findings[:limit]
+    page = findings[offset:offset + limit]
+    response["offset"] = offset
+    response["findings"] = page
     response["budget"] = {"max_chars": maximum, "output_chars": 0, "omitted_findings": 0}
 
     def measure():
+        consumed = len(response["findings"]) + int("oversized" in response)
+        following = offset + consumed
+        response["next_offset"] = following if following < len(findings) else None
         response["budget"]["omitted_findings"] = response["candidate_count"] - len(response["findings"])
         response["truncated"] = bool(
             not response["coverage"]["complete"] or response["budget"]["omitted_findings"]
@@ -111,8 +117,22 @@ def _fit(response, limit, maximum):
             response["budget"]["output_chars"] = size
         return len(_render(response))
 
-    while response["findings"] and measure() > maximum:
-        response["findings"].pop()
+    if page and measure() > maximum:
+        # Find the longest fitting prefix without repeatedly rendering a large
+        # page for each single finding removed.
+        low, high = 0, len(page)
+        while low + 1 < high:
+            middle = (low + high) // 2
+            response["findings"] = page[:middle]
+            if measure() <= maximum:
+                low = middle
+            else:
+                high = middle
+        response["findings"] = page[:low]
+        if not low:
+            first = page[0]
+            response["oversized"] = {"offset": offset, "code": first["code"], "level": first["level"],
+                                     "refs": list(first["refs"]), "omitted_refs": 0}
     # Diagnostic samples are optional; the full violation count is retained.
     while response["health"]["foreign_keys"]["samples"] and measure() > maximum:
         response["health"]["foreign_keys"]["samples"].pop()
@@ -130,6 +150,10 @@ def _fit(response, limit, maximum):
         # scope/coverage remain; only descriptive, nonessential metadata goes.
         response["coverage"].pop("scope_rule", None)
         response["coverage"].pop("source_content_checked", None)
+    oversized = response.get("oversized")
+    while oversized and oversized["refs"] and measure() > maximum:
+        oversized["refs"].pop()
+        oversized["omitted_refs"] += 1
     size = measure()
     if size > maximum:
         raise ValueError("Punisher metadata could not fit max_chars; increase the budget")
@@ -139,15 +163,18 @@ def _fit(response, limit, maximum):
 def punisher(conn, args, api):
     """Return bounded maintenance diagnostics without changing stored knowledge."""
     limit = getattr(args, "limit", 20)
+    offset = getattr(args, "offset", 0)
     maximum = getattr(args, "max_chars", 16000)
     if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= 200:
         raise api.MemoryError("Punisher limit must be between 1 and 200")
+    if not isinstance(offset, int) or isinstance(offset, bool) or not 0 <= offset <= 2**63 - 1:
+        raise api.MemoryError("Punisher offset must be a nonnegative 64-bit integer")
     if not isinstance(maximum, int) or isinstance(maximum, bool) or not 2000 <= maximum <= 100000:
         raise api.MemoryError("max_chars must be between 2000 and 100000")
-    return _fit(_inspect(conn, args, api), limit, maximum)
+    return _fit(_inspect(conn, args, api), offset, limit, maximum)
 
 
-def _inspect(conn, args, api):
+def _inspect(conn, args, api, *, full_group_refs=False):
     stale_days = getattr(args, "stale_days", 180)
     summary_warn_chars = getattr(args, "summary_warn_chars", 6000)
     if not isinstance(stale_days, int) or isinstance(stale_days, bool) or not 1 <= stale_days <= 36500:
@@ -407,7 +434,7 @@ LIMIT 1
             continue
         findings.append(_group("exact_content_candidate",
                                "Current summaries match exactly within one family and kind; review scope and evidence before any consolidation.",
-                               members, family=family, kind=kind,
+                               members, full_refs=full_group_refs, family=family, kind=kind,
                                summary_sha256=hashlib.sha256(summary.encode("utf-8")).hexdigest(),
                                mixed_states=len({member["knowledge_state"] for member in members}) > 1))
     for alias, members in sorted(aliases.items()):
@@ -479,7 +506,7 @@ def map_report(conn, api):
     """Count findings before CLI truncation; reveal only a few example refs per group."""
     from types import SimpleNamespace
 
-    report = _inspect(conn, SimpleNamespace(), api)
+    report = _inspect(conn, SimpleNamespace(), api, full_group_refs=True)
     groups = {}
     levels = Counter()
     signature = hashlib.sha256()
@@ -495,7 +522,7 @@ def map_report(conn, api):
             details = finding.get("details", {})
             identity.extend(details.get(key) for key in ("member_count", "summary_sha256", "count", "endpoints"))
             signature.update(json.dumps(identity, ensure_ascii=True).encode("ascii"))
-    return {"checked_at": datetime.now(timezone.utc).isoformat(), "coverage": report["coverage"],
+    return {"checked_at": datetime.now(timezone.utc).isoformat(), "as_of": report["as_of"], "coverage": report["coverage"],
             "health": report["health"]["status"], "groups": list(groups.values()),
             "actionable": levels["review"] + levels["error"], "info": levels["info"],
             "signature": signature.hexdigest()}

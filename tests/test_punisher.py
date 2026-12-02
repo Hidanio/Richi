@@ -109,6 +109,22 @@ class PunisherTests(unittest.TestCase):
         self.entry("another", verified_at=None)
         self.assertNotEqual(punisher.map_report(self.conn, memory)["signature"], first["signature"])
 
+    def test_map_signature_includes_duplicate_members_beyond_the_cli_sample(self):
+        for index in range(10):
+            self.entry("member-%02d" % index, summary="same")
+        self.entry("member-10", summary="unique")
+        before = punisher.map_report(self.conn, memory)
+        cli_group, = self.findings(self.report(), "exact_content_candidate")
+
+        self.entry("member-09", summary="unique")
+        self.entry("member-10", summary="same")
+        after = punisher.map_report(self.conn, memory)
+        self.assertNotEqual(before["signature"], after["signature"])
+        self.assertEqual(before["groups"], after["groups"])
+        self.assertEqual(self.findings(self.report(), "exact_content_candidate"), [cli_group])
+        self.assertEqual(len(cli_group["refs"]), 8)
+        self.assertEqual(cli_group["details"]["omitted_members"], 2)
+
     def test_age_missing_future_and_invalid_dates_have_different_meaning(self):
         self.entry("old", verified_at="2026-04-04")
         self.entry("recent", verified_at="2026-09-30T23:00:00-03:00")
@@ -252,7 +268,7 @@ WHERE 1=1
         self.entry("verify-cli", verified_at=None)
         process = subprocess.run(
             [sys.executable, "-m", "richi", "--db", str(self.db), "punisher",
-             "--project", "alpha", "--as-of", "2026-10-01", "--limit", "3", "--max-chars", "2000"],
+             "--project", "alpha", "--as-of", "2026-10-01", "--limit", "3", "--offset", "1", "--max-chars", "2000"],
             capture_output=True, text=True, timeout=20, env=cli_environment(self.db.parent)
         )
         self.assertEqual(process.returncode, 0, process.stderr)
@@ -261,6 +277,9 @@ WHERE 1=1
         self.assertEqual(result["budget"]["output_chars"], len(process.stdout))
         self.assertLessEqual(len(process.stdout), 2000)
         self.assertEqual(result["candidate_count"], 1)
+        self.assertEqual(result["offset"], 1)
+        self.assertEqual(result["findings"], [])
+        self.assertIsNone(result["next_offset"])
 
     def test_foreign_key_integrity_is_database_wide_even_with_project_filter(self):
         self.entry("fine")
@@ -305,6 +324,43 @@ WHERE 1=1
                 self.assertEqual(result["candidate_count"], limited["candidate_count"])
                 self.assertEqual(result["health"]["counts"]["entries"], 18)
 
+    def test_follow_offset_past_limit_and_json_budget_into_a_later_category(self):
+        for index in range(201):
+            self.entry("old-%03d" % index, verified_at="2000-01-01")
+        for index in range(5):
+            self.entry("missing-%d" % index, verified_at=None)
+        first = self.report()
+        self.assertEqual((len(first["findings"]), first["next_offset"]), (200, 200))
+        page = self.report(offset=first["next_offset"], max_chars=2500)
+        self.assertGreater(page["next_offset"], 200)
+        self.assertLess(page["next_offset"], 206)
+        self.assertEqual(page["next_offset"], 200 + len(page["findings"]))
+        last = self.report(offset=page["next_offset"])
+        self.assertIsNone(last["next_offset"])
+        self.assertEqual([item["refs"][0] for item in page["findings"] + last["findings"]],
+                         ["entry:old-200"] + ["entry:missing-%d" % index for index in range(5)])
+        self.assertTrue(last["coverage"]["complete"])
+        beyond = self.report(offset=300)
+        self.assertEqual(beyond["findings"], [])
+        self.assertIsNone(beyond["next_offset"])
+
+    def test_oversized_first_finding_can_be_retried_or_passed(self):
+        for index in range(10):
+            self.entry("member-%d" % index, summary="same", title="x" * 220)
+        self.entry("after-group", verified_at=None)
+        small = self.report(max_chars=2000)
+        self.assertEqual(small["findings"], [])
+        oversized = small["oversized"]
+        self.assertEqual((oversized["offset"], oversized["code"]), (0, "exact_content_candidate"))
+        self.assertEqual(len(oversized["refs"]) + oversized["omitted_refs"], 8)
+        self.assertEqual(small["next_offset"], 1)
+        complete = self.report(offset=oversized["offset"])
+        self.assertEqual(complete["findings"][0]["code"], oversized["code"])
+        self.assertEqual(complete["findings"][0]["details"]["omitted_members"], 2)
+        tail = self.report(offset=small["next_offset"])
+        self.assertEqual(self.refs(tail), {"entry:after-group"})
+        self.assertIsNone(tail["next_offset"])
+
     def test_group_caps_are_visible_and_never_change_candidate_to_singleton(self):
         for index in range(12):
             self.entity("meaning-" + str(index), aliases=["same-name"])
@@ -344,7 +400,8 @@ WHERE 1=1
 
     def test_invalid_args_and_unknown_project_fail_without_changes(self):
         before = list(self.conn.iterdump())
-        for arguments in ({"limit": 0}, {"limit": True}, {"max_chars": 1999}, {"stale_days": 0},
+        for arguments in ({"limit": 0}, {"limit": True}, {"offset": -1}, {"offset": True}, {"offset": 2**63},
+                          {"max_chars": 1999}, {"stale_days": 0},
                           {"as_of": "20261001"}, {"as_of": "2026-02-30"}, {"project": "not-a-project"}):
             with self.subTest(arguments=arguments), self.assertRaises(memory.MemoryError):
                 self.report(**arguments)
@@ -601,6 +658,33 @@ class PunisherWorkspaceTests(unittest.TestCase):
 
 @unittest.skipUnless(shutil.which("node"), "Node.js is needed for map notification checks")
 class PunisherNotificationTests(unittest.TestCase):
+    def test_existing_opt_out_moves_to_host_cookie_and_new_choice_wins(self):
+        page = (Path(punisher.__file__).parent / "map.html").read_text(encoding="utf-8")
+        behavior = page[page.index("  function writeAutoCookie("):page.index("  function connectPunisher(")]
+        script = """
+          const assert = require('node:assert/strict');
+          const cookies = new Map(), audit = {enabled:true,autoCookie:'richi_punisher_store1'};
+          let local = 'off';
+          const auditPreference = () => local;
+          const document = {
+            get cookie(){return [...cookies].map(([k,v])=>k+'='+v).join('; ');},
+            set cookie(entry){const [k,v]=entry.split(';')[0].split('='); cookies.set(k,v);}
+          };
+        """ + behavior + """
+          assert.equal(readAutoPreference(),false); // migrate the existing local choice
+          local=null; assert.equal(readAutoPreference(),false); // another port
+          writeAutoCookie('on');
+          local='off'; assert.equal(readAutoPreference(),true); // old origin
+          local=null; audit.autoCookie='richi_punisher_otherstore';
+          assert.equal(readAutoPreference(),true);
+          Object.defineProperty(document,'cookie',{
+            get(){throw Error('cookies blocked');}, set(){throw Error('cookies blocked');}
+          });
+          local='off'; assert.equal(readAutoPreference(),false);
+          local=null; audit.enabled=false; assert.equal(readAutoPreference(),false);
+        """
+        subprocess.run([shutil.which("node"), "-e", script], check=True, timeout=10)
+
     def test_viewed_reports_and_late_tabs_do_not_repeat_notifications(self):
         page = (Path(punisher.__file__).parent / "map.html").read_text(encoding="utf-8")
         start = page.index("  function rememberPunisher()")
@@ -611,7 +695,9 @@ class PunisherNotificationTests(unittest.TestCase):
           const $ = id => id === 'punisher-notice' ? notice : title;
           let open = false, writes = 0;
           const inPunisher = () => open;
-          const saveAuditPreference = () => {writes++;};
+          let stored = null;
+          const saveAuditPreference = (_key,value) => {writes++;stored=JSON.parse(value);};
+          const lastViewedReport = () => stored;
           const report = {actionable:2, signature:'first', checked_at:'2026-01-01'};
           const audit = {report, enabled:true};
         """ + behavior + """
@@ -620,16 +706,29 @@ class PunisherNotificationTests(unittest.TestCase):
           open=true; acknowledgeVisibleReport(); updatePunisherNotice();
           open=false; updatePunisherNotice();
           assert.equal(notice.hidden,true);
-          report.signature='second'; report.checked_at='2026-01-02';
+          // Viewing an identical but newer result moves the acknowledgement
+          // forward. A delayed tab can no longer publish an older finding.
+          open=true; report.checked_at='2026-01-03'; acknowledgeVisibleReport();
+          assert.equal(stored.at,'2026-01-03'); assert.equal(writes,2);
+          open=false; report.signature='second'; report.checked_at='2026-01-02';
+          audit.seen=null; open=true; acknowledgeVisibleReport(); open=false;
+          updatePunisherNotice(); assert.equal(notice.hidden,true); assert.equal(writes,2);
+          report.checked_at='2026-01-04';
           updatePunisherNotice();
           assert.equal(notice.hidden,false);
+          audit.error='unavailable'; updatePunisherNotice();
+          assert.equal(notice.hidden,false); assert.match(title.textContent,/Последняя проверка/);
           // Another tab has already seen a newer report. This tab can render
           // its old copy without restoring the previous acknowledgement.
-          audit.seen={signature:'third',at:'2026-01-03'};
+          audit.seen={signature:'third',at:'2026-01-05'};
           open=true; acknowledgeVisibleReport(); updatePunisherNotice();
           open=false; updatePunisherNotice();
-          assert.equal(notice.hidden,true); assert.equal(writes,1);
-          report.checked_at='2026-01-04'; report.actionable=0; updatePunisherNotice();
+          assert.equal(notice.hidden,true); assert.equal(writes,2);
+          report.checked_at='2026-01-06'; report.actionable=0; updatePunisherNotice();
+          assert.equal(notice.hidden,true);
+          audit.report=null; audit.errorSeen=false; updatePunisherNotice();
+          assert.equal(notice.hidden,false); assert.match(title.textContent,/Проверка недоступна/);
+          open=true; acknowledgeVisibleReport(); open=false; updatePunisherNotice();
           assert.equal(notice.hidden,true);
         """
         subprocess.run([shutil.which("node"), "-e", script], check=True, timeout=10)

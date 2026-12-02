@@ -16,6 +16,7 @@ import argparse
 from contextlib import closing
 import hashlib
 import json
+import math
 import os
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -148,6 +149,7 @@ GIT_WORKER_TIMEOUT = 30
 GIT_WORKER_OUTPUT_LIMIT = 450000
 GRAPH_WORKER_TIMEOUT = 20
 PUNISHER_INTERVAL = 3600
+PUNISHER_RETRY_INTERVAL = 300
 GRAPH_WORKER_OUTPUT_LIMIT = 32 * 1024 * 1024
 RULES_BODY_LIMIT = 64 * 1024
 RULES_WORKER_TIMEOUT = 20
@@ -572,7 +574,7 @@ def _run_report(operation, database, runtime, config_file, workspace, config_req
             env=worker_environment(config_file, workspace, config_required))
         status, output, _ = _read_worker_output(process, label=label, timeout=GRAPH_WORKER_TIMEOUT, maximum=131072)
         if not status:
-            return 200, output
+            return 200, json.loads(output)
     except (TimeoutError, subprocess.TimeoutExpired):
         return 503, {"error": label + " timed out", "code": "timeout"}
     except (OSError, ValueError):
@@ -719,8 +721,12 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
     capabilities = list(CAPABILITIES) if capabilities is None else capabilities
     export_lock = threading.Lock()
     punisher_lock = threading.Lock()
+    store_identity = json.dumps([workspace, str(database)], ensure_ascii=True, separators=(",", ":"))
+    punisher_store_key = hashlib.sha256(store_identity.encode("ascii")).hexdigest()
     last_punisher_report = None
-    punisher_checked = None
+    punisher_error = None
+    punisher_finished = None
+    punisher_next = 0
     tools_lock = threading.Lock()
     index_lock = threading.Lock()
     build_lock = threading.Lock()
@@ -809,28 +815,30 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
             return self.headers.get("Sec-Fetch-Site") != "cross-site"
 
         def punisher_report(self, query):
-            nonlocal last_punisher_report, punisher_checked
+            nonlocal last_punisher_report, punisher_error, punisher_finished, punisher_next
             if query not in ("", "refresh=1", "cached=1"):
                 return self.send_data(400, {"error": "Unknown Punisher option"})
             requested = time.monotonic()
             if not punisher_lock.acquire(timeout=GRAPH_WORKER_TIMEOUT + 1):
                 return self.send_data(503, {"error": "Punisher is busy", "code": "busy"})
             try:
-                # Tabs share the latest result, including a manual request that waited
-                # for another scan. Reading the cache alone never starts a scan.
-                expired = punisher_checked is None or requested - punisher_checked >= PUNISHER_INTERVAL
-                refresh = query == "refresh=1" and (punisher_checked is None or punisher_checked < requested)
-                if query != "cached=1" and (expired or refresh):
+                # Requests that waited for a scan share its outcome, including failures.
+                # A subsequent manual request can retry before the automatic cooldown.
+                due = punisher_finished is None or requested >= punisher_next
+                refresh = query == "refresh=1" and (punisher_finished is None or requested > punisher_finished)
+                if query != "cached=1" and (due or refresh):
                     status, payload = _run_report("_punisher_report", database, runtime, config_file,
                                                   workspace, config_required)
-                    if status != 200:
-                        return self.send_data(status, payload)
-                    last_punisher_report = json.loads(payload)
-                    punisher_checked = time.monotonic()
-                # The browser can wake at cache expiry even if its wall clock jumps.
-                remaining = (0 if punisher_checked is None else
-                             max(1, PUNISHER_INTERVAL - int(time.monotonic() - punisher_checked)))
-                answer = {"report": last_punisher_report, "database": str(database), "workspace": workspace,
+                    if status == 200:
+                        last_punisher_report = payload
+                        punisher_error = None
+                    else:
+                        punisher_error = payload["error"]
+                    punisher_finished = time.monotonic()
+                    punisher_next = punisher_finished + (PUNISHER_RETRY_INTERVAL if punisher_error else PUNISHER_INTERVAL)
+                remaining = 0 if punisher_finished is None else max(0, math.ceil(punisher_next - time.monotonic()))
+                answer = {"report": last_punisher_report, "error": punisher_error,
+                          "database": str(database), "workspace": workspace,
                           "check_after_seconds": remaining}
             finally:
                 punisher_lock.release()
@@ -885,7 +893,6 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
                     status, payload = _run_report("_index_status", database, runtime, config_file, workspace,
                                                   config_required)
                     if status == 200:
-                        payload = json.loads(payload)
                         with build_lock:
                             payload.update(editing=editing, build=build.copy() if editing else None)
                     return self.send_data(status, payload)
@@ -899,6 +906,7 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
                 return
             if url.path == "/api/health" and not url.query:
                 return self.send_data(200, {"application": "project-memory-map", "database": str(database),
+                                            "punisher_store_key": punisher_store_key,
                                             "api_version": API_VERSION, "capabilities": list(capabilities),
                                             "runtime": runtime.as_dict(), "workspace": workspace, "pid": os.getpid(),
                                             "launcher": str(LAUNCHER_ROOT),
