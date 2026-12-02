@@ -77,20 +77,56 @@ class ArtifactSuggestionTests(unittest.TestCase):
         self.put("hidden", "Отчёт другой команды", project="other")
         self.mark("aaa", "Ёмкость")
         self.mark("zzz", "Ёмкость")
+        self.mark("zzz", "Рабочая ёмкость")
         self.mark("hidden", "Ёмкость скрытая")
         with patch.object(artifact_objects, "regular", side_effect=AssertionError("opened an object")):
             for prefix in ("отче", "ОТЧЁ", "итоговый"):
                 result = store.art("suggest", prefix, "--project", "search", "--tag", "Ёмкость", "--limit", 1)
                 self.assertEqual([r["artifact_id"] for r in result["suggestions"]], ["zzz"])
                 self.assertFalse(result["truncated"])
-            tags = store.art("suggest", "ЕМКО", "--project", "search")["suggestions"]
-            self.assertEqual(tags, [{"kind": "tag", "label": "Ёмкость"}])
+            tags = store.art("suggest", "емк", "--project", "search")["suggestions"]
+            self.assertEqual(tags, [{"kind": "tag", "label": "Ёмкость"},
+                                    {"kind": "tag", "label": "Рабочая ёмкость"}])
             self.assertFalse(store.art("suggest", "ндекса", "--project", "search")["suggestions"])
             self.assertFalse(store.art("suggest", "%", "--project", "search")["suggestions"])
             files = store.art("suggest", "metrics.json", "--project", "search", "--limit", 2)
             self.assertTrue(files["truncated"])
             self.assertEqual(len(files["suggestions"]), 2)
             store.assertCode("invalid_reference", store.art, "suggest", " ")
+
+    def test_marks_inside_words_and_separators_in_titles_files_and_tags(self):
+        store = self.store
+        accented = "Прове\u0301рено"
+        filename = store.source / (accented + ".json")
+        filename.write_text("{}")
+        self.put("accented", accented, path=filename)
+        self.mark("accented", accented)
+        # Spacing and enclosing marks can have a combining class of zero.
+        self.mark("accented", "कारण")
+        self.mark("accented", "1\u20e3score")
+        for prefix in ("рено", "रण", "score"):
+            with self.subTest(prefix=prefix):
+                self.assertEqual(store.art("suggest", prefix)["suggestions"], [])
+
+        filename = store.source / "План-Реновации.json"
+        filename.write_text("{}")
+        self.put("plan", "План Реновации", path=filename)
+        self.mark("plan", "План_Реновации")
+        hits = store.art("suggest", "рено")["suggestions"]
+        self.assertEqual([(r["kind"], r["label"]) for r in hits],
+                         [("title", "План Реновации"), ("file", filename.name), ("tag", "План_Реновации")])
+        for label, prefix in (("☀\ufe0fСводка", "свод"), (accented + "-Рено-Рено", "рено-рено")):
+            with self.subTest(label=label):
+                self.mark("plan", label)
+                self.assertEqual(store.art("suggest", prefix)["suggestions"], [{"kind": "tag", "label": label}])
+
+    def test_accented_word_suffixes_do_not_fill_the_default_suggestion_limit(self):
+        for i in range(8):
+            self.put("checked-%d" % i, "Прове\u0301рено %d" % i)
+        self.put("renovation", "Я Реновация")
+        result = self.store.art("suggest", "рено")
+        self.assertEqual([r["label"] for r in result["suggestions"]], ["Я Реновация"])
+        self.assertFalse(result["truncated"])
 
     def test_response_honors_character_budget_and_retains_file_identity(self):
         store = self.store

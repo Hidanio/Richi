@@ -28,16 +28,33 @@ def suggest(catalog, args):
     prefix = folded(args.prefix.strip())
     if not prefix:
         raise ArtifactError("invalid_reference", "Enter a nonempty suggestion prefix")
-    # Match at the start of any word, including one following an underscore in a filename.
+    # SQLite calls rank for every candidate. Let the regex skip positions after
+    # letters or digits; underscores remain word separators in filenames.
     word_start = re.compile(r"(?<![^\W_])" + re.escape(prefix))
 
     def rank(value):
         value = folded(value)
         if value == prefix:
             return 1
-        if value.startswith(prefix):
+        start = value.find(prefix)
+        if start < 0:
+            return 0
+        if start == 0:
             return 2
-        return 3 if word_start.search(value) else 0
+        while match := word_start.search(value, start):
+            # A Unicode mark extends its base character, which can itself be
+            # punctuation (e.g. a symbol followed by a variation selector).
+            base = match.start() - 1
+            while base >= 0 and unicodedata.category(value[base])[0] == "M":
+                base -= 1
+            if base < 0 or not value[base].isalnum():
+                return 3
+            # Skip the rest of this word's marks, then consider overlapping hits.
+            start = match.start()
+            while start < len(value) and unicodedata.category(value[start])[0] == "M":
+                start += 1
+            start += 1
+        return 0
 
     conn = catalog.conn
     conn.create_function("artifact_prefix_rank", 1, rank, deterministic=True)

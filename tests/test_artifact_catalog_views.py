@@ -57,6 +57,45 @@ class ArtifactCatalogViews(unittest.TestCase):
             self.assertEqual([(r["project_id"], r["roles"]) for r in rows], [(expected, ["used"])])
             self.assertEqual(rows[0].get("external_project", False), expected == "other")
 
+    def test_role_filter_reports_all_task_roles_in_the_matching_projects(self):
+        store = self.store
+        task = "task:audit"
+        store.sqlwrite("project", dict(id="third", name="Third"))
+        store.sqlwrite("entry", dict(id=task, kind="task", project_ids=["search", "other", "third"],
+                                     title="Audit", summary="Compare settings", knowledge_state="confirmed"))
+        first = store.art("put", store.metrics, "--id", "guide", "--title", "Guide", "--type", "note",
+                          "--project", "search", "--base", "0", "--request-id", "guide", "--task", task)
+        uri = first["version_uri"]
+        store.art("link", "guide", "--project", "other")
+        store.art("link", uri, "--project", "other", "--task", task, "--role", "used")
+
+        def check(flags, *matching_projects):
+            with self.subTest(flags=flags, projects=matching_projects):
+                row, = store.art("list", "--task", task, *flags)["rows"]
+                self.assertEqual(row["matched_version_uri"], uri)
+                expected_project = matching_projects[0] if len(matching_projects) == 1 else None
+                self.assertEqual(row["project_id"], expected_project)
+                roles = set()
+                for project in matching_projects:
+                    facts = store.art("show", uri, "--project", project, "--section", "tasks")["tasks"]
+                    roles.update(fact["role"] for fact in facts if fact["task_id"] == task)
+                self.assertEqual(row["roles"], sorted(roles))
+
+        for role, project in (("produced", "search"), ("used", "other")):
+            check(("--role", role), project)
+            check(("--project", project, "--role", role), project)
+            check(("--project", project), project)
+        check((), "search", "other")
+
+        store.art("link", "guide", "--project", "third")
+        store.art("link", uri, "--project", "third", "--task", task, "--role", "used")
+        check(("--role", "used"), "other", "third")
+
+        store.art("link", uri, "--project", "search", "--task", task, "--role", "used")
+        check(("--role", "produced"), "search")
+        check(("--project", "search", "--role", "used"), "search")
+        check(("--role", "used"), "other", "third", "search")
+
     def test_count_returns_all_matching_cards_or_versions_without_paging(self):
         store = self.store
         first = self.create("guide")

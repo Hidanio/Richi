@@ -127,6 +127,44 @@ class ArtifactQueryPlans(unittest.TestCase):
                                       "--role", "produced", "--limit", 1, *flags)
                 self.assertEqual([r["matched_version_uri"] for r in page["rows"]], [self.first["version_uri"]])
 
+    def test_scoped_history_counts_skip_unrelated_versions(self):
+        store = self.store
+        store.art("put", store.metrics, "--id", "bench", "--project", "search", "--base", self.first["version_uid"],
+                  "--request-id", "second")
+        store.art("link", "bench", "--project", "other")
+        # Both published versions are imported into "other". The task produced
+        # the first version in "search", so both belong to General in "other".
+        cases = [
+            (("--project", "other"), 2),
+            (("--project", "other", "--general"), 2),
+            (("--project", "search", "--task", "task:compare"), 1),
+            (("--project", "search", "--id", "bench"), 2),
+        ]
+
+        def count_work(flags, expected):
+            steps = 0
+
+            def progress():
+                nonlocal steps
+                steps += 100
+                return 0
+
+            checked = memory.connect(store.db, readonly=True)
+            checked.set_progress_handler(progress, 100)
+            with patch.object(memory, "connect", return_value=checked):
+                result = store.art("list", "--count", "--all-versions", *flags)
+            self.assertEqual(result["count"], expected)
+            return steps
+
+        baseline = [count_work(flags, expected) for flags, expected in cases]
+        for index in range(64):
+            card = f"neighbor-{index}"
+            store.art("put", store.metrics, "--id", card, "--project", "search", "--type", "note",
+                      "--title", card, "--request-id", card, "--base", "0")
+        for (flags, expected), before in zip(cases, baseline):
+            with self.subTest(flags=flags):
+                self.assertLessEqual(count_work(flags, expected), before + 300)
+
     def test_hashing_all_verification_scopes_releases_the_wal_snapshot(self):
         store = self.store
         read = artifact_objects.verified

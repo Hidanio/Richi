@@ -44,11 +44,17 @@ def version_membership(filters):
 def role_columns(filters):
     if filters["task"] is None:
         return "0 AS produced,0 AS used"
+    facts = "artifact_tasks t"
     conditions = "t.entity_id=v.entity_id AND t.version_uid=v.version_uid AND t.task_id=:task"
     if filters["project"] is not None:
         conditions += " AND t.project_id=:project"
+    elif filters["role"] is not None:
+        # A role selects participating projects. Show every role the task has
+        # in those projects for this version, including a second local role.
+        facts += " JOIN artifact_tasks m USING(entity_id,version_uid,project_id,task_id)"
+        conditions += " AND m.role=:role"
     return ", ".join(
-        f"EXISTS (SELECT 1 FROM artifact_tasks t WHERE {conditions} AND t.role='{role}') AS {role}"
+        f"EXISTS (SELECT 1 FROM {facts} WHERE {conditions} AND t.role='{role}') AS {role}"
         for role in ("produced", "used")
     )
 
@@ -68,6 +74,15 @@ def matching_project(filters):
 def selection_sql(filters, after=None, *, tag_budget=512, count=False):
     """Select the latest matching version per card or full history, optionally counting the matches."""
     participation = version_membership(filters)
+    if (count and filters["all"] and filters["project"] is not None and after is None
+            and all(filters[key] is None for key in ("task", "id", "kind")) and "tag" not in filters):
+        # CROSS JOIN starts with the project's member cards, including imported
+        # ones. Selective filters below keep their own index choices.
+        sql = """SELECT count(*) FROM artifact_projects p
+                 CROSS JOIN artifact_versions v ON v.entity_id=p.entity_id
+                 WHERE p.project_id=:project AND v.closed=1"""
+        return sql + participation, filters
+
     if filters["all"]:
         tables = "artifact_versions v JOIN artifact_catalog c USING(entity_id)"
         order = "v.entity_id,v.version"
