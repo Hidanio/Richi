@@ -12,6 +12,7 @@ import sys
 import tempfile
 import unittest
 from unittest import mock
+from xml.etree import ElementTree
 
 from richi import agents, memory, rules, serve, skill_catalog
 
@@ -83,7 +84,10 @@ class RulesPageLogicTests(unittest.TestCase):
         source = MAP.read_text(encoding="utf-8")
         form = source[source.index("  let audit=null"):source.index("  function auditPreference(")]
         health = source[source.index("  async function loadWorkspace("):source.index("  async function loadGraph(")]
-        self.evaluate(r"""
+        start = source.index('<select id="writing-skill">')
+        select = ElementTree.fromstring(source[start:source.index("</select>", start) + len("</select>")])
+        options = [{"value": option.attrib["value"], "text": option.text} for option in select.findall("option")]
+        self.evaluate("const initialOptions=" + json.dumps(options) + ";\n" + r"""
 const controls=new Map(), document={}, location={hash:'#settings/writing'}, state={mode:'settings'};
 function $(id){
   if(!controls.has(id))controls.set(id,{
@@ -95,6 +99,7 @@ function $(id){
   });
   return controls.get(id);
 }
+$('writing-skill').options=initialOptions;
 class Option {constructor(text,value){this.text=text;this.value=value;}}
 let selected='@builtin',editing=true,catalog={skills:[]},requests=[];
 async function readMapData(path){
@@ -173,7 +178,9 @@ const installed=$('writing-skill').options.find(option=>option?.text.includes('�
 assert.ok(installed);
 choose(installed.value);
 await submit();
-choose('@builtin');
+const builtin=$('writing-skill').options.find(option=>option?.text.includes('встроен в Richi'));
+assert.ok(builtin);
+choose(builtin.value);
 await submit();
 assert.deepEqual(requests,[{selected:'engineering-writing',expected:'@none'},
                            {selected:'@builtin',expected:'engineering-writing'}]);
