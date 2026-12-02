@@ -26,7 +26,7 @@ class ToolSchemaTests(unittest.TestCase):
         self.conn = memory.connect(self.db, create=True)
         self.addCleanup(self.conn.close)
 
-    def legacy(self, version=2):
+    def legacy(self, version=2, title_definition="title TEXT NOT NULL"):
         memory.execute_script(self.conn, (memory.BASE / "schema.sql").read_text())
         memory.execute_script(self.conn, memory.FTS_SQL)
         self.conn.execute("INSERT INTO metadata VALUES ('search_backend', 'fts5')")
@@ -34,7 +34,7 @@ class ToolSchemaTests(unittest.TestCase):
             legacy_sql = (memory.BASE / "graph_schema.sql").read_text().replace(", 'artifact'", "")
             if version == 2:
                 legacy_sql = legacy_sql.replace(", 'tool'", "")
-            memory.execute_script(self.conn, legacy_sql)
+            memory.execute_script(self.conn, legacy_sql.replace("title TEXT NOT NULL", title_definition, 1))
         if version >= 4:
             memory.execute_script(self.conn, (memory.BASE / "tracker_schema.sql").read_text())
         if version >= 5:
@@ -221,6 +221,22 @@ class ToolSchemaTests(unittest.TestCase):
                 self.assertEqual(database.execute("PRAGMA user_version").fetchone()[0], 5)
                 self.assertEqual(tuple(database.execute("SELECT * FROM folded").fetchone()),
                                  ("lint demo", "lint demo"))
+
+    def test_migration_refuses_to_drop_owner_constraints_with_unchanged_columns(self):
+        self.legacy(version=5, title_definition="title TEXT NOT NULL DEFAULT 'demo' UNIQUE CHECK(length(title)>2)")
+        self.put_entity()
+        self.put_entity(id="tool:build", title="Build")
+        with self.assertRaisesRegex(memory.MemoryError, "entities table definition"):
+            graph.migrate(self.conn, self.db, memory)
+        copy, = self.backups()
+        with closing(sqlite3.connect(str(copy))) as saved:
+            for database in (self.conn, saved):
+                self.assertEqual(database.execute("PRAGMA user_version").fetchone()[0], 5)
+                columns = {row[1]: row[4] for row in database.execute("PRAGMA table_info(entities)")}
+                self.assertEqual(columns["title"], "'demo'")
+                for invalid in ("x", "Build"):
+                    with self.assertRaises(sqlite3.IntegrityError):
+                        database.execute("UPDATE entities SET title=? WHERE id='tool:lint'", (invalid,))
 
     def test_v1_upgrades_directly_to_current_schema_and_allows_tool(self):
         self.legacy(version=1)

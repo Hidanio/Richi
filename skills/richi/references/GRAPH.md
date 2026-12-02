@@ -55,6 +55,11 @@ Once schema 6 is complete, the command returns `existing` without
 creating another backup. Run `richi check` to check integrity and foreign keys on the current schema.
 Unknown versions are rejected before any copy is made.
 
+When migration has to rebuild `entities`, it recognizes the table definitions
+created by Richi. If the owner changed that definition, for example by adding a
+generated column or an inline constraint, migration stops and reports the path
+to the verified backup. The original table and its views remain usable.
+
 The current runtime reads and writes schemas 1 through 6. Graph operations require
 schema 2 or later. Writing a `tool` requires schema 3 or later. New stores use schema 6.
 Existing stores keep their schema across init, reads, dev mode and package updates.

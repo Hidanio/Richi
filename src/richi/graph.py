@@ -85,12 +85,22 @@ def _migrate_entities_v3(conn, api):
         columns = conn.execute("PRAGMA table_info(entities)").fetchall()
     if tuple(row[1] for row in columns) != ENTITY_FIELDS or any(len(row) > 6 and row[6] for row in columns):
         raise api.MemoryError("Existing entities columns do not match the migration contract")
+    # A rebuild replaces the whole table, including inline constraints, defaults,
+    # collations and foreign keys that column metadata alone cannot describe.
+    table_sql = (api.BASE / "graph_schema.sql").read_text(encoding="utf-8").split(";", 1)[0]
+    current_body = table_sql.split("CREATE TABLE entities (", 1)[1]
+    before_artifacts = current_body.replace(", 'artifact'", "")
+    known_bodies = (current_body, before_artifacts, before_artifacts.replace(", 'tool'", ""))
+    stored_sql = conn.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='entities'").fetchone()[0]
+    # An earlier Richi migration may have quoted the table name during RENAME.
+    stored_body = stored_sql.partition("(")[2].split()
+    if not any(stored_body == body.split() for body in known_bodies):
+        raise api.MemoryError("Existing entities table definition differs from the supported migration layouts")
     schema_objects = conn.execute("""
         SELECT sql FROM sqlite_master
         WHERE tbl_name = 'entities' AND type IN ('index', 'trigger') AND sql IS NOT NULL
         ORDER BY type, name
     """).fetchall()
-    table_sql = (api.BASE / "graph_schema.sql").read_text(encoding="utf-8").split(";", 1)[0]
     conn.execute(table_sql.replace("CREATE TABLE entities (", "CREATE TABLE richi_entities_v3 (", 1))
     fields = ", ".join(ENTITY_FIELDS)
     conn.execute("INSERT INTO richi_entities_v3 (rowid, " + fields + ") SELECT rowid, " + fields + " FROM entities")
