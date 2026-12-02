@@ -157,6 +157,11 @@ The map's **Rules** tab shows them and, in a page opened by `richi map`, adds
 and edits them with templates and a list of installed skills: one skill for every agent, or
 one per agent when they differ.
 
+For repeatable multi-step procedures (`richi scenario list`, `plan`, `run`, `next`, `report`),
+see [scenarios](SCENARIOS.md), [the scenario guide](../skills/richi/references/SCENARIOS.md) and
+[scenario review, sharing and evaluation](../skills/richi/references/SCENARIOS_EVAL.md).
+The map's **Scenarios** tab shows review findings, runs, the scenario editor and the event journal.
+
 The skill catalog lists sources for the built-in Claude Code, Codex, Cursor and
 Antigravity profiles, including clients that have yet to be connected. You can switch their skill sources,
 add skill folders or describe another agent. These settings apply to every workspace.
@@ -197,6 +202,8 @@ directory is portable, without links to files outside it.
 | Create a database, register a project, make a backup | [CLI](../skills/richi/references/CLI.md) |
 | Load or manage the user's standing rules | [Rules](../skills/richi/references/RULES.md) |
 | Capture a thought, plan a backlog task, claim it on the board and record the result | [Project tracker](../skills/richi/references/TRACKER.md) |
+| Author, plan, run and control multi-step agent scenarios | [Scenarios](../skills/richi/references/SCENARIOS.md) |
+| Record review feedback, baselines, forks, import/export and golden evals | [Scenario evaluation and sharing](../skills/richi/references/SCENARIOS_EVAL.md) |
 | Create or fully replace a record, save a task card | [Writing and conflict protection](../skills/richi/references/ENTRY_WRITE.md) |
 | Find prior work and understand result limits | [Recall](../skills/richi/references/RECALL.md) |
 | Select candidates and batch-read full records | [Discover and fetch](../skills/richi/references/RETRIEVAL_TOOLS.md) |

@@ -23,13 +23,14 @@ MAX_EDGES = 10000
 
 # The schema migrate produces; tests require it to equal memory.SCHEMA, so a
 # schema bump cannot ship without extending migrate.
-MIGRATION_TARGET = 7
+MIGRATION_TARGET = 8
 TRACKER_SOURCE_INDEX = "tracker_items_source"
 BASE_TABLES = {"projects", "entries", "entry_projects", "relations", "entry_history", "entry_events", "metadata"}
 GRAPH_TABLES = {"entities", "graph_nodes", "graph_edges", "entity_history", "edge_history"}
 TRACKER_TABLES = {"tracker_items", "tracker_receipts", "tracker_links"}
 ARTIFACT_TABLES = {"artifact_catalog", "artifact_versions", "artifact_files", "artifact_blobs",
                    "artifact_projects", "artifact_tasks", "artifact_file_links"}
+SCENARIO_TABLES = {"scenario_runs", "scenario_steps", "scenario_events"}
 ARTIFACT_VIEWS = {
     "artifact_legacy_links": ("id", "native_id", "from_ref", "to_ref", "kind", "knowledge_state", "origin"),
     "artifact_projected_links": ("id", "from_ref", "to_ref", "kind", "knowledge_state", "origin", "project_id"),
@@ -134,9 +135,62 @@ def _migrate_entities_v3(conn, api):
         conn.execute(row[0])
 
 
+def _backfill_scenario_log_v4(conn):
+    """Preserve any pre-scenario-schema scenario-log:* metadata rows in scenario_events during migration."""
+    rows = conn.execute(
+        "SELECT CAST(value AS BLOB) FROM metadata WHERE 1=1 AND key >= 'scenario-log:' AND key < 'scenario-log;' "
+        "ORDER BY key ASC"
+    ).fetchall()
+    for (raw,) in rows:
+        if isinstance(raw, bytes):
+            try:
+                text = raw.decode("utf-8")
+            except UnicodeDecodeError:
+                continue
+        elif isinstance(raw, str):
+            text = raw
+        else:
+            continue
+        try:
+            entry = json.loads(text)
+        except (ValueError, RecursionError):
+            continue
+        if not isinstance(entry, dict) or not isinstance(entry.get("at"), str):
+            continue
+        action = entry.get("action")
+        if not isinstance(action, str) or not action:
+            continue
+        if not action.startswith("scenario_"):
+            action = "scenario_" + action
+        scenario_id = entry.get("id") if isinstance(entry.get("id"), str) else None
+        chat_by = entry.get("by") if isinstance(entry.get("by"), str) else None
+        agent_by = entry.get("agent") if isinstance(entry.get("agent"), str) else None
+        detail = {
+            "scope": entry.get("scope"),
+            "project_id": entry.get("project_id"),
+            "before": entry.get("before"),
+            "after": entry.get("after"),
+        }
+        try:
+            detail_json = json.dumps(detail, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
+        except (TypeError, ValueError):
+            continue
+        conn.execute(
+            "INSERT INTO scenario_events(at, scenario_id, run_id, step_key, action, chat, agent, detail_json) "
+            "VALUES (?, ?, NULL, NULL, ?, ?, ?, ?)",
+            (entry["at"], scenario_id, action, chat_by, agent_by, detail_json),
+        )
+    conn.execute("DELETE FROM metadata WHERE 1=1 AND key >= 'scenario-log:' AND key < 'scenario-log;'")
+
+
+def _upgrade_scenarios(conn, api):
+    api.execute_script(conn, (api.BASE / "scenario_schema.sql").read_text(encoding="utf-8"))
+    _backfill_scenario_log_v4(conn)
+
+
 def has_artifact_layout(conn, version):
     """Check the application objects and identities required by this snapshot format."""
-    if version not in (4, 6, MIGRATION_TARGET):
+    if version not in (4, *range(6, MIGRATION_TARGET + 1)):
         return False
     objects = {"table": set(), "view": set()}
     for kind, name in conn.execute("SELECT type,name FROM sqlite_master WHERE type IN ('table','view')"):
@@ -152,6 +206,10 @@ def has_artifact_layout(conn, version):
         if "artifact_active_tasks" not in objects["view"]:
             return False
     elif {"artifact_task_events", "artifact_active_tasks"} & (objects["table"] | objects["view"]):
+        return False
+    if version >= 8:
+        required |= SCENARIO_TABLES
+    elif SCENARIO_TABLES & (objects["table"] | objects["view"]):
         return False
     if not required.issubset(objects["table"]) or not ARTIFACT_VIEWS.keys() <= objects["view"]:
         return False
@@ -201,20 +259,24 @@ def upgrade_artifact_schema(conn, api, version):
     """Upgrade an existing catalog in place, retaining fact rowids and both store identities."""
     from . import artifact_workspace
 
-    if not conn.in_transaction or version not in (4, 6) or not has_artifact_layout(conn, version):
-        raise api.MemoryError("Expected an artifact schema 4 draft or schema 6 inside a transaction")
+    if not conn.in_transaction or version not in (4, 6, 7) or not has_artifact_layout(conn, version):
+        raise api.MemoryError("Expected an artifact schema 4 draft, schema 6 or schema 7 inside a transaction")
     require_artifact_views(conn, api)
     if version == 4:
         _upgrade_tracker(conn, api, 3)
     else:
         index_tracker_sources(conn)
     upgrade_artifact_close_trigger(conn, api)
-    triggers = conn.execute("""SELECT sql FROM sqlite_master WHERE type='trigger'
-        AND tbl_name='artifact_projected_links' COLLATE NOCASE ORDER BY rowid""").fetchall()
-    conn.execute("DROP VIEW artifact_projected_links")
-    artifact_workspace.install_task_events(conn, api)
-    for (definition,) in triggers:
-        conn.execute(definition)
+    if version in (4, 6):
+        triggers = conn.execute("""SELECT sql FROM sqlite_master WHERE type='trigger'
+            AND tbl_name='artifact_projected_links' COLLATE NOCASE ORDER BY rowid""").fetchall()
+        conn.execute("DROP VIEW artifact_projected_links")
+        artifact_workspace.install_task_events(conn, api)
+        for (definition,) in triggers:
+            conn.execute(definition)
+    elif not artifact_workspace.has_task_generations(conn):
+        artifact_workspace.install_task_generations(conn, api)
+    _upgrade_scenarios(conn, api)
     conn.execute("PRAGMA user_version = " + str(MIGRATION_TARGET))
 
 
@@ -226,8 +288,14 @@ def _pending_migration(conn, api):
     if version not in api.SUPPORTED_VERSIONS:
         raise api.MemoryError("Cannot migrate unknown schema version: " + str(version))
     api.backend(conn)
-    if (_tracker_source_index_present(conn, api) and version == MIGRATION_TARGET and _close_trigger_current(conn, api)
-            and artifact_workspace.has_task_generations(conn)):
+    existing = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+    if (
+        _tracker_source_index_present(conn, api)
+        and version == MIGRATION_TARGET
+        and _close_trigger_current(conn, api)
+        and artifact_workspace.has_task_generations(conn)
+        and SCENARIO_TABLES.issubset(existing)
+    ):
         return None
     expected = set(BASE_TABLES)
     if version >= 2:
@@ -236,7 +304,12 @@ def _pending_migration(conn, api):
         expected.update(TRACKER_TABLES)
     if version >= 5:
         expected.add("tracker_board")
-    existing = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+    if version >= 6:
+        expected.update(ARTIFACT_TABLES)
+    if version >= 7:
+        expected.add("artifact_task_events")
+    if version >= 8:
+        expected.update(SCENARIO_TABLES)
     if not expected.issubset(existing):
         raise api.MemoryError("Schema {} is missing required tables; migration refused".format(version))
     if version == 3:
@@ -292,7 +365,7 @@ def migrate(conn, path, api, store_uuid=None):
                     copy = api.backup(reader, path, None, label="schema" + str(current))["backup"]
             except (api.MemoryError, sqlite3.Error, OSError) as exc:
                 raise api.MemoryError("Cannot back up the store, so migration did not start and nothing changed: " + str(exc)) from exc
-            if current == 6 or is_artifact_draft(conn):
+            if current in (6, 7) or is_artifact_draft(conn):
                 upgrade_artifact_schema(conn, api, current)
             elif current == MIGRATION_TARGET:
                 from . import artifact_workspace
@@ -301,6 +374,9 @@ def migrate(conn, path, api, store_uuid=None):
                 upgrade_artifact_close_trigger(conn, api)
                 if not artifact_workspace.has_task_generations(conn):
                     artifact_workspace.install_task_generations(conn, api)
+                existing_tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+                if not SCENARIO_TABLES.issubset(existing_tables):
+                    _upgrade_scenarios(conn, api)
             else:
                 from .artifact_workspace import install_schema
                 if current == 1:
@@ -309,6 +385,7 @@ def migrate(conn, path, api, store_uuid=None):
                     _migrate_entities_v3(conn, api)
                 _upgrade_tracker(conn, api, current)
                 install_schema(conn, api, store_uuid)
+                _upgrade_scenarios(conn, api)
             conn.execute("PRAGMA user_version = " + str(MIGRATION_TARGET))
             _check_migration_snapshot(conn, store_uuid, api, changed=True)
         return {"status": "migrated", "from_version": current, "schema_version": MIGRATION_TARGET, "database": str(path),
@@ -316,8 +393,16 @@ def migrate(conn, path, api, store_uuid=None):
     except (api.MemoryError, sqlite3.Error, OSError) as exc:
         if copy is None:
             raise
-        raise api.MemoryError("Migration failed and was rolled back; the store is unchanged and its backup is retained at " +
-                              copy + ": " + str(exc)) from exc
+        wrapped = api.MemoryError(
+            "Migration failed and was rolled back; the store is unchanged and its backup is retained at "
+            + copy + ": " + str(exc)
+        )
+        if getattr(exc, "code", None) is not None:
+            wrapped.code = exc.code
+        raw_details = getattr(exc, "details", None)
+        if isinstance(raw_details, dict) and raw_details:
+            wrapped.details = {k: v for k, v in raw_details.items() if k not in ("error", "code")}
+        raise wrapped from exc
     finally:
         conn.execute("PRAGMA foreign_keys = " + str(foreign_keys))
 

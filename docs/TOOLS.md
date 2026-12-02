@@ -4,7 +4,7 @@ English | [Русский](TOOLS.ru.md)
 
 The **Tools** tab sits alongside the map and Encyclopedia. Open a tool to read
 its purpose and practical guidance, select a project, then inspect only tasks
-with recorded evidence of using that tool. Reusable scenarios without a task
+with recorded evidence of using that tool. Reusable procedures without a task
 are shown separately. A project association alone does not attach every task
 in that project to the tool.
 
@@ -13,8 +13,8 @@ sources and related tasks load when a tool is selected; an unloaded task count
 does not mean there are no tasks.
 
 Tools can be linters, profilers, test clients or internal utilities. A single
-scenario can combine several tools and cover several projects. The tool card
-holds common guidance; the scenario holds contextual configuration; a dated
+procedure can combine several tools and cover several projects. The tool card
+holds common guidance; the procedure holds contextual configuration; a dated
 experiment or investigation holds a particular attempt and its result.
 Definitions remain in the Encyclopedia when independently useful.
 

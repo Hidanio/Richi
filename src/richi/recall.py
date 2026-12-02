@@ -1,6 +1,7 @@
 """Bounded, explainable recall over existing records; read-only with an optional local embedding endpoint."""
 
 import bisect
+from datetime import datetime, timedelta, timezone
 import functools
 import itertools
 import json
@@ -570,34 +571,47 @@ def concept_alias_matches(record, query):
                    and (alias not in STOPWORDS or phrase(query) == alias)})
 
 
-def concept_projects(conn, node_ref):
+def concept_projects(conn, node_ref, max_edge_dt=None):
     """Only a sourced, confirmed outgoing used_in edge defines concept scope."""
     if not table_exists(conn, "graph_edges"):
         return []
     rows = conn.execute("""
-        SELECT p.id, e.sources FROM graph_edges e
+        SELECT p.id, e.sources, e.created_at, e.updated_at FROM graph_edges e
             JOIN projects p ON e.to_ref = 'project:' || p.id
         WHERE e.from_ref = ? AND e.kind = 'used_in'
             AND e.knowledge_state = 'confirmed'
         ORDER BY p.id
     """, (node_ref,))
-    return sorted({row[0] for row in rows if json.loads(row[1])})
+    return sorted({row[0] for row in rows if json.loads(row[1]) and _edge_within_as_of(row, max_edge_dt)})
 
 
-def entity_projects(conn, node_ref, kind, states):
+def entity_projects(conn, node_ref, kind, states, max_edge_dt=None):
     if kind == "artifact":
+        entity_id = node_ref.partition(":")[2]
+        if max_edge_dt is not None:
+            if not table_exists(conn, "artifact_versions"):
+                return []
+            rows = conn.execute(
+                "SELECT DISTINCT v.project_id, v.created_at FROM artifact_versions v "
+                "WHERE v.entity_id = ? AND v.project_id IS NOT NULL AND v.closed = 1",
+                (entity_id,),
+            ).fetchall()
+            return sorted({
+                row[0] for row in rows
+                if (_dt := _parse_utc_ts(row[1])) is not None and _dt <= max_edge_dt
+            })
         from .artifacts import projects
 
-        return projects(conn,node_ref.partition(":")[2])
+        return projects(conn, entity_id)
     if kind == "concept":
-        return concept_projects(conn, node_ref)
+        return concept_projects(conn, node_ref, max_edge_dt=max_edge_dt)
     if kind == "tool":
         from . import tool_catalog
-        return tool_catalog.project_ids(conn, node_ref, states)
+        return tool_catalog.project_ids(conn, node_ref, states, max_edge_dt=max_edge_dt)
     return []
 
 
-def project_match_reason(conn, ref, record, states, project):
+def project_match_reason(conn, ref, record, states, project, max_edge_dt=None):
     if not project:
         return None
     if project in record.get("project_ids", ()):
@@ -606,14 +620,23 @@ def project_match_reason(conn, ref, record, states, project):
         return "project_match"
     target = "project:" + project
     if ref.startswith("edge:") and target in (record["from_ref"], record["to_ref"]):
+        if max_edge_dt is not None and not _edge_within_as_of(record, max_edge_dt):
+            return None
         return "explicit_project_link"
     if ref.startswith("entity:") and record["kind"] not in {"concept", "tool", "artifact"}:
         marks = ",".join("?" for _ in states)
-        linked = conn.execute("SELECT 1 FROM graph_edges WHERE knowledge_state IN (" + marks + ") "
-                              "AND ((from_ref = ? AND to_ref = ?) OR (to_ref = ? AND from_ref = ?)) LIMIT 1",
-                              [*states, ref, target, ref, target]).fetchone()
-        if linked:
-            return "explicit_project_link"
+        if max_edge_dt is None:
+            linked = conn.execute("SELECT 1 FROM graph_edges WHERE knowledge_state IN (" + marks + ") "
+                                  "AND ((from_ref = ? AND to_ref = ?) OR (to_ref = ? AND from_ref = ?)) LIMIT 1",
+                                  [*states, ref, target, ref, target]).fetchone()
+            if linked:
+                return "explicit_project_link"
+        else:
+            rows = conn.execute("SELECT created_at, updated_at FROM graph_edges WHERE knowledge_state IN (" + marks + ") "
+                                "AND ((from_ref = ? AND to_ref = ?) OR (to_ref = ? AND from_ref = ?))",
+                                [*states, ref, target, ref, target]).fetchall()
+            if any(_edge_within_as_of(r, max_edge_dt) for r in rows):
+                return "explicit_project_link"
 
 
 FIELD_POINTS = (("title", 12), ("aliases", 8), ("tags", 6), ("summary", 2), ("identity", 4))
@@ -836,7 +859,7 @@ def entry_candidate_rows(conn, query, keys, states, fts_ranks, has_fts, trace, s
         yield full, probe
 
 
-def candidates(conn, query, terms, keys, states, project, api, trace=None, selection_filter=None):
+def candidates(conn, query, terms, keys, states, project, api, trace=None, selection_filter=None, *, max_edge_dt=None):
     states_sql = ",".join("?" for _ in states)
     candidates_by_ref, fts_ranks, discarded_weak = {}, {}, 0
     subjects = technical_subjects(query)
@@ -883,6 +906,8 @@ def candidates(conn, query, terms, keys, states, project, api, trace=None, selec
     # Preserve all FTS exceptions without loading/scoring unrelated full texts.
     for row, probe in entry_candidate_rows(conn, query, keys, states, fts_ranks, has_fts, trace, selection_filter):
         record = decode(row)
+        if max_edge_dt is not None and not _edge_within_as_of(record, max_edge_dt):
+            continue
         node_ref = "entry:" + record["id"]
         if trace and not probe:
             trace.counts["entries_scored"] += 1
@@ -927,6 +952,8 @@ def candidates(conn, query, terms, keys, states, project, api, trace=None, selec
             identities.add(trace.expected["ref"][len("entity:"):])
         for row in filtered_rows(conn, "entities", states, selection_filter=selection_filter, identities=identities):
             record = decode(row)
+            if max_edge_dt is not None and not _edge_within_as_of(record, max_edge_dt):
+                continue
             node_ref = "entity:" + record["id"]
             if trace:
                 trace.counts["entities_scanned"] += 1
@@ -937,8 +964,8 @@ def candidates(conn, query, terms, keys, states, project, api, trace=None, selec
                 if trace:
                     trace.direct(node_ref, rejection)
                 continue
-            record.update(project_ids=entity_projects(conn, node_ref, record["kind"], states), work_state=None)
-            reason = project_match_reason(conn, node_ref, record, states, project)
+            record.update(project_ids=entity_projects(conn, node_ref, record["kind"], states, max_edge_dt=max_edge_dt), work_state=None)
+            reason = project_match_reason(conn, node_ref, record, states, project, max_edge_dt=max_edge_dt)
             if reason:
                 score += 18
                 reasons.append(reason)
@@ -950,7 +977,7 @@ def candidates(conn, query, terms, keys, states, project, api, trace=None, selec
     return candidates_by_ref, fts_truncated, "fts5" if has_fts else "scan", discarded_weak
 
 
-def load_node(conn, node_ref, states, api, *, counts_only=False):
+def load_node(conn, node_ref, states, api, *, counts_only=False, max_edge_dt=None):
     family, _, identity = node_ref.partition(":")
     if family == "entry":
         record = api.entry_record(conn, identity, counts_only=counts_only)
@@ -959,31 +986,109 @@ def load_node(conn, node_ref, states, api, *, counts_only=False):
         record = decode(row) if row else None
         if record:
             measurements.restore(conn, family, record, counts_only=counts_only)
-            record.update(project_ids=entity_projects(conn, node_ref, record["kind"], states), work_state=None)
+            record.update(project_ids=entity_projects(conn, node_ref, record["kind"], states, max_edge_dt=max_edge_dt), work_state=None)
     else:
         return None
-    return record if record and record["knowledge_state"] in states else None
+    if not record or record["knowledge_state"] not in states:
+        return None
+    if max_edge_dt is not None and not _edge_within_as_of(record, max_edge_dt):
+        return None
+    return record
 
 
-def load_record(conn, ref, states, api, *, counts_only=False):
+def load_record(conn, ref, states, api, *, counts_only=False, max_edge_dt=None):
     if ref.startswith("edge:"):
         record = api.graph.get(conn, "edge", ref[5:], api, history=False, counts_only=counts_only)
         record.update(title=record["kind"], summary=record["description"], work_state=None)
-        return record if record["knowledge_state"] in states else None
-    return load_node(conn, ref, states, api, counts_only=counts_only)
+        if record["knowledge_state"] not in states:
+            return None
+        if max_edge_dt is not None and not _edge_within_as_of(record, max_edge_dt):
+            return None
+        return record
+    return load_node(conn, ref, states, api, counts_only=counts_only, max_edge_dt=max_edge_dt)
 
 
-def graph_candidates(conn, direct, states, api, keys=(), trace=None, selection_filter=None):
+def _parse_utc_ts(ts):
+    if ts is None:
+        return None
+    if isinstance(ts, datetime):
+        return ts.astimezone(timezone.utc) if ts.tzinfo is not None else ts.replace(tzinfo=timezone.utc)
+    try:
+        dt = datetime.fromisoformat(str(ts).strip().replace("Z", "+00:00"))
+    except (ValueError, TypeError):
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
+def _edge_within_as_of(row, max_edge_dt):
+    if max_edge_dt is None:
+        return True
+    cdt = _parse_utc_ts(row["created_at"])
+    udt = _parse_utc_ts(row["updated_at"])
+    return cdt is not None and udt is not None and cdt <= max_edge_dt and udt <= max_edge_dt
+
+
+def _edge_matches_filter(conn, edge_id, selection_filter, max_edge_dt):
+    if not table_exists(conn, "graph_edges"):
+        return False
+    row = conn.execute(
+        "SELECT created_at, updated_at, from_ref, to_ref FROM graph_edges WHERE id = ?",
+        (edge_id,),
+    ).fetchone()
+    if row is None or not _edge_within_as_of(row, max_edge_dt):
+        return False
+    if selection_filter:
+        for ep in (row["from_ref"], row["to_ref"]):
+            if not isinstance(ep, str):
+                return False
+            if ep.startswith(("entry:", "entity:")):
+                if not selection_filter.matches_ref(conn, ep):
+                    return False
+            elif ep.startswith("project:"):
+                continue
+            else:
+                return False
+    return True
+
+
+def graph_candidates(conn, direct, states, api, keys=(), trace=None, selection_filter=None, *, max_edge_updated_at=None):
     result, edges, truncated = {}, {}, False
     if not table_exists(conn, "graph_edges"):
+        return result, edges, truncated
+    max_edge_dt = _parse_utc_ts(max_edge_updated_at) if max_edge_updated_at is not None else None
+    if max_edge_updated_at is not None and max_edge_dt is None:
         return result, edges, truncated
     states_sql = ",".join("?" for _ in states)
     for anchor in itertools.islice((item for item in direct if not item["ref"].startswith("edge:")), 3):
         if trace:
             trace.counts["graph_seeds"] += 1
-        links = conn.execute("SELECT * FROM graph_edges WHERE 1=1 AND (from_ref = ? OR to_ref = ?) AND knowledge_state IN (" + states_sql + ") AND kind <> 'belongs_to_project' ORDER BY id LIMIT 101",
-                             [anchor["ref"], anchor["ref"]] + states).fetchall()
-        truncated = truncated or len(links) > 100
+        if max_edge_dt is None:
+            links = conn.execute(
+                "SELECT * FROM graph_edges WHERE 1=1 AND (from_ref = ? OR to_ref = ?) "
+                "AND knowledge_state IN (" + states_sql + ") AND kind <> 'belongs_to_project' ORDER BY id LIMIT 101",
+                [anchor["ref"], anchor["ref"]] + states,
+            ).fetchall()
+            truncated = truncated or len(links) > 100
+        else:
+            max_dt = datetime(9999, 12, 31, 23, 59, 59, tzinfo=timezone.utc)
+            padded = min(max_dt, max_edge_dt + timedelta(seconds=1)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+            cursor = conn.execute(
+                "SELECT * FROM graph_edges WHERE 1=1 AND (from_ref = ? OR to_ref = ?) "
+                "AND knowledge_state IN (" + states_sql + ") AND kind <> 'belongs_to_project' "
+                "AND (julianday(created_at) IS NULL OR julianday(created_at) <= julianday(?)) "
+                "AND (julianday(updated_at) IS NULL OR julianday(updated_at) <= julianday(?)) ORDER BY id",
+                [anchor["ref"], anchor["ref"]] + states + [padded, padded],
+            )
+            links = []
+            for row in cursor:
+                if not _edge_within_as_of(row, max_edge_dt):
+                    continue
+                links.append(row)
+                if len(links) > 100:
+                    truncated = True
+                    break
         if trace:
             trace.counts["graph_links_fetched"] += len(links)
         for row in links[:100]:
@@ -1002,7 +1107,7 @@ def graph_candidates(conn, direct, states, api, keys=(), trace=None, selection_f
                 if trace:
                     trace.graph(neighbor, "filtered_where")
                 continue
-            record = load_node(conn, neighbor, states, api, counts_only=True)
+            record = load_node(conn, neighbor, states, api, counts_only=True, max_edge_dt=max_edge_dt)
             if record is None or not matches_key(record, keys):
                 if trace:
                     trace.graph(neighbor, "node_unavailable" if record is None else "jira_guard")
@@ -1105,7 +1210,7 @@ def formulation_matches(conn, text, states, project, api, options):
     return direct[:FORMULATION_MATCHES]
 
 
-def fused_leads(conn, sources, shown, limit, states):
+def fused_leads(conn, sources, shown, limit, states, *, max_edge_dt=None):
     """Unverified leads from several ranked lists; a card that several lists agree on rises.
 
     sources: (label, weight, items). Cards already shown as results are skipped
@@ -1123,9 +1228,9 @@ def fused_leads(conn, sources, shown, limit, states):
     for ref in sorted((ref for ref in score if ref not in shown), key=lambda ref: (-score[ref], ref))[:limit]:
         near = meaning.get(ref)
         if near:
-            views.append(semantic_index.view(conn, ref, near["record"], found[ref], states, near["score"], near["start"], near["question"]))
+            views.append(semantic_index.view(conn, ref, near["record"], found[ref], states, near["score"], near["start"], near["question"], max_edge_dt=max_edge_dt))
         else:
-            views.append(semantic_index.view(conn, ref, words[ref]["record"], found[ref], states))
+            views.append(semantic_index.view(conn, ref, words[ref]["record"], found[ref], states, max_edge_dt=max_edge_dt))
     return views
 
 
@@ -1185,14 +1290,37 @@ def _recall(conn, args, api, *, bounded=True, additional_matches=None):
     also = other_formulations(args, api, query)
     terms, question_text, keys = _routed_terms(conn, query)
     observation_query = measurements.MeasurementQuery(question_text) if additional_matches is not None else None
+    max_edge_updated_at = getattr(args, "max_edge_updated_at", None)
+    if max_edge_updated_at is not None:
+        max_edge_dt = _parse_utc_ts(max_edge_updated_at) or datetime(1, 1, 1, tzinfo=timezone.utc)
+    else:
+        max_edge_dt = None
     options = {"selection_filter": selection_filter} if selection_filter else {}
-    direct_by_ref, fts_truncated, backend, discarded_weak = candidates(conn, query, terms, keys, states, project, api, trace, **options)
+    cand_options = dict(options, max_edge_dt=max_edge_dt) if max_edge_dt is not None else options
+    direct_by_ref, fts_truncated, backend, discarded_weak = candidates(conn, query, terms, keys, states, project, api, trace, **cand_options)
     if additional_matches is not None:
         for item in additional_matches(conn, query, observation_query.terms, keys, states, project, api,
                                        decision_terms=terms, measured=observation_query):
-            existing = direct_by_ref.get(item["ref"])
+            ref = item["ref"]
+            if selection_filter or max_edge_updated_at is not None:
+                if ref.startswith("edge:"):
+                    if not _edge_matches_filter(conn, ref[5:], selection_filter, max_edge_dt):
+                        continue
+                elif ref.startswith(("entry:", "entity:")):
+                    if selection_filter and not selection_filter.matches_ref(conn, ref):
+                        continue
+                    if max_edge_dt is not None and item.get("record") is not None and not _edge_within_as_of(item["record"], max_edge_dt):
+                        continue
+                elif selection_filter:
+                    continue
+            existing = direct_by_ref.get(ref)
             if existing is None:
-                direct_by_ref[item["ref"]] = item
+                if item.get("record") is None:
+                    loaded = load_record(conn, ref, states, api, counts_only=True, max_edge_dt=max_edge_dt)
+                    if loaded is None:
+                        continue
+                    item = dict(item, record=loaded)
+                direct_by_ref[ref] = item
             else:
                 existing["score"] = max(existing["score"], item["score"])
                 existing["reasons"].extend(reason for reason in item["reasons"] if reason not in existing["reasons"])
@@ -1206,11 +1334,18 @@ def _recall(conn, args, api, *, bounded=True, additional_matches=None):
     # question that merely mentions a key still gets leads beyond its cards.
     wants_leads = not exact_query and (not keys or len(terms) >= EVIDENCE_MIN_TERMS)
     wants_order = bool(direct) and not exact_query and len(terms) >= EVIDENCE_MIN_TERMS
+    allow_network_io = getattr(args, "allow_network_io", True)
+    query_vectors_cache = getattr(args, "query_vectors_cache", None)
     ranked = semantic_info = None
     if (wants_leads or wants_order) and not getattr(args, "no_semantic", False):
-        ranked, semantic_info = semantic_index.rank(conn, [query] + also, states, selection_filter, api, passages=passages)
+        ranked, semantic_info = semantic_index.rank(
+            conn, [query] + also, states, selection_filter, api,
+            passages=passages, query_vectors_cache=query_vectors_cache,
+            allow_network_io=allow_network_io, max_edge_dt=max_edge_dt,
+        )
     reordered = bool(ranked) and wants_order
-    graph_by_ref, edges_by_id, graph_truncated = graph_candidates(conn, direct, states, api, keys, trace, **options)
+    graph_options = dict(options, max_edge_updated_at=max_edge_updated_at) if max_edge_updated_at is not None else options
+    graph_by_ref, edges_by_id, graph_truncated = graph_candidates(conn, direct, states, api, keys, trace, **graph_options)
     # Reserve at most two places for connected evidence; keep exact/lexical hits first.
     graph_only = rank(item for node_ref, item in graph_by_ref.items() if node_ref not in {x["ref"] for x in direct[:args.limit]})
     protected = sum(any(reason in {"exact_id", "exact_jira_key", "exact_alias", "exact_concept_alias"} for reason in item["reasons"]) for item in direct[:args.limit])
@@ -1238,7 +1373,7 @@ def _recall(conn, args, api, *, bounded=True, additional_matches=None):
     for item in chosen:
         record = item.get("record")
         if record is None:
-            record = load_record(conn, item["ref"], states, api, counts_only=True)
+            record = load_record(conn, item["ref"], states, api, counts_only=True, max_edge_dt=max_edge_dt)
         elif item["ref"] in direct_by_ref:
             measurements.restore(conn, item["ref"].partition(":")[0], record, counts_only=True)
         output = compact.card(record, item["ref"], summary_chars=1100)
@@ -1290,8 +1425,8 @@ def _recall(conn, args, api, *, bounded=True, additional_matches=None):
     if wants_leads:
         sources = [("meaning", MEANING_WEIGHT, ranked)] if ranked else []
         for index, text in enumerate(also, 1):
-            sources.append(("also:%d" % index, 1.0, formulation_matches(conn, text, states, project, api, options)))
-        leads = fused_leads(conn, sources, selected, CANDIDATES, states)
+            sources.append(("also:%d" % index, 1.0, formulation_matches(conn, text, states, project, api, cand_options)))
+        leads = fused_leads(conn, sources, selected, CANDIDATES, states, max_edge_dt=max_edge_dt)
     if semantic_info is not None:
         semantic_info["candidates"] = sum("meaning" in lead["found_by"] for lead in leads)
         response["selection"]["semantic"] = semantic_info
@@ -1319,6 +1454,8 @@ def _recall(conn, args, api, *, bounded=True, additional_matches=None):
         elif not ranked:
             info = {"status": "no_indexed_candidates" if semantic_info and semantic_info["status"] == "ok"
                     else "semantic_unavailable"}
+        elif not allow_network_io:
+            info = {"status": "semantic_unavailable", "reason": "network I/O is disabled inside write transactions"}
         else:
             visible = compact.fit_response(response, args.max_chars)
             order, info = read_order.suggest(query, visible, ranked, passages, endpoint, model, args.limit)

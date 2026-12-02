@@ -53,9 +53,9 @@ Rules (the name in brackets prefixes each reported problem):
                 types and ranges are checked only in shell code blocks);
                 `richi help ...` and `capabilities describe ...` name real
                 pages and catalog entries. A block line that does not start
-                with richi, as `cd DIR && richi ...`, is not parsed. Dated
-                reports (file names that end in -YYYY-MM-DD or _EVAL) record
-                the CLI as it was and are not checked.
+                with richi, as `cd DIR && richi ...`, is not parsed. Unlinked
+                dated reports under docs/ (file names that end in -YYYY-MM-DD or
+                _EVAL) record the CLI as it was and are not checked.
   [translation] every Markdown page has its .ru.md counterpart and back
 
 The documentation is the Markdown of the repository root, docs/, evals/ and
@@ -861,8 +861,35 @@ def markdown_files(root, sources=None):
     return sorted(files)
 
 
-def historical(path):
-    """Dated reports and evaluations record the CLI as it was."""
+def _active_guide_files(sources):
+    """Canonical guide files (EN and RU) linked from live help pages or the capability catalog."""
+    active = set()
+    if sources is None:
+        return active
+    guides = [page.parts.guide for page in pages(sources).values() if page.parts is not None and page.parts.guide]
+    for guide in guides + [row[4] for row in sources.catalog]:
+        relative = sources.style.guide_path(guide)
+        if relative is not None:
+            for path in (sources.root / relative, _ru(sources.root / relative)):
+                if path.is_file():
+                    active.add(path)
+                    active.add(path.resolve())
+    return active
+
+
+def historical(path, *, root=None, active_guides=None):
+    """Dated reports and evaluations under docs/ record the CLI as it was; live guides are never historical."""
+    if active_guides and (path in active_guides or path.resolve() in active_guides):
+        return False
+    if root is not None:
+        try:
+            rel = path.relative_to(root)
+        except ValueError:
+            rel = path
+        if rel.parts[:1] != ("docs",):
+            return False
+    elif "skills" in path.parts:
+        return False
     stem = path.name[:-len(".ru.md")] if path.name.endswith(".ru.md") else path.stem
     return bool(re.search(r"-[0-9]{4}-[0-9]{2}-[0-9]{2}$", stem)) or stem.endswith("_EVAL")
 
@@ -1150,6 +1177,7 @@ def check(sources):
                    "one" % close[0])
 
     # docs, translation
+    active_guides = _active_guide_files(sources)
     for file in markdown_files(sources.root, sources):
         relative = file.relative_to(sources.root)
         if file.name.endswith(".ru.md"):
@@ -1157,7 +1185,7 @@ def check(sources):
                 report("translation", str(relative), "has no English page")
         elif file.name not in UNTRANSLATED and not _ru(file).is_file():
             report("translation", str(relative), "has no Russian page")
-        if historical(file):
+        if historical(file, root=sources.root, active_guides=active_guides):
             continue
         for kind, fragment, line in code(text(file)):
             if not _parsed(kind, fragment):
@@ -1173,7 +1201,9 @@ def main(argv=None):
     sources = current()
     problems = check(sources)
     if not problems:
-        lines = sum(1 for file in markdown_files(sources.root, sources) if not historical(file)
+        active_guides = _active_guide_files(sources)
+        lines = sum(1 for file in markdown_files(sources.root, sources)
+                    if not historical(file, root=sources.root, active_guides=active_guides)
                     for _, fragment, _ in code(file.read_text(encoding="utf-8")) if fragment.startswith("richi "))
         print("CLI documentation: %d commands and %d documented command lines checked; OK"
               % (len(pages(sources)), lines))

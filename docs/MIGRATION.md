@@ -38,7 +38,7 @@ knowledge, history, captured Git bytes and other local materials.
 
 ### Moving a registered artifact store
 
-For schemas 6 and 7 and the earlier schema 4 artifact development store, create a bundle with `richi -w NAME artifact backup --output /path/to/bundle`. For a draft schema 4 source, create the bundle with its original runtime or migrate the source explicitly first. Save the private workspace configuration and its `artifact-stores.json` registration, including the original UUID, separately. Record a known file URI and entry ID before moving.
+For schema 6 or later and the earlier schema 4 artifact development store, create a bundle with `richi -w NAME artifact backup --output /path/to/bundle`. For a draft schema 4 source, create the bundle with its original runtime or migrate the source explicitly first. Save the private workspace configuration and its `artifact-stores.json` registration, including the original UUID, separately. Record a known file URI and entry ID before moving.
 
 In a clean destination profile, run `richi workspace create NAME` before copying a named workspace configuration. This registers the name in `workspaces.json`. Leave its database uninitialized.
 
@@ -133,13 +133,13 @@ In a regular terminal, run `richi -w NAME config show` to verify the workspace,
 database path and selected runtime. Use `richi -w NAME check` to check the store
 with that runtime. Replace `NAME` with the workspace you intend to change.
 
-Before upgrading a registered schema 6 store, save a full artifact bundle and its private registration so the previous runtime can restore it. To upgrade schemas 1–6, run `richi -w NAME migrate` with a runtime that supports schema 7. It creates a verified SQLite backup, reports its path and preserves tracker cards, board assignments and receipts. An earlier schema 4 artifact catalog upgrades using its original registration and UUID. Run `richi -w NAME check` afterwards. Repeating migration on the complete schema 7 returns `existing`. [Migration diagnostics](../skills/richi/references/GRAPH.md#tracker-index)
+Before upgrading a registered schema 6 or 7 store, save a full artifact bundle and its private registration so the previous runtime can restore it. To upgrade schemas 1–7, run `richi -w NAME migrate` with a runtime that supports schema 8. It creates a verified SQLite backup, reports its path and preserves tracker cards, board assignments, receipts, artifact catalog registrations and scenario definition logs. An earlier schema 4 artifact catalog upgrades using its original registration and UUID. Run `richi -w NAME check` afterwards. Repeating migration on the complete schema 8 returns `existing`. [Migration diagnostics](../skills/richi/references/GRAPH.md#tracker-index)
 
 If you tested an early schema 7 build that recorded only numeric task-use revisions, upgrade every client and run `richi -w NAME migrate` once. The migration keeps the earlier corrections in the audit history. Read that history before issuing a new correction. A fresh restore upgrades the staged copy of an early bundle.
 
 Switching `dev` changes the runtime and leaves the database at its current schema.
 Before switching back, check the installed release's supported schemas. For
-example, 1.2.2 supports schemas 1–3. If it refuses a schema 5 store after
+example, 1.3.0 supports schemas 1–6. If it refuses a schema 8 store after
 `richi -w NAME config set dev false`, re-enable the development runtime that
 supported it or install a compatible release. Then verify the path and run
 `check` again. To recover data as of the migration, follow the

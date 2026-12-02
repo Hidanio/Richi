@@ -95,7 +95,7 @@ class ArtifactTaskEventSchemaTests(unittest.TestCase):
             self.assertIsNone(conn.execute("SELECT 1 FROM sqlite_master WHERE name='artifact_task_events'").fetchone())
             conn.execute("SELECT * FROM artifact_projected_links").fetchall()
         result = self.store.run_cli("migrate")
-        self.assertEqual((result["status"], result["from_version"], result["schema_version"]), ("migrated", 6, 7))
+        self.assertEqual((result["status"], result["from_version"], result["schema_version"]), ("migrated", 6, memory.SCHEMA))
         with closing(memory.connect(Path(result["backup"]), readonly=True)) as old:
             self.assertEqual(originals(old), before)
             self.assertEqual(old.execute("PRAGMA user_version").fetchone()[0], 6)
@@ -111,6 +111,7 @@ class ArtifactTaskEventSchemaTests(unittest.TestCase):
 
     def test_schema_7_draft_migration_and_restore_preserve_history_without_claiming_untracked_receipts(self):
         with closing(memory.connect(self.store.db)) as conn, memory.transaction(conn):
+            previous_artifact_layout(conn, 7)
             conn.execute("DROP VIEW artifact_projected_links")
             conn.execute("DROP VIEW artifact_active_tasks")
             conn.execute("DROP TABLE artifact_task_events")
@@ -131,7 +132,7 @@ class ArtifactTaskEventSchemaTests(unittest.TestCase):
                 if operation == "migrate":
                     result = self.store.run_cli("migrate")
                     self.assertEqual((result["status"], result["from_version"], result["schema_version"]),
-                                     ("migrated", 7, 7))
+                                     ("migrated", 7, memory.SCHEMA))
                 else:
                     self.store.lose_db()
                     self.assertEqual(self.store.art("restore", bundle)["status"], "restored")

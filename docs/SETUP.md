@@ -297,6 +297,9 @@ Open a new local Cursor Agent chat. The hook gives the agent the exact
 binding whenever Cursor supplies the same chat ID. If the agent has no
 hook-provided ID, it waits for one before calling Richi. Check the Hooks output
 channel in Cursor and open a new chat after fixing the hook.
+When an active scenario run belongs to the chat, the session hook also notes
+it; optional `Stop` and `PreCompact` hooks are documented in
+[SCENARIOS.md](SCENARIOS.md).
 [Cursor hooks](https://cursor.com/docs/hooks#sessionstart).
 
 ### Claude Code
@@ -317,6 +320,8 @@ Start a new local Claude Code session. The hook uses the actual session ID as
 `RICHI_CHAT_ID=claude:<session_id>` and provides an explicit `--chat` fallback in
 session context. Resumed sessions retain identity; new sessions choose a workspace
 independently. Setup does not override disabled hooks or permission policies.
+Active scenario reminders arrive through the same session hook; optional `Stop`
+and `PreCompact` hooks are documented in [SCENARIOS.md](SCENARIOS.md).
 [Claude profile layout](https://code.claude.com/docs/en/claude-directory)
 and [SessionStart hooks](https://code.claude.com/docs/en/hooks#sessionstart).
 

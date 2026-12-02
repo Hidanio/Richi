@@ -67,7 +67,15 @@ if isinstance(cwd, str) and os.path.isabs(cwd):
 try:
     result = subprocess.run(args + ["rules", "show", "--agent", "claude"], capture_output=True, text=True, timeout=8)
     if result.returncode == 0:
-        context += "\\nCurrent rules for this session. Follow the rules array. Show preference_review to the user for confirmation.\\n" + result.stdout.strip()
+        out = result.stdout.strip()
+        context += "\\nCurrent rules for this session. Follow the rules array. Show preference_review to the user for confirmation.\\n" + out
+        try:
+            active_scn = json.loads(out).get("active_scenarios")
+            scn_note = (active_scn.get("note") or "").strip() if isinstance(active_scn, dict) else ""
+            if scn_note:
+                context += "\\n" + scn_note
+        except (ValueError, TypeError, AttributeError):
+            pass
 except (OSError, ValueError, subprocess.TimeoutExpired):
     pass  # The instructions above give the CLI fallback.
 print(json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": context}}))
