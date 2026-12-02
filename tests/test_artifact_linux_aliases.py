@@ -1,6 +1,8 @@
 """Workspace locks and cold recovery on Linux directories with different case semantics."""
 from contextlib import closing
 from concurrent.futures import ThreadPoolExecutor
+import json
+from pathlib import Path
 import sqlite3
 import threading
 from types import SimpleNamespace
@@ -72,6 +74,80 @@ class LinuxDatabaseAliasTests(unittest.TestCase):
         records = {"legacy": before, "other": alternate}
         self.assertEqual(workspace.database_registration(self.primary, records), ("legacy", before))
         self.assertEqual(workspace.database_registration(self.alias, records), ("other", alternate))
+
+    def test_first_reads_after_restore_use_the_installed_snapshot(self):
+        if not self.alias.exists():
+            self.skipTest("requires a case-insensitive directory")
+        for move_parent in (False, True):
+            folder = self.directory / ("Catalog%d" % move_parent)
+            folder.mkdir()
+            db = folder / "Measurements.sqlite3"
+            alias = (folder.with_name(folder.name.upper()) / db.name if move_parent
+                     else db.with_name(db.name.upper()))
+            with self.subTest(directory_alias=move_parent):
+                command = self.store.run_cli
+                command("init", db=db)
+                project = self.store.root / "project.json"
+                project.write_text(json.dumps({"id": "p", "name": "Snapshot project"}))
+                command("project", "upsert", "--json", project, db=db)
+                source = self.store.root / "metric.txt"
+                source.write_text("snapshot bytes")
+                receipt = command("artifact", "put", source, "--id", "m", "--title", "M", "--type", "report",
+                                  "--project", "p", "--base", "0", "--request-id", "r", db=db)
+                uri = receipt["files"][0]["uri"]
+                bundle = self.store.root / ("backup%d" % move_parent)
+                command("artifact", "backup", "--output", bundle, db=alias)
+                project.write_text(json.dumps({"id": "p", "name": "Later project"}))
+                command("project", "upsert", "--json", project, db=db)
+                self.assertEqual(command("project", "list", db=alias)["projects"][0]["name"], "Later project")
+                with closing(sqlite3.connect(db)) as conn:
+                    conn.execute("PRAGMA journal_mode=DELETE").fetchone()
+                offline = self.store.root / ("offline%d" % move_parent)
+                if move_parent:
+                    folder.rename(offline)
+                else:
+                    for suffix in ("", "-wal", "-shm", "-journal"):
+                        old = Path(str(db) + suffix)
+                        if old.exists():
+                            old.rename(Path(str(offline) + suffix))
+                command("artifact", "restore", bundle, db=db if move_parent else alias)
+                self.assertEqual(command("project", "list", db=alias)["projects"][0]["name"], "Snapshot project")
+                self.assertEqual(command("artifact", "cat", uri, db=alias)["text"], "snapshot bytes")
+
+    def test_exact_existing_files_with_different_case_keep_separate_data(self):
+        if self.alias.exists():
+            self.skipTest("requires a case-sensitive directory")
+        command = self.store.run_cli
+        command("migrate", db=self.primary)
+        self.store.legacy_store(self.alias)
+        self.assertEqual(workspace.canonical_database(self.alias), self.alias)
+        command("migrate", db=self.alias)
+        project = self.store.root / "project.json"
+        for path in (self.primary, self.alias):
+            project.write_text(json.dumps({"id": "p", "name": path.name}))
+            command("project", "upsert", "--json", project, db=path)
+        for path in (self.primary, self.alias):
+            self.assertEqual(command("project", "list", db=path)["projects"][0]["name"], path.name)
+
+    def test_unproven_live_alias_requires_registered_spelling(self):
+        registered = self.directory / "r"
+        selected = self.directory / "R"
+        registered.touch()
+        # Model a cached alias with a different inode. This one-letter name
+        # has no third spelling that can prove the live mount's lookup rules.
+        original = Path.samefile
+        def samefile(path, other):
+            return False if {path, other} == {registered, selected} else original(path, other)
+        records = {"db": {"database": str(registered)}}
+        def identity(path):
+            return (1, 2 if path == registered else 3, "")
+        with patch.object(Path, "samefile", samefile), patch.object(workspace, "location_identity", identity):
+            with self.assertRaisesRegex(workspace.ArtifactError, "registered spelling"):
+                workspace.database_registration(selected, records)
+            with patch.object(artifact_paths.os, "scandir", side_effect=PermissionError):
+                with self.assertRaisesRegex(workspace.ArtifactError, "registered spelling"):
+                    workspace.database_registration(selected, records)
+                self.assertEqual(workspace.database_registration(registered, records)[0], "db")
 
     def test_loss_of_directory_does_not_allow_init_via_unknown_spelling(self):
         self.store.run_cli("migrate", db=self.primary)

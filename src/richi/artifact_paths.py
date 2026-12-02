@@ -47,6 +47,47 @@ def directory_case(directory):
     return None
 
 
+def listed_linux_alias(candidate, selected):
+    """Resolve disagreeing live inodes using the names the directory actually contains.
+
+    A Linux mount can still stat a retired file or directory through a case
+    alias after a rename. Only the registered path serves SQLite in that case.
+    """
+    if folded_spelling(str(candidate)) == folded_spelling(str(selected)):
+        pairs = zip((*reversed(candidate.parents), candidate), selected.parts)
+    elif (folded_spelling(candidate.name) == folded_spelling(selected.name)
+          and candidate.parent.samefile(selected.parent)):
+        pairs = ((candidate, selected.name),)
+    else:
+        return False
+    for path, alternate in pairs:
+        if path.name == alternate or path == path.parent:
+            continue
+        if path.samefile(path.with_name(alternate)):
+            continue
+        folded = folded_spelling(path.name)
+        with os.scandir(path.parent) as entries:
+            names = {entry.name for entry in entries if folded_spelling(entry.name) == folded}
+        if path.name in names and alternate in names:
+            return False
+        if len(names) != 1 or os.fsencode(path.name).lower() != os.fsencode(alternate).lower():
+            return None
+        actual = path.with_name(names.pop())
+        if not path.samefile(actual):
+            return None
+        # A third spelling that readdir did not list and that names the live
+        # inode demonstrates case-insensitive lookup for this exact component.
+        for i, char in enumerate(actual.name):
+            if not char.isascii() or not char.isalpha():
+                continue
+            variant = actual.name[:i] + char.swapcase() + actual.name[i + 1:]
+            if variant not in (path.name, alternate) and actual.samefile(actual.with_name(variant)):
+                break
+        else:
+            return None
+    return True
+
+
 def location_identity(path):
     """Anchor a missing leaf to its nearest existing parent, including through directory aliases."""
     ancestor = path

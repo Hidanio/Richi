@@ -16,7 +16,7 @@ import uuid
 from richi_launcher.config import ConfigError, _platform_dirs
 from richi_launcher.workspaces import _status, choose_config
 from . import private_files
-from .artifact_paths import directory_case, folded_spelling, location_identity, observed_case
+from .artifact_paths import directory_case, folded_spelling, listed_linux_alias, location_identity, observed_case
 from .errors import ArtifactError
 from .artifact_format import valid_uuid
 
@@ -101,6 +101,12 @@ def _matches_location(candidate, selected, identity, record=None):
         return True
     if sys.platform != "linux":
         return False
+    if other[2] == identity[2] == "":
+        try:
+            return listed_linux_alias(candidate, selected)
+        except OSError:
+            # An ambiguous lookup must not open the unregistered stale inode.
+            return None
     if (other[:2] == identity[:2] and "/" in identity[2]
             and folded_spelling(other[2]) == folded_spelling(identity[2])):
         # A missing intermediate directory can have its own lookup rules.
@@ -110,7 +116,7 @@ def _matches_location(candidate, selected, identity, record=None):
         return False
     # A Linux case-insensitive mount can still cache the old inode under an
     # alternate name after the registered spelling has disappeared.
-    if other[2] == identity[2] == "" or candidate.name == selected.name:
+    if candidate.name == selected.name:
         return False
     try:
         if not candidate.parent.samefile(selected.parent):
@@ -149,7 +155,7 @@ def database_registration(database, records):
     if len(matches) > 1:
         raise ArtifactError("workspace_mismatch", "Conflicting artifact registrations")
     if not matches and uncertain:
-        raise ArtifactError("workspace_mismatch", "Cannot establish the identity of this missing path. "
+        raise ArtifactError("workspace_mismatch", "Cannot establish the identity of this path. "
                             "Use the registered spelling of the workspace database.")
     return matches[0] if matches else (None, None)
 
