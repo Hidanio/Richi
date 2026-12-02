@@ -140,12 +140,16 @@ def punisher(conn, args, api):
     """Return bounded maintenance diagnostics without changing stored knowledge."""
     limit = getattr(args, "limit", 20)
     maximum = getattr(args, "max_chars", 16000)
-    stale_days = getattr(args, "stale_days", 180)
-    summary_warn_chars = getattr(args, "summary_warn_chars", 6000)
     if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= 200:
         raise api.MemoryError("Punisher limit must be between 1 and 200")
     if not isinstance(maximum, int) or isinstance(maximum, bool) or not 2000 <= maximum <= 100000:
         raise api.MemoryError("max_chars must be between 2000 and 100000")
+    return _fit(_inspect(conn, args, api), limit, maximum)
+
+
+def _inspect(conn, args, api):
+    stale_days = getattr(args, "stale_days", 180)
+    summary_warn_chars = getattr(args, "summary_warn_chars", 6000)
     if not isinstance(stale_days, int) or isinstance(stale_days, bool) or not 1 <= stale_days <= 36500:
         raise api.MemoryError("stale_days must be between 1 and 36500")
     if (not isinstance(summary_warn_chars, int) or isinstance(summary_warn_chars, bool)
@@ -468,4 +472,30 @@ LIMIT 1
         "notes": ["Review/info findings are candidates, not defects. No records were changed.",
                   "Integrity is database-wide; maintenance candidates use the stated scope. Source paths/content were not checked."],
     }
-    return _fit(response, limit, maximum)
+    return response
+
+
+def map_report(conn, api):
+    """Count findings before CLI truncation; reveal only a few example refs per group."""
+    from types import SimpleNamespace
+
+    report = _inspect(conn, SimpleNamespace(), api)
+    groups = {}
+    levels = Counter()
+    signature = hashlib.sha256()
+    for finding in report["findings"]:
+        level, code, refs = finding["level"], finding["code"], finding["refs"]
+        levels[level] += 1
+        group = groups.setdefault((level, code), {"level": level, "code": code, "count": 0, "refs": []})
+        group["count"] += 1
+        group["refs"].extend(refs[:3 - len(group["refs"])])
+        if level != "info":
+            # Elapsed days change on every check of the same aging card.
+            identity = [level, code, refs]
+            details = finding.get("details", {})
+            identity.extend(details.get(key) for key in ("member_count", "summary_sha256", "count", "endpoints"))
+            signature.update(json.dumps(identity, ensure_ascii=True).encode("ascii"))
+    return {"checked_at": datetime.now(timezone.utc).isoformat(), "coverage": report["coverage"],
+            "health": report["health"]["status"], "groups": list(groups.values()),
+            "actionable": levels["review"] + levels["error"], "info": levels["info"],
+            "signature": signature.hexdigest()}

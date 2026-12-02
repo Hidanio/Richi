@@ -146,6 +146,7 @@ shared repositories and settings.
 - [Metadata without loading cards](skills/richi/references/QUERY_TOOLS.md):
   `query count`, `exists`, `facets`, `select`; operation catalog: `capabilities list`.
 - [Search index setup](skills/richi/references/SEMANTIC.md#opting-in). Open the gear in the top-right corner of the map to build or refresh this workspace’s exact-search and semantic indexes.
+- [Punisher in map settings](skills/richi/references/DIAGNOSTICS.md#map-punisher). The visible map checks the workspace on opening and hourly. Open the notification to see the report and copy an agent prompt for the findings.
 - [Composed filters and indexed search](skills/richi/references/FILTERS.md):
   strict `--where` filters and explicit construction of a derived index.
 - [Token and context measurements](docs/AGENT_WORKFLOW_EVAL.md): comparing built-in

@@ -231,7 +231,7 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
 .index-settings{max-width:820px;margin:0 auto}
 .settings-back{display:inline-flex;align-items:center;gap:6px;border:0;padding:6px 2px;margin-bottom:14px;font-size:13px;color:var(--muted);background:transparent}
 .settings-back:hover{color:var(--accent);background:transparent}
-.index-settings>p{margin:8px 0 22px;color:var(--muted)}
+#indexes-section>p{margin:8px 0 22px;color:var(--muted)}
 .index-settings .tools-panel{margin:12px 0}
 .index-heading{display:flex;align-items:baseline;justify-content:space-between;gap:12px;flex-wrap:wrap}
 .index-status{font-size:13px;font-weight:600;color:var(--accent)}
@@ -243,7 +243,17 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
 .index-fields label{display:grid;gap:5px;color:var(--muted);font-size:12px}
 .index-fields input,.index-fields select{width:100%;min-width:0;max-width:none;padding:8px;border:1px solid var(--line);border-radius:7px;background:var(--panel);color:var(--ink);font:inherit;font-size:14px}
 .index-feedback{color:var(--ink);margin:10px 0;overflow-wrap:anywhere}.index-feedback:empty{display:none}
-.index-settings>a{display:inline-block;margin-top:8px}
+#indexes-section>a{display:inline-block;margin-top:8px}
+.settings-sections{display:flex;gap:6px;margin:12px 0 20px;flex-wrap:wrap}
+.settings-sections a{padding:7px 12px;border-radius:7px;color:var(--muted);text-decoration:none}
+.settings-sections a[aria-current=page]{background:var(--accent-soft);color:var(--accent);font-weight:600}
+.punisher-actions{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin:12px 0}
+.punisher-group{padding:8px 0;border-top:1px solid var(--line);overflow-wrap:anywhere}
+.punisher-group small{display:block;color:var(--muted);margin-top:3px}
+#punisher-prompt{width:100%;margin-top:8px;resize:vertical;color:var(--ink);background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:8px}
+#punisher-notice{position:fixed;z-index:12;right:16px;bottom:16px;max-width:calc(100vw - 32px);padding:12px 15px;border:1px solid var(--line);border-left:3px solid var(--accent);border-radius:10px;background:var(--panel);box-shadow:0 6px 24px #0002}
+#punisher-notice a{color:var(--accent);margin-right:12px}
+#punisher-notice p{margin:0 0 7px}
 </style>
 <style>
 .project-action,.project-group-link{display:inline-flex;align-items:center;min-height:40px;gap:6px;padding:7px 11px;border:1px solid var(--line);border-radius:8px;text-decoration:none;color:var(--accent);background:var(--panel-soft);font-weight:600}.project-action:hover,.project-group-link:hover,.project-action:focus-visible,.project-group-link:focus-visible{background:var(--accent-soft)}
@@ -317,7 +327,12 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
     <section class="tools" id="settings-panel" aria-labelledby="settings-heading" hidden>
       <div class="index-settings">
         <button type="button" class="settings-back" id="settings-back"><span aria-hidden="true">←</span> <span id="settings-back-label">К карте</span></button>
-        <h2 id="settings-heading" tabindex="-1">Индексы поиска</h2>
+        <h2 id="settings-heading" tabindex="-1">Настройки</h2>
+        <nav class="settings-sections" aria-label="Разделы настроек">
+          <a id="indexes-link" href="#settings" aria-current="page">Индексы поиска</a>
+          <a id="punisher-link" href="#settings/punisher">Punisher</a>
+        </nav>
+        <div id="indexes-section">
         <p>Обычный поиск работает сразу. Дополнительные индексы настраиваются отдельно для каждого workspace.</p>
         <p id="index-access" class="index-detail" hidden></p>
         <div id="index-status">
@@ -346,12 +361,32 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
         <p id="index-feedback" class="index-feedback" role="status"></p>
         <button type="button" id="index-retry" hidden>Повторить проверку</button>
         <a href="/guides/search-indexes">Как включить и обновить индексы поиска →</a>
+        </div>
+        <section id="punisher-section" class="tools-panel" aria-labelledby="punisher-heading" hidden>
+          <h3 id="punisher-heading" tabindex="-1">Punisher</h3>
+          <p class="index-detail">Проверяет карточки, источники и связи во всём открытом пространстве памяти.</p>
+          <div class="punisher-actions">
+            <label><input id="punisher-auto" type="checkbox" checked disabled> Автопроверка при открытии и каждый час, пока карта видна</label>
+            <button type="button" id="punisher-run" disabled>Проверить сейчас</button>
+          </div>
+          <p id="punisher-status" class="index-detail" role="status">Подключение к пространству памяти…</p>
+          <div id="punisher-results"></div>
+          <div id="punisher-handoff" hidden>
+            <div class="punisher-actions"><button type="button" id="punisher-copy">Скопировать промпт агенту</button><span id="punisher-copied" role="status"></span></div>
+            <details id="punisher-preview"><summary>Текст промпта</summary><textarea id="punisher-prompt" rows="7" aria-label="Промпт агенту" readonly></textarea></details>
+          </div>
+        </section>
       </div>
     </section>
     <aside class="sidebar" id="sidebar" aria-label="Карточка выбранного объекта"><span id="panel-grip" class="panel-grip" role="separator" tabindex="0" aria-label="Ширина карточки" aria-orientation="vertical" aria-controls="sidebar" aria-valuemin="360" aria-valuemax="640" aria-valuenow="480"></span><div class="sidebar-heading"><span id="detail-label">Как читать карту</span><button class="icon" id="close-details" type="button" title="Свернуть карточку" aria-label="Свернуть карточку">×</button></div><div class="detail" id="detail"></div></aside>
   </div>
   <div class="notice"><span id="data-note">Локальная память · только чтение</span><span id="view-hint">Перетаскивайте карту и узлы · колесо — масштаб</span></div>
 </div></div>
+<aside id="punisher-notice" aria-label="Уведомление Punisher" hidden>
+  <p id="punisher-notice-text" role="status"></p>
+  <a id="punisher-open" href="#settings/punisher">Открыть отчёт</a>
+  <button type="button" id="punisher-dismiss" class="small">Скрыть</button>
+</aside>
 <dialog class="git-dialog" id="git-dialog" aria-labelledby="git-title" aria-describedby="git-footer">
   <div class="git-heading"><div class="git-heading-main"><div class="git-eyebrow" id="git-repository">Git-источник</div><h2 id="git-title">История кода</h2><div class="git-captured" id="git-captured"></div><div class="git-owner" id="git-owner"></div></div><button type="button" class="icon" id="git-close" aria-label="Закрыть просмотр Git" title="Закрыть · Esc">×</button></div>
   <div class="git-tabs" role="tablist" aria-label="Просмотр Git-источника">
@@ -987,7 +1022,10 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
     }
     else if(location.hash==='#rules'){if(state.mode!=='rules')setMode('rules',false);}
     else if(location.hash==='#agents'){if(state.mode!=='agents')setMode('agents',false);}
-    else if(location.hash==='#settings'){if(state.mode!=='settings')setMode('settings',false);}
+    else if(['#settings','#settings/punisher'].includes(location.hash)){
+      if(state.mode!=='settings')setMode('settings',false);
+      else if($('punisher-section').hidden===inPunisher())showSettingsSection();
+    }
     else if(['#map','#encyclopedia',''].includes(location.hash))setMode(location.hash==='#encyclopedia'?'encyclopedia':'map',false);
   }
   function setMode(mode,updateLocation=true){
@@ -1006,7 +1044,7 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
       if(updateLocation)history.pushState({fromRichiView:true},'','#settings');
       $('settings-link').setAttribute('aria-current','page');
       $('settings-back-label').textContent=history.state?.fromRichiView?'Назад':'К карте';
-      loadIndexes();
+      showSettingsSection();
     }
     else if(tools){closeToolRecord();renderTools();if((!state.toolsData||state.toolsFlags!==toolsFilterKey())&&(!state.toolsLoading||state.toolsRequestedFlags!==toolsFilterKey()))loadTools();ensureToolDetail();if(updateLocation)writeToolsLocation();}
     else if(rules){closeToolRecord();rulesState.query=$('search').value;renderRules();if(!rulesState.loading)loadRules();if(updateLocation&&location.hash!=='#rules')history.pushState(null,'','#rules');}
@@ -1017,13 +1055,17 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
       else{renderGraph(true);if(state.selection?.type==='node')renderNodeDetail(state.nodeMap.get(state.selection.id));else if(state.selection?.type==='edge')renderEdgeDetail(state.edgeMap.get(state.selection.id));else showIntro();}
     }
     if(!settings)$('settings-link').removeAttribute('aria-current');
-    announce(settings?'Настройки поиска':agents?'Агенты и их скиллы':rules?'Правила агентов':tools?'Каталог инструментов':encyclopedia?'Энциклопедия понятий':'Карта знаний');
+    updatePunisherNotice();
+    announce(settings?'Настройки':agents?'Агенты и их скиллы':rules?'Правила агентов':tools?'Каталог инструментов':encyclopedia?'Энциклопедия понятий':'Карта знаний');
   }
 
   async function loadWorkspace(){
     const controller=new AbortController();const timeout=setTimeout(()=>controller.abort(),5000);
-    try{const response=await fetch('/api/health',{cache:'no-store',signal:controller.signal});if(!response.ok)throw new Error('HTTP '+response.status);const health=await response.json();const name=typeof health.workspace==='string'&&health.workspace?health.workspace:'отдельная конфигурация';state.workspaceName=typeof health.workspace==='string'&&health.workspace?health.workspace:null;state.mapStore=list(health.store_arguments).filter(item=>typeof item==='string');if(state.mode==='rules')renderRules();$('workspace-name').textContent='Workspace: '+name;document.title='Карта знаний · '+name;}
-    catch(_error){$('workspace-name').textContent='Workspace: недоступен';}
+    try{const response=await fetch('/api/health',{cache:'no-store',signal:controller.signal});if(!response.ok)throw new Error('HTTP '+response.status);const health=await response.json();const name=typeof health.workspace==='string'&&health.workspace?health.workspace:'отдельная конфигурация';state.workspaceName=typeof health.workspace==='string'&&health.workspace?health.workspace:null;state.mapStore=list(health.store_arguments).filter(item=>typeof item==='string');if(state.mode==='rules')renderRules();$('workspace-name').textContent='Workspace: '+name;document.title='Карта знаний · '+name;connectPunisher(health);}
+    catch(_error){
+      $('workspace-name').textContent='Workspace: недоступен';
+      if(!audit){$('punisher-status').textContent='Не удалось определить пространство памяти.';clearTimeout(auditTimer);auditTimer=setTimeout(loadWorkspace,60000);}
+    }
     finally{clearTimeout(timeout);}
   }
 
@@ -1053,7 +1095,7 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
   function endDrag(event){if(!drag||drag.pointerId!==event.pointerId)return;state.suppressClick=drag.moved;const captureTarget=drag.captureTarget;drag=null;svg.classList.remove('panning');if(captureTarget.hasPointerCapture(event.pointerId))captureTarget.releasePointerCapture(event.pointerId);setTimeout(()=>{state.suppressClick=false;},0);}
   svg.addEventListener('pointerup',endDrag);svg.addEventListener('pointercancel',endDrag);
   svg.addEventListener('wheel',event=>{event.preventDefault();const rect=svg.getBoundingClientRect();zoom(Math.exp(-event.deltaY*.0015),event.clientX-rect.left,event.clientY-rect.top);},{passive:false});
-  $('zoom-in').addEventListener('click',()=>zoom(1.25));$('zoom-out').addEventListener('click',()=>zoom(.8));$('fit').addEventListener('click',fitGraph);$('reset').addEventListener('click',()=>resetView());$('refresh').addEventListener('click',()=>state.mode==='settings'?loadIndexes():loadGraph());$('hypotheses').addEventListener('change',loadGraph);$('superseded').addEventListener('change',loadGraph);$('message-action').addEventListener('click',()=>{$('message-action').dataset.action==='retry'?loadGraph():resetView();});
+  $('zoom-in').addEventListener('click',()=>zoom(1.25));$('zoom-out').addEventListener('click',()=>zoom(.8));$('fit').addEventListener('click',fitGraph);$('reset').addEventListener('click',()=>resetView());$('refresh').addEventListener('click',()=>inPunisher()?runPunisher('refresh'):state.mode==='settings'?loadIndexes():loadGraph());$('hypotheses').addEventListener('change',loadGraph);$('superseded').addEventListener('change',loadGraph);$('message-action').addEventListener('click',()=>{$('message-action').dataset.action==='retry'?loadGraph():resetView();});
   $('project-filter').addEventListener('change',event=>{if(state.mode==='rules'){rulesState.scope=event.target.value;renderRules();}else if(state.mode==='tools'){state.toolFilter=event.target.value;openTool('');}else if(state.mode==='encyclopedia'){state.conceptProject=event.target.value;renderEncyclopedia();}else{event.target.value?focusNode(event.target.value):resetView(false);}});document.querySelectorAll('[data-depth]').forEach(b=>b.addEventListener('click',()=>{state.depth=Number(b.dataset.depth);renderGraph(true);}));
   $('search').addEventListener('input',runSearch);$('search').addEventListener('focus',()=>{if($('search').value&&state.mode!=='tools')runSearch();});$('search').addEventListener('keydown',event=>{if(event.key==='Escape'){hideSearch();return;}if(event.key==='ArrowDown'){event.preventDefault();$('search-results').querySelector('button')?.focus();}if(event.key==='Enter'&&state.mode==='tools'){$('tools-content').querySelector('[data-tool]')?.focus();}if(event.key==='Enter'&&state.mode==='encyclopedia'){$('concepts').querySelector('button')?.focus();}if(event.key==='Enter'&&state.mode==='map'){$('search-results').querySelector('button')?.click();}});$('search-results').addEventListener('keydown',event=>{const buttons=[...$('search-results').querySelectorAll('button')],index=buttons.indexOf(document.activeElement);if(event.key==='ArrowDown'){event.preventDefault();buttons[Math.min(index+1,buttons.length-1)]?.focus();}if(event.key==='ArrowUp'){event.preventDefault();index<=0?$('search').focus():buttons[index-1]?.focus();}if(event.key==='Escape'){hideSearch();$('search').focus();}});document.addEventListener('click',event=>{if(!event.target.closest('.search-wrap'))hideSearch();});
   $('close-details').addEventListener('click',()=>{if(state.mode==='tools'){closeToolRecord();$('tools-content').querySelector('.tool-detail-heading')?.focus({preventScroll:true});return;}state.sidebarOpen=false;$('main').classList.add('sidebar-closed');$('open-details').hidden=false;});$('open-details').addEventListener('click',openSidebar);
@@ -1062,6 +1104,169 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
   const viewModes=['map','encyclopedia','tools','rules','agents'];
   let indexData=null,indexJob=null,indexRequest=0,indexPoll=0,startingIndex=false,modelDraft=false;
   const indexLabels={absent:'Не построен',ready:'Построен',unsupported:'Несовместимая версия',incomplete:'Построен не полностью'};
+  const findingLabels={
+    sqlite_integrity:'Нарушена целостность SQLite',foreign_key_violation:'Ошибки внешних ключей',
+    invalid_knowledge_state:'Неизвестное состояние знания',malformed_sources:'Некорректный формат источников',
+    invalid_git_anchor:'Некорректная привязка к Git',git_evidence_available:'Доступна проверка по Git',
+    missing_sources:'Отсутствуют источники',verification_date_missing:'Нет даты проверки',
+    invalid_verification_date:'Некорректная дата проверки',verification_after_as_of:'Дата проверки в будущем',
+    verification_age:'Давно не проверялось',nonconfirmed_knowledge:'Гипотезы и заменённые записи',
+    graph_node_missing:'Отсутствует узел графа',long_summary:'Длинные описания',
+    malformed_aliases:'Некорректные псевдонимы',orphan_entity:'Сущности без связей',
+    exact_content_candidate:'Группы с идентичным текстом',shared_alias:'Общие псевдонимы',
+    confirmed_edge_nonconfirmed_endpoint:'Подтверждённая связь с гипотезой или заменённым узлом'
+  };
+  let audit=null,auditTimer;
+  const inPunisher=()=>state.mode==='settings'&&location.hash==='#settings/punisher';
+  function showSettingsSection(){
+    const show=inPunisher();
+    $('punisher-section').hidden=!show;
+    $('indexes-section').hidden=show;
+    (show?$('indexes-link'):$('punisher-link')).removeAttribute('aria-current');
+    (show?$('punisher-link'):$('indexes-link')).setAttribute('aria-current','page');
+    if(show){
+      acknowledgeVisibleReport();
+      updatePunisherNotice();
+      if(audit&&!audit.report&&!audit.error)runPunisher(audit.enabled?'auto':'cached');
+    }else loadIndexes();
+  }
+  function auditPreference(key){
+    try{return localStorage.getItem(audit.key+key);}catch{return null;}
+  }
+  function saveAuditPreference(key,value){
+    try{localStorage.setItem(audit.key+key,value);}catch{/* The setting still applies in this tab. */}
+  }
+  function lastViewedReport(){
+    try{return JSON.parse(auditPreference('seen'));}catch{return null;}
+  }
+  function connectPunisher(health){
+    const key='richi.punisher.'+JSON.stringify([health.workspace,health.database])+'.';
+    if(audit?.key===key)return;
+    clearTimeout(auditTimer);
+    audit={key,database:health.database,workspace:health.workspace,report:null,pending:false,next:0,error:''};
+    audit.enabled=auditPreference('auto')!=='off';
+    audit.seen=lastViewedReport();
+    renderPunisher();
+    if(audit.enabled)schedulePunisher();
+    else if(inPunisher())runPunisher('cached');
+  }
+  function schedulePunisher(){
+    clearTimeout(auditTimer);
+    if(!audit?.enabled||audit.pending||document.hidden)return;
+    auditTimer=setTimeout(()=>runPunisher('auto'),Math.max(0,audit.next-Date.now()));
+  }
+  function rememberPunisher(){
+    const report=audit.report;
+    if(audit.seen?.signature===report.signature||audit.seen?.at>report.checked_at)return;
+    audit.seen={signature:report.signature,at:report.checked_at};
+    saveAuditPreference('seen',JSON.stringify(audit.seen));
+  }
+  function acknowledgeVisibleReport(){
+    if(audit?.report&&!document.hidden&&inPunisher())rememberPunisher();
+  }
+  function updatePunisherNotice(){
+    const report=audit?.report;
+    const seen=audit?.seen;
+    const show=audit?.enabled&&report?.actionable>0&&!audit.error&&!inPunisher()&&
+      report.signature!==seen?.signature&&!(seen?.at>report.checked_at);
+    $('punisher-notice').hidden=!show;
+    if(show)$('punisher-notice-text').textContent='Punisher · требуют разбора: '+report.actionable;
+  }
+  async function runPunisher(mode){
+    const current=audit;
+    if(!current||current.pending||(mode==='auto'&&(!current.enabled||document.hidden)))return;
+    clearTimeout(auditTimer);
+    current.pending=true;
+    current.error='';
+    renderPunisher();
+    try{
+      const suffix=mode==='refresh'?'?refresh=1':mode==='cached'?'?cached=1':'';
+      const data=await readMapData('/api/punisher'+suffix);
+      if(current!==audit)return;
+      if(data.database!==current.database||data.workspace!==current.workspace){
+        audit=null;
+        renderPunisher();
+        await loadWorkspace();
+        return;
+      }
+      current.report=data.report;
+      current.next=Date.now()+data.check_after_seconds*1000;
+      if(data.report&&!data.report.actionable)rememberPunisher();
+      else acknowledgeVisibleReport();
+    }catch{
+      current.error='Не удалось получить новый отчёт. Можно повторить проверку.';
+      current.next=Date.now()+60000;
+    }finally{
+      current.pending=false;
+      if(current===audit){renderPunisher();schedulePunisher();}
+    }
+  }
+  const reportGroup=group=>(findingLabels[group.code]||group.code)+' — '+group.count;
+  function maintenancePrompt(report){
+    const scope=(audit.workspace?'Пространство '+JSON.stringify(audit.workspace)+'. ':'')+'База карты '+JSON.stringify(audit.database)+'.';
+    const groups=report.groups.map(group=>
+      (group.level==='info'?'Справочно: ':'')+reportGroup(group)+(group.refs.length?' (примеры ID: '+JSON.stringify(group.refs)+')':''));
+    return ['Разбери находки Punisher в Richi и примени обоснованные исправления знаний.',
+      scope+' Сначала сверь привязку чата и базу через richi chat current и richi config show. Если они не совпадают с картой, остановись и уточни пространство.',
+      'Отчёт по всему пространству от '+report.checked_at+'. Требуют разбора: '+report.actionable+'.',
+      ...groups,report.coverage.complete?'':'Обход был частичным. Укажи пределы проверки.',
+      'Повтори richi punisher --limit 200 --max-chars 100000. ID выше служат примерами. Прочитай полные записи, связи и источники, проверь область и версию.',
+      'Используй процедуры аудита и обслуживания навыка richi. Перед правками сделай резервную копию. Сохрани значимые детали, ID, источники и историю, учитывай параллельные правки. Спорные случаи оставь для обсуждения. Ошибки SQLite сообщи отдельно.',
+      'Повтори диагностику и затронутые поисковые запросы. Перечисли, что исправлено и что ещё требует решения.'].filter(Boolean).join('\n');
+  }
+  function renderPunisher(){
+    const report=audit?.report;
+    $('punisher-auto').disabled=!audit;
+    $('punisher-auto').checked=audit?.enabled??true;
+    $('punisher-run').disabled=!audit||audit.pending;
+    $('punisher-status').textContent=audit?.error||(audit?.pending?'Проверяем память…':report?'Последняя проверка · '+new Date(report.checked_at).toLocaleString('ru-RU'):audit?'Отчёта пока нет.':'Подключение к пространству памяти…');
+    const root=$('punisher-results');
+    root.replaceChildren();
+    $('punisher-handoff').hidden=!report;
+    $('punisher-copied').textContent='';
+    $('punisher-prompt').value=report?maintenancePrompt(report):'';
+    if(report){
+      const scanned=report.coverage.scanned;
+      root.append(make('p','index-detail',(report.coverage.complete?'Проверено':'Частичный обход')+' · записи: '+scanned.entries+', сущности: '+scanned.entities+', рёбра: '+scanned.edges+', отношения: '+scanned.relations+'. SQLite: '+(report.health==='ok'?'в порядке.':'ошибка.')));
+      if(!report.coverage.complete)root.append(make('p','tools-warning','Достигнут лимит обхода. Счётчики относятся к проверенной части базы.'));
+      root.append(make('p','',report.actionable?'Требуют разбора: '+report.actionable:'В проверенной части находок для разбора нет.'));
+      const info=make('details');
+      info.append(make('summary','','Справочные сведения · '+report.info));
+      for(const group of report.groups){
+        const row=make('div','punisher-group',reportGroup(group));
+        if(group.level==='error')row.prepend(make('strong','','Ошибка · '));
+        if(group.refs.length)row.append(make('small','','Примеры: '+group.refs.join(', ')));
+        (group.level==='info'?info:root).append(row);
+      }
+      if(report.info)root.append(info);
+      if(audit.error)root.prepend(make('p','index-detail','Предыдущий отчёт от '+new Date(report.checked_at).toLocaleString('ru-RU')));
+    }
+    updatePunisherNotice();
+  }
+  $('punisher-auto').addEventListener('change',()=>{
+    audit.enabled=$('punisher-auto').checked;
+    saveAuditPreference('auto',audit.enabled?'on':'off');
+    schedulePunisher();
+    updatePunisherNotice();
+  });
+  $('punisher-run').addEventListener('click',()=>runPunisher('refresh'));
+  $('punisher-dismiss').addEventListener('click',()=>{rememberPunisher();updatePunisherNotice();});
+  $('punisher-copy').addEventListener('click',async()=>{
+    const field=$('punisher-prompt');
+    try{await navigator.clipboard.writeText(field.value);$('punisher-copied').textContent='Скопировано';}
+    catch{$('punisher-preview').open=true;field.focus();field.select();$('punisher-copied').textContent='Текст выделен для копирования';}
+  });
+  document.addEventListener('visibilitychange',()=>{
+    if(!audit){if(!document.hidden)loadWorkspace();return;}
+    acknowledgeVisibleReport();schedulePunisher();updatePunisherNotice();
+  });
+  window.addEventListener('storage',event=>{
+    if(!audit||(event.key!==null&&!event.key.startsWith(audit.key)))return;
+    audit.enabled=auditPreference('auto')!=='off';
+    audit.seen=lastViewedReport();
+    renderPunisher();schedulePunisher();
+  });
+
   function modelSettings(){
     return {endpoint:$('semantic-endpoint').value.trim(),model:$('semantic-model').value.trim(),template:$('semantic-template').value};
   }
@@ -1126,7 +1331,7 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
       job?.state==='done'?name+' обновлён.':job?.state==='failed'?name+'. Ошибка сборки: '+job.error:'';
     indexActions();
   }
-  async function readIndexData(path){
+  async function readMapData(path){
     const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),25000);
     try{
       const response=await fetch(path,{cache:'no-store',headers:{[RULE_HEADER]:ruleSecret},signal:controller.signal});
@@ -1145,7 +1350,7 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
     indexPoll=setTimeout(async()=>{
       if(request!==indexRequest||state.mode!=='settings')return;
       try{
-        const job=await readIndexData('/api/search-indexes/build');
+        const job=await readMapData('/api/search-indexes/build');
         if(request!==indexRequest)return;
         if(job.state==='running')pollIndexBuild(request);else loadIndexes();
       }catch(_error){if(request===indexRequest)indexReadError();}
@@ -1155,7 +1360,7 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
     const request=++indexRequest,sent=ruleSecret;
     clearTimeout(indexPoll);$('index-retry').hidden=true;
     try{
-      const data=await readIndexData('/api/search-indexes');
+      const data=await readMapData('/api/search-indexes');
       if(request!==indexRequest)return;
       if(sent!==ruleSecret)return loadIndexes();
       renderIndexes(data);
@@ -2177,6 +2382,16 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
     setMode('settings');
     $('settings-heading').focus();
   });
+  for(const id of ['indexes-link','punisher-link','punisher-open']){
+    $(id).addEventListener('click',event=>{
+      if(event.button!==0||event.ctrlKey||event.metaKey||event.shiftKey||event.altKey)return;
+      event.preventDefault();
+      const hash=event.currentTarget.hash;
+      if(location.hash!==hash)history.pushState({fromRichiView:true},'',hash);
+      applyToolsLocation();
+      (inPunisher()?$('punisher-heading'):$('settings-heading')).focus();
+    });
+  }
   $('settings-back').addEventListener('click',()=>{
     if(history.state?.fromRichiView)history.back();else setMode('map');
     $('settings-link').focus();

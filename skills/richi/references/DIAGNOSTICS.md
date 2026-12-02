@@ -72,6 +72,17 @@ not promise byte-identical diagnostic JSON at the same budget.
 
 The diagnostic command is `punisher`.
 
+<a id="map-punisher"></a>
+The map’s **Settings → Punisher** shows the last workspace-wide check, counts by
+category, a few example IDs and whether the scan covered the full store. The
+map requests a check on opening and hourly while visible. Tabs share a recent
+result from the same map server. Turn off automatic checks in this section or
+run a fresh check manually. The browser remembers the switch and which findings
+you have viewed or dismissed for this store. Informational findings appear in
+the report. Errors and review items trigger a notification when the set changes.
+Copy the report’s prompt into an agent chat to act on those findings using the
+maintenance procedure. The map check itself only reads the store.
+
 ```sh
 richi punisher --project service-example --limit 20 --max-chars 16000
 richi --project-path /actual/checkout punisher --project service-example \

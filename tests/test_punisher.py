@@ -4,6 +4,7 @@ from argparse import Namespace
 from contextlib import closing
 import json
 from pathlib import Path
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -93,6 +94,20 @@ class PunisherTests(unittest.TestCase):
         self.assertEqual(first["findings"], [])
         self.assertEqual(list(self.conn.iterdump()), before)
         self.assertFalse(first["coverage"]["source_content_checked"])
+
+    def test_map_counts_all_findings_and_signs_only_items_needing_review(self):
+        for index in range(24):
+            self.entry("checked-" + str(index), verified_at=None)
+        first = punisher.map_report(self.conn, memory)
+        group, = first["groups"]
+        self.assertEqual((group["code"], group["count"], len(group["refs"])), ("verification_date_missing", 24, 3))
+        self.assertEqual(first["actionable"], 24)
+        self.entry("idea", knowledge_state="hypothesis", verified_at=None)
+        second = punisher.map_report(self.conn, memory)
+        self.assertEqual(second["signature"], first["signature"])
+        self.assertEqual((second["actionable"], second["info"]), (24, 1))
+        self.entry("another", verified_at=None)
+        self.assertNotEqual(punisher.map_report(self.conn, memory)["signature"], first["signature"])
 
     def test_age_missing_future_and_invalid_dates_have_different_meaning(self):
         self.entry("old", verified_at="2026-04-04")
@@ -582,6 +597,42 @@ class PunisherWorkspaceTests(unittest.TestCase):
         rejected = fixture.command("-w", "beta", "punisher", chat="alpha", ok=False)
         self.assertEqual(rejected["code"], "chat_workspace_conflict")
         fixture.command("--project-path", repositories["beta"], "punisher", "--project", "shared", chat="alpha", ok=False)
+
+
+@unittest.skipUnless(shutil.which("node"), "Node.js is needed for map notification checks")
+class PunisherNotificationTests(unittest.TestCase):
+    def test_viewed_reports_and_late_tabs_do_not_repeat_notifications(self):
+        page = (Path(punisher.__file__).parent / "map.html").read_text(encoding="utf-8")
+        start = page.index("  function rememberPunisher()")
+        behavior = page[start:page.index("  async function runPunisher(", start)]
+        script = """
+          const assert = require('node:assert/strict');
+          const notice = {}, title = {}, document = {hidden:false};
+          const $ = id => id === 'punisher-notice' ? notice : title;
+          let open = false, writes = 0;
+          const inPunisher = () => open;
+          const saveAuditPreference = () => {writes++;};
+          const report = {actionable:2, signature:'first', checked_at:'2026-01-01'};
+          const audit = {report, enabled:true};
+        """ + behavior + """
+          updatePunisherNotice();
+          assert.equal(notice.hidden,false);
+          open=true; acknowledgeVisibleReport(); updatePunisherNotice();
+          open=false; updatePunisherNotice();
+          assert.equal(notice.hidden,true);
+          report.signature='second'; report.checked_at='2026-01-02';
+          updatePunisherNotice();
+          assert.equal(notice.hidden,false);
+          // Another tab has already seen a newer report. This tab can render
+          // its old copy without restoring the previous acknowledgement.
+          audit.seen={signature:'third',at:'2026-01-03'};
+          open=true; acknowledgeVisibleReport(); updatePunisherNotice();
+          open=false; updatePunisherNotice();
+          assert.equal(notice.hidden,true); assert.equal(writes,1);
+          report.checked_at='2026-01-04'; report.actionable=0; updatePunisherNotice();
+          assert.equal(notice.hidden,true);
+        """
+        subprocess.run([shutil.which("node"), "-e", script], check=True, timeout=10)
 
 
 if __name__ == "__main__":

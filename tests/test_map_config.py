@@ -116,6 +116,19 @@ class MapConfigTests(unittest.TestCase):
                     graph = json.loads(graph_response.read())
                     self.assertEqual(graph_response.status, 200, graph)
                     self.assertEqual([node["id"] for node in graph["nodes"]], ["project:demo"])
+                    def audit(query=""):
+                        connection.request("GET", "/api/punisher" + query)
+                        response = connection.getresponse()
+                        data = json.loads(response.read())
+                        self.assertEqual(response.status, 200, data)
+                        self.assertEqual(data["database"], str(database))
+                        return data["report"]
+
+                    self.assertIsNone(audit("?cached=1"))
+                    first = audit()
+                    self.assertEqual(first["actionable"], 0)
+                    self.assertEqual(audit(), first)
+                    self.assertNotEqual(audit("?refresh=1")["checked_at"], first["checked_at"])
                     for expected in ("absent", "ready"):
                         connection.request("GET", "/api/search-indexes")
                         response = connection.getresponse()
