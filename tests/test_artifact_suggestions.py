@@ -1,6 +1,6 @@
 """Catalog autocomplete uses visible version metadata, including historical task results."""
 
-from contextlib import redirect_stdout
+from contextlib import closing, redirect_stdout
 import io
 import json
 import sqlite3
@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import patch
 
 import test_artifact_storage
-from richi import artifact_objects, memory, output
+from richi import artifact_objects, artifact_suggestions, memory, output
 
 
 class ArtifactSuggestionTests(unittest.TestCase):
@@ -25,6 +25,55 @@ class ArtifactSuggestionTests(unittest.TestCase):
     def mark(self, identity, tag):
         card = self.store.run_cli("entity", "get", "artifact:" + identity)
         self.store.art("tag", identity, "--add", tag, "--expected-updated-at", card["updated_at"])
+
+    def test_type_filter_preserves_the_local_producer_and_exact_file_uri(self):
+        bench = self.store.publish()
+        self.put("report", "Report")  # Same project and filename as the benchmark.
+        hits = self.store.art("suggest", "metr", "--project", "search", "--type", "benchmark")["suggestions"]
+        self.assertEqual([hit["file_uri"] for hit in hits], [bench["files"][0]["uri"]])
+        self.assertEqual((hits[0]["project_id"], hits[0]["task_id"]), ("search", "task:compare"))
+
+    def test_ranking_only_reads_titles_and_tags_of_selected_cards(self):
+        store = self.store
+        bench = store.publish()
+        self.mark("bench", "Bench mark")
+        store.art("link", "bench", "--project", "other")
+        with closing(memory.connect(store.db)) as conn:
+            conn.execute("ANALYZE")
+        for i in range(32):
+            self.put(f"trial-{i}", f"Trial {i}", project="other")
+
+        def measure():
+            conn = memory.connect(store.db, readonly=True)
+            conn.execute("SELECT id FROM projects LIMIT 1").fetchone()  # Load planner statistics before metering.
+            steps = 0
+
+            def progress():
+                nonlocal steps
+                steps += 100
+                return 0
+
+            conn.set_progress_handler(progress, 100)
+            with patch.object(memory, "connect", return_value=conn), patch.object(
+                    artifact_suggestions, "folded", wraps=artifact_suggestions.folded) as folded:
+                hits = store.art("suggest", "ben", "--project", "other", "--general")["suggestions"]
+            self.assertEqual([(h["kind"], h["label"]) for h in hits], [("title", "Bench"), ("tag", "Bench mark")])
+            self.assertEqual(hits[0]["matched_version_uri"], bench["version_uri"])
+            return steps, {args[0] for args, _ in folded.call_args_list}
+
+        baseline, _ = measure()
+        # Only the workspace grows. Re-scanning entities for each selected title or
+        # tag now costs several times as much as handling the visible project itself.
+        store.sqlwrite("entity", [
+            dict(id=f"concept:hidden-{i}", kind="concept", title=f"Hidden title {i}", summary="Unrelated",
+                 tags=[f"Hidden tag {j}" for j in range(8)])
+            for i in range(160)
+        ])
+        steps, ranked = measure()
+        self.assertIn("Bench", ranked)
+        self.assertIn("Bench mark", ranked)
+        self.assertFalse(any(value.startswith("Hidden") for value in ranked))
+        self.assertLess(steps, 2 * baseline)
 
     def test_used_task_returns_exact_files_and_hides_other_projects(self):
         store = self.store

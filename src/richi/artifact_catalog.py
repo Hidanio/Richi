@@ -1,5 +1,7 @@
 """Metadata selection shared by catalog pages and search suggestions."""
 
+from heapq import merge
+
 from .errors import ArtifactError
 
 
@@ -47,14 +49,29 @@ def version_membership(filters):
     return " AND v.version_uid IN (SELECT t.version_uid FROM artifact_tasks t WHERE " + task_conditions(filters) + ")"
 
 
+TASK_PROJECTS = "SELECT project_id FROM entry_projects WHERE entry_id=:task"
+
+
+def shared_task_projects(card):
+    # Each fact requires both memberships. Either side can be the smaller
+    # lookup for a widely imported card or a task shared by many projects.
+    return f"""SELECT ap.project_id FROM artifact_projects ap JOIN entry_projects ep USING(project_id)
+               WHERE unlikely(ap.entity_id={card}) AND ep.entry_id=:task"""
+
+
 def role_columns(filters):
     if filters["task"] is None:
         return "0 AS produced,0 AS used"
     facts = "artifact_tasks t"
-    conditions = "t.entity_id=v.entity_id AND t.version_uid=v.version_uid AND t.task_id=:task"
+    conditions = "unlikely(t.entity_id=v.entity_id) AND unlikely(t.version_uid=v.version_uid) AND t.task_id=:task"
     if filters["project"] is not None:
+        # This index fixes all five keys for each role even if the last
+        # analysis saw only one fact in the entire task table.
+        facts += " INDEXED BY artifact_tasks_by_task"
         conditions += " AND t.project_id=:project"
-    elif filters["role"] is not None:
+    else:
+        conditions += f" AND t.project_id IN ({shared_task_projects('v.entity_id')})"
+    if filters["project"] is None and filters["role"] is not None:
         # A role selects participating projects. Show every role the task has
         # in those projects for this version, including a second local role.
         facts += " JOIN artifact_tasks m USING(entity_id,version_uid,project_id,task_id)"
@@ -72,9 +89,10 @@ def matching_project(filters):
         return "v.project_id"
     # A task can use an imported card in a different project from publication.
     # Without a project selector, attribute its result only when unambiguous.
-    return """(SELECT CASE WHEN min(t.project_id)=max(t.project_id) THEN min(t.project_id) END
-               FROM artifact_tasks t WHERE t.entity_id=v.entity_id AND t.version_uid=v.version_uid
-               AND t.task_id=:task AND (:role IS NULL OR t.role=:role))"""
+    return f"""(SELECT CASE WHEN min(t.project_id)=max(t.project_id) THEN min(t.project_id) END
+               FROM artifact_tasks t WHERE unlikely(t.entity_id=v.entity_id) AND unlikely(t.version_uid=v.version_uid)
+               AND t.task_id=:task AND t.project_id IN ({shared_task_projects('v.entity_id')})
+               AND (:role IS NULL OR t.role=:role))"""
 
 
 def metadata_conditions(filters):
@@ -130,46 +148,70 @@ def count_sql(filters):
     return f"SELECT {aggregate} FROM {tables} WHERE {predicate}", filters
 
 
+def card_task_conditions(filters, card):
+    if filters["project"] is not None:
+        project = "=:project"
+    else:
+        project = f"IN ({shared_task_projects(card)})"
+    role = "=:role" if filters["role"] is not None else "IN ('produced','used')"
+    return f"t.task_id=:task AND t.project_id {project} AND t.role {role} AND t.entity_id={card}"
+
+
+def latest_query(filters, *, one_card=False):
+    # A list page supplies one participating card at a time. Suggestions rank
+    # all participating cards in a single query. Both choose exactly the same UID.
+    if one_card:
+        members, card, predicate = "artifact_catalog c", "c.entity_id", "c.entity_id=:card"
+    elif filters["task"] is not None:
+        scope = task_conditions(filters)
+        members = f"""(SELECT DISTINCT t.entity_id FROM artifact_tasks t INDEXED BY artifact_tasks_by_task
+                       WHERE {scope} AND t.entity_id>:entity_after) m"""
+        card, predicate = "m.entity_id", "1"
+    elif filters["project"] is not None:
+        members, card = "artifact_projects p", "p.entity_id"
+        predicate = "p.project_id=:project AND p.entity_id>:entity_after"
+    else:
+        members, card, predicate = "artifact_catalog c", "c.entity_id", "c.entity_id>:entity_after"
+    if filters["id"] is not None:
+        predicate += f" AND {card}='artifact:'||:id"
+    history = f"SELECT v.version_uid FROM artifact_versions v WHERE unlikely(v.entity_id={card}) AND v.closed=1"
+    if filters["task"] is None:
+        matching = history + version_membership(filters) + " ORDER BY v.version DESC LIMIT 1"
+    else:
+        # Stop at the head for a dense task. If it did not participate, look
+        # up the task's exact versions, even when only v1 of a long history matches.
+        facts = card_task_conditions(filters, card)
+        head = history + " ORDER BY v.version DESC LIMIT 1"
+        head_fact = f"""SELECT t.version_uid FROM artifact_tasks t INDEXED BY artifact_tasks_by_task
+                        WHERE {facts} AND t.version_uid=({head}) LIMIT 1"""
+        exact = f"""SELECT x.version_uid FROM artifact_tasks t INDEXED BY artifact_tasks_by_task
+                    CROSS JOIN artifact_versions x ON likelihood(x.version_uid=t.version_uid,0.0001)
+                    WHERE {facts} AND x.closed=1 ORDER BY x.version DESC LIMIT 1"""
+        matching = f"SELECT coalesce(({head_fact}),({exact}))"
+    if card != "c.entity_id":
+        members += f" CROSS JOIN artifact_catalog c ON unlikely(c.entity_id={card})"
+    # The entity ID is unique. SQLite 3.43 can otherwise build an automatic
+    # index over the whole workspace before returning even a one-card page.
+    tables = f"""{members} CROSS JOIN entities e ON likelihood(e.id={card},0.0001)
+                  CROSS JOIN artifact_versions v ON unlikely(v.version_uid=({matching}))"""
+    return catalog_query(filters, tables, predicate + metadata_conditions(filters), card)
+
+
 def selection_sql(filters, after=None, *, tag_budget=512, count=False):
     """Select the latest matching version per card or full history, optionally counting the matches."""
     if count:
         return count_sql(filters)
-    participation = version_membership(filters)
     params = dict(filters, tag_budget=tag_budget, entity_after=after["entity_id"] if after else "",
                   version_after=after["version"] if after else 0)
-    if filters.get("general") and not filters["all"]:
-        # Walk project membership in page order. For each card, stop at the
-        # first eligible version, then fetch its metadata by that unique UID.
-        # Tiny pre-growth planner statistics can otherwise favor scanning v
-        # and repeating the descending search for every historical version.
-        matching = """SELECT v.version_uid FROM artifact_versions v WHERE v.entity_id=p.entity_id
-                      AND v.closed=1""" + participation + " ORDER BY v.version DESC LIMIT 1"
-        tables = f"""artifact_projects p CROSS JOIN artifact_catalog c ON unlikely(c.entity_id=p.entity_id)
-                     CROSS JOIN entities e ON unlikely(e.id=p.entity_id)
-                     CROSS JOIN artifact_versions v ON unlikely(v.version_uid=({matching}))"""
-        predicate = "p.project_id=:project AND p.entity_id>:entity_after" + metadata_conditions(filters)
-        if filters["id"] is not None:
-            predicate += " AND p.entity_id='artifact:'||:id"
-        return catalog_query(filters, tables, predicate, "p.entity_id"), params
-    if filters["all"]:
-        tables = "artifact_versions v JOIN artifact_catalog c USING(entity_id)"
-        order = "v.entity_id,v.version"
-        predicate = "v.closed=1 AND (v.entity_id,v.version)>(:entity_after,:version_after)" + participation
-    else:
-        tables = "artifact_catalog c JOIN artifact_versions v USING(entity_id)"
-        order = "c.entity_id"
-        if filters["project"] is not None:
-            # Seek through the selected project's memberships. A workspace can
-            # have many unrelated cards sorted between two visible results.
-            tables += " JOIN artifact_projects p ON p.entity_id=c.entity_id AND p.project_id=:project"
-            order = "p.entity_id"
-        matching = """SELECT v.version_uid FROM artifact_versions v
-                      WHERE v.entity_id=c.entity_id AND v.closed=1""" + participation
-        predicate = f"""v.closed=1 AND {order}>:entity_after
-                        AND v.version_uid=({matching} ORDER BY v.version DESC LIMIT 1)"""
+    if not filters["all"]:
+        return latest_query(filters), params
+    participation = version_membership(filters)
+    tables = "artifact_versions v JOIN artifact_catalog c USING(entity_id)"
+    order = "v.entity_id,v.version"
+    predicate = "v.closed=1 AND (v.entity_id,v.version)>(:entity_after,:version_after)" + participation
     if filters["id"] is not None:
         predicate += " AND c.entity_id='artifact:'||:id"
-    if filters["all"] and filters["project"] is not None:
+    if filters["project"] is not None:
         predicate += """ AND EXISTS(SELECT 1 FROM artifact_projects p
                         WHERE p.entity_id=c.entity_id AND p.project_id=:project)"""
     predicate += metadata_conditions(filters)
@@ -182,14 +224,95 @@ def catalog_query(filters, tables, predicate, order):
               {matching_project(filters)} AS project_id,
               substr(e.title,1,512) AS title,length(e.title)>512 AS long_title,c.artifact_type,
               CASE WHEN length(e.tags)<=:tag_budget THEN e.tags END AS tags,e.updated_at,{role_columns(filters)},
-              (SELECT version_uid FROM artifact_versions h WHERE h.entity_id=c.entity_id AND h.closed=1
+              (SELECT version_uid FROM artifact_versions h WHERE unlikely(h.entity_id=c.entity_id) AND h.closed=1
                ORDER BY version DESC LIMIT 1) AS head
               FROM {tables} WHERE {predicate} ORDER BY {order}"""
 
 
+def task_cards(conn, filters, entity_after, *, inclusive):
+    # Each project/role pair is ordered by card. Seek past a card's entire
+    # run of facts, even if a rejected card owns thousands of versions.
+    sql = """SELECT t.entity_id FROM artifact_tasks t INDEXED BY artifact_tasks_by_task
+             WHERE t.task_id=:task AND t.project_id=:project AND t.role=:role"""
+    if filters["id"] is not None:
+        sql += " AND t.entity_id='artifact:'||:id"
+
+    def cards_in_scope(project, role):
+        params = dict(filters, project=project, role=role, last=entity_after)
+        comparison = ">=" if inclusive else ">"
+        while True:
+            row = conn.execute(f"{sql} AND t.entity_id{comparison}:last ORDER BY t.entity_id LIMIT 1", params).fetchone()
+            if row is None:
+                return
+            yield row[0]
+            params["last"], comparison = row[0], ">"
+
+    projects = (filters["project"],)
+    if filters["project"] is None:
+        projects = (p for p, in conn.execute(TASK_PROJECTS, filters))
+    roles = (filters["role"],) if filters["role"] is not None else ("produced", "used")
+    previous = None
+    for card in merge(*(cards_in_scope(project, role) for project in projects for role in roles)):
+        if card != previous:
+            yield card
+            previous = card
+
+
+VERSION_METADATA = """ CROSS JOIN artifact_catalog c ON unlikely(c.entity_id=v.entity_id)
+                       CROSS JOIN entities e ON unlikely(e.id=v.entity_id)"""
+
+
+def tagged_task_history(conn, filters, after, *, tag_budget):
+    # Check shared tags once per task card before reading its history.
+    metadata = "SELECT (SELECT max(version) FROM artifact_versions WHERE entity_id=e.id) FROM entities e"
+    if filters["kind"] is not None:
+        metadata += " CROSS JOIN artifact_catalog c ON unlikely(c.entity_id=e.id)"
+    metadata += " WHERE unlikely(e.id=:card)" + metadata_conditions(filters)
+
+    facts = "FROM artifact_tasks t INDEXED BY artifact_tasks_by_task WHERE " + card_task_conditions(filters, ":card")
+    exact = f"""(SELECT DISTINCT t.version_uid {facts}) u CROSS JOIN artifact_versions v
+                ON unlikely(v.version_uid=u.version_uid)"""
+    eligible = "v.closed=1 AND v.version>:lower"
+    exact_sql = catalog_query(filters, exact + VERSION_METADATA, eligible, "v.version")
+    membership = f" AND EXISTS (SELECT 1 {facts} AND t.version_uid=v.version_uid)"
+    window_sql = catalog_query(filters, "artifact_versions v" + VERSION_METADATA,
+                               eligible + " AND unlikely(v.entity_id=:card) AND v.version<=:upper" + membership, "v.version")
+    entity_after = after["entity_id"] if after else ""
+    for card in task_cards(conn, filters, entity_after, inclusive=True):
+        params = dict(filters, card=card, tag_budget=tag_budget)
+        head = conn.execute(metadata, params).fetchone()
+        if head is None:
+            continue
+        lower = after["version"] if card == entity_after else 0
+        # Facts are ordered by UUID, history by version number. Stream a short
+        # chronological window while there are more facts than versions to
+        # probe. Doubling bounds the total probing before a sparse task can
+        # switch to its exact UIDs, including on the last page after an old v1.
+        width = 8
+        while lower < head[0]:
+            upper = min(head[0], lower + width)
+            params.update(lower=lower, upper=upper, width=upper - lower)
+            if conn.execute(f"SELECT 1 {facts} LIMIT 1 OFFSET :width", params).fetchone() is None:
+                yield from conn.execute(exact_sql, params)
+                break
+            yield from conn.execute(window_sql, params)
+            lower = upper
+            width *= 2
+
+
 def listing_rows(conn, filters, after, *, tag_budget):
-    tagged_cards = "tag" in filters and filters["task"] is None
-    if not filters["all"] or not (filters.get("general") or tagged_cards):
+    if not filters["all"] and filters["task"] is not None:
+        # A join to ordered task facts can sort all cards before the first row.
+        entity_after = after["entity_id"] if after else ""
+        params = dict(filters, tag_budget=tag_budget)
+        sql = latest_query(filters, one_card=True)
+        for card in task_cards(conn, filters, entity_after, inclusive=False):
+            yield from conn.execute(sql, dict(params, card=card))
+        return
+    if filters["all"] and filters["task"] is not None and "tag" in filters:
+        yield from tagged_task_history(conn, filters, after, tag_budget=tag_budget)
+        return
+    if not filters["all"] or not (filters.get("general") or "tag" in filters):
         sql, params = selection_sql(filters, after, tag_budget=tag_budget)
         yield from conn.execute(sql, params)
         return
@@ -212,8 +335,7 @@ def listing_rows(conn, filters, after, *, tag_budget):
         members += f" AND {card}='artifact:'||:id"
     # Each version has exactly one catalog row and one entity. A workspace
     # last analyzed with a single card can otherwise scan both tables per row.
-    tables = """artifact_versions v CROSS JOIN artifact_catalog c ON unlikely(c.entity_id=v.entity_id)
-                CROSS JOIN entities e ON unlikely(e.id=v.entity_id)"""
+    tables = "artifact_versions v" + VERSION_METADATA
     predicate = "v.entity_id=:card AND v.version>:lower AND v.closed=1" + version_membership(filters)
     sql = catalog_query(filters, tables, predicate, "v.version")
     for (entity_id,) in conn.execute(members + f" ORDER BY {card}", params):

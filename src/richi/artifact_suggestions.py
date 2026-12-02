@@ -65,26 +65,29 @@ def suggest(catalog, args):
     conn.create_function("artifact_basename", 1, lambda path: path.rsplit("/", 1)[-1], deterministic=True)
     # Keep the version selection from being flattened into a scan of all historical
     # manifests; SQLite can reuse it for titles, files and tags. Limit actual hits last.
+    # Look up each selected entity by ID before ranking its full title or expanding
+    # its tags. Early planner statistics can otherwise favor scanning all entities.
     order = "label IS NULL, score, kind_order, label, uid, path"
     sql = f"""
         WITH selected AS ({selection} LIMIT -1 OFFSET 0), candidates(kind_order,label,uid,path,score) AS (
             SELECT 0,s.title,s.version_uid,NULL,artifact_prefix_rank(e.title)
-            FROM selected s JOIN entities e ON e.id=s.entity_id
+            FROM selected s CROSS JOIN entities e ON unlikely(e.id=s.entity_id)
             UNION ALL
             SELECT 1,artifact_basename(f.path),s.version_uid,f.path,
                    artifact_prefix_rank(artifact_basename(f.path))
             FROM selected s CROSS JOIN artifact_files f
-                ON f.entity_id=s.entity_id AND f.version_uid=s.version_uid
+                ON unlikely(f.entity_id=s.entity_id) AND unlikely(f.version_uid=s.version_uid)
             UNION ALL
             SELECT DISTINCT 2,CASE WHEN length(t.value)<=:budget THEN t.value END,NULL,NULL,
                    artifact_prefix_rank(t.value)
-            FROM selected s JOIN entities e ON e.id=s.entity_id, json_each(e.tags) t
+            FROM selected s CROSS JOIN entities e ON unlikely(e.id=s.entity_id)
+                            CROSS JOIN json_each(e.tags) t
         ), best AS (
             SELECT * FROM candidates WHERE score>0 ORDER BY {order} LIMIT :fetch OFFSET :skip
         )
         SELECT b.*,s.entity_id,s.version_uid,s.version,s.title,s.long_title,s.head,s.project_id,s.publication_project,
                coalesce(:task, (SELECT t.task_id FROM artifact_tasks t
-                   WHERE t.entity_id=s.entity_id AND t.version_uid=s.version_uid
+                   WHERE unlikely(t.entity_id=s.entity_id) AND unlikely(t.version_uid=s.version_uid)
                      AND t.project_id=coalesce(:project,s.publication_project)
                      AND t.role='produced')) AS task_id
         FROM best b LEFT JOIN selected s ON s.version_uid=b.uid

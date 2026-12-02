@@ -148,6 +148,33 @@ class ArtifactQueryPlans(unittest.TestCase):
             result = self.store.art(*args)
         return result, steps
 
+    def test_workspace_task_history_resolves_each_versions_project_and_roles(self):
+        task = self.store.run_cli("entry", "get", "task:compare")
+        task["expected_updated_at"] = task.pop("updated_at")
+        del task["created_at"]
+        task["project_ids"] = ["search", "other"]
+        self.store.sqlwrite("entry", task)
+        self.store.art("link", "bench", "--project", "other")
+        self.store.art("link", self.first["version_uri"], "--project", "other",
+                       "--task", "task:compare", "--role", "used")
+        self.store.art("put", self.store.metrics, "--id", "a-neighbor", "--title", "Neighbor",
+                       "--project", "search", "--type", "note", "--base", 0, "--request-id", "neighbor")
+        self.store.run_cli("storage", "optimize", "--apply")
+        for size in (96, 256):
+            self.extend_history(self.first, size, produced=True)
+            for role, project, roles in ((None, None, ["produced", "used"]),
+                                         ("produced", "search", ["produced"])):
+                flags = ("--role", role) if role else ()
+                with self.subTest(versions=size, role=role):
+                    page, steps = self.measured("list", "--task", "task:compare", "--all-versions",
+                                                "--limit", 1, *flags)
+                    row, = page["rows"]
+                    self.assertEqual((row["matched_version_uri"], row["project_id"], row["roles"]),
+                                     (self.first["version_uri"], project, roles))
+                    # Ordering may inspect the whole history once. Resolving each
+                    # version's roles by scanning the entire task grows quadratically.
+                    self.assertLess(steps, 400 * size + 5000)
+
     def count_work(self, flags, expected):
         result, steps = self.measured("list", "--count", *flags)
         self.assertEqual(result["count"], expected)
