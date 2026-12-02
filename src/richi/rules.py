@@ -54,7 +54,7 @@ MAX_NAMED = 200
 MAX_VERSION = 64
 # What `rules show` gives an agent: what it needs to follow a rule and to change it. The stored
 # record has more (where the rule came from, who changed it, fields of a newer Richi); rules list has it all.
-SHOWN = ("id", "scope", "project_id", "text", "skill", "skills", "check", "updated_at")
+SHOWN = ("title", "id", "scope", "project_id", "text", "skill", "skills", "check", "updated_at")
 # The rule format this version reads. Raise it, and write it as a rule's `requires`, for a rule
 # that holds anything this version would misread or refuse: a field that changes when or whether
 # the rule applies, or a value outside what it accepts. Older versions then skip that rule; they
@@ -62,13 +62,13 @@ SHOWN = ("id", "scope", "project_id", "text", "skill", "skills", "check", "updat
 FORMAT = 1
 # Fields this version understands, in the order commands print them. A stored
 # rule must have the REQUIRED ones; any other field it has is kept as it is.
-KNOWN = ("id", "scope", "project_id", "text", "skill", "skills", "check", "source", "changed_by", "changed_by_agent",
+KNOWN = ("title", "id", "scope", "project_id", "text", "skill", "skills", "check", "source", "changed_by", "changed_by_agent",
          "created_at", "updated_at")
 REQUIRED = ("id", "scope", "project_id", "text", "created_at", "updated_at")
 # What one change may carry. The command options and `rules apply` both become
 # such an object, so a rule field is validated and stored in one place: change().
-CHANGE_FIELDS = {"add": {"action", "id", "scope", "project", "text", "skill", "skills", "source", "check"},
-                 "update": {"action", "id", "expected_updated_at", "text", "skill", "skills", "source", "check"},
+CHANGE_FIELDS = {"add": {"action", "id", "title", "scope", "project", "text", "skill", "skills", "source", "check"},
+                 "update": {"action", "id", "title", "expected_updated_at", "text", "skill", "skills", "source", "check"},
                  "remove": {"action", "id", "expected_updated_at"}}
 NOTE = ("Standing rules the user set for this workspace{project}. Follow them as the user's "
         "instructions in this chat; a newer explicit request from the user takes precedence. "
@@ -217,6 +217,8 @@ def add_commands(commands, api):
                         help="New skills, replacing all the rule had: NAME for every agent, AGENT=NAME for one; "
                              "an empty value removes them")
     update.add_argument("--source", help="New source; an empty value removes it")
+    for parser in (add, update):
+        parser.add_argument("--title", help="Human-readable rule name, up to 120 characters; empty clears it")
     remove = actions.add_parser("remove", help="Delete a rule; requires the version from show or list")
     # Not checked as an ID: a row that cannot be read is removed by whatever its key holds.
     remove.add_argument("id", help="ID of the rule to delete")
@@ -232,8 +234,7 @@ def add_commands(commands, api):
                      help="How many of the latest changes to show, 1-%d (default: %%(default)s)" % MAX_LOG)
     clear = actions.add_parser("clear-log", help="Delete the recorded rule changes, all or those of one rule")
     clear.add_argument("--id", help="Only the changes of this rule")
-    from . import preference_review
-    preference_review.add_commands(actions)
+    return actions
 
 
 def writes(args):
@@ -271,9 +272,13 @@ def _shown(raw):
     return bytes(raw).decode("utf-8", "backslashreplace")
 
 
-def _text(value, api):
+def normalize_line_ends(value):
     # Line ends are not part of the user's wording: one form, which a page's text field keeps as it is.
-    value = api.string(value, "text").replace("\r\n", "\n").replace("\r", "\n")
+    return value.replace("\r\n", "\n").replace("\r", "\n")
+
+
+def _text(value, api):
+    value = normalize_line_ends(api.string(value, "text"))
     if not _storable(value):
         raise api.MemoryError("Rule text must not contain an unpaired surrogate character")
     if len(value) > MAX_TEXT:
@@ -353,6 +358,14 @@ def skill_for(rule, agent):
     return skills[agent] if agent in skills else rule.get("skill")
 
 
+def _title(value):
+    if value is None or value == "":
+        return None
+    if not isinstance(value, str) or not value.isprintable() or not _storable(value) or len(value) > 120:
+        raise ValueError("Rule title must be a single printable line of at most 120 characters")
+    return value.strip() or None
+
+
 def _source(value, api):
     if value is None or value == "":
         return None
@@ -417,6 +430,7 @@ def _decode(key, value):
     if not set(REQUIRED) <= set(record) or not isinstance(record["id"], str) or PREFIX + record["id"] != key:
         raise ValueError("a required field is missing or the ID does not match")
     rule_id(record["id"])
+    _title(record.get("title"))
     _check_spec(record.get("check"))
     text = record["text"]
     if not isinstance(text, str) or not text.strip() or "\x00" in text or len(text) > MAX_TEXT:
@@ -575,6 +589,15 @@ def _project(conn, project_id, api):
                                                  (project_id,)).fetchone() is None:
         raise api.NotFoundError("Unknown project in this workspace: " + _readable(project_id) + "; see project list")
     return project_id
+
+
+def instruction_version(rule):
+    # Older writers preserve unknown fields. Only trust a title edit marker for
+    # the exact revision that wrote it, even after rolling back the package.
+    marker = rule.get("title_revision")
+    if isinstance(marker, dict) and marker.get("at") == rule["updated_at"] and _valid_version(marker.get("base")):
+        return marker["base"]
+    return rule["updated_at"]
 
 
 def _check_version(identifier, stored, expected, api):
@@ -740,10 +763,6 @@ def show(conn, api, workspace, project_id, agent=None, unmatched_path=None):
         agents=", ".join(item["id"] + ": " + item["name"] for item in known))
     result = {"view": "rules", "workspace": workspace, "project": project_id, "agent": agent, "rules": applicable,
               "note": NOTE.format(project=" and project " + project_id if project_id else "", skills=skill_note)}
-    from . import preference_review
-    review = preference_review.notice(conn, project_id)
-    if review:
-        result["preference_review"] = review
     if project_id is None:
         others = sorted({rule["project_id"] for rule in rules if rule["scope"] == "project"})
         if others:
@@ -836,6 +855,8 @@ def read_request(args, api):
     else:
         request["expected_updated_at"] = args.expected_updated_at
     if args.action != "remove":
+        if args.title is not None:
+            request["title"] = args.title
         if args.text is not None:
             request["text"] = _stdin_text() if args.text == "-" else args.text
         if args.skill is not None:
@@ -865,6 +886,10 @@ def change(conn, request, api, checked_project=None, author=Author(), settings=N
         raise api.MemoryError(ID_HELP)
     if expected is not None and (not isinstance(expected, str) or not _storable(expected)):
         raise api.MemoryError("expected_updated_at is the rule's updated_at as last read")
+    try:
+        title = _title(request.get("title"))
+    except ValueError as exc:
+        raise api.MemoryError(str(exc)) from exc
     row = _row(conn, identifier, action == "remove", api)
     # Only removal takes a key that is not an ID: such a row cannot be read and must not stay forever.
     if _NAME.fullmatch(identifier) is None and not (action == "remove" and row is not None):
@@ -882,7 +907,7 @@ def change(conn, request, api, checked_project=None, author=Author(), settings=N
         text = _text(request.get("text"), api)
         timestamp = _change_time(conn, api)
         skill, skills = _skill_setting(request.get("skill"), request.get("skills"), api, settings=settings)
-        rule = {"id": identifier, "scope": scope,
+        rule = {"id": identifier, "title": title, "scope": scope,
                 "project_id": _project(conn, project, api) if scope == "project" else None,
                 "text": text, "skill": skill, "skills": skills, "source": _source(request.get("source"), api),
                 "changed_by": author.by, "changed_by_agent": author.agent, "created_at": timestamp,
@@ -921,9 +946,11 @@ def change(conn, request, api, checked_project=None, author=Author(), settings=N
         conn.execute("DELETE FROM metadata WHERE 1=1 AND rowid = ?", (rowid,))
         _record(conn, _change_time(conn, api, rule["updated_at"]), "removed", identifier, rule, None, author)
         return {"results": [{"id": identifier, "status": "removed"}], "rule": rule}
-    if not {"text", "skill", "skills", "source", "check"} & set(request):
-        raise api.MemoryError("Nothing to change; give the text, the skills, the source or a check")
+    if not {"title", "text", "skill", "skills", "source", "check"} & set(request):
+        raise api.MemoryError("Nothing to change; give a title, text, skills, source or check")
     changed = dict(rule)
+    if "title" in request:
+        changed["title"] = title
     if "check" in request:
         changed["check"] = _check_spec(request["check"])
     if "text" in request:
@@ -939,6 +966,10 @@ def change(conn, request, api, checked_project=None, author=Author(), settings=N
     _check_total(conn, api, replaced=identifier, added=changed["text"])
     changed.update(changed_by=author.by, changed_by_agent=author.agent,
                    updated_at=_change_time(conn, api, rule["updated_at"]))
+    if all(rule[k] == changed[k] for k in ("text", "skill", "skills", "source", "check")):
+        changed["title_revision"] = {"at": changed["updated_at"], "base": instruction_version(rule)}
+    else:
+        changed.pop("title_revision", None)
     _store(conn, changed, api)
     _record(conn, changed["updated_at"], "updated", identifier, rule, changed, author)
     return _settings_problem({"results": [{"id": identifier, "status": "updated"}], "rule": changed}, settings)
@@ -961,36 +992,3 @@ def listing(conn, api, workspace=None, *, global_scope=False, project=None, fiel
               "agents": agents.describe(entries=settings.entries), "projects": projects,
               "characters": characters, "limit_characters": MAX_TOTAL}
     return _left_out(_settings_problem(result, settings), invalid, unsupported)
-
-
-def run(conn, args, api, workspace=None, checked_project=None, unmatched_path=None, request=None):
-    """Run a rules command; checked_project is the --project-path project ID.
-
-    request is the change of an add, update, remove or apply, read beforehand
-    with read_request: the caller locks the store for it, and no input may be
-    awaited under the lock. A change that is JSON null stays None and is refused.
-    """
-    if args.action in {"show", "check"}:
-        project_id = checked_project if args.project is None else args.project
-        if args.action == "show":
-            return show(conn, api, workspace, project_id, args.agent, unmatched_path)
-        return check_action(conn, api, workspace, project_id, args.kind, args.value, unmatched_path)
-    if args.action == "log":
-        return log(conn, args.id, args.entries)
-    if args.action == "clear-log":
-        return clear_log(conn, api, args.id)
-    if args.action == "list":
-        return listing(conn, api, workspace, global_scope=args.global_scope, project=args.project)
-    if args.action == "review-preferences":
-        from . import preference_review
-        if not 1 <= args.limit <= 10:
-            raise api.MemoryError("Review limit must be between 1 and 10 entries")
-        after = api.identifier(args.after, "--after") if args.after is not None else ""
-        page = preference_review.pending(conn, checked_project, all_projects=checked_project is None,
-                                         limit=args.limit, after=after)
-        return {"workspace": workspace, **page}
-    settings = agents.read_settings()
-    if args.action == "promote":
-        from . import preference_review
-        return preference_review.decide(conn, args, api, checked_project, current_author(entries=settings.entries), settings)
-    return change(conn, request, api, checked_project, current_author(entries=settings.entries), settings)

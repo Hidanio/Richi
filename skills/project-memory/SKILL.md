@@ -71,7 +71,15 @@ standing rules, loaded with `rules show`.
    or PR naming, required checks), compare the concrete name or step with the rule.
    When a rule has a branch check, test the actual name before creating the branch:
    `richi --project-path /path/to/checkout rules check branch-name NAME`.
-   Present `preference_review` and any `rules_setup` next command to the user.
+   When `preference_review` names an entry, open it with `rules review-preferences --entry ENTRY_ID`
+   in the same project context. Read the full wording and compare it with `comparison_rules` for that
+   scope, including skills and branch checks. Explain which rules together cover the request, what
+   wording it adds, or where it conflicts. Report unreadable rules before asking for a decision.
+   After explicit confirmation, pass the scope's `review_token`. Name the existing rules the decision
+   relies on with `--covered-by`. When refining a rule, name it with `--update-rule` and the others with `--covered-by`.
+   On conflict, refresh the review and ask again. See [RULES.md](references/RULES.md) for examples.
+   Present any `rules_setup` next command. Resolve references by title or wording from `rules show`.
+   For ambiguous matches show titles, scopes and excerpts and ask which rule to change. Write by ID and version.
    A rule's `use_skill` is the skill to use whenever the rule applies; if `agent` is
    null, run the command again with `--agent` and your agent ID, and check that ID
    when the answer has `agent_problem`. Tell the user when

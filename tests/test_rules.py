@@ -204,6 +204,10 @@ class RulesTests(unittest.TestCase):
         self.assertEqual(full["text"], entry["summary"])
         self.command("alpha", *promote, full["updated_at"], ok=False)
         self.add("alpha", "style", "--global")
+        stale = self.command("alpha", *promote, full["updated_at"], "--review-token", full["review_token"], ok=False)
+        self.assertEqual(stale["code"], "conflict")
+        full, = self.command("alpha", "rules", "review-preferences")["candidates"]
+        promote = (*promote[:-1], "--review-token", full["review_token"], "--expected-updated-at")
         self.assertEqual(self.command("alpha", *promote, full["updated_at"], "--text", "Short names.", ok=False)["code"],
                          "exists")
         self.assertEqual(self.command("alpha", "rules", "review-preferences")["candidates"], [full])
@@ -251,6 +255,281 @@ class RulesTests(unittest.TestCase):
         self.assertIn(rule["id"], replaced["error"])
         self.assertEqual(self.command("alpha", "rules", "review-preferences")["candidates"], [])
 
+    def test_coverage_refinement_and_titles_across_reviews(self):
+        for identifier, text in (("subject", "One English line with a ticket."), ("ticket", "Start with the ticket."),
+                                 ("prefix", "Omit agent prefixes.")):
+            self.add("alpha", identifier, "--global", text=text)
+        self.add("alpha", "foreign", "--project", "tools", text="Measure every change.")
+        cards = {"commits": "One English line.", "branch": "Use a ticket and omit agent prefixes.",
+                 "measure": "Measure every change."}
+        for key, summary in cards.items():
+            self.command("alpha", "entry", "put", "--json", "-", stdin=json.dumps(
+                {"id": "preference:" + key, "title": key, "kind": "note", "summary": summary}))
+        review = ("rules", "review-preferences")
+        page = self.command("alpha", *review)
+        self.assertEqual({rule["id"] for rule in page["comparison_rules"]}, {"subject", "ticket", "prefix"})
+        def decision(key):
+            row = next(item for item in self.command("alpha", *review)["candidates"]
+                       if item["entry_id"] == "preference:" + key)
+            return ("rules", "promote", row["entry_id"], "--global", "--expected-updated-at", row["updated_at"],
+                    "--review-token", row["review_token"])
+        commits, branch, measure = (decision(key) for key in cards)
+        for args, ids in ((commits, ["subject"]), (branch, ["ticket", "prefix"])):
+            opts = [word for key in ids for word in ("--covered-by", key)]
+            self.assertEqual(self.command("alpha", *args, *opts)["status"], "covered")
+            self.assertEqual(self.command("alpha", *args, *opts)["status"], "already_reviewed")
+        self.command("alpha", *measure, "--covered-by", "foreign", ok=False)
+        added = self.command("alpha", *measure)["rule"]
+        self.assertEqual(len(self.command("alpha", "rules", "list", "--global")["rules"]), 4)
+        self.assertEqual(self.command("alpha", *review)["candidates"], [])
+        renamed = self.command("alpha", "rules", "update", added["id"], "--expected-updated-at", added["updated_at"],
+                               "--title", "Замеры")["rule"]
+        self.assertEqual(renamed["title"], "Замеры")
+        self.assertEqual(self.command("alpha", *measure)["status"], "already_promoted")
+        rule = next(r for r in page["comparison_rules"] if r["id"] == "subject")
+        renamed = self.command("alpha", "rules", "update", "subject", "--expected-updated-at", rule["updated_at"],
+                               "--title", "Коммиты")["rule"]
+        self.assertEqual(self.command("alpha", *review)["candidates"], [])
+        self.command("alpha", "rules", "update", "subject", "--expected-updated-at", renamed["updated_at"],
+                     "--text", "Use English.")
+        candidate, = self.command("alpha", *review)["candidates"]
+        self.assertEqual(candidate["entry_id"], "preference:commits")
+        self.assertEqual(self.command("alpha", *commits, "--covered-by", "subject", ok=False)["code"], "conflict")
+        args = (*decision("commits"), "--update-rule", "subject", "--text", "Use one English line.")
+        refined = self.command("alpha", *args)["rule"]
+        self.assertEqual((refined["id"], refined["text"], refined["title"]), ("subject", "Use one English line.", "Коммиты"))
+        self.assertEqual(self.command("alpha", *args)["status"], "already_reviewed")
+        self.assertEqual(self.command("alpha", *review)["candidates"], [])
+
+    def _put_preference(self, entry_id, summary, **fields):
+        entry = {"id": entry_id, "kind": "note", "title": "Preference", "summary": summary, **fields}
+        self.command("alpha", "entry", "put", "--json", "-", stdin=json.dumps(entry))
+
+    def test_explicit_review_can_reconsider_a_dismissed_project_after_rules_change(self):
+        entry_id = "preference:topics"
+        self._put_preference(entry_id, "Use lowercase topics.", project_ids=["service", "tools"])
+        review = ("rules", "review-preferences")
+        scoped = ("--project-path", self.repos["alpha", "service"])
+        before, = self.command("alpha", *scoped, *review)["candidates"]
+        promote = (*scoped, "rules", "promote", entry_id, "--project", "service",
+                   "--expected-updated-at", before["updated_at"])
+        self.command("alpha", *promote, "--dismiss")
+        self.add("alpha", "ticket", "--project", "service", text="Use a ticket.")
+        self.add("alpha", "tools-rule", "--project", "tools", text="Group tool tests.")
+        self.assertEqual(self.command("alpha", *scoped, *review)["candidates"], [])
+        self.assertNotIn("preference_review", self.command("alpha", *scoped, "rules", "show"))
+        self.assertEqual(self.command("alpha", *promote, "--reconsider-dismissed", "--review-token",
+                                      before["review_token"], ok=False)["code"], "conflict")
+        target = self.command("alpha", *scoped, *review, "--entry", entry_id)
+        row, = target["candidates"]
+        self.assertEqual((row["entry_id"], row["project_id"], row["dismissed"]), (entry_id, "service", True))
+        self.assertEqual([rule["id"] for rule in target["comparison_rules"]], ["ticket"])
+        self.assertNotEqual(row["review_token"], before["review_token"])
+        other, = self.command("alpha", *review)["candidates"]
+        self.assertEqual(other["project_id"], "tools")
+        self.assertNotIn("dismissed", other)
+        together, = self.command("alpha", *review, "--entry", entry_id)["candidates"]
+        self.assertEqual([(scope["project_id"], scope.get("dismissed", False)) for scope in together["scopes"]],
+                         [("service", True), ("tools", False)])
+        self.assertEqual(self.command("beta", *review, "--entry", entry_id)["candidates"], [])
+        created = self.command("alpha", *promote, "--reconsider-dismissed", "--review-token", row["review_token"])
+        self.assertEqual(created["results"][0]["status"], "created")
+        self.assertEqual(self.command("alpha", *scoped, *review, "--entry", entry_id)["candidates"], [])
+
+    def test_review_and_new_decision_report_rules_of_unverifiable_scope(self):
+        entry_id = "preference:test"
+        self._put_preference(entry_id, "Group related tests.")
+        review = ("rules", "review-preferences")
+        before, = self.command("alpha", *review)["candidates"]
+        self.add("alpha", "future", "--project", "tools", text="Use the new workflow.")
+        self.stored("alpha", "rule:future", requires=rules.FORMAT + 1)
+        self.stored("alpha", "rule:damaged", "{")
+        for args in (review, (*review, "--entry", entry_id)):
+            page = self.command("alpha", *args)
+            self.assertEqual(page["invalid_rules"][0]["id"], "damaged")
+            self.assertEqual(page["unsupported_rules"][0]["id"], "future")
+            self.assertNotIn("review_token", page["candidates"][0])
+        rejected = self.command("alpha", "rules", "promote", entry_id, "--global", "--expected-updated-at",
+                                before["updated_at"], "--review-token", before["review_token"], ok=False)
+        self.assertEqual(rejected["code"], "incomplete_preference_comparison")
+        self.assertEqual(rejected["unsupported_rules"], page["unsupported_rules"])
+        self.assertEqual(rejected["invalid_rules"], page["invalid_rules"])
+        self.assertEqual(self.command("alpha", "rules", "list", "--global")["rules"], [])
+
+    def test_review_and_promotion_agree_on_exact_matches_for_mixed_line_endings(self):
+        entry_id = "preference:lines"
+        wording = "Use short names.\r\nKeep the prefix.\rAdd the ticket."
+        self._put_preference(entry_id, wording)
+        self.add("alpha", "naming", "--global", text="Use short names.\nKeep the prefix.\nAdd the ticket.")
+        # A retained "no skill" override for an agent removed from settings still means no skill.
+        self.stored("alpha", "rule:naming", skills={"retired": None})
+        self.add("alpha", "with-skill", "--global", "--skill", "guide", text=wording)
+        row, = self.command("alpha", "rules", "review-preferences")["candidates"]
+        self.assertEqual(row["text"], wording)
+        self.assertEqual(row["exact_matches"], ["naming"])
+        preview = self.command("alpha", "rules", "show")["preference_review"]
+        self.assertEqual(preview["candidates"][0]["exact_matches"], ["naming"])
+        rejected = self.command("alpha", "rules", "promote", entry_id, "--global", "--expected-updated-at",
+                                row["updated_at"], "--review-token", row["review_token"], ok=False)
+        self.assertEqual(rejected["code"], "conflict")
+        self.assertIn("--covered-by naming", rejected["error"])
+
+    def _preference_decision(self, key, wording):
+        identifier = "preference:" + key
+        self._put_preference(identifier, wording)
+        candidate, = self.command("alpha", "rules", "review-preferences", "--entry", identifier)["candidates"]
+        return ("rules", "promote", identifier, "--global", "--expected-updated-at", candidate["updated_at"],
+                "--review-token", candidate["review_token"])
+
+    def test_old_refinement_cannot_overwrite_a_human_rollback(self):
+        old = self.add("alpha", "style", "--global", text="Use A.")
+        args = (*self._preference_decision("style", "Use B."), "--update-rule", "style", "--text", "Use B.")
+        renamed = self.command("alpha", "rules", "update", "style", "--expected-updated-at", old["updated_at"],
+                               "--title", "Style guide")["rule"]
+        changed = self.command("alpha", *args)["rule"]
+        self.assertEqual(changed["title"], renamed["title"])
+        self.assertEqual(self.command("alpha", *args)["status"], "already_reviewed")
+        self.command("alpha", "rules", "update", "style", "--expected-updated-at", changed["updated_at"],
+                     "--text", old["text"])
+        self.assertEqual(self.command("alpha", *args, ok=False)["code"], "conflict")
+        self.assertEqual(self.command("alpha", "rules", "list")["rules"][0]["text"], old["text"])
+
+    def test_joint_partial_coverage_survives_retries_and_reopens_for_each_witness(self):
+        for action in ("add", "update"):
+            with self.subTest(action=action):
+                key = "delta-" + action
+                base_id = "base-" + action
+                base = self.add("alpha", base_id, "--global", text="Use a task key.")
+                target = "case-" + action
+                if action == "update":
+                    self.add("alpha", target, "--global", text="Choose a description.")
+                args = self._preference_decision(key, "Use a task key and a lowercase description.")
+                options = ("--update-rule" if action == "update" else "--rule-id", target, "--text",
+                           "Use a lowercase description for " + action + ".", "--covered-by", base_id)
+                result = self.command("alpha", *args, *options)["rule"]
+                self.assertEqual(self.command("alpha", *args, *options)["rule_ids"], sorted([target, base_id]))
+                self.assertEqual(self.command("alpha", *args, "--covered-by", base_id, ok=False)["code"], "conflict")
+                review = ("rules", "review-preferences", "--entry", "preference:" + key)
+                self.assertEqual(self.command("alpha", *review)["candidates"], [])
+                self.command("alpha", "rules", "remove", base_id, "--expected-updated-at", base["updated_at"])
+                self.assertEqual(len(self.command("alpha", *review)["candidates"]), 1)
+                self.assertEqual(self.command("alpha", *args, *options, ok=False)["code"], "conflict")
+                self.add("alpha", base_id, "--global", text="Use the new task key.")
+                row, = self.command("alpha", *review)["candidates"]
+                # Relink the existing delta and the replacement rule after a fresh review.
+                self.command("alpha", *args[:-1], row["review_token"], "--covered-by", target, "--covered-by", base_id)
+                self.assertEqual(self.command("alpha", *review)["candidates"], [])
+                self.command("alpha", "rules", "remove", target, "--expected-updated-at", result["updated_at"])
+                self.assertEqual(len(self.command("alpha", *review)["candidates"]), 1)
+
+    def test_deleted_partial_promotion_requires_a_new_confirmation(self):
+        self.add("alpha", "ticket", "--global", text="Use a task key.")
+        args = self._preference_decision("branch", "Use a task key and lowercase text.")
+        delta = ("--covered-by", "ticket", "--rule-id", "lower", "--text", "Use lowercase text.")
+        created = self.command("alpha", *args, *delta)["rule"]
+        self.assertEqual(self.command("alpha", *args, *delta)["status"], "already_reviewed")
+        self.command("alpha", "rules", "remove", "lower", "--expected-updated-at", created["updated_at"])
+        self.assertEqual(self.command("alpha", *args, *delta, ok=False)["code"], "conflict")
+        reopened, = self.command("alpha", "rules", "review-preferences", "--entry", args[2])["candidates"]
+        self.assertNotEqual(reopened["review_token"], args[-1])
+        recreated = self.command("alpha", *args[:-1], reopened["review_token"], *delta)["rule"]
+        self.assertNotEqual(recreated["created_at"], created["created_at"])
+
+    def test_repeated_dismissal_invalidates_a_previous_reconsideration(self):
+        ticket = self.add("alpha", "ticket", "--global", text="Use a task key.")
+        args = self._preference_decision("branch", "Use a task key and lowercase text.")
+        review = ("rules", "review-preferences", "--entry", args[2])
+        self.command("alpha", *args, "--dismiss")
+        first, = self.command("alpha", *review)["candidates"]
+        old = (*args[:-1], first["review_token"], "--reconsider-dismissed", "--covered-by", "ticket",
+               "--text", "Use lowercase.")
+        delta = self.command("alpha", *old)["rule"]
+        self.command("alpha", "rules", "remove", delta["id"], "--expected-updated-at", delta["updated_at"])
+        reopened, = self.command("alpha", *review)["candidates"]
+        self.command("alpha", *args[:-1], reopened["review_token"], "--dismiss")
+        current, = self.command("alpha", *review)["candidates"]
+        self.assertNotEqual(first["review_token"], current["review_token"])
+        self.assertEqual(self.command("alpha", *old, ok=False)["code"], "conflict")
+        self.command("alpha", "rules", "remove", "ticket", "--expected-updated-at", ticket["updated_at"])
+        self.assertEqual(self.command("alpha", *args[:-2], "--reconsider-dismissed", ok=False)["code"], "conflict")
+
+    def test_refinement_preserves_distinct_skills_and_avoids_a_new_same_scope_duplicate(self):
+        self.add("alpha", "strict", "--global", text="Use tickets.")
+        self.add("alpha", "relaxed", "--global", "--branch-format", "EX-{number}", text="Tickets are optional.")
+        self.add("alpha", "guided", "--global", "--skill", "ticket-guide", text="Follow the guide.")
+        args = self._preference_decision("tickets", "Use tickets.")
+        change = ("--update-rule", "relaxed", "--text", "Use tickets.")
+        conflict = self.command("alpha", *args, *change, "--clear-check", ok=False)
+        self.assertEqual(conflict["code"], "conflict")
+        self.assertIn("strict", conflict["error"])
+        # The same wording can still have a distinct automated check or attached skill.
+        result = self.command("alpha", *args, *change)["rule"]
+        self.assertEqual(result["check"]["format"], "EX-{number}")
+        second = self._preference_decision("guided", "Follow the ticket instructions.")
+        self.assertEqual(self.command("alpha", *second, "--update-rule", "guided", "--text", "Use tickets.")["rule"]["skill"],
+                         "ticket-guide")
+
+    def test_legacy_coverage_reopens_even_in_an_empty_scope(self):
+        rule = self.add("alpha", "one", "--global", text="Use one line.")
+        args = self._preference_decision("short", "Keep it short.")
+        refine = ("--update-rule", "one", "--text", "Use one short line.")
+        updated = self.command("alpha", *args, *refine)["rule"]
+        # The previous coverage format identifies a refinement by its only witness.
+        with closing(sqlite3.connect(self.configs["alpha"].parent / "memory.sqlite3")) as conn, conn:
+            key, value = conn.execute("SELECT key, value FROM metadata WHERE key LIKE 'preference-review:%'").fetchone()
+            payload = json.loads(value[len("covered:"):])
+            del payload["target"]
+            conn.execute("UPDATE metadata SET value = ? WHERE key = ?", ("covered:" + json.dumps(payload), key))
+        self.assertEqual(self.command("alpha", *args, *refine)["status"], "already_reviewed")
+        self.command("alpha", "rules", "remove", rule["id"], "--expected-updated-at", updated["updated_at"])
+        self.assertEqual(self.command("alpha", *args[:-2], ok=False)["code"], "conflict")
+        reopened, = self.command("alpha", "rules", "review-preferences")["candidates"]
+        self.assertEqual(self.command("alpha", *args[:-1], reopened["review_token"])["rule"]["id"], "short")
+
+    def test_verified_dismissal_and_atomic_clear_check(self):
+        rule = self.add("alpha", "branch", "--global", "--branch-format", "EX-{number}", text="Use the ticket.")
+        args = self._preference_decision("experiment", "Allow experiment branches.")
+        args_without_token = args[:-2]
+        self.command("alpha", "rules", "update", "branch", "--expected-updated-at", rule["updated_at"],
+                     "--text", "Use an EX ticket.")
+        self.assertEqual(self.command("alpha", *args, "--dismiss", ok=False)["code"], "conflict")
+        self.assertEqual(self.command("alpha", *args_without_token, "--dismiss")["status"], "dismissed")
+        self.assertEqual(self.command("alpha", *args, "--dismiss")["status"], "dismissed")
+        row, = self.command("alpha", "rules", "review-preferences", "--entry", args[2])["candidates"]
+        current = (*args_without_token, "--review-token", row["review_token"], "--reconsider-dismissed")
+        self.command("alpha", *current, "--clear-check", ok=False)
+        self.command("alpha", *current, "--covered-by", "branch", "--clear-check", ok=False)
+        refine = (*current, "--update-rule", "branch", "--text", "Use a ticket except for experiments.", "--clear-check")
+        self.assertEqual(self.command("alpha", "rules", "check", "branch-name", "experiment/a", ok=False)["code"],
+                         "rule_violation")
+        self.assertIsNone(self.command("alpha", *refine)["rule"]["check"])
+        self.assertEqual(self.command("alpha", *refine)["status"], "already_reviewed")
+        self.assertEqual(self.command("alpha", "rules", "check", "branch-name", "experiment/a")["manual_rules"], ["branch"])
+        self.assertEqual(self.command("alpha", "rules", "review-preferences")["candidates"], [])
+
+    def test_exact_match_stale_review_and_human_title(self):
+        entry = {"id": "preference:key", "kind": "note", "title": "Keys", "summary": "Use a ticket."}
+        self.command("alpha", "entry", "put", "--json", "-", stdin=json.dumps(entry))
+        review = ("rules", "review-preferences")
+        original, = self.command("alpha", *review)["candidates"]
+        self.add("alpha", "existing", "--global", "--title", "Ключ задачи", text=entry["summary"])
+        args = ("rules", "promote", entry["id"], "--global", "--expected-updated-at", original["updated_at"])
+        self.assertEqual(self.command("alpha", *args, "--review-token", original["review_token"], ok=False)["code"], "conflict")
+        page = self.command("alpha", *review)
+        row, = page["candidates"]
+        self.assertEqual(row["exact_matches"], ["existing"])
+        self.assertEqual(page["comparison_rules"][0]["title"], "Ключ задачи")
+        conflict = self.command("alpha", *args, "--review-token", row["review_token"], ok=False)
+        self.assertIn("--covered-by existing", conflict["error"])
+        decision = (*args, "--review-token", row["review_token"], "--covered-by", "existing")
+        self.command("alpha", *decision)
+        rule, = self.command("alpha", "rules", "show")["rules"]
+        self.command("alpha", "rules", "remove", rule["id"], "--expected-updated-at", rule["updated_at"])
+        self.add("alpha", rule["id"], "--global", text=entry["summary"])
+        reopened, = self.command("alpha", *review)["candidates"]
+        self.assertNotEqual(reopened["review_token"], row["review_token"])
+        self.assertEqual(self.command("alpha", *decision, ok=False)["code"], "conflict")
+
     def test_review_groups_scopes_and_continues_after_a_decided_entry(self):
         projects = ["project-" + str(i) for i in range(100)]
         with closing(sqlite3.connect(self.configs["alpha"].parent / "memory.sqlite3")) as conn, conn:
@@ -281,11 +560,13 @@ class RulesTests(unittest.TestCase):
         put = ("entry", "put", "--json", "-")
         for changed in ("entry", "rule"):
             with self.subTest(changed=changed):
-                entry = dict(initial, id=initial["id"] + "-" + changed)
+                entry = dict(initial, id=initial["id"] + "-" + changed, summary="Use A for " + changed + ".")
                 self.command("alpha", *put, stdin=json.dumps(entry))
                 version = self.command("alpha", "entry", "get", entry["id"])["updated_at"]
                 promote = ("rules", "promote", entry["id"], "--global", "--expected-updated-at")
-                original = self.command("alpha", *promote, version)["rule"]
+                page = self.command("alpha", "rules", "review-preferences")
+                candidate = next(item for item in page["candidates"] if item["entry_id"] == entry["id"])
+                original = self.command("alpha", *promote, version, "--review-token", candidate["review_token"])["rule"]
                 self.assertEqual(self.command("alpha", *promote, version)["status"], "already_promoted")
                 if changed == "entry":
                     self.command("alpha", *put, stdin=json.dumps(dict(entry, expected_updated_at=version, summary="Use B.")))
@@ -296,7 +577,7 @@ class RulesTests(unittest.TestCase):
                                  original["updated_at"], "--text", "Use B.")
                 self.assertEqual(self.command("alpha", *promote, version, ok=False)["code"], "conflict")
                 current = next(r for r in self.command("alpha", "rules", "list")["rules"] if r["id"] == original["id"])
-                self.assertEqual(current["text"], "Use A." if changed == "entry" else "Use B.")
+                self.assertEqual(current["text"], entry["summary"] if changed == "entry" else "Use B.")
 
     def test_invalid_rules_are_rejected_without_writes(self):
         for argv in (["rules", "add", "a", "--project", "missing", "--text", "x"],

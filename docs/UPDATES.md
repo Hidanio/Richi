@@ -20,9 +20,10 @@ page of historical preferences immediately after activation. At a terminal,
 plain `update apply` also offers this review. The review uses the current CLI
 workspace or the chat's binding. Use the returned `next_after` with
 `rules review-preferences --after` for the next page.
-The next load of standing rules also shows pending historical preferences for
-that scope. Confirm the original wording and scope of each preference you want
-to carry into new chats. [Reviewing preferences](../skills/richi/references/RULES.md#preferences-saved-as-entries)
+The next load of standing rules also shows pending preferences for that scope.
+Use `rules review-preferences --entry ENTRY_ID` to compare one preference with
+the rules that already apply. Confirm which rules cover it and what, if anything,
+should change. [Reviewing preferences](../skills/richi/references/RULES.md#preferences-saved-as-entries)
 
 `check` only queries the official `Hidanio/Richi` repository and shows the current
 and previous installed versions. `apply` downloads the latest stable release.
