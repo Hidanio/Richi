@@ -8,6 +8,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import stat
 import sys
 import uuid
@@ -181,6 +182,19 @@ def persist(records):
     sync_dir(registry_path().parent)
 
 
+def sync_registry_path(directory):
+    # Setup, lock creation or an interrupted init can leave a whole visible
+    # directory tree here. Sync its names before letting SQLite commit a UUID.
+    directory = directory.resolve()
+    while True:
+        sync_dir(directory)
+        # A profile creator cannot have made a name in a non-writable
+        # ancestor (e.g. /home, which may allow traversal but not listing).
+        if directory.is_mount() or not os.access(directory.parent, os.W_OK):
+            return
+        directory = directory.parent
+
+
 def store_root(record):
     return Path(record["data_dir"]) / "artifacts" / "stores" / record["uuid"]
 
@@ -351,6 +365,7 @@ def provision(settings, conn, action, api):
             elif record["state"] == "pending":
                 # A retry owns the same validated reservation after a crash.
                 reservation = record
+            sync_registry_path(path.parent)
         # The caller retains the per-database exclusive lock. A different
         # workspace can reserve/activate while this one makes its SQLite backup.
         if action == "init":
@@ -377,18 +392,34 @@ def provision(settings, conn, action, api):
     return result
 
 
+def _legacy_links_sql(conn, api):
+    row = conn.execute("SELECT sql FROM sqlite_master WHERE type='view' "
+                       "AND name='graph_links' COLLATE NOCASE").fetchone()
+    if row is None:
+        raise api.MemoryError("Cannot install artifact links: the graph_links view is missing")
+    api.graph.require_link_view(conn, "graph_links", api)
+    # SQLite stores a normalized CREATE VIEW prefix but preserves the identifier's
+    # spelling and quoting. Keep the optional column list and the entire query.
+    identifier = r"""(?:graph_links|"graph_links"|'graph_links'|`graph_links`|\[graph_links\])"""
+    definition, replaced = re.subn("^CREATE VIEW " + identifier, "CREATE VIEW artifact_legacy_links",
+                                   row[0], count=1, flags=re.IGNORECASE | re.ASCII)
+    if not replaced:
+        raise api.MemoryError("Cannot install artifact links: unrecognized graph_links view definition")
+    return definition
+
+
 def install_schema(conn, api, store_uuid=None):
+    legacy = _legacy_links_sql(conn, api)
     api.execute_script(conn, (api.BASE / "artifact_schema.sql").read_text(encoding="utf-8"))
     conn.execute(api.graph.artifact_close_sql())
     conn.execute("CREATE VIEW artifact_projected_links AS " + api.graph.artifact_projection_sql())
     conn.execute("INSERT INTO metadata VALUES ('artifact_store_uuid', ?)", (store_uuid or str(uuid.uuid4()),))
     conn.execute("INSERT INTO metadata VALUES ('artifact_generation', ?)", (str(uuid.uuid4()),))
-    legacy = conn.execute("SELECT sql FROM sqlite_master WHERE name='graph_links'").fetchone()[0]
     # DROP VIEW removes its INSTEAD OF triggers, including those installed by the owner.
     triggers = conn.execute("SELECT sql FROM sqlite_master WHERE type='trigger' "
                             "AND tbl_name='graph_links' COLLATE NOCASE ORDER BY rowid").fetchall()
     conn.execute("DROP VIEW graph_links")
-    conn.execute(legacy.replace("VIEW graph_links", "VIEW artifact_legacy_links", 1))
+    conn.execute(legacy)
     conn.execute("""CREATE VIEW graph_links AS
         SELECT * FROM artifact_legacy_links UNION ALL
         SELECT id,id,from_ref,to_ref,kind,knowledge_state,origin FROM artifact_projected_links""")

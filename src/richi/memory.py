@@ -19,7 +19,7 @@ from . import measurements
 from .compact import bounded
 from . import output
 from . import projects
-from .errors import MemoryError
+from .errors import MemoryError, store_busy as _store_busy
 from . import revisions
 from . import decision_cards
 
@@ -1223,21 +1223,6 @@ def _run_store(args, cli, settings):
         raise MemoryError("Unknown command")
     finally:
         conn.close()
-
-
-def _store_busy(exc):
-    """Whether SQLite gave up waiting for a lock that another connection holds."""
-    while isinstance(exc, MemoryError) and exc.__cause__ is not None:
-        exc = exc.__cause__
-    if not isinstance(exc, sqlite3.OperationalError):
-        return False
-    code = getattr(exc, "sqlite_errorcode", None)
-    if code is not None:
-        # The primary result code SQLITE_BUSY (5), with its extended codes. SQLITE_LOCKED (6) is a
-        # conflict inside one connection, which trying again does not end.
-        return (code & 0xFF) == 5
-    # Python reports the code only from 3.11; this is SQLite's text for SQLITE_BUSY.
-    return str(exc) == "database is locked"
 
 
 def main(argv=None):

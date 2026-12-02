@@ -36,6 +36,20 @@ ARTIFACT_VIEWS = {
 }
 
 
+def require_link_view(conn, name, api, *, allow_project_id=False):
+    expected = ARTIFACT_VIEWS[name]
+    columns = tuple(column[0] for column in conn.execute("SELECT * FROM " + name + " LIMIT 0").description)
+    if columns != expected and not (allow_project_id and columns == expected + ("project_id",)):
+        raise api.MemoryError("Unexpected columns in " + name + ": expected " + ", ".join(expected)
+                              + " in order; found " + ", ".join(columns))
+
+
+def require_artifact_views(conn, api):
+    for name in ARTIFACT_VIEWS:
+        # Early artifact stores exposed an eighth public column to SQL consumers.
+        require_link_view(conn, name, api, allow_project_id=name == "graph_links")
+
+
 def index_tracker_sources(conn):
     conn.execute("CREATE INDEX IF NOT EXISTS " + TRACKER_SOURCE_INDEX
                  + " ON tracker_items(source_ref, project_id) WHERE role='todo' AND source_ref IS NOT NULL")
@@ -96,10 +110,12 @@ def _migrate_entities_v3(conn, api):
     stored_body = stored_sql.partition("(")[2].split()
     if not any(stored_body == body.split() for body in known_bodies):
         raise api.MemoryError("Existing entities table definition differs from the supported migration layouts")
+    # SQLite can keep the owner's spelling from ON "EnTiTiEs". Replay the
+    # original creation order for triggers attached to the same event.
     schema_objects = conn.execute("""
         SELECT sql FROM sqlite_master
-        WHERE tbl_name = 'entities' AND type IN ('index', 'trigger') AND sql IS NOT NULL
-        ORDER BY type, name
+        WHERE tbl_name = 'entities' COLLATE NOCASE AND type IN ('index', 'trigger') AND sql IS NOT NULL
+        ORDER BY rowid
     """).fetchall()
     conn.execute(table_sql.replace("CREATE TABLE entities (", "CREATE TABLE richi_entities_v3 (", 1))
     fields = ", ".join(ENTITY_FIELDS)
@@ -223,6 +239,7 @@ def migrate(conn, path, api, store_uuid=None):
         with api.transaction(conn):
             current = _pending_migration(conn, api)
             if current is None:
+                require_artifact_views(conn, api)
                 return {"status": "existing", "schema_version": MIGRATION_TARGET, "database": str(path)}
             try:
                 # SQLite backup needs a reader independent of our write transaction.
@@ -244,6 +261,7 @@ def migrate(conn, path, api, store_uuid=None):
                     install_schema(conn, api, store_uuid)
                 else:
                     upgrade_artifact_close_trigger(conn, api)
+            require_artifact_views(conn, api)
             if conn.execute("PRAGMA foreign_key_check").fetchone():
                 raise api.MemoryError("Migration foreign key check failed")
             if [row[0] for row in conn.execute("PRAGMA integrity_check")] != ["ok"]:

@@ -273,6 +273,35 @@ with patch.object(graph, "_migrate_entities_v3", side_effect=lambda *args: os._e
         self.assertEqual(self.run_cli("init", db=alias)["status"], "existing")
         self.assertEqual(list(workspace.registry().values()), [dict(record, state="active")])
 
+    def test_first_registration_syncs_profile_ancestors_before_sqlite_commit_on_every_retry(self):
+        for existing in (False, True):
+            with self.subTest(existing=existing):
+                anchor = self.root / str(existing)
+                profile = anchor / "xdg" / "config" / "richi"
+                anchor.mkdir()
+                if existing:  # A separate launcher setup already made the profile.
+                    profile.mkdir(parents=True)
+                db = self.root / ("data-" + str(existing)) / "memory.sqlite3"
+                real_sync = os.fsync
+                reached = []
+
+                def fail_at_anchor(fd):
+                    if os.path.samestat(anchor.stat(), os.fstat(fd)):
+                        reached.append(profile.is_dir())
+                        raise OSError(errno.EIO, "profile ancestor sync failed")
+                    real_sync(fd)
+
+                with patch.object(workspace, "registry_path", return_value=profile / "artifact-stores.json"):
+                    with patch.object(os, "fsync", fail_at_anchor), patch.object(
+                        memory, "initialize", side_effect=AssertionError("committed before profile sync")
+                    ):
+                        for _ in range(2):
+                            with self.assertRaisesRegex(OSError, "profile ancestor sync failed"):
+                                self.run_cli("init", db=db)
+                    self.assertEqual(reached, [True, True])
+                    self.assertEqual(self.run_cli("init", db=db)["status"], "created")
+                    self.assertEqual(self.run_cli("check", db=db)["status"], "ok")
+
     def test_cleanup_failure_preserves_the_provisioning_error(self):
         persist = workspace.persist
 

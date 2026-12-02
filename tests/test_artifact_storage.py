@@ -1075,6 +1075,129 @@ with patch.object(target,method,stop):
                 blobs.chmod(mode)
             self.assertEqual(self.art("verify")["orphan_count"], 1)
 
+    def test_verify_retains_confirmed_damage_when_sql_reads_are_interrupted(self):
+        from contextlib import redirect_stderr
+        from io import StringIO
+
+        published = self.publish()
+        record, = artifact_workspace.registry().values()
+        # The second object is missing, so all three failures follow a successful byte check.
+        sha = max(f["sha256"] for f in published["files"])
+        blob = artifact_objects.blob_path(artifact_workspace.store_root(record), sha)
+        original = blob.read_bytes()
+        blob.unlink()
+        connect = sqlite3.connect
+        class Interrupted(sqlite3.Connection):
+            def execute(self, sql, parameters=()):
+                # The initial inventory page (empty seek key) must succeed.
+                if statement in sql and parameters != ("",):
+                    self.set_progress_handler(lambda: 1, 1)
+                return super().execute(sql, parameters)
+
+        def open_interrupted(*args, **kwargs):
+            return connect(*args, factory=Interrupted, **kwargs)
+
+        for stage, statement in (
+            ("next_page", "FROM artifact_blobs b WHERE b.sha256>?"),
+            ("versions", "SELECT DISTINCT f.entity_id,f.version_uid"),
+            ("orphans", "SELECT 1 FROM artifact_files WHERE sha256=?"),
+        ):
+            with self.subTest(stage=stage), patch.object(sqlite3, "connect", open_interrupted):
+                with redirect_stderr(StringIO()) as stderr:
+                    status = memory.main(["--db", str(self.db), "artifact", "verify", "--max-chars", "2000"])
+                report = json.loads(stderr.getvalue())
+                self.assertEqual((status, report["code"], report["complete"]), (1, "integrity_error", False))
+                self.assertEqual((report["checked"], report["missing"], report["io_errors"]), (1, 1, 1))
+                self.assertEqual(report["examples"][0]["sha256"], sha)
+                versions = [] if stage == "versions" else [published["version_uri"]]
+                self.assertEqual(report["examples"][0]["versions"], versions)
+                self.assertEqual(report["examples_truncated"], stage == "versions")
+                self.assertLessEqual(len(stderr.getvalue()), 2000)
+        blob.write_bytes(original)
+        self.assertEqual(self.art("verify")["checked"], 2)
+
+    def test_verify_prefers_integrity_then_io_then_busy_on_a_late_lock(self):
+        self.publish()
+        rows = artifact_commands.workspace_objects
+
+        def lock_after_published(conn):
+            yield from rows(conn)
+            raise sqlite3.OperationalError("database is locked")
+
+        with patch.object(artifact_commands, "workspace_objects", lock_after_published):
+            for failure, code, missing, io_errors in (
+                (None, "busy", 0, 0), (OSError(errno.EIO, "read failed"), "io_error", 0, 2),
+                (FileNotFoundError(), "integrity_error", 2, 0),
+            ):
+                with self.subTest(code=code), patch.object(artifact_objects, "verified", side_effect=failure,
+                                                          wraps=artifact_objects.verified):
+                    with self.assertRaises(artifact_workspace.ArtifactError) as caught:
+                        self.art("verify")
+                    report = caught.exception.details
+                    self.assertEqual((caught.exception.code, report["complete"]), (code, False))
+                    self.assertEqual((report["missing"], report["io_errors"]), (missing, io_errors))
+
+    def test_restore_refuses_unreadable_bundle_directory_before_installation(self):
+        from richi_launcher.config import resolve_settings
+
+        published = self.publish()
+        bundle = self.root / "bundle"
+        self.art("backup", "--output", bundle)
+        self.lose_db()
+        journal = artifact_workspace.journal_path(resolve_settings(db=str(self.db)))
+        optional = bundle / "git"
+        optional.mkdir()
+        extra = optional / "extra"
+        extra.touch()
+        scan = os.scandir
+        required = bundle / "objects" / "sha256" / published["files"][0]["sha256"][:2]
+        for directory in (optional, required):
+            def unreadable(path):
+                if path == str(directory) or path == directory:
+                    raise PermissionError(errno.EACCES, "cannot enumerate directory", str(directory))
+                return scan(path)
+
+            with self.subTest(directory=directory), patch.object(os, "scandir", unreadable):
+                self.assertCode("io_error", self.art, "restore", bundle)
+            self.assertFalse(self.db.exists() or journal.exists())
+        self.assertCode("invalid_bundle", self.art, "restore", bundle)
+        extra.unlink()
+        self.assertEqual(self.art("restore", bundle)["status"], "restored")
+        self.assertEqual(self.art("cat", published["files"][0]["uri"])["text"], self.metrics.read_text())
+
+    def test_restore_retries_a_valid_bundle_after_private_sqlite_write_failures(self):
+        from richi_launcher.config import resolve_settings
+
+        published = self.publish()
+        # Force marker insertion to allocate pages, independent of the SQLite build's page size.
+        with closing(sqlite3.connect(self.db)) as conn:
+            conn.executescript("""CREATE TABLE restore_log(payload BLOB);
+                CREATE TRIGGER record_attempt AFTER INSERT ON metadata WHEN NEW.key='artifact_restore_attempt'
+                BEGIN INSERT INTO restore_log VALUES (zeroblob(1048576)); END;""")
+        bundle = self.root / "bundle"
+        self.art("backup", "--output", bundle)
+        self.lose_db()
+        journal = artifact_workspace.journal_path(resolve_settings(db=str(self.db)))
+        connect = sqlite3.connect
+        for error, message in (("readonly", "readonly database"), ("full", "database or disk is full")):
+            def limit_staged(path, *args, **kwargs):
+                conn = connect(path, *args, **kwargs)
+                if isinstance(path, Path) and path.parent.name.startswith(".richi-restore-"):
+                    if error == "readonly":
+                        conn.execute("PRAGMA query_only=ON")
+                    else:
+                        pages = conn.execute("PRAGMA page_count").fetchone()[0]
+                        conn.execute("PRAGMA max_page_count=" + str(pages))
+                return conn
+
+            with self.subTest(error=error), patch.object(sqlite3, "connect", limit_staged):
+                with self.assertRaisesRegex(artifact_workspace.ArtifactError, message) as caught:
+                    self.art("restore", bundle)
+                self.assertEqual(caught.exception.code, "io_error")
+                self.assertFalse(self.db.exists() or journal.exists())
+        self.assertEqual(self.art("restore", bundle)["status"], "restored")
+        self.assertEqual(self.art("cat", published["files"][0]["uri"])["text"], self.metrics.read_text())
+
     def test_backup_snapshot_during_publication_and_physical_accounting(self):
         from richi import artifact_backup
 

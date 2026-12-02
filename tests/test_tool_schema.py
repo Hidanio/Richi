@@ -187,6 +187,101 @@ class ToolSchemaTests(unittest.TestCase):
         with self.assertRaisesRegex(sqlite3.IntegrityError, "explicit update required"):
             self.conn.execute("UPDATE graph_links SET kind='other'")
 
+    def test_v5_rebuild_preserves_triggers_declared_on_mixed_case_entities(self):
+        self.legacy(version=5)
+        self.conn.execute("CREATE TABLE observed_entities(id, observer)")
+        for observer in ("z_first", "a_second"):
+            self.conn.execute('CREATE TRIGGER ' + observer + ' AFTER INSERT ON "EnTiTiEs" '
+                              "BEGIN INSERT INTO observed_entities VALUES (NEW.id, '" + observer + "'); END")
+        self.put_entity(id="before")
+        def observed(identity):
+            return [row[0] for row in self.conn.execute(
+                "SELECT observer FROM observed_entities WHERE id=? ORDER BY rowid", (identity,))]
+        before = observed("before")
+        self.assertCountEqual(before, ["z_first", "a_second"])
+        self.assertEqual(graph.migrate(self.conn, self.db, memory)["status"], "migrated")
+        self.put_entity(id="after")
+        self.assertEqual(observed("after"), before)
+
+    def test_v1_preserves_trigger_sharing_the_new_graph_view_name(self):
+        self.legacy(version=1)
+        self.conn.execute("CREATE TABLE observed_projects(id)")
+        self.conn.execute("""CREATE TRIGGER graph_links AFTER INSERT ON projects
+                             BEGIN INSERT INTO observed_projects VALUES (NEW.id); END""")
+        memory.project_put(self.conn, {"id": "before", "name": "Before"})
+        self.assertEqual(graph.migrate(self.conn, self.db, memory)["from_version"], 1)
+        memory.project_put(self.conn, {"id": "after", "name": "After"})
+        self.assertEqual([r[0] for r in self.conn.execute("SELECT id FROM observed_projects ORDER BY rowid")],
+                         ["before", "after"])
+        self.assertEqual(self.conn.execute("SELECT to_ref FROM graph_links").fetchone()[0], "project:demo")
+        self.assertEqual(graph.migrate(self.conn, self.db, memory)["status"], "existing")
+
+    def test_migration_preserves_named_quoted_view_sql_and_its_trigger(self):
+        self.legacy(version=5)
+        self.conn.execute("DROP VIEW graph_links")
+        self.conn.execute("CREATE TABLE observed_links(id)")
+        for index, name in enumerate(('[GrApH_LiNkS]', '"GRAPH_LINKS"', "'Graph_Links'", '`graph_links`')):
+            with self.subTest(name=name):
+                path = self.db.with_name("quoted-%s.sqlite3" % index)
+                with closing(memory.connect(path, create=True)) as conn:
+                    self.conn.backup(conn)
+                    conn.execute("CREATE VIEW IF NOT EXISTS main." + name + """ /* VIEW graph_links */
+                        (id,native_id,from_ref,to_ref,kind,knowledge_state,origin) AS
+                        SELECT 'edge:demo','demo','entry:task:demo','project:demo','uses','confirmed','VIEW graph_links'""")
+                    conn.execute("""CREATE TRIGGER record_insert INSTEAD OF INSERT ON "Graph_Links"
+                                    BEGIN INSERT INTO observed_links VALUES (NEW.id); END""")
+                    before = tuple(conn.execute("SELECT * FROM graph_links").fetchone())
+                    self.assertEqual(graph.migrate(conn, path, memory)["status"], "migrated")
+                    for view in ("artifact_legacy_links", "graph_links"):
+                        self.assertEqual(tuple(conn.execute("SELECT * FROM " + view).fetchone()), before)
+                    conn.execute("INSERT INTO graph_links(id) VALUES ('after')")
+                    self.assertEqual(conn.execute("SELECT id FROM observed_links").fetchone()[0], "after")
+
+    def test_v5_refuses_extended_or_reordered_actual_graph_view_columns(self):
+        self.legacy(version=5)
+        self.conn.execute("DROP VIEW graph_links")
+        for name, fields in (("extended", "id,native_id,from_ref,to_ref,kind,knowledge_state,origin,extra"),
+                             ("reordered", "id,native_id,to_ref,from_ref,kind,knowledge_state,origin")):
+            with self.subTest(name=name):
+                path = self.db.with_name(name + ".sqlite3")
+                with closing(memory.connect(path, create=True)) as conn:
+                    self.conn.backup(conn)
+                    conn.execute("CREATE TABLE owner_links(" + fields + ")")
+                    conn.execute("CREATE VIEW graph_links AS SELECT * FROM owner_links")
+                    conn.execute("""CREATE TRIGGER record_insert INSTEAD OF INSERT ON graph_links
+                                    BEGIN INSERT INTO owner_links(id) VALUES (NEW.id); END""")
+                    conn.execute("INSERT INTO graph_links(id) VALUES ('before')")
+                    with self.assertRaisesRegex(memory.MemoryError, "Unexpected columns in graph_links"):
+                        graph.migrate(conn, path, memory)
+                    copy, = path.parent.glob("backups/" + name + "-schema5-*.sqlite3")
+                    with closing(memory.connect(copy, readonly=True)) as saved:
+                        self.assertEqual(list(conn.iterdump()), list(saved.iterdump()))
+                    self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 5)
+                    conn.execute("INSERT INTO graph_links(id) VALUES ('after')")
+                    self.assertEqual([row[0] for row in conn.execute("SELECT id FROM graph_links ORDER BY id")],
+                                     ["after", "before"])
+
+    def test_artifact_draft_requires_ordered_graph_views_and_keeps_its_public_project_id(self):
+        memory.initialize(self.conn, self.db)
+        for table in ("tracker_board", "tracker_receipts", "tracker_links", "tracker_items"):
+            self.conn.execute("DROP TABLE " + table)
+        self.conn.execute("PRAGMA user_version=4")
+        self.conn.execute("DROP VIEW graph_links")
+        self.conn.execute("""CREATE VIEW graph_links AS
+            SELECT id,native_id,to_ref,from_ref,kind,knowledge_state,origin FROM artifact_legacy_links""")
+        with self.assertRaisesRegex(memory.MemoryError, "Unexpected columns in graph_links"):
+            graph.migrate(self.conn, self.db, memory)
+        self.assertEqual(self.conn.execute("PRAGMA user_version").fetchone()[0], 4)
+        self.assertIsNone(self.conn.execute("SELECT name FROM sqlite_master WHERE name='tracker_items'").fetchone())
+        self.conn.execute("DROP VIEW graph_links")
+        self.conn.execute("""CREATE VIEW graph_links AS
+            SELECT *,NULL AS project_id FROM artifact_legacy_links UNION ALL
+            SELECT id,id,from_ref,to_ref,kind,knowledge_state,origin,project_id FROM artifact_projected_links""")
+        self.conn.execute("CREATE VIEW stored_projects AS SELECT project_id FROM graph_links")
+        self.assertEqual(graph.migrate(self.conn, self.db, memory)["from_version"], 4)
+        self.assertEqual(self.conn.execute("SELECT project_id FROM stored_projects").fetchall(), [])
+        self.assertEqual(graph.migrate(self.conn, self.db, memory)["status"], "existing")
+
     def test_migration_keeps_positional_graph_consumers_working(self):
         self.legacy(version=5)
         self.conn.execute("CREATE VIEW named_links(a,b,c,d,e,f,g) AS SELECT * FROM graph_links")

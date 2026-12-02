@@ -4,6 +4,7 @@ from contextlib import closing
 from pathlib import Path
 import sqlite3
 import unittest
+import uuid
 from unittest.mock import patch
 
 import test_artifact_storage
@@ -94,6 +95,37 @@ class ArtifactQueryPlans(unittest.TestCase):
                 with closing(memory.connect(self.store.db, readonly=True)) as conn:
                     plan = [r[3] for r in conn.execute("EXPLAIN QUERY PLAN " + sql)]
                 self.assertTrue(any("SEARCH f " in step and "(" + key + ")" in step for step in plan), plan)
+
+    def test_task_listing_does_not_rescan_a_sibling_cards_history(self):
+        sibling = self.store.art("put", self.store.metrics, "--id", "sibling", "--project", "search",
+                                 "--type", "benchmark", "--title", "Sibling", "--base", "0",
+                                 "--request-id", "sibling", "--task", "task:compare")
+        sha = self.first["files"][0]["sha256"]
+        with closing(memory.connect(self.store.db)) as conn, memory.transaction(conn):
+            for receipt in (self.first, sibling):
+                entity = "artifact:" + receipt["artifact_id"]
+                parent = receipt["version_uid"]
+                for version in range(2, 130):
+                    uid = str(uuid.uuid4())
+                    conn.execute("""INSERT INTO artifact_versions
+                        (entity_id,version,version_uid,parent_uid,request_id,digest,project_id,created_at)
+                        VALUES (?,?,?,?,?,'trial','search','2026-01-01')""", (entity, version, uid, parent, uid))
+                    conn.execute("INSERT INTO artifact_files VALUES (?,?,'record',?,'text/plain')", (entity, uid, sha))
+                    if receipt is sibling:
+                        conn.execute("INSERT INTO artifact_tasks VALUES (?,?,'search','task:compare','produced')",
+                                     (entity, uid))
+                    conn.execute("UPDATE artifact_versions SET closed=1 WHERE version_uid=?", (uid,))
+                    parent = uid
+
+        for flags in ([], ["--all-versions"]):
+            checked = memory.connect(self.store.db, readonly=True)
+            # One scan of either history is fine. Scanning 129 task facts per
+            # version exceeds this budget even when only one result is requested.
+            checked.set_progress_handler(lambda: 1, 40000)
+            with self.subTest(flags=flags), patch.object(memory, "connect", return_value=checked):
+                page = self.store.art("list", "--id", "bench", "--project", "search", "--task", "task:compare",
+                                      "--role", "produced", "--limit", 1, *flags)
+                self.assertEqual([r["matched_version_uri"] for r in page["rows"]], [self.first["version_uri"]])
 
     def test_hashing_all_verification_scopes_releases_the_wal_snapshot(self):
         store = self.store

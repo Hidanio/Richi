@@ -312,12 +312,19 @@ class Catalog:
         else:
             selection = "FROM artifact_catalog c JOIN artifact_versions v USING(entity_id)"
             predicate = "c.entity_id>:entity_after"
+        participation = ""
         if args.task is not None:
-            participation = """ AND EXISTS(SELECT 1 FROM artifact_tasks t
-                WHERE t.entity_id=v.entity_id AND t.version_uid=v.version_uid AND t.task_id=:task AND (:project IS NULL OR t.project_id=:project)
-                AND (:role IS NULL OR t.role=:role))"""
-        else:
-            participation = ""
+            # A version UID is unique across cards. Collect matching facts once
+            # so a long history never rescans another card's task for each row.
+            matching = ["t.task_id=:task"]
+            if project is not None:
+                matching.append("t.project_id=:project")
+            if args.role is not None:
+                matching.append("t.role=:role")
+            if args.id is not None:
+                matching.append("t.entity_id='artifact:'||:id")
+            participation = (" AND v.version_uid IN (SELECT t.version_uid FROM artifact_tasks t WHERE "
+                             + " AND ".join(matching) + ")")
         if args.all_versions:
             predicate += participation
             order = "v.entity_id,v.version"

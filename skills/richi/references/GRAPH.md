@@ -25,6 +25,10 @@ edges from referring to missing nodes.
 ## Migrating an existing store
 
 The public SQL view `graph_links` keeps its seven columns when a released store migrates.
+If you customized the view, migration checks its result columns in order
+(`id`, `native_id`, `from_ref`, `to_ref`, `kind`, `knowledge_state`, `origin`).
+A mismatch rolls back the migration and keeps the backup. Put extra columns or a
+different column order in a separately named view before retrying.
 For the project of a projected artifact link, read `project_id` from `artifact_projected_links`.
 Earlier artifact development stores retain the extra `project_id` column they exposed in `graph_links`.
 A restored pre-artifact backup supports the commands of its original schema before the next migration.

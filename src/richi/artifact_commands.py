@@ -6,9 +6,10 @@ from itertools import islice
 import json
 import os
 from pathlib import Path
+import sqlite3
 
 from . import artifact_objects as objects, artifact_workspace as workspace, artifacts, output
-from .errors import ArtifactError
+from .errors import ArtifactError, store_busy
 from .artifact_paths import intersects_managed
 from .artifact_format import destination_receipt
 from . import compact
@@ -190,15 +191,10 @@ def export(catalog, args, blocked, files, *, single_file):
                         os.fsync(parent)
                 if single_file:
                     try:
-                        os.link("output", path.name, src_dir_fd=tree_fd, dst_dir_fd=destination_fd)
+                        objects.install_new_file(tree_fd, "output", destination_fd, path.name)
                     except FileExistsError:
                         raise ArtifactError("destination_exists", "Destination already exists") from None
-                    except OSError as exc:
-                        if exc.errno not in (errno.EOPNOTSUPP, errno.EPERM, errno.ENOSYS):
-                            raise
-                        objects.rename_new(tree_fd, "output", destination_fd, path.name)
-                    else:
-                        os.fsync(destination_fd)
+                    os.fsync(destination_fd)
                 else:
                     objects.rename_new(staging_fd, "tree", destination_fd, path.name)
     return result
@@ -264,27 +260,32 @@ def verify(catalog, args, rows, version=None):
         if len(summary["examples"]) == 12:
             summary["examples_truncated"] = True
             return
-        sample = {"kind": field, "sha256": sha}
-        versions = (version,) if version is not None else db.execute(
-            """SELECT DISTINCT f.entity_id,f.version_uid FROM artifact_files f WHERE f.sha256=?
-               ORDER BY f.entity_id,f.version_uid LIMIT 4""", (sha,))
-        sample["versions"] = [catalog.uri(v) for v in versions]
+        sample = {"kind": field, "sha256": sha, "versions": []}
         summary["examples"].append(sample)
-
-    for sha, size in rows:
         try:
-            objects.verified(objects.blob_path(catalog.root, sha), sha, size)
-            summary["checked"] += 1
-        except FileNotFoundError:
-            report("missing", sha)
-        except ArtifactError:
-            report("corrupt", sha)
-        except OSError as exc:
-            if exc.errno in (errno.ELOOP, errno.ENOTDIR):
+            versions = (version,) if version is not None else db.execute(
+                """SELECT DISTINCT f.entity_id,f.version_uid FROM artifact_files f WHERE f.sha256=?
+                   ORDER BY f.entity_id,f.version_uid LIMIT 4""", (sha,))
+            sample["versions"].extend(catalog.uri(v) for v in versions)
+        except sqlite3.Error:
+            summary["examples_truncated"] = True
+            raise
+
+    def check_reachable():
+        for sha, size in rows:
+            try:
+                objects.verified(objects.blob_path(catalog.root, sha), sha, size)
+                summary["checked"] += 1
+            except FileNotFoundError:
+                report("missing", sha)
+            except ArtifactError:
                 report("corrupt", sha)
-            else:
-                report("io_errors", sha)
-                summary["complete"] = False
+            except OSError as exc:
+                if exc.errno in (errno.ELOOP, errno.ENOTDIR):
+                    report("corrupt", sha)
+                else:
+                    summary["complete"] = False
+                    report("io_errors", sha)
 
     def inventory():
         base = catalog.root / "blobs" / "sha256"
@@ -304,16 +305,26 @@ def verify(catalog, args, rows, version=None):
         with inventory_entries(catalog.root / "tmp") as entries:
             summary["staging_count"] = sum(1 for _ in entries)
 
-    if version is None:
-        try:
-            inventory()
-        except OSError:
-            summary["io_errors"] += 1
-            summary["complete"] = False
     code = None
+    try:
+        check_reachable()
+        if version is None:
+            inventory()
+    except (OSError, sqlite3.Error) as exc:
+        summary["complete"] = False
+        if store_busy(exc):
+            code = "busy"
+        else:
+            summary["io_errors"] += 1
     message = "Verification found unreadable or damaged objects"
-    if summary["missing"] or summary["corrupt"] or summary["io_errors"]:
-        code = "integrity_error" if summary["missing"] or summary["corrupt"] else "io_error"
+    if summary["missing"] or summary["corrupt"]:
+        code = "integrity_error"
+    elif summary["io_errors"]:
+        code = "io_error"
+        message = "Could not finish reading the workspace during verification"
+    elif code == "busy":
+        message = "The workspace is busy; retry verification"
+    if code:
         summary["status"] = "error"
     elif summary["orphan_count"]:
         summary["status"] = "warnings"

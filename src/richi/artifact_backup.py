@@ -13,7 +13,7 @@ import tempfile
 import uuid
 
 from . import artifact_objects as objects, artifact_workspace as ws, git_evidence, private_files
-from .errors import ArtifactError
+from .errors import ArtifactError, store_busy
 from .artifact_format import destination_receipt
 
 
@@ -138,14 +138,12 @@ def validate_db(conn, store, api, *, expected_schema=None, layout_error="invalid
         columns, triggers = _required_layout(api, version, api.backend(conn))
         # Prepare the actual tables and views without scanning rows. Older
         # projections and triggers can use different SQL for the same interface.
-        for name, expected in (columns | api.graph.ARTIFACT_VIEWS).items():
+        api.graph.require_artifact_views(conn, api)
+        for name, expected in columns.items():
             description = conn.execute("SELECT * FROM " + name + " LIMIT 0").description
             actual = tuple(column[0] for column in description)
-            if name == "graph_links":
-                # Early artifact stores exposed an eighth column. Preserve it for their SQL consumers.
-                matches = actual in (expected, expected + ("project_id",))
-            elif name in api.graph.ARTIFACT_TABLES or name in api.graph.ARTIFACT_VIEWS:
-                # The catalog uses positional inserts and exports ordered projections.
+            if name in api.graph.ARTIFACT_TABLES:
+                # The catalog uses positional inserts.
                 matches = actual == expected
             else:
                 matches = set(expected).issubset(actual)
@@ -393,13 +391,45 @@ def finish(settings, entry, record, api, *, installation_synced=False):
 
 def install_file(src, dst, item, base):
     with objects.directory_fd(dst.parent, create=True, creation_base=base) as fd:
-        if os.path.lexists(dst):
+        if not os.path.lexists(dst):
+            with tempfile.TemporaryDirectory(dir=dst.parent) as stage:
+                path = Path(stage) / "object"
+                copy(src, path, item["sha256"], item["size_bytes"])
+                # If another installer wins, verify its bytes below.
+                with objects.directory_fd(path.parent) as staged, contextlib.suppress(FileExistsError):
+                    objects.install_new_file(staged, path.name, fd, dst.name)
+                    return
+        try:
             objects.verified(dst, item["sha256"], item["size_bytes"])
-            return
-        with tempfile.TemporaryDirectory(dir=dst.parent) as stage:
-            path = Path(stage) / "object"
-            copy(src, path, item["sha256"], item["size_bytes"])
-            os.link(path, dst.name, dst_dir_fd=fd)
+        except (OSError, ArtifactError) as exc:
+            raise ArtifactError("restore_conflict", "Existing object differs: " + item["path"]) from exc
+
+
+def restore_database_error(exc):
+    if store_busy(exc):
+        return ArtifactError("busy", str(exc))
+    # These SQLite failures can happen to a valid bundle on the restore volume.
+    # Match the primary result (including extended codes), or its standard
+    # message on Python 3.9/3.10, where exceptions have no result code.
+    storage_errors = {
+        3: "access permission denied",              # SQLITE_PERM
+        6: "database table is locked",              # SQLITE_LOCKED
+        8: "attempt to write a readonly database",  # SQLITE_READONLY
+        9: "interrupted",                           # SQLITE_INTERRUPT
+        10: "disk I/O error",                       # SQLITE_IOERR
+        13: "database or disk is full",             # SQLITE_FULL
+        14: "unable to open database file",         # SQLITE_CANTOPEN
+        15: "locking protocol",                     # SQLITE_PROTOCOL
+    }
+    code = getattr(exc, "sqlite_errorcode", None)
+    if code is not None:
+        storage_failure = (code & 0xFF) in storage_errors
+    else:
+        message = str(exc).partition(":")[0]
+        storage_failure = isinstance(exc, sqlite3.OperationalError) and message in storage_errors.values()
+    if storage_failure:
+        return ArtifactError("io_error", str(exc))
+    return ArtifactError("invalid_bundle", "Malformed restore database: " + str(exc))
 
 
 def restore(settings, args, api):
@@ -408,7 +438,9 @@ def restore(settings, args, api):
     except (api.MemoryError, ValueError, sqlite3.DatabaseError, OSError) as exc:
         if isinstance(exc, ArtifactError):
             error = exc
-        elif isinstance(exc, (api.MemoryError, ValueError, sqlite3.DatabaseError, FileNotFoundError)):
+        elif isinstance(exc, sqlite3.DatabaseError):
+            error = restore_database_error(exc)
+        elif isinstance(exc, (api.MemoryError, ValueError, FileNotFoundError)):
             error = ArtifactError("invalid_bundle", "A restore file is missing or malformed")
         else:
             error = ArtifactError("io_error", str(exc))
@@ -478,7 +510,11 @@ def _restore(settings, args, api):
     allowed_dirs = {Path("objects"), Path("objects/sha256"), Path("git")}
     for expected in expected_paths:
         allowed_dirs.update(Path(expected).parents)
-    for folder, dirs, names in os.walk(bundle):
+
+    def unreadable_directory(exc):
+        raise ArtifactError("io_error", "Could not enumerate the restore bundle: " + str(exc)) from exc
+
+    for folder, dirs, names in os.walk(bundle, onerror=unreadable_directory):
         if any((Path(folder) / d).relative_to(bundle) not in allowed_dirs for d in dirs):
             raise ArtifactError("invalid_bundle", "Bundle contains an unlisted directory")
         if any((Path(folder) / d).is_symlink() for d in dirs):
@@ -546,6 +582,10 @@ def _restore(settings, args, api):
             os.fsync(stream.fileno())
         if sidecars(db):
             raise ArtifactError("restore_conflict", "SQLite sidecars appeared before installation")
-        os.link(staged, db)
+        with objects.directory_fd(staged.parent) as source, objects.directory_fd(db.parent) as destination:
+            try:
+                objects.install_new_file(source, staged.name, destination, db.name)
+            except FileExistsError:
+                raise ArtifactError("restore_conflict", "Refusing to replace an existing database") from None
         ws.sync_dir(db.parent)
         return finish(settings, entry, record, api, installation_synced=True)

@@ -25,6 +25,8 @@ On Linux, choose a new destination name that is distinct from Richi's managed pa
 
 A directory publication reads files in sequence. Finish writing the report, benchmark JSON and other files for one run before calling `artifact put`. Keep that directory stable until the command returns.
 
+Publishing files and restoring SQLite require an atomic operation that refuses an existing destination. Richi uses a hard link where possible and can use exclusive rename on local volumes that support it. If the volume supports neither, choose another destination. After an interrupted restore, use the attempt UUID to resume or, before SQLite is installed, to cancel.
+
 ## Recovery
 
 For a named workspace in a clean destination profile, run `richi workspace create NAME` before restoring its configuration. This records the name in `workspaces.json` for `-w NAME`. Leave the database uninitialized until the bundle is restored.

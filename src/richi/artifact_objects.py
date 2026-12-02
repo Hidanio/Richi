@@ -381,23 +381,23 @@ class Staging:
     def install(self, root):
         installed = set()
         parents = set()
-        for file in self._files.values():
-            sha = file.sha256
-            if sha in installed:
-                continue
-            target = blob_path(root, sha)
-            with directory_fd(target.parent, create=True) as parent:
-                try:
-                    os.link(file.temporary_path, sha, dst_dir_fd=parent)
-                except FileExistsError:
-                    verified(target, sha, file.size)
-            parents.add(target.parent)
-            installed.add(sha)
+        with directory_fd(self.directory) as staged:
+            for file in self._files.values():
+                sha = file.sha256
+                if sha in installed:
+                    continue
+                target = blob_path(root, sha)
+                with directory_fd(target.parent, create=True) as parent:
+                    try:
+                        install_new_file(staged, file.temporary_path.name, parent, sha)
+                    except FileExistsError:
+                        verified(target, sha, file.size)
+                parents.add(target.parent)
+                installed.add(sha)
         sync_object_directories(self.data_dir, parents)
 
 
-def rename_new(source, source_name, destination, destination_name):
-    """Atomically publish a new tree without replacing any competing destination."""
+def _rename_exclusive(source, source_name, destination, destination_name):
     libc = ctypes.CDLL(None, use_errno=True)
     if sys.platform == "darwin":
         fn = getattr(libc, "renameatx_np", None)
@@ -405,13 +405,34 @@ def rename_new(source, source_name, destination, destination_name):
     else:
         fn = getattr(libc, "renameat2", None)
         flag = 1  # RENAME_NOREPLACE
-    if fn is None:
-        raise ArtifactError("unsupported_filesystem", "Filesystem requires exclusive rename support")
-    if fn(source, os.fsencode(source_name), destination, os.fsencode(destination_name), flag):
+    err = errno.ENOSYS
+    if fn is not None:
+        if fn(source, os.fsencode(source_name), destination, os.fsencode(destination_name), flag) == 0:
+            return
         err = ctypes.get_errno()
-        if err in (errno.EEXIST, errno.ENOTEMPTY):
-            raise ArtifactError("destination_exists", "Destination already exists")
-        raise OSError(err, os.strerror(err))
+    if err in (errno.ENOTSUP, errno.EOPNOTSUPP, errno.ENOSYS, errno.EINVAL):
+        raise ArtifactError("unsupported_filesystem", "The destination does not support atomic exclusive rename")
+    if err == errno.ENOTEMPTY:
+        raise FileExistsError(errno.EEXIST, os.strerror(err), destination_name)
+    raise OSError(err, os.strerror(err), destination_name)
+
+
+def install_new_file(source, source_name, destination, destination_name):
+    """Publish a staged file without replacement. Exclusive rename consumes the staged name."""
+    try:
+        os.link(source_name, destination_name, src_dir_fd=source, dst_dir_fd=destination)
+    except OSError as exc:
+        if exc.errno not in (errno.EPERM, errno.ENOTSUP, errno.EOPNOTSUPP, errno.ENOSYS, errno.EMLINK):
+            raise
+        _rename_exclusive(source, source_name, destination, destination_name)
+
+
+def rename_new(source, source_name, destination, destination_name):
+    """Atomically publish a new tree without replacing any competing destination."""
+    try:
+        _rename_exclusive(source, source_name, destination, destination_name)
+    except FileExistsError:
+        raise ArtifactError("destination_exists", "Destination already exists") from None
     os.fsync(destination)
 
 
