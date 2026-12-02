@@ -120,6 +120,29 @@ class ArtifactSuggestionTests(unittest.TestCase):
                 self.mark("plan", label)
                 self.assertEqual(store.art("suggest", prefix)["suggestions"], [{"kind": "tag", "label": label}])
 
+    def test_word_joiner_preserves_word_prefixes_and_default_ranking(self):
+        joined = "Прове\u2060рено"
+        filename = self.store.source / (joined + ".json")
+        filename.write_text("{}")
+        receipt = self.put("joined", joined, path=filename)
+        self.mark("joined", joined)
+        self.mark("joined", "Benchmark")
+        for index in range(7):
+            self.put(f"neighbor-{index}", joined)
+        self.put("renovation", "Я Реновация")
+
+        result = self.store.art("suggest", "рено")
+        self.assertEqual([row["label"] for row in result["suggestions"]], ["Я Реновация"])
+        self.assertFalse(result["truncated"])
+        for prefix in ("проверено", "про\u2060верено"):
+            with self.subTest(prefix=prefix):
+                hits = self.store.art("suggest", prefix, "--tag", joined)["suggestions"]
+                self.assertEqual([(row["kind"], row["label"]) for row in hits],
+                                 [("title", joined), ("tag", joined), ("file", filename.name)])
+                self.assertEqual(hits[-1]["file_uri"], receipt["files"][0]["uri"])
+        self.assertEqual(self.store.art("suggest", "ben\u2060ch")["suggestions"],
+                         [{"kind": "tag", "label": "Benchmark"}])
+
     def test_soft_hyphen_and_join_controls_are_transparent_inside_words(self):
         soft_hyphen = "Прове\u00adрено"
         filename = self.store.source / (soft_hyphen + ".json")

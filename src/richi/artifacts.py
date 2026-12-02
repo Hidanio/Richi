@@ -331,10 +331,9 @@ class Catalog:
             unit = "versions" if filters["all"] else "cards"
             return self.bounded({"status": "ok", "count": count, "unit": unit}, args)
         scope_key, after = self.cursor(args, ["list", filters], section="rows")
-        sql, params = artifact_catalog.selection_sql(filters, after, tag_budget=args.max_chars)
 
         def rows():
-            for r in self.conn.execute(sql, params):
+            for r in artifact_catalog.listing_rows(self.conn, filters, after, tag_budget=args.max_chars):
                 card = dict(
                     artifact_id=r["entity_id"][9:],
                     title=r["title"],

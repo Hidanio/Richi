@@ -34,10 +34,12 @@ def task_conditions(filters):
 
 def version_membership(filters):
     if filters.get("general"):
-        # A later use of project-wide material does not remove it from General.
-        return """ AND NOT EXISTS (SELECT 1 FROM artifact_tasks t
+        # A used-only version stays in General. Ordering the non-null producer
+        # IDs lets SQLite seek this version's facts even with stale statistics.
+        return """ AND (SELECT t.task_id FROM artifact_tasks t
                   WHERE t.entity_id=v.entity_id AND t.version_uid=v.version_uid
-                    AND t.project_id=:project AND t.role='produced')"""
+                    AND t.project_id=:project AND t.role='produced'
+                  ORDER BY t.task_id LIMIT 1) IS NULL"""
     if filters["task"] is None:
         return ""
     # Collect matching task facts once. A correlated scan per candidate version
@@ -112,7 +114,10 @@ def count_sql(filters):
         key = "t.version_uid" if filters["all"] else "t.entity_id"
         aggregate = f"count(DISTINCT {key})"
     else:
-        history = f"FROM artifact_versions v WHERE v.entity_id={card} AND v.closed=1" + version_membership(filters)
+        # STAT4 can favor a full scan for a skewed history. The correlated
+        # lookup needs just one card, even when a sibling owns most versions.
+        history = f"FROM artifact_versions v WHERE unlikely(v.entity_id={card}) AND v.closed=1"
+        history += version_membership(filters)
         # A scalar aggregate is evaluated only for cards passing metadata filters.
         # A join can run json_each(tags) once per version even with a fixed join order.
         if filters["all"]:
@@ -150,13 +155,44 @@ def selection_sql(filters, after=None, *, tag_budget=512, count=False):
                         WHERE p.entity_id=c.entity_id AND p.project_id=:project)"""
     predicate += metadata_conditions(filters)
     tables += " JOIN entities e ON e.id=c.entity_id"
-    sql = f"""SELECT v.entity_id,v.version_uid,v.version,v.project_id AS publication_project,
+    params = dict(filters, tag_budget=tag_budget, entity_after=after["entity_id"] if after else "",
+                  version_after=after["version"] if after else 0)
+    return catalog_query(filters, tables, predicate, order), params
+
+
+def catalog_query(filters, tables, predicate, order):
+    return f"""SELECT v.entity_id,v.version_uid,v.version,v.project_id AS publication_project,
               {matching_project(filters)} AS project_id,
               substr(e.title,1,512) AS title,length(e.title)>512 AS long_title,c.artifact_type,
               CASE WHEN length(e.tags)<=:tag_budget THEN e.tags END AS tags,e.updated_at,{role_columns(filters)},
               (SELECT version_uid FROM artifact_versions h WHERE h.entity_id=c.entity_id AND h.closed=1
                ORDER BY version DESC LIMIT 1) AS head
               FROM {tables} WHERE {predicate} ORDER BY {order}"""
-    params = dict(filters, tag_budget=tag_budget, entity_after=after["entity_id"] if after else "",
-                  version_after=after["version"] if after else 0)
-    return sql, params
+
+
+def listing_rows(conn, filters, after, *, tag_budget):
+    if not (filters["all"] and filters.get("general")):
+        sql, params = selection_sql(filters, after, tag_budget=tag_budget)
+        yield from conn.execute(sql, params)
+        return
+
+    # Stream two ordered indexes. A single join can sort a card's entire
+    # history before yielding the first row of a bounded page.
+    params = dict(filters, tag_budget=tag_budget, entity_after=after["entity_id"] if after else "")
+    members = "SELECT p.entity_id FROM artifact_projects p"
+    if filters["kind"] is not None:
+        members += " CROSS JOIN artifact_catalog c ON unlikely(c.entity_id=p.entity_id)"
+    if "tag" in filters:
+        members += " CROSS JOIN entities e ON unlikely(e.id=p.entity_id)"
+    members += " WHERE p.project_id=:project AND p.entity_id>=:entity_after" + metadata_conditions(filters)
+    if filters["id"] is not None:
+        members += " AND p.entity_id='artifact:'||:id"
+    # Each version has exactly one catalog row and one entity. A workspace
+    # last analyzed with a single card can otherwise scan both tables per row.
+    tables = """artifact_versions v CROSS JOIN artifact_catalog c ON unlikely(c.entity_id=v.entity_id)
+                CROSS JOIN entities e ON unlikely(e.id=v.entity_id)"""
+    predicate = "v.entity_id=:card AND v.version>:lower AND v.closed=1" + version_membership(filters)
+    sql = catalog_query(filters, tables, predicate, "v.version")
+    for (card,) in conn.execute(members + " ORDER BY p.entity_id", params):
+        lower = after["version"] if after is not None and card == after["entity_id"] else 0
+        yield from conn.execute(sql, dict(params, card=card, lower=lower))

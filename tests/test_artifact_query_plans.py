@@ -176,7 +176,10 @@ class ArtifactQueryPlans(unittest.TestCase):
                             "--title", "Sibling", "--request-id", "sibling", "--base", "0")
 
         cases = [("--project", "search", "--task", "task:compare"),
-                 ("--task", "task:compare", "--role", "produced", "--tag", "needle")]
+                 ("--task", "task:compare", "--role", "produced", "--tag", "needle"),
+                 ("--all-versions", "--id", "bench"),
+                 ("--all-versions", "--project", "other", "--id", "bench"),
+                 ("--all-versions", "--tag", "needle")]
         for project in ("search", "other"):
             for metadata in (("--type", "benchmark"), ("--tag", "needle")):
                 cases.append(("--all-versions", "--project", project, *metadata))
@@ -266,3 +269,43 @@ class ArtifactQueryPlans(unittest.TestCase):
                 seal(last)
             finally:
                 conn.set_progress_handler(None, 0)
+
+    def test_general_history_pages_skip_foreign_versions_and_seek_each_producer(self):
+        store = self.store
+
+        def append(previous, project, name, *flags):
+            return store.art("put", store.metrics, "--id", previous["artifact_id"], "--project", project,
+                             "--base", previous["version_uid"], "--request-id", name, *flags)
+
+        first = append(self.first, "search", "first-general")
+        second = append(first, "search", "second-general")
+        foreign = store.art("put", store.metrics, "--id", "a-foreign", "--project", "other",
+                            "--type", "note", "--title", "Foreign history", "--base", "0", "--request-id", "foreign")
+        for i in range(256):
+            foreign = append(foreign, "other", f"foreign-{i}")
+        with closing(memory.connect(store.db)) as conn:
+            conn.execute("ANALYZE")
+        store.art("link", first["version_uri"], "--project", "search", "--task", "task:compare", "--role", "used")
+        latest = second
+        for i in range(96):
+            latest = append(latest, "search", f"produced-{i}", "--task", "task:compare")
+
+        for refresh in (False, True):
+            if refresh:
+                with closing(memory.connect(store.db)) as conn:
+                    conn.execute("ANALYZE")
+            with self.subTest(refreshed_statistics=refresh):
+                cursor = None
+                for expected, has_more in ((first, True), (second, False)):
+                    checked = memory.connect(store.db, readonly=True)
+                    checked.execute("SELECT id FROM projects LIMIT 1").fetchone()
+                    # The last page can inspect the 96 produced versions once.
+                    # Rescanning their task facts for every candidate exceeds this budget.
+                    checked.set_progress_handler(lambda: 1, 8000)
+                    with patch.object(memory, "connect", return_value=checked):
+                        page = store.art("list", "--project", "search", "--general", "--all-versions",
+                                         "--limit", 1, *(("--after", cursor) if cursor else ()))
+                    self.assertEqual([r["matched_version_uri"] for r in page["rows"]], [expected["version_uri"]])
+                    self.assertEqual(page["rows"][0]["latest_version_uri"], latest["version_uri"])
+                    cursor = page["next_after"]
+                    self.assertEqual(bool(cursor), has_more)

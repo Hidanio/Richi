@@ -8,9 +8,10 @@ from .errors import ArtifactError
 
 
 def folded(value):
-    # Ignore discretionary hyphenation and script join controls in search keys.
+    # Line-break and script joining controls can occur inside a word.
     # U+200B ZERO WIDTH SPACE and visible hyphens still separate words.
-    value = value.replace("\u00ad", "").replace("\u200c", "").replace("\u200d", "")
+    value = value.replace("\u00ad", "").replace("\u2060", "")
+    value = value.replace("\u200c", "").replace("\u200d", "")
     return unicodedata.normalize("NFKC", value).casefold().replace("ё", "е")
 
 

@@ -17,8 +17,10 @@ class ArtifactCatalogViews(unittest.TestCase):
 
     def test_used_material_stays_general_and_each_folder_opens_its_matching_version(self):
         store = self.store
+        original_metrics = store.metrics.read_bytes()
         first = self.create("guide")
         store.art("link", first["version_uri"], "--project", "search", "--task", "task:compare", "--role", "used")
+        store.metrics.write_bytes(b'{"p95_ms":12}\n')
         second = store.art("put", store.metrics, "--id", "guide", "--project", "search", "--task", "task:compare",
                            "--base", first["version_uid"], "--request-id", "second")
         store.art("link", second["version_uri"], "--project", "search", "--task", "task:compare", "--role", "used")
@@ -30,6 +32,14 @@ class ArtifactCatalogViews(unittest.TestCase):
         self.assertEqual(general[0]["matched_version_uri"], first["version_uri"])
         self.assertEqual(general[0]["latest_version_uri"], second["version_uri"])
         self.assertEqual(store.art("list", "--project", "search")["rows"][0]["version"], 2)
+
+        hit, = store.art("suggest", "metr", "--project", "search", "--general")["suggestions"]
+        self.assertEqual(hit["matched_version_uri"], first["version_uri"])
+        self.assertEqual(hit["latest_version_uri"], second["version_uri"])
+        self.assertEqual(hit["file_uri"], first["files"][0]["uri"])
+        exported = store.root / "picked-metrics.json"
+        store.art("export", hit["file_uri"], exported)
+        self.assertEqual(exported.read_bytes(), original_metrics)
 
         flags = ("--project", "search", "--task", "task:compare")
         rows = store.art("list", *flags, "--all-versions")["rows"]
@@ -56,6 +66,16 @@ class ArtifactCatalogViews(unittest.TestCase):
             rows = store.art("list", "--task", "task:audit")["rows"]
             self.assertEqual([(r["project_id"], r["roles"]) for r in rows], [(expected, ["used"])])
             self.assertEqual(rows[0].get("external_project", False), expected == "other")
+
+        command = ("show", first["version_uri"], "--section", "tasks")
+        expected = [dict(project_id=project, task_id="task:audit", role="used") for project in ("other", "search")]
+        self.assertEqual(store.art(*command)["tasks"], expected)
+        page = store.art(*command, "--limit", 1)
+        self.assertEqual(page["tasks"], expected[:1])
+        self.assertTrue(page["next_after"])
+        following = store.art(*command, "--limit", 1, "--after", page["next_after"])
+        self.assertEqual(following["tasks"], expected[1:])
+        self.assertIsNone(following["next_after"])
 
     def test_role_filter_reports_all_task_roles_in_the_matching_projects(self):
         store = self.store
@@ -119,6 +139,8 @@ class ArtifactCatalogViews(unittest.TestCase):
             (("--tag", "trial"), 0, 0),
             (("--type", "note"), 2, 3),
             (("--id", "notes"), 1, 1),
+            (("--id", "notes", "--project", "other"), 0, 0),
+            (("--id", "notes", "--project", "other", "--general"), 0, 0),
         ]
         for flags, cards, versions in cases:
             for mode, unit, expected in (((), "cards", cards), (("--all-versions",), "versions", versions)):
