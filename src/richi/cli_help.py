@@ -31,7 +31,7 @@ GROUPS = (
     ("find knowledge", ("recall", "brief", "discover", "fetch", "search", "context")),
     ("read and write records", ("entry", "entity", "edge", "relation", "tracker")),
     ("explore and analyze", ("map", "graph", "tools", "query", "punisher")),
-    ("code evidence (Git)", ("sources",)),
+    ("files and code evidence", ("artifact", "sources")),
     ("projects, workspaces and chats", ("project", "workspace", "use", "chat", "rules", "skill-sources")),
     ("configuration and updates", ("config", "update")),
     ("maintenance", ("check", "backup", "storage", "search-index", "semantic-index", "migrate")),
@@ -245,6 +245,17 @@ CHANGE_RECORD = """
 # Longer pages for runtime commands, keyed by command path. The one-line
 # summary is the `help=` of the declaration and heads every page.
 DETAILS = {
+    "artifact": dict(guide="ARTIFACTS.md", see=("artifact put","artifact show","artifact backup")),
+    "artifact put": dict(examples=(("", "richi artifact put ./report.md --id demo --base 0 --type report --title Report --project service-example --request-id trial1"),), guide="ARTIFACTS.md"),
+    "artifact receipt": dict(examples=(("", "richi artifact receipt trial1"),), guide="ARTIFACTS.md"),
+    "artifact link": dict(examples=(("", "richi artifact link demo --project service-example"),), guide="ARTIFACTS.md"),
+    "artifact list": dict(examples=(("", "richi artifact list --project service-example"),), guide="ARTIFACTS.md"),
+    "artifact show": dict(examples=(("", "richi artifact show richi://artifact/a22c0000-0000-4000-8000-000000000001/demo/versions/47b83ce9-b808-4b31-adce-a88e299da2e2 --section files"),), guide="ARTIFACTS.md"),
+    "artifact cat": dict(examples=(("", "richi artifact cat richi://artifact/a22c0000-0000-4000-8000-000000000001/demo/versions/47b83ce9-b808-4b31-adce-a88e299da2e2/report.md"),), guide="ARTIFACTS.md"),
+    "artifact verify": dict(examples=(("", "richi artifact verify richi://artifact/a22c0000-0000-4000-8000-000000000001/demo/versions/47b83ce9-b808-4b31-adce-a88e299da2e2"),), guide="ARTIFACTS.md"),
+    "artifact export": dict(examples=(("", "richi artifact export richi://artifact/a22c0000-0000-4000-8000-000000000001/demo/versions/47b83ce9-b808-4b31-adce-a88e299da2e2/report.md ./report-copy.md"),), guide="ARTIFACTS.md"),
+    "artifact backup": dict(examples=(("", "richi artifact backup --output ./richi-bundle"),), guide="ARTIFACTS.md"),
+    "artifact restore": dict(examples=(("", "richi artifact restore ./richi-bundle"),), guide="ARTIFACTS.md"),
     "init": dict(about="""
         Creates the SQLite database with the current schema and full-text search
         when SQLite provides it. Running it again only reports the existing store.
@@ -358,7 +369,7 @@ DETAILS = {
 
         Fields: id, kind, title, summary, sources, knowledge_state, verified_at,
         tags, aliases. Confirmed entities need at least one source; tool entities
-        need schema 3 or later.""",
+        need schema 3 or later. Artifact entities are created by artifact put in schema 6.""",
         examples=(("", "richi entity put --json entity.json"),)),
     "entity get": dict(examples=(("", "richi entity get concept:connection-pool --history"),)),
     "edge": dict(about="""
@@ -785,13 +796,15 @@ DETAILS = {
         copy's integrity. Without --output the copy goes to backups/ next to the
         database with a UTC timestamp; existing files are never overwritten, and a
         destination with leftover -wal, -shm or -journal files beside it is refused.
-        Captured Git artifacts in artifacts/git/ are not included: copy them
-        separately.""",
+        This copy contains SQLite only. To recover published files and referenced
+        Git snapshots, use richi artifact backup. Save the workspace config and
+        its independent registration in artifact-stores.json separately.
+        Preserve unreferenced Git snapshots in artifacts/git/ separately.""",
         examples=(("", "richi backup"), ("", "richi backup --output /path/to/memory-backup.sqlite3"),
                   ("Check the copy", "richi -w default --db '/path/to/memory-backup.sqlite3' check"),
                   ("Put a copy back at a cleared database path",
                    "richi --config '/path/to/config.json' --db '/path/to/memory-backup.sqlite3' backup --output '/path/to/memory.sqlite3'")),
-        see=("check", "migrate")),
+        see=("artifact backup", "artifact restore", "check", "migrate")),
     "storage": dict(about="""
         stats is read-only. optimize shows a plan; with --apply it makes a verified
         backup first and then maintains indexes for the whole workspace.""",

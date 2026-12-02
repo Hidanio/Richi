@@ -315,7 +315,7 @@ def _git_response(database, options):
     from . import git_sources
     from . import memory
 
-    conn = memory.connect(Path(database).resolve(), readonly=True)
+    conn = memory.connect_workspace(Path(database).resolve(), readonly=True)
     try:
         with memory.transaction(conn, write=False):
             try:
@@ -537,7 +537,7 @@ def _rules_list_worker(database, workspace):
     from . import memory
 
     try:
-        with closing(memory.connect(Path(database), readonly=True)) as conn, memory.transaction(conn, write=False):
+        with closing(memory.connect_workspace(Path(database), readonly=True)) as conn, memory.transaction(conn, write=False):
             memory.backend(conn)
             payload = rules.listing(conn, memory, workspace, fields=rules.KNOWN)
     except (OSError, sqlite3.Error, memory.MemoryError) as exc:
@@ -551,7 +551,7 @@ def _index_status_worker(database):
     """Read both optional indexes from one snapshot of the map's store."""
     from . import memory, search_index, semantic_index
 
-    with closing(memory.connect(Path(database), readonly=True)) as conn, memory.transaction(conn, write=False):
+    with closing(memory.connect_workspace(Path(database), readonly=True)) as conn, memory.transaction(conn, write=False):
         memory.backend(conn)
         report = {"search": search_index.status(conn), "semantic": semantic_index.status(conn)}
     print(json.dumps(report))
@@ -1083,7 +1083,7 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
                 if action in {"claim", "release", "finish", "requeue"}:
                     params["actor"] = "human:local"
             try:
-                with closing(memory.connect(database, readonly=reading)) as conn, memory.transaction(conn, write=not reading):
+                with closing(memory.connect_workspace(database, readonly=reading)) as conn, memory.transaction(conn, write=not reading):
                     memory.backend(conn)
                     if reading:
                         if (project_page or card) and conn.execute("PRAGMA user_version").fetchone()[0] < 2:
@@ -1105,7 +1105,7 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
                             # Read the exact canonical card even when a graph export would hide the node.
                             payload = {"card": record, "memberships": []}
                             schema = conn.execute("PRAGMA user_version").fetchone()[0]
-                            if record["node_type"] == "entry" and schema >= 4:
+                            if record["node_type"] == "entry" and schema >= 4 and not graph.is_artifact_draft(conn):
                                 membership = conn.execute(
                                     "SELECT entry_id AS id, project_id, role, state, source_ref, task_id FROM tracker_items "
                                     "WHERE entry_id = ? AND (? IS NULL OR project_id = ?) ORDER BY project_id",
@@ -1285,13 +1285,15 @@ def source_fingerprint(package=None):
     return digest.digest()
 
 
-def database_schema(database):
+def database_schema(database, *, starting=False):
     """The store's schema, read the same read-only way as at startup; None if unknown."""
     from . import memory
     try:
-        with closing(memory.connect(Path(database), readonly=True, timeout=5)) as conn:
+        with closing(memory.connect_workspace(Path(database), readonly=True, timeout=5)) as conn:
             return conn.execute("PRAGMA user_version").fetchone()[0]
-    except (sqlite3.Error, MemoryError):
+    except (sqlite3.Error, MemoryError) as exc:
+        if starting and getattr(exc, "code", None) == "workspace_mismatch":
+            raise
         return None
 
 
@@ -1481,12 +1483,24 @@ def _main(argv=None):
         settings = resolve_settings(db=args.db, config_file=args.config, port=args.port)
     except ConfigError as exc:
         parser.error(str(exc))
+    from . import artifact_workspace
+
+    try:
+        settings = artifact_workspace.canonical_settings(settings)
+        with artifact_workspace.operation_lock(settings):
+            artifact_workspace.check_pending(settings)
+            return _serve_selected(settings, args, parser)
+    except artifact_workspace.ArtifactError as exc:
+        parser.error(str(exc))
+
+
+def _serve_selected(settings, args, parser):
     database, args.port = settings.database, settings.port
     if not database.is_file():
         parser.error("Database does not exist: " + str(database))
     if not 1 <= args.port <= 65535:
         parser.error("Port must be 1–65535")
-    schema = database_schema(database)
+    schema = database_schema(database, starting=True)
     if schema is None:
         parser.error("Cannot read the database: " + str(database))
     if schema == 1 or schema not in SUPPORTED_VERSIONS:

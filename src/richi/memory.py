@@ -18,6 +18,8 @@ from . import compact
 from . import measurements
 from .compact import bounded
 from . import output
+from . import projects
+from .errors import MemoryError, store_busy as _store_busy
 from . import revisions
 from . import decision_cards
 
@@ -26,7 +28,7 @@ from . import decision_cards
 # Release contract (docs/RELEASING.md): SCHEMA stays a top-level int literal,
 # because bootstrap parses it for generations installed by 1.0.1, and support
 # is every schema from 1 to SCHEMA.
-SCHEMA = 5
+SCHEMA = 6
 SUPPORTED_VERSIONS = set(range(1, SCHEMA + 1))
 # Frozen at 2. Updaters up to 1.0.1 read memory.VERSION in a release's
 # self-check as its map wire schema and refuse the update unless it equals 2,
@@ -64,13 +66,6 @@ CREATE TRIGGER entries_fts_update AFTER UPDATE ON entries BEGIN
 END
 ;
 """
-
-
-class MemoryError(Exception):
-    """An error reported as {"error": message, "code": code}; an error with
-    more fields keeps the whole JSON payload in details, as the launcher's
-    errors do."""
-    code = None
 
 
 class NotFoundError(MemoryError):
@@ -299,6 +294,19 @@ def _first_read(conn, path, timeout):
             raise
 
 
+def connect_workspace(path, **options):
+    """Validate the identity on the same connection that will serve the command or map request."""
+    from .artifact_workspace import check_registered_database
+
+    conn = connect(path, **options)
+    try:
+        check_registered_database(path, conn)
+    except BaseException:
+        conn.close()
+        raise
+    return conn
+
+
 def _created_wal_files(conn, path, timeout):
     """True once a read-write connection made the WAL files and conn read the store."""
     try:
@@ -314,8 +322,7 @@ def _created_wal_files(conn, path, timeout):
 
 
 def require_tracker_v4(conn):
-    # Two development branches issued schema 4. Only the tracker layout can
-    # continue on this branch. Preparing this query reads no application rows.
+    # Preparing the public tracker layout probe reads no application rows.
     try:
         conn.execute("""SELECT i.project_id, i.entry_id, i.role, i.state, i.task_id, i.source_ref,
                         l.edge_id, r.seq, r.request_id, r.project_id, r.todo_id, r.task_id,
@@ -324,15 +331,14 @@ def require_tracker_v4(conn):
     except sqlite3.OperationalError as exc:
         if "no such table" not in str(exc) and "no such column" not in str(exc):
             raise
-        raise MemoryError("Unrecognized schema 4 layout. Use the Richi runtime that created this store. "
-                          "This version upgrades the project tracker layout only.") from exc
+        raise MemoryError("Unrecognized schema 4 layout. Use the Richi runtime that created this store.") from exc
 
 
 def backend(conn):
     version = conn.execute("PRAGMA user_version").fetchone()[0]
     if version not in SUPPORTED_VERSIONS:
         raise MemoryError("Unsupported schema version {}; this CLI supports schemas 1 through {}. No migration was attempted.".format(version, SCHEMA))
-    if version == 4:
+    if version == 4 and not graph.is_artifact_draft(conn):
         require_tracker_v4(conn)
     row = conn.execute("SELECT value FROM metadata WHERE 1=1 AND key = 'search_backend'").fetchone()
     if row is None or row[0] not in {"fts5", "scan"}:
@@ -340,10 +346,10 @@ def backend(conn):
     return row[0]
 
 
-def initialize(conn, path):
-    # Validate before changing even the journal mode of an existing database.
+def check_initializable(conn):
+    """Refuse incompatible stores before reserving an identity or changing the journal mode."""
     version = conn.execute("PRAGMA user_version").fetchone()[0]
-    if version == 4:
+    if version == 4 and not graph.is_artifact_draft(conn):
         require_tracker_v4(conn)
     if 0 < version < SCHEMA:
         raise MemoryError("Existing schema {} requires an explicit migrate command, which backs up the store first".format(version))
@@ -354,6 +360,10 @@ def initialize(conn, path):
         raise MemoryError("Refusing to initialize a nonempty database with an unknown schema")
     if version == SCHEMA:
         backend(conn)
+
+
+def initialize(conn, path, store_uuid=None):
+    check_initializable(conn)
     conn.execute("PRAGMA journal_mode = WAL")
     with transaction(conn):
         version = conn.execute("PRAGMA user_version").fetchone()[0]
@@ -369,6 +379,8 @@ def initialize(conn, path):
         execute_script(conn, (BASE / "tracker_schema.sql").read_text(encoding="utf-8"))
         execute_script(conn, (BASE / "board_schema.sql").read_text(encoding="utf-8"))
         graph.index_tracker_sources(conn)
+        from .artifact_workspace import install_schema
+        install_schema(conn, sys.modules[__name__], store_uuid)
         measurements.index_inline_sources(conn)
         conn.execute("SAVEPOINT optional_fts")
         try:
@@ -478,7 +490,7 @@ def _retain_tracker_context(conn, old, record):
     if not old or (old["kind"] == record["kind"] and old["sources"] == record["sources"] and
                    set(old["project_ids"]).issubset(record["project_ids"])):
         return
-    if conn.execute("PRAGMA user_version").fetchone()[0] < 4:
+    if conn.execute("PRAGMA user_version").fetchone()[0] < 4 or graph.is_artifact_draft(conn):
         return
     references = {source["reference"] for source in record["sources"]}
     for item in conn.execute("SELECT project_id, source_ref FROM tracker_items WHERE entry_id = ?", (record["id"],)):
@@ -488,7 +500,7 @@ def _retain_tracker_context(conn, old, record):
             raise MemoryError("A tracker item must retain its original source: " + item["source_ref"])
 
 
-def entry_put(conn, obj):
+def entry_put(conn, obj, settings=None):
     allowed = set(ENTRY_FIELDS) - {"created_at", "updated_at"} | {"project_ids", "event_id", "expected_updated_at", "decision_card"}
     fields(obj, allowed)
     record = {"id": identifier(obj.get("id")), "kind": enum(obj.get("kind"), "kind", KINDS),
@@ -522,6 +534,8 @@ def entry_put(conn, obj):
     for project_id in record["project_ids"]:
         require_project(conn, project_id)
     old = entry_record(conn, record["id"])
+    from .artifacts import validate_sources
+    validate_sources(conn, record["sources"], old, settings)
     comparable = {k: v for k, v in old.items() if k not in {"created_at", "updated_at"}} if old else None
     status = "created" if old is None else "unchanged" if comparable == record else "updated"
     if status != "unchanged" and "expected_updated_at" in obj:
@@ -987,6 +1001,18 @@ def check_global_options(args):
             raise usage(message, "richi help " + " ".join(path))
 
 
+@contextmanager
+def database_guard(path):
+    """Yield the SQLite path whose operation lock and WAL belong to this reader."""
+    from types import SimpleNamespace
+    from .artifact_workspace import canonical_database, check_pending, operation_lock
+
+    settings = SimpleNamespace(database=canonical_database(Path(path).resolve()))
+    with operation_lock(settings):
+        check_pending(settings)
+        yield settings.database
+
+
 def run(args, cli=None):
     """Run a parsed knowledge command; cli is the parser tree that parsed it."""
     if args.command == "capabilities":
@@ -1003,8 +1029,47 @@ def run(args, cli=None):
     from richi_launcher.config import resolve_settings
     settings = resolve_settings(db=args.db, config_file=getattr(args, "config", None),
                                 workspace=getattr(args, "workspace", None))
+    from . import artifact_workspace
+
+    if args.command == "artifact":
+        return _run_artifact(settings, args)
+    settings = artifact_workspace.canonical_settings(settings)
+    provisioning = args.command in {"init", "migrate"}
+    with artifact_workspace.operation_lock(settings, exclusive=provisioning, create=provisioning) as held_guards:
+        artifact_workspace.check_pending(settings)
+        return _run_store(args, cli, settings, held_guards)
+
+
+def _run_artifact(settings, args):
+    from . import artifact_commands, artifact_workspace as workspace
+
+    restoring = args.action == "restore"
+    try:
+        settings = workspace.canonical_settings(settings)
+        if restoring:
+            workspace.registration(settings)
+        with workspace.operation_lock(settings, exclusive=restoring, create=restoring):
+            return artifact_commands.run(settings, args, sys.modules[__name__])
+    except workspace.ArtifactError as exc:
+        if args.action == "verify" and exc.code in {"busy", "io_error"}:
+            exc.details["complete"] = False
+        raise
+    except (OSError, sqlite3.Error) as exc:
+        code = "busy" if _store_busy(exc) else "io_error"
+        details = {"complete": False} if args.action == "verify" else {}
+        raise workspace.ArtifactError(code, str(exc), **details) from exc
+
+
+def _run_store(args, cli, settings, held_guards):
+    from . import artifact_workspace, rules
     database = settings.database
     new_file = not database.exists()
+    if args.command == "init" and new_file:
+        _, registered = artifact_workspace.entry(settings, artifact_workspace.registry())
+        if registered:
+            raise artifact_workspace.ArtifactError(
+                "restore_conflict", "The registered database is missing; restore its artifact bundle"
+            )
     source_attach = args.command == "sources" and getattr(args, "action", None) == "attach"
     adding_project = args.command == "project" and args.action == "add"
     scanning = args.command == "project" and args.action == "scan"
@@ -1019,15 +1084,18 @@ def run(args, cli=None):
     writing_tracker = args.command == "tracker" and args.action not in {"list", "history"}
     project_path = getattr(args, "project_path", None)
     writing = args.command in {"init", "migrate"} or getattr(args, "action", None) in {"put", "upsert"} or source_attach or adding_project or applying_scan or storage_apply or building_index or writing_rules or semantic_write
-    conn = connect(database, create=args.command == "init", readonly=not (writing or writing_tracker))
+    # Provisioning performs its own registration check and recovers interrupted legacy migrations.
+    open_store = connect if args.command in {"init", "migrate"} else connect_workspace
+    conn = open_store(database, create=args.command == "init", readonly=not (writing or writing_tracker))
     try:
         if args.command == "init":
             if new_file:
                 os.chmod(database, 0o600)
-            return initialize(conn, database)
+            with artifact_workspace.initialization_lock(settings, held_guards):
+                return artifact_workspace.provision(settings, conn, "init", sys.modules[__name__])
         search_backend = backend(conn)
         if args.command == "migrate":
-            return graph.migrate(conn, database, sys.modules[__name__])
+            return artifact_workspace.provision(settings, conn, "migrate", sys.modules[__name__])
         if args.command == "backup":
             return backup(conn, database, args.output)
         if args.command == "storage":
@@ -1037,6 +1105,9 @@ def run(args, cli=None):
                 with transaction(conn, write=False):
                     ensure_project_context(conn, project_path)
             args.storage_workspace = settings.workspace
+            if getattr(args, "files", False) and graph.has_artifacts(conn):
+                registration = artifact_workspace.registration(settings, conn)
+                args.artifact_root = artifact_workspace.store_root(registration)
             return storage.run(conn, args, sys.modules[__name__], database)
         if args.command == "semantic-index":
             # Manages its own transactions: embeddings are computed without holding a write lock.
@@ -1109,12 +1180,14 @@ def run(args, cli=None):
             if args.command in {"entity", "edge", "graph"}:
                 graph.require_v2(conn, sys.modules[__name__])
                 if writing:
-                    return {"results": [graph.put(conn, item, args.command, sys.modules[__name__]) for item in items]}
+                    return {"results": [graph.put(conn, item, args.command, sys.modules[__name__], settings=settings) for item in items]}
                 if args.command == "graph":
-                    return graph.export(conn, args, sys.modules[__name__])
+                    return graph.export(conn, args, sys.modules[__name__], checked_project=checked_project)
                 return graph.get(conn, args.command, args.id, sys.modules[__name__], history=getattr(args, "history", False))
             if writing:
-                put = {"project": project_put, "entry": entry_put, "relation": relation_put}[args.command]
+                if args.command == "entry":
+                    return {"results": [entry_put(conn, item, settings) for item in items]}
+                put = {"project": project_put, "relation": relation_put}[args.command]
                 return {"results": [put(conn, item) for item in items]}
             if args.command == "project":
                 return {"projects": [dict(row) for row in conn.execute("SELECT * FROM projects ORDER BY id")]}
@@ -1151,21 +1224,6 @@ def run(args, cli=None):
         raise MemoryError("Unknown command")
     finally:
         conn.close()
-
-
-def _store_busy(exc):
-    """Whether SQLite gave up waiting for a lock that another connection holds."""
-    while isinstance(exc, MemoryError) and exc.__cause__ is not None:
-        exc = exc.__cause__
-    if not isinstance(exc, sqlite3.OperationalError):
-        return False
-    code = getattr(exc, "sqlite_errorcode", None)
-    if code is not None:
-        # The primary result code SQLITE_BUSY (5), with its extended codes. SQLITE_LOCKED (6) is a
-        # conflict inside one connection, which trying again does not end.
-        return (code & 0xFF) == 5
-    # Python reports the code only from 3.11; this is SQLite's text for SQLITE_BUSY.
-    return str(exc) == "database is locked"
 
 
 def main(argv=None):

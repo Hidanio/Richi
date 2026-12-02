@@ -214,6 +214,7 @@ only when its specific operation or contract is needed.
 | Health, diagnostic counters, source snapshots/checks | [DIAGNOSTICS.md](references/DIAGNOSTICS.md) |
 | Measure storage growth or explicitly maintain indexes | [STORAGE.md](references/STORAGE.md) |
 | Retrieval regression/quality evaluation | [EVALUATION.md](references/EVALUATION.md) |
+| Versioned files, manifests, exact inputs and verified workspace backup | [ARTIFACTS.md](references/ARTIFACTS.md) |
 | Project/relation writes, backups, map or broader CLI | [CLI.md](references/CLI.md) |
 
 Keep databases, backups and captured Git artifacts outside source checkouts.

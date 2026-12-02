@@ -26,7 +26,7 @@ import richi_bootstrap
 import richi_launcher
 from richi_launcher import maps
 
-from cli_environment import cli_environment, free_port, stop_test_map
+from cli_environment import cli_environment, free_port, isolate_cli, stop_test_map
 
 
 def alive(pid):
@@ -954,6 +954,7 @@ class RestartSequenceTests(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory(prefix="richi-map-restart-")
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name).resolve()
+        isolate_cli(self, self.root)
         self.database = self.root / "memory.sqlite3"
         self.config = self.root / "config.json"
         self.config.write_text("{}", encoding="utf-8")

@@ -26,8 +26,7 @@ NOTICE = ("Git checks compare captured bytes with the selected local revision. "
           "does not establish dependency or production freshness. No verified_at fields were updated.")
 
 
-def _artifacts(database):
-    return Path(database).expanduser().resolve().parent / "artifacts" / "git"
+_artifacts = git_evidence.snapshot_directory
 
 
 def _bound(value, maximum=16000):

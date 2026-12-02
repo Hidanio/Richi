@@ -19,6 +19,10 @@ import subprocess
 import time
 
 
+def snapshot_directory(database):
+    return Path(database).expanduser().resolve().parent / "artifacts" / "git"
+
+
 MAX_FILE_BYTES = 8 * 1024 * 1024
 MAX_GIT_OUTPUT = MAX_FILE_BYTES + 65536
 MAX_DIFF_BYTES = 1024 * 1024
@@ -31,6 +35,10 @@ NOTICE = ("Content and ancestry describe local code evidence only. Changed code 
 
 
 class GitEvidenceError(ValueError):
+    pass
+
+
+class GitTimeoutError(GitEvidenceError):
     pass
 
 
@@ -111,7 +119,7 @@ def _git(cwd, args, *, allowed=(0,), maximum=MAX_GIT_OUTPUT):
     if outer is not None:
         deadline = min(deadline, outer)
     if time.monotonic() >= deadline:
-        raise GitEvidenceError("Local Git operation exceeded the time limit")
+        raise GitTimeoutError("Local Git operation exceeded the time limit")
     # Inherited GIT_DIR/config/alternate object settings must not redirect reads.
     env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
     env.update({"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull,
@@ -136,7 +144,7 @@ def _git(cwd, args, *, allowed=(0,), maximum=MAX_GIT_OUTPUT):
         while selector.get_map():
             remaining = deadline - time.monotonic()
             if remaining <= 0:
-                raise GitEvidenceError("Local Git operation exceeded the time limit")
+                raise GitTimeoutError("Local Git operation exceeded the time limit")
             for key, _ in selector.select(min(remaining, 0.2)):
                 data = os.read(key.fileobj.fileno(), 65536)
                 if not data:
@@ -148,7 +156,7 @@ def _git(cwd, args, *, allowed=(0,), maximum=MAX_GIT_OUTPUT):
                 chunks[key.data].append(data)
         remaining = deadline - time.monotonic()
         if remaining <= 0:
-            raise GitEvidenceError("Local Git operation exceeded the time limit")
+            raise GitTimeoutError("Local Git operation exceeded the time limit")
         process.wait(timeout=remaining)
     except BaseException as exc:
         if process.poll() is None:
@@ -158,7 +166,7 @@ def _git(cwd, args, *, allowed=(0,), maximum=MAX_GIT_OUTPUT):
                 pass
         process.wait()
         if isinstance(exc, subprocess.TimeoutExpired):
-            raise GitEvidenceError("Local Git operation exceeded the time limit") from exc
+            raise GitTimeoutError("Local Git operation exceeded the time limit") from exc
         raise
     finally:
         selector.close()
@@ -189,6 +197,20 @@ def _resolve(root, revision):
     return commit
 
 
+def local_common_dir(path):
+    """The shared object store for a checkout whose objects are available locally."""
+    output, _ = _git(path, ["rev-parse", "--is-inside-work-tree", "--git-common-dir"], maximum=16384)
+    inside, _, name = output.partition(b"\n")
+    if inside != b"true" or not name.endswith(b"\n"):
+        raise GitEvidenceError("Expected a non-bare Git checkout")
+    common = (Path(path) / _decode(name[:-1])).resolve()
+    partial, _ = _git(path, ["config", "--get-regexp", r"^(extensions\.partialclone|remote\..*\.promisor)$"],
+                      allowed=(0, 1), maximum=65536)
+    if partial or any((common / "objects" / "pack").glob("*.promisor")):
+        raise GitEvidenceError("Partial/promisor repositories are not supported: local reads must never fetch")
+    return common
+
+
 def identify(repo):
     """Resolve a non-bare checkout and its shared identity without remote access."""
     path = Path(repo).expanduser().resolve()
@@ -196,12 +218,7 @@ def identify(repo):
         raise GitEvidenceError("Repository directory is unavailable")
     root = Path(_decode(_git(path, ["rev-parse", "--show-toplevel"], maximum=16384)[0]).strip()).resolve()
     git_dir = Path(_decode(_git(root, ["rev-parse", "--absolute-git-dir"], maximum=16384)[0]).strip()).resolve()
-    common = Path(_decode(_git(root, ["rev-parse", "--git-common-dir"], maximum=16384)[0]).strip())
-    common = (root / common).resolve() if not common.is_absolute() else common.resolve()
-    partial, _ = _git(root, ["config", "--get-regexp", r"^(extensions\.partialclone|remote\..*\.promisor)$"],
-                      allowed=(0, 1), maximum=65536)
-    if partial or any((common / "objects" / "pack").glob("*.promisor")):
-        raise GitEvidenceError("Partial/promisor repositories are not supported: local reads must never fetch")
+    common = local_common_dir(root)
     shallow = _git(root, ["rev-parse", "--is-shallow-repository"], maximum=8192)[0].strip() == b"true"
     try:
         head = _resolve(root, "HEAD")

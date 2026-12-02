@@ -26,6 +26,7 @@ def _edge(conn, link, api):
     if link["origin"] == "entry_project":
         value = dict(link)
         native = value.pop("native_id")
+        value.pop("project_id",None)
         value.update(provenance={"table": "entry_projects", "record_id": native},
                      sources_ref=link["from_ref"], source_mode="entry_record",
                      description_excerpt="Record is linked to this project; this does not imply a specific impact.",
@@ -39,7 +40,14 @@ def _edge(conn, link, api):
                   sources=compact.source_headers(sources), source_count=len(sources), sources_omitted=max(0, len(sources) - 2))
     if partial:
         record["excerpt_note"] = compact.EXCERPT_NOTE
-    if link["origin"] == "explicit":
+    if link["origin"] in {"artifact_project", "artifact_task"}:
+        task = link["origin"] == "artifact_task"
+        entity = link["to_ref"] if task else link["from_ref"]
+        args = ["artifact", "list", "--id=" + entity[len("entity:artifact:"):], "--project=" + link["project_id"]]
+        if task:
+            args.extend(["--task=" + link["from_ref"][6:], "--role", link["kind"].split("_")[0], "--all-versions"])
+        record["read_more"] = {"args": args}
+    elif link["origin"] == "explicit":
         record["read_more"] = {"command": "edge get", "id": link["native_id"]}
     else:
         # Context returns every project relation, including hypotheses and (with
@@ -50,22 +58,6 @@ def _edge(conn, link, api):
             "args": ["context", "--project=" + project_id, "--limit", "1", "--include-superseded"],
             "select": {"collection": "relations", "id": link["native_id"]}}
     return record
-
-
-def _links(conn, selected, states):
-    selected_set, result, seen = set(selected), [], set()
-    # Keep the established export ordering and cap before loading edge payloads.
-    for origin in ("entry_project", "project_relation", "explicit"):
-        for start in selected:
-            rows = conn.execute("SELECT * FROM graph_links WHERE from_ref = ? AND origin = ? ORDER BY id", (start, origin))
-            for row in rows:
-                if row["to_ref"] not in selected_set or row["knowledge_state"] not in states or row["id"] in seen:
-                    continue
-                if len(result) == graph.MAX_EDGES:
-                    return result, True
-                seen.add(row["id"])
-                result.append(dict(row))
-    return result, False
 
 
 def _connected(root, selected, edges):
@@ -189,7 +181,7 @@ def _bound(response, maximum, tree_ids, selected_count, edge_count):
     return value
 
 
-def neighbors(conn, args, api):
+def neighbors(conn, args, api, *, project=None):
     maximum = getattr(args, "max_chars", None)
     maximum = 16000 if maximum is None else maximum
     if not 2000 <= maximum <= 100000:
@@ -199,8 +191,8 @@ def neighbors(conn, args, api):
     root = args.ref
     graph.require_node(conn, root, api)
     states = graph.allowed_states(args)
-    selected, nodes_truncated = graph.traverse(conn, root, states, args.depth, args.limit)
-    links, edges_truncated = _links(conn, selected, states)
+    selected, nodes_truncated = graph.traverse(conn, root, states, args.depth, args.limit, project)
+    links, edges_truncated = graph.selected_links(conn, selected, states, project)
     connected, tree_ids = _connected(root, selected, links)
     retained = set(connected)
     retained_links = [link for link in links if link["from_ref"] in retained and link["to_ref"] in retained]

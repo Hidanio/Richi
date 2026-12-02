@@ -1,5 +1,5 @@
 <a id="граф-знаний-схема-2"></a>
-# Knowledge graph, schemas 2 through 5
+# Knowledge graph, schemas 2 through 6
 
 English | [Русский](GRAPH.ru.md)
 
@@ -24,6 +24,19 @@ edges from referring to missing nodes.
 <a id="переход-с-версии-1"></a>
 ## Migrating an existing store
 
+The public SQL view `graph_links` keeps its seven columns when a released store migrates.
+If you customized the view, migration checks its result columns in order
+(`id`, `native_id`, `from_ref`, `to_ref`, `kind`, `knowledge_state`, `origin`).
+A mismatch rolls back the migration and keeps the backup. Put extra columns or a
+different column order in a separately named view before retrying.
+Richi also checks that the migrated schema can be read with the SQLite settings used
+for artifact backups. If SQLite rejects an FTS5 `MATCH` filter inside `graph_links`,
+keep that filter in a separate reporting query and retry the migration.
+For the project of a projected artifact link, read `project_id` from `artifact_projected_links`.
+Earlier artifact development stores retain the extra `project_id` column they exposed in `graph_links`.
+A restored pre-artifact backup supports the commands of its original schema before the next migration.
+Stores with an artifact catalog require their registered UUID at a registered path.
+
 An installation on 1.0.1 first updates with `richi update apply`. Then, from any
 working directory:
 
@@ -35,7 +48,7 @@ richi check
 `migrate` first writes a verified copy of the store to `backups/` beside the
 database, named after the schema the copy has (`memory-schema2-<time>.sqlite3`),
 and reports its path as `backup`. Without the copy it changes nothing. Then it
-migrates schemas 1–3 or the tracker’s schema 4 to schema 5 in one transaction. Existing tracker cards, links and receipts are preserved. The board starts empty. A different development layout with version 4 requires the runtime that created it.
+migrates schemas 1–5 to schema 6 in one transaction. It preserves tracker cards, links, receipts and board assignments. An earlier artifact development store on schema 4 also retains its registered workspace UUID and published versions.
 From schema 1 it adds the graph tables, indexes, triggers and references to
 existing projects/entries. From schema 2 it expands the entity-kind constraint
 to allow `tool`. IDs, payloads, history, graph links and existing search indexes
@@ -43,14 +56,21 @@ are preserved. Integrity and foreign keys are checked before and after the
 change. An error rolls back the transaction and names the retained copy.
 On an earlier schema 5 store, `migrate` backs up the store and adds the index for
 counting thoughts linked to a task. It preserves current board assignments and
-receipts. Once the index is present, the command returns `existing` without
+receipts. If an earlier development build created schema 6, run `richi migrate`
+to update the trigger that checks a version's manifest before publication.
+Once schema 6 is complete, the command returns `existing` without
 creating another backup. Run `richi check` to check integrity and foreign keys on the current schema.
 Unknown versions are rejected before any copy is made.
 
-The current runtime reads and writes schemas 1 through 5. Graph operations require
-schema 2 or later. Writing a `tool` requires schema 3 or later. New stores use schema 5.
+When migration has to rebuild `entities`, it recognizes the table definitions
+created by Richi. If the owner changed that definition, for example by adding a
+generated column or an inline constraint, migration stops and reports the path
+to the verified backup. The original table and its views remain usable.
+
+The current runtime reads and writes schemas 1 through 6. Graph operations require
+schema 2 or later. Writing a `tool` requires schema 3 or later. New stores use schema 6.
 Existing stores keep their schema across init, reads, dev mode and package updates.
-To rehearse a migration, make a separate copy with `richi backup`. In a regular
+To rehearse a migration of a pre-artifact store, make a separate copy with `richi backup`. For a registered artifact store, follow the [artifact recovery procedure](ARTIFACTS.md#recovery). In a regular
 terminal, target that copy by absolute path, for example
 `richi -w default --db /tmp/demo-copy.sqlite3 migrate`. A bound agent chat
 rejects direct storage overrides such as `--db` with `chat_storage_override`.

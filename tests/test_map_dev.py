@@ -19,7 +19,7 @@ import richi_launcher
 from richi_launcher.config import ConfigError
 from richi_launcher.runtime import current_runtime, describe_runtime
 
-from cli_environment import SCRUBBED_AGENT_VARS, free_port
+from cli_environment import cli_environment, free_port, isolate_cli
 
 
 class MapDevelopmentTests(unittest.TestCase):
@@ -62,6 +62,7 @@ class MapDevelopmentTests(unittest.TestCase):
     def test_current_dev_preflight_works_with_an_older_launcher_and_checks_the_store(self):
         with tempfile.TemporaryDirectory(prefix="richi-map-dev-preflight-") as temporary:
             root = Path(temporary)
+            isolate_cli(self, root)
             _installed, checkout, package = self.copied_installation(root)
             target = describe_runtime(package, "dev", checkout)
             database = root / "store.sqlite3"
@@ -70,6 +71,11 @@ class MapDevelopmentTests(unittest.TestCase):
                 self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], memory.SCHEMA)
             with patch.object(map_preflight, "launcher_preflight", side_effect=ConfigError("Legacy schema check")) as legacy:
                 self.assertTrue(map_preflight.preflight(target, database))
+                from richi import artifact_workspace
+                from richi_launcher.config import resolve_settings
+                with artifact_workspace.operation_lock(resolve_settings(db=str(database)), exclusive=True, create=True):
+                    with self.assertRaisesRegex(ConfigError, "workspace is busy"):
+                        map_preflight.preflight(target, database)
                 with closing(memory.connect(database)) as conn:
                     conn.execute("PRAGMA user_version=99")
                 with self.assertRaisesRegex(ConfigError, "Unsupported schema version 99"):
@@ -86,6 +92,7 @@ class MapDevelopmentTests(unittest.TestCase):
     def test_graph_worker_uses_pinned_runtime_when_config_selects_another(self):
         with tempfile.TemporaryDirectory(prefix="richi-map-pinned-") as temporary:
             root = Path(temporary).resolve()
+            isolate_cli(self, root)
             _installed, checkout, package = self.copied_installation(root)
             graph_source = package / "graph.py"
             original = graph_source.read_text()
@@ -126,11 +133,7 @@ class MapDevelopmentTests(unittest.TestCase):
             with closing(memory.connect(database, create=True)) as connection, connection:
                 memory.initialize(connection, database)
             port = free_port()
-            environment = {key: value for key, value in os.environ.items()
-                           if not key.startswith("RICHI_")
-                           and key not in SCRUBBED_AGENT_VARS}
-            environment.update(HOME=str(root / "home"), XDG_CONFIG_HOME=str(root / "config"),
-                               XDG_DATA_HOME=str(root / "data"))
+            environment = cli_environment(root)
             command = self.isolated_command(installed) + ["--db", str(database), "map", "serve", "--port", str(port)]
             log_path = root / "server.log"
             with log_path.open("w") as log:
@@ -183,9 +186,7 @@ class MapDevelopmentTests(unittest.TestCase):
             with closing(memory.connect(database, create=True)) as connection, connection:
                 memory.initialize(connection, database)
             port = free_port()
-            environment = {key: value for key, value in os.environ.items()
-                           if not key.startswith("RICHI_")
-                           and key not in SCRUBBED_AGENT_VARS}
+            environment = cli_environment(root)
             bad_config = root / "broken.json"
             bad_config.write_text("not JSON")
             environment["RICHI_CONFIG"] = str(bad_config)

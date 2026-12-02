@@ -1,0 +1,427 @@
+"""Command boundary for the local artifact store."""
+
+from contextlib import closing, contextmanager, ExitStack
+import errno
+from itertools import islice
+import json
+import os
+from pathlib import Path
+import sqlite3
+
+from . import artifact_objects as objects, artifact_workspace as workspace, artifacts, output
+from .errors import ArtifactError, store_busy
+from .artifact_paths import intersects_managed
+from .artifact_format import destination_receipt
+from . import compact
+
+ACTIONS = {
+    "put": "Publish immutable files as a version of an artifact",
+    "receipt": "Read the committed result of a publication by its request key",
+    "link": "Associate a card with a project or a version with a task",
+    "list": "List artifact versions matching project and task metadata",
+    "show": "Read a manifest, history or exact file dependencies",
+    "cat": "Verify the whole file and show a bounded UTF-8 preview",
+    "export": "Write a verified file or tree to a new local path",
+    "verify": "Check the bytes and inventory of the selected scope",
+    "backup": "Save a consistent workspace database and its reachable objects",
+    "restore": "Restore a complete verified bundle to its registered workspace",
+}
+
+
+def add_commands(commands, limit, bounded):
+    menu = commands.add_parser(
+        "artifact", help="Store, retrieve and verify versioned workspace files"
+    ).add_subparsers(dest="action", required=True)
+    p = {k: menu.add_parser(k, help=v) for k, v in ACTIONS.items()}
+    put = p["put"]
+    put.add_argument("path", metavar="PATH", help="Input file, directory, or - for stdin")
+    put.add_argument("--name", help="Manifest path for stdin")
+    put.add_argument("--id", required=True, help="Stable artifact ID")
+    put.add_argument("--base", required=True, help="0 to create, otherwise the expected head UUID")
+    put.add_argument("--request-id", required=True, help="Idempotency key within this workspace")
+    put.add_argument("--title", help="Display title for a new artifact")
+    put.add_argument("--type", help="Type for a new artifact, such as report")
+    put.add_argument(
+        "--uses",
+        action="append",
+        default=[],
+        nargs=2,
+        metavar=("SOURCE_PATH", "TARGET_URI"),
+        help="Link a manifest file to an exact file URI (use ./-name for a leading hyphen)",
+    )
+    put.add_argument("--entry-path", help="Default file to open in this version")
+    put.add_argument("--repo-project", help="Repository project for the measured commit")
+    put.add_argument("--commit", help="Full commit ID of the measured code")
+    p["receipt"].add_argument("key", help="Publication request ID")
+    p["link"].add_argument("target", help="Artifact ID for project membership or version URI for a task")
+    for name in ("put", "link", "list"):
+        p[name].add_argument("--project", required=name == "link", help="Workspace project ID")
+        p[name].add_argument("--task", help="Task entry ID")
+    p["link"].add_argument("--role", choices=["used"], help="Record that the task used the exact version")
+    p["list"].add_argument("--role", choices=["produced", "used"], help="Filter task participation by role")
+    p["list"].add_argument("--type", help="Filter by artifact type")
+    p["list"].add_argument("--id", help="Select one artifact ID")
+    p["list"].add_argument("--all-versions", action="store_true", help="List every matching version")
+    for name in ("show", "export", "cat"):
+        p[name].add_argument("uri", help="Exact workspace version or file URI")
+    p["verify"].add_argument("uri", nargs="?", help="Optional exact version or file URI")
+    p["show"].add_argument(
+        "--section",
+        choices=["files", "versions", "outgoing", "incoming"],
+        help="Select a manifest, version history or file links",
+    )
+    for name in ("list", "show"):
+        p[name].add_argument("--after", help="Opaque continuation from the previous matching page")
+        p[name].add_argument("--limit", type=limit, default=50, help="Maximum rows per page (1-200)")
+    for name in ("list", "show", "put", "cat", "verify", "receipt", "export", "backup"):
+        p[name].add_argument(
+            "--max-chars",
+            type=compact.max_chars,
+            default=16000,
+            help="Maximum serialized JSON characters (2000-100000)",
+        )
+    p["cat"].add_argument(
+        "--max-bytes",
+        type=bounded(1, 65536, "max-bytes"),
+        default=65536,
+        help="Maximum UTF-8 prefix bytes (1-65536)",
+    )
+    p["export"].add_argument("output", help="New destination file or directory")
+    p["backup"].add_argument("--output", required=True, help="New destination directory for the bundle")
+    mode = p["restore"].add_mutually_exclusive_group(required=True)
+    mode.add_argument("bundle", nargs="?", help="Verified bundle directory")
+    mode.add_argument(
+        "--resume-pending", metavar="ATTEMPT_UUID", help="Continue an installed pending restore"
+    )
+    mode.add_argument(
+        "--abort-pending", metavar="ATTEMPT_UUID", help="Cancel a pending restore before installation"
+    )
+
+
+def protected(settings, record):
+    db = settings.database
+    return [
+        db,
+        *(Path(str(db) + s) for s in ("-wal", "-shm", "-journal")),
+        workspace.store_root(record),
+        db.parent / "artifacts" / "git",
+        workspace.registry_path(),
+        workspace.guard_path(settings),
+        workspace.guard_path(settings).with_suffix(".inventory.lock"),
+        workspace.journal_path(settings),
+        settings.config_file,
+    ]
+
+
+def destination(value, blocked, *, directory=False):
+    path = objects.fullpath(value, new_directory=directory)
+    if intersects_managed(path, blocked):
+        raise ArtifactError("invalid_path", "Destination intersects a managed workspace path")
+    try:
+        with objects.directory_fd(path.parent):
+            pass
+    except (FileNotFoundError, NotADirectoryError) as exc:
+        raise ArtifactError("invalid_path", "Destination parent must be an existing directory") from exc
+    if os.path.lexists(path):
+        raise ArtifactError("destination_exists", "Destination already exists")
+    return path
+
+
+def read_published(catalog, file, **options):
+    try:
+        return objects.verified(
+            objects.blob_path(catalog.root, file["sha256"]), file["sha256"], file["size_bytes"], **options
+        )
+    except ArtifactError as exc:
+        if exc.code != "invalid_path":
+            raise
+        raise ArtifactError("integrity_error", "Published object has an invalid file type") from exc
+    except OSError as exc:
+        if exc.errno not in (errno.ENOENT, errno.ELOOP, errno.ENOTDIR):
+            raise
+        raise ArtifactError("integrity_error", "Published object is missing or has an invalid path") from exc
+
+
+def cat(catalog, args, version, file):
+    if not file:
+        raise ArtifactError("invalid_reference", "cat requires a file URI")
+    preview = read_published(catalog, file, preview=args.max_bytes)
+    result = dict(status="ok", binary=preview is None, size_bytes=file["size_bytes"], sha256=file["sha256"])
+    if preview is None:
+        result["read_more"] = {"args": ["artifact", "export", catalog.uri(version, file["path"]), "NEW_PATH"]}
+        return catalog.bounded(result, args)
+
+    def prefix(n):
+        value = preview[:n]
+        length = len(value.encode("utf-8"))
+        return dict(result, text=value, returned_bytes=length, truncated=length < file["size_bytes"])
+
+    low, high = 0, len(preview)
+    while low < high:
+        mid = (low + high + 1) // 2
+        if len(output.rendered(prefix(mid))) <= args.max_chars:
+            low = mid
+        else:
+            high = mid - 1
+    return prefix(low)
+
+
+def export(catalog, args, blocked, files, *, single_file):
+    path = destination(args.output, blocked, directory=not single_file)
+    size = sum(row["size_bytes"] for row in files)
+    result = destination_receipt(
+        dict(status="ok", path=str(path), file_count=len(files), size_bytes=size), args.max_chars
+    )
+    with objects.directory_fd(path.parent) as destination_fd:
+        # Keep this parent pinned through staging and publication, even if its name is moved.
+        with objects.scratch_directory(destination_fd) as staging_fd:
+            directory_names = {}
+            with objects.subtree(staging_fd, ["tree"], directory_names) as tree_fd:
+                for row in files:
+                    parts = ["output"] if single_file else row["path"].split("/")
+                    with objects.subtree(tree_fd, parts[:-1], directory_names) as parent:
+                        try:
+                            fd = os.open(parts[-1], os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600, dir_fd=parent)
+                        except FileExistsError:
+                            raise ArtifactError("invalid_path", "Manifest paths collide on the destination filesystem") from None
+                        with os.fdopen(fd, "wb") as stream:
+                            read_published(catalog, row, sink=stream)
+                            stream.flush()
+                            os.fsync(stream.fileno())
+                        os.fsync(parent)
+                if single_file:
+                    try:
+                        objects.install_new_file(tree_fd, "output", destination_fd, path.name)
+                    except FileExistsError:
+                        raise ArtifactError("destination_exists", "Destination already exists") from None
+                    os.fsync(destination_fd)
+                else:
+                    objects.rename_new(staging_fd, "tree", destination_fd, path.name)
+    return result
+
+
+def version_objects(db, version, file):
+    sql = """SELECT DISTINCT f.sha256,b.size_bytes FROM artifact_files f JOIN artifact_blobs b USING(sha256)
+             WHERE f.entity_id=? AND f.version_uid=?"""
+    params = (version["entity_id"], version["version_uid"])
+    if file is not None:
+        sql += " AND f.path=?"
+        params += (file["path"],)
+    rows = db.execute(sql + " LIMIT ?", params + (objects.MAX_FILES + 1,)).fetchall()
+    if len(rows) > objects.MAX_FILES:
+        raise ArtifactError("limit_exceeded", "Too many objects in the verification manifest")
+    return rows
+
+
+def workspace_objects(db):
+    # The inventory lock keeps the published set fixed. Finish each SQLite
+    # statement before yielding bytes to verify so ordinary writers can checkpoint.
+    after = ""
+    while True:
+        page = db.execute("""SELECT b.sha256,b.size_bytes FROM artifact_blobs b WHERE b.sha256>?
+            AND EXISTS (SELECT 1 FROM artifact_files f WHERE f.sha256=b.sha256)
+            ORDER BY b.sha256 LIMIT 256""", (after,)).fetchall()
+        if not page:
+            return
+        yield from page
+        after = page[-1][0]
+
+
+@contextmanager
+def inventory_entries(directory):
+    """Uncreated object and staging directories have an empty inventory."""
+    with ExitStack() as stack:
+        try:
+            fd = stack.enter_context(objects.directory_fd(directory))
+        except FileNotFoundError:
+            yield ()
+        else:
+            with os.scandir(fd) as entries:
+                yield entries
+
+
+def verify(catalog, args, rows, version=None):
+    db = catalog.conn
+    summary = dict(
+        status="ok",
+        checked=0,
+        missing=0,
+        corrupt=0,
+        orphan_count=0 if version is None else None,
+        orphan_bytes=0 if version is None else None,
+        io_errors=0,
+        complete=True,
+        examples=[],
+        examples_truncated=False,
+    )
+
+    def report(field, sha):
+        summary[field] += 1
+        if len(summary["examples"]) == 12:
+            summary["examples_truncated"] = True
+            return
+        sample = {"kind": field, "sha256": sha, "versions": []}
+        summary["examples"].append(sample)
+        try:
+            versions = (version,) if version is not None else db.execute(
+                """SELECT DISTINCT f.entity_id,f.version_uid FROM artifact_files f WHERE f.sha256=?
+                   ORDER BY f.entity_id,f.version_uid LIMIT 4""", (sha,))
+            sample["versions"].extend(catalog.uri(v) for v in versions)
+        except sqlite3.Error:
+            summary["examples_truncated"] = True
+            raise
+
+    def check_reachable():
+        for sha, size in rows:
+            try:
+                objects.verified(objects.blob_path(catalog.root, sha), sha, size)
+                summary["checked"] += 1
+            except FileNotFoundError:
+                report("missing", sha)
+            except ArtifactError:
+                report("corrupt", sha)
+            except OSError as exc:
+                if exc.errno in (errno.ELOOP, errno.ENOTDIR):
+                    report("corrupt", sha)
+                else:
+                    summary["complete"] = False
+                    report("io_errors", sha)
+
+    def inventory():
+        base = catalog.root / "blobs" / "sha256"
+        with inventory_entries(base) as shards:
+            for shard in shards:
+                with objects.directory_fd(base / shard.name) as shard_fd, os.scandir(shard_fd) as entries:
+                    for item in entries:
+                        name = item.name
+                        if (
+                            not db.execute(
+                                "SELECT 1 FROM artifact_files WHERE sha256=?", (name,)
+                            ).fetchone()
+                            or name[:2] != shard.name
+                        ):
+                            report("orphan_count", name)
+                            summary["orphan_bytes"] += item.stat(follow_symlinks=False).st_size
+        with inventory_entries(catalog.root / "tmp") as entries:
+            summary["staging_count"] = sum(1 for _ in entries)
+
+    code = None
+    try:
+        check_reachable()
+        if version is None:
+            inventory()
+    except (OSError, sqlite3.Error) as exc:
+        summary["complete"] = False
+        if store_busy(exc):
+            code = "busy"
+        else:
+            summary["io_errors"] += 1
+    message = "Verification found unreadable or damaged objects"
+    if summary["missing"] or summary["corrupt"]:
+        code = "integrity_error"
+    elif summary["io_errors"]:
+        code = "io_error"
+        message = "Could not finish reading the workspace during verification"
+    elif code == "busy":
+        message = "The workspace is busy; retry verification"
+    if code:
+        summary["status"] = "error"
+    elif summary["orphan_count"]:
+        summary["status"] = "warnings"
+    while summary["examples"]:
+        if code:
+            # memory.main writes errors as single-line JSON with default separators and a final newline.
+            length = len(json.dumps(dict(error=message, code=code, **summary), ensure_ascii=False)) + 1
+        else:
+            length = len(output.rendered(summary))
+        if length <= args.max_chars:
+            break
+        summary["examples"].pop()
+        summary["examples_truncated"] = True
+    if code:
+        raise ArtifactError(code, message, **summary)
+    return summary
+
+
+def scoped_catalog(conn, record, args, api):
+    project = None
+    if args.project_path:
+        if getattr(args, "project", None) is not None:
+            api.identifier(args.project, "project")
+        project = api.projects.ensure_project_context(conn, args.project_path)["id"]
+        if getattr(args, "project", None) not in (None, project):
+            raise ArtifactError("project_mismatch", "Explicit project differs from repository context")
+    return artifacts.Catalog(conn, record, project, api)
+
+
+def run(settings, args, api):
+    if args.project_path and (
+        args.action in ("backup", "restore") or args.action == "verify" and args.uri is None
+    ):
+        raise ArtifactError("project_mismatch", "This operation requires the whole workspace")
+    if args.action == "restore":
+        from . import artifact_backup
+
+        try:
+            with workspace.operation_lock(settings, inventory=True, create=True):
+                return artifact_backup.restore(settings, args, api)
+        except OSError as exc:
+            raise ArtifactError("io_error", str(exc)) from exc
+    workspace.check_pending(settings)
+    writing = args.action in ("put", "link")
+    try:
+        with closing(api.connect(settings.database, readonly=not writing)) as conn:
+            if conn.execute("PRAGMA user_version").fetchone()[0] != api.SCHEMA:
+                raise ArtifactError("migration_required", "Run explicit richi migrate for artifact storage")
+            record = workspace.registration(settings, conn)
+            blocked = protected(settings, record)
+            if args.action == "put":
+                with workspace.operation_lock(settings, inventory=True):
+                    return scoped_catalog(conn, record, args, api).put(args, blocked)
+            if args.action == "backup":
+                from . import artifact_backup
+
+                return artifact_backup.backup(
+                    settings, conn, record, destination(args.output, blocked, directory=True), api, args.max_chars
+                )
+            if args.action == "verify" and args.uri is None:
+                with workspace.operation_lock(settings, inventory=True, exclusive=True):
+                    return verify(scoped_catalog(conn, record, args, api), args, workspace_objects(conn))
+            if args.action in ("cat", "export", "verify"):
+                # Capture visibility and the immutable manifest together, then release the
+                # WAL snapshot before reading or syncing potentially large files.
+                with api.transaction(conn, write=False):
+                    catalog = scoped_catalog(conn, record, args, api)
+                    version, file = catalog.lookup(args.uri)
+                    if args.action == "export":
+                        files = [file] if file else list(
+                            islice(catalog.file_descriptors(version), objects.MAX_FILES + 1)
+                        )
+                        if len(files) > objects.MAX_FILES:
+                            raise ArtifactError("limit_exceeded", "Too many files in the export manifest")
+                    elif args.action == "verify":
+                        rows = version_objects(conn, version, file)
+                if args.action == "cat":
+                    return cat(catalog, args, version, file)
+                if args.action == "verify":
+                    return verify(catalog, args, rows, version)
+                return export(catalog, args, blocked, files, single_file=file is not None)
+            with api.transaction(conn, write=writing):
+                catalog = scoped_catalog(conn, record, args, api)
+                if args.action == "list":
+                    return catalog.listing(args)
+                if args.action == "show":
+                    return catalog.show(args)
+                if args.action == "link":
+                    return catalog.link(args)
+                return catalog.bounded(catalog.receipt(catalog.publication(args.key), "found"), args)
+    except api.MemoryError as exc:
+        if exc.code:
+            raise
+        raise ArtifactError("invalid_reference", str(exc)) from exc
+    except FileNotFoundError as exc:
+        if args.action == "export":
+            raise ArtifactError("invalid_path", "Export destination is unavailable") from exc
+        raise ArtifactError("not_found", "Requested file or object is missing") from exc
+    except OSError as exc:
+        raise ArtifactError("io_error", str(exc)) from exc

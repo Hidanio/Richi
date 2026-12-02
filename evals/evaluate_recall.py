@@ -18,16 +18,18 @@ HERE = Path(__file__).resolve().parent
 
 def cli(database, *args, payload=None, timeout=30):
     """Every invocation has an explicit database; user configuration is never read."""
+    profile = database.parent / "test-profile"
+    environment = {key:value for key,value in os.environ.items()
+                   if not key.startswith("RICHI_") and key not in {"CLAUDECODE","CLAUDE_CONFIG_DIR","CODEX_HOME",
+                   "CODEX_THREAD_ID","CODEX_SESSION_ID","CURSOR_AGENT","ANTIGRAVITY_AGENT",
+                   "ANTIGRAVITY_CONVERSATION_ID","ANTIGRAVITY_APP_DATA_DIR"}}
+    environment.update(HOME=str(profile),XDG_CONFIG_HOME=str(profile/"config"),XDG_DATA_HOME=str(profile/"data"))
     result = subprocess.run(
         [sys.executable, "-B", "-m", "richi", "--config", str(database.parent / "config.json"),
          "--db", str(database), *args],
         input=None if payload is None else json.dumps(payload, ensure_ascii=False),
         capture_output=True, text=True, encoding="utf-8", timeout=timeout,
-        env={key: value for key, value in os.environ.items()
-             if not key.startswith("RICHI_")
-             and key not in {"CLAUDECODE", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "CODEX_THREAD_ID",
-                             "CURSOR_AGENT", "ANTIGRAVITY_AGENT", "ANTIGRAVITY_CONVERSATION_ID",
-                             "ANTIGRAVITY_APP_DATA_DIR"}},
+        env=environment,
     )
     if result.returncode:
         raise ValueError(result.stderr.strip() or "Richi returned an error")

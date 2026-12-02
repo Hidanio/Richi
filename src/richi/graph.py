@@ -2,13 +2,15 @@
 
 from collections import deque
 from contextlib import closing
+from functools import lru_cache
+from pathlib import Path
 import json
 import sqlite3
 
 from . import compact, measurements
 
 
-ENTITY_KINDS = {"pull_request", "metric", "component", "concept", "document", "jira", "tool"}
+ENTITY_KINDS = {"pull_request", "metric", "component", "concept", "document", "jira", "tool", "artifact"}
 MAP_SCHEMA_VERSION = 2
 ENTITY_FIELDS = ("id", "kind", "title", "summary", "sources", "knowledge_state", "verified_at",
                  "tags", "aliases", "created_at", "updated_at")
@@ -20,8 +22,32 @@ MAX_EDGES = 10000
 
 # The schema migrate produces; tests require it to equal memory.SCHEMA, so a
 # schema bump cannot ship without extending migrate.
-MIGRATION_TARGET = 5
+MIGRATION_TARGET = 6
 TRACKER_SOURCE_INDEX = "tracker_items_source"
+BASE_TABLES = {"projects", "entries", "entry_projects", "relations", "entry_history", "entry_events", "metadata"}
+GRAPH_TABLES = {"entities", "graph_nodes", "graph_edges", "entity_history", "edge_history"}
+TRACKER_TABLES = {"tracker_items", "tracker_receipts", "tracker_links"}
+ARTIFACT_TABLES = {"artifact_catalog", "artifact_versions", "artifact_files", "artifact_blobs",
+                   "artifact_projects", "artifact_tasks", "artifact_file_links"}
+ARTIFACT_VIEWS = {
+    "artifact_legacy_links": ("id", "native_id", "from_ref", "to_ref", "kind", "knowledge_state", "origin"),
+    "artifact_projected_links": ("id", "from_ref", "to_ref", "kind", "knowledge_state", "origin", "project_id"),
+    "graph_links": ("id", "native_id", "from_ref", "to_ref", "kind", "knowledge_state", "origin"),
+}
+
+
+def require_link_view(conn, name, api, *, allow_project_id=False):
+    expected = ARTIFACT_VIEWS[name]
+    columns = tuple(column[0] for column in conn.execute("SELECT * FROM " + name + " LIMIT 0").description)
+    if columns != expected and not (allow_project_id and columns == expected + ("project_id",)):
+        raise api.MemoryError("Unexpected columns in " + name + ": expected " + ", ".join(expected)
+                              + " in order; found " + ", ".join(columns))
+
+
+def require_artifact_views(conn, api):
+    for name in ARTIFACT_VIEWS:
+        # Early artifact stores exposed an eighth public column to SQL consumers.
+        require_link_view(conn, name, api, allow_project_id=name == "graph_links")
 
 
 def index_tracker_sources(conn):
@@ -67,22 +93,110 @@ def _migrate_entities_v3(conn, api):
     SQLite's table-rebuild procedure, and checks every constraint before commit.
     Dependent tables keep referencing the name `entities` throughout the rebuild.
     """
-    columns = tuple(row[1] for row in conn.execute("PRAGMA table_info(entities)"))
-    if columns != ENTITY_FIELDS:
-        raise api.MemoryError("Schema 2 entities columns do not match the migration contract")
+    # table_info omits generated columns, which a canonical rebuild would discard.
+    columns = conn.execute("PRAGMA table_xinfo(entities)").fetchall()
+    if not columns:  # SQLite before table_xinfo also predates generated columns.
+        columns = conn.execute("PRAGMA table_info(entities)").fetchall()
+    if tuple(row[1] for row in columns) != ENTITY_FIELDS or any(len(row) > 6 and row[6] for row in columns):
+        raise api.MemoryError("Existing entities columns do not match the migration contract")
+    # A rebuild replaces the whole table, including inline constraints, defaults,
+    # collations and foreign keys that column metadata alone cannot describe.
+    table_sql = (api.BASE / "graph_schema.sql").read_text(encoding="utf-8").split(";", 1)[0]
+    current_body = table_sql.split("CREATE TABLE entities (", 1)[1]
+    before_artifacts = current_body.replace(", 'artifact'", "")
+    known_bodies = (current_body, before_artifacts, before_artifacts.replace(", 'tool'", ""))
+    stored_sql = conn.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='entities'").fetchone()[0]
+    # An earlier Richi migration may have quoted the table name during RENAME.
+    stored_body = stored_sql.partition("(")[2].split()
+    if not any(stored_body == body.split() for body in known_bodies):
+        raise api.MemoryError("Existing entities table definition differs from the supported migration layouts")
+    # SQLite can keep the owner's spelling from ON "EnTiTiEs". Replay the
+    # original creation order for triggers attached to the same event.
     schema_objects = conn.execute("""
         SELECT sql FROM sqlite_master
-        WHERE tbl_name = 'entities' AND type IN ('index', 'trigger') AND sql IS NOT NULL
-        ORDER BY type, name
+        WHERE tbl_name = 'entities' COLLATE NOCASE AND type IN ('index', 'trigger') AND sql IS NOT NULL
+        ORDER BY rowid
     """).fetchall()
-    table_sql = (api.BASE / "graph_schema.sql").read_text(encoding="utf-8").split(";", 1)[0]
     conn.execute(table_sql.replace("CREATE TABLE entities (", "CREATE TABLE richi_entities_v3 (", 1))
     fields = ", ".join(ENTITY_FIELDS)
     conn.execute("INSERT INTO richi_entities_v3 (rowid, " + fields + ") SELECT rowid, " + fields + " FROM entities")
     conn.execute("DROP TABLE entities")
-    conn.execute("ALTER TABLE richi_entities_v3 RENAME TO entities")
+    # Views and triggers on other tables still refer to the final name.
+    # Modern ALTER revalidates them while that name is temporarily absent.
+    legacy_alter = conn.execute("PRAGMA legacy_alter_table").fetchone()[0]
+    try:
+        conn.execute("PRAGMA legacy_alter_table = ON")
+        conn.execute("ALTER TABLE richi_entities_v3 RENAME TO entities")
+    finally:
+        conn.execute("PRAGMA legacy_alter_table = " + str(legacy_alter))
     for row in schema_objects:
         conn.execute(row[0])
+
+
+def has_artifact_layout(conn, version):
+    """Check the application objects and identities required by this snapshot format."""
+    if version not in (4, MIGRATION_TARGET):
+        return False
+    objects = {"table": set(), "view": set()}
+    for kind, name in conn.execute("SELECT type,name FROM sqlite_master WHERE type IN ('table','view')"):
+        objects[kind].add(name)
+    required = BASE_TABLES | GRAPH_TABLES | ARTIFACT_TABLES
+    tracker = TRACKER_TABLES | {"tracker_board"}
+    if version == MIGRATION_TARGET:
+        required |= tracker
+    elif tracker & (objects["table"] | objects["view"]):
+        return False
+    if not required.issubset(objects["table"]) or not ARTIFACT_VIEWS.keys() <= objects["view"]:
+        return False
+    from .artifact_format import valid_uuid
+
+    if not {"key", "value"}.issubset({row[1] for row in conn.execute("PRAGMA table_info(metadata)")}):
+        return False
+    identities = dict(conn.execute(
+        "SELECT key,value FROM metadata WHERE key IN ('artifact_store_uuid','artifact_generation')"))
+    return all(valid_uuid(identities.get(key)) for key in ("artifact_store_uuid", "artifact_generation"))
+
+
+def is_artifact_draft(conn):
+    """Distinguish the published tracker schema 4 from the pre-release artifact layout."""
+    return conn.execute("PRAGMA user_version").fetchone()[0] == 4 and has_artifact_layout(conn, 4)
+
+
+def _upgrade_tracker(conn, api, prior_version):
+    if prior_version < 4:
+        api.execute_script(conn, (api.BASE / "tracker_schema.sql").read_text(encoding="utf-8"))
+    if prior_version < 5:
+        api.execute_script(conn, (api.BASE / "board_schema.sql").read_text(encoding="utf-8"))
+    index_tracker_sources(conn)
+
+
+@lru_cache(maxsize=1)
+def artifact_close_sql():
+    # SQLite stores CREATE TRIGGER without its final statement terminator.
+    return Path(__file__).with_name("artifact_version_close.sql").read_text(encoding="utf-8").strip().removesuffix(";")
+
+
+def _close_trigger_current(conn, api):
+    row = conn.execute("SELECT tbl_name,sql FROM sqlite_master "
+                       "WHERE type='trigger' AND name='artifact_version_close' COLLATE NOCASE").fetchone()
+    if row and row[0] != "artifact_versions":
+        raise api.MemoryError("Cannot migrate: artifact_version_close belongs to another table")
+    return row is not None and row[1] == artifact_close_sql()
+
+
+def upgrade_artifact_close_trigger(conn, api):
+    if not _close_trigger_current(conn, api):
+        conn.execute("DROP TRIGGER IF EXISTS artifact_version_close")
+        conn.execute(artifact_close_sql())
+
+
+def upgrade_artifact_draft(conn, api):
+    """Add the tracker to a verified draft store inside its migration or private restore transaction."""
+    if not conn.in_transaction or not is_artifact_draft(conn):
+        raise api.MemoryError("Expected the artifact schema 4 draft inside a transaction")
+    _upgrade_tracker(conn, api, 3)
+    upgrade_artifact_close_trigger(conn, api)
+    conn.execute("PRAGMA user_version = " + str(MIGRATION_TARGET))
 
 
 def _pending_migration(conn, api):
@@ -91,14 +205,14 @@ def _pending_migration(conn, api):
     if version not in api.SUPPORTED_VERSIONS:
         raise api.MemoryError("Cannot migrate unknown schema version: " + str(version))
     api.backend(conn)
-    if _tracker_source_index_present(conn, api) and version == MIGRATION_TARGET:
+    if _tracker_source_index_present(conn, api) and version == MIGRATION_TARGET and _close_trigger_current(conn, api):
         return None
-    expected = {"projects", "entries", "entry_projects", "relations", "entry_history", "entry_events", "metadata"}
+    expected = set(BASE_TABLES)
     if version >= 2:
-        expected.update({"entities", "graph_nodes", "graph_edges", "entity_history", "edge_history"})
-    if version >= 4:
-        expected.update({"tracker_items", "tracker_receipts", "tracker_links"})
-    if version == 5:
+        expected.update(GRAPH_TABLES)
+    if version >= 4 and not is_artifact_draft(conn):
+        expected.update(TRACKER_TABLES)
+    if version >= 5:
         expected.add("tracker_board")
     existing = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
     if not expected.issubset(existing):
@@ -114,7 +228,28 @@ def _pending_migration(conn, api):
     return version
 
 
-def migrate(conn, path, api):
+def _check_migration_snapshot(conn, store_uuid, api, *, changed):
+    from . import artifact_backup, artifact_workspace
+
+    # Check the uncommitted layout under the same SQLite policy used for
+    # offline bundles. Keep the caller's setting for its ordinary SQL clients.
+    trust = conn.execute("PRAGMA trusted_schema").fetchone()
+    try:
+        conn.execute("PRAGMA trusted_schema=OFF")
+        artifact_backup.validate_db(
+            conn, store_uuid if store_uuid is not None else artifact_workspace.metadata(conn, "artifact_store_uuid"),
+            api, expected_schema=MIGRATION_TARGET, layout_error="migration_required", check_contents=changed,
+        )
+    except sqlite3.DatabaseError as exc:
+        if "unsafe use of" in str(exc):
+            raise api.MemoryError("The schema cannot be read in an artifact backup: " + str(exc)) from exc
+        raise
+    finally:
+        if trust and trust[0]:
+            conn.execute("PRAGMA trusted_schema=ON")
+
+
+def migrate(conn, path, api, store_uuid=None):
     """Reserve the writer slot through the snapshot and schema change."""
     if conn.in_transaction:
         raise api.MemoryError("Migration requires a connection without an active transaction")
@@ -125,6 +260,7 @@ def migrate(conn, path, api):
         with api.transaction(conn):
             current = _pending_migration(conn, api)
             if current is None:
+                _check_migration_snapshot(conn, store_uuid, api, changed=False)
                 return {"status": "existing", "schema_version": MIGRATION_TARGET, "database": str(path)}
             try:
                 # SQLite backup needs a reader independent of our write transaction.
@@ -133,20 +269,21 @@ def migrate(conn, path, api):
                     copy = api.backup(reader, path, None, label="schema" + str(current))["backup"]
             except (api.MemoryError, sqlite3.Error, OSError) as exc:
                 raise api.MemoryError("Cannot back up the store, so migration did not start and nothing changed: " + str(exc)) from exc
-            if current == 1:
-                api.execute_script(conn, (api.BASE / "graph_schema.sql").read_text(encoding="utf-8"))
-            elif current == 2:
-                _migrate_entities_v3(conn, api)
-            if current < 4:
-                api.execute_script(conn, (api.BASE / "tracker_schema.sql").read_text(encoding="utf-8"))
-            if current < 5:
-                api.execute_script(conn, (api.BASE / "board_schema.sql").read_text(encoding="utf-8"))
-            index_tracker_sources(conn)
-            if conn.execute("PRAGMA foreign_key_check").fetchone():
-                raise api.MemoryError("Migration foreign key check failed")
-            if [row[0] for row in conn.execute("PRAGMA integrity_check")] != ["ok"]:
-                raise api.MemoryError("Migration integrity check failed")
+            if is_artifact_draft(conn):
+                upgrade_artifact_draft(conn, api)
+            else:
+                if current == 1:
+                    api.execute_script(conn, (api.BASE / "graph_schema.sql").read_text(encoding="utf-8"))
+                elif current < MIGRATION_TARGET:
+                    _migrate_entities_v3(conn, api)
+                _upgrade_tracker(conn, api, current)
+                if current < MIGRATION_TARGET:
+                    from .artifact_workspace import install_schema
+                    install_schema(conn, api, store_uuid)
+                else:
+                    upgrade_artifact_close_trigger(conn, api)
             conn.execute("PRAGMA user_version = " + str(MIGRATION_TARGET))
+            _check_migration_snapshot(conn, store_uuid, api, changed=True)
         return {"status": "migrated", "from_version": current, "schema_version": MIGRATION_TARGET, "database": str(path),
                 "backup": copy}
     except (api.MemoryError, sqlite3.Error, OSError) as exc:
@@ -200,7 +337,7 @@ def get(conn, kind, identity, api, history=True, *, counts_only=False):
     return record
 
 
-def put(conn, obj, kind, api):
+def put(conn, obj, kind, api, *, publishing=False, settings=None):
     columns = ENTITY_FIELDS if kind == "entity" else EDGE_FIELDS
     api.fields(obj, set(columns) - {"created_at", "updated_at"} | {"expected_updated_at"})
     record = {"id": api.identifier(obj.get("id")),
@@ -220,18 +357,37 @@ def put(conn, obj, kind, api):
         record.update(from_ref=ref(obj.get("from_ref"), api), to_ref=ref(obj.get("to_ref"), api),
                       kind=api.identifier(obj.get("kind"), "kind"),
                       description=api.string(obj.get("description", ""), "description", empty=True))
+        reserved = record["kind"] in {"belongs_to_project", "produced_artifact", "used_artifact"}
         for endpoint in (record["from_ref"], record["to_ref"]):
-            require_node(conn, endpoint, api)
+            node = require_node(conn, endpoint, api)
+            if reserved and node["entity_id"] is not None and conn.execute(
+                "SELECT 1 FROM entities WHERE id=? AND kind='artifact'", (node["entity_id"],)
+            ).fetchone():
+                raise api.MemoryError("Artifact membership and task roles are derived")
         if record["kind"] == "belongs_to_project" and record["from_ref"].startswith("entry:") and record["to_ref"].startswith("project:"):
             raise api.MemoryError("Entry/project membership is derived; use entry put project_ids instead")
-        duplicate = conn.execute("SELECT id FROM graph_links WHERE 1=1 AND origin <> 'explicit' AND from_ref = ? AND to_ref = ? AND kind = ?",
-                                 (record["from_ref"], record["to_ref"], record["kind"])).fetchone()
-        if duplicate:
-            raise api.MemoryError("This edge already exists as a derived relationship: " + duplicate[0])
+        if record["from_ref"].startswith("project:") and record["to_ref"].startswith("project:"):
+            duplicate = conn.execute("SELECT id FROM relations WHERE from_project=? AND to_project=? AND kind=?",
+                                     (record["from_ref"][8:], record["to_ref"][8:], record["kind"])).fetchone()
+            if duplicate:
+                raise api.MemoryError("This edge already exists as a derived relationship: relation:" + duplicate[0])
         table, history_table = "graph_edges", "edge_history"
     expected = api.timestamp(obj.get("expected_updated_at"), "expected_updated_at")
     exists = conn.execute("SELECT id FROM " + table + " WHERE 1=1 AND id = ?", (record["id"],)).fetchone()
     old = get(conn, kind, record["id"], api, history=False) if exists else None
+    is_artifact = kind == "entity" and (record["kind"] == "artifact" or old and old["kind"] == "artifact")
+    if is_artifact and not publishing:
+        if not old or any(record[k] != old[k] for k in record if k != "title"):
+            raise api.MemoryError("Artifact fields are managed by artifact put")
+        if "expected_updated_at" not in obj:
+            raise api.MemoryError("Renaming an artifact requires expected_updated_at")
+        from .artifacts import validate_title
+
+        validate_title(record["title"])
+    if not publishing:
+        from .artifacts import validate_sources
+
+        validate_sources(conn, record["sources"], old, settings)
     comparable = {key: value for key, value in old.items() if key not in {"created_at", "updated_at"}} if old else None
     status = "created" if old is None else "unchanged" if comparable == record else "updated"
     if status == "unchanged":
@@ -240,7 +396,7 @@ def put(conn, obj, kind, api):
     if "expected_updated_at" in obj and expected != (old["updated_at"] if old else None):
         raise api.MemoryError("{} update conflict: expected_updated_at does not match; read the current record".format(kind))
     if old and kind == "edge" and any(record[k] != old[k] for k in ("kind", "from_ref", "to_ref", "knowledge_state")):
-        if conn.execute("PRAGMA user_version").fetchone()[0] >= 4 and conn.execute(
+        if conn.execute("PRAGMA user_version").fetchone()[0] >= 4 and not is_artifact_draft(conn) and conn.execute(
                 "SELECT 1 FROM tracker_links WHERE edge_id = ?", (record["id"],)).fetchone():
             raise api.MemoryError("A tracker link must retain its endpoints, type and knowledge state")
     record["updated_at"] = api.next_updated_at(old["updated_at"] if old else None)
@@ -288,12 +444,27 @@ def node(conn, node_ref, api, *, counts_only=False):
         record = api.entry_record(conn, registry["entry_id"], counts_only=counts_only)
         return dict(record, id=node_ref, native_id=record["id"], node_type="entry")
     record = get(conn, "entity", registry["entity_id"], api, history=False, counts_only=counts_only)
-    return dict(record, id=node_ref, native_id=record["id"], node_type="entity", project_ids=[], work_state=None)
+    project_ids = []
+    if record["kind"] == "artifact":
+        from .artifacts import projects
+
+        project_ids = projects(conn, record["id"])
+    return dict(record, id=node_ref, native_id=record["id"], node_type="entity", project_ids=project_ids, work_state=None)
 
 
 def edge(conn, link, api, *, counts_only=False, owner=None):
     result = dict(link)
     native_id = result.pop("native_id")
+    if result["origin"] in {"artifact_project", "artifact_task"}:
+        table = "artifact_projects" if result["origin"] == "artifact_project" else "artifact_tasks"
+        return dict(
+            result,
+            description=result["kind"].replace("_", " "),
+            sources=[],
+            verified_at=None,
+            provenance={"table": table, "record_id": native_id},
+        )
+    result.pop("project_id", None)
     if result["origin"] == "explicit":
         record = get(conn, "edge", native_id, api, history=False, counts_only=counts_only)
         for key in ("description", "sources", "verified_at", "created_at", "updated_at"):
@@ -314,19 +485,110 @@ def edge(conn, link, api, *, counts_only=False, owner=None):
     return result
 
 
-def traverse(conn, seed, states, depth, cap):
+def in_project(conn, row, neighbor, project):
+    if row["origin"] in {"artifact_project", "artifact_task"} and row["project_id"] != project:
+        return False
+    if (
+        neighbor.startswith("entity:artifact:")
+        and conn.execute(
+            "SELECT 1 FROM entities WHERE id=? AND kind='artifact'", (neighbor[len("entity:") :],)
+        ).fetchone()
+    ):
+        return bool(
+            conn.execute(
+                "SELECT 1 FROM artifact_projects WHERE entity_id=? AND project_id=?",
+                (neighbor.removeprefix("entity:"), project),
+            ).fetchone()
+        )
+    return True
+
+
+@lru_cache(maxsize=32)
+def artifact_projection_sql(memberships="1", tasks="1"):
+    """Use the same projection for the stored view and index-scoped graph reads."""
+    template = Path(__file__).with_name("artifact_projection.sql").read_text(encoding="utf-8")
+    return template.format(memberships=memberships, tasks=tasks)
+
+
+def has_artifacts(conn):
+    """Public stores acquire the catalog at schema 6. Only the artifact draft had it earlier."""
+    version = conn.execute("PRAGMA user_version").fetchone()[0]
+    return version == MIGRATION_TARGET or (version == 4 and is_artifact_draft(conn))
+
+
+def legacy_link_view(conn):
+    return "artifact_legacy_links" if has_artifacts(conn) else "graph_links"
+
+
+def links_at(conn, legacy_view, start, project, origin=None):
+    """Return outgoing links of one origin, or all incident links in BFS order."""
+    family, _, native = start.partition(":")
+    params = {"start": start, "origin": origin, "native": native, "project": project}
+    queries = []
+    if origin in (None, "explicit", "entry_project", "project_relation"):
+        predicate = "(from_ref=:start OR to_ref=:start)" if origin is None else "from_ref=:start AND origin=:origin"
+        queries.append("SELECT *, NULL AS project_id FROM " + legacy_view + " WHERE " + predicate)
+
+    if legacy_view == "artifact_legacy_links":
+        memberships = tasks = "0"
+        if family == "entity" and origin in (None, "artifact_project"):
+            memberships = "p.entity_id=:native"
+        if family == "project" and origin is None:
+            memberships = "p.project_id=:native"
+        if family == "entry" and origin in (None, "artifact_task"):
+            tasks = "f.task_id=:native"
+        if family == "entity" and origin is None:
+            tasks = "f.entity_id=:native"
+        if memberships != "0" or tasks != "0":
+            if project is not None:
+                memberships += " AND p.project_id=:project"
+                tasks += " AND f.project_id=:project"
+            projection = artifact_projection_sql(memberships, tasks)
+            queries.append("SELECT id, id AS native_id, from_ref, to_ref, kind, knowledge_state, origin, project_id "
+                           "FROM (" + projection + ")")
+    if not queries:
+        return ()
+    return conn.execute(" UNION ALL ".join(queries) + " ORDER BY id", params)
+
+
+def selected_links(conn, selected, states, project=None):
+    """Keep the public origin / selection / edge-ID order for both graph views."""
+    selected_set = set(selected)
+    seen_ids = set()
+    result = []
+    legacy = legacy_link_view(conn)
+    origins = ["entry_project", "project_relation", "explicit"]
+    if legacy == "artifact_legacy_links":
+        origins.extend(["artifact_project", "artifact_task"])
+    for origin in origins:
+        for start in selected:
+            for row in links_at(conn, legacy, start, project, origin):
+                if row["to_ref"] not in selected_set or row["knowledge_state"] not in states or row["id"] in seen_ids:
+                    continue
+                if len(result) == MAX_EDGES:
+                    return result, True
+                seen_ids.add(row["id"])
+                result.append(row)
+    return result, False
+
+
+def traverse(conn, seed, states, depth, cap, project=None):
+    if project and not in_project(conn, {"origin": "explicit"}, seed, project):
+        raise ValueError("Graph node is outside the selected project")
     if node_state(conn, seed) not in states:
         return [], False
     selected, visited, queue = [seed], {seed}, deque([(seed, 0)])
-    placeholders = ",".join("?" for _ in states)
+    legacy = legacy_link_view(conn)
     while queue:
         current, distance = queue.popleft()
         if depth is not None and distance >= depth:
             continue
-        rows = conn.execute("SELECT from_ref, to_ref FROM graph_links WHERE 1=1 AND (from_ref = ? OR to_ref = ?) AND knowledge_state IN (" + placeholders + ") ORDER BY id",
-                            [current, current] + states)
-        for row in rows:
-            neighbor = row[1] if row[0] == current else row[0]
+        for row in links_at(conn, legacy, current, project):
+            if row["knowledge_state"] not in states:
+                continue
+            neighbor = row["to_ref"] if row["from_ref"] == current else row["from_ref"]
+            if project and not in_project(conn, row, neighbor, project):
+                continue
             if neighbor not in visited:
                 visited.add(neighbor)
                 if node_state(conn, neighbor) not in states:
@@ -338,8 +600,10 @@ def traverse(conn, seed, states, depth, cap):
     return selected, False
 
 
-def export(conn, args, api):
+def export(conn, args, api, *, checked_project=None):
     require_v2(conn, api)
+    root_project = getattr(args, "project", None)
+    artifact_project = checked_project or root_project
     if args.action == "neighbors":
         view = getattr(args, "view", "full")
         maximum = getattr(args, "max_chars", None)
@@ -349,46 +613,38 @@ def export(conn, args, api):
             raise api.MemoryError("Graph --max-chars requires --view compact")
         if view == "compact":
             from . import graph_view
-            return graph_view.neighbors(conn, args, api)
+            return graph_view.neighbors(conn, args, api, project=artifact_project)
     states = allowed_states(args)
     is_neighbors = args.action == "neighbors"
     cap = args.limit if is_neighbors else MAX_NODES
-    root = args.ref if is_neighbors else "project:" + args.project if getattr(args, "project", None) else None
+    root = args.ref if is_neighbors else "project:" + root_project if root_project else None
     if root:
         require_node(conn, root, api)
-        selected, truncated = traverse(conn, root, states, args.depth if is_neighbors else None, cap)
+        selected, truncated = traverse(conn, root, states, args.depth if is_neighbors else None, cap, artifact_project)
     else:
         placeholders = ",".join("?" for _ in states)
-        rows = conn.execute("""
+        # A checked checkout limits artifact visibility while preserving the workspace-wide
+        # selection of ordinary nodes. Apply it before counting the extra truncation row.
+        visibility = ""
+        params = list(states)
+        if artifact_project and has_artifacts(conn):
+            visibility = """ AND (ent.kind IS NOT 'artifact' OR EXISTS (
+                SELECT 1 FROM artifact_projects p WHERE p.entity_id=ent.id AND p.project_id=?))"""
+            params.append(artifact_project)
+        rows = conn.execute(f"""
             SELECT gn.ref
             FROM graph_nodes gn
                 LEFT JOIN entries  e   ON e.id = gn.entry_id
                 LEFT JOIN entities ent ON ent.id = gn.entity_id
-            WHERE 1=1 AND coalesce(e.knowledge_state, ent.knowledge_state, 'confirmed') IN (""" + placeholders + """ )
+            WHERE coalesce(e.knowledge_state, ent.knowledge_state, 'confirmed') IN ({placeholders}) {visibility}
             ORDER BY CASE WHEN gn.project_id IS NOT NULL THEN 0 WHEN gn.entry_id IS NOT NULL THEN 1 ELSE 2 END, gn.ref
             LIMIT ?
-        """, states + [cap + 1]).fetchall()
+        """, params + [cap + 1]).fetchall()
         selected = [row[0] for row in rows[:cap]]
         truncated = len(rows) > cap
     nodes = {item: node(conn, item, api) for item in selected}
-    result_edges, seen_ids = [], set()
-    edges_truncated = False
-    # Walk outgoing links of selected nodes only; cap output, never emit dangling edges.
-    for origin in ("entry_project", "project_relation", "explicit"):
-        for start in selected:
-            links = conn.execute("SELECT * FROM graph_links WHERE 1=1 AND from_ref = ? AND origin = ? ORDER BY id", (start, origin))
-            for link in links:
-                if link["to_ref"] not in nodes or link["knowledge_state"] not in states or link["id"] in seen_ids:
-                    continue
-                if len(result_edges) >= MAX_EDGES:
-                    edges_truncated = True
-                    break
-                seen_ids.add(link["id"])
-                result_edges.append(edge(conn, link, api, owner=nodes[start]))
-            if edges_truncated:
-                break
-        if edges_truncated:
-            break
+    links, edges_truncated = selected_links(conn, selected, states, artifact_project)
+    result_edges = [edge(conn, link, api, owner=nodes[link["from_ref"]]) for link in links]
     return {"schema_version": MAP_SCHEMA_VERSION, "generated_at": api.now(), "nodes": list(nodes.values()),
             "edges": result_edges, "truncated": truncated or edges_truncated,
             "limits": {"max_nodes": cap, "max_edges": MAX_EDGES, "nodes_truncated": truncated, "edges_truncated": edges_truncated},

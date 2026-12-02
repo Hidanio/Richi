@@ -6,6 +6,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
+from cli_environment import isolate_cli
 from richi import memory
 
 
@@ -14,6 +15,7 @@ class ProjectAddTests(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory(prefix="richi-project-add-")
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name).resolve()
+        isolate_cli(self, self.root)
         self.repo = self.root / "shared repository"
         self.repo.mkdir()
         (self.repo / "code.txt").write_text("source stays here\n")

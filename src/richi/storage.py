@@ -74,7 +74,7 @@ def _size(path):
     return {"status": "present", "bytes": item.st_size}
 
 
-def _inventory(database):
+def _inventory(database, artifact_root=None):
     """Use anchored directory descriptors, refusing symlinks at every level."""
     remaining, deadline = [FILE_ENTRIES], time.monotonic() + FILE_SECONDS
     reports, flags = {}, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
@@ -114,11 +114,18 @@ def _inventory(database):
                     report["unavailable_entries"] += 1
                     report["complete"] = False
     try:
-        for area in FILE_AREAS:
+        areas = FILE_AREAS + (("artifact_objects",) if artifact_root is not None else ())
+        for area in areas:
             report = {"file_count": 0, "bytes": 0, "entries_examined": 0, "skipped_links": 0,
                       "skipped_special": 0, "unavailable_entries": 0, "complete": True, "status": "present"}
             reports[area], descriptors, parent = report, [], root
             try:
+                if area == "artifact_objects":
+                    from .artifact_objects import directory_fd
+
+                    with directory_fd(artifact_root / "blobs" / "sha256") as directory:
+                        walk(directory, report, 0)
+                    continue
                 for part in area.split("/"):
                     parent = os.open(part, flags, dir_fd=parent)
                     descriptors.append(parent)
@@ -198,7 +205,7 @@ def _stats(conn, args, api, database):
         report["database_pages"] = dict(pages, allocated_bytes=pages["page_size"] * pages["page_count"],
                                         free_page_bytes=pages["page_size"] * pages["freelist_count"])
         tables = BASE_TABLES + (GRAPH_TABLES if version >= 2 else ())
-        if version >= 4:
+        if version >= 4 and not api.graph.is_artifact_draft(conn):
             tables += ("tracker_items", "tracker_links", "tracker_receipts")
         if version >= 5:
             tables += ("tracker_board",)
@@ -206,6 +213,14 @@ def _stats(conn, args, api, database):
         try:
             for table in tables:
                 report["counts"][table] = conn.execute("SELECT count(*) FROM " + table).fetchone()[0]
+            if api.graph.has_artifacts(conn):
+                unique = conn.execute(
+                    "SELECT count(*),coalesce(sum(size_bytes),0) FROM artifact_blobs"
+                ).fetchone()
+                logical = conn.execute(
+                    "SELECT coalesce(sum(size_bytes),0) FROM artifact_files JOIN artifact_blobs USING(sha256)"
+                ).fetchone()[0]
+                report["artifact_objects"] = {"logical_bytes": logical, "unique_bytes": unique[1], "unique_objects": unique[0]}
         except sqlite3.OperationalError as exc:
             if "interrupted" not in str(exc).lower():
                 raise
@@ -217,7 +232,7 @@ def _stats(conn, args, api, database):
     report["database_files"] = {"main": _size(database), "wal": _size(Path(str(database) + "-wal")),
                                 "shm": _size(Path(str(database) + "-shm"))}
     if args.files:
-        report["files"] = _inventory(database)
+        report["files"] = _inventory(database, getattr(args,"artifact_root",None))
         report["coverage"]["files_complete"] = report["files"]["complete"]
     report["notes"] = ["One observation measures size, not growth rate; file sizes are not an atomic snapshot.",
                        "Freelist bytes are reusable inside SQLite, not a promise of reclaimable disk space.",

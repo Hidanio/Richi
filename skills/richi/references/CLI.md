@@ -232,8 +232,8 @@ checks are described in [MAINTENANCE.md](MAINTENANCE.md).
 WAL, a lock wait of up to 10 seconds, foreign keys and explicit transactions are used. Competing processes serialize writes; to protect a card from losing concurrent changes, pass `expected_updated_at` from the latest read. Without that field, the new payload replaces the previous one. There is no automatic conflict merging.
 
 `check` verifies schema version, SQLite integrity and foreign keys. New databases
-use schema 5. Core commands support schemas 1 through 5. Graph commands need
-schema 2 or later, tool entities need schema 3 or later, the project tracker needs schema 4 or later, and its board needs schema 5. For an older store, migration is
+use schema 6. Core commands support schemas 1 through 6. Graph commands need
+schema 2 or later, tool entities need schema 3 or later, the project tracker needs schema 4 or later, its board needs schema 5 or later, and versioned artifacts need schema 6. For an older store, migration is
 explicit. Run `migrate` to back up the store and enable features that require a newer schema. Repeated `init` preserves data and schema. An unknown nonempty database is rejected. Original tables are `projects`, `entries`, `entry_projects`,
 `relations`, `entry_history`, `entry_events`, `metadata` and, where supported,
 `entries_fts`. Schema 2 adds `entities`, `graph_nodes`, `graph_edges`, new object
@@ -248,6 +248,16 @@ richi -w default --db '/путь с пробелами/memory-backup.sqlite3' ch
 ```
 
 Run the example with `--db` from a regular terminal. A bound agent chat rejects storage overrides. Without `--output`, a backup is saved in `backups/` with a UTC timestamp in its name. The SQLite backup API includes committed data from WAL and validates integrity. Existing files are not overwritten. To restore, first stop processes using the original database; the simplest safe option is to use the verified copy through `--db`. Do not copy only an active `memory.sqlite3` while ignoring `-wal` and `-shm`.
+
+For a workspace with published files, create a bundle:
+
+```sh
+richi artifact backup --output ./richi-bundle
+```
+
+The bundle includes the database, reachable file versions and referenced Git snapshots.
+Save the workspace config and its independent registration in `artifact-stores.json`
+separately. Restore both before running `richi artifact restore`. See [artifact recovery](ARTIFACTS.md).
 
 Git sources additionally use local repository objects and snapshots
 in `artifacts/git/` alongside the database. SQLite backup does not include these files; preserve them

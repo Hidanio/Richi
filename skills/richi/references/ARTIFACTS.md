@@ -1,0 +1,68 @@
+# Workspace artifacts
+
+English | [Русский](ARTIFACTS.ru.md)
+
+Use the installed CLI in the bound workspace. Read `richi help artifact` for the command tree. A source directory is a set of ordinary files. A report can refer to a particular JSON from an earlier benchmark with `--uses report.md FILE_URI`. A directory with multiple files may declare its default file with `--entry-path`. A versioned URI includes the workspace UUID and the immutable publication UUID. Take these values from the JSON response. The addresses below are synthetic examples.
+
+```sh
+richi artifact put ./report.md --id demo --base 0 --type report --title Report --project service-example --request-id trial1
+richi artifact receipt trial1
+richi artifact link demo --project service-example
+richi artifact list --project service-example
+richi artifact show richi://artifact/a22c0000-0000-4000-8000-000000000001/demo/versions/47b83ce9-b808-4b31-adce-a88e299da2e2 --section files
+richi artifact cat richi://artifact/a22c0000-0000-4000-8000-000000000001/demo/versions/47b83ce9-b808-4b31-adce-a88e299da2e2/report.md
+richi artifact export richi://artifact/a22c0000-0000-4000-8000-000000000001/demo/versions/47b83ce9-b808-4b31-adce-a88e299da2e2/report.md ./report-copy.md
+richi artifact verify richi://artifact/a22c0000-0000-4000-8000-000000000001/demo/versions/47b83ce9-b808-4b31-adce-a88e299da2e2
+richi artifact backup --output ./richi-bundle
+richi artifact restore ./richi-bundle
+```
+
+Create with `--base 0`. For an update use the previous receipt's version_uid, retain the artifact ID, and choose a fresh request ID. Reuse the original request key and identical input when retrying. If the files are gone, use the receipt. Task-scoped publication records which version the task produced. A task can separately use an existing version. Project scoping also applies to receipt and file reads. A version URI exports the entire directory to a new destination. A file URI exports exact bytes.
+
+For a manifest path starting with a hyphen, pass `--uses ./-report.md FILE_URI`. The stored name is `-report.md`. When a publication records a measured Git commit, `artifact show` and its `--section versions` rows expose `repo_project` and the full `commit_oid`.
+
+On Linux, choose a new destination name that is distinct from Richi's managed paths. If both names are still absent and Richi cannot determine how the directory compares names, it also reserves case and Unicode-equivalent spellings of a managed name.
+
+A directory publication reads files in sequence. Finish writing the report, benchmark JSON and other files for one run before calling `artifact put`. Keep that directory stable until the command returns.
+
+Publishing files and restoring SQLite require an atomic operation that refuses an existing destination. Richi uses a hard link where possible and can use exclusive rename on local volumes that support it. If the volume supports neither, choose another destination. After an interrupted restore, use the attempt UUID to resume or, before SQLite is installed, to cancel.
+
+## Recovery
+
+On Linux, if the database is missing and restore asks for its registered spelling, use the exact `database` path from `artifact-stores.json`, including capitalization. A directory can contain two independent stores whose names differ only in case.
+
+For a named workspace in a clean destination profile, run `richi workspace create NAME` before restoring its configuration. This records the name in `workspaces.json` for `-w NAME`. Leave the database uninitialized until the bundle is restored.
+
+When moving to another home directory, edit the outer JSON key for the registration as well as its fields. For a configured workspace, replace `config:/old/profile/config.json` with `config:/new/profile/config.json` using the absolute path to the restored config. For a database selected directly, replace `database:/old/data/memory.sqlite3` with `database:/new/data/memory.sqlite3` using the absolute destination database path. Update `database` and `data_dir` inside the same record to match the new configuration. Preserve its `uuid`, its active state and all unrelated registrations. Remove the old key when renaming it. Perform the move with Richi stopped.
+
+Before upgrading an older workspace, use the explicit migrate command. A flat database backup contains SQLite only. An artifact backup includes the workspace database, all reachable artifact versions, Git snapshots referenced by entries or their history, and a manifest. A standalone `sources capture --worktree` can produce a snapshot before an entry references it. Attach it to an entry before backup or save the returned snapshot bytes separately. Keep the independent registration and workspace config separately. The owner should preserve the private `artifact-stores.json` next to `workspaces.json`. In a clean offline profile restore the matching config and its registration entry, preserve its UUID, and map the database and data_dir fields to the empty destination. Keep registry and config owner-only (0600). Keep a single registration for each UUID. Restore checks the database path and all SQLite sidecars and refuses to replace a live store. Re-run the same bundle to finish an interrupted restore. Terminal maintenance supports `--resume-pending ATTEMPT_UUID` after installation and `--abort-pending ATTEMPT_UUID` before installation. After restoration, read a known historical file URI and a known entry.
+
+<a id="pending-legacy-copy"></a>
+### Recovering an interrupted first migration from a replacement file
+
+If the first migration stopped after making its backup, retry with the original
+database file whenever available. A verified copy restored at the same path has
+a different file identity. A pending registration then returns `workspace_mismatch`.
+
+Only the workspace owner may abandon this first reservation. Confirm that the
+store was never activated, that `data_dir/artifacts/stores/<reserved UUID>/`
+contains no published objects, and that there are no artifact URIs to preserve.
+If any condition is uncertain, recover the original registration and its
+matching database or artifact bundle.
+
+1. Stop all Richi processes in this user profile. Keep private copies of the
+   workspace config (if present), the entire `artifact-stores.json` beside `workspaces.json`,
+   and the verified pre-migration backup. Keep any displaced database together
+   with its SQLite sidecars.
+2. Check the restored file offline. `PRAGMA user_version` must be between 1 and 5.
+   `SELECT value FROM metadata WHERE key='artifact_store_uuid'` must return no
+   rows. Verify a known workspace record against the pre-migration backup. Close
+   the database before editing the registry.
+3. In the registry, match the selected config key (or explicit database key),
+   absolute `database` and `data_dir`, the reserved `uuid` and `state: pending`.
+   Remove only that exact reservation. Preserve every other entry and save the
+   JSON to a temporary file in the same directory with mode 0600, then rename
+   it over the registry. Keep the reserved UUID in the saved registry copy
+   and leave the object directories in place.
+4. Run `richi migrate` for the same workspace. It assigns a fresh UUID. Verify
+   the new active registration, run `richi check`, and read the known record.

@@ -21,6 +21,8 @@ accept either direction. No knowledge-state policy is bypassed by this filter.
 import re
 import sqlite3
 
+from . import graph
+
 
 MAX_CHARS = 4000
 MAX_NODES = 128
@@ -225,7 +227,8 @@ class ParsedFilter:
     def __init__(self, tree, api):
         self.tree = tree
         self.api = api
-        self._prepared = set()
+        self._prepared = {}
+        self._artifacts = False
 
     def __bool__(self):
         return self.tree is not None
@@ -253,7 +256,8 @@ class ParsedFilter:
     def prepare(self, conn):
         if conn not in self._prepared:
             prepare(conn, self.api, need_json=self.requires_json, need_dates=self.requires_dates)
-            self._prepared.add(conn)
+            self._prepared[conn] = graph.has_artifacts(conn)
+        self._artifacts = self._prepared[conn]
 
     def sql(self, family, alias="e"):
         if family not in {"entry", "entity"}:
@@ -352,6 +356,21 @@ class ParsedFilter:
                     tool_result = "(NOT " + tool_result + ")"
             result = "(CASE WHEN " + alias + ".kind = 'tool' THEN " + tool_result + " ELSE " + result + " END)"
             parameters = tool_parameters + parameters
+            if not self._artifacts:
+                return result, parameters
+            membership = "SELECT 1 FROM artifact_projects WHERE entity_id=" + alias + ".id"
+            ap = []
+            if operation in {"is_null", "is_not_null"}:
+                clause = "EXISTS (" + membership + ")"
+                if operation == "is_null":
+                    clause = "(NOT " + clause + ")"
+            else:
+                predicate, ap = self._comparison("project_id", positive, value)
+                clause = "EXISTS (" + membership + " AND " + predicate + ")"
+                if negative:
+                    clause = "(NOT " + clause + ")"
+            result = "(CASE WHEN " + alias + ".kind='artifact' THEN " + clause + " ELSE " + result + " END)"
+            parameters = ap + parameters
         return result, parameters
 
     def matches_ref(self, conn, node_ref):

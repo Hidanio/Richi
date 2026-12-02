@@ -105,6 +105,10 @@ class InstallationTests(unittest.TestCase):
         self.assertFalse(self.root.exists())
         (extra / "METADATA").unlink()
         extra.rmdir()
+        # Model the next package operation on a later directory timestamp, so
+        # importlib.metadata also notices the removal on coarse Linux filesystems.
+        stamp = self.site.stat()
+        os.utime(self.site, ns=(stamp.st_atime_ns,stamp.st_mtime_ns+1_000_000_000))
         (self.site / "richi-0.1.0.dist-info" / "direct_url.json").write_text(json.dumps({"dir_info": {"editable": True}}))
         with self.assertRaisesRegex(ConfigError, "editable"):
             installation.apply_release(self.release("0.2.0"))

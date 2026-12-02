@@ -7,6 +7,7 @@ import subprocess
 import tempfile
 import unittest
 
+from cli_environment import isolate_cli
 from richi import memory
 
 
@@ -15,6 +16,7 @@ class ProjectWorkspaceGuardTests(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory(prefix="richi-project-guard-")
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name).resolve()
+        isolate_cli(self, self.root)
         self.configs = []
         self.repos = []
         for name in ("alpha", "beta"):

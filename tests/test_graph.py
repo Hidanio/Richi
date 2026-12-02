@@ -15,7 +15,7 @@ BASE = Path(__file__).resolve().parents[1] / "src" / "richi"
 from richi import memory
 from richi import serve
 
-from cli_environment import cli_environment
+from cli_environment import cli_environment, isolate_cli
 
 
 class GraphTests(unittest.TestCase):
@@ -91,6 +91,7 @@ class GraphTests(unittest.TestCase):
         with closing(sqlite3.connect(str(self.db))) as conn, conn:
             after = {t: conn.execute("SELECT * FROM " + t).fetchall() for t in tables}
             self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], memory.SCHEMA)
+        after["metadata"] = [row for row in after["metadata"] if row[0] not in {"artifact_store_uuid", "artifact_generation"}]
         self.assertEqual(before, after)
         shown = self.cli("rules", "show", "--project", "a", "--agent", "codex")["rules"][0]
         self.assertEqual((shown["id"], shown["use_skill"], shown["updated_at"]),
@@ -248,6 +249,7 @@ class GraphTests(unittest.TestCase):
         self.cli("graph", "neighbors", "entry:one", "--depth", "1")
 
     def test_map_http_security_refresh_and_read_only(self):
+        isolate_cli(self, self.db.parent)
         server = serve.LoopbackHTTPServer(("127.0.0.1", 0), serve.handler_for(self.db))
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()

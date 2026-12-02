@@ -86,8 +86,8 @@ one on 1.0.1, therefore reaches the latest protocol-1 release with one
 `richi update apply` (or automatic installation), however many releases it
 skipped. Maintainers: see the [release contract](RELEASING.md#protocol-1-release-contract).
 
-Richi 1.3.0 supports database schemas 1 through 5. New stores use schema 5.
-Project to-dos and the backlog require schema 4 or later. The board requires schema 5. Migrate an existing store explicitly to use them. See
+This runtime supports database schemas 1 through 6. New stores use schema 6.
+Project to-dos and the backlog require schema 4 or later. The board requires schema 5 or later. Versioned artifacts require schema 6. Migrate an existing store explicitly to use them. See
 [graph migration](../skills/richi/references/GRAPH.md).
 
 <a id="forward-only"></a>
@@ -123,6 +123,11 @@ richi --config '/path/to/config.json' --db '/path/to/memory.sqlite3' check
 any of its SQLite sidecars. The original database may need them for recovery. Records
 written after the migration are not in the copy. Migration does not touch the
 captured Git bytes in `artifacts/git/`, and the copy does not contain them.
+
+<a id="pending-legacy-copy"></a>
+#### Recovering an interrupted first migration from a replacement file
+
+Read the [owner’s offline recovery procedure](../skills/richi/references/ARTIFACTS.md#pending-legacy-copy).
 
 <a id="schema-support"></a>
 The manager records verified database-schema support per installed generation.

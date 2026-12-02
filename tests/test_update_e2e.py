@@ -192,6 +192,11 @@ class UpdateWheelLifecycleTests(unittest.TestCase):
                 v5_setup = ('BASE / "board_schema.sql"', "graph.index_tracker_sources(conn)")
                 memory = "\n".join(line for line in memory.split("\n")
                                    if not any(marker in line for marker in v5_setup))
+            if storage_schema < 6:
+                # This synthetic older wheel predates the artifact catalog and its registration.
+                memory = memory.replace("        install_schema(conn, sys.modules[__name__], store_uuid)\n", "")
+                memory = memory.replace('artifact_workspace.provision(settings, conn, "init", sys.modules[__name__])',
+                                        "initialize(conn, database)")
             files["richi/memory.py"] = memory.encode()
         files["richi_bootstrap.py"] = Path(richi_bootstrap.__file__).read_bytes()
         files.update(extra or {})
@@ -379,7 +384,7 @@ class UpdateWheelLifecycleTests(unittest.TestCase):
             updated = json.loads(self.run_process([self.python, "-I", "-B", runner, feed, "--chat", "example:review",
                                                    "update", "apply", "--review-preferences"]).stdout)
             self.assertEqual(updated["current"]["version"], "0.2.0")
-            self.assertEqual(updated["current"]["database_schemas"], [1, 2, 3, 4, 5])
+            self.assertEqual(updated["current"]["database_schemas"], [1, 2, 3, 4, 5, 6])
             review = updated["preference_review"]
             self.assertEqual(review["workspace"], "example")
             candidate, = review["candidates"]

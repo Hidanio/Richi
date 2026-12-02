@@ -221,6 +221,22 @@ class TrackerMapTests(unittest.TestCase):
         self.assertEqual((status, card["card"]["native_id"]), (200, "task:source"))
         self.assertNotIn("history", card)
 
+    def test_artifact_draft_keeps_project_overview_and_task_card_until_migration(self):
+        with closing(memory.connect(self.database)) as conn, memory.transaction(conn):
+            for table in ("tracker_board", "tracker_receipts", "tracker_links", "tracker_items"):
+                conn.execute("DROP TABLE " + table)
+            conn.execute("PRAGMA user_version=4")
+        status, page = self.fetch("GET", "/api/project?project=alpha")
+        self.assertEqual(status, 200)
+        self.assertEqual(page["project_card"]["native_id"], "alpha")
+        self.assertNotIn("work", page)
+        status, card = self.fetch("GET", "/api/tracker/card?ref=entry:task:source&project=alpha")
+        self.assertEqual((status, card["card"]["native_id"]), (200, "task:source"))
+        self.assertNotIn("history", card)
+        self.assertFalse(card["board_available"])
+        status, data = self.fetch("GET", "/api/tracker?project=alpha")
+        self.assertEqual((status, data["code"]), (409, "migration_required"))
+
     def test_v4_tracker_stays_editable_and_board_requires_explicit_migration(self):
         with closing(memory.connect(self.database)) as conn, memory.transaction(conn):
             conn.execute("DROP TABLE tracker_board")

@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from unittest import mock
 
@@ -762,6 +763,9 @@ class AgentSettingsTests(IsolatedHome):
         path.write_text(agent_commands._serialized({"own": old}), encoding="utf-8")
         info = path.stat()
         self.assertEqual(agents.read_settings().entries["own"]["name"], "First")
+        # The fixture models a later restore. Some Linux filesystems assign all
+        # writes in one clock tick exactly the same ctime as well as the saved mtime.
+        time.sleep(0.025)
         path.write_text(agent_commands._serialized({"own": dict(old, name="Other", updated_at="v2")}), encoding="utf-8")
         os.utime(path, ns=(info.st_atime_ns, info.st_mtime_ns))
         listed = self.listed()["own"]

@@ -1,11 +1,13 @@
 """Bounded, read-only workspace metadata and local project-path diagnostics."""
 from collections import Counter, defaultdict
+from contextlib import ExitStack
 from pathlib import Path
 import sqlite3
 import stat
 import time
 
 from . import git_evidence, memory, projects
+from .artifact_workspace import ArtifactError, database_registration, registry as store_registry
 
 
 OPERATION_SECONDS = 10
@@ -195,18 +197,30 @@ def inspect(database, project_path=None, project_id=None, all_projects=False, li
     if project_path is not None:
         report["project"] = {"path": str(project_path), "status": "unknown", "project": None,
                              "reason": "database_unavailable"}
-    conn = None
+    resources = ExitStack()
     try:
         try:
+            database = resources.enter_context(memory.database_guard(database))
+            report["database"]["path"] = str(database)
             mode = database.stat().st_mode
-        except FileNotFoundError:
+        except (FileNotFoundError, ArtifactError) as exc:
+            if isinstance(exc, ArtifactError) and exc.code != "not_found":
+                raise
+            _, registered = database_registration(database, store_registry())
+            if registered and registered["state"] == "active":
+                report["database"]["status"] = "restore_required"
+                report["issues"].append(_issue("restore_required", "The registered workspace database is missing.",
+                                               severity="error", path=str(database),
+                                               suggestion="Restore its verified artifact bundle."))
+                return report
             report["database"]["status"] = "missing"
             report["issues"].append(_issue("database_missing", "Workspace database is not initialized.",
                                            path=str(database), suggestion="Initialize this workspace explicitly with richi init."))
             return report
         if not stat.S_ISREG(mode):
             raise ValueError("Database path is not a regular file")
-        conn = memory.connect(database, readonly=True, timeout=1)
+        conn = memory.connect_workspace(database, readonly=True, timeout=1)
+        resources.callback(conn.close)
         conn.set_progress_handler(lambda: int(time.monotonic() >= deadline), 1000)
         version = conn.execute("PRAGMA user_version").fetchone()[0]
         report["database"]["schema_version"] = version
@@ -266,11 +280,13 @@ def inspect(database, project_path=None, project_id=None, all_projects=False, li
                     report["issues"].append(_issue("project_inspection_incomplete", "Project diagnostics reached the time or registry limit."))
             else:
                 report["projects"]["omitted"] = registry.total
+    except ArtifactError as exc:
+        report["database"].update(status=exc.code, **exc.details)
+        report["issues"].append(dict(_issue(exc.code, str(exc), path=str(database)), **exc.details))
     except (sqlite3.Error, OSError, ValueError, RuntimeError, memory.MemoryError, _Deadline) as exc:
         report["database"].update(status="unavailable", error=str(exc) or "Inspection time limit exceeded")
         report["issues"].append(_issue("database_unavailable", "Cannot inspect workspace metadata: " + (str(exc) or "time limit exceeded"),
                                        severity="error", path=str(database)))
     finally:
-        if conn is not None:
-            conn.close()
+        resources.close()
     return report

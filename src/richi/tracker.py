@@ -41,6 +41,8 @@ class MigrationRequired(memory.MemoryError):
 def _require_schema(conn, board=False):
     version = conn.execute("PRAGMA user_version").fetchone()[0]
     if version == 4:
+        if memory.graph.is_artifact_draft(conn):
+            raise MigrationRequired("Run 'richi migrate' to add the project tracker to this artifact store")
         memory.require_tracker_v4(conn)
     minimum = 5 if board else 4
     if version < minimum:

@@ -59,7 +59,10 @@ class PackageCliTests(unittest.TestCase):
         database = self.root / "selected" / "knowledge.sqlite3"
         self.command("--db", database, "init")
         self.assertTrue(database.is_file())
-        self.assertFalse(Path(default["data_dir"]).exists())
+        # On macOS the per-user registration and lock files share the config/data directory.
+        # Registering the explicit path must never create the default workspace database or payload.
+        self.assertFalse(Path(default["database"]).exists())
+        self.assertFalse((Path(default["data_dir"]) / "artifacts").exists())
         result = json.loads(self.command("--db", database, "check").stdout)
         self.assertEqual(result["status"], "ok")
         self.assertEqual(list(self.root.rglob("*.sqlite3")), [database])

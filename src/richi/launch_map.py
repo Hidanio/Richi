@@ -403,7 +403,8 @@ def _main(argv=None):
         settings = resolve_settings(db=args.db, config_file=args.config, port=args.port)
     except ConfigError as exc:
         parser.error(str(exc))
-    database, args.port = settings.database, settings.port
+    from .artifact_workspace import canonical_database
+    database, args.port = canonical_database(settings.database), settings.port
     if not database.is_file():
         parser.error("База не найдена: " + str(database))
     if not 1 <= args.port <= 65535:

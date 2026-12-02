@@ -9,6 +9,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
+from cli_environment import isolate_cli
 from richi import git_evidence
 from richi import git_impact
 from richi import git_legacy
@@ -21,6 +22,7 @@ class GitImpactTests(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory(prefix="git-impact-")
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
+        isolate_cli(self, self.root)
         self.repo = self.root / "repo with spaces"
         self.repo.mkdir()
         self.git("init", "-q")
@@ -31,9 +33,10 @@ class GitImpactTests(unittest.TestCase):
         self.commit("Initial")
         self.base = self.git("rev-parse", "HEAD").strip()
         self.db = self.root / "memory.sqlite3"
-        self.conn = memory.connect(self.db, create=True)
+        cli = memory.parser()
+        memory.run(cli.parse_args(["--db", str(self.db), "init"]), cli)
+        self.conn = memory.connect(self.db)
         self.addCleanup(self.conn.close)
-        memory.initialize(self.conn, self.db)
         memory.project_put(self.conn, {"id": "repo", "name": "Repo", "repo_path": str(self.repo)})
 
     def git(self, *args, cwd=None):

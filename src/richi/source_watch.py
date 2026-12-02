@@ -13,7 +13,7 @@ import re
 import stat
 import tempfile
 
-from . import measurements
+from . import graph, measurements
 from .memory import SUPPORTED_VERSIONS
 from .output import rendered
 
@@ -125,6 +125,10 @@ WHERE 1=1
 ORDER BY project_id
 ;
 """, (identity,))]
+    if family == "entity" and record["kind"] == "artifact":
+        from .artifacts import projects
+
+        record["project_ids"] = projects(conn, identity)
     return record
 
 
@@ -184,16 +188,25 @@ LIMIT ?
 """, (project, MAX_REFS + 1)).fetchall()
     refs.update("entry:" + row[0] for row in entries)
     if version >= 2:
+        # Artifact scope comes from its catalog membership, including when an
+        # explicit used_in edge names a different project.
+        if graph.has_artifacts(conn):
+            refs.update("entity:" + row[0] for row in conn.execute(
+                "SELECT entity_id FROM artifact_projects WHERE project_id=? LIMIT ?",
+                (project, MAX_REFS + 1),
+            ))
         scope_edges = _rows(conn, """
 SELECT
-    from_ref
-    , sources
-FROM graph_edges
+    edge.from_ref
+    , edge.sources
+FROM graph_edges edge
+    JOIN entities e ON e.id = substr(edge.from_ref, 8)
 WHERE 1=1
-    AND to_ref = ?
-    AND kind = 'used_in'
-    AND knowledge_state = 'confirmed'
-    AND from_ref LIKE 'entity:%'
+    AND edge.to_ref = ?
+    AND edge.kind = 'used_in'
+    AND edge.knowledge_state = 'confirmed'
+    AND edge.from_ref LIKE 'entity:%'
+    AND e.kind <> 'artifact'
 LIMIT ?
 ;
 """, ("project:" + project, MAX_EDGES + 1))

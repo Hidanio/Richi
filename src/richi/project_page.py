@@ -60,7 +60,7 @@ def read(conn, project, view="overview", category="all", kind="", hypothesis="0"
                 "SELECT task_id, stage FROM tracker_board WHERE task_id IN (" + marks + ")", tuple(visible_tasks)):
             visible_tasks[task_id]["board_stage"] = stage
     if view == "overview":
-        if version >= 4:
+        if version >= 4 and not graph.is_artifact_draft(conn):
             tracker._require_schema(conn, board=version >= 5)
             board_join = "LEFT JOIN tracker_board b ON b.task_id = i.entry_id" if version >= 5 else ""
             waiting = "(b.task_id IS NULL AND (e.work_state IS NULL OR e.work_state='planned')) OR b.stage='planned'" if version >= 5 else "e.work_state IS NULL OR e.work_state='planned'"
