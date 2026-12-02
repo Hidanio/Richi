@@ -922,6 +922,31 @@ class MapRulesAPITests(unittest.TestCase):
         self.assertEqual(self.request("POST", url, {"selected": "@builtin", "expected": "@none"}, headers)[0], 200)
         self.assertEqual(context(), builtin)
 
+    def test_builtin_writing_guides_are_reachable_in_both_languages(self):
+        with closing(memory.connect(self.database, readonly=True)) as conn:
+            entry = Path(rules.writing_context(conn)["path"])
+
+        def linked_pages(page):
+            return set(re.findall(r"\]\(([^()#:\s]+\.md)\)", page.read_text(encoding="utf-8")))
+
+        topics = ("from-notes", "long-documents", "plans-and-briefs",
+                  "experiments", "technical-docs", "evaluating-texts")
+        russian = entry.with_name("SKILL.ru.md")
+        for start, counterpart, suffix, editing in (
+            (entry, russian, ".md", "english-editing.md"),
+            (russian, entry, ".ru.md", "russian-editing.md"),
+        ):
+            with self.subTest(entry=start.name):
+                guides = {topic + suffix for topic in topics} | {editing}
+                links = linked_pages(start)
+                self.assertIn(counterpart.name, links)
+                self.assertEqual({name for name in links if name.startswith("references/")},
+                                 {"references/" + name for name in guides})
+                for name in guides:
+                    guide = start.parent / "references" / name
+                    self.assertTrue(guide.is_file(), guide)
+                    self.assertLessEqual(linked_pages(guide), guides, guide)
+
     def test_chat_distinguishes_the_installed_writing_skill_from_its_namesake(self):
         name = "engineering-writing"
         write_skill(self.root / "home" / ".agents" / "skills" / name,

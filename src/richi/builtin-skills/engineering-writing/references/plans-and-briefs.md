@@ -1,41 +1,37 @@
-# Планы, брифы и статусы
+# Plans, briefs, and status updates
 
-## Как начать бриф
+## Open a brief with the work
 
-Вводный бриф отвечает на вопрос «Что мы задумали и зачем?». Бриф для решения отвечает на вопрос «Что предстоит выбрать и чем различаются варианты?». Определи назначение по постановке. Если человек просто просит коротко описать проект, достаточно назвать изменение, его основание и существенную границу объёма. Просьба «подготовь бриф» сама по себе не даёт оснований назначить согласующего.
+An introductory brief answers “What are we proposing, and why?” A decision brief answers “What do we still have to choose, and how do the options differ?” Infer the purpose from the request. A short project description often needs just the change, its basis, and a material limit on scope. Only name an approver if that role is established.
 
-Найди в заметках фразу, из которой видна сама работа. «Улучшить поиск» подходит как название темы. Из «пользователь вводит прошлогодний артикул и открывает карточку с нынешним» уже можно собрать первый абзац. Слово «пользователь» замени названием роли, только если различие ролей влияет на сценарий. Слова из выступления вроде «это нужно всем» проверь по приведённым случаям. Один запрос показывает, что потребность встречается. О её распространённости нужны другие данные.
+Find the concrete operation in the notes. “Improve search” names a topic. “Enter last year's part number to open the current product page” can anchor an opening paragraph. Use a role name when roles change the scenario. One request for a feature establishes that the need exists. More evidence is needed to describe how widespread it is.
 
-Допустим, в заметках к каталогу сказано, что за месяц в поддержку поступило 12 обращений о старых артикулах. Команда предлагает добавить поиск по прежнему обозначению. В первую поставку входят лишь артикулы из таблицы соответствий поставщика. В брифе свяжи предложение с наблюдением и тут же очерти первую поставку.
+Suppose support received 12 inquiries about retired part numbers in one month. The team proposes searching by the former number, initially for items in the supplier's mapping table. A brief could start here:
 
-> Предлагаем добавить в каталог поиск по старому артикулу. За месяц поддержка получила 12 обращений о прежних обозначениях. В первой версии поиск найдёт товар, если поставщик указал в своей таблице и старый, и новый артикул.
+> We propose adding lookup by retired part number to the catalog. In one month, support received 12 inquiries about former numbers. The first release will find a product when the supplier lists both its old and current numbers.
 
-«Сократим нагрузку на поддержку» звучит убедительнее, но это пока ожидаемая польза. Число обращений описывает исходное положение. Если в заметках вообще нет данных о результате, не придумывай оценку экономии.
+The inquiries describe the starting point. A claim about support hours saved would require additional evidence. For an open choice, compare the options on the same relevant dimension. If one approach needs manual matching and the other depends on supplier updates, name those consequences. Drop “both options have pros and cons.” If the team has already chosen, state its decision and reason. Attribute a recommendation to the author only when the source includes one or the author asked you to develop it.
 
-Для брифа о выборе назови развилку там, где она ещё открыта. Сопоставь варианты по одному признаку, существенному для решения. Если один подход требует ручной сверки обозначений, а другой зависит от обновления таблицы поставщиком, так и напиши. «Оба варианта имеют свои плюсы и минусы» можно удалить без замены. Уже выбранный вариант обозначь как решение и сохрани причину, по которой его выбрали. Добавляй рекомендацию от имени автора, только если она есть в исходнике или её попросили разработать.
+## Build a plan around dependencies
 
-## Как собрать план
+For each action, identify the result the next step requires. “Agree on field names with the consuming teams” is more useful than “work on the new format” when implementation actually requires agreed names. Where the team is still exploring, keep investigation as the deliverable. Check whether a decision or implementation was promised.
 
-Выпиши действия из заметок и для каждого найди результат, от которого зависит следующая работа. Выбери глагол, описывающий этот переход. «Проработать переход на новый формат» можно заменить на «Согласовать названия полей с потребителями», если именно согласованные названия нужны для реализации. Когда автор ещё исследует варианты, сохрани исследование отдельной работой. Не обещай выбор или реализацию к концу этапа без такого условия в исходнике.
+Order dependent actions. Put parallel work at the point where it can start. Preserve prerequisites as states. “For an approved application” allows work to begin on an existing approval. Rewriting it as “approve the application” assigns a new action.
 
-Расположи зависимые действия по порядку. Работу, которую можно начать параллельно, обозначь в том же месте. Условие, уже выполненное к началу этапа, оставь предусловием. При редактуре выражение «для подтверждённой заявки» легко превращается в «подтвердить заявку». В первом случае команда может начинать работу только с уже подтверждёнными заявками, во втором ей приписано новое действие.
+Suppose a format change involves a sample export, a field description, and a cutover. Both consumers must confirm they can read the sample. Documentation can proceed while they check.
 
-Например, для перехода на новый формат в заметках перечислены пробная выгрузка, описание полей и переключение. Переключать можно только после чтения пробы обоими потребителями, а описание полей разрешено готовить параллельно с проверкой.
+> Produce a sample export. While the two consumers check that they can read it, document the new fields. Switch formats once both consumers confirm they can read the sample.
 
-> Подготовим пробную выгрузку. Пока два потребителя проверяют, что могут её прочитать, опишем поля нового формата. Переключим выгрузку, когда оба подтвердят чтение.
+“After sending the sample” moves the cutover earlier. For a stage with cancellation or retries, check the state before the critical action, after it, and when someone repeats an already completed step. Place each acceptance criterion beside the step it verifies. Keep criterion IDs referenced by the specification.
 
-Сверь последнее предложение с исходным условием. «После рассылки пробы» меняет момент переключения. Для этапа с отменой или повтором отдельно проверь поведение до критического действия, после него и при повторе уже завершённой операции. Критерий приёмки поставь рядом с тем шагом, который он проверяет. Сохрани номер критерия, если на него ссылается ТЗ.
+Use the present tense for behavior that already works. Mark a future change as proposed or agreed according to its status. Put deferred scope where readers might otherwise expect it in the first release.
 
-Основу, которая уже работает, опиши в настоящем времени. Для будущей поставки сохрани статус предложения или решения. Если исходник явно откладывает часть функций, оставь это там, где иначе их сочтут частью выпуска.
+## Report status against the last agreement
 
-## Как сообщить статус и изменение срока
+Give the as-of date, what changed since the last agreement, the evidence, and the event the forecast depends on. “We can spend up to one week” sets a budget. A start date or promised delivery date requires a separate commitment.
 
-Привяжи статус к дате среза. Сначала скажи, что произошло с последней договорённостью. Затем укажи свидетельство и ближайшее событие, от которого зависит прогноз. «Готовы выделить до недели» задаёт предел затрат. Из него нельзя вывести ни дату начала, ни обещание выпустить через неделю.
+> As of May 12, one of the two consumers has confirmed the sample. The other promised to respond on May 13. The agreed release date is May 15.
 
-Допустим, 12 мая известно, что выпуск согласован на 15 мая, один из двух клиентов подтвердил пробу, а второй обещал ответить 13 мая. Сохранить даты и их смысл можно так.
+If May 15 was a target, call it a target. If a date has moved, identify what moved and give both dates. Describe a risk of delay through the event that could cause it.
 
-> На 12 мая пробу подтвердил один из двух клиентов. Второй обещал ответить 13 мая. Согласованная дата выпуска — 15 мая.
-
-Если в источнике 15 мая было целью, сохрани слово «цель». Если срок уже изменили, укажи прежнюю и новую даты и что именно перенесено. Риск опоздания описывай через событие, от которого зависит прогноз.
-
-Когда этапом плана служит технический опыт, вынеси в описание опыта измеряемую операцию, вариант сравнения и правило интерпретации. В плане оставь зависимость следующего этапа от результата и ссылку на [протокол эксперимента](experiments.md). Когда шаг заканчивается изменением контракта, сформулируй [наблюдаемое условие приёмки](technical-docs.md), чтобы «согласовать формат» и «научить клиента его читать» проверялись раздельно.
+If a step is an experiment, put the timed operation, comparison, and interpretation rule in the [experiment protocol](experiments.md). Keep the dependency on its outcome in the plan. For a contract change, define an [observable acceptance criterion](technical-docs.md) so agreeing on a format and demonstrating that a client can read it can be checked separately.

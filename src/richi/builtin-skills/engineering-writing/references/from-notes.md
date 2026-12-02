@@ -1,37 +1,37 @@
-# Из разговора и источников в технический документ
+# From notes to a technical document
 
-## Выбери, что именно можно утверждать
+## Decide what the sources establish
 
-Прочитай постановку целиком. В речи автор часто сначала называет общий замысел, затем уточняет границу или меняет решение. Разбери последнюю договорённость по каждому вопросу. Слова «то есть», «точнее», «пока», «при условии», «если успеем» могут как исправлять предыдущее утверждение, так и добавлять к нему условие. После удаления речевой связки проверь, какое из двух действий она выполняла.
+Read the whole brief. In conversation, people often state an idea, narrow its scope, and change their minds. Find the last agreement on each question. “Actually,” “for now,” and “if we have time” may correct a previous statement or qualify it. Keep the correction or condition when you remove the spoken aside.
 
-Сопоставь тип источника с фразой, которую собираешься написать. Эскиз показывает желаемое состояние интерфейса. Ответ одного вызова свидетельствует о конкретном случае. Схема задаёт допустимую форму данных. У этих материалов разная сила. Если тест подтвердил один случай, назови его. Для утверждения обо всех допустимых случаях нужен контракт или другое основание соответствующего масштаба. При чисто языковой правке достаточно сохранить уровень утверждения автора.
+Match the claim to the source. A mockup shows an intended interface. One API response records an observed case. A schema defines valid data shapes. To describe every supported case, use a contract or evidence with matching coverage. For a wording edit, preserve the author's level of certainty.
 
-Укажи статус в самой формулировке. «С 1 июля архив доступен пользователям» подходит для подтверждённого выпуска. «Хотим открыть архив с 1 июля» описывает намерение. «Решим 1 июля, когда открыть архив» относит дату к решению. Одинаковая дата при разных глаголах приводит к трём разным планам.
+Put status in the verb. “The archive has been available since July 1” reports a release. “We aim to open the archive on July 1” gives a target. “On July 1 we will decide when to open it” dates the decision. Replacing just the verb can change what the team has promised.
 
-## Составь основу документа
+## Find the structure
 
-Выбери главную мысль и найди в исходнике фразу, пример или число, на котором она держится. Для устройства системы проследи один объект от входа до результата. Для плана пройди шаги в порядке зависимости. Для результатов исследования сопоставь наблюдение с заданным вопросом. Если два предложения рядом держатся только на слове «также», проверь, относятся ли они к одному вопросу.
+Pick a main claim and locate the phrase, example, or measurement that supports it. For system behavior, follow one object from input to outcome. For a plan, trace dependencies. For results, match the observation to the research question. When two sentences are joined only by “also,” check whether they answer the same question.
 
-Для длинной спецификации попробуй сначала написать заголовки как вопросы к системе, затем дать под каждым одно предложение ответа. Провалы в объяснении станут видны до работы над стилем. В чистовике оставь заголовки в форме, принятой в проекте. Для короткого брифа этот приём обычно достаточно проделать в уме.
+For a long specification, try writing the headings as questions and one sentence of answer under each. A missing transition or undefined term will show up before the style pass. Use the project's heading convention in the finished document. For a brief this can be a mental exercise.
 
-## Собери из речи план
+## Turn a discussion into a plan
 
-> «Давайте ограничим срок ссылки неделей. Хотя неделя пока просто вариант. Что точно решили — сначала посчитать, сколько ссылок открывают позже недели. Берём только внешние ссылки. Письма и права доступа в эту работу не входят».
+> “Let's make the links expire after a week. Actually, a week is just one option. What we agreed is to count how many links people open after the first week. External links only. Email and access permissions are outside this work.”
 
-Подходящая запись в плане:
+A plan that keeps the agreement:
 
-> «Посчитаем, сколько внешних ссылок открывают спустя более семи дней. По результату вернёмся к сроку действия ссылки. Семь дней — один из предложенных вариантов. Изменения в письмах и правах доступа в эту работу не входят».
+> Count the external links people open when the links are more than seven days old. Use the count to revisit the expiry period. Seven days is one proposal. Email and access permissions are outside this work.
 
-«Введём недельный срок после замера» звучит убедительно, но создаёт новое решение. «Оценим востребованность старых ссылок» теряет и вид ссылок, и границу возраста. Если метод расчёта имеет значение, придётся уточнить, считают ли число ссылок или число открытий. В этой постановке речь о числе ссылок.
+“Introduce a seven-day expiry after the count” invents a decision. “Assess demand for old links” loses both the population and the boundary. If the calculation depends on it, distinguish distinct links from the number of times someone opened them. Here the team asked for the link count. Verify the starting timestamp if the source leaves it open.
 
-## Сохрани неизвестное, которое влияет на работу
+## Keep the unknowns that can change the work
 
-Определи, способен ли пробел изменить действие. Если неизвестно, кого пригласить на встречу, это может быть несущественно для описания протокола. Если неизвестно, письмо уходит при принятии заявки или при её утверждении, поведение интерфейса уже нельзя описать одним утверждением. Назови открытый вопрос в разделе нужного перехода. Для остальной части документа используй подтверждённый материал.
+Ask whether filling a gap differently would change someone's action. A missing attendee name may be immaterial to a protocol. Whether an email is sent when an application arrives or when it is approved changes the interface contract. Put the open question next to that transition and proceed with the supported material elsewhere.
 
-Если показания источников расходятся, локализуй расхождение. Например, спецификация обещает три попытки отправки, а в записи одного запуска видны две. По этому запуску неизвестно, почему не видно третьей. Для отчёта достаточно раздельно привести требование и наблюдение. Для инструкции, от которой зависит повтор, нужен ответ о действующем поведении.
+Localize conflicting evidence. A specification promises three delivery attempts, while a trace shows two. The trace alone cannot explain the third. A report can state the requirement and the observation separately. A recovery instruction needs the actual retry behavior.
 
-## Проверь собранный черновик
+## Check the draft against the notes
 
-Вернись к наиболее спорной фразе и определи, из какого предложения или наблюдения она получилась. Проверь каждую добавленную подробность. Доступное автору свидетельство может устанавливать, что запись по ключу отсутствует, и ничего не говорить о причине. Между «не обнаружили» и «удалили» лежит отдельное утверждение. В публикации оставляй ссылки на данные и решения там, где они позволяют проверить конкретный вывод.
+Trace the most debatable sentence to the phrase or observation it came from. Check every detail you added. A lookup can establish that a record was absent at a key. Attributing its absence to deletion requires more evidence. Link data and decisions where the reader can use them to check a claim.
 
-Если в одной беседе обсуждали будущий замер и результаты прошлой проверки, привяжи каждое число к своей серии. Для следующего документа отдельно разбери [план и отчёт об эксперименте](experiments.md). При превращении наблюдения из журнала в инструкцию сверь [состояние системы до и после действия](technical-docs.md).
+If one meeting discussed a future run and a completed run, tie each number to its own series. Use [Experiment designs and results](experiments.md) for the plan and report. When turning a log observation into an instruction, check the [states before and after the action](technical-docs.md).

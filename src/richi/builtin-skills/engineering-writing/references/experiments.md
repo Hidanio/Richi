@@ -1,57 +1,53 @@
-# Описание эксперимента и аналитическая записка
+# Experiment designs and results
 
-## До запуска
+## Before the run
 
-Начни с вопроса, на который должен ответить опыт. Перечитай его в предположении, что новый вариант покажет прежний результат или окажется хуже. «На сколько минут сократится ожидание?» уже обещает сокращение. «Как изменится время ожидания по сравнению с текущим режимом?» оставляет исход открытым. Результат раннего замера привяжи к той нагрузке или стадии, на которой его получили.
+Ask a question that still makes sense if the candidate is slower or gives the same result. “How many minutes will this save?” presumes a gain. “How does waiting time compare with the current mode?” leaves the outcome open. Attach any pilot result to the load or stage at which it was observed.
 
-Опиши существенное различие между вариантами. Для продуктового теста укажи, кого распределяют по группам, кому показывают изменение и по кому считают результат, если эти множества различаются. Для стендового замера важны конфигурация, входные данные и режим работы, способные изменить вывод. Пиши о запланированной процедуре в будущем времени.
+Describe the material difference between variants. In a product test, specify who gets assigned, who sees the change, and whose outcomes count when those groups differ. For a benchmark, record the configuration, inputs, and operating conditions that can affect interpretation. Use the future tense for work that is still planned.
 
-Когда для вывода важна проверка поведения, оставь короткий пример, по которому её можно выполнить. Если результат зависит от порядка, покажи, что меняется при перестановке. Например, по правилу «действует последнее решение» последовательность «одобрить, затем отозвать» закрывает доступ, а обратная открывает. Когда важны два независимых условия, подбери случаи, в которых выполнено только одно из них. Описывай ожидаемое поведение в пределах известного контракта.
+Give a behavioral example when it makes the check executable. If the last decision wins, “approve, then revoke” closes access and the reverse order opens it. For two independent conditions, choose cases where only one holds. Derive the expected behavior from the known contract.
 
-Свяжи метрику с утверждением, которое собираешься проверить. Нажатие «Сохранить», успешный ответ сервера и повторное открытие сохранённого документа наблюдают в разные моменты. Если регистрируется только нажатие, замена «нажали» на «сохранили» изменит сам предмет опыта. Для доли назови учитываемое событие, знаменатель и окно. Для длительности уточни, приводится среднее, медиана или процентиль. Условие остановки и правило выбора варианта включай в описание, если команда их установила. Предлагаемый порог так и назови.
+Connect the metric to the claim. Clicking Save, receiving a successful response, and reopening the saved document are three observations. If instrumentation records only clicks, report clicks. For a proportion, give the counted event, denominator, and window. For a duration, identify the mean, median, or percentile. Include stopping and decision rules the team agreed on. Label a suggested threshold as proposed.
 
-Возьми заметки «новым авторам показываем образец объявления», «контроль без образца», «случайно распределяем аккаунты», «первая публикация за сутки», «считаем от всех распределённых аккаунтов». Сохрани в одном абзаце вмешательство и способ учёта.
+> We will test whether a sample listing helps new accounts publish their first listing. We will randomly assign new accounts to two groups. One group will see the sample and the other will see the existing form. In each group we will count the share of all assigned accounts that publish their first listing within 24 hours of assignment.
 
-> Проверим, помогает ли образец опубликовать первое объявление. Случайно распределим новые аккаунты между двумя группами. Одной покажем образец, другой оставим прежнюю форму. В каждой группе посчитаем долю всех распределённых аккаунтов, которые опубликовали первое объявление в течение суток после распределения.
+Restricting the count to accounts that opened the form changes the denominator. The setup also says nothing about the minimum effect that would justify rollout. If the requested output is a rollout recommendation, identify the missing criterion.
 
-Уточнение «среди открывших форму» изменило бы знаменатель. Из постановки также нельзя вывести величину эффекта, при которой команда готова оставить образец. Если нужна именно рекомендация о запуске, обозначь, какого критерия для неё не хватает.
+## After the run
 
-## После замера
+In the first paragraph, give the answer, size of the difference, and conditions under which it was observed. If the report covers several builds or stages, name both variants and the measured operation at the first number. “With a warm cache, searches took 44 ms with the new index and 50 ms with the existing index” can be checked against a table.
 
-Собери первый абзац из ответа, величины различия и условия, при котором это различие наблюдали. Если в отчёте несколько сборок, групп или участков операции, у первого числа назови оба варианта и саму измеренную величину. «Лучший вариант быстрее на 12%» приходится расшифровывать по таблице. «На прогретом кэше поиск по новому индексу занял 44 мс против 50 мс по прежнему» можно проверить сразу. Для одного простого сравнения достаточно подписать его один раз.
+Keep the underlying values in comparisons. Use percentage points for differences between proportions and percent for relative change. When an uncertainty interval is available, compare the quantity the protocol specified with the agreed threshold.
 
-В таблице исходные значения полезнее одного столбца с процентом улучшения. Процентные пункты описывают разницу долей, проценты — относительное изменение. При наличии интервала неопределённости сопоставляй с согласованным критерием именно тот показатель, который указан в протоколе.
+> Within 24 hours, 45 of 250 accounts assigned the sample published a first listing (18%), compared with 36 of 240 assigned the existing form (15%). The observed share was 3 percentage points higher in the sample group.
 
-Допустим, в сводке опыта за первые сутки указаны 36 публикаций на 240 аккаунтов без образца и 45 на 250 с образцом. Сначала установи, что это первые публикации разных аккаунтов. Тогда допустим следующий вывод.
+This calculation requires counts of distinct accounts with a first publication. A count of all listing submissions could include several from the same account. “3% more listings” changes both the unit of observation and the kind of difference. The two proportions alone cannot establish that the rollout criterion was met.
 
-> Первое объявление за сутки опубликовали 45 из 250 аккаунтов с образцом (18%) и 36 из 240 без него (15%). В этой выборке доля с образцом выше на 3 процентных пункта.
+Place the cost of a gain next to it. If a faster report excludes some records, state the coverage of each variant. Keep a warm-cache condition by the first result and link the supporting protocol or table near the measurement.
 
-«С образцом публикуют на 3% больше объявлений» смешивает единицу наблюдения, тип разницы и силу вывода. Сам подсчёт двух долей ещё не устанавливает, достигнут ли критерий запуска. Если материал содержит несколько публикаций от одних аккаунтов, по числу публикаций вообще нельзя восстановить долю опубликовавших авторов.
+## Connect a technical trial to its report
 
-Помести рядом с эффектом цену, за счёт которой он получен. Если отчёт формируется быстрее после исключения части записей, укажи охват каждого варианта. Если время измерили после прогрева, сохрани это условие при первом упоминании результата. Поставь ссылку на протокол или таблицу у подтверждаемой величины. Оговорка нужна, когда без неё меняется решение или смысл числа.
+Identify what must produce the same result, what may change, and exactly what the timer covers. Consider a team that has already agreed on a 10% threshold.
 
-## Как связать план технического опыта с отчётом
+**Plan.** Run the new and current decoders on the same machine and the same 120 PNG files. Load the input bytes into memory before starting the timer. For each file, time the decoder call until it returns a raster and compare the two rasters pixel by pixel. The new decoder passes if its median decoding time is at least 10% lower and all 120 rasters match.
 
-Для сравнения реализаций назови, что должно дать тот же результат, что именно разрешено менять и какой отрезок работы измеряет таймер. Иначе ускорение одной стадии легко пересказать как ускорение системы целиком. В этом условном примере команда заранее выбрала порог в 10%.
+**Result.** Across 120 PNG files, median decoding time was 36 ms for the new decoder and 42 ms for the current one, about 14% below the baseline. All 120 rasters matched pixel for pixel. Both trial criteria were met. The timer excluded reading the files from disk.
 
-**План.** «Проверим новый декодер на том же стенде и на тех же 120 PNG, что и действующий. Входные байты загрузим в память до начала замера. Для каждого изображения измерим время от вызова декодера до получения растра и сравним пиксели двух результатов. Условие перехода на новый декодер в этом тесте — медианное время ниже как минимум на 10% при совпадении всех 120 растров».
+When shortening the result, preserve the median, the operation, and its boundaries. “Images open 14% faster” extends the result to file reads and display. Passing the test also leaves the team's actual adoption decision open.
 
-**Результат.** «На 120 PNG медианное время декодирования составило 36 мс у нового декодера и 42 мс у действующего. Разница — около 14% от исходного времени. Все 120 растров совпали попиксельно. Оба условия теста выполнены. Чтение PNG с диска в этот замер не входило».
+## State what the design can establish
 
-При сокращении оставь слово «медианное», операцию «декодирование» и границу измерения. «Изображения открываются на 14% быстрее» распространяло бы результат на чтение и показ изображения. «Перешли на новый декодер» сообщало бы о действии команды, тогда как акт испытаний подтверждает прохождение теста.
+Choose a verb the method supports. A rise after a change establishes sequence. Attributing the rise to the change requires evidence that distinguishes it from other explanations. In an observational comparison, check for relevant changes in period, audience, or instrumentation. Include the qualifications that could change the decision.
 
-## Вывод и степень уверенности
+“These numbers cannot establish battery use” limits inference. “We did not measure battery use” describes the procedure and needs evidence about that procedure. A result compatible with an increase or a decrease also leaves the direction open. Date the snapshot and state whether data are complete for a running test.
 
-Сверь глагол с возможностями метода. «После изменения доля выросла» сообщает порядок событий. Для «изменение повысило долю» нужно основание исключить другие объяснения. В наблюдательном сравнении посмотри, не различались ли периоды, состав аудитории и способ регистрации события. Нужна ли конкретная оговорка, решай по материалу. Перечень всех мыслимых искажений только заслоняет результат.
+Lead an analytical note with the finding that motivated the analysis. If the body explains the calculation, the opening can give the observation and its material limit. Identify what the data support doing next, or the check that could distinguish the remaining explanations. Return to the original hypothesis and decision rule. Keep an explanation developed after seeing the results as a hypothesis for another run.
 
-Сопоставь «по этому замеру нельзя судить о расходе батареи» с «расход батареи не измеряли». Первая фраза ограничивает вывод из приведённых чисел. Вторая описывает процедуру и требует сведений о ней. Точно так же результат, совместимый и с ростом, и со снижением, нельзя пересказать как «изменений нет». Для продолжающегося теста укажи дату среза и состояние данных, чтобы предварительные значения нельзя было принять за итоговые.
+## Reconcile planned, processed, and analyzed cases
 
-В аналитической записке вынеси вперёд тот вывод, ради которого проводили анализ. Если основная часть объясняет расчёт, в начале достаточно назвать наблюдение и существенное ограничение. Для решения о следующем шаге укажи, какое действие имеет основание в данных или какая проверка различит ещё правдоподобные объяснения. Вернись к первоначальной гипотезе и согласованному критерию. Объяснение, возникшее после замера, оставь гипотезой для следующего опыта.
+Suppose a converter was scheduled to handle 120 layouts. It returned timings for 114 and failed for six. Report the median among the 114 successful conversions and separately report six failures out of 120 attempts. Assigning zero time to failed runs would improve the apparent timing. If a result is missing and its cause is unknown, record the missing result.
 
-## Сверка протокола с отчётом
+Read only the title and first paragraph. What decision would you take, and under which conditions? Move “on the cold-cache bench” or “among new accounts” into the opening when a reader would otherwise have to find it in Methods.
 
-Поставь рядом запланированный набор, фактически обработанный набор и число наблюдений, вошедших в расчёт. Например, по плану конвертер должен обработать 120 макетов, для 114 получено время выполнения, на шести процесс завершился с ошибкой. «Медиана по 114 успешным конвертациям» и «6 из 120 завершились ошибкой» описывают две разные стороны результата. Присвоив неуспешным запускам нулевое время, автор искусственно улучшил бы показатель. Если причина пропуска неизвестна, зафиксируй отсутствие результата. Причину придётся установить отдельно.
-
-Перечитай только заголовок и первый абзац. Какое решение ты бы принял и для каких условий? Если для ответа пришлось вернуться к методике, перенеси в начало короткое уточнение, например «на стенде с холодным кэшем» или «среди новых аккаунтов». Затем убери повтор этого уточнения в конце, если там оно больше ничего не объясняет.
-
-Сверь базу сравнения, единицу и фазу в резюме, таблице и подписи к графику. Результат после освобождения ресурса может отличаться от пика при его создании. В описание метода перенеси только фактически выполненные шаги, а отклонения от [плана работ](plans-and-briefs.md) укажи там, где они меняют интерпретацию. Если итог ляжет в техническую справку, сверь, при каких условиях наблюдение можно обобщить до [контракта](technical-docs.md).
+Check the baseline, unit, and phase across summary, table, and chart caption. Resource use after release may differ from peak usage during allocation. Describe the steps actually performed, and put deviations from the [work plan](plans-and-briefs.md) where they affect interpretation. Before a finding becomes reference documentation, check when it can be generalized into a [contract](technical-docs.md).

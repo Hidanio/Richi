@@ -1,55 +1,49 @@
-# Требования, технические описания и инструкции
+# Requirements, reference pages, and instructions
 
-## Требование и приёмка
+## Requirements and acceptance criteria
 
-Сформулируй, кому доступно действие, в каком исходном состоянии оно возможно и что изменится, если его выполнить. Назови объект точно. Элемент набора, набор целиком и его представление на экране могут вести себя по-разному. Укажи способ выполнения — кнопку, команду или вызов API — когда он входит в требование. Один макет смежного сценария ещё не определяет, как этой функцией пользуется другая роль.
+Name the actor, the eligible starting state, the action, and its observable effect. Identify the object precisely. A collection, an item in it, and its on-screen representation can behave differently. Specify the button, command, or API when that method is part of the requirement. A mockup for one role seldom defines a neighboring role's permissions.
 
-Проверь требование на двух близких случаях. Например, в заметке «После закрытия периода автор может исправить комментарий, сумма остаётся прежней» слово «исправить» относится к комментарию. «Автор может исправить закрытый отчёт» расширяет право на весь документ. Для приёмки хватит двух наблюдений — изменился ли комментарий и сохранилась ли сумма. Способ хранения прежней суммы остаётся выбором реализации, если заказчик его не задал.
+Test the wording against two nearby cases. “After the period closes, the author can correct a comment. The amount stays the same” limits editing to a comment. “The author can correct a closed report” grants broader permission. For acceptance, check whether the comment changed and whether the amount was preserved. A storage mechanism is an implementation choice unless the requirement prescribes one.
 
-При сокращении найди слова, которые меняют результат проверки. Сохрани отрицание, область действия «только» и «кроме», единицу, часовой пояс и знак сравнения. Для «строго раньше 10 марта» возьми случай со сроком 10 марта. Если по разным версиям текста он попадает в разные выборки, верни исходную границу. Отдельно установи, что показывает сама проверка. Успешная приёмка поведения ещё оставляет открытым вопрос, помогает ли оно решить исходную задачу.
+When shortening, preserve negation, the scope of “only” and “except,” units, time zones, and comparison operators. For “strictly before March 10,” test an item dated March 10. If the two drafts put it in different sets, restore the original boundary. Passing an acceptance check establishes the specified behavior. Evidence about whether it solves the original problem is a separate matter.
 
-## Справка и объяснение механизма
+## Reference pages and mechanisms
 
-Пиши справку с того места, где человек ищет конкретный ответ. Для параметра назови его точное имя, допустимые значения, поведение при пропуске и существенное исключение. Если параметр ведёт себя по-разному в двух версиях продукта, помести версию непосредственно возле различия. Дополняй описание минимальным примером там, где он разрешает неоднозначность. Сверь имена и ожидаемый результат с доступным контрактом.
+Start where a reader looks for a particular answer. For a parameter, give its exact name, permitted values, behavior when omitted, and any material exception. Put the version beside a difference in behavior. Add a minimal example if it settles an ambiguity and verify its names and result against the contract.
 
-Допустим, у параметра `locale` два описанных случая. При пропуске сервер берёт язык профиля, а при неизвестном значении возвращает `400`. Поставь рядом обе ветви.
+> Omit `locale` to use the profile language. The server returns `400` for an unsupported value.
 
-> Пропустите `locale`, чтобы использовать язык профиля. При неподдерживаемом значении сервер возвращает `400`.
+The two documented cases leave empty strings unspecified. Check the schema or tests before adding that example. For an asynchronous API, specify what the first response confirms, where the final result appears, and how to recognize success and rejection. Polling intervals and retry safety each need supporting evidence.
 
-«Некорректное значение игнорируется» обещало бы другой ответ. Поведение пустой строки из этих сведений тоже не следует. Если оно существенно, проверь схему или тест перед тем, как добавить пример. Для асинхронного API так же проверь, что подтверждает первый ответ, где появляется окончательный результат и как различить успех и отказ. Срок опроса и безопасность повтора требуют отдельных оснований.
+To explain a mechanism, trace one case from cause to observable effect. “The application sends a request. The gateway stores the response for one minute. During that minute, subsequent requests with the same key receive the stored response.” Calling this application caching would move ownership to a different component.
 
-В объяснении механизма проследи один случай от причины до наблюдаемого эффекта. Различай субъектов соседних предложений. «Приложение отправляет запрос. Шлюз сохраняет ответ на минуту. Пока минута не истекла, следующий запрос с тем же ключом получает сохранённый ответ» объясняет наблюдаемое поведение. Сокращение до «приложение кеширует ответы» приписало бы хранение другому компоненту.
+At an integration boundary, identify who assigns the ID, which event confirms a state change, and on which side the new state is visible. A partner can acknowledge receipt of an application before approving it. Use both contract terms if they describe different events. A state-mapping table helps when the two systems use different sets of statuses. One transition usually fits in a sentence.
 
-Для интеграции проверь границу двух систем. Кто присваивает идентификатор, какое событие подтверждает изменение состояния и у какой стороны оно уже видно? В описании «партнёр принял заявку» слово «принял» может означать получение сообщения или одобрение самой заявки. Если контракт различает эти события, назови оба точными терминами участников. Сопоставление состояний удобно вынести в таблицу, когда одна сторона действительно использует другой набор статусов. Для одиночного перехода достаточно предложения с условием и результатом.
+## Procedures and errors
 
-## Порядок действий и сообщения об ошибках
+State where the reader can start. Lead each step with an action they can take. If the next action depends on the previous outcome, give the visible signal to wait for. Number steps when their order matters. Group independent settings where readers will look for them. Call a procedure verified only if someone actually ran it. Check what happens when the same step runs twice before telling someone to retry. Match labels to the interface and commands to the supported version.
 
-Укажи состояние, из которого можно начать. Шаг начинай с действия пользователя. Если следующая операция зависит от результата предыдущей, назови видимый признак, по которому можно продолжить. Нумерацию используй для обязательной последовательности. Независимые настройки можно описать в любом удобном для поиска порядке. Сценарий, который сам автор ещё не выполнял, не называй проверенным.
+Suppose an editor accepts PNG and JPEG files and preserves a typed caption when an upload fails. The error can give the reader a way forward:
 
-Сообщение об ошибке строй из случившегося и доступного действия. Если известно, что после отказа уже сохранилось, скажи об этом перед повтором. Допустим, формат выбранного изображения не поддерживается, редактор принимает PNG и JPEG, а введённая подпись после ошибки сохраняется.
+> This image format could not be added. Your caption is still in the editor. Choose a PNG or JPEG file.
 
-> Не удалось добавить изображение в этом формате. Подпись сохранилась. Выберите файл PNG или JPEG.
+“Try again” would repeat the same operation on the same file. If all the evidence gives you is an error code, keep the cause open and avoid promising a successful retry.
 
-«Попробуйте ещё раз» заставило бы повторить ту же операцию с тем же файлом. Если источник сообщает лишь код ошибки и не раскрывает причины, не добавляй диагноз или обещание успешного повтора.
+## Architecture decisions and long specifications
 
-## Архитектурное решение и длинная спецификация
+Give the decision's status and the constraint that forced a choice. Compare real options on consequences that matter in this project. Replace “flexible,” “robust,” or “optimal” with an operational or design difference. State the cost the team accepted and any agreed trigger for revisiting the decision.
 
-Назови статус решения и условие, которое заставило выбирать. Сравни реальные варианты по последствиям, важным в этом проекте. Слова «более гибкий», «надёжный» или «оптимальный» замени конкретной разницей в устройстве или эксплуатации. Зафиксируй цену выбранного подхода. Укажи условие пересмотра, если участники его обсуждали.
+> Convert temperatures to Celsius at ingestion. This lets us compare readings across sensors, including models whose firmware cannot be updated. To investigate disputed readings, also retain the original value and unit.
 
-Например, данные приходят в градусах Цельсия и Фаренгейта. У части датчиков прошивку нельзя обновить. Команда решила приводить значения к Цельсию при приёме, а исходные значения нужны для разбора спорных измерений. Свяжи решение с условиями эксплуатации.
+“Also” matters here. A normalized value alone cannot reconstruct exactly what the sensor sent. Introduce terms and relationships before readers need them. When several authors edit a specification, resolve disagreements about the contract before polishing sentences. Predict the result of a boundary case using only the document. If two incompatible outcomes fit, narrow the condition or record the open question.
 
-> Пересчитываем температуру в градусы Цельсия при приёме. Так можно сравнивать показания всех датчиков, включая модели с неизменяемой прошивкой. Для разбора спорных измерений сохраняем также исходное значение и его единицу.
+## Changes to an existing system
 
-Слово «также» здесь существенно. Из одной нормализованной температуры нельзя установить, что именно передал датчик. В длинной спецификации введи такие термины и связи до их первого нетривиального использования. При совместной редактуре сначала устрани расхождения в контракте. Для проверки выбери пограничный случай и попробуй предсказать результат по одному описанию. Если допустимы два взаимоисключающих ответа, уточни условие или покажи оставшийся открытым вопрос.
+Trace a change from the contract to a working example. What does the caller see? From which version? What happens with the old call? Check the parameter reference, usage example, and migration instructions. If pages include a shared fragment, edit its source. Give links names that describe what a reader will find, such as “Migrate saved filters.”
 
-## Когда меняется существующая система
+> Starting in version 4, set the delay in milliseconds with `delay_ms`. Existing configurations that use `delay` still express the duration in seconds. To keep a two-second delay, replace `delay: 2` with `delay_ms: 2000`. Remove the old setting when you switch. The tool rejects configurations that specify both parameters.
 
-Проследи одно изменение от контракта до примера. Найди, что теперь увидит вызывающая сторона, с какой версии это действует и что произойдёт при старом вызове. Проверь страницу параметра, пример использования и инструкцию по переходу. Если страницы включают общий фрагмент, внеси условие в его источник. Ссылка с названием действия («Перенос сохранённых фильтров») понятнее, чем «подробнее»: по ней видно, зачем уходить со страницы.
+“Rename the setting” loses the unit conversion. “Update every configuration” invents a migration deadline. Keep the compatibility condition in the example, even when the prose already explains it. For a future migration, describe the sequence and cutover condition in the [work plan](plans-and-briefs.md).
 
-Предположим, до версии 4 утилита читала параметр `delay` в секундах. С версии 4 появился `delay_ms` в миллисекундах. Старый параметр пока действует, при одновременной передаче обоих конфигурация отклоняется. Справка должна позволять выбрать параметр, а инструкция по переходу — перенести конкретное значение.
-
-> Начиная с версии 4 задержку можно задать в миллисекундах через `delay_ms`. У существующих конфигураций с `delay` единица остаётся прежней — секунды. Для задержки в две секунды замените `delay: 2` на `delay_ms: 2000`. Удалите прежний параметр при замене. Конфигурация с обоими параметрами не принимается.
-
-«Переименуйте параметр» пропускает пересчёт единиц, а «обновите все конфигурации» создаёт обязательство, которого в контракте нет. Сохрани в примере условие совместимости, даже если его уже объяснили в тексте. Для будущей миграции опиши последовательность и условие перехода по [методике работы с планом](plans-and-briefs.md).
-
-В коротком руководстве доведи одну задачу до первого результата, который можно увидеть и проверить. Для эксплуатационной инструкции добавь признаки, по которым человек узнает нужный случай. В разделе восстановления после инцидента сверь заявленную причину с расследованием. Если в журнале известно лишь то, какая операция помогла возобновить работу, опиши её эффект в этом случае. Для справочной страницы по API при наличии схемы укажи источник списка полей и объясни варианты поведения, которые трудно восстановить из типов.
+Take one task through its first verifiable result in a short tutorial. For a runbook, give operators the signals that identify the relevant case. Tie an incident recovery explanation to the investigation. When all the log establishes is which action restored operation, report what that action achieved in that case. For API reference, cite the schema that defines the field list and explain behavior that the types alone leave unclear.

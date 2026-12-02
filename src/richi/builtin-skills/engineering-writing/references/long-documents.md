@@ -1,41 +1,39 @@
-# Большой документ для человека
+# Long reports and documentation
 
-Открой страницу целиком, включая таблицы, подписи и приложения. Поисковая выдержка помогает найти документ, но может пропустить абзац с исключением или более позднее решение. Для совместной базы знаний зафиксируй редакцию страницы и дату описываемых событий. Дата сегодняшней редактуры ничего не говорит о состоянии системы сегодня.
+Read the whole page, including its tables, captions, and appendices. A search extract can miss the exception or a decision recorded further down. For a shared knowledge base, record the page revision and the date of the events it describes. Today's edit date says little about the current state of the system.
 
-## Выбери точку входа
+## Choose where the reader enters
 
-Представь момент, в который коллега открывает страницу. Если он решает, включать ли изменение, начни с решения, наблюдения, которое на него повлияло, и существенной неопределённости. Если он впервые подключает клиент, начни с его задачи и предусловий. В описании архитектуры проследи знакомую читателю операцию от входа до результата. Например, прежде чем объяснять устройство очереди, покажи, когда клиент получает подтверждение и когда запись становится доступна для чтения.
+Picture what someone is doing when they open the document. For a rollout decision, lead with the decision, the observation that drove it, and any uncertainty that could change it. For someone connecting a client, start with their task and its prerequisites. In an architecture explanation, trace a familiar operation. Before explaining the queue, for example, show when a caller receives confirmation and when the record becomes readable.
 
-Иногда решение относится только к одной дате, среде или группе. Помести эту границу в первую фразу, если без неё читатель применит вывод шире. Детали расписания и идентификаторы сборок можно ввести в разделе, где сравнивают запуски.
+If a decision applies only on one date, in one environment, or for one group, put that limit in the first sentence when it affects what the reader should do. Introduce build IDs and detailed schedules where the runs are compared.
 
-## Дай разделам самостоятельную работу
+## Give each section a job
 
-До правки выпиши, где в исходнике находятся решение, его основание, условия воспроизведения, исключения и открытые вопросы. Выстрой из них порядок, в котором человек разберётся в предмете. Хронология подходит при разборе инцидента. Если журнал складывался из дописанных сверху обновлений, даты могут остаться при отдельных наблюдениях, а порядок разделов — следовать вопросам читателя.
+Before moving paragraphs, locate the decision, its evidence, the conditions needed to reproduce it, the exceptions, and the open questions. Arrange them in an order that answers the reader's questions. A timeline may suit an incident review. A wiki page built from successive updates may read better with the dates attached to individual observations.
 
-Прочти одни заголовки. Сможет ли дежурный найти причину отката, а разработчик — способ воспроизвести расхождение? «Почему остановили проверку на малых запросах» даёт адрес обоим. «Дополнительные результаты» потребует от них прочитать весь раздел. Оставляй дату или номер версии в заголовке, если они различают два похожих опыта.
+Read just the headings. Can the on-call engineer find the reason for rollback? Can a developer find the steps for reproducing the discrepancy? “Why we stopped the small-request trial” is easier to find than “Additional results.” Keep a version or date in a heading when it distinguishes two similar trials.
 
-## Выдели мысль, которую читатель будет искать
+## Highlight the thought someone will look for
 
-В длинном отчёте выдели полужирным фразу, по которой можно найти решение, существенный результат или условие его применения. Начни с вопроса читателя. Если он решает, сколько ждать перед повтором, ему пригодится **«После таймаута повторите запрос через 30 секунд»**. Отдельно выделенное **«30 секунд»** легко принять за длительность самого таймаута.
+Bold the short passage that answers the reader's question, including any condition needed to use it. **After a timeout, wait 30 seconds before retrying.** A bare **30 seconds** could be mistaken for the timeout duration. For a proportion, keep what was counted and among which cases. For a forecast, keep its “if.” For a proposal, keep the verb that marks it as open. Scan the headings and bold text together. Where a heading or table already makes the point clear, plain type is enough.
 
-Для доли оставь в выделенной фразе, что и среди чего считали. Для прогноза сохрани «если», для рекомендации — «предлагаем проверить». Прочитай подряд заголовки и выделенные фразы. По ним должно быть понятно, какое решение обсуждается и насколько уверен автор. Там, где вывод уже виден в заголовке или строках таблицы, достаточно обычного начертания.
+## Keep the evidence with the decision
 
-## Верни цифры к выводу, который на них опирается
+Find the answers to three questions in the original. What changed in the implementation? What did users experience end to end? Why did the team choose this action? Match each material claim to its measurement conditions, both groups' values, the difference, and its source when supplied. Keep counterevidence. Both a latency gain and a recurring failure can explain a decision to defer release.
 
-Перед перестройкой найди в исходнике ответы на три вопроса: что дал новый вариант, как это отразилось на результате для пользователя и почему команда приняла именно такое решение. Для каждого существенного утверждения сопоставь условия замера, значения в обеих группах, величину различия и источник. Сохрани сведения, которые автор приводит в противовес своему выводу. Для решения отложить выпуск могут быть одновременно важны и полученный выигрыш, и повторившийся сбой.
+Read the decision section on its own. If the source reports end-to-end latency, keep the observed change, the comparison baseline, and any limit on attribution here. If a repeat signal determined the decision, show both windows' value pairs and the shared denominator if known. A total hides recurrence. A combined sample size does not establish the size of either group.
 
-Перечитай раздел с решением отдельно от остальных. Если исходник даёт сквозную метрику, верни её к решению вместе с базой сравнения и ограничением причинного вывода. Если действие зависело от повторения сигнала, покажи пары значений по окнам и общий знаменатель, когда он известен. Одна сумма скроет повторяемость. Не восстанавливай размеры отдельных групп из общего числа наблюдений.
+Keep a comparison table where people need to look up results. Check each moved row and column for the operation, workload, unit, control, candidate, difference, and link to the measurement. Distinguish bench runs from production traffic, handler time from client latency, and allocation count from bytes allocated. When splitting a table, account for each row that could affect a decision. A heading labeled “Resources” or a dashboard link alone cannot recover a missing CPU measurement.
 
-Сохрани сравнительную таблицу там, где читателю нужно сопоставить результаты. При переносе сверь строки и столбцы по смыслу: измеряемая операция, режим нагрузки, единица, контроль, новый вариант, разница и ссылка на замер. Отделяй стенд от рабочего трафика, время обработчика от клиентского, число выделений памяти от числа выделенных байт. Если делишь большую таблицу на несколько, проверь, куда попала каждая значимая строка и легко ли её найти из того же раздела. Заголовок со словом «ресурсы» или ссылка на график сами по себе не передают результат измерения.
+## Keep qualifications attached
 
-## Сохрани связи при перестановке
+Put the timed boundaries of a benchmark where the gain appears. If a later run explained a failure for a subset of requests, keep that subset and run distinct. Moving all qualifications to a generic risks section can leave the result claiming more than the test established.
 
-Оговорка относится к конкретному утверждению. Если на стенде измерили задержку одной операции, укажи её границы в том же разделе, где приводишь выигрыш. Если последующая проверка обнаружила причину сбоя у части запросов, сохрани границу между двумя сериями. Перенос ограничения в общий раздел «Риски» часто оставляет выше по тексту более сильный вывод, чем позволяют данные.
+Keep explanations and small tables that already work. On a reference page, put operational details beside the parameter, step, or state they govern. A report can move a long measurement series to the protocol if the significant findings remain accessible. Check links after moving tables, especially when wiki export changes columns, anchors, or chart captions.
 
-Сохрани удачные объяснения и простые таблицы автора. В справке подробности, необходимые для работы, должны находиться у соответствующего параметра, шага или состояния. Длинный перечень измерений в отчёте можно перенести к протоколу. Проверь ссылки после переноса, особенно если при экспорте из wiki сломались столбцы, якоря или подписи графиков.
+## Read the finished page two ways
 
-## Прочитай как коллега
+Read just the title and opening. Can you restate the decision or purpose and its limits? Then enter directly at a technical section. Are the labels clear enough to identify the inputs and perform the check? Add a few words to a caption if a reader would otherwise have to search backwards.
 
-Сначала прочитай только название и начало. Сформулируй своими словами решение или назначение системы и его границу. Затем открой страницу сразу на техническом разделе: можно ли понять обозначения, найти нужные исходные данные и выполнить проверку? Если приходится искать расшифровку выше по тексту, добавь несколько слов в подпись или заголовок.
-
-При сравнении покажи оба полных текста и позволь перейти к одинаковому вопросу в каждой версии. Открой итоговый файл в том виде, в котором его получит читатель. Перейди по ссылке из строки таблицы и проверь назначение, включая панель, период и варианты сравнения. Если Markdown будут читать фрагментами или копировать в wiki, используй прямую ссылку в ячейке. Если проверке помешал вход в закрытый сервис, укажи, до какого шага дошёл переход.
+When comparing drafts, show both full texts and align equivalent questions. Open the artifact in the form the reader will receive. Follow a table link to its actual destination, including panel, period, and variants. Use a direct link in a cell if people will copy fragments into a wiki. If authentication interrupts the check, say exactly how far the link took you.

@@ -1,54 +1,50 @@
 ---
 name: engineering-writing
-description: Пишет и редактирует инженерные и аналитические тексты на русском — планы, брифы, требования, описания систем и экспериментов. Используй для черновика из заметок или устной постановки, точной формулировки, структурной правки и удаления нейрослопа.
+description: Draft and edit engineering and analytical documents in English or Russian. Use for plans, briefs, specifications, experiment designs and results, or when turning rough notes into precise technical prose.
 ---
 
-# Как писать инженерные и аналитические тексты
+# Engineering and analytical writing
 
-Вырази мысль автора так, чтобы было ясно, что произошло, как устроена система, что предлагается или что предстоит выяснить. Выбери то утверждение, ради которого написан конкретный текст. Для личного плана им может быть порядок работы, для справки — точное поведение параметра, для исследовательской записки — наблюдение, которому ещё ищут объяснение. Сохрани язык, формат и степень формальности, заданные автором.
+English | [Русский](SKILL.ru.md)
 
-## С чего начать
+Use the language requested for the deliverable, even if the request or the notes use another language. When editing, keep the document's language unless the author asks for a translation. Для документа на русском открой [русскую версию](SKILL.ru.md).
 
-При **написании с нуля** найди в материалах предмет и главное утверждение о нём. Набросай первую содержательную фразу и подбери к ней основание. Из нескольких версий решения возьми принятую, если договорённость зафиксирована. Когда два варианта ещё обсуждают, оставь выбор открытым. Для расшифровки встречи или набора разнородных заметок воспользуйся [разбором работы с материалом](references/from-notes.md).
+Find the claim the document exists to make. A personal plan might need a sequence of steps, a reference page the exact behavior of a parameter, and a research note an observation that still needs explaining. Keep the author's format, voice, and degree of formality.
 
-При **редактуре** прочитай фрагмент с соседними абзацами. Определи, какая правка нужна. Если непонятно, кто запускает задачу, уточни подлежащее. Если условие запуска находится на две страницы дальше, перенеси его к действию. Если автор просил поправить одну фразу, вмешательства в устройство всего раздела обычно не требуется. Удачную формулировку можно сохранить целиком.
+## Start with the work the author asked for
 
-У готового технического документа сначала выбери самые трудные места. Можно вынести результат в начало, подписать сравниваемые значения или распутать одно условие, оставив соседние абзацы дословно. Убери фразы, которые лишь повторяют заголовок или перечисляют столбцы.
+**Drafting from scratch.** Find the subject and the most important thing the sources establish about it. Try writing the first substantive sentence and identifying its evidence. If the team made a decision, use the agreed version. If two options are still under discussion, keep the choice open. For a transcript or mixed sources, use [From notes to a document](references/from-notes.md).
 
-При **разборе или сравнении** сначала прочитай обе версии как адресат. Где удалось сразу понять, что произошло или что делать? Где пришлось вернуться к таблице, искать условие или перечитывать фразу? Покажи это на фрагменте. Затем сверь обе версии с исходником. Если одна читается легче, а в другой точнее сформулирован важный случай, укажи, какую фразу стоит перенести в более ясный текст.
+**Editing.** Read the passage with its neighboring paragraphs. Fix the obstacle at the scale where it occurs. Name the actor if the reader cannot tell who starts the job. Move a precondition next to the action it governs. A request to polish one sentence can often be satisfied without touching its neighbors. In a long draft, start where a clearer result, a labeled comparison, or an untangled condition would change what readers understand.
 
-## Написать первый вариант
+**Comparing drafts.** Read each as the intended audience. Mark where you had to look up a condition, return to a table, or reread a sentence. Then check each version against the source. If the clearer draft lost an exception, show the sentence worth restoring.
 
-1. **Начни с предмета.** «Импорт прерывается на строках с пустой датой» уже даёт тему для объяснения. «В процессе работы с импортом был выявлен ряд особенностей» заставляет искать тему в следующей фразе. Введи контекст раньше результата, если без него тот прозвучит как общее свойство продукта.
-2. **Выстрой ход мысли.** Дай абзацу один вопрос. В описании устройства за названным поведением обычно следует механизм, в объяснении решения — причина выбора, в записке о результате — измерение и его предел. Переставляя предложения, проверь, что у «эта запись» или «в таком случае» осталось однозначное основание.
-3. **Удержи силу утверждения.** В проекте «предлагаем включить» и «включаем» задают разные обязательства. В отчёте «в журнале нет события» и «событие не произошло» требуют разных свидетельств. Сохрани более узкую формулировку, которую действительно поддерживает источник.
-4. **Выбери форму по материалу.** Сопоставимые варианты удобно свести в таблицу, зависимые действия — пронумеровать. Для двух связанных мыслей часто хватает абзаца. Дай разделу заголовок, по которому можно найти конкретный вопрос или действие. После перестановки проверь ссылки и подписи.
+## Write the first draft
 
-Если в таблице несколько сценариев и их цифры легко перепутать, дай главный вывод одним предложением прямо перед таблицей или сразу после неё. Назови сценарий и приведи его ключевые значения с единицами. Сверь каждое значение со строкой и столбцом. Укажи период или знаменатель, если от него зависит смысл. Если соседняя фраза уже даёт этот ответ, достаточно её одной.
+1. **Start with the subject.** “The import stops at the first row with a missing date” gives the reader something to investigate. “Several issues were identified during the import process” postpones that information. Put the test conditions first when the result could otherwise sound like a product guarantee.
+2. **Give each paragraph a question to answer.** Follow behavior with its mechanism, a decision with its reason, a finding with its measurement and limits. After moving a sentence, check what “this record” or “in that case” refers to.
+3. **Match the claim to the evidence.** “We propose enabling retries” leaves a decision open. “We will enable retries” commits the team. A missing log event establishes what the log contains. A claim about what the system actually did requires evidence of that behavior.
+4. **Choose a form that helps the reader.** Use a table for comparable cases, numbered steps for dependent actions, and a paragraph for two connected thoughts. Use headings that name the question or operation a reader might look up. Recheck captions and links after moving material.
 
-## Отредактировать язык
+When several scenarios share a table and readers could confuse their numbers, put the main finding in one sentence immediately before or after it. Name the scenario, give its key values and units, and check them against the matching row and columns. Include the period or denominator when it affects interpretation. An existing sentence that answers the question is enough.
 
-Сначала исправь место, где читатель может неверно понять факт или выполнить другое действие. Затем работай с абзацем, фразой и словом. При запросе «убери нейрослоп», при стилистической правке или сомнении в конкретной фразе открой [практику редактуры русского текста](references/russian-editing.md). Там разобраны канцелярит, обезличивание, калька, повторы, ложная конкретность и ритм.
+## Edit the prose
 
-Проверь, что останется, если зачеркнуть вводную или заключительную фразу. Словам «отдельно стоит отметить» редко принадлежит само сообщение. Уточнение «при первом запуске» может оказаться единственным условием для всего абзаца. Слово «возможно» снимается, когда автор подтвердил факт. У гипотезы оно сохраняет смысл.
+Fix wording that could cause a reader to misread a fact or perform the wrong operation first. For a style pass, use [Editing English technical prose](references/english-editing.md). It covers buried verbs, agentless passives, ambiguous modifiers, stock phrases, and sentence rhythm.
 
-Правь целое предложение. Замена «оперативный» на «быстрый» оставляет читателя с тем же вопросом о сроке. Если срок указан дальше, перенеси его к действию. Если его нет, опиши известный порядок действий. Когда именно срок определяет возможность запуска, обозначь этот пробел.
+Try crossing out the opening or closing phrase. “It is worth noting that” rarely carries the news. “On first launch” may be the only constraint on the entire paragraph. Preserve uncertainty when the source supports only a hypothesis. If a promise such as “promptly” is vague, look for a known deadline in the source. Otherwise describe the known sequence or flag the missing deadline if a launch decision depends on it.
 
-## Учесть жанр
+## Choose a guide for the document
 
-- [Большие отчёты и документация для человека](references/long-documents.md) — выстрой порядок чтения, подчеркни основные выводы полужирным там, где их трудно найти. В отчёте верни замеры к решениям, сверь строки таблиц с оригиналом и проверь переходы из готового документа к источникам.
-- [Планы, брифы и статусы](references/plans-and-briefs.md) — составь шаги с проверяемым результатом, сформулируй предложение, разведи срок и прогноз.
-- [Эксперименты и аналитические записки](references/experiments.md) — поставь вопрос до запуска, привяжи число к базе сравнения, сформулируй вывод в пределах наблюдения.
-- [Требования, инструкции и техническая документация](references/technical-docs.md) — опиши предусловие, наблюдаемое поведение, сбой, интерфейс или причину архитектурного решения.
+- [Long reports and documentation](references/long-documents.md) — plan the reading order, highlight a decision with its conditions, and keep measurements and sources within reach.
+- [Plans, briefs, and status updates](references/plans-and-briefs.md) — describe the proposal, dependencies, and verifiable results. Distinguish a target from a commitment.
+- [Experiment designs and results](references/experiments.md) — frame an open question, identify the comparison population, and bound the conclusion.
+- [Requirements, instructions, and technical reference](references/technical-docs.md) — state the precondition, observable transition, failure behavior, or reason for a design choice.
 
-## Сверить смысл перед выдачей
+## Check the meaning before delivery
 
-Проверь наиболее значимую правку в обратную сторону. Какой объект назван в исходнике? Что должно было существовать **до** действия? Что появилось **в результате**? Говорит ли источник о свойствах предмета, результатах наблюдения или о том, как именно его проверяли? Прочти новую фразу буквально. Если по ней можно выполнить другую операцию, принять другое решение или иначе посчитать показатель, верни исходную точность.
+Read the most consequential edit backwards against its source. Which object existed before the action? What changed? Does the evidence describe the object's behavior, a single observation, or the procedure used to check it? If the new wording allows a different action, decision, or calculation, restore the distinction.
 
-Сверь числа с единицами и выборкой, знаки сравнения, имена команд, названия состояний, цитаты и ссылки. При сокращении сохрани значимое исключение рядом с правилом. Если два смысла по-прежнему возможны, оставь точную фразу автора или задай короткий вопрос о конкретной развилке.
+Check numbers against units and populations, comparison signs, commands, state names, quotations, and links. Keep material exceptions next to the rule. For a count, identify the noun being counted and the property that qualified it. “Eight IDs had no match” counts unmatched IDs. “Eight orders were lost” assigns them an object type, a cause, and an outcome. Keep the source's terms when those details are unknown.
 
-В числовом наблюдении подчеркни существительное, которое считали, и признак, который проверяли. Сопоставь их с новой фразой. «У 8 идентификаторов нет совпадения» устанавливает число идентификаторов без пары. Фраза «утрачены 8 заказов» добавляет вид объекта, причину отсутствия и вывод о его судьбе. Если источник этого не устанавливает, сохрани название единицы и исходный признак дословно. Остальную часть предложения можно отредактировать.
-
-Верни результат в запрошенном виде. Для запроса «только текст» достаточно чистовика. Для сравнения поставь соответствующие фрагменты рядом и поясни существенные расхождения отдельно.
-
-Если автор просит измерить читаемость, шаблонность или эффект самого навыка, открой [проверку двух редакций](references/evaluating-texts.md). В ней есть отдельные процедуры для сверки фактов, оценки стиля и заданий с читателями.
+Deliver the format requested. For a clean draft, give the text. For a comparison, align corresponding passages and explain material differences separately. To measure readability, formulaic wording, or the skill's effect, use [Comparing two drafts](references/evaluating-texts.md).

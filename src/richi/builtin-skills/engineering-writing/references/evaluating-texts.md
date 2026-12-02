@@ -1,27 +1,27 @@
-# Как сравнить две редакции
+# Comparing two drafts
 
-Открой эту памятку, когда автор просит измерить результат правки или сравнить работу навыка с обычным черновиком. Возьми одну версию исходных материалов для обеих редакций. Запиши жанр, целевого читателя и то, за чем он открывает документ. Сохрани версии до оценки.
+Use the same source revision for both drafts. Record the genre, intended reader, and task the reader opens the document to perform. Save both versions before scoring.
 
-## Удаётся ли читателю решить задачу
+## Can the reader answer the question?
 
-Сформулируй вопросы по источнику до просмотра вариантов. Для отчёта это может быть решение о выпуске, величина наблюдаемого эффекта и причина, по которой его нельзя приписать изменению. Для инструкции лучше дать действие и спросить, по какому признаку читатель распознает успех или ошибку. Для каждого задания запиши ответ, обязательную оговорку и место, откуда читатель начнёт.
+Write questions from the source before looking at the drafts. For a report, ask about the release decision, the size of the observed effect, and a reason it cannot be attributed to the change. For instructions, give an action and ask how the reader will recognize success or failure. Record the correct answer, any required qualification, and where the reader should start.
 
-Если пока оцениваешь текст сам, открой только указанный раздел. Засчитай ответ, когда в нём есть все обязательные части и они относятся к нужным условиям. Затем проверь весь документ с таблицами. Покажи, что исчезло вовсе, а что сохранилось дальше по тексту. Отдельно запиши новые ошибки. Потеря единицы, смена знака или превращение наблюдения в доказанную причину может изменить решение, даже если остальные ответы верны.
+For an editorial check, first open only the named section. Count an answer as correct when it has all required parts for the right conditions. Then check the full document and tables. Distinguish information that vanished from information that now requires a lookup. List new errors separately. A reversed sign, missing unit, or unsupported causal claim can change the decision even when most questions are answered correctly.
 
-Для проверки с людьми дай целевым читателям одинаковые задания. Предложи найти ответ, показать строку с основанием и объяснить вывод своими словами. Считай верные ответы от всех попыток. Для времени покажи медиану по верным ответам, рядом укажи число ошибок и незавершённых попыток. Чтобы человек не отвечал по памяти, дай ему одну версию каждого документа. На нескольких материалах чередуй версии и порядок между читателями.
+For a reader study, give intended readers the same tasks. Ask them to answer, point to the evidence, and explain the conclusion in their own words. Report correct answers out of all attempts. Report median time for correct answers alongside errors and incomplete attempts. Give each reader only one version of each document for the comprehension task. Rotate versions and order across readers and documents to reduce recall and order effects.
 
-## Где текст звучит шаблонно
+## Where does the prose sound formulaic?
 
-Возьми соответствующие по смыслу фрагменты. Покажи их без названий вариантов, меняй порядок. Попроси выбрать, какой абзац было легче или приятнее читать. Разреши ответ «одинаково» и разный выбор для разных абзацев. Попроси отметить точное место, на котором читатель споткнулся, и объяснить почему. Запиши число побед, ничьих и поражений с числом читателей и фрагментов.
+Pair passages that do the same work, hide their origin, and vary their order. Ask which paragraph was easier or more pleasant to read. Allow ties and different preferences for different paragraphs. Ask readers to mark the phrase where they stumbled and explain why. Report wins, ties, losses, and the number of readers and passages.
 
-При редакторском разборе выдели оборот и попробуй его убрать. Проверь, сохранились ли факт, связка между мыслями, авторская интонация и оговорка. Пометь конкретную помеху, например вступление, которое только обещает важность, повтор уже сделанного вывода или фразу с неясным исполнителем. Если нужно сравнить плотность таких мест, разметь равные по назначению фрагменты по одним правилам. Покажи цитаты, число размеченных мест и объём прозы. Если два редактора разошлись, сохрани обе оценки до обсуждения.
+For an editorial judgment, underline a phrase and try removing it. Did a fact, transition, qualification, or part of the author's voice disappear? Identify the specific obstacle, such as an introduction that merely promises importance, a repeated conclusion, or an unclear actor. To compare frequency, annotate equivalent prose with the same criteria. Show examples, counts, and the amount of prose examined. If two editors disagree, record their independent judgments before discussing them.
 
-## Что считать автоматически
+## Which checks can run automatically?
 
-Для первого прохода достаточно средней длины предложения, медианы длины абзаца и примеров повторяющихся фраз. Сравни одинаковые границы текста и один способ разбиения. Для длины предложений выдели связную прозу. Таблицы, код, заголовки и подписи ссылок проверь отдельно в заданиях на поиск. Проверь на примере, как счётчик обрабатывает числа, сокращения и имена вроде p95.
+A first pass might measure mean sentence length, median paragraph length, and repeated phrases. Use the same boundaries and segmentation for both drafts. Measure sentence length in continuous prose. Test the findability of tables, code, headings, and link labels separately. Check how the counter handles decimals, abbreviations, and names such as p95.
 
-Просмотри предложения, давшие счётчику сигнал. Повтор единицы измерения помогает сравнить результаты. Повтор вывода между заголовком и первым предложением может мешать, если предложение ничего не уточняет. Покажи эту разницу на материале автора. Если доступны только статические измерения, сообщи, что именно удалось проверить и какие свойства потребуют читателей.
+Look at the sentences behind the signals. Repeating a unit can help readers compare results. Repeating a heading in an opening sentence may add nothing. Show the difference in the author's material. A shorter sentence count or lower average length alone cannot establish that people understood the document better. Report which properties still require readers.
 
-## Как проверить сам навык
+## Does the skill make a difference?
 
-Сравни две генерации по свежим, прежде не разобранным материалам. Дай одинаковые исходники, модель, лимит и задачу. В одном варианте подключи навык, в другом используй обычный запрос. Спрячь происхождение от оценщиков. Показывай результат по каждому документу и жанру. На малом наборе приводи счёт и конкретные расхождения. Если один из вариантов дорабатывали после подсказок автора, подпиши его отдельно.
+Use fresh materials that have never been worked through for this comparison. Give both runs the same source, model, task, and budget. Enable the skill in one run and use the ordinary prompt in the other. Hide their origin from evaluators. Report results by document and genre. For small samples show counts and concrete differences. Label a version revised after author feedback separately from the first attempts.
