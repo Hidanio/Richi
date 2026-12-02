@@ -53,7 +53,7 @@ def locked(path, timeout=None):
         finally:
             _threads.release()
         return
-    descriptor = os.open(str(path) + ".lock", os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    descriptor = open_lock(str(path) + ".lock", os.O_RDWR | getattr(os, "O_NOFOLLOW", 0))
     try:
         # A lock file made by an earlier version may still be readable by others.
         with contextlib.suppress(OSError):
@@ -71,3 +71,14 @@ def locked(path, timeout=None):
         yield
     finally:
         os.close(descriptor)
+
+
+def open_lock(path, flags):
+    """Lock the same existing-name handle even when one client creates the file."""
+    try:
+        return os.open(path, flags)
+    except FileNotFoundError:
+        # Some Linux shared volumes do not make a flock on the creation
+        # handle contend with a later open of the same name.
+        os.close(os.open(path, flags | os.O_CREAT, 0o600))
+        return os.open(path, flags)

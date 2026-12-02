@@ -16,7 +16,7 @@ import uuid
 from richi_launcher.config import ConfigError, _platform_dirs
 from richi_launcher.workspaces import _status, choose_config
 from . import private_files
-from .artifact_paths import folded_spelling, location_identity
+from .artifact_paths import directory_case, folded_spelling, location_identity, observed_case
 from .errors import ArtifactError
 from .artifact_format import valid_uuid
 
@@ -88,15 +88,46 @@ def _fold_from(path, parent):
     return parent / folded_spelling(str(path.relative_to(parent)))
 
 
-def _matches_location(candidate, selected, identity):
+def _matches_location(candidate, selected, identity, record=None):
     if candidate == selected:
         return True
     try:
-        return location_identity(candidate) == identity
+        other = location_identity(candidate)
     except OSError:
         # A detached or unreadable volume belonging to another workspace does
         # not prevent a lookup at the selected path, which was probed first.
         return False
+    if other == identity:
+        return True
+    if sys.platform != "linux":
+        return False
+    if (other[:2] == identity[:2] and "/" in identity[2]
+            and folded_spelling(other[2]) == folded_spelling(identity[2])):
+        # A missing intermediate directory can have its own lookup rules.
+        # Require the saved path before init can create anything at an alias.
+        return None
+    if folded_spelling(candidate.name) != folded_spelling(selected.name):
+        return False
+    # A Linux case-insensitive mount can still cache the old inode under an
+    # alternate name after the registered spelling has disappeared.
+    if other[2] == identity[2] == "" or candidate.name == selected.name:
+        return False
+    try:
+        if not candidate.parent.samefile(selected.parent):
+            return False
+        parent = selected.parent.stat()
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    comparison = directory_case(selected.parent)
+    if comparison is None and record and record.get("case_parent") == [parent.st_dev, parent.st_ino]:
+        comparison = record.get("ascii_case")
+    if comparison == "sensitive":
+        return False
+    if (comparison == "insensitive"
+            and os.fsencode(candidate.name).lower() == os.fsencode(selected.name).lower()):
+        return True
+    # Case folding alone cannot identify a missing file on an unknown volume.
+    return None
 
 
 def _same_location(candidate, selected):
@@ -107,9 +138,19 @@ def _same_location(candidate, selected):
 def database_registration(database, records):
     selected = Path(database)
     identity = location_identity(selected)
-    matches = [(k, v) for k, v in records.items() if _matches_location(Path(v["database"]), selected, identity)]
+    matches = []
+    uncertain = False
+    for key, record in records.items():
+        match = _matches_location(Path(record["database"]), selected, identity, record)
+        if match:
+            matches.append((key, record))
+        elif match is None:
+            uncertain = True
     if len(matches) > 1:
         raise ArtifactError("workspace_mismatch", "Conflicting artifact registrations")
+    if not matches and uncertain:
+        raise ArtifactError("workspace_mismatch", "Cannot establish the identity of this missing path. "
+                            "Use the registered spelling of the workspace database.")
     return matches[0] if matches else (None, None)
 
 
@@ -158,7 +199,7 @@ def entry(settings, records):
         key = stored_key
     record = records.get(key)
     if record and (
-        not _same_location(record["database"], settings.database)
+        not _matches_location(Path(record["database"]), settings.database, location_identity(settings.database), record)
         or not _same_location(record["data_dir"], settings.data_dir)
     ):
         raise ArtifactError(
@@ -235,16 +276,18 @@ def registration(settings, conn=None):
     return record
 
 
-def guard_path(settings):
+def _lock_for(identity):
+    digest = hashlib.sha256(os.fsencode(identity)).hexdigest()
+    return registry_path().parent / ("artifact-" + digest + ".lock")
+
+
+def _named_guard(settings):
     database = canonical_database(settings.database)
-    def lock_for(identity):
-        digest = hashlib.sha256(os.fsencode(identity)).hexdigest()
-        return registry_path().parent / ("artifact-" + digest + ".lock")
 
     def established(path):
         return path.exists() or path.with_suffix(".restore.json").exists()
 
-    previous = lock_for(database)
+    previous = _lock_for(database)
     # Keep guards and restore journals created before case aliases shared a key.
     if established(previous):
         return previous
@@ -252,43 +295,70 @@ def guard_path(settings):
     volume = _casefold_volume(canonical)
     if volume is None:
         return previous
-    stable = lock_for(_fold_from(canonical, volume))
+    stable = _lock_for(_fold_from(canonical, volume))
     if not established(stable):
         # Earlier builds folded the suffix below the deepest existing parent at
         # first init. Keep its guard even if more directories now exist or were lost.
         for parent in canonical.parents:
             if parent == volume:
                 break
-            legacy = lock_for(_fold_from(canonical, parent))
+            legacy = _lock_for(_fold_from(canonical, parent))
             if established(legacy):
                 return legacy
     return stable
 
 
+def _legacy_inode_guard(settings):
+    if sys.platform != "linux" or database_registration(settings.database, registry())[1]:
+        return None
+    try:
+        info = settings.database.stat()
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+    if stat.S_ISREG(info.st_mode):
+        return _lock_for("inode:{0}:{1}".format(info.st_dev, info.st_ino))
+    return None
+
+
+def guard_path(settings):
+    return _legacy_inode_guard(settings) or _named_guard(settings)
+
+
 @contextlib.contextmanager
 def operation_lock(settings, *, exclusive=False, create=False, inventory=False):
-    path = guard_path(settings)
-    if inventory:
-        path = path.with_suffix(".inventory.lock")
-    flags = os.O_RDONLY | os.O_NOFOLLOW
-    if create:
-        path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-        flags = os.O_RDWR | os.O_NOFOLLOW | os.O_CREAT
+    legacy = None if inventory else _legacy_inode_guard(settings)
+    named = _named_guard(settings)
+    with contextlib.ExitStack() as locks:
+        if legacy:
+            # Until registration, aliases of an existing file share its inode.
+            # Provisioning holds both guards through activation. Older processes
+            # may already hold a named guard under the selected spelling.
+            locks.enter_context(_locked(settings, legacy, exclusive=exclusive, create=True))
+        if not legacy or create or named.exists():
+            path = named.with_suffix(".inventory.lock") if inventory else named
+            locks.enter_context(_locked(settings, path, exclusive=exclusive, create=create))
+        if legacy and _named_guard(settings) != named:
+            raise ArtifactError("busy", "Workspace registration changed; retry the operation")
+        yield
+
+
+@contextlib.contextmanager
+def _locked(settings, path, *, exclusive, create):
+    flags = (os.O_RDWR if create else os.O_RDONLY) | os.O_NOFOLLOW
     try:
-        fd = os.open(path, flags, 0o600)
+        fd = os.open(path, flags)
     except FileNotFoundError:
-        # A copied registration needs explicit provisioning or restore.
-        _, record = database_registration(settings.database, registry())
-        if record and os.path.lexists(settings.database):
-            raise ArtifactError(
-                "busy", "The registered store is waiting for its operation lock", complete=False
-            )
-        if not os.path.lexists(settings.database):
-            raise ArtifactError("not_found", "Database does not exist; run init first: " + str(settings.database))
-        # A reader of an existing legacy database can outlive its first
-        # migration. The migrator must contend on the same persistent inode.
+        if not create:
+            # A copied registration needs explicit provisioning or restore.
+            _, record = database_registration(settings.database, registry())
+            if record and os.path.lexists(settings.database):
+                raise ArtifactError(
+                    "busy", "The registered store is waiting for its operation lock", complete=False
+                )
+            if not os.path.lexists(settings.database):
+                raise ArtifactError("not_found", "Database does not exist; run init first: " + str(settings.database))
         path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-        fd = os.open(path, os.O_RDWR | os.O_NOFOLLOW | os.O_CREAT, 0o600)
+        fd = private_files.open_lock(path, flags)
     try:
         try:
             fcntl.flock(fd, (fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH) | fcntl.LOCK_NB)
@@ -346,6 +416,11 @@ def provision(settings, conn, action, api):
                     state="pending",
                     identity=identity,
                 )
+                if sys.platform == "linux":
+                    comparison = observed_case(settings.database)
+                    if comparison is not None:
+                        parent = settings.database.parent.stat()
+                        record.update(ascii_case=comparison, case_parent=[parent.st_dev, parent.st_ino])
                 reservation = record
                 records[key] = record
                 persist(records)
@@ -428,7 +503,7 @@ def install_schema(conn, api, store_uuid=None):
 
 
 def journal_path(settings):
-    return guard_path(settings).with_suffix(".restore.json")
+    return _named_guard(settings).with_suffix(".restore.json")
 
 
 def sync_restore_journal(path, attempt):

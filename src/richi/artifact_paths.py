@@ -12,6 +12,41 @@ def folded_spelling(value):
     return unicodedata.normalize("NFD", value).casefold()
 
 
+def observed_case(path, *, ascii_only=True):
+    """Distinguish directory lookup rules using a singly linked, stable file."""
+    alternate = os.fsdecode(os.fsencode(path.name).swapcase())
+    if alternate == path.name and not ascii_only:
+        alternate = path.name.swapcase()
+    if alternate == path.name or folded_spelling(alternate) != folded_spelling(path.name):
+        return None
+    try:
+        first = path.lstat()
+        if not stat.S_ISREG(first.st_mode) or first.st_nlink != 1:
+            return None
+        try:
+            other = path.with_name(alternate).lstat()
+        except FileNotFoundError:
+            other = None
+        current = path.lstat()
+        if os.path.samestat(first, current) and current.st_nlink == 1:
+            return "insensitive" if other and os.path.samestat(current, other) else "sensitive"
+    except OSError:
+        pass
+    return None
+
+
+def directory_case(directory):
+    try:
+        with os.scandir(directory) as entries:
+            for entry in entries:
+                found = observed_case(directory / entry.name)
+                if found is not None:
+                    return found
+    except OSError:
+        pass
+    return None
+
+
 def location_identity(path):
     """Anchor a missing leaf to its nearest existing parent, including through directory aliases."""
     ancestor = path
@@ -41,26 +76,14 @@ def intersects_managed(path, managed):
         # A singly linked sibling (usually the SQLite database) can distinguish
         # separate spellings from directory aliases without creating a test file.
         for item in managed:
-            alternate = os.fsdecode(os.fsencode(item.name).swapcase())
-            if alternate == item.name:
-                alternate = item.name.swapcase()
-            if alternate == item.name or folded_spelling(alternate) != folded_spelling(item.name):
-                continue
             try:
                 if identity(item.parent) != identity(directory):
                     continue
-                first = item.lstat()
-                if not stat.S_ISREG(first.st_mode) or first.st_nlink != 1:
-                    continue
-                try:
-                    other = (directory / alternate).lstat()
-                except FileNotFoundError:
-                    other = None
-                current = item.lstat()
             except OSError:
                 continue
-            if os.path.samestat(first, current) and current.st_nlink == 1:
-                return other is None or not os.path.samestat(first, other)
+            policy = observed_case(item, ascii_only=False)
+            if policy is not None:
+                return policy == "sensitive"
         # Linux has no POSIX pathconf for this. Reserve an equivalent missing
         # service name when the managed paths supply no usable witness.
         return False

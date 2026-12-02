@@ -29,6 +29,8 @@ Publishing files and restoring SQLite require an atomic operation that refuses a
 
 ## Recovery
 
+On Linux, if the database is missing and restore asks for its registered spelling, use the exact `database` path from `artifact-stores.json`, including capitalization. A directory can contain two independent stores whose names differ only in case.
+
 For a named workspace in a clean destination profile, run `richi workspace create NAME` before restoring its configuration. This records the name in `workspaces.json` for `-w NAME`. Leave the database uninitialized until the bundle is restored.
 
 When moving to another home directory, edit the outer JSON key for the registration as well as its fields. For a configured workspace, replace `config:/old/profile/config.json` with `config:/new/profile/config.json` using the absolute path to the restored config. For a database selected directly, replace `database:/old/data/memory.sqlite3` with `database:/new/data/memory.sqlite3` using the absolute destination database path. Update `database` and `data_dir` inside the same record to match the new configuration. Preserve its `uuid`, its active state and all unrelated registrations. Remove the old key when renaming it. Perform the move with Richi stopped.

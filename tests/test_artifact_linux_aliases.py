@@ -1,0 +1,92 @@
+"""Workspace locks and cold recovery on Linux directories with different case semantics."""
+from contextlib import closing
+import sqlite3
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+from richi import artifact_paths, artifact_workspace as workspace, memory, private_files
+from richi_launcher.config import resolve_settings
+import test_artifact_registration
+
+
+class LinuxDatabaseAliasTests(unittest.TestCase):
+    def setUp(self):
+        self.store = test_artifact_registration.ArtifactRegistrationTests()
+        self.store.setUp()
+        self.addCleanup(self.store.doCleanups)
+        # Also exercise the Linux branch on a case-insensitive macOS CI volume.
+        for module in (workspace, artifact_paths):
+            platform = patch.object(module, "sys", SimpleNamespace(platform="linux"))
+            platform.start()
+            self.addCleanup(platform.stop)
+        self.directory = self.store.root / "Databases"
+        self.directory.mkdir()
+        self.primary = self.directory / "Legacy.sqlite3"
+        self.alias = self.directory / "LEGACY.SQLITE3"
+        self.store.legacy_store(self.primary)
+
+    def test_existing_legacy_lock_and_cold_restore(self):
+        primary = resolve_settings(db=str(self.primary))
+        alias = resolve_settings(db=str(self.alias))
+        case_alias = self.alias.exists()
+        if case_alias:
+            self.assertTrue(self.primary.samefile(self.alias))
+            self.assertEqual(workspace.guard_path(primary), workspace.guard_path(alias))
+            with memory.database_guard(self.alias):
+                with self.assertRaises(workspace.ArtifactError) as busy:
+                    self.store.run_cli("migrate", db=self.primary)
+                self.assertEqual(busy.exception.code, "busy")
+        else:
+            self.store.legacy_store(self.alias)
+            self.assertNotEqual(workspace.guard_path(primary), workspace.guard_path(alias))
+            self.store.run_cli("migrate", db=self.alias)
+        self.store.run_cli("migrate", db=self.primary)
+        bundle = self.store.root / "bundle"
+        self.store.run_cli("artifact", "backup", "--output", bundle, db=self.primary)
+        actual = workspace.guard_path(primary)
+        with closing(sqlite3.connect(self.primary)) as conn:
+            conn.execute("PRAGMA journal_mode=DELETE").fetchone()
+        self.primary.rename(self.store.root / "saved.sqlite3")
+        if case_alias:
+            self.assertEqual(workspace.guard_path(alias), actual)
+            restored = self.store.run_cli("artifact", "restore", bundle, db=self.alias)
+            self.assertEqual(restored["status"], "restored")
+        else:
+            self.assertNotEqual(workspace.guard_path(alias), actual)
+            with self.assertRaises(workspace.ArtifactError) as other:
+                self.store.run_cli("artifact", "restore", bundle, db=self.alias)
+            self.assertEqual(other.exception.code, "workspace_mismatch")
+            self.assertEqual(self.store.run_cli("artifact", "restore", bundle, db=self.primary)["status"], "restored")
+
+    def test_old_registration_without_evidence_requires_its_spelling(self):
+        self.primary.rename(self.store.root / "saved.sqlite3")
+        before = {"database": str(self.primary)}
+        with self.assertRaises(workspace.ArtifactError) as uncertain:
+            workspace.database_registration(self.alias, {"legacy": before})
+        self.assertEqual(uncertain.exception.code, "workspace_mismatch")
+        self.assertEqual(workspace.database_registration(self.primary, {"legacy": before}), ("legacy", before))
+        alternate = {"database": str(self.alias)}
+        records = {"legacy": before, "other": alternate}
+        self.assertEqual(workspace.database_registration(self.primary, records), ("legacy", before))
+        self.assertEqual(workspace.database_registration(self.alias, records), ("other", alternate))
+
+    def test_loss_of_directory_does_not_allow_init_via_unknown_spelling(self):
+        self.store.run_cli("migrate", db=self.primary)
+        bundle = self.store.root / "backup"
+        self.store.run_cli("artifact", "backup", "--output", bundle, db=self.primary)
+        alternate = self.directory.with_name("DATABASES") / self.primary.name
+        if alternate.exists():
+            self.store.run_cli("project", "list", db=alternate)
+        self.directory.rename(self.store.root / "offline")
+        with self.assertRaises(workspace.ArtifactError) as refused:
+            self.store.run_cli("init", db=alternate)
+        self.assertEqual(refused.exception.code, "workspace_mismatch")
+        self.assertFalse(self.primary.exists())
+        self.assertEqual(self.store.run_cli("artifact", "restore", bundle, db=self.primary)["status"], "restored")
+
+    def test_first_registry_lock_contends_with_the_next_opener(self):
+        registry = self.directory / "artifact-stores.json"
+        with private_files.locked(registry):
+            with self.assertRaises(TimeoutError), private_files.locked(registry, timeout=0):
+                self.fail("Both registration writers acquired the lock")
