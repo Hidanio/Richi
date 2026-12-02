@@ -922,6 +922,31 @@ class MapRulesAPITests(unittest.TestCase):
         self.assertEqual(self.request("POST", url, {"selected": "@builtin", "expected": "@none"}, headers)[0], 200)
         self.assertEqual(context(), builtin)
 
+    def test_chat_distinguishes_the_installed_writing_skill_from_its_namesake(self):
+        name = "engineering-writing"
+        write_skill(self.root / "home" / ".agents" / "skills" / name,
+                    "---\nname: engineering-writing\ndescription: Local writing guide.\n---\n")
+        catalog = self.request("GET", "/api/skills")[1]
+        self.assertIn(name, [item["name"] for item in catalog["skills"] if "codex" in item["agents"]])
+        config_path = config.resolve_settings(workspace="default").config_file
+        config_path.parent.mkdir(parents=True, exist_ok=True)
+        config_path.write_text(json.dumps({"database": str(self.database)}), encoding="utf-8")
+        cli = [sys.executable, "-I", "-m", "richi", "--chat", "codex:writing-choice", "chat"]
+        subprocess.run([*cli, "bind", "default"], check=True, capture_output=True, timeout=20)
+        headers = {map_access.HEADER: self.secret()}
+
+        def select(value, previous):
+            status, payload = self.request("POST", "/api/writing-skill",
+                                           {"selected": value, "expected": previous}, headers)
+            self.assertEqual(status, 200, payload)
+            context = json.loads(subprocess.check_output([*cli, "current", "--with-rules"], timeout=20))
+            return context["rules_context"]["writing_skill"]
+
+        self.assertEqual(select(name, "@builtin"), {"source": "agent", "name": name})
+        builtin = select("@builtin", name)
+        self.assertEqual((builtin["source"], builtin["name"]), ("builtin", name))
+        self.assertTrue(Path(builtin["path"]).is_file())
+
     def test_branch_check_is_visible_and_editable_with_the_map(self):
         secret = self.secret()
         check = {"action": "branch-name", "format": "EX-{number}"}

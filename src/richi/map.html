@@ -381,9 +381,14 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
               <option value="@builtin">engineering-writing (встроен в Richi)</option>
               <option value="@none">Без навыка</option>
             </select>
+            <div id="writing-manual" hidden>
+              <label for="writing-name">Имя навыка у агента</label>
+              <input id="writing-name" type="text" maxlength="100" spellcheck="false" placeholder="Например, team:reports">
+            </div>
             <button type="submit" id="writing-save" disabled>Сохранить</button>
           </fieldset>
           <p class="index-detail">Выбор действует для агентов этого рабочего пространства.</p>
+          <p id="writing-access" class="index-detail" hidden>Для редактирования откройте карту этого хранилища из терминала. <code id="writing-map-command"></code></p>
           <p id="writing-status" class="index-feedback" role="status"></p>
           <button type="button" id="writing-retry" hidden>Повторить загрузку</button>
         </form>
@@ -1110,6 +1115,7 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
       state.workspaceName=typeof health.workspace==='string'&&health.workspace?health.workspace:null;
       const name=state.workspaceName||'отдельная конфигурация';
       state.mapStore=list(health.store_arguments).filter(item=>typeof item==='string');
+      $('writing-map-command').textContent=editMapCommand(state.mapStore);
       if(state.mode==='rules')renderRules();
       $('workspace-name').textContent='Workspace: '+name;document.title='Карта знаний · '+name;
       connectPunisher(health);
@@ -1183,9 +1189,20 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
     else if(active==='writing')loadWritingSkill();
     else loadIndexes();
   }
-  let writingSelection=null,writingRequest=0;
+  let writingSelection=null,writingRequest=0,writingSaving=false;
   const writingSelect=$('writing-skill');
+  const writingName=$('writing-name');
+  function writingValue(){
+    return writingSelect.value==='@manual'?writingName.value.trim():writingSelect.value;
+  }
+  function updateWritingInput(){
+    const manual=writingSelect.value==='@manual';
+    $('writing-manual').hidden=!manual;
+    const value=writingValue();
+    $('writing-save').disabled=value===writingSelection||(manual&&!RULE_NAME.test(value));
+  }
   async function loadWritingSkill(message=''){
+    if(writingSaving)return;
     const request=++writingRequest;
     $('writing-actions').disabled=true;
     $('writing-retry').hidden=true;
@@ -1200,11 +1217,14 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
       for(const name of [...names].sort()){
         writingSelect.add(new Option(name==='engineering-writing'?name+' (установленный навык)':name,name));
       }
+      if(!catalog||catalog.truncated)writingSelect.add(new Option('Ввести имя навыка…','@manual'));
       writingSelect.value=writingSelection;
-      $('writing-save').disabled=true;
+      writingName.value='';
+      updateWritingInput();
+      $('writing-access').hidden=setting.editing;
       $('writing-actions').disabled=!setting.editing;
-      const hint=!setting.editing?'Чтобы изменить выбор, откройте карту командой richi map.':
-        !catalog?'Не удалось загрузить список установленных навыков.':'';
+      const hint=!catalog?'Не удалось загрузить список установленных навыков.':
+        catalog.truncated?'Показана только часть установленных навыков.':'';
       $('writing-status').textContent=[message,hint].filter(Boolean).join(' ');
       $('writing-retry').hidden=Boolean(catalog);
     }catch{
@@ -1213,19 +1233,27 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
       $('writing-retry').hidden=false;
     }
   }
-  writingSelect.addEventListener('change',()=>{$('writing-save').disabled=writingSelect.value===writingSelection;});
+  writingSelect.addEventListener('change',updateWritingInput);
+  writingName.addEventListener('input',updateWritingInput);
   $('writing-retry').addEventListener('click',()=>loadWritingSkill());
   $('writing-section').addEventListener('submit',async event=>{
     event.preventDefault();
-    const selected=writingSelect.value,request=++writingRequest;
+    if($('writing-actions').disabled||$('writing-save').disabled)return;
+    const selected=writingValue();
+    writingSaving=true;
+    ++writingRequest;
     $('writing-actions').disabled=true;
+    $('writing-retry').hidden=true;
     $('writing-status').textContent='Сохранение…';
+    let message='Выбор сохранён.';
     try{
       await sendMapChange('/api/writing-skill',{selected,expected:writingSelection});
-      if(request===writingRequest)await loadWritingSkill('Выбор сохранён.');
     }catch(error){
-      if(request===writingRequest)await loadWritingSkill(error.code==='conflict'?'Выбор изменили в другом окне. Проверьте текущее значение.':'Не удалось подтвердить сохранение. Проверьте текущее значение.');
+      message=error.code==='conflict'?'Выбор изменили в другом окне. Проверьте текущее значение.':'Не удалось подтвердить сохранение. Проверьте текущее значение.';
+    }finally{
+      writingSaving=false;
     }
+    await loadWritingSkill(message);
   });
   function auditPreference(key){
     try{return localStorage.getItem(audit.key+key);}catch{return null;}
@@ -1552,7 +1580,7 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
     $('index-access').hidden=data.editing;
     if(!data.editing){
       $('index-access').textContent='Карта открыта для просмотра. Для сборки откройте этот workspace через Richi с правом редактирования.';
-      if(state.mapStore?.length)$('index-access').append(' ',make('code','',['richi',...state.mapStore,'map'].map(shellQuote).join(' ')));
+      if(state.mapStore?.length)$('index-access').append(' ',make('code','',editMapCommand(state.mapStore)));
     }
     showIndexJob(data.build);
   }
@@ -1689,6 +1717,7 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
   }
   // A word zsh would expand (=word at its start) is quoted like any other.
   const shellQuote=value=>{value=String(value);return /^[A-Za-z0-9_.:\/@%+=,-]+$/.test(value)&&value[0]!=='='?value:"'"+value.replace(/'/g,"'\\''")+"'";};
+  const editMapCommand=store=>store?.length?['richi',...store,'map'].map(shellQuote).join(' '):'';
   // --option=value: a value that starts with a dash is still read as the value.
   const commandOption=(flag,value)=>flag+'='+shellQuote(value);
   // store: the global options that reach the store the map shows, as its server gives them. A

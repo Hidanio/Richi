@@ -79,6 +79,114 @@ class RulesPageLogicTests(unittest.TestCase):
         except ValueError:
             self.fail(command + " printed something other than one JSON value: " + repr(text))
 
+    def writing_page(self, checks):
+        source = MAP.read_text(encoding="utf-8")
+        form = source[source.index("  let audit=null"):source.index("  function auditPreference(")]
+        health = source[source.index("  async function loadWorkspace("):source.index("  async function loadGraph(")]
+        self.evaluate(r"""
+const controls=new Map(), document={}, location={hash:'#settings/writing'}, state={mode:'settings'};
+function $(id){
+  if(!controls.has(id))controls.set(id,{
+    options:[],value:'',textContent:'',disabled:false,hidden:false,
+    set length(size){this.options.length=size;},
+    add(option){this.options.push(option);},
+    addEventListener(event,handler){this[event]=handler;},
+    setAttribute(){},removeAttribute(){}
+  });
+  return controls.get(id);
+}
+class Option {constructor(text,value){this.text=text;this.value=value;}}
+let selected='@builtin',editing=true,catalog={skills:[]},requests=[];
+async function readMapData(path){
+  if(path==='/api/skills')return catalog;
+  assert.equal(path,'/api/writing-skill');
+  return {selected,editing};
+}
+let beforeCommit=async()=>{};
+async function sendMapChange(path,change){
+  assert.equal(path,'/api/writing-skill');
+  requests.push(change);
+  await beforeCommit();
+  assert.equal(change.expected,selected);
+  selected=change.selected;
+}
+function choose(value){
+  $('writing-skill').value=value;
+  $('writing-skill').change();
+}
+function submit(){return $('writing-section').submit({preventDefault(){}});}
+const loadIndexes=()=>{},connectPunisher=()=>{};
+""" + form + health + "\n(async()=>{\n" + checks + "\n})().catch(err=>{console.error(err);process.exitCode=1;});")
+
+    def test_partial_writing_catalog_accepts_an_omitted_name(self):
+        self.writing_page("""
+catalog={truncated:true,skills:[{name:'first'}]};
+await loadWritingSkill();
+assert.match($('writing-status').textContent,/часть/);
+assert.ok($('writing-skill').options.some(option=>option?.value==='@manual'));
+choose('@manual');
+assert.equal($('writing-manual').hidden,false);
+for(const value of ['', '@builtin', '../wrong']){
+  $('writing-name').value=value;
+  $('writing-name').input();
+  assert.equal($('writing-save').disabled,true);
+}
+$('writing-name').value=' team:reports ';
+$('writing-name').input();
+assert.equal($('writing-save').disabled,false);
+await submit();
+assert.deepEqual(requests,[{selected:'team:reports',expected:'@builtin'}]);
+assert.equal($('writing-skill').value,'team:reports');
+assert.ok($('writing-skill').options.some(option=>option?.value==='team:reports'));
+assert.equal($('writing-manual').hidden,true);
+""")
+
+    def test_readonly_writing_hint_tracks_the_store_even_when_health_arrives_last(self):
+        self.writing_page("""
+editing=false;
+await loadWritingSkill();
+assert.equal($('writing-access').hidden,false);
+assert.equal($('writing-map-command').textContent,'');
+for(const [store,command] of [
+  [['--workspace','team'],'richi --workspace team map'],
+  [['--config','/tmp/team config','--db','/tmp/team db'],"richi --config '/tmp/team config' --db '/tmp/team db' map"]
+]){
+  global.fetch=async()=>({ok:true,json:async()=>({workspace:'team',store_arguments:store})});
+  await loadWorkspace();
+  assert.equal($('writing-map-command').textContent,command);
+}
+editing=true;
+await loadWritingSkill();
+assert.equal($('writing-access').hidden,true);
+""")
+
+    def test_return_to_writing_during_save_reconciles_before_the_next_choice(self):
+        self.writing_page("""
+await loadWritingSkill();
+choose('@none');
+let release;
+beforeCommit=()=>new Promise(resolve=>{release=resolve;});
+const pending=submit();
+location.hash='#settings';
+showSettingsSection();
+location.hash='#settings/writing';
+showSettingsSection();
+await new Promise(setImmediate);
+assert.equal(selected,'@builtin');
+assert.equal($('writing-actions').disabled,true);
+release();
+await pending;
+assert.equal(selected,'@none');
+assert.equal($('writing-skill').value,selected);
+assert.equal($('writing-actions').disabled,false);
+assert.equal($('writing-save').disabled,true);
+beforeCommit=async()=>{};
+choose('@builtin');
+await submit();
+assert.deepEqual(requests,[{selected:'@none',expected:'@builtin'},{selected:'@builtin',expected:'@none'}]);
+assert.equal($('writing-skill').value,'@builtin');
+""")
+
     def test_skills_are_read_and_sent_per_agent(self):
         requests = self.evaluate(r"""
 setMapAgents([{id:'claude',name:'Claude Code'},{id:'codex',name:'Codex'},{name:'no id'},null],++agentSequence);
