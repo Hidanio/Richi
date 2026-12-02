@@ -1,8 +1,11 @@
 """Project-wide material and task folders select versions independently of the card head."""
 
+from contextlib import closing
 import unittest
+from unittest.mock import patch
 
 import test_artifact_storage
+from richi import memory
 
 
 class ArtifactCatalogViews(unittest.TestCase):
@@ -215,3 +218,36 @@ class ArtifactCatalogViews(unittest.TestCase):
         self.assertEqual((restored["artifact_id"], restored["tags"]), ("first", ["Index", long_tag]))
         self.assertEqual(store.art("list", "--tag", "index")["rows"], [])
         self.assertEqual(store.art("list", "--tag", "Index", "--project", "other")["rows"], [])
+
+    def test_tagged_history_checks_metadata_before_reading_versions(self):
+        store = self.store
+        dense = self.create("a-dense")
+        hit = self.create("z-hit")
+        for receipt, tags in ((dense, [f"noise-{i:02}" for i in range(64)]), (hit, ["needle"])):
+            card = receipt["artifact_id"]
+            revision = store.art("list", "--id", card)["rows"][0]["updated_at"]
+            store.art("tag", card, "--expected-updated-at", revision, *(arg for tag in tags for arg in ("--add", tag)))
+        versions = [dense["version_uri"]]
+        for i in range(64):
+            dense = store.art("put", store.metrics, "--id", "a-dense", "--project", "search", "--base",
+                              dense["version_uid"], "--request-id", f"dense-{i}")
+            versions.append(dense["version_uri"])
+        with closing(memory.connect(store.db)) as conn:
+            conn.execute("ANALYZE")
+
+        cases = [((), "needle", [hit["version_uri"]]),
+                 (("--project", "search"), "needle", [hit["version_uri"]]),
+                 (("--id", "z-hit"), "needle", [hit["version_uri"]]),
+                 (("--id", "a-dense"), "needle", []),
+                 (("--project", "other"), "needle", []),
+                 (("--project", "search", "--type", "note"), "noise-63", versions[:32])]
+        for scope, tag, expected in cases:
+            with self.subTest(scope=scope, tag=tag):
+                conn = memory.connect(store.db, readonly=True)
+                conn.execute("SELECT id FROM projects LIMIT 1").fetchone()
+                # Reading a page fits; decoding the card's 64 tags for each version exceeds the budget.
+                conn.set_progress_handler(lambda: 1, 6000)
+                with patch.object(memory, "connect", return_value=conn):
+                    page = store.art("list", "--all-versions", "--tag", tag,
+                                     "--limit", 32, "--max-chars", 100000, *scope)
+                self.assertEqual([row["matched_version_uri"] for row in page["rows"]], expected)

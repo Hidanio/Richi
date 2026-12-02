@@ -92,7 +92,8 @@ def suggest(catalog, args):
     """
     result = {"status": "ok", "suggestions": [], "truncated": False}
     items = result["suggestions"]
-    for row in ranked_rows(conn, sql, dict(params, budget=args.max_chars), args.limit):
+    rows = ranked_rows(conn, sql, dict(params, budget=args.max_chars), args.limit)
+    for row in rows:
         if len(items) == args.limit or row["label"] is None:
             result["truncated"] = True
             break
@@ -112,8 +113,13 @@ def suggest(catalog, args):
         items.append(item)
         required = len(output.rendered(result))
         if required > args.max_chars:
-            items.pop()
+            # JSON true is one character shorter than false. At that boundary
+            # the hit fits exactly if another match really will be omitted.
+            fits_if_truncated = not result["truncated"] and required == args.max_chars + 1
             result["truncated"] = True
+            if fits_if_truncated and next(rows, None) is not None:
+                break
+            items.pop()
             if items and len(output.rendered(dict(result, suggestions=[item]))) <= args.max_chars:
                 # This actionable hit fits alone; the previous ranked hits consumed its budget.
                 break

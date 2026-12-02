@@ -1,5 +1,8 @@
 """Catalog autocomplete uses visible version metadata, including historical task results."""
 
+from contextlib import redirect_stdout
+import io
+import json
 import sqlite3
 import unittest
 from unittest.mock import patch
@@ -183,6 +186,60 @@ class ArtifactSuggestionTests(unittest.TestCase):
         self.assertLessEqual(len(output.rendered(result)), 2000)
         for row in result["suggestions"]:
             self.assertEqual(store.art("show", row["file_uri"])["file"]["path"], row["path"])
+
+    def suggest_stdout(self, compact, prefix, *args):
+        flags = ["--compact-json"] if compact else []
+        with redirect_stdout(io.StringIO()) as stdout:
+            status = memory.main(["--db", str(self.store.db), *flags, "artifact", "suggest", prefix, *map(str, args)])
+        self.assertEqual(status, 0)
+        raw = stdout.getvalue()
+        self.assertTrue(raw.endswith("\n"))
+        return json.loads(raw), len(raw)
+
+    def test_exact_budget_accounts_for_truncation_when_ranking_tags(self):
+        self.put("report", "Report")
+        preferred = "z" + "я" * 2100
+        short = "other zorro"
+        self.mark("report", preferred)
+        for has_alternative in (False, True):
+            if has_alternative:
+                self.mark("report", short)
+            for compact in (False, True):
+                full, boundary = self.suggest_stdout(compact, "z", "--limit", 1)
+                self.assertEqual([r["label"] for r in full["suggestions"]], [preferred])
+                self.assertEqual(full["truncated"], has_alternative)
+                for delta in (-1, 0, 1):
+                    with self.subTest(alternative=has_alternative, compact=compact, delta=delta):
+                        budget = boundary + delta
+                        actual, length = self.suggest_stdout(compact, "z", "--limit", 1, "--max-chars", budget)
+                        self.assertLessEqual(length, budget)
+                        if delta < 0:
+                            self.assertEqual([r["label"] for r in actual["suggestions"]],
+                                             [short] if has_alternative else [])
+                            self.assertTrue(actual["truncated"])
+                        else:
+                            self.assertEqual(actual, full)
+                            self.assertEqual(length, boundary)
+
+    def test_exact_budget_preserves_ranked_file_uris(self):
+        directory = self.store.source / "repeated-measurements-before-the-release"
+        directory.mkdir()
+        for i in range(8):
+            (directory / f"sample-{i}.csv").write_text("1")
+        receipt = self.put("matrix", "Release measurement matrix", path=self.store.source)
+        uris = [f["uri"] for f in receipt["files"] if f["path"].endswith(".csv")]
+        for compact in (False, True):
+            first, boundary = self.suggest_stdout(compact, "sample", "--limit", 4)
+            self.assertEqual([r["file_uri"] for r in first["suggestions"]], uris[:4])
+            self.assertTrue(first["truncated"])
+            for delta in (-1, 0, 1):
+                with self.subTest(compact=compact, delta=delta):
+                    actual, length = self.suggest_stdout(compact, "sample", "--max-chars", boundary + delta)
+                    self.assertLessEqual(length, boundary + delta)
+                    self.assertTrue(actual["truncated"])
+                    self.assertEqual(actual["suggestions"], first["suggestions"][:3 if delta < 0 else 4])
+                    if delta >= 0:
+                        self.assertEqual(length, boundary)
 
     def test_actionable_title_survives_higher_ranked_oversized_tags(self):
         store = self.store
