@@ -428,6 +428,16 @@ def _locked(settings, path, *, exclusive, create):
         os.close(fd)
 
 
+ARTIFACT_MIN_SCHEMA = 6
+
+
+def _has_artifact_tables(conn):
+    return bool(conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' "
+        "AND name COLLATE NOCASE IN ('artifact_catalog','artifact_versions') LIMIT 1"
+    ).fetchone())
+
+
 def _discard_uncommitted_reservation(conn, path, key, reservation, target_schema):
     # A schema commit can succeed even when its caller receives an exception.
     # In that case the saved UUID is needed to finish activation on a retry.
@@ -451,9 +461,10 @@ def provision(settings, conn, action, api):
     if action == "init":
         api.check_initializable(conn)
     stored = metadata(conn, "artifact_store_uuid") if version else None
-    restoring_legacy = action == "migrate" and 0 < version < 6 and stored is None
-    if version >= 6 and not stored:
+    has_artifact_catalog = version >= ARTIFACT_MIN_SCHEMA or (version == 4 and _has_artifact_tables(conn))
+    if has_artifact_catalog and not stored:
         raise ArtifactError("workspace_mismatch", "The current database has no artifact store UUID")
+    restoring_legacy = action == "migrate" and 0 < version < ARTIFACT_MIN_SCHEMA and not has_artifact_catalog and stored is None
     stat = settings.database.stat()
     identity = [stat.st_dev, stat.st_ino]
     path = registry_path()
@@ -510,7 +521,7 @@ def provision(settings, conn, action, api):
         if reservation is not None:
             # Keep the provisioning error if the store or registry is unreadable.
             with contextlib.suppress(Exception):
-                _discard_uncommitted_reservation(conn, path, key, reservation, api.SCHEMA)
+                _discard_uncommitted_reservation(conn, path, key, reservation, ARTIFACT_MIN_SCHEMA)
         raise
     with operation_lock(settings, create=True, inventory=True):
         pass

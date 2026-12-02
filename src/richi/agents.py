@@ -59,6 +59,8 @@ VARIABLE_HELP = ("Environment variable NAME or NAME=VALUE: NAME marks the agent'
                  "NAME=VALUE when it has that value")
 # How an agent's skill says that only the user may invoke it.
 MANUAL_SKILLS = ("none", "front-matter")
+# Native JSON envelopes spoken by `richi scenario hook --format`.
+HOOK_PROTOCOLS = ("richi", "hook-specific-output", "cursor-v1")
 # A built-in skill source is named by a short word of the same shape as an agent ID.
 _SOURCE_KEY = ID
 # The value is one line that can be written as UTF-8: no control characters, no half of a surrogate pair.
@@ -149,6 +151,8 @@ class Agent(NamedTuple):
     follows_skill_file_links: bool = True
     # Some clients drop SKILL.md files that have no '---'-fenced YAML frontmatter block.
     requires_frontmatter: bool = False
+    # Native lifecycle hook JSON protocol spoken by this agent (`HOOK_PROTOCOLS`).
+    hook_protocol: str = "richi"
 
 
 def _home_variable(environ, home, variable, default):
@@ -234,16 +238,19 @@ def _antigravity_sources(environ, home):
 
 AGENTS = (
     Agent(id="claude", name="Claude Code", variables={"CLAUDECODE": "1"},
-          invocation="front-matter", plugin_commands=True, sources=_claude_sources),
+          invocation="front-matter", plugin_commands=True, sources=_claude_sources,
+          hook_protocol="hook-specific-output"),
     Agent(id="codex", name="Codex", variables={"CODEX_THREAD_ID": None},
           invocation="openai-yaml", plugin_commands=False, sources=_codex_sources, chat_prefix=False,
-          skill_path_settings=_codex_skill_path_settings, folder_layout="nested-skills", follows_skill_file_links=False),
+          skill_path_settings=_codex_skill_path_settings, folder_layout="nested-skills", follows_skill_file_links=False,
+          hook_protocol="hook-specific-output"),
     Agent(id="cursor", name="Cursor", variables={"CURSOR_AGENT": None},
           invocation="front-matter", plugin_commands=False, sources=_cursor_sources, folder_layout="nested-skills",
-          detection_sources=("cursor-skills", "system")),
+          detection_sources=("cursor-skills", "system"), hook_protocol="cursor-v1"),
     Agent(id="antigravity", name="Antigravity", variables={"ANTIGRAVITY_AGENT": None},
           invocation="front-matter", plugin_commands=False, sources=_antigravity_sources,
-          detection_sources=("skills", "system", "plugins"), requires_frontmatter=True),
+          detection_sources=("skills", "system", "plugins"), requires_frontmatter=True,
+          hook_protocol="hook-specific-output"),
 )
 
 # Other agents a user may add as their own, with the user-wide skill folder
@@ -428,6 +435,8 @@ def check_entry(identifier, entry):
         raise ValueError(VARIABLE_HELP)
     if entry.get("manual_skills", "none") not in MANUAL_SKILLS:
         raise ValueError("manual_skills must be one of " + ", ".join(MANUAL_SKILLS))
+    if entry.get("hook_protocol", "richi") not in HOOK_PROTOCOLS:
+        raise ValueError("hook_protocol must be one of " + ", ".join(HOOK_PROTOCOLS))
 
 
 class Newer(ValueError):
@@ -619,7 +628,8 @@ def _adjusted(agent, entry):
                  for source in base(environ, home)]
         taken = {source.path for source in built}
         return built + [source for source in added if source.path not in taken]
-    return agent._replace(sources=sources, updated_at=entry["updated_at"])
+    hook_protocol = entry["hook_protocol"] if "hook_protocol" in entry else agent.hook_protocol
+    return agent._replace(sources=sources, updated_at=entry["updated_at"], hook_protocol=hook_protocol)
 
 
 def _custom(identifier, entry):
@@ -630,7 +640,19 @@ def _custom(identifier, entry):
                  variables={name: value if separator else None} if name else {},
                  invocation=entry.get("manual_skills", "none"), plugin_commands=False,
                  sources=lambda environ, home: _folders(folders, home), builtin=False,
-                 updated_at=entry["updated_at"])
+                 updated_at=entry["updated_at"],
+                 hook_protocol=entry.get("hook_protocol", "richi"))
+
+
+def hook_protocol_for(value, environ=None, home=None, entries=None):
+    """Resolve a protocol name or configured agent ID to one of HOOK_PROTOCOLS."""
+    if isinstance(value, str) and value in HOOK_PROTOCOLS:
+        return value
+    if valid_id(value):
+        for agent in registry(environ, home, entries=entries):
+            if agent.id == value:
+                return agent.hook_protocol
+    raise ValueError("hook format must be one of %s or a known agent ID" % ", ".join(HOOK_PROTOCOLS))
 
 
 def registry(environ=None, home=None, entries=None):

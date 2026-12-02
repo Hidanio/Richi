@@ -319,7 +319,9 @@ Setup создаёт ссылку `~/.cursor/skills/richi`, устанавлив
 Richi использует сохранённую привязку.
 Если агент ещё не получил ID от хука, он ждёт его перед обращением к Richi. В этом
 случае проверьте канал вывода Hooks в Cursor и после исправления откройте новый
-чат. [Хуки Cursor](https://cursor.com/docs/hooks#sessionstart).
+чат. Если у чата есть активный запуск сценария, этот же хук сообщает о нём;
+необязательные хуки `Stop` и `PreCompact` описаны в
+[SCENARIOS.ru.md](SCENARIOS.ru.md). [Хуки Cursor](https://cursor.com/docs/hooks#sessionstart).
 
 ### Claude Code
 
@@ -340,6 +342,9 @@ Claude Code получает skill в `~/.claude/skills/richi`,
 новая сессия получает отдельную привязку workspace. Если окружение недоступно,
 hook сообщает агенту явный `--chat`. Отключённые политикой hooks установщик не
 включает; при их отсутствии нельзя обещать автоматическую идентификацию чата.
+Напоминания об активных запусках сценариев приходят через тот же хук сессии;
+необязательные хуки `Stop` и `PreCompact` описаны в
+[SCENARIOS.ru.md](SCENARIOS.ru.md).
 [Каталог профиля Claude](https://code.claude.com/docs/en/claude-directory)
 и [SessionStart hooks](https://code.claude.com/docs/en/hooks#sessionstart).
 

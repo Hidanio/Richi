@@ -115,6 +115,7 @@ SELECT
     , {destination} AS to_ref
     , knowledge_state
     , verified_at
+    , created_at
     , updated_at
     , substr(sources, 1, ?) AS sources
 FROM {table}
@@ -318,10 +319,36 @@ def impact(conn, args, api, database, *, bounded=True, states=None):
     results, errors, matched = [], [], set()
     matching_records = 0
     resolutions, files_cache = {}, {}
+    raw_where = getattr(args, "where", None)
+    impact_filter = None
+    if raw_where is not None:
+        from . import query_filters
+        impact_filter = query_filters.parse(raw_where, api)
+        if impact_filter:
+            impact_filter.prepare(conn)
+    raw_max_edge = getattr(args, "max_edge_updated_at", None)
+    if raw_max_edge is not None:
+        from . import recall
+        from datetime import datetime, timezone
+        max_as_of_dt = recall._parse_utc_ts(raw_max_edge) or datetime(1, 1, 1, tzinfo=timezone.utc)
+    else:
+        max_as_of_dt = None
     for family, record in (_inventory(conn, coverage, deadline) if paths else ()):
         if states is not None and record["knowledge_state"] not in states:
             continue
         ref, matches, match_count, match_chars = family + ":" + record["id"], [], 0, 0
+        if max_as_of_dt is not None:
+            from . import recall
+            if not recall._edge_within_as_of(record, max_as_of_dt):
+                continue
+        if impact_filter is not None:
+            if family in ("entry", "entity"):
+                if not impact_filter.matches_ref(conn, ref):
+                    continue
+            elif family == "edge":
+                from . import recall
+                if not recall._edge_matches_filter(conn, record["id"], impact_filter, max_as_of_dt):
+                    continue
         for index, source in enumerate(record["sources"], 1):
             anchor = source.get("git")
             mode, source_paths, commit = "structured", set(), None

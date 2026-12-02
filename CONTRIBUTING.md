@@ -54,8 +54,8 @@ name existing pages and catalog entries. Only block lines that start with
 `richi` after `cd DIR &&` on a block line, after `python -m` or in a shell
 comment is neither checked nor counted. This holds for the Markdown files of
 the repository root, `docs/`, `evals/` and `skills/`, and for every guide that
-a page links. Dated reports (file names that end in `-YYYY-MM-DD` or `_EVAL`)
-record the CLI as it was and are not checked. The docstring of
+a page links. Unlinked dated reports under `docs/` (file names that end in
+`-YYYY-MM-DD` or `_EVAL`) record the CLI as it was and are not checked. The docstring of
 `scripts/check_cli_docs.py` lists every rule, and the script prints each problem
 with the rule it breaks and how to fix it.
 

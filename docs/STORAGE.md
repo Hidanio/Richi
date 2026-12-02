@@ -7,7 +7,7 @@ The workspace artifact store keeps versioned reports, benchmarks and their files
 Since schema 6, Richi records project membership, task participation and exact file dependencies in SQLite.
 Schema 7 adds an append-only history of withdrawals and reinstatements of version-specific task uses. The catalog and graph read active roles from that history.
 File bytes live at `<data_dir>/artifacts/stores/<uuid>/blobs/sha256/<prefix>/<sha256>`.
-Use `richi artifact backup` to capture the catalog, reachable files and Git snapshots referenced by entries or their history together. Attach standalone worktree captures to an entry before backup, or save their bytes separately.
+Use `richi artifact backup` to capture the catalog, reachable files (including versions referenced by scenario steps on schema 8) and Git snapshots referenced by entries or their history together. Attach standalone worktree captures to an entry before backup, or save their bytes separately.
 [Artifact commands and recovery](../skills/richi/references/ARTIFACTS.md)
 
 The [synthetic retrieval/storage experiment](RETRIEVAL_STORAGE_EVAL.md) includes
@@ -42,7 +42,8 @@ promised: an already healthy index may have nothing to optimize.
 - SQLite page size, page count and free-page count. `allocated_bytes` is page size
   times page count; `free_page_bytes` is reusable space inside the database.
 - Filesystem sizes of the main database, WAL and shared-memory sidecar separately.
-- Counts of current cards/links, revision history and idempotency events.
+- Counts of current cards/links, revision history, idempotency events and
+  scenario run/step/event rows (on schema 8).
 
 The page snapshot and filesystem observations happen at different moments;
 concurrent writes may make the figures differ. Main-file bytes alone can omit
@@ -50,9 +51,11 @@ committed pages still in WAL. Do not add WAL to logical table payloads and call
 that “unique knowledge size.” Free pages and unused bytes within occupied pages
 are also different measurements.
 
-`--deep` additionally scans selected text columns for **UTF-8 byte counts** and
-uses the optional `dbstat` virtual table to attribute allocated pages to current
-records, history, FTS, idempotency, secondary indexes, and metadata/links. History
+`--deep` additionally scans selected text columns for **UTF-8 byte counts**
+(including `scenario_runs`, `scenario_steps` and `scenario_events` on schema 8)
+and uses the optional `dbstat` virtual table to attribute allocated pages to
+current records, history, FTS, idempotency, scenarios, secondary indexes, and
+metadata/links. History
 attribution includes its indexes. The report names the columns measured: these
 logical text totals exclude some scalar columns and are neither complete row sizes
 nor physical allocation. `dbstat` excludes freelist pages, WAL and external files.

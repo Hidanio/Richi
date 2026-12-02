@@ -28,7 +28,7 @@ from . import decision_cards
 # Release contract (docs/RELEASING.md): SCHEMA stays a top-level int literal,
 # because bootstrap parses it for generations installed by 1.0.1, and support
 # is every schema from 1 to SCHEMA.
-SCHEMA = 7
+SCHEMA = 8
 SUPPORTED_VERSIONS = set(range(1, SCHEMA + 1))
 # Frozen at 2. Updaters up to 1.0.1 read memory.VERSION in a release's
 # self-check as its map wire schema and refuse the update unless it equals 2,
@@ -381,6 +381,7 @@ def initialize(conn, path, store_uuid=None):
         graph.index_tracker_sources(conn)
         from .artifact_workspace import install_schema
         install_schema(conn, sys.modules[__name__], store_uuid)
+        execute_script(conn, (BASE / "scenario_schema.sql").read_text(encoding="utf-8"))
         measurements.index_inline_sources(conn)
         conn.execute("SAVEPOINT optional_fts")
         try:
@@ -1070,6 +1071,18 @@ def run(args, cli=None):
         # Agent settings are the user's, shared by every workspace: no store is opened.
         from . import agent_commands
         return agent_commands.run(args, sys.modules[__name__])
+    if (
+        args.command == "scenario"
+        and args.action == "hook"
+        and args.db is None
+        and getattr(args, "config", None) is None
+        and getattr(args, "workspace", None) is None
+    ):
+        from richi_launcher.chats import current_chat
+        chat_state = current_chat(os.environ.get("RICHI_CHAT_ID"))
+        if chat_state["detected"] and not chat_state["bound"]:
+            from . import scenario_commands
+            return scenario_commands.run(None, args, sys.modules[__name__], None)
     from richi_launcher.config import resolve_settings
     settings = resolve_settings(db=args.db, config_file=getattr(args, "config", None),
                                 workspace=getattr(args, "workspace", None))
@@ -1085,6 +1098,14 @@ def run(args, cli=None):
                     report = punisher.workspace_map_report(conn, api)
                 return notifications.list_notifications(settings, punisher_report=report, api=api)
         return notifications.list_notifications(settings, api=api)
+    if (
+        args.command == "scenario"
+        and args.action == "hook"
+        and getattr(args, "project", None) is None
+        and not settings.database.exists()
+    ):
+        from . import scenario_commands
+        return scenario_commands.run(None, args, sys.modules[__name__], settings.database, workspace=settings.workspace)
     from . import artifact_workspace
 
     if args.command == "artifact":
@@ -1094,6 +1115,53 @@ def run(args, cli=None):
     with artifact_workspace.operation_lock(settings, exclusive=provisioning, create=provisioning) as held_guards:
         artifact_workspace.check_pending(settings)
         return _run_store(args, cli, settings, held_guards)
+
+
+def recall_cards(conn, args):
+    from . import recall
+    return recall.recall(conn, args, sys.modules[__name__])
+
+
+def match_project_checkout(conn, project_path, *, expected_id=None):
+    from . import projects
+    matched = projects.ensure_project_match(conn, project_path, expected_id=expected_id)
+    return matched["project"]["id"], projects.checkout_root(matched, project_path)
+
+
+def brief_cards(conn, args, database):
+    from . import task_brief
+    return task_brief.brief(conn, args, sys.modules[__name__], database)
+
+
+def git_impact_cards(conn, args, database, *, states=None):
+    from . import git_impact
+    return git_impact.impact(conn, args, sys.modules[__name__], database, bounded=False, states=states)
+
+
+def semantic_settings(conn):
+    from . import semantic_index
+    return semantic_index.settings(conn)
+
+
+def embed_semantic_queries(current, queries):
+    from . import semantic_index
+    cache = {}
+    unique_q = [q for q in dict.fromkeys(queries) if isinstance(q, str) and q.strip()]
+    if not current or not unique_q:
+        return cache
+    try:
+        endpoint = semantic_index.check_endpoint(current["endpoint"], sys.modules[__name__])
+        vecs = semantic_index.embed(
+            endpoint, current["model"],
+            [semantic_index.TEMPLATES[current["template"]][0].format(query=q) for q in unique_q],
+            semantic_index.QUERY_TIMEOUT,
+        )
+        for q, v in zip(unique_q, vecs):
+            cache[(current["endpoint"], current["model"], current["template"], q)] = ("ok", v)
+    except (semantic_index.Unavailable, MemoryError, ValueError) as exc:
+        for q in unique_q:
+            cache[(current["endpoint"], current["model"], current["template"], q)] = ("error", str(exc))
+    return cache
 
 
 def _run_artifact(settings, args):
@@ -1135,11 +1203,12 @@ def _run_store(args, cli, settings, held_guards):
     building_index = args.command == "search-index" and args.action == "build"
     semantic_write = args.command == "semantic-index" and (args.action in {"build", "drop"} or
                                                             (args.action == "questions" and args.json is not None))
-    from . import rules
+    from . import rules, scenario_commands
     writing_rules = rules.writes(args)
     writing_tracker = args.command == "tracker" and args.action not in {"list", "history"}
+    writing_scenarios = scenario_commands.writes(args)
     project_path = getattr(args, "project_path", None)
-    writing = args.command in {"init", "migrate"} or getattr(args, "action", None) in {"put", "upsert"} or source_attach or adding_project or applying_scan or storage_apply or building_index or writing_rules or semantic_write
+    writing = args.command in {"init", "migrate"} or getattr(args, "action", None) in {"put", "upsert"} or source_attach or adding_project or applying_scan or storage_apply or building_index or writing_rules or semantic_write or writing_scenarios
     # Provisioning performs its own registration check and recovers interrupted legacy migrations.
     open_store = connect if args.command in {"init", "migrate"} else connect_workspace
     conn = open_store(database, create=args.command == "init", readonly=not (writing or writing_tracker))
@@ -1193,21 +1262,35 @@ def _run_store(args, cli, settings, held_guards):
             return semantic_index.run(conn, args, sys.modules[__name__])
         writing = getattr(args, "action", None) in {"put", "upsert"}
         items = payload(args.json) if writing else None
-        # Like a payload, a rule change is read before the store is locked: it may wait for stdin.
+        # Like a payload, a rule or scenario change is read before the store is locked: it may wait for stdin.
         rule_request = rules.read_request(args, sys.modules[__name__]) if writing_rules else None
-        checked_project = unmatched_path = None
+        scenario_request = scenario_commands.read_request(args, sys.modules[__name__]) if args.command == "scenario" else None
+        scenario_preflight = (
+            scenario_commands.preflight(conn, args, sys.modules[__name__],
+                                        request=scenario_request, project_path=project_path,
+                                        database=database)
+            if args.command == "scenario" else None
+        )
+        checked_project = checked_root = unmatched_path = None
         infer_rule_scope = args.command == "rules" and args.action in {"show", "check"} and args.project is None
-        with transaction(conn, write=writing or source_attach or adding_project or applying_scan or building_index or writing_rules or writing_tracker):
+        infer_hook_scope = args.command == "scenario" and args.action == "hook" and args.project is None
+        scenario_post_export = None
+        scenario_post_reject = None
+        with transaction(conn, write=writing or source_attach or adding_project or applying_scan or building_index or writing_rules or writing_tracker or writing_scenarios):
             if project_path is not None:
-                from .projects import ensure_project_context
+                from .projects import checkout_root, ensure_project_match
                 try:
-                    project = ensure_project_context(conn, project_path, expected_id=getattr(args, "project", None))
+                    matched = ensure_project_match(conn, project_path, expected_id=getattr(args, "project", None))
+                    project = matched["project"]
+                    checked_root = checkout_root(matched, project_path)
                 except MemoryError as exc:
                     # The user's global rules bind an agent in any repository, so loading
                     # them does not depend on this one being registered.
                     # A preflight may pass only if we know which rules apply. In
                     # particular, an ambiguous or unreadable path may have project rules.
-                    if not infer_rule_scope or (args.action == "check" and exc.code != "project_unregistered"):
+                    # Scenario lifecycle hooks degrade cleanly to chat/workspace scope
+                    # when --project is not explicitly forced.
+                    if not (infer_rule_scope or infer_hook_scope) or (infer_rule_scope and args.action == "check" and exc.code != "project_unregistered"):
                         raise
                     project, unmatched_path = None, str(exc)
                 checked_project = project["id"] if project else None
@@ -1231,84 +1314,110 @@ def _run_store(args, cli, settings, held_guards):
                 from .cli import run_rules
                 return run_rules(conn, args, sys.modules[__name__], workspace=settings.workspace,
                                  checked_project=checked_project, unmatched_path=unmatched_path, request=rule_request)
-            if scanning:
-                from .projects import project_scan
-                result = project_scan(conn, args.path, apply=args.apply, max_depth=args.max_depth)
-                return dict(result, workspace=settings.workspace, database=str(database))
-            if args.command == "query":
-                from . import query_tools
-                return query_tools.run(conn, args, sys.modules[__name__])
-            if args.command == "tools":
-                from . import tool_catalog
-                return tool_catalog.run(conn, args, sys.modules[__name__])
-            if args.command == "search-index":
-                from . import search_index
-                return search_index.build(conn, sys.modules[__name__]) if building_index else search_index.status(conn)
-            if args.command == "project" and args.action == "check":
-                from .projects import project_check
-                return dict(project_check(conn, args.path, project_id=args.project_id),
-                            workspace=settings.workspace, database=str(database))
-            if adding_project:
-                result = project_add(conn, args.path, args.project_id, args.name, args.description)
-                return dict(result, workspace=settings.workspace, database=str(database))
-            if args.command == "brief":
-                from . import task_brief
-                return task_brief.brief(conn, args, sys.modules[__name__], database)
-            if args.command == "sources" and args.action == "impact":
-                from . import git_impact
-                return git_impact.impact(conn, args, sys.modules[__name__], database)
-            if args.command == "sources" and args.action not in {"snapshot", "check"}:
-                from . import git_sources
-                return git_sources.run(conn, args, sys.modules[__name__], database)
-            if args.command in {"entity", "edge", "graph"}:
-                graph.require_v2(conn, sys.modules[__name__])
+            if args.command == "scenario":
+                effective_scenario_path = checked_root if checked_root is not None else (None if unmatched_path is not None else project_path)
+                scenario_res = scenario_commands.run(conn, args, sys.modules[__name__], database,
+                                                     workspace=settings.workspace, checked_project=checked_project,
+                                                     project_path=effective_scenario_path,
+                                                     request=scenario_request, preflight_io=scenario_preflight)
+                if args.action == "export" and getattr(args, "out", None) is not None:
+                    scenario_post_export = scenario_res
+                elif (
+                    args.action == "report"
+                    and getattr(args, "fail_on_reject", False)
+                    and isinstance(scenario_res, dict)
+                    and scenario_res.get("status") == "rejected"
+                ):
+                    scenario_post_reject = scenario_res
+                else:
+                    return scenario_res
+            if scenario_post_export is None and scenario_post_reject is None:
+                if scanning:
+                    from .projects import project_scan
+                    result = project_scan(conn, args.path, apply=args.apply, max_depth=args.max_depth)
+                    return dict(result, workspace=settings.workspace, database=str(database))
+                if args.command == "query":
+                    from . import query_tools
+                    return query_tools.run(conn, args, sys.modules[__name__])
+                if args.command == "tools":
+                    from . import tool_catalog
+                    return tool_catalog.run(conn, args, sys.modules[__name__])
+                if args.command == "search-index":
+                    from . import search_index
+                    return search_index.build(conn, sys.modules[__name__]) if building_index else search_index.status(conn)
+                if args.command == "project" and args.action == "check":
+                    from .projects import project_check
+                    return dict(project_check(conn, args.path, project_id=args.project_id),
+                                workspace=settings.workspace, database=str(database))
+                if adding_project:
+                    result = project_add(conn, args.path, args.project_id, args.name, args.description)
+                    return dict(result, workspace=settings.workspace, database=str(database))
+                if args.command == "brief":
+                    from . import task_brief
+                    return task_brief.brief(conn, args, sys.modules[__name__], database)
+                if args.command == "sources" and args.action == "impact":
+                    from . import git_impact
+                    return git_impact.impact(conn, args, sys.modules[__name__], database)
+                if args.command == "sources" and args.action not in {"snapshot", "check"}:
+                    from . import git_sources
+                    return git_sources.run(conn, args, sys.modules[__name__], database)
+                if args.command in {"entity", "edge", "graph"}:
+                    graph.require_v2(conn, sys.modules[__name__])
+                    if writing:
+                        return {"results": [
+                            graph.put(conn, item, args.command, sys.modules[__name__],
+                                      settings=settings, checked_project=checked_project)
+                            for item in items
+                        ]}
+                    if args.command == "graph":
+                        return graph.export(conn, args, sys.modules[__name__], checked_project=checked_project)
+                    return graph.get(conn, args.command, args.id, sys.modules[__name__], history=getattr(args, "history", False))
                 if writing:
-                    return {"results": [
-                        graph.put(conn, item, args.command, sys.modules[__name__],
-                                  settings=settings, checked_project=checked_project)
-                        for item in items
-                    ]}
-                if args.command == "graph":
-                    return graph.export(conn, args, sys.modules[__name__], checked_project=checked_project)
-                return graph.get(conn, args.command, args.id, sys.modules[__name__], history=getattr(args, "history", False))
-            if writing:
+                    if args.command == "entry":
+                        return {"results": [entry_put(conn, item, settings, checked_project=checked_project)
+                                            for item in items]}
+                    put = {"project": project_put, "relation": relation_put}[args.command]
+                    return {"results": [put(conn, item) for item in items]}
+                if args.command == "project":
+                    return {"projects": [dict(row) for row in conn.execute("SELECT * FROM projects ORDER BY id")]}
                 if args.command == "entry":
-                    return {"results": [entry_put(conn, item, settings, checked_project=checked_project)
-                                        for item in items]}
-                put = {"project": project_put, "relation": relation_put}[args.command]
-                return {"results": [put(conn, item) for item in items]}
-            if args.command == "project":
-                return {"projects": [dict(row) for row in conn.execute("SELECT * FROM projects ORDER BY id")]}
-            if args.command == "entry":
-                record = entry_get(conn, args.id, history=getattr(args, "history", False), counts_only=args.action == "read")
-                if args.action == "read":
-                    return compact.fit_response({"entry": compact.card(record, "entry:" + args.id)}, args.max_chars)
-                return record
-            if args.command == "recall":
-                from . import recall
-                return recall.recall(conn, args, sys.modules[__name__])
-            if args.command in {"discover", "fetch"}:
-                from . import retrieval_tools
-                return retrieval_tools.run(conn, args, sys.modules[__name__])
-            if args.command == "punisher":
-                from . import punisher
-                return punisher.punisher(conn, args, sys.modules[__name__])
-            if args.command == "sources":
-                from . import source_watch
-                if args.action == "snapshot":
-                    return source_watch.snapshot(conn, db_path=database, refs=args.refs, project=args.project, output=args.output)
-                return source_watch.check(conn, db_path=database, manifest=args.manifest, max_chars=args.max_chars)
-            if args.command == "search":
-                return search(conn, args, search_backend)
-            if args.command == "context":
-                return context(conn, args)
-            if args.command == "check":
-                integrity = [row[0] for row in conn.execute("PRAGMA integrity_check")]
-                foreign_keys = [list(row) for row in conn.execute("PRAGMA foreign_key_check")]
-                if integrity != ["ok"] or foreign_keys:
-                    raise MemoryError("Database check failed: " + dumps({"integrity": integrity, "foreign_keys": foreign_keys}))
-                return {"status": "ok", "schema_version": conn.execute("PRAGMA user_version").fetchone()[0], "search_backend": search_backend,
-                        "integrity": integrity, "foreign_key_violations": foreign_keys}
+                    record = entry_get(conn, args.id, history=getattr(args, "history", False), counts_only=args.action == "read")
+                    if args.action == "read":
+                        return compact.fit_response({"entry": compact.card(record, "entry:" + args.id)}, args.max_chars)
+                    return record
+                if args.command == "recall":
+                    from . import recall
+                    return recall.recall(conn, args, sys.modules[__name__])
+                if args.command in {"discover", "fetch"}:
+                    from . import retrieval_tools
+                    return retrieval_tools.run(conn, args, sys.modules[__name__])
+                if args.command == "punisher":
+                    from . import punisher
+                    return punisher.punisher(conn, args, sys.modules[__name__])
+                if args.command == "sources":
+                    from . import source_watch
+                    if args.action == "snapshot":
+                        return source_watch.snapshot(conn, db_path=database, refs=args.refs, project=args.project, output=args.output)
+                    return source_watch.check(conn, db_path=database, manifest=args.manifest, max_chars=args.max_chars)
+                if args.command == "search":
+                    return search(conn, args, search_backend)
+                if args.command == "context":
+                    return context(conn, args)
+                if args.command == "check":
+                    integrity = [row[0] for row in conn.execute("PRAGMA integrity_check")]
+                    foreign_keys = [list(row) for row in conn.execute("PRAGMA foreign_key_check")]
+                    if integrity != ["ok"] or foreign_keys:
+                        raise MemoryError("Database check failed: " + dumps({"integrity": integrity, "foreign_keys": foreign_keys}))
+                    return {"status": "ok", "schema_version": conn.execute("PRAGMA user_version").fetchone()[0], "search_backend": search_backend,
+                            "integrity": integrity, "foreign_key_violations": foreign_keys}
+        if scenario_post_export is not None:
+            return scenario_commands.write_export_file(args, scenario_post_export, sys.modules[__name__], database)
+        if scenario_post_reject is not None:
+            reasons_txt = "; ".join(scenario_post_reject.get("reasons") or ()) or "report validation failed"
+            err = MemoryError("Step report rejected: " + reasons_txt)
+            err.code = "report_rejected"
+            err.details = {k: v for k, v in scenario_post_reject.items() if k not in ("error", "code")}
+            raise err
         raise MemoryError("Unknown command")
     finally:
         conn.close()

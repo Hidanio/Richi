@@ -443,9 +443,18 @@ def run(settings, args, api):
     try:
         with closing(api.connect(settings.database, readonly=not writing)) as conn:
             schema = conn.execute("PRAGMA user_version").fetchone()[0]
+            if schema not in api.SUPPORTED_VERSIONS and schema != api.SCHEMA:
+                if schema == 0:
+                    raise ArtifactError("migration_required", "Run explicit richi migrate for artifact storage")
+                raise api.MemoryError(
+                    "Unsupported schema version {}; this CLI supports schemas 1 through {}. No migration was attempted.".format(
+                        schema, api.SCHEMA
+                    )
+                )
             legacy_read = (schema == 6 and not writing and args.action != "repack"
                            and getattr(args, "section", None) != "task-history")
-            if schema != api.SCHEMA and not legacy_read:
+            full_artifact = schema == api.SCHEMA or schema in range(7, api.SCHEMA + 1)
+            if not full_artifact and not legacy_read:
                 raise ArtifactError("migration_required", "Run explicit richi migrate for artifact storage")
             record = workspace.registration(settings, conn)
             blocked = protected(settings, record)

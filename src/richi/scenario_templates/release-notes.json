@@ -1,0 +1,82 @@
+{
+  "format": "richi-scenario",
+  "format_version": 1,
+  "id": "release-notes",
+  "title": "Release preparation and notes",
+  "description": "Compile changes since the last tag, complete a human release checklist and record the release notes in Richi memory.",
+  "when_to_use": "Before tagging or publishing a new release version.",
+  "run_title": "Release: {{inputs.version}}",
+  "tags": ["release", "daily"],
+  "inputs": {
+    "version": {
+      "type": "string",
+      "title": "Release version",
+      "description": "Version tag, such as v1.4.0",
+      "required": true
+    },
+    "since_ref": {
+      "type": "string",
+      "title": "Base commit or tag",
+      "description": "Previous tag or branch to diff from",
+      "default": "HEAD~10"
+    }
+  },
+  "steps": [
+    {
+      "id": "context",
+      "type": "memory.brief",
+      "title": "Load release decisions and known risks",
+      "params": {
+        "question": "release {{inputs.version}}",
+        "limit": 10,
+        "include_past_runs": true
+      }
+    },
+    {
+      "id": "draft_notes",
+      "type": "instruction",
+      "title": "Draft release notes",
+      "needs": ["context"],
+      "params": {
+        "text": "Review git log {{inputs.since_ref}}..HEAD and memory context ({{steps.context.summary}}) without modifying repository files. Draft structured release notes for {{inputs.version}} covering changes, fixes, breaking changes and migrations."
+      },
+      "checks": [
+        {
+          "kind": "no_dirty_git",
+          "mode": "unchanged"
+        }
+      ]
+    },
+    {
+      "id": "release_checklist",
+      "type": "checklist",
+      "title": "Release readiness checklist for {{inputs.version}}",
+      "needs": ["draft_notes"],
+      "params": {
+        "items": [
+          {"text": "Tests and linters pass on the release commit", "required": true},
+          {"text": "Breaking changes and migrations verified", "required": true},
+          {"text": "Release notes reviewed", "required": true}
+        ]
+      }
+    },
+    {
+      "id": "save_release",
+      "type": "memory.record",
+      "title": "Record release in memory",
+      "needs": ["release_checklist"],
+      "if": "steps.draft_notes.status == 'done' and steps.release_checklist.status == 'done'",
+      "params": {
+        "kind": "note",
+        "title": "Release {{inputs.version}}",
+        "summary": "{{steps.draft_notes.summary}}",
+        "tags": ["release"],
+        "knowledge_state": "confirmed",
+        "verified_by": "release_checklist"
+      }
+    }
+  ],
+  "layout": {
+    "mode": "list"
+  }
+}

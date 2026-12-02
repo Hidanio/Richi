@@ -1,0 +1,119 @@
+# Сценарии в Richi
+
+[English](SCENARIOS.md) | Русский
+
+Сценарии превращают повторяемую многошаговую работу агентов — код-ревью,
+проверки перед релизом, исследования, поиск багов и регрессионные прогоны — в
+структурированные процедуры с памятью Richi, явными зависимостями шагов,
+вопросами человеку и проверкой отчётов.
+
+| Механизм | Назначение | Как загружается и выполняется |
+|---|---|---|
+| **Постоянное правило** | Короткое ограничение для каждого подходящего чата | Всегда загружается через `rules show`; может рекомендовать сценарий |
+| **Запись `procedure`** | Справочный рецепт в базе знаний | Находится через `recall` или `tools get` как свидетельство |
+| **Сценарий** | Исполняемый многошаговый DAG с состоянием, арендой и проверками | Запускается только по просьбе или подтверждению через `scenario run` |
+
+## Как устроены сценарии
+
+- **Выполняет агент в чате, состояние и проверки держит Richi.** Richi сам не
+  запускает shell-команды и не поднимает агентов. Агент начинает запуск, берёт
+  готовые шаги по одному, выполняет их в своей песочнице и с учётом своих
+  разрешений и отправляет JSON-отчёт на проверку.
+- **Расширяемые строительные блоки.** Команда `richi scenario catalog` показывает
+  активные возможности платформы, блоки шагов (флаги `available` / `authorable`),
+  проверки отчётов и предметные разделы, а `richi scenario templates` — встроенные
+  шаблоны Richi.
+- **Безопасные шаблоны и секреты.** Выражения `{{path | filter}}` и условия `if`
+  разбираются без `eval`. Каждая подстановка внутри `command.params.command`
+  обязана заканчиваться на `| shell`. Поля типа `secret` передаются через
+  `--secret-env KEY=ENV_VAR` при запуске или взятии шага (предпочтительнее
+  `--secret`, чтобы значения не попадали в `argv`) и никогда не пишутся в
+  SQLite, задачи или журнал.
+- **Записи запусков и журнал.** Каждый рабочий запуск (`run_kind='prod'`) создаёт
+  запись `task` в состоянии `hypothesis` с тегом `scenario-run` и обновляет её на
+  ключевых переходах; запуски `eval` и `fork` оставляют `task_entry_id` пустым,
+  чтобы изолированные эксперименты не засоряли граф знаний. Все правки определений
+  и события запусков пишутся в `scenario_events` (`richi scenario log`).
+
+## Быстрый старт
+
+Новые базы сразу создаются со схемой 8; команда `richi migrate` нужна только для
+обновления баз схем 1–7 (перед миграцией она делает резервную копию SQLite). В
+инициализированном workspace с зарегистрированным проектом встроенный шаблон
+`pre-commit-review` не требует внешних скиллов:
+
+```sh
+richi scenario plan pre-commit-review
+richi --project-path /path/to/service-example scenario run pre-commit-review
+# Подставьте run_id, который вернула команда scenario run:
+richi --project-path /path/to/service-example scenario next run-pre-commit-review-20261127-0001 --claim
+richi --project-path /path/to/service-example scenario report run-pre-commit-review-20261127-0001 diff_check --json - <<'EOF'
+{"status":"done","summary":"Проверен текущий diff; проблем не найдено.","data":{"findings":[]}}
+EOF
+richi --project-path /path/to/service-example scenario answer run-pre-commit-review-20261127-0001 decision commit_as_is --comment 'Проверено'
+```
+
+## Сценарии в `richi map`
+
+Откройте `richi map` и перейдите на вкладку **«Сценарии»**. Внутри четыре раздела:
+
+- **Ревью**: сводка по запускам ревью, список находок по всем запускам,
+  запомненные паттерны ложных срабатываний и разбор вердиктов (`actionable_bug`,
+  `valid_nit`, `false_positive` + `wont_fix`, `fixed`/`open`) на странице,
+  открытой командой `richi map` (страница из закладки складывает пометки в
+  корзину только для чтения и формирует `richi scenario feedback <run_id> --batch -`).
+  Полный набор статусов (`unreviewed_dismissed`, `wont_fix` для подтверждённых
+  находок, заметки) и `--remember-pattern` (только CLI; `richi map` никогда не
+  пишет записи в память знаний) записываются через `richi scenario feedback`.
+- **Запуски**: активные и завершённые запуски, статусы шагов, переход к узлу
+  `task` на графе и копируемая команда `richi scenario answer` для ожидающих
+  вопросов человеку (ответ записывается в чате, не в браузере).
+- **Сценарии**: каталог глобальных, проектных и встроенных определений, а также
+  визуальный редактор графа и списка. Страница, открытая через `richi map`,
+  сохраняет определения напрямую; страница из закладки собирает команду
+  `richi scenario apply`.
+- **Журнал**: лента правок определений и событий запусков от новых к старым.
+
+## Контроль оператора и безопасность
+
+- **Хуки жизненного цикла.** Хуки `SessionStart` в Claude Code и Cursor сами
+  напоминают чату о его активных запусках (`active_scenarios`) и запусках из
+  терминала, ожидающих привязки к чату (`unclaimed_runs`). При желании можно подключить хуки `Stop`
+  (напоминает агенту завершить взятые шаги с лимитом `--max-continuations`, по
+  умолчанию 5) и `PreCompact` (передача состояния перед сжатием контекста) через
+  `richi scenario hook` (`--format` принимает ID любого настроенного агента или
+  имя протокола из `agents.HOOK_PROTOCOLS`, например `hook-specific-output`,
+  `cursor-v1`, `richi`, `claude`, `cursor`, `codex`, `antigravity`; передайте
+  `--chat ID`, если в окружении хука нет `RICHI_CHAT_ID`):
+
+```sh
+richi scenario hook session-start --agent claude
+richi scenario hook stop --agent claude --format claude
+richi scenario hook pre-compact
+```
+
+  Пауза (`scenario pause`), отмена (`scenario cancel`) или открытый вопрос
+  человеку (`waiting_human`) при отсутствии взятых шагов немедленно
+  останавливают продолжения хука `Stop`.
+- **Импорт общих сценариев.** Экспортированные файлы `.richi/scenarios/*.json`
+  хранят `definition` сценария и могут содержать промпты, shell-команды, скиллы
+  и запись в память. Сначала проверьте файл в режиме чтения через `--inspect`
+  (код возврата 0; импорт требующего доверия сценария без `--trust-sha256`
+  завершается с кодом 1 и `code="trust_required"`), изучите вычисленный `sha256`
+  и `security_summary`, а затем передайте полный 64-символьный SHA-256 хеш для
+  привязки доверия к `(scope, project_id, sha256)`:
+
+```sh
+richi scenario import .richi/scenarios/review.json --project service-example --inspect
+richi scenario import .richi/scenarios/review.json --project service-example --trust-sha256 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+```
+
+- **Хранение.** Определения лежат в `metadata` workspace и никогда не попадают в
+  `recall` или `search`. Состояние запусков хранится в `scenario_runs`,
+  `scenario_steps` и `scenario_events`, входит в `richi backup`,
+  `richi artifact backup` (включая версии артефактов, на которые ссылаются
+  `scenario_steps`) и учитывается в `richi storage stats --deep`.
+
+Полные процедуры для агентов см. в
+[SCENARIOS.ru.md](../skills/richi/references/SCENARIOS.ru.md) и
+[SCENARIOS_EVAL.ru.md](../skills/richi/references/SCENARIOS_EVAL.ru.md).

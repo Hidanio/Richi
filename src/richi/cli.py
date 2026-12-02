@@ -5,15 +5,28 @@ import os
 
 def run_rules(conn, args, api, workspace=None, checked_project=None, unmatched_path=None, request=None):
     """Dispatch within the caller's transaction. Rule change requests are read before locking."""
-    from . import agents, preference_review, rules
+    from . import agents, preference_review, rules, scenario_hooks
     if args.action in {"show", "check"}:
         project_id = checked_project if args.project is None else args.project
         if args.action == "check":
             return rules.check_action(conn, api, workspace, project_id, args.kind, args.value, unmatched_path)
-        result = rules.show(conn, api, workspace, project_id, args.agent, unmatched_path)
+        settings = agents.read_settings()
+        result = rules.show(conn, api, workspace, project_id, args.agent, unmatched_path, settings=settings)
         review = preference_review.notice(conn, project_id)
         if review:
             result["preference_review"] = review
+        active_scn = scenario_hooks.session_start(
+            conn, api, agent=result.get("agent"), project_id=project_id, entries=settings.entries
+        )
+        if active_scn["active_runs"] or active_scn.get("unclaimed_runs"):
+            result["active_scenarios"] = {
+                "runs": active_scn["active_runs"],
+                "claimed_steps": active_scn["claimed_steps"],
+                "waiting_human": active_scn["waiting_human"],
+                "agent_ready_steps": active_scn["agent_ready_steps"],
+                "unclaimed_runs": active_scn["unclaimed_runs"],
+                "note": active_scn["context_note"],
+            }
         return result
     if args.action == "log":
         return rules.log(conn, args.id, args.entries)

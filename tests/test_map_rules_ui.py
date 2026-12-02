@@ -18,7 +18,7 @@ from xml.etree import ElementTree
 from richi import agents, memory, rules, serve, skill_catalog
 
 
-MAP = serve.BASE / "map.html"
+MAP = serve.BASE / "map_assets" / "rules.js"
 BEGIN, END = "  // rules-agents-pure: begin.", "  // rules-agents-pure: end."
 PRELUDE = r"""
 const assert = require('node:assert/strict');
@@ -52,7 +52,7 @@ class RulesPageLogicTests(unittest.TestCase):
 
     def evaluate(self, script, sections=()):
         """Run the page's DOM-free lines under Node; what the script prints, as JSON."""
-        source = MAP.read_text(encoding="utf-8")
+        source = (serve.BASE / "map_assets" / "core.js").read_text(encoding="utf-8") + "\n" + MAP.read_text(encoding="utf-8")
         self.assertIn("RULE_SOURCE='%s'" % serve.RULES_SOURCE, source)
         block = source[source.index(BEGIN):source.index(END)]
         for begin, end in sections:
@@ -82,11 +82,13 @@ class RulesPageLogicTests(unittest.TestCase):
             self.fail(command + " printed something other than one JSON value: " + repr(text))
 
     def writing_page(self, checks):
+        html = (serve.BASE / "map.html").read_text(encoding="utf-8")
+        core = (serve.BASE / "map_assets" / "core.js").read_text(encoding="utf-8")
         source = MAP.read_text(encoding="utf-8")
         form = source[source.index("  let audit=null"):source.index("  let sanitizerStore=")] + "\nfunction connectSanitizer(){}\n"
-        health = source[source.index("  async function loadWorkspace("):source.index("  async function loadGraph(")]
-        start = source.index('<select id="writing-skill">')
-        select = ElementTree.fromstring(source[start:source.index("</select>", start) + len("</select>")])
+        health = core[core.index("  async function loadWorkspace("):core.index("  async function loadGraph(")]
+        start = html.index('<select id="writing-skill">')
+        select = ElementTree.fromstring(html[start:html.index("</select>", start) + len("</select>")])
         options = [{"value": option.attrib["value"], "text": option.text} for option in select.findall("option")]
         self.evaluate("const initialOptions=" + json.dumps(options) + ";\n" + r"""
 const controls=new Map(), document={}, location={hash:'#settings/writing'}, state={mode:'settings'};
@@ -170,10 +172,12 @@ assert.equal($('writing-manual').hidden,true);
 """)
 
     def test_writing_link_opens_form_and_accepts_name_outside_full_catalog(self):
-        page = MAP.read_text(encoding="utf-8")
-        link = ElementTree.fromstring(re.search(r'<a id="writing-link"[^>]*>[^<]*</a>', page).group())
-        router = page[page.index("  function applyToolsLocation("):page.index("  function setMode(")]
-        handlers = page[page.index("  for(const id of ['indexes-link'"):page.index("  for(const mode of viewModes)", page.index("  $('settings-back').addEventListener"))]
+        html = (serve.BASE / "map.html").read_text(encoding="utf-8")
+        core = (serve.BASE / "map_assets" / "core.js").read_text(encoding="utf-8")
+        boot = (serve.BASE / "map_assets" / "boot.js").read_text(encoding="utf-8")
+        link = ElementTree.fromstring(re.search(r'<a id="writing-link"[^>]*>[^<]*</a>', html).group())
+        router = core[core.index("  function applyToolsLocation("):core.index("  function setMode(")]
+        handlers = boot[boot.index("  for(const id of ['indexes-link'"):boot.index("  for(const mode of viewModes)", boot.index("  $('settings-back').addEventListener"))]
         self.writing_page(router + handlers + "const href=" + json.dumps(link.attrib["href"]) + ";\n" + """
 location.hash='#settings';
 $('settings-back-label').textContent='К карте';

@@ -87,8 +87,8 @@ one on 1.0.1, therefore reaches the latest protocol-1 release with one
 `richi update apply` (or automatic installation), however many releases it
 skipped. Maintainers: see the [release contract](RELEASING.md#protocol-1-release-contract).
 
-Richi 1.4.0 supports database schemas 1 through 7. New stores use schema 7.
-Project to-dos and the backlog require schema 4 or later. The board requires schema 5 or later. Artifact reads, exports and full backups support schema 6. Run `richi migrate` to upgrade to schema 7 before using `artifact put`, `link`, `tag`, `unlink`, `reinstate`, `shorten`, `repack` or `artifact show --section task-history`. On schema 6, `entity put` still supports edits to an existing artifact card’s title and tags with `expected_updated_at`. See
+This runtime supports database schemas 1 through 8. New stores use schema 8.
+Project to-dos and the backlog require schema 4 or later. The board requires schema 5 or later. Artifact reads, exports and full backups support schema 6 or later. Artifact writes (`put`, `link`, `tag`, `unlink`, `reinstate`, `shorten`, `repack`) and task-use history (`artifact show --section task-history`) require schema 7 or later, and scenario runs require schema 8. Run `richi migrate` explicitly to upgrade an existing store before using them. On schema 6, `entity put` still supports edits to an existing artifact card’s title and tags with `expected_updated_at`. See
 [graph migration](../skills/richi/references/GRAPH.md).
 
 <a id="forward-only"></a>
@@ -100,7 +100,7 @@ upgrades such a store to the current schema. Nothing is promised the other way:
 an older release may not read a store that a newer one upgraded, and neither a
 package rollback nor a runtime switch downgrades a store.
 
-For a registered artifact store, take a full `artifact backup` before migrating. Save the private configuration and registration with it. To return to schema 6, use the schema-6 runtime to restore that bundle into an empty registered destination. During a fresh restore of a schema-6 bundle the schema-7 runtime upgrades its staged copy to schema 7. [Artifact recovery](../skills/richi/references/ARTIFACTS.md#recovery)
+For a registered artifact store, take a full `artifact backup` before migrating. Save the private configuration and registration with it. To return to an earlier artifact schema, use the matching runtime to restore that bundle into an empty registered destination. During a fresh restore of a schema 6 or 7 bundle the schema-8 runtime upgrades its staged copy to schema 8. [Artifact recovery](../skills/richi/references/ARTIFACTS.md#recovery)
 
 Before changing the schema, `migrate` writes a verified SQLite snapshot to `backups/` beside the database, named
 after the schema the copy has (`memory-schema2-<time>.sqlite3`), and reports the

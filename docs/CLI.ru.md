@@ -160,6 +160,11 @@ richi --project-path /path/to/service-example recall 'локальный кеш'
 `richi map`, добавляет и меняет их по шаблонам и со списком установленных скиллов: один скилл для
 всех агентов или свой для каждого, если они различаются.
 
+Повторяемые многошаговые процедуры (`richi scenario list`, `plan`, `run`, `next`, `report`)
+описаны в [сценариях](SCENARIOS.ru.md), [руководстве по сценариям](../skills/richi/references/SCENARIOS.ru.md) и
+[справочнике по оценке и обмену сценариями](../skills/richi/references/SCENARIOS_EVAL.ru.md).
+Вкладка **«Сценарии»** карты открывает сводку ревью, запуски, редактор сценариев и журнал событий.
+
 Каталог скиллов показывает источники для встроенных профилей Claude Code,
 Codex, Cursor и Antigravity, в том числе до подключения клиента. Вы можете переключать их источники скиллов,
 добавлять папки со скиллами или описать другого агента. Настройки действуют во всех workspace.
@@ -200,6 +205,8 @@ richi status --projects --limit 50
 | Создать базу, зарегистрировать проект, сделать backup | [CLI](../skills/richi/references/CLI.ru.md) |
 | Загрузить или изменить постоянные правила пользователя | [Правила](../skills/richi/references/RULES.ru.md) |
 | Записать мысль, запланировать задачу из бэклога, взять её на доске и указать результат | [Трекер проекта](../skills/richi/references/TRACKER.ru.md) |
+| Создавать, планировать и выполнять многошаговые сценарии агентов | [Сценарии](../skills/richi/references/SCENARIOS.ru.md) |
+| Фиксировать вердикты ревью, baseline, fork, импорт/экспорт и golden eval | [Оценка и обмен сценариями](../skills/richi/references/SCENARIOS_EVAL.ru.md) |
 | Создать или полностью обновить запись, сохранить task-карточку | [Запись и защита от конфликтов](../skills/richi/references/ENTRY_WRITE.ru.md) |
 | Найти прошлую работу и разобрать ограничения выдачи | [Recall](../skills/richi/references/RECALL.ru.md) |
 | Выбрать кандидатов и пакетно прочитать полные записи | [Discover и fetch](../skills/richi/references/RETRIEVAL_TOOLS.ru.md) |

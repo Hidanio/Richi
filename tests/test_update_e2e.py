@@ -19,6 +19,7 @@ import venv
 import zipfile
 
 import richi
+from richi import memory as richi_memory
 import richi_bootstrap
 import richi_launcher
 from richi_launcher import maps
@@ -197,6 +198,8 @@ class UpdateWheelLifecycleTests(unittest.TestCase):
                 memory = memory.replace("        install_schema(conn, sys.modules[__name__], store_uuid)\n", "")
                 memory = memory.replace('artifact_workspace.provision(settings, conn, "init", sys.modules[__name__])',
                                         "initialize(conn, database)")
+            if storage_schema < 7:
+                memory = "\n".join(line for line in memory.split("\n") if 'BASE / "scenario_schema.sql"' not in line)
             files["richi/memory.py"] = memory.encode()
         files["richi_bootstrap.py"] = Path(richi_bootstrap.__file__).read_bytes()
         files.update(extra or {})
@@ -384,7 +387,7 @@ class UpdateWheelLifecycleTests(unittest.TestCase):
             updated = json.loads(self.run_process([self.python, "-I", "-B", runner, feed, "--chat", "example:review",
                                                    "update", "apply", "--review-preferences"]).stdout)
             self.assertEqual(updated["current"]["version"], "0.2.0")
-            self.assertEqual(updated["current"]["database_schemas"], [1, 2, 3, 4, 5, 6, 7])
+            self.assertEqual(updated["current"]["database_schemas"], sorted(richi_memory.SUPPORTED_VERSIONS))
             review = updated["preference_review"]
             self.assertEqual(review["workspace"], "example")
             candidate, = review["candidates"]
@@ -587,9 +590,7 @@ class UpdateWheelLifecycleTests(unittest.TestCase):
             self.assertEqual(json.loads(self.run_process([self.python, "-I", "-B", offline, self.feed_fixture(
                 newer, "0.2.0"), "update", "apply"]).stdout)["status"], "updated")
             self.console("backup")
-            from richi import memory
-            schema = memory.SCHEMA
-            self.assertEqual(self.console_json("migrate")["schema_version"], schema)
+            self.assertEqual(self.console_json("migrate")["schema_version"], richi_memory.SCHEMA)
             started = self.console_json("map", "--no-open")
             pid = started["pid"]
             log = next(self.root.rglob("runtime/map-server.log"))
@@ -601,8 +602,8 @@ class UpdateWheelLifecycleTests(unittest.TestCase):
                                          text=True, timeout=90)
                 self.assertEqual(swapped.returncode, 0, swapped.stdout + swapped.stderr)
                 self.assertEqual(json.loads(swapped.stdout)["current"]["version"], "0.1.0")
+                refusal = "cannot read database schema %d" % richi_memory.SCHEMA
                 deadline = time.monotonic() + 20
-                refusal = "cannot read database schema %d" % schema
                 while refusal not in log.read_text():
                     self.assertLess(time.monotonic(), deadline, log.read_text())
                     time.sleep(0.1)

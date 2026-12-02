@@ -128,6 +128,8 @@ def _required_layout(api, version, backend, task_draft):
     scripts = ["schema.sql", "graph_schema.sql", "artifact_schema.sql"]
     if version != 4:
         scripts.extend(("tracker_schema.sql", "board_schema.sql"))
+    if version >= 8:
+        scripts.append("scenario_schema.sql")
     with contextlib.closing(sqlite3.connect(":memory:")) as reference:
         for script in scripts:
             reference.executescript((api.BASE / script).read_text(encoding="utf-8"))
@@ -231,8 +233,8 @@ def backup(settings, conn, record, destination, api, max_chars):
         # Darwin can retain an unused SHM file after switching a private snapshot to DELETE.
         Path(str(database) + "-shm").unlink(missing_ok=True)
         with snapshot(database) as saved:
-            version = saved.execute("PRAGMA user_version").fetchone()[0]
-            validate_db(saved, record["uuid"], api, layout_error="integrity_error")
+            saved_schema = saved.execute("PRAGMA user_version").fetchone()[0]
+            validate_db(saved, record["uuid"], api, expected_schema=saved_schema, layout_error="integrity_error")
             blobs, git, external = inventory(saved)
         files = []
         for kind, shas in (("artifact", blobs), ("git_snapshot", git)):
@@ -252,7 +254,7 @@ def backup(settings, conn, record, destination, api, max_chars):
         size, sha = size_digest(database)
         manifest = dict(
             bundle_format=1,
-            database_schema=version,
+            database_schema=saved_schema,
             store_uuid=record["uuid"],
             database=dict(path="database.sqlite3", size_bytes=size, sha256=sha),
             files=files,
@@ -292,7 +294,7 @@ def validate_manifest(manifest, record, api):
         raise ArtifactError("invalid_bundle", "Unexpected manifest fields")
     if manifest["store_uuid"] != record["uuid"]:
         raise ArtifactError("workspace_mismatch", "Bundle belongs to a different registered workspace")
-    if type(manifest["database_schema"]) is not int or manifest["database_schema"] not in (4, 6, api.SCHEMA):
+    if type(manifest["database_schema"]) is not int or manifest["database_schema"] not in (4, *range(6, api.SCHEMA + 1)):
         raise ArtifactError("invalid_bundle", "Unsupported database schema")
     db = manifest["database"]
     if (

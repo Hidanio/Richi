@@ -1,5 +1,5 @@
 <a id="граф-знаний-схема-2"></a>
-# Knowledge graph, schemas 2 through 7
+# Knowledge graph, schemas 2 through 8
 
 English | [Русский](GRAPH.ru.md)
 
@@ -48,18 +48,20 @@ richi check
 `migrate` first writes a verified copy of the store to `backups/` beside the
 database, named after the schema the copy has (`memory-schema2-<time>.sqlite3`),
 and reports its path as `backup`. Without the copy it changes nothing. Then it
-migrates schemas 1–6 to schema 7 in one transaction. It preserves tracker cards, links, receipts and board assignments. An earlier artifact development store on schema 4 also retains its registered workspace UUID and published versions.
+migrates schemas 1–7 to schema 8 in one transaction. It preserves tracker cards, links, receipts and board assignments. An earlier artifact development store on schema 4 also retains its registered workspace UUID and published versions.
 From schema 1 it adds the graph tables, indexes, triggers and references to
-existing projects/entries. From schema 2 it expands the entity-kind constraint
-to allow `tool`. IDs, payloads, history, graph links and existing search indexes
+existing projects/entries. From schema 2 (through schema 5) it expands the entity-kind constraint
+to allow `tool` and `artifact`. From schema 7 (or earlier) it adds `scenario_runs`,
+`scenario_steps` and `scenario_events` and backfills pre-migration scenario
+definition logs. IDs, payloads, history, graph links and existing search indexes
 are preserved. Integrity and foreign keys are checked before and after the
 change. An error rolls back the transaction and names the retained copy.
-On an earlier schema 5 store, `migrate` backs up the store and adds the index for
+On an earlier schema 5 store, `migrate` backs up the store, installs the artifact catalog and scenario tables, and adds the index for
 counting thoughts linked to a task. It preserves current board assignments and
 receipts. If an earlier development build created schema 6, run `richi migrate`
 to update the trigger that checks a version's manifest before publication.
-On schema 7 the graph shows a task using a card while at least one version has an active use in the selected project. Migration preserves the workspace UUID, publication URIs and initial task roles.
-Once schema 7 is complete, the command returns `existing` without
+On schema 7 and later the graph shows a task using a card while at least one version has an active use in the selected project. Migration preserves the workspace UUID, publication URIs and initial task roles, and installs the scenario tables.
+Once schema 8 is complete, the command returns `existing` without
 creating another backup. Run `richi check` to check integrity and foreign keys on the current schema.
 Unknown versions are rejected before any copy is made.
 
@@ -68,8 +70,8 @@ created by Richi. If the owner changed that definition, for example by adding a
 generated column or an inline constraint, migration stops and reports the path
 to the verified backup. The original table and its views remain usable.
 
-The current runtime reads and writes schemas 1 through 7. Graph operations require
-schema 2 or later. Writing a `tool` requires schema 3 or later. New stores use schema 7.
+The current runtime reads and writes schemas 1 through 8. Graph operations require
+schema 2 or later. Writing a `tool` requires schema 3 or later; scenario runs require schema 8. New stores use schema 8.
 Existing stores keep their schema across init, reads, dev mode and package updates.
 To rehearse a migration of a pre-artifact store, make a separate copy with `richi backup`. For a registered artifact store, follow the [artifact recovery procedure](ARTIFACTS.md#recovery). In a regular
 terminal, target that copy by absolute path, for example
@@ -89,7 +91,7 @@ the data as of the upgrade. Preserve subsequent writes before considering a
 restore. [Backup restoration procedure](https://github.com/Hidanio/Richi/blob/main/docs/UPDATES.md#forward-only)
 
 `schema.sql` contains the shared core; `graph_schema.sql` contains the graph
-extension for new stores. Use the CLI migration for existing stores, never run
+extension and `scenario_schema.sql` contains the scenario run tables for new stores. Use the CLI migration for existing stores, never run
 these SQL files manually over them. The map's JSON wire format remains schema 2;
 that version is independent of SQLite's `user_version`.
 

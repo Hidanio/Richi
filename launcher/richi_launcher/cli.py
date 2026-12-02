@@ -494,14 +494,41 @@ def main(argv=None):
         probing = command == "--version" and os.environ.get("RICHI_MAP_PROBE") == "1"
         if asking and not probing:
             return _runtime_help(chat_id is not None, selectors, command, tail)
+        unbound_hook = False
         try:
             selectors = pin_chat(chat_id, selectors)
         except ChatError as exc:
-            if exc.details.get("code") == "chat_workspace_required" and not probing:
-                _typo(command)
-            raise
-        settings = resolve_settings(**selectors)
+            if (
+                command == "scenario"
+                and _after_dash(tail)[:1] == ["hook"]
+                and exc.details.get("code") == "chat_workspace_required"
+                and not selectors
+                and "RICHI_WORKSPACE" not in os.environ
+            ):
+                unbound_hook = True
+            else:
+                if exc.details.get("code") == "chat_workspace_required" and not probing:
+                    _typo(command)
+                raise
+        settings = resolve_settings() if unbound_hook else resolve_settings(**selectors)
         selected = resolve_runtime(settings)
+        if unbound_hook:
+            arguments = []
+            if project_path is not None:
+                arguments += ["--project-path", project_path]
+            if compact_json:
+                arguments.append("--compact-json")
+            arguments.append("scenario")
+            arguments.extend(tail)
+            execution = runtime_command(selected, arguments)
+            environment = dict(os.environ)
+            for var in (ACTIVE_RUNTIME, "RICHI_DB", "RICHI_CONFIG", "RICHI_WORKSPACE",
+                        "RICHI_DATA_DIR", "RICHI_ACTIVE_CONFIG", "RICHI_ACTIVE_WORKSPACE"):
+                environment.pop(var, None)
+            if chat_id is not None:
+                environment["RICHI_CHAT_ID"] = chat_id
+            os.execve(execution[0], execution, environment)
+            return 0
         if probing:
             execution = runtime_command(selected, [command] + tail)
             environment = dict(os.environ)

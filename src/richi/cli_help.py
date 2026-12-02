@@ -32,7 +32,7 @@ GROUPS = (
     ("read and write records", ("entry", "entity", "edge", "relation", "tracker")),
     ("explore and analyze", ("map", "graph", "tools", "query", "punisher", "notifications")),
     ("files and code evidence", ("artifact", "sources")),
-    ("projects, workspaces and chats", ("project", "workspace", "use", "chat", "rules", "skill-sources")),
+    ("projects, workspaces and chats", ("project", "workspace", "use", "chat", "rules", "scenario", "skill-sources")),
     ("configuration and updates", ("config", "update")),
     ("maintenance", ("check", "backup", "storage", "cleanup", "sanitizer", "search-index", "semantic-index", "migrate")),
     ("help", ("help", "capabilities")),
@@ -445,7 +445,7 @@ DETAILS = {
 
         Fields: id, kind, title, summary, sources, knowledge_state, verified_at,
         tags, aliases. Confirmed entities need at least one source; tool entities
-        need schema 3 or later. Artifact entities are created by artifact put on the current schema.
+        need schema 3 or later. Artifact entities are created by artifact put in schema 7 or later.
         Their title and tags can be edited with expected_updated_at.""",
         examples=(("", "richi entity put --json entity.json"),)),
     "entity get": dict(examples=(("", "richi entity get concept:connection-pool --history"),)),
@@ -482,13 +482,14 @@ DETAILS = {
         compatible one, and opens the browser. map serve runs the server in this
         terminal instead; Ctrl+C stops it. map stop stops this workspace's map,
         and map restart starts its current version on the same URL, or starts one
-        if none is running. The map reads knowledge and stored Git sources and
-        never edits them.""",
+        if none is running. The map keeps knowledge and stored Git sources
+        read-only; a page opened by richi map can edit standing rules,
+        scenarios, finding triage feedback and agent skill sources.""",
         examples=(("", "richi map"), ("Foreground server", "richi map serve --open"),
                   ("Another port, no browser", "richi map --port 8766 --no-open"),
                   ("Stop the map, or restart it without a browser",
                    ("richi map stop", "richi map restart --no-open"))),
-        see=("graph", "config show", "update"), guide="CLI.md"),
+        see=("graph", "rules", "scenario", "config show", "update"), guide="CLI.md"),
     "graph": dict(about="""
         neighbors answers local questions around one record; export returns the
         whole explicit graph that the map also uses.""",
@@ -573,7 +574,7 @@ DETAILS = {
         examples=(("", "richi tracker requeue task:EXAMPLE-17 --project demo --revision 2 --request-id recover-17"),)),
     "tools": dict(about="""
         A tool is an entity with recorded applications: the projects it is used in,
-        scenarios, configurations and the tasks that used it.""",
+        procedures, configurations and the tasks that used it.""",
         examples=(("", "richi tools list"), ("", "richi tools get tool:example:tracekit")),
         see=("entity",), guide="TOOLS.md"),
     "tools list": dict(examples=(("", "richi tools list"), ("", "richi tools list --limit 20"))),
@@ -715,28 +716,32 @@ DETAILS = {
         workspace: global ones for all its chats, project ones for work in one
         registered project. They are not knowledge, so search never returns them;
         agents load them with rules show and change them only when the user asks.
-        A rule may name a skill, for every agent or a different one per agent.""",
+        A rule may name a skill (shared or per agent) and an optional scenario to
+        recommend.""",
         examples=(("Rules that apply here", "richi rules show"),
                   ("Plus one project's rules", "richi --project-path /path/to/service rules show"),
                   ("Keep a rule the user asked for",
                    'richi rules add branch-naming --project service --text "Name branches SE-<number>_<topic>."')),
-        see=("skill-sources", "project", "map"), guide="RULES.md"),
+        see=("scenario", "skill-sources", "project", "map"), guide="RULES.md"),
     "rules show": dict(about="""
         Prints every rule that applies in full: global rules, then the project's
         with --project-path or --project. When the agent running the command is
         known (detected from its shell, or given with --agent), each rule's
-        use_skill is the skill that agent uses whenever the rule applies. A shell
-        that carries the signs of two agents names neither: pass --agent. An ID
-        that no agent and no rule has is answered with agent_problem. In a
-        repository the workspace does not know, the global rules still come back,
-        with project_path_problem saying why the project's rules do not.
-        invalid_rules names stored rules that cannot be read, and
-        unsupported_rules those that need a newer Richi; agents get neither.
-        agent_settings_problem says that Richi cannot use the agent settings, all
-        or some own agents' (code: damaged, unreadable, newer, large or agents): the
-        user's own agents described there are not recognized from their shells
-        (pass --agent) and cannot be named in new rules, and next says what to
-        tell the user.""",
+        use_skill is the skill that agent uses whenever the rule applies, and
+        scenario names any recommended scenario (propose and ask before running).
+        When this chat has active or terminal-started scenario runs,
+        active_scenarios summarizes claimed steps, pending gates, ready steps and
+        unclaimed_runs. A shell that
+        carries the signs of two agents names neither: pass --agent. An ID that no
+        agent and no rule has is answered with agent_problem. In a repository the
+        workspace does not know, the global rules still come back, with
+        project_path_problem saying why the project's rules do not. invalid_rules
+        names stored rules that cannot be read, and unsupported_rules those that
+        need a newer Richi; agents get neither. agent_settings_problem says that
+        Richi cannot use the agent settings, all or some own agents' (code:
+        damaged, unreadable, newer, large or agents): the user's own agents
+        described there are not recognized from their shells (pass --agent) and
+        cannot be named in new rules, and next says what to tell the user.""",
         examples=(("", "richi rules show"), ("", "richi --project-path /path/to/service rules show"),
                   ("As a particular agent", "richi rules show --agent codex"))),
     "rules review-preferences": dict(about="""
@@ -800,10 +805,10 @@ DETAILS = {
                    'richi rules add review-skill --global --text "Use the code review skill for reviews." '
                    "--skill claude=engineering:code-review --skill codex=code-review"))),
     "rules update": dict(about="""
-        Changes a rule's human-readable --title, text, branch check, skills or source.
-        --skill options replace all its skills and an empty --skill removes them. Pass the
-        updated_at last read: a newer version is a conflict and nothing is
-        written.""",
+        Changes a rule's human-readable --title, text, branch check, skills,
+        recommended scenario or source. --skill options replace all its skills and an
+        empty --skill or --scenario clears that field. Pass the updated_at last read:
+        a newer version is a conflict and nothing is written.""",
         examples=(("", 'richi rules update branch-naming --expected-updated-at 2026-01-02T03:04:05.000000Z '
                        '--text "Name branches SE-<number>_<topic>."'),
                   ("Remove the rule's skills",
@@ -831,11 +836,238 @@ DETAILS = {
     "rules apply": dict(about="""
         Takes the same change as rules add, update and remove, as one JSON object:
         action, id and that action's fields (scope, project, text, skill, skills,
-        source, check, expected_updated_at). skills maps an agent ID to its skill. Useful
-        for text with quotes or line breaks and for programs; the map saves rules
-        through it.""",
+        scenario, source, check, expected_updated_at). skills maps an agent ID to
+        its skill. Useful for text with quotes or line breaks and for programs;
+        the map saves rules through it.""",
         examples=(("", "richi rules apply --json rule-change.json"),
                   ("From a program", "richi --compact-json rules apply --json -"))),
+    "scenario": dict(about="""
+        Reusable multi-step procedures an agent follows in a chat. Richi stores
+        definitions (inputs, steps, explicit dependencies, checks), tracks run
+        state and leases in schema 8 tables, records each prod run as a hypothesis
+        task entry tagged scenario-run (eval and fork runs create none), and logs
+        every edit and run event in a unified journal. Agents propose a matching
+        scenario and ask before starting it unless the user requested it.""",
+        examples=(("List scenarios and built-in templates", "richi scenario list"),
+                  ("Preview the built-in pre-commit review", "richi scenario plan pre-commit-review"),
+                  ("Start a review run in a project",
+                   "richi --project-path /path/to/service scenario run review --input branch=feature_x")),
+        see=("rules", "brief", "map", "migrate"), guide="SCENARIOS.md"),
+    "scenario list": dict(about="""
+        Stored definitions live in metadata and never appear in recall or search;
+        corrupt or newer-format definitions are reported separately without hiding
+        healthy ones.""",
+        examples=(("", "richi scenario list"), ("", "richi scenario list --global"),
+                  ("", "richi scenario list --project service"))),
+    "scenario templates": dict(about="""
+        Lists the read-only templates bundled with Richi. Use scenario copy to
+        save an editable copy in workspace or project scope.""",
+        examples=(("", "richi scenario templates"),)),
+    "scenario show": dict(about="""
+        Resolves project scope first, then workspace-wide scope, then built-in
+        templates. When an agent is known or passed with --agent, resolved_skills
+        and missing_skills report skill availability for each skill step.""",
+        examples=(("", "richi scenario show review"),
+                  ("With explicit agent", "richi scenario show review --agent codex"))),
+    "scenario copy": dict(about="""
+        Saves an editable copy of a built-in template or scenario so it can be
+        updated with scenario apply. Keeping the same ID shadows the broader
+        scope.""",
+        examples=(("Into workspace scope", "richi scenario copy review --global"),
+                  ("Into one project with a custom ID",
+                   "richi scenario copy review --project service --id service-review"))),
+    "scenario apply": dict(about="""
+        Applies action add, update or remove from one JSON object. Updates and
+        removals require expected_updated_at; remove takes id and scope without
+        definition.""",
+        examples=(("", "richi scenario apply --json change.json"),
+                  ("From stdin", "richi --compact-json scenario apply --json -"))),
+    "scenario plan": dict(about="""
+        Validates supplied inputs, resolves skills for the active agent, expands
+        known matrices and previews the run title without writing to the store.""",
+        examples=(("", "richi scenario plan review --input branch=feature_x"),
+                  ("", "richi scenario plan review --input branch=feature_x --agent codex"))),
+    "scenario run": dict(about="""
+        Starts a prod run on schema 8: freezes a definition snapshot, redacts
+        secret inputs so raw values are never written to SQLite, creates a
+        hypothesis task entry tagged scenario-run (optionally linked to --task),
+        and executes immediately ready Richi steps.""",
+        examples=(("", "richi --project-path /path/to/service scenario run review --input branch=feature_x"),
+                  ("With JSON inputs", "richi scenario run review --inputs-json inputs.json"))),
+    "scenario next": dict(about="""
+        Returns the next ready or already-claimed step for this agent/chat,
+        rendering templates and resolving skills. With --claim, acquires or renews
+        a 30-minute lease; steps with no_dirty_git also require --project-path at
+        claim time to snapshot the worktree.""",
+        examples=(("", "richi scenario next run-review-20261127-0001 --claim"),
+                  ("With explicit agent", "richi scenario next run-review-20261127-0001 --agent codex"))),
+    "scenario claim": dict(about="""
+        Acquires a 30-minute lease on one ready agent step and returns its
+        rendered payload; steps with no_dirty_git require --project-path to
+        snapshot the worktree.""",
+        examples=(("", "richi scenario claim run-review-20261127-0001 angle.0"),)),
+    "scenario release": dict(
+        examples=(("", "richi scenario release run-review-20261127-0001 angle.0"),)),
+    "scenario report": dict(about="""
+        Validates declared outputs and checks (see richi scenario catalog). All
+        project-bound checks (file_exists, evidence_git, no_dirty_git,
+        findings_grounded) require --project-path. By default a rejected report
+        returns reasons on stdout (exit 0) and leaves the step claimed; pass
+        --fail-on-reject in shell pipelines to exit 1 after committing rejection
+        telemetry.""",
+        examples=(("", "richi --project-path /path/to/service scenario report run-review-20261127-0001 angle.0 --json report.json"),
+                  ("From stdin", "richi --compact-json scenario report run-review-20261127-0001 angle.0 --json -"))),
+    "scenario answer": dict(about="""
+        Records a user reply for a waiting_human gate or checklist step (for
+        checklists, pass all/done/ok, 0-based indices such as 0,2, or exact item
+        text).""",
+        examples=(("", "richi scenario answer run-review-20261127-0001 approve all --comment 'Looks good'"),)),
+    "scenario skip": dict(about="""
+        Skips a step with a recorded reason and advances downstream steps; a
+        skipped dependency still satisfies ordering unless a downstream if
+        condition tests its status.""",
+        examples=(("", "richi scenario skip run-review-20261127-0001 angle.1 --reason 'No test changes'"),)),
+    "scenario retry": dict(
+        examples=(("", "richi scenario retry run-review-20261127-0001"),
+                  ("One specific step", "richi scenario retry run-review-20261127-0001 merge"))),
+    "scenario pause": dict(
+        examples=(("", "richi scenario pause run-review-20261127-0001"),)),
+    "scenario resume": dict(
+        examples=(("", "richi scenario resume run-review-20261127-0001"),)),
+    "scenario cancel": dict(
+        examples=(("", "richi scenario cancel run-review-20261127-0001"),)),
+    "scenario status": dict(about="""
+        Prints run status, redacted inputs, linked task entry ID (null for eval
+        and fork runs), run metadata (fork/eval fields when present) and every
+        step with its status, lease and summary. Add --findings to include
+        deduplicated review findings with canonical finding_id and recorded
+        feedback for CLI triage.""",
+        examples=(("", "richi scenario status run-review-20261127-0001"),
+                  ("With canonical finding IDs", "richi scenario status run-review-20261127-0001 --findings"))),
+    "scenario runs": dict(
+        examples=(("", "richi scenario runs --active"),
+                  ("Runs of this chat", "richi scenario runs --mine --active"))),
+    "scenario log": dict(about="""
+        Shows the unified scenario journal (newest first): definition edits
+        (scenario_created, scenario_updated, scenario_removed) and run
+        lifecycle, lease, report, gate, hook, fork, baseline and feedback events
+        (such as run_started, claimed, report_accepted, report_rejected,
+        answered, stop_enforced, finding_feedback).""",
+        examples=(("", "richi scenario log"),
+                  ("For one run", "richi scenario log --run run-review-20261127-0001 --entries 50"))),
+    "scenario hook": dict(about="""
+        Client lifecycle hook handler for active runs. session-start summarizes
+        claimed steps, pending gates, ready steps and unclaimed terminal runs;
+        stop blocks turn exit while this chat holds a claimed step, capped by a
+        SQLite continuation counter so hooks cannot loop forever; pre-compact
+        outputs a handoff summary. Pass --format PROTO (richi,
+        hook-specific-output, cursor-v1 or a configured agent ID).""",
+        examples=(("Session start context", "richi scenario hook session-start --agent claude"),
+                  ("Stop enforcement for Cursor", "richi scenario hook stop --agent cursor --format cursor-v1"),
+                  ("Pre-compact handoff", "richi scenario hook pre-compact")),
+        guide="docs/SCENARIOS.md"),
+    "scenario baseline": dict(about="""
+        Pins a completed prod run as the reference baseline for future compare
+        steps of the same scenario and project, or clears it with --clear so
+        compare falls back to the latest done prod run.""",
+        examples=(("Pin a run as baseline", "richi scenario baseline run-review-20261127-0001"),
+                  ("Clear pinned baseline", "richi scenario baseline run-review-20261127-0001 --clear"))),
+    "scenario stats": dict(about="""
+        Aggregates completion rate (including cancelled runs), first-pass rate,
+        p50 active agent vs human wait durations, and top failure reasons per
+        step. Defaults to --kind prod (excluding eval and fork runs).""",
+        examples=(("Workspace-wide metrics", "richi scenario stats"),
+                  ("Latest 20 runs of one scenario", "richi scenario stats --scenario review --last 20"))),
+    "scenario catalog": dict(about="""
+        Prints the scenario capabilities detected from this database (scenarios,
+        review_hub, process_memory, artifacts) together with available step
+        blocks, report checks, domain views and the artifact URI format.""",
+        examples=(("Inspect active capabilities", "richi scenario catalog"),)),
+    "scenario review-hub": dict(about="""
+        Read-only CLI snapshot matching the Map Review Hub: aggregates signal mix,
+        open P0/P1 blockers, per-step signal rates, disprove critic yield,
+        deduplicated findings inbox and scoped false-positive pattern health across
+        recent review prod runs.""",
+        examples=(("Workspace Review Hub", "richi scenario review-hub"),
+                  ("One project, latest 50 review runs", "richi scenario review-hub --project service --limit 50"))),
+    "scenario feedback": dict(about="""
+        Records finding verdicts and resolutions for a prod or fork run
+        (forbidden on eval runs); for plain verdict triage, check
+        unmatched_finding_ids in the response to catch mistyped finding IDs.
+        With --verdict false_positive and --remember-pattern (CLI only, prod
+        runs only; exits 1 with not_found if the finding ID is unknown),
+        promotes a scoped confirmed fact entry requiring 1-10 --scope-path
+        prefixes and --safety-condition (plus optional --rev, --title of at most
+        180 characters, and a single-line --note of at most 500 characters).""",
+        examples=(
+            ("Mark one finding as fixed bug", "richi scenario feedback run-review-20261127-0001 --finding f:a1b2c3d4e5f6 --verdict actionable_bug --resolution fixed"),
+            ("Record a scoped false-positive pattern", "richi scenario feedback run-review-20261127-0001 --finding f:a1b2c3d4e5f6 --verdict false_positive --remember-pattern --scope-path src/auth.py --safety-condition 'Gateway checks HMAC first'"),
+            ("Apply batch triage from stdin", "richi scenario feedback run-review-20261127-0001 --batch -"),
+        )),
+    "scenario fork": dict(about="""
+        Forks a prior run from --from STEP, keeping completed compatible steps
+        that do not depend on --from STEP and recomputing --from STEP, its
+        descendants and any non-terminal or shape-changed siblings. Non-eval forks
+        are tagged run_kind='fork' (no task entry, excluded from prod stats,
+        forbidden as baselines, memory.record downgraded to hypothesis without
+        mutating existing entries); forking an eval run preserves run_kind='eval'
+        and keeps memory.record as a dry-run no-op.""",
+        examples=(
+            ("Preview a fork", "richi scenario fork run-bug-hunt-20261127-0001 --from disprove --dry-run"),
+            ("Fork with the latest definition", "richi scenario fork run-bug-hunt-20261127-0001 --from disprove --use-latest"),
+        )),
+    "scenario export": dict(about="""
+        Prints a scenario or built-in template with its canonical 64-character
+        SHA-256 digest and security_summary to stdout; when --out FILE is passed,
+        writes only the portable definition JSON to FILE.""",
+        examples=(
+            ("Export to stdout with SHA-256", "richi scenario export bug-hunt --builtin"),
+            ("Write to repo file", "richi scenario export review --out .richi/scenarios/review.json"),
+        )),
+    "scenario import": dict(about="""
+        Imports a portable scenario JSON file into project or global scope. Pass
+        --inspect first for a strictly read-only preview of the canonical
+        64-character SHA-256, trust state and security_summary (commands, skills,
+        instructions, memory steps, human prompts, conditions, matrices, checks,
+        compare params, inputs, tags and layout). Without --inspect, an unapproved
+        file fails with code trust_required (exit 1); pass --trust-sha256 HEX (and
+        --replace to update an existing ID) to bind trust to the target project or
+        global scope.""",
+        examples=(
+            ("Inspect security summary without writing", "richi scenario import .richi/scenarios/review.json --project service --inspect"),
+            ("Import with pinned 64-hex digest trust", "richi scenario import .richi/scenarios/review.json --project service --trust-sha256 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"),
+        )),
+    "scenario golden": dict(about="""
+        Manages fixed-commit golden bug cases (7-64 hex base_rev and head_rev,
+        expected_bugs and optional known_traps) used by richi scenario eval to
+        benchmark review scenarios without branch drift.""",
+        examples=(
+            ("List golden cases", "richi scenario golden list"),
+            ("Add a golden case from JSON", "richi scenario golden add --json golden-auth.json"),
+        ),
+        guide="SCENARIOS_EVAL.md"),
+    "scenario golden add": dict(about="""
+        Adds or updates a fixed-commit golden bug case from a JSON file or stdin
+        ('-'). Each expected bug requires a relative file path plus line_range
+        and/or symbols for severity-agnostic matching; include ISO-8601 UTC
+        commit_time to use --memory-mode as_of_commit.""",
+        examples=(("Add from file", "richi scenario golden add --json golden-auth.json"),)),
+    "scenario golden list": dict(
+        examples=(("List all golden cases", "richi scenario golden list"),)),
+    "scenario golden remove": dict(
+        examples=(("Remove a project golden case", "richi scenario golden remove auth-bug-1 --project service"),)),
+    "scenario eval": dict(about="""
+        Starts an isolated run_kind='eval' run (no task entry, memory.record is a
+        dry-run no-op, feedback forbidden) on a fixed-commit golden case with
+        memory isolation (--memory-mode clean, as_of_commit or with_fp_only, plus
+        optional --current-fp to test current false-positive patterns on historical
+        commits); execute its ready steps via next --claim and report (with
+        --project-path), then score it with --score RUN (and optional --compare-run
+        PREV for a paired bug diff).""",
+        examples=(
+            ("Start a clean golden eval run", "richi scenario eval bug-hunt --case auth-bug-1 --memory-mode clean"),
+            ("Score and diff two eval runs", "richi scenario eval bug-hunt --case auth-bug-1 --score run-bug-hunt-20261127-0002 --compare-run run-bug-hunt-20261127-0001"),
+        )),
     "skill-sources": dict(about="""
         Richi knows which AI agents work on this computer and where each finds
         skills, so that a rule can name a skill for every agent or one per agent.

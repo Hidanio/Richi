@@ -470,7 +470,8 @@ def run(conn, args, api):
         return status(conn)
 
 
-def rank(conn, queries, states, selection_filter, api, depth=RANK_DEPTH, *, passages=None):
+def rank(conn, queries, states, selection_filter, api, depth=RANK_DEPTH, *, passages=None,
+         query_vectors_cache=None, allow_network_io=True, max_edge_dt=None):
     """The admissible cards nearest to any of the queries, best first, or (None, None) without an index.
 
     A card is as near as its best fragment or stored question under the best
@@ -485,14 +486,33 @@ def rank(conn, queries, states, selection_filter, api, depth=RANK_DEPTH, *, pass
             return [], {"status": "unavailable", "reason": "the semantic index was built by another version. " + REBUILD}
         return None, None
     info = {"status": "ok", "model": current["model"]}
-    try:
-        endpoint = check_endpoint(current["endpoint"], api)
-        query_vectors = embed(endpoint, current["model"],
-                              [TEMPLATES[current["template"]][0].format(query=query) for query in queries], QUERY_TIMEOUT)
-    except (Unavailable, api.MemoryError, ValueError) as exc:
-        info.update(status="unavailable", reason=str(exc))
-        return [], info
-    if len(query_vectors[0]) != current["dims"]:
+    query_vectors = None
+    if isinstance(query_vectors_cache, dict):
+        cached = []
+        for query in queries:
+            hit = query_vectors_cache.get((current["endpoint"], current["model"], current["template"], query))
+            if hit is None:
+                cached = None
+                break
+            kind, payload = hit
+            if kind == "error":
+                info.update(status="unavailable", reason=payload)
+                return [], info
+            cached.append(payload)
+        if cached is not None:
+            query_vectors = cached
+    if query_vectors is None:
+        if not allow_network_io:
+            info.update(status="unavailable", reason="semantic network I/O is disabled inside write transactions")
+            return [], info
+        try:
+            endpoint = check_endpoint(current["endpoint"], api)
+            query_vectors = embed(endpoint, current["model"],
+                                  [TEMPLATES[current["template"]][0].format(query=query) for query in queries], QUERY_TIMEOUT)
+        except (Unavailable, api.MemoryError, ValueError) as exc:
+            info.update(status="unavailable", reason=str(exc))
+            return [], info
+    if not query_vectors or len(query_vectors[0]) != current["dims"]:
         info.update(status="unavailable", reason="query vector size differs from the index; rebuild it")
         return [], info
     from . import recall
@@ -507,6 +527,8 @@ def rank(conn, queries, states, selection_filter, api, depth=RANK_DEPTH, *, pass
         for row in recall.filtered_rows(conn, table, states, "e.*", selection_filter):
             ref = family + ":" + row["id"]
             record = recall.decode(row)
+            if max_edge_dt is not None and not recall._edge_within_as_of(record, max_edge_dt):
+                continue
             hit = stored.get(ref)
             if hit is None or hit[0] != content_hash(current["template"], current["model"], record):
                 stale += 1
@@ -557,7 +579,7 @@ def fragment_excerpt(summary, start):
     return ("[…] " if start and text else "") + text, partial
 
 
-def view(conn, ref, record, found_by, states, score=None, start=0, question=None):
+def view(conn, ref, record, found_by, states, score=None, start=0, question=None, *, max_edge_dt=None):
     """A labelled lead: enough to decide whether to read the record, never a result card."""
     summary = record.get("summary", "")
     excerpt, partial = fragment_excerpt(summary, start)
@@ -569,7 +591,7 @@ def view(conn, ref, record, found_by, states, score=None, start=0, question=None
                                                        (record["id"],))]
         else:
             from . import recall
-            projects = recall.entity_projects(conn, ref, record["kind"], states)
+            projects = recall.entity_projects(conn, ref, record["kind"], states, max_edge_dt=max_edge_dt)
     result = {"ref": ref, "kind": record.get("kind"), "title": record["title"][:200], "found_by": found_by,
               "summary_excerpt": excerpt, "is_excerpt": partial,
               "fragment_start": start, "summary_chars": len(summary),

@@ -1,0 +1,159 @@
+# Scenario review feedback, sharing and evaluation
+
+English | [Русский](SCENARIOS_EVAL.ru.md)
+
+This reference covers post-run scenario operations: recording finding verdicts
+and false-positive patterns, pinning comparison baselines, inspecting run
+metrics, forking runs, exporting/importing scenarios across repositories, and
+running fixed-commit golden evaluations. For core authoring and step-by-step
+execution, see [SCENARIOS.md](SCENARIOS.md).
+
+## Record review feedback and false-positive patterns
+
+List canonical finding IDs (`f:<12-hex>`) with `scenario status`, then record
+verdicts (`actionable_bug`, `valid_nit`, `false_positive`) and resolutions
+(`open`, `fixed`, `wont_fix`, `unreviewed_dismissed`):
+
+```sh
+richi --compact-json scenario status run-review-20261127-0001 --findings
+richi --compact-json --project-path /path/to/service-example scenario feedback run-review-20261127-0001 \
+  --finding f:a1b2c3d4e5f6 --verdict actionable_bug --resolution fixed --note 'Added None check'
+richi --compact-json --project-path /path/to/service-example scenario feedback run-review-20261127-0001 \
+  --finding f:b2c3d4e5f6a1 --verdict false_positive --resolution wont_fix \
+  --remember-pattern --scope-path src/cache --safety-condition 'Caller validates non-empty key before lookup' \
+  --rev 2222222222222222222222222222222222222222 --note 'Intentional cache fallback'
+richi --compact-json --project-path /path/to/service-example scenario feedback run-review-20261127-0001 --batch - <<'EOF'
+[{"finding_id":"f:a1b2c3d4e5f6","verdict":"actionable_bug","resolution":"fixed"},{"finding_id":"f:c3d4e5f6a1b2","verdict":"valid_nit","resolution":"wont_fix"}]
+EOF
+```
+
+- `--remember-pattern` (CLI only, not exposed in `richi map`) stores a scoped
+  confirmed `fact` entry for future `memory.brief` (`include_learnings: true`)
+  steps. It requires `--verdict false_positive`, 1–10 `--scope-path` relative
+  prefixes, `--safety-condition` (10–500 chars), optional `--rev REV`
+  (explicitly records `created_rev` for historical eval commit-ancestry checks),
+  optional `--title TEXT` (<= 180 chars), and an optional single-line `--note`
+  (<= 500 chars; <= 1000 chars without `--remember-pattern`).
+- For plain verdict triage, check the response for `unmatched_finding_ids`
+  (unknown or mistyped finding IDs exit 0 without matching extracted findings;
+  with `--remember-pattern`, an unknown finding ID exits 1 with `not_found`).
+  Feedback is blocked on `eval` runs (`prod` and `fork` runs accept feedback);
+  `--remember-pattern` and Review Hub aggregation apply to `prod` runs only.
+
+## Pin baselines and inspect execution metrics
+
+```sh
+richi --compact-json scenario baseline run-review-20261127-0001
+richi --compact-json scenario baseline run-review-20261127-0001 --clear
+richi --compact-json scenario stats --scenario review --project service-example --last 20 --kind prod
+richi --compact-json scenario review-hub --project service-example --limit 30
+```
+
+- `scenario baseline` pins (or clears with `--clear`) a completed `prod` run as
+  the reference for `compare` steps in the same `(scenario_id, project_id)`
+  scope. `eval` and `fork` runs cannot be pinned.
+- `scenario stats` aggregates completion rate, first-pass rate, p50 durations,
+  rejection counts, and top failure/blocked reasons across runs (`--kind`:
+  `prod`, `eval`, `fork`, or `all`; `--last` 1–200; optional `--version`).
+- `scenario review-hub` returns a read-only Review Hub snapshot (`--project ID`
+  or global `--project-path PATH`; `--limit` 1–200): `kpis` (signal mix, open
+  `P0`/`P1` blockers, per-step signal rates, disprove critic yield, and
+  unbounded project-scoped `kpis.fp_health` with `total`, `fresh`, `stale`),
+  deduplicated `findings` (`likely_fixed` sorted after live findings), and up to
+  50 `fp_patterns`.
+
+## Fork a run from a mid-DAG step
+
+```sh
+richi --compact-json scenario fork run-review-20261127-0001 --from merge --dry-run
+richi --compact-json scenario fork run-review-20261127-0001 --from merge --use-latest
+```
+
+- `scenario fork` freezes compatible terminal upstream steps strictly by DAG
+  `needs` and recomputes `--from`, all its descendants, and any non-terminal,
+  missing or shape-changed sibling branches (plus their descendants), returning
+  `run_id` (when committed), `parent_run_id`, `fork_from`, `frozen_steps` and
+  `recompute_steps`. Preview the split with `--dry-run` before writing.
+- Pass `--use-latest` to apply the newest saved scenario definition instead of
+  the source run's frozen snapshot.
+- Forking a `prod` run creates an isolated `run_kind='fork'` run with
+  `task_entry_id` null (no task entry created, and `memory.record` downgraded to
+  isolated `"hypothesis"` entries without modifying `false-positive` or
+  out-of-scope entries). Forking an `eval` run preserves `run_kind='eval'`,
+  `case_id`, `memory_mode`, `current_fp`, `commit_time`, `base_rev`, and
+  `head_rev`.
+
+## Export and import shared scenarios (2-step trust flow)
+
+Always share repository scenarios (`.richi/scenarios/*.json`) through
+`scenario export` (`--out` writes the portable `definition` JSON) and
+`scenario import` rather than `scenario apply`, so every executable and prompt
+element stays pinned to a reviewed SHA-256 digest:
+
+```sh
+richi --compact-json scenario export review --out .richi/scenarios/review.json
+richi --compact-json scenario import .richi/scenarios/review.json --project service-example --inspect
+richi --compact-json scenario import .richi/scenarios/review.json --project service-example \
+  --trust-sha256 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+```
+
+1. **Step 1 — Read-only preview (`--inspect`)**: run
+   `scenario import FILE --project ID --inspect` (or `--global --inspect`). Richi
+   opens the store read-only (`exit 0`) and returns `sha256`, `requires_trust`,
+   `already_trusted` and `security_summary` covering all commands, skills,
+   instructions, memory reads/writes, human prompts, secrets, checks,
+   conditions/matrices, inputs, metadata and layout. Calling `scenario import`
+   without `--inspect` or `--trust-sha256` on an unapproved file fails with
+   `code: "trust_required"` (`exit 1` on `stderr`).
+2. **Step 2 — Explicit user approval**: show the summary to the user. Only
+   after the user approves it, re-run `scenario import` with the exact 64-hex
+   `--trust-sha256` (`digest_mismatch` if the file changed; add `--replace` to
+   update an existing ID). Trust is bound to `(scope, project_id, sha256)`;
+   never trust an unreviewed file.
+
+## Manage fixed-commit golden cases and run evals
+
+Golden bug cases pin fixed Git commit SHAs (7–64 hex characters, never floating
+branch names) so review scenarios can be measured reproducibly:
+
+```sh
+richi --compact-json scenario golden add --json - <<'EOF'
+{"id":"auth-bug-1","title":"Session None dereference","project_id":"service-example","base_rev":"1111111111111111111111111111111111111111","head_rev":"2222222222222222222222222222222222222222","commit_time":"2026-11-20T12:00:00Z","expected_bugs":[{"id":"nil-session","file":"src/auth.py","line_range":[40,45],"symbols":["session"],"description":"Missing None check before session.user"}],"known_traps":[{"id":"safe-fallback","file":"src/cache.py","line_range":[10,18],"symbols":["cache_get"],"description":"Intentional fallback"}]}
+EOF
+richi --compact-json scenario golden list --project service-example
+richi --compact-json scenario golden remove auth-bug-1 --project service-example
+```
+
+Each case (<= 64 KiB) is scoped globally (`--global`) or per project
+(`project_id` in JSON or `--project ID`), so identical IDs can coexist across
+projects (`scenario golden remove` requires the matching `--project ID` or
+`--global` flag). A case requires 1–50 `expected_bugs` and 0–50 `known_traps`;
+each item needs a repo-relative `file` plus `line_range` (`[start, end]`)
+and/or `symbols`. Optional `commit_time` (ISO-8601 UTC with timezone) gates
+`as_of_commit` and `with_fp_only` memory visibility.
+
+Start an isolated evaluation run, execute its steps (`scenario next RUN --claim`
+and `scenario report` with `--project-path`), and then score it:
+
+```sh
+richi --compact-json --project-path /path/to/service-example scenario eval bug-hunt --case auth-bug-1 --memory-mode clean
+richi --compact-json --project-path /path/to/service-example scenario eval bug-hunt --case auth-bug-1 --memory-mode with_fp_only --current-fp
+# Execute all ready steps of the returned eval run_id with --project-path before scoring:
+richi --compact-json scenario eval bug-hunt --case auth-bug-1 --score run-bug-hunt-20261127-0001
+richi --compact-json scenario eval bug-hunt --case auth-bug-1 --score run-bug-hunt-20261127-0002 --compare-run run-bug-hunt-20261127-0001
+```
+
+| `--memory-mode` | What `memory.recall` / `memory.brief` see during the eval run |
+|---|---|
+| `clean` (default) | Memory reads omitted; measures prompt/scenario quality with zero prior memory |
+| `as_of_commit` | Memory entries/edges and FP patterns visible on or before `commit_time` whose `created_rev` is an ancestor of `head_rev` (no future leakage) |
+| `with_fp_only` | Only scoped false-positive learnings (filtered by `commit_time` and `created_rev` ancestry unless `--current-fp` is passed); general recall omitted |
+
+Pass `--current-fp` with `as_of_commit` or `with_fp_only` (rejected with
+`clean`) to explicitly evaluate current active false-positive patterns against
+historical golden commits (`current_fp: true` in run and score output).
+Eval runs keep `task_entry_id` null, validate `findings_grounded` against the
+pinned `head_rev` commit snapshot, run `memory.record` in dry-run mode
+(`simulated_eval`), and score 1-to-1 severity-agnostic matches plus
+`extra_unjudged` and `--compare-run` paired bug diffs (`newly_caught`,
+`regressed_missed`).
