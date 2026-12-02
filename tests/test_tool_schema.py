@@ -286,6 +286,27 @@ class ToolSchemaTests(unittest.TestCase):
         self.assertEqual(graph.migrate(conn, self.db, memory)["status"], "migrated")
         self.assertEqual([row[0] for row in conn.execute(select)], ["task:demo"])
 
+    def test_graph_edge_budget_counts_distinct_ids_in_owner_view(self):
+        self.legacy(5)
+        conn = self.conn
+        canonical = conn.execute("SELECT sql FROM sqlite_master WHERE name='graph_links'").fetchone()[0]
+        conn.execute("DROP VIEW graph_links")
+        conn.execute(canonical.replace("CREATE VIEW graph_links", "CREATE VIEW owner_links", 1))
+        conn.execute("CREATE TABLE review_labels(entry_id, label)")
+        conn.executemany("INSERT INTO review_labels VALUES ('task:demo', ?)", [("checked",), ("accepted",)])
+        conn.execute("""CREATE VIEW graph_links AS SELECT l.* FROM owner_links l
+                        JOIN review_labels r ON r.entry_id = l.native_id""")
+        parser = memory.parser()
+        for schema in (5, 6):
+            if schema == 6:
+                graph.migrate(conn, self.db, memory)
+            for args in (["graph", "export"], ["graph", "neighbors", "entry:task:demo", "--view", "compact"]):
+                for cap in (1, 2):
+                    with self.subTest(schema=schema, args=args, cap=cap), mock.patch.object(graph, "MAX_EDGES", cap):
+                        result = graph.export(conn, parser.parse_args(args), memory)
+                        self.assertEqual([edge["id"] for edge in result["edges"]], ["membership:9:task:demo:demo"])
+                        self.assertFalse(result["limits"]["edges_truncated"])
+
     def test_artifact_draft_requires_ordered_graph_views_and_keeps_its_public_project_id(self):
         memory.initialize(self.conn, self.db)
         for table in ("tracker_board", "tracker_receipts", "tracker_links", "tracker_items"):

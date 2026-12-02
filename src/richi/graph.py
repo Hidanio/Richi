@@ -554,6 +554,7 @@ def links_at(conn, legacy_view, start, project, origin=None):
 def selected_links(conn, selected, states, project=None):
     """Keep the public origin / selection / edge-ID order for both graph views."""
     selected_set = set(selected)
+    seen_ids = set()
     result = []
     legacy = legacy_link_view(conn)
     origins = ["entry_project", "project_relation", "explicit"]
@@ -562,10 +563,11 @@ def selected_links(conn, selected, states, project=None):
     for origin in origins:
         for start in selected:
             for row in links_at(conn, legacy, start, project, origin):
-                if row["to_ref"] not in selected_set or row["knowledge_state"] not in states:
+                if row["to_ref"] not in selected_set or row["knowledge_state"] not in states or row["id"] in seen_ids:
                     continue
                 if len(result) == MAX_EDGES:
                     return result, True
+                seen_ids.add(row["id"])
                 result.append(row)
     return result, False
 
