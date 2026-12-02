@@ -81,8 +81,9 @@ def add_commands(commands, limit, bounded):
     p["verify"].add_argument("uri", nargs="?", help="Optional exact version or file URI")
     p["show"].add_argument(
         "--section",
+        metavar="SECTION",
         choices=["files", "versions", "tasks", "outgoing", "incoming"],
-        help="Select a manifest, version history, participating tasks or file links",
+        help="Version sections: files, versions, tasks. File sections: outgoing, incoming",
     )
     for name in ("list", "show"):
         p[name].add_argument("--after", help="Opaque continuation from the previous matching page")
