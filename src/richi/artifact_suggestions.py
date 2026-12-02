@@ -8,6 +8,9 @@ from .errors import ArtifactError
 
 
 def folded(value):
+    # Ignore discretionary hyphenation and script join controls in search keys.
+    # U+200B ZERO WIDTH SPACE and visible hyphens still separate words.
+    value = value.replace("\u00ad", "").replace("\u200c", "").replace("\u200d", "")
     return unicodedata.normalize("NFKC", value).casefold().replace("ё", "е")
 
 
@@ -25,7 +28,7 @@ def ranked_rows(conn, sql, params, limit):
 def suggest(catalog, args):
     filters = artifact_catalog.filters_for(args, catalog.project or args.project)
     selection, params = artifact_catalog.selection_sql(filters)
-    prefix = folded(args.prefix.strip())
+    prefix = folded(args.prefix).strip()
     if not prefix:
         raise ArtifactError("invalid_reference", "Enter a nonempty suggestion prefix")
     # SQLite calls rank for every candidate. Let the regex skip positions after

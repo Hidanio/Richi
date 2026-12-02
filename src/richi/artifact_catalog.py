@@ -21,6 +21,17 @@ def filters_for(args, project):
     return filters
 
 
+def task_conditions(filters):
+    conditions = ["t.task_id=:task"]
+    if filters["project"] is not None:
+        conditions.append("t.project_id=:project")
+    if filters["role"] is not None:
+        conditions.append("t.role=:role")
+    if filters["id"] is not None:
+        conditions.append("t.entity_id='artifact:'||:id")
+    return " AND ".join(conditions)
+
+
 def version_membership(filters):
     if filters.get("general"):
         # A later use of project-wide material does not remove it from General.
@@ -31,14 +42,7 @@ def version_membership(filters):
         return ""
     # Collect matching task facts once. A correlated scan per candidate version
     # would repeatedly walk the same task's history for every sibling card.
-    conditions = ["t.task_id=:task"]
-    if filters["project"] is not None:
-        conditions.append("t.project_id=:project")
-    if filters["role"] is not None:
-        conditions.append("t.role=:role")
-    if filters["id"] is not None:
-        conditions.append("t.entity_id='artifact:'||:id")
-    return " AND v.version_uid IN (SELECT t.version_uid FROM artifact_tasks t WHERE " + " AND ".join(conditions) + ")"
+    return " AND v.version_uid IN (SELECT t.version_uid FROM artifact_tasks t WHERE " + task_conditions(filters) + ")"
 
 
 def role_columns(filters):
@@ -71,26 +75,64 @@ def matching_project(filters):
                AND t.task_id=:task AND (:role IS NULL OR t.role=:role))"""
 
 
+def metadata_conditions(filters):
+    predicate = ""
+    if filters["kind"] is not None:
+        predicate += " AND c.artifact_type=:kind"
+    if "tag" in filters:
+        predicate += " AND EXISTS(SELECT 1 FROM json_each(e.tags) tag WHERE tag.value=:tag)"
+    return predicate
+
+
+def count_sql(filters):
+    # Start with the narrowest membership. Project links include imported cards,
+    # and task facts already carry the exact project and version of participation.
+    if filters["task"] is not None:
+        tables, card, predicate = "artifact_tasks t", "t.entity_id", task_conditions(filters)
+    elif filters["project"] is not None and filters["id"] is None:
+        tables, card, predicate = "artifact_projects p", "p.entity_id", "p.project_id=:project"
+    else:
+        tables, card, predicate = "artifact_catalog c", "c.entity_id", "1"
+        if filters["id"] is not None:
+            predicate += " AND c.entity_id='artifact:'||:id"
+        if filters["project"] is not None:
+            predicate += """ AND EXISTS(SELECT 1 FROM artifact_projects p
+                            WHERE p.entity_id=c.entity_id AND p.project_id=:project)"""
+
+    # Check card metadata before opening any version history.
+    if filters["kind"] is not None and card != "c.entity_id":
+        tables += f" CROSS JOIN artifact_catalog c ON c.entity_id={card}"
+    if "tag" in filters:
+        tables += f" CROSS JOIN entities e ON e.id={card}"
+    predicate += metadata_conditions(filters)
+
+    if filters["task"] is not None:
+        tables += " CROSS JOIN artifact_versions v ON v.version_uid=t.version_uid"
+        predicate += " AND v.closed=1"
+        key = "t.version_uid" if filters["all"] else "t.entity_id"
+        aggregate = f"count(DISTINCT {key})"
+    else:
+        history = f"FROM artifact_versions v WHERE v.entity_id={card} AND v.closed=1" + version_membership(filters)
+        # A scalar aggregate is evaluated only for cards passing metadata filters.
+        # A join can run json_each(tags) once per version even with a fixed join order.
+        if filters["all"]:
+            aggregate = f"coalesce(sum((SELECT count(*) {history})),0)"
+        else:
+            aggregate = f"coalesce(sum(EXISTS(SELECT 1 {history})),0)"
+    return f"SELECT {aggregate} FROM {tables} WHERE {predicate}", filters
+
+
 def selection_sql(filters, after=None, *, tag_budget=512, count=False):
     """Select the latest matching version per card or full history, optionally counting the matches."""
+    if count:
+        return count_sql(filters)
     participation = version_membership(filters)
-    if (count and filters["all"] and filters["project"] is not None and after is None
-            and all(filters[key] is None for key in ("task", "id", "kind")) and "tag" not in filters):
-        # CROSS JOIN starts with the project's member cards, including imported
-        # ones. Selective filters below keep their own index choices.
-        sql = """SELECT count(*) FROM artifact_projects p
-                 CROSS JOIN artifact_versions v ON v.entity_id=p.entity_id
-                 WHERE p.project_id=:project AND v.closed=1"""
-        return sql + participation, filters
-
     if filters["all"]:
         tables = "artifact_versions v JOIN artifact_catalog c USING(entity_id)"
         order = "v.entity_id,v.version"
         predicate = "v.closed=1 AND (v.entity_id,v.version)>(:entity_after,:version_after)" + participation
     else:
-        tables = "artifact_catalog c"
-        if not count:
-            tables += " JOIN artifact_versions v USING(entity_id)"
+        tables = "artifact_catalog c JOIN artifact_versions v USING(entity_id)"
         order = "c.entity_id"
         if filters["project"] is not None:
             # Seek through the selected project's memberships. A workspace can
@@ -99,27 +141,16 @@ def selection_sql(filters, after=None, *, tag_budget=512, count=False):
             order = "p.entity_id"
         matching = """SELECT v.version_uid FROM artifact_versions v
                       WHERE v.entity_id=c.entity_id AND v.closed=1""" + participation
-        if count:
-            predicate = f"{order}>:entity_after AND EXISTS ({matching})"
-        else:
-            predicate = f"""v.closed=1 AND {order}>:entity_after
-                            AND v.version_uid=({matching} ORDER BY v.version DESC LIMIT 1)"""
+        predicate = f"""v.closed=1 AND {order}>:entity_after
+                        AND v.version_uid=({matching} ORDER BY v.version DESC LIMIT 1)"""
     if filters["id"] is not None:
         predicate += " AND c.entity_id='artifact:'||:id"
-    if filters["kind"] is not None:
-        predicate += " AND c.artifact_type=:kind"
     if filters["all"] and filters["project"] is not None:
         predicate += """ AND EXISTS(SELECT 1 FROM artifact_projects p
                         WHERE p.entity_id=c.entity_id AND p.project_id=:project)"""
-    if "tag" in filters:
-        predicate += " AND EXISTS(SELECT 1 FROM json_each(e.tags) tag WHERE tag.value=:tag)"
-
-    if not count or "tag" in filters:
-        tables += " JOIN entities e ON e.id=c.entity_id"
-    if count:
-        sql = f"SELECT count(*) FROM {tables} WHERE {predicate}"
-    else:
-        sql = f"""SELECT v.entity_id,v.version_uid,v.version,v.project_id AS publication_project,
+    predicate += metadata_conditions(filters)
+    tables += " JOIN entities e ON e.id=c.entity_id"
+    sql = f"""SELECT v.entity_id,v.version_uid,v.version,v.project_id AS publication_project,
               {matching_project(filters)} AS project_id,
               substr(e.title,1,512) AS title,length(e.title)>512 AS long_title,c.artifact_type,
               CASE WHEN length(e.tags)<=:tag_budget THEN e.tags END AS tags,e.updated_at,{role_columns(filters)},

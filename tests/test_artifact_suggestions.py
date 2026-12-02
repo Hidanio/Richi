@@ -120,6 +120,28 @@ class ArtifactSuggestionTests(unittest.TestCase):
                 self.mark("plan", label)
                 self.assertEqual(store.art("suggest", prefix)["suggestions"], [{"kind": "tag", "label": label}])
 
+    def test_soft_hyphen_and_join_controls_are_transparent_inside_words(self):
+        soft_hyphen = "Прове\u00adрено"
+        filename = self.store.source / (soft_hyphen + ".json")
+        filename.write_text("{}")
+        self.put("checked", soft_hyphen, path=filename)
+        conjunct = "क्\u200dषमा"
+        persian = "می\u200cدانم"
+        separated = "Отчёт\u200bПлан"
+        for label in (conjunct, persian, separated):
+            self.mark("checked", label)
+
+        for prefix in ("рено", "षमा", "دانم", "отчётплан"):
+            with self.subTest(prefix=prefix):
+                self.assertEqual(self.store.art("suggest", prefix)["suggestions"], [])
+        for prefix in ("проверено", "пров\u00adерено"):
+            hits = self.store.art("suggest", prefix)["suggestions"]
+            self.assertEqual([(r["kind"], r["label"]) for r in hits], [("title", soft_hyphen), ("file", filename.name)])
+        for prefix, label in (("क्षमा", conjunct), ("میدانم", persian), ("план", separated)):
+            with self.subTest(prefix=prefix):
+                self.assertEqual(self.store.art("suggest", prefix)["suggestions"], [{"kind": "tag", "label": label}])
+        self.store.assertCode("invalid_reference", self.store.art, "suggest", "\u200d \u00ad\u200c")
+
     def test_accented_word_suffixes_do_not_fill_the_default_suggestion_limit(self):
         for i in range(8):
             self.put("checked-%d" % i, "Прове\u0301рено %d" % i)

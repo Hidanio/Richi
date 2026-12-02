@@ -127,6 +127,22 @@ class ArtifactQueryPlans(unittest.TestCase):
                                       "--role", "produced", "--limit", 1, *flags)
                 self.assertEqual([r["matched_version_uri"] for r in page["rows"]], [self.first["version_uri"]])
 
+    def count_work(self, flags, expected):
+        steps = 0
+
+        def progress():
+            nonlocal steps
+            steps += 100
+            return 0
+
+        checked = memory.connect(self.store.db, readonly=True)
+        checked.execute("SELECT id FROM projects LIMIT 1").fetchone()  # Load the schema and planner statistics.
+        checked.set_progress_handler(progress, 100)
+        with patch.object(memory, "connect", return_value=checked):
+            result = self.store.art("list", "--count", *flags)
+        self.assertEqual(result["count"], expected)
+        return steps
+
     def test_scoped_history_counts_skip_unrelated_versions(self):
         store = self.store
         store.art("put", store.metrics, "--id", "bench", "--project", "search", "--base", self.first["version_uid"],
@@ -141,29 +157,41 @@ class ArtifactQueryPlans(unittest.TestCase):
             (("--project", "search", "--id", "bench"), 2),
         ]
 
-        def count_work(flags, expected):
-            steps = 0
-
-            def progress():
-                nonlocal steps
-                steps += 100
-                return 0
-
-            checked = memory.connect(store.db, readonly=True)
-            checked.set_progress_handler(progress, 100)
-            with patch.object(memory, "connect", return_value=checked):
-                result = store.art("list", "--count", "--all-versions", *flags)
-            self.assertEqual(result["count"], expected)
-            return steps
-
-        baseline = [count_work(flags, expected) for flags, expected in cases]
+        cases = [(("--all-versions", *flags), expected) for flags, expected in cases]
+        baseline = [self.count_work(flags, expected) for flags, expected in cases]
         for index in range(64):
             card = f"neighbor-{index}"
             store.art("put", store.metrics, "--id", card, "--project", "search", "--type", "note",
                       "--title", card, "--request-id", card, "--base", "0")
         for (flags, expected), before in zip(cases, baseline):
             with self.subTest(flags=flags):
-                self.assertLessEqual(count_work(flags, expected), before + 300)
+                self.assertLessEqual(self.count_work(flags, expected), before + 300)
+
+    def test_task_and_metadata_counts_skip_unrelated_history_before_and_after_analyze(self):
+        store = self.store
+        store.art("link", "bench", "--project", "other")
+        revision = store.art("list", "--id", "bench")["rows"][0]["updated_at"]
+        store.art("tag", "bench", "--expected-updated-at", revision, "--add", "needle")
+        sibling = store.art("put", store.metrics, "--id", "sibling", "--project", "search", "--type", "note",
+                            "--title", "Sibling", "--request-id", "sibling", "--base", "0")
+
+        cases = [("--project", "search", "--task", "task:compare"),
+                 ("--task", "task:compare", "--role", "produced", "--tag", "needle")]
+        for project in ("search", "other"):
+            for metadata in (("--type", "benchmark"), ("--tag", "needle")):
+                cases.append(("--all-versions", "--project", project, *metadata))
+        cases.append(("--all-versions", "--project", "other", "--general", "--tag", "needle"))
+        baseline = [self.count_work(flags, 1) for flags in cases]
+        for index in range(96):
+            sibling = store.art("put", store.metrics, "--id", "sibling", "--project", "search",
+                                "--base", sibling["version_uid"], "--request-id", f"sibling-{index}")
+        for analyzed in (False, True):
+            if analyzed:
+                with closing(memory.connect(store.db)) as conn:
+                    conn.execute("ANALYZE")
+            for flags, before in zip(cases, baseline):
+                with self.subTest(flags=flags, analyzed=analyzed):
+                    self.assertLessEqual(self.count_work(flags, 1), before + 300)
 
     def test_hashing_all_verification_scopes_releases_the_wal_snapshot(self):
         store = self.store
