@@ -224,14 +224,13 @@ stored key identifies one row unambiguously.
 
 After an update, inspect pending `preference:*` entries in the selected workspace.
 `rules show` includes a short `preference_review` for the applicable scope.
-Show the candidates to the user. Use the full review to read the exact wording
-and scope before asking which to promote.
+Read the full review and comparison rules. Show what each decision would change before asking for confirmation.
 
 ```sh
 richi rules review-preferences
 richi rules review-preferences --limit 3 --after preference:branch-naming
 richi --project-path /work/example rules review-preferences
-richi rules promote preference:branch-naming --project example --expected-updated-at 2026-01-02T03:04:05.000000Z
+richi rules promote preference:branch-naming --project example --expected-updated-at 2026-01-02T03:04:05.000000Z --review-token TOKEN
 ```
 
 Use the entry's actual `updated_at`. Promotion records the original summary as
@@ -248,3 +247,21 @@ subsequent reviews. To promote a dismissed scope, read the entry again and obtai
 a new confirmation before adding `--reconsider-dismissed`. A repeated promotion
 reports a conflict if the original rule was removed or replaced. The original
 entry and its evidence stay available.
+
+## Review existing coverage and name rules
+
+Compare the complete wording with comparison_rules before proposing a change. For each scope use global
+rules and the rules of that project. Name every rule needed for joint coverage. Explain partial overlap
+and any conflicting conditions, including skills and branch checks. Record only the decision confirmed
+by the user. Pass the review_token from that scope. A conflict requires another review. Coverage is
+reviewed again when the entry or a covering instruction changes. A title-only edit preserves coverage.
+
+Rules may have a human-readable title. Find a rule by title or wording among the applicable rules,
+disambiguate by scope and text, then use its stable ID and current updated_at. The map searches skills
+by any part of their name. Use arrows and Enter to select a result or Escape to cancel.
+
+```sh
+richi rules update branch-naming --title "Branch names" --expected-updated-at 2026-01-02T03:04:05.000000Z
+richi rules promote preference:branch-naming --global --expected-updated-at 2026-01-02T03:04:05.000000Z --review-token TOKEN --covered-by ticket-prefix --covered-by separator
+richi rules promote preference:commit-style --global --expected-updated-at 2026-01-02T03:04:05.000000Z --review-token TOKEN --update-rule commits --text "Start the subject with the issue key and a verb."
+```

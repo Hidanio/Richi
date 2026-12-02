@@ -653,19 +653,22 @@ DETAILS = {
                   ("As a particular agent", "richi rules show --agent codex"))),
     "rules review-preferences": dict(about="""
         Shows active preference: entries that still need a decision in this workspace.
-        Each candidate includes wording, entry version and all pending scopes in view.
+        Compare each candidate with comparison_rules, including rules that cover it together.
+        Each scope supplies a review_token for the compared instructions.
         Continue with --after next_after. For truncated wording, read the original via read_more.
         With --project-path, includes only workspace-wide entries and that project's entries.""",
         examples=(("", "richi rules review-preferences"),)),
     "rules promote": dict(about="""
         After the user reviews a candidate and confirms its wording and scope,
         creates a standing rule and links it to the original entry. --dismiss keeps
-        the preference as knowledge. Each linked project is reviewed independently.
+        the preference as knowledge. Pass the scope's --review-token when applicable rules exist.
+        Repeat --covered-by RULE_ID for confirmed joint coverage. To refine a same-scope rule,
+        use --update-rule RULE_ID and the full confirmed --text. Each linked project is reviewed independently.
         A different entry version requires a fresh review. A previously dismissed scope
         requires new explicit approval and --reconsider-dismissed. A missing or replaced
         rule produces a conflict on retry.""",
         examples=(("", "richi rules promote preference:branch-naming --project example "
-                       "--expected-updated-at 2026-01-02T03:04:05.000000Z"),)),
+                       "--expected-updated-at 2026-01-02T03:04:05.000000Z --review-token TOKEN"),)),
     "rules check": dict(about="""
         Checks a proposed branch name against the global and selected project's explicit
         checks. A violated check exits with code 1 and gives the rule text and expected
@@ -687,7 +690,7 @@ DETAILS = {
                   ("", "richi rules list --project service"))),
     "rules add": dict(about="""
         Creates a rule only when the user explicitly asks for a standing rule, in
-        the user's words, one instruction per rule. --skill NAME names a skill for
+        the user's words, one instruction per rule. --title sets its human-readable name. --skill NAME names a skill for
         every agent, agents added later included; AGENT=NAME replaces it for one
         agent. The same skill given to every agent Richi knows is the skill of the
         action and is stored as the skill for every agent, unless the agent
@@ -702,7 +705,7 @@ DETAILS = {
                    'richi rules add review-skill --global --text "Use the code review skill for reviews." '
                    "--skill claude=engineering:code-review --skill codex=code-review"))),
     "rules update": dict(about="""
-        Changes the text, the skills or the source of a rule; --skill options
+        Changes a rule's human-readable --title, text, skills or source; --skill options
         replace all its skills and an empty --skill removes them. Pass the
         updated_at last read: a newer version is a conflict and nothing is
         written.""",

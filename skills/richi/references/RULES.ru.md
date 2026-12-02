@@ -229,14 +229,14 @@ richi --compact-json rules apply --json rule-change.json
 
 После обновления в выбранном workspace можно разобрать прежние записи
 `preference:*`. Поле `preference_review` в ответе `rules show` содержит
-краткую выборку для текущей области. Покажи её пользователю. Открой полный
-список, чтобы согласовать точную формулировку и область каждого правила.
+краткую выборку для текущей области. Открой полную выдачу, сравни формулировки
+с действующими правилами и покажи пользователю, какие изменения требуется согласовать.
 
 ```sh
 richi rules review-preferences
 richi rules review-preferences --limit 3 --after preference:branch-naming
 richi --project-path /work/example rules review-preferences
-richi rules promote preference:branch-naming --project example --expected-updated-at 2026-01-02T03:04:05.000000Z
+richi rules promote preference:branch-naming --project example --expected-updated-at 2026-01-02T03:04:05.000000Z --review-token TOKEN
 ```
 
 Подставь прочитанный `updated_at`. При подтверждении текст из `summary`
@@ -254,3 +254,21 @@ richi rules promote preference:branch-naming --project example --expected-update
 получи новое явное подтверждение перед вызовом с `--reconsider-dismissed`.
 Если ранее созданное правило удалили или заменили, повторный перенос вернёт
 конфликт. Исходная запись и её источники остаются доступны.
+
+## Сопоставление предпочтений и названия правил
+
+Перед предложением сравни полный текст с comparison_rules. Для каждой области учитывай глобальные
+правила и правила данного проекта. Покажи, какие правила вместе покрывают требование, что добавляется
+при частичном совпадении и где есть конфликт. Сверяй скиллы и проверки имён веток. После подтверждения
+передай review_token из этой области. При конфликте повтори разбор. При изменении карточки или содержания
+покрывающего правила Richi снова предложит разбор. Одно переименование сохраняет решение.
+
+Правилу можно дать человеческое название. Найди правило по названию или описанию, уточни область и текст
+при неоднозначности и используй его ID и актуальный updated_at. В карте можно искать скилл по фрагменту
+имени, выбирать стрелками и Enter или закрыть список клавишей Escape.
+
+```sh
+richi rules update branch-naming --title "Branch names" --expected-updated-at 2026-01-02T03:04:05.000000Z
+richi rules promote preference:branch-naming --global --expected-updated-at 2026-01-02T03:04:05.000000Z --review-token TOKEN --covered-by ticket-prefix --covered-by separator
+richi rules promote preference:commit-style --global --expected-updated-at 2026-01-02T03:04:05.000000Z --review-token TOKEN --update-rule commits --text "Start the subject with the issue key and a verb."
+```

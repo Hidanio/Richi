@@ -597,25 +597,33 @@ const pending=new Map(),fetch=(path,options)=>new Promise(resolve=>{
     def test_open_skill_select_refreshes_options_without_losing_manual_input(self):
         self.evaluate(r"""
 class Element {
-  constructor(){this.children=[];this.value='';}
+  constructor(){this.children=[];this.value='';this.events={};this.attributes={};}
   append(...children){this.children.push(...children);}
-  add(option){this.append(option);}
-  replaceChildren(){this.children=[];this.value='';}
-  setAttribute(){}
-  addEventListener(){}
+  replaceChildren(){this.children=[];}
+  setAttribute(key,val){this.attributes[key]=val;}
+  removeAttribute(key){delete this.attributes[key];}
+  querySelectorAll(){return this.children.filter(el=>el.attributes.role==='option');}
+  addEventListener(key,fn){this.events[key]=fn;}
+  scrollIntoView(){} dispatchEvent(){} focus(){}
 }
-const Option=class {constructor(label,value){this.value=value;}},make=()=>new Element(),cut=x=>x;
+let ruleFieldCount=0;
+const CustomEvent=class {},make=(tag,cls,label)=>Object.assign(new Element(),{textContent:label}),cut=x=>x;
 const agent='codex',catalog=names=>({skills:names.map(name=>({name,agents:[agent],description:name,kind:'skills'}))});
 setSkills(catalog([]),++agentSequence);rulesState.skillsLoading=true;
-const picker=skillSelect(agent,''),input=picker.element.children[1],hint=picker.element.children[2];
+const picker=skillSelect(agent,''),[search,options,input,hint]=picker.element.children;
 assert.match(hint.textContent,/Загружаем/);
-setSkills(catalog(['review']),++agentSequence);rulesState.skillsLoading=false;picker.refresh();
-assert.deepEqual(picker.select.children.flatMap(e=>e.children||[e]).map(opt=>opt.value),['','review','__other__']);
+setSkills(catalog(['review','plugin:review']),++agentSequence);rulesState.skillsLoading=false;picker.refresh();
+search.events.focus();search.value='REVI';search.events.input({stopPropagation(){}});
+assert.equal(picker.value(),'');
+assert.deepEqual(options.children.map(x=>x.textContent),['review','plugin:review','Без скилла','Другой скилл — ввести имя…']);
+const key=key=>search.events.keydown({key,preventDefault(){},stopPropagation(){}});
+key('ArrowDown');key('Enter');assert.equal(picker.value(),'plugin:review');assert.equal(options.hidden,true);
+search.events.click();search.value='none-found';search.events.input({stopPropagation(){}});
+assert.equal(options.children[0].textContent,'Совпадений нет');key('Escape');assert.equal(picker.value(),'plugin:review');
 picker.set('review');assert.equal(picker.value(),'review');
-setSkills(catalog([]),++agentSequence);picker.refresh();assert.equal(picker.select.value,'__other__');assert.equal(input.value,'review');
-// A scan that now includes the typed name must not move focus out of its input or replace its raw text.
+setSkills(catalog([]),++agentSequence);picker.refresh();assert.equal(input.value,'review');assert.equal(input.hidden,false);
 input.value=' pending ';setSkills(catalog(['pending']),++agentSequence);picker.refresh();
-assert.equal(picker.select.value,'__other__');assert.equal(input.value,' pending ');assert.equal(input.hidden,false);
+assert.equal(input.value,' pending ');assert.equal(picker.value(),'pending');
 """, sections=(("  function skillSelect(", "  function ruleSkillPicker("),))
 
     def test_agent_saves_from_overlapping_forms_apply_listings_in_commit_order(self):

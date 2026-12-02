@@ -686,7 +686,7 @@ def _run_rules_request(database, operation, runtime, config_file=None, workspace
             return 503, {"error": "The rules command failed; run richi check", "code": "unavailable"}
         return CHANGE_ERROR_STATUS.get(payload.get("code"), 400), payload
     if isinstance(payload.get("rule"), dict):
-        payload["rule"] = {field: payload["rule"][field] for field in rules.KNOWN}
+        payload["rule"] = {field: payload["rule"].get(field) for field in rules.KNOWN}
     return 200, payload
 
 

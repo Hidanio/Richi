@@ -129,6 +129,10 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
 .rule-field select:disabled{opacity:.5;cursor:default}
 .rule-field input[hidden]{display:none}
 .rule-skill-control{display:grid;gap:6px}
+.skill-options{max-height:13rem;overflow:auto;border:1px solid var(--line);border-radius:6px}
+.skill-options[hidden]{display:none}
+.skill-option{padding:5px 8px;cursor:pointer;overflow-wrap:anywhere}
+.skill-option[aria-selected=true],.skill-option:hover{background:var(--panel-soft);outline:1px solid currentColor;outline-offset:-1px}
 .rule-skill-picker{display:grid;gap:10px}
 .project-field[hidden]{display:none}
 .agents-layout{display:grid;grid-template-columns:minmax(220px,300px) minmax(0,1fr);gap:18px;align-items:start}
@@ -1258,6 +1262,7 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
     const parts=['richi',...selector,'rules',change.action],dashed=String(change.id).startsWith('-');if(!dashed)parts.push(shellQuote(change.id));
     if(change.action==='add')parts.push(change.scope==='global'?'--global':commandOption('--project',change.project));
     else parts.push(commandOption('--expected-updated-at',change.expected_updated_at));
+    if('title' in change)parts.push(commandOption('--title',change.title));
     if('text' in change)parts.push(commandOption('--text',change.text));
     if('check' in change){
       if(change.check===null)parts.push('--clear-check');
@@ -1336,9 +1341,10 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
     if(!sameCreation(opened,current))return 'Правило с этим ID создали заново. Скопируйте нужный текст и откройте актуальное правило.';
     return '';
   }
-  function ruleUpdate(opened,rule,text,setting,check=opened.check,baseCheck=opened.check){
+  function ruleUpdate(opened,rule,text,setting,check=opened.check,baseCheck=opened.check,title=opened.title||''){
     const target=ruleTargetProblem(opened,rule);if(target)return target;
     const update={action:'update',id:rule.id,expected_updated_at:rule.updated_at};
+    if(title!==(opened.title||''))update.title=title;
     if(lineEnds(text)!==lineEnds(opened.text))update.text=text;
     if(!sameBranchCheck(check,baseCheck))update.check=check;
     if(!sameRuleSkills(setting,opened)){
@@ -1354,7 +1360,7 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
       const skills=Object.entries(setting.skills||{}).filter(([agent])=>!gone(agent));
       update.skill=setting.skill;update.skills=skills.length?Object.fromEntries(skills):null;
     }
-    return 'text' in update||'skill' in update||'check' in update?update:null;
+    return 'title' in update||'text' in update||'skill' in update||'check' in update?update:null;
   }
   // What a save stored for the skills when the form did not say so beforehand (announced: it said
   // the skills become one for every agent). The server merges by the agents it knows, and they may
@@ -1606,34 +1612,89 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
     return command=>{pre.textContent=command;box.hidden=false;box.scrollIntoView({block:'nearest'});};
   }
   function skillSelect(agent,current){
-    // agent: list only the skills this agent has; null lists every skill with the agents that have it.
-    const box=make('div','rule-skill-control'),select=make('select'),other=make('input'),about=make('div','rule-field-hint');
-    let skills;
-    function populate(){
-      skills=list(rulesState.skills?.skills).filter(skill=>!agent||list(skill.agents).includes(agent));
-      select.replaceChildren();select.add(new Option('Без скилла',''));
-      const kinds=[['skills','Скиллы'],['system','Встроенные скиллы'],['plugins','Скиллы плагинов']],kindOf=skill=>kinds.some(([kind])=>kind===skill.kind)?skill.kind:'skills';
-      for(const [kind,label] of kinds){const members=skills.filter(skill=>kindOf(skill)===kind);if(!members.length)continue;const group=make('optgroup');group.label=label;
-        for(const skill of members){const agents=agent?'':agentList(list(skill.agents));group.append(new Option(skill.name+(agents?' · '+agents:''),skill.name));}select.append(group);}
-      select.add(new Option('Другой скилл — ввести имя…','__other__'));
+    const box=make('div','rule-skill-control'),input=make('input'),options=make('div','skill-options');
+    const manual=make('input'),hint=make('div','rule-field-hint'),none='Без скилла',custom='Другой скилл — ввести имя…';
+    options.id='skill-options-'+(++ruleFieldCount);options.hidden=true;options.setAttribute('role','listbox');
+    input.type='text';input.autocomplete='off';input.spellcheck=false;input.placeholder='Поиск по названию скилла';
+    input.setAttribute('role','combobox');input.setAttribute('aria-autocomplete','list');input.setAttribute('aria-controls',options.id);
+    input.setAttribute('aria-label','Выбор скилла'+(agent?' для '+agentName(agent):''));
+    manual.type='text';manual.placeholder='Например, plugin:skill-name';manual.maxLength=100;manual.spellcheck=false;
+    manual.setAttribute('aria-label','Имя скилла'+(agent?' для '+agentName(agent):''));
+    let skills=[],selected='',manualMode=false,query='',active=0,rows=[];
+    const value=()=>manualMode?manual.value.trim():selected;
+    const label=()=>manualMode?custom:selected||none;
+    const notify=typing=>box.dispatchEvent(new CustomEvent('skillchange',{bubbles:true,detail:{typing}}));
+    function describe(){
+      manual.hidden=!manualMode;
+      const item=rulesState.skillMap.get(selected);
+      hint.textContent=manualMode?'Введите имя так, как его называет агент.':item?cut(item.description||'',280):
+        rulesState.skillsLoading?'Загружаем установленные скиллы…':'Введите часть названия для поиска.';
+      if(rulesState.skills?.truncated)hint.textContent+=' Поиск по загруженной части каталога.';
     }
-    populate();
-    other.type='text';other.maxLength=100;other.placeholder='Например, plugin:skill-name';other.autocomplete='off';other.spellcheck=false;other.setAttribute('aria-label','Имя скилла'+(agent?' для '+agentName(agent):''));
-    const describe=()=>{const value=select.value,skill=rulesState.skillMap.get(value);other.hidden=value!=='__other__';
-      about.textContent=value==='__other__'?'Имя так, как его называет агент. Карта не проверяет, что такой скилл установлен.':skill?cut(skill.description||'Описание в SKILL.md не указано.',280):rulesState.skillsLoading?'Загружаем установленные скиллы…':
-        !skills.length?(rulesState.skills?.truncated?'В показанной части каталога подходящих скиллов нет. Имя можно ввести вручную.':'Установленные скиллы не найдены. Имя можно ввести вручную.'):(agent?'Скиллы, которые видит '+agentName(agent)+'.':'Скиллы агентов на этом компьютере ('+agentList(knownAgentIds())+'): свои, встроенные и из плагинов.')+(rulesState.skills?.truncated?' Показана часть каталога.':'');};
-    const set=name=>{name=name||'';if(name&&!skills.some(skill=>skill.name===name)){select.value='__other__';other.value=name;}else{select.value=name;other.value='';}describe();};
-    // typing: the name is still being written, so nothing may react to a prefix of it.
-    const changed=typing=>box.dispatchEvent(new CustomEvent('skillchange',{bubbles:true,detail:{typing}}));
-    select.addEventListener('change',()=>{describe();changed(false);if(select.value==='__other__')other.focus();});
-    other.addEventListener('input',()=>changed(true));other.addEventListener('change',()=>changed(false));set(current);box.append(select,other,about);
+    function close(){
+      options.hidden=true;input.setAttribute('aria-expanded','false');input.removeAttribute('aria-activedescendant');
+      query='';input.value=label();
+    }
+    function highlight(index){
+      active=Math.min(Math.max(-1,index),rows.length-1);
+      input.removeAttribute('aria-activedescendant');
+      [...options.querySelectorAll('[role=option]')].forEach((el,i)=>{
+        el.setAttribute('aria-selected',String(i===active));
+        if(i===active){input.setAttribute('aria-activedescendant',el.id);el.scrollIntoView({block:'nearest'});}
+      });
+    }
+    function render(opening=false){
+      const term=query.trim().toLowerCase();
+      const rank=name=>{const parts=name.toLowerCase().split(':');return name.toLowerCase()===term?0:
+        parts.includes(term)?1:parts.some(part=>part.startsWith(term))?2:3;};
+      const kinds={skills:'Скиллы',system:'Встроенные скиллы',plugins:'Скиллы плагинов'};
+      const matches=skills.filter(skill=>skill.name.toLowerCase().includes(term));
+      if(term)matches.sort((a,b)=>rank(a.name)-rank(b.name));
+      else matches.sort((a,b)=>Object.keys(kinds).indexOf(a.kind)-Object.keys(kinds).indexOf(b.kind));
+      rows=matches.map(skill=>({name:skill.name,kind:skill.kind,label:skill.name+(agent?'':' · '+agentList(list(skill.agents)))}));
+      const empty={name:'',label:none};if(term)rows.push(empty);else rows.unshift(empty);
+      rows.push({manual:true,label:custom});options.replaceChildren();
+      if(term&&!matches.length)options.append(make('div','rule-field-hint','Совпадений нет'));
+      rows.forEach((row,index)=>{
+        if(!term&&row.kind&&rows[index-1]?.kind!==row.kind)options.append(make('div','rule-field-hint',kinds[row.kind]||kinds.skills));
+        const el=make('div','skill-option',row.label);el.id=options.id+'-'+index;el.setAttribute('role','option');
+        el.addEventListener('pointerdown',event=>event.preventDefault());el.addEventListener('click',()=>choose(index));options.append(el);
+      });
+      if(opening)active=rows.findIndex(row=>manualMode?row.manual:row.name===selected);
+      if(term&&!matches.length)active=-1;
+      highlight(active);
+    }
+    function open(){
+      if(!options.hidden)return;
+      input.value=query='';active=0;options.hidden=false;input.setAttribute('aria-expanded','true');render(true);
+    }
+    function choose(index){
+      const row=rows[index];manualMode=Boolean(row.manual);selected=row.name||'';
+      if(!manualMode)manual.value='';close();describe();notify(false);
+      if(manualMode)manual.focus();
+    }
+    input.addEventListener('focus',open);input.addEventListener('click',open);
+    input.addEventListener('blur',close);
+    input.addEventListener('input',event=>{event.stopPropagation();options.hidden=false;input.setAttribute('aria-expanded','true');query=input.value;active=0;render();});
+    input.addEventListener('keydown',event=>{
+      if(event.key==='Escape'&&!options.hidden){event.preventDefault();event.stopPropagation();close();}
+      else if(event.key==='ArrowDown'||event.key==='ArrowUp'){
+        event.preventDefault();const wasOpen=!options.hidden;open();if(wasOpen)highlight(active+(event.key==='ArrowDown'?1:-1));
+      }else if(event.key==='Enter'){event.preventDefault();if(options.hidden)open();else if(active>=0)choose(active);}
+    });
+    manual.addEventListener('input',()=>notify(true));manual.addEventListener('change',()=>notify(false));
+    box.append(input,options,manual,hint);
+    function set(name){
+      selected=name||'';manualMode=Boolean(selected&&!skills.some(skill=>skill.name===selected));
+      manual.value=manualMode?selected:'';close();describe();
+    }
     function refresh(){
-      const selected=select.value;populate();
-      // The user may be halfway through a manual name. Preserve the field, its value and its caret.
-      if(selected==='__other__'){select.value=selected;describe();}
-      else set(selected);
+      skills=list(rulesState.skills?.skills).filter(skill=>!agent||list(skill.agents).includes(agent));
+      if(!manualMode&&selected&&!skills.some(skill=>skill.name===selected)){manualMode=true;manual.value=selected;}
+      if(options.hidden)input.value=label();else render();describe();
     }
-    return {element:box,select,set,refresh,value:()=>select.value==='__other__'?other.value.trim():select.value};
+    refresh();set(current);
+    return {element:box,select:input,set,refresh,value};
   }
   function ruleSkillPicker(rule){
     // One skill for every agent when they share it; otherwise a list per agent, and the skill of the
@@ -1737,7 +1798,13 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
     }
     const idInput=make('input');idInput.type='text';idInput.maxLength=100;idInput.spellcheck=false;idInput.autocomplete='off';idInput.placeholder='branch-naming';
     const idField=ruleField('ID правила',idInput,'Латиница, цифры, «.», «_», «:» или «-». По ID правило потом меняют и удаляют.');idInput.addEventListener('input',()=>{idTouched=true;});
-    if(rule)body.append(skillField,textField,checkRow,scopeField);else body.append(templateRow,situationField,namingRow,skillField,textField,checkRow,scopeField,idField);
+    const titleInput=make('input');titleInput.type='text';titleInput.maxLength=120;titleInput.value=rule?.title||'';titleInput.placeholder='Например, Формат коммитов';
+    const titleField=ruleField('Название',titleInput,'По названию можно обратиться к правилу в чате.');
+    if(rule){
+      const copy=toolButton('Скопировать ID',async()=>{try{await navigator.clipboard.writeText(rule.id);copy.textContent='ID скопирован';}
+        catch{copy.textContent=rule.id;}},'small');titleField.append(copy);
+    }
+    if(rule)body.append(titleField,skillField,textField,checkRow,scopeField);else body.append(titleField,templateRow,situationField,namingRow,skillField,textField,checkRow,scopeField,idField);
     const problem=ruleProblem(body),showCommand=ruleCommandBox(body),cancel=toolButton('Отмена',()=>dialog.close()),submit=make('button','primary');submit.type='submit';foot.append(cancel,submit);
     const submitLabel=()=>{submit.textContent=rulesState.editing?(rule?'Сохранить':'Добавить правило'):'Показать команду';};
     function templateText(){
@@ -1766,10 +1833,10 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
       if(!rule&&template==='skill'&&!ruleHasSkill(setting))return 'Выберите скилл.';
       const check=branchCheckFromForm(checkKind.value,checkInput.value);
       if(typeof check==='string')return check;
-      if(rule)return ruleUpdate(opened,rule,value,setting,check,baseCheck)||'Изменений нет.';
+      if(rule)return ruleUpdate(opened,rule,value,setting,check,baseCheck,titleInput.value.trim())||'Изменений нет.';
       const id=idInput.value.trim();if(!RULE_NAME.test(id))return 'ID: 1–100 символов — латиница, цифры, «.», «_», «:» или «-», начиная с буквы или цифры.';
       if(ruleList().some(item=>item.id===id))return 'Правило с ID «'+id+'» уже есть.';const scope=scopeValue();if(!scope)return 'Выберите проект.';
-      const add={action:'add',id,scope:scope.scope,text:value};if(scope.project)add.project=scope.project;if(setting.skill)add.skill=setting.skill;if(setting.skills)add.skills=setting.skills;if(check)add.check=check;return add;
+      const add={action:'add',id,scope:scope.scope,text:value};if(titleInput.value.trim())add.title=titleInput.value.trim();if(scope.project)add.project=scope.project;if(setting.skill)add.skill=setting.skill;if(setting.skills)add.skills=setting.skills;if(check)add.check=check;return add;
     }
     text.addEventListener('input',()=>{textTouched=text.value!=='';if(!rule&&!idTouched&&template==='text')idInput.value=suggestedId();updateCounter();});
     for(const input of [situation,format,example])input.addEventListener('input',compose);target.addEventListener('change',compose);skill.element.addEventListener('skillchange',compose);
@@ -1786,7 +1853,7 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
           if(!fresh)return 'Правило удалили, пока форма была открыта. Скопируйте текст, закройте форму и добавьте правило заново.';
           if(fresh.updated_at===rule.updated_at)return '';
           const target=ruleTargetProblem(opened,fresh);if(target){rule=fresh;return target;}
-          const differs=[],skillsDiffer=!sameRuleSkills(fresh,rule),mine=!sameRuleSkills(skill.value(),opened);if(fresh.text!==rule.text)differs.push('другой текст: «'+cut(fresh.text,240)+'»');if(skillsDiffer)differs.push('другие скиллы');
+          const differs=[],skillsDiffer=!sameRuleSkills(fresh,rule),mine=!sameRuleSkills(skill.value(),opened);if(fresh.title!==rule.title)differs.push('название «'+(fresh.title||fresh.id)+'»');if(fresh.text!==rule.text)differs.push('другой текст: «'+cut(fresh.text,240)+'»');if(skillsDiffer)differs.push('другие скиллы');
           if(!sameBranchCheck(fresh.check,baseCheck)){
             differs.push('проверка «'+branchCheckLabel(fresh.check)+'»');
             if(checkKind.value===branchCheckKind(baseCheck)&&(!checkKind.value||checkInput.value===branchCheckValue(baseCheck)))setCheck(fresh.check);
@@ -1825,7 +1892,7 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
   function ruleMatches(rule){
     const query=normalized(rulesState.query);if(!query)return true;
     const shown=ruleSkillSetting(rule,true);
-    const fields=[rule.id,rule.text,branchCheckValue(rule.check),rule.skill,...Object.values(rule.skills||{}),shown.skill,...Object.values(shown.skills||{}),
+    const fields=[rule.id,rule.title,rule.text,branchCheckValue(rule.check),rule.skill,...Object.values(rule.skills||{}),shown.skill,...Object.values(shown.skills||{}),
       rule.source,rule.project_id&&ruleProjectName(rule.project_id)].map(normalized);
     return query.split(/\s+/).filter(Boolean).every(word=>fields.some(field=>field.includes(word)));
   }
@@ -1852,6 +1919,7 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
   }
   function renderRuleCard(rule){
     const card=make('article','rule-card'),top=make('div','rule-card-top'),title=make('div','rule-title');card.dataset.rule=rule.id;
+    if(rule.title)title.append(make('strong','',rule.title));
     title.append(make('code','rule-id',rule.id),make('span','rule-scope',ruleScopeText(rule)));top.append(ruleMark(ruleHasSkill(rule)?'skill':'rule'),title);card.append(top);
     const text=make('p','rule-text',rule.text);card.append(text);
     if(ruleLength(rule.text)>360||String(rule.text).split('\n').length>6){text.classList.add('clamped');const more=toolButton('Показать полностью',()=>{const folded=text.classList.toggle('clamped');more.textContent=folded?'Показать полностью':'Свернуть';more.setAttribute('aria-expanded',String(!folded));},'rule-more');more.setAttribute('aria-expanded','false');card.append(more);}
@@ -1860,7 +1928,7 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
     const bottom=make('div','rule-card-bottom'),meta=make('div','rule-meta'),actions=make('div','rule-actions');meta.append(make('span','','Изменено '+dateText(rule.updated_at)));
     const author=changedBy(rule.changed_by,rule.changed_by_agent);if(author){const who=make('span','','Кем: '+author);who.title=rule.changed_by;meta.append(who);}
     if(rule.source){const source=make('span','','Источник: '+cut(rule.source,70));source.title=rule.source;meta.append(source);}
-    const edit=keyed(toolButton('Изменить',()=>openRuleEditor({rule}),'small'),'rule-edit:'+rule.id),remove=keyed(toolButton('Удалить',()=>openRuleRemoval(rule),'small danger'),'rule-remove:'+rule.id);edit.setAttribute('aria-label','Изменить правило '+rule.id);remove.setAttribute('aria-label','Удалить правило '+rule.id);
+    const edit=keyed(toolButton('Изменить',()=>openRuleEditor({rule}),'small'),'rule-edit:'+rule.id),remove=keyed(toolButton('Удалить',()=>openRuleRemoval(rule),'small danger'),'rule-remove:'+rule.id);edit.setAttribute('aria-label','Изменить правило '+(rule.title||rule.id));remove.setAttribute('aria-label','Удалить правило '+(rule.title||rule.id));
     actions.append(edit,remove);bottom.append(meta,actions);card.append(bottom);return card;
   }
   function renderRuleMode(root,saved='Изменения сразу сохраняются в памяти workspace. Агенты получат их при следующей загрузке правил: в новом чате, после сжатия контекста или при смене проекта.'){
@@ -2123,7 +2191,7 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
     else if(!rules.length)box.append(make('div','agent-muted','Правила пока не называют скилл для этого агента.'));
     else for(const item of rules.slice(0,12)){
       const row=toolButton('',()=>{setMode('rules');$('search').value=item.rule.id;rulesState.query=item.rule.id;renderRules();},'agent-rule'),skill=make('span',item.missing?'agent-warn':'',item.skill+(item.missing?' · у агента такого нет':''));
-      row.append(make('code','',item.rule.id),skill);keyed(row,'agent-rule:'+item.rule.id);row.setAttribute('aria-label','Открыть правило '+item.rule.id);box.append(row);
+      row.append(make('span','',item.rule.title||item.rule.id),skill);keyed(row,'agent-rule:'+item.rule.id);row.setAttribute('aria-label','Открыть правило '+(item.rule.title||item.rule.id));box.append(row);
     }
     if(rules.length>12)box.append(make('div','agent-muted','И ещё '+(rules.length-12)+'. Все правила — на вкладке «Правила».'));
     return box;

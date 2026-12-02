@@ -204,6 +204,10 @@ class RulesTests(unittest.TestCase):
         self.assertEqual(full["text"], entry["summary"])
         self.command("alpha", *promote, full["updated_at"], ok=False)
         self.add("alpha", "style", "--global")
+        stale = self.command("alpha", *promote, full["updated_at"], "--review-token", full["review_token"], ok=False)
+        self.assertEqual(stale["code"], "conflict")
+        full, = self.command("alpha", "rules", "review-preferences")["candidates"]
+        promote = (*promote[:-1], "--review-token", full["review_token"], "--expected-updated-at")
         self.assertEqual(self.command("alpha", *promote, full["updated_at"], "--text", "Short names.", ok=False)["code"],
                          "exists")
         self.assertEqual(self.command("alpha", "rules", "review-preferences")["candidates"], [full])
@@ -251,6 +255,75 @@ class RulesTests(unittest.TestCase):
         self.assertIn(rule["id"], replaced["error"])
         self.assertEqual(self.command("alpha", "rules", "review-preferences")["candidates"], [])
 
+    def test_coverage_refinement_and_titles_across_reviews(self):
+        for identifier, text in (("subject", "One English line with a ticket."), ("ticket", "Start with the ticket."),
+                                 ("prefix", "Omit agent prefixes.")):
+            self.add("alpha", identifier, "--global", text=text)
+        self.add("alpha", "foreign", "--project", "tools", text="Measure every change.")
+        cards = {"commits": "One English line.", "branch": "Use a ticket and omit agent prefixes.",
+                 "measure": "Measure every change."}
+        for key, summary in cards.items():
+            self.command("alpha", "entry", "put", "--json", "-", stdin=json.dumps(
+                {"id": "preference:" + key, "title": key, "kind": "note", "summary": summary}))
+        review = ("rules", "review-preferences")
+        page = self.command("alpha", *review)
+        self.assertEqual({rule["id"] for rule in page["comparison_rules"]}, {"subject", "ticket", "prefix"})
+        def decision(key):
+            row = next(item for item in self.command("alpha", *review)["candidates"]
+                       if item["entry_id"] == "preference:" + key)
+            return ("rules", "promote", row["entry_id"], "--global", "--expected-updated-at", row["updated_at"],
+                    "--review-token", row["review_token"])
+        commits, branch, measure = (decision(key) for key in cards)
+        for args, ids in ((commits, ["subject"]), (branch, ["ticket", "prefix"])):
+            opts = [word for key in ids for word in ("--covered-by", key)]
+            self.assertEqual(self.command("alpha", *args, *opts)["status"], "covered")
+            self.assertEqual(self.command("alpha", *args, *opts)["status"], "already_reviewed")
+        self.command("alpha", *measure, "--covered-by", "foreign", ok=False)
+        added = self.command("alpha", *measure)["rule"]
+        self.assertEqual(len(self.command("alpha", "rules", "list", "--global")["rules"]), 4)
+        self.assertEqual(self.command("alpha", *review)["candidates"], [])
+        renamed = self.command("alpha", "rules", "update", added["id"], "--expected-updated-at", added["updated_at"],
+                               "--title", "Замеры")["rule"]
+        self.assertEqual(renamed["title"], "Замеры")
+        self.assertEqual(self.command("alpha", *measure)["status"], "already_promoted")
+        rule = next(r for r in page["comparison_rules"] if r["id"] == "subject")
+        renamed = self.command("alpha", "rules", "update", "subject", "--expected-updated-at", rule["updated_at"],
+                               "--title", "Коммиты")["rule"]
+        self.assertEqual(self.command("alpha", *review)["candidates"], [])
+        self.command("alpha", "rules", "update", "subject", "--expected-updated-at", renamed["updated_at"],
+                     "--text", "Use English.")
+        candidate, = self.command("alpha", *review)["candidates"]
+        self.assertEqual(candidate["entry_id"], "preference:commits")
+        self.assertEqual(self.command("alpha", *commits, "--covered-by", "subject", ok=False)["code"], "conflict")
+        args = (*decision("commits"), "--update-rule", "subject", "--text", "Use one English line.")
+        refined = self.command("alpha", *args)["rule"]
+        self.assertEqual((refined["id"], refined["text"], refined["title"]), ("subject", "Use one English line.", "Коммиты"))
+        self.assertEqual(self.command("alpha", *args)["status"], "already_reviewed")
+        self.assertEqual(self.command("alpha", *review)["candidates"], [])
+
+    def test_exact_match_stale_review_and_human_title(self):
+        entry = {"id": "preference:key", "kind": "note", "title": "Keys", "summary": "Use a ticket."}
+        self.command("alpha", "entry", "put", "--json", "-", stdin=json.dumps(entry))
+        review = ("rules", "review-preferences")
+        original, = self.command("alpha", *review)["candidates"]
+        self.add("alpha", "existing", "--global", "--title", "Ключ задачи", text=entry["summary"])
+        args = ("rules", "promote", entry["id"], "--global", "--expected-updated-at", original["updated_at"])
+        self.assertEqual(self.command("alpha", *args, "--review-token", original["review_token"], ok=False)["code"], "conflict")
+        page = self.command("alpha", *review)
+        row, = page["candidates"]
+        self.assertEqual(row["exact_matches"], ["existing"])
+        self.assertEqual(page["comparison_rules"][0]["title"], "Ключ задачи")
+        conflict = self.command("alpha", *args, "--review-token", row["review_token"], ok=False)
+        self.assertIn("--covered-by existing", conflict["error"])
+        decision = (*args, "--review-token", row["review_token"], "--covered-by", "existing")
+        self.command("alpha", *decision)
+        rule, = self.command("alpha", "rules", "show")["rules"]
+        self.command("alpha", "rules", "remove", rule["id"], "--expected-updated-at", rule["updated_at"])
+        self.add("alpha", rule["id"], "--global", text=entry["summary"])
+        reopened, = self.command("alpha", *review)["candidates"]
+        self.assertNotEqual(reopened["review_token"], row["review_token"])
+        self.assertEqual(self.command("alpha", *decision, ok=False)["code"], "conflict")
+
     def test_review_groups_scopes_and_continues_after_a_decided_entry(self):
         projects = ["project-" + str(i) for i in range(100)]
         with closing(sqlite3.connect(self.configs["alpha"].parent / "memory.sqlite3")) as conn, conn:
@@ -281,11 +354,13 @@ class RulesTests(unittest.TestCase):
         put = ("entry", "put", "--json", "-")
         for changed in ("entry", "rule"):
             with self.subTest(changed=changed):
-                entry = dict(initial, id=initial["id"] + "-" + changed)
+                entry = dict(initial, id=initial["id"] + "-" + changed, summary="Use A for " + changed + ".")
                 self.command("alpha", *put, stdin=json.dumps(entry))
                 version = self.command("alpha", "entry", "get", entry["id"])["updated_at"]
                 promote = ("rules", "promote", entry["id"], "--global", "--expected-updated-at")
-                original = self.command("alpha", *promote, version)["rule"]
+                page = self.command("alpha", "rules", "review-preferences")
+                candidate = next(item for item in page["candidates"] if item["entry_id"] == entry["id"])
+                original = self.command("alpha", *promote, version, "--review-token", candidate["review_token"])["rule"]
                 self.assertEqual(self.command("alpha", *promote, version)["status"], "already_promoted")
                 if changed == "entry":
                     self.command("alpha", *put, stdin=json.dumps(dict(entry, expected_updated_at=version, summary="Use B.")))
@@ -296,7 +371,7 @@ class RulesTests(unittest.TestCase):
                                  original["updated_at"], "--text", "Use B.")
                 self.assertEqual(self.command("alpha", *promote, version, ok=False)["code"], "conflict")
                 current = next(r for r in self.command("alpha", "rules", "list")["rules"] if r["id"] == original["id"])
-                self.assertEqual(current["text"], "Use A." if changed == "entry" else "Use B.")
+                self.assertEqual(current["text"], entry["summary"] if changed == "entry" else "Use B.")
 
     def test_invalid_rules_are_rejected_without_writes(self):
         for argv in (["rules", "add", "a", "--project", "missing", "--text", "x"],
