@@ -816,6 +816,9 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
 
         def punisher_report(self, query):
             nonlocal last_punisher_report, punisher_error, punisher_finished, punisher_next
+            expected_store = self.headers.get("X-Richi-Punisher-Store")
+            if expected_store is not None and expected_store != punisher_store_key:
+                return self.send_data(409, {"error": "The map now serves a different store", "code": "store_changed"})
             if query not in ("", "refresh=1", "cached=1"):
                 return self.send_data(400, {"error": "Unknown Punisher option"})
             requested = time.monotonic()

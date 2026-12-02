@@ -121,7 +121,8 @@ class MapConfigTests(unittest.TestCase):
                     self.assertEqual(graph_response.status, 200, graph)
                     self.assertEqual([node["id"] for node in graph["nodes"]], ["project:demo"])
                     def audit(query=""):
-                        connection.request("GET", "/api/punisher" + query)
+                        connection.request("GET", "/api/punisher" + query,
+                                           headers={"X-Richi-Punisher-Store": health["punisher_store_key"]})
                         response = connection.getresponse()
                         data = json.loads(response.read())
                         self.assertEqual(response.status, 200, data)
@@ -163,12 +164,28 @@ class PunisherCacheTests(unittest.TestCase):
     def setUp(self):
         self.handler = serve.handler_for("/synthetic-punisher-cache.sqlite3", store=[], runtime=mock.Mock())
 
-    def request(self, query=""):
+    def request(self, query="", headers=None, expected_status=200):
         page = object.__new__(self.handler)
+        page.headers = headers or {}
         page.send_data = lambda status, data: (status, data)
         status, data = page.punisher_report(query)
-        self.assertEqual(status, 200, data)
+        self.assertEqual(status, expected_status, data)
         return data
+
+    def test_tab_from_previous_store_cannot_start_or_read_a_scan(self):
+        previous_handler = serve.handler_for("/synthetic-previous.sqlite3", store=[], runtime=mock.Mock())
+        page = object.__new__(previous_handler)
+        page.allowed_origin = lambda: True
+        page.path = "/api/health"
+        page.send_data = lambda status, data: data
+        previous_key = page.get()["punisher_store_key"]
+        with mock.patch.object(serve, "_run_report") as worker:
+            for query in ("", "refresh=1", "cached=1"):
+                with self.subTest(query=query):
+                    data = self.request(query, {"X-Richi-Punisher-Store": previous_key}, expected_status=409)
+                    self.assertEqual(data["code"], "store_changed")
+                    self.assertNotIn("report", data)
+            worker.assert_not_called()
 
     def test_waiting_refresh_shares_failed_attempt_and_later_manual_retry_recovers(self):
         started, queued = threading.Event(), threading.Event()

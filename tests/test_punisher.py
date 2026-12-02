@@ -658,6 +658,44 @@ class PunisherWorkspaceTests(unittest.TestCase):
 
 @unittest.skipUnless(shutil.which("node"), "Node.js is needed for map notification checks")
 class PunisherNotificationTests(unittest.TestCase):
+    def test_returning_to_settings_reads_latest_and_failed_restart_retains_findings(self):
+        page = (Path(punisher.__file__).parent / "map.html").read_text(encoding="utf-8")
+        behavior = page[page.index("  function reconnectPunisher("):page.index("  const reportGroup=")]
+        script = """
+          const assert = require('node:assert/strict');
+          const scope = {database:'db',workspace:'w'}, storeKey='a'.repeat(64);
+          const old={actionable:1}, fresh={actionable:2};
+          let audit={...scope,storeKey,report:old}, auditTimer, mapStoreChanged=false, acknowledge=0, reconnect=0;
+          const renderPunisher=()=>{}, schedulePunisher=()=>{}, inPunisher=()=>true;
+          const acknowledgeVisibleReport=()=>{acknowledge++;};
+          const location={reload(){reconnect++;}}, state={request:0}, modelDraft=false, $=()=>({open:false});
+          const storeRuleSecret=value=>assert.equal(value,'');
+          const requests=[], replies=[];
+          const readMapData=(path,headers)=>{
+            assert.deepEqual(headers,{'X-Richi-Punisher-Store':storeKey});
+            requests.push(path);
+            return replies.shift()();
+          };
+        """ + behavior + """
+          (async()=>{
+            replies.push(()=>({...scope,error:'failed',report:null,check_after_seconds:300}));
+            await runPunisher('refresh');
+            assert.equal(audit.report,old); assert.ok(audit.error);
+            let release;
+            replies.push(()=>new Promise(resolve=>{release=resolve;}),
+              ()=>({...scope,error:null,report:fresh,check_after_seconds:3400}));
+            const first=runPunisher('cached'); await runPunisher('cached');
+            release({...scope,error:null,report:old,check_after_seconds:3500});
+            await first; await new Promise(resolve=>setImmediate(resolve));
+            assert.equal(audit.report,fresh); assert.equal(acknowledge,2);
+            assert.deepEqual(requests,['/api/punisher?refresh=1','/api/punisher?cached=1','/api/punisher?cached=1']);
+            replies.push(()=>Promise.reject(Object.assign(new Error('store changed'),{status:409})));
+            await runPunisher('refresh');
+            assert.equal(reconnect,1); assert.equal(audit,null); assert.equal(requests.length,4);
+          })().catch(error=>{console.error(error);process.exitCode=1;});
+        """
+        subprocess.run([shutil.which("node"), "-e", script], check=True, timeout=10)
+
     def test_existing_opt_out_moves_to_host_cookie_and_new_choice_wins(self):
         page = (Path(punisher.__file__).parent / "map.html").read_text(encoding="utf-8")
         behavior = page[page.index("  function writeAutoCookie("):page.index("  function connectPunisher(")]

@@ -1060,8 +1060,21 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
   }
 
   async function loadWorkspace(){
+    if(mapStoreChanged)return;
     const controller=new AbortController();const timeout=setTimeout(()=>controller.abort(),5000);
-    try{const response=await fetch('/api/health',{cache:'no-store',signal:controller.signal});if(!response.ok)throw new Error('HTTP '+response.status);const health=await response.json();const name=typeof health.workspace==='string'&&health.workspace?health.workspace:'отдельная конфигурация';state.workspaceName=typeof health.workspace==='string'&&health.workspace?health.workspace:null;state.mapStore=list(health.store_arguments).filter(item=>typeof item==='string');if(state.mode==='rules')renderRules();$('workspace-name').textContent='Workspace: '+name;document.title='Карта знаний · '+name;connectPunisher(health);}
+    try{
+      const response=await fetch('/api/health',{cache:'no-store',signal:controller.signal});
+      if(!response.ok)throw new Error('HTTP '+response.status);
+      const health=await response.json();
+      if(mapStoreChanged)return;
+      if(audit&&(health.database!==audit.database||health.workspace!==audit.workspace))return reconnectPunisher();
+      state.workspaceName=typeof health.workspace==='string'&&health.workspace?health.workspace:null;
+      const name=state.workspaceName||'отдельная конфигурация';
+      state.mapStore=list(health.store_arguments).filter(item=>typeof item==='string');
+      if(state.mode==='rules')renderRules();
+      $('workspace-name').textContent='Workspace: '+name;document.title='Карта знаний · '+name;
+      connectPunisher(health);
+    }
     catch(_error){
       $('workspace-name').textContent='Workspace: недоступен';
       if(!audit){$('punisher-status').textContent='Не удалось определить пространство памяти.';clearTimeout(auditTimer);auditTimer=setTimeout(loadWorkspace,60000);}
@@ -1070,6 +1083,7 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
   }
 
   async function loadGraph(){
+    if(mapStoreChanged)return;
     projectSummaries.clear();
     // «Обновить» answers the note a save left (rulesState.outcome); the save's own reload keeps it.
     rulesState.outcome='';
@@ -1116,7 +1130,7 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
     exact_content_candidate:'Группы с идентичным текстом',shared_alias:'Общие псевдонимы',
     confirmed_edge_nonconfirmed_endpoint:'Подтверждённая связь с гипотезой или заменённым узлом'
   };
-  let audit=null,auditTimer;
+  let audit=null,auditTimer,mapStoreChanged=false;
   const inPunisher=()=>state.mode==='settings'&&location.hash==='#settings/punisher';
   function showSettingsSection(){
     const show=inPunisher();
@@ -1158,10 +1172,17 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
   }
   function connectPunisher(health){
     const key='richi.punisher.'+JSON.stringify([health.workspace,health.database])+'.';
-    if(audit?.key===key)return;
+    const storeKey=health.punisher_store_key;
+    if(audit?.key===key&&audit.storeKey===storeKey)return;
     clearTimeout(auditTimer);
-    const autoCookie=/^[a-f0-9]{64}$/.test(health.punisher_store_key)?'richi_punisher_'+health.punisher_store_key:null;
-    audit={key,autoCookie,database:health.database,workspace:health.workspace,enabled:true,
+    if(!/^[a-f0-9]{64}$/.test(storeKey)){
+      audit=null;
+      renderPunisher();
+      $('punisher-status').textContent='Для проверки обновите сервер карты до версии с поддержкой Punisher.';
+      return;
+    }
+    const autoCookie='richi_punisher_'+storeKey;
+    audit={key,storeKey,autoCookie,database:health.database,workspace:health.workspace,enabled:true,
       report:null,pending:false,next:0,error:'',errorSeen:false,readAfterRequest:false};
     audit.enabled=readAutoPreference();
     audit.seen=lastViewedReport();
@@ -1201,11 +1222,32 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
       $('punisher-notice-text').textContent=audit.error?message+'. Проверка недоступна.'+previous:message;
     }
   }
+  function reconnectPunisher(){
+    if(mapStoreChanged)return;
+    mapStoreChanged=true;
+    state.request++;
+    clearTimeout(auditTimer);
+    audit=null;
+    storeRuleSecret('');
+    renderPunisher();
+    // Every panel belongs to the old store. Leave open forms available to copy.
+    const dialog=$('rule-dialog');
+    if(!dialog.open&&!modelDraft){location.reload();return;}
+    // Keep the draft in this document without sending requests to the new store.
+    const offline=document.createElement('meta');
+    offline.httpEquiv='Content-Security-Policy';offline.content="connect-src 'none'";
+    document.head.append(offline);
+    if(dialog.open)dialog.addEventListener('close',()=>location.reload(),{once:true});
+    const banner=$('error-banner');
+    banner.replaceChildren('По этому адресу открыто другое пространство. Скопируйте нужные данные из формы. ',
+      toolButton('Перезагрузить карту',()=>location.reload()));
+    banner.hidden=false;
+  }
   async function runPunisher(mode){
     const current=audit;
     if(!current)return;
     if(current.pending){
-      if(mode==='cached'&&current.pending!=='cached')current.readAfterRequest=true;
+      if(mode==='cached')current.readAfterRequest=true;
       return;
     }
     if(mode==='auto'){
@@ -1217,20 +1259,19 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
     renderPunisher();
     try{
       const suffix=mode==='refresh'?'?refresh=1':mode==='cached'?'?cached=1':'';
-      const data=await readMapData('/api/punisher'+suffix);
+      const headers={'X-Richi-Punisher-Store':current.storeKey};
+      const data=await readMapData('/api/punisher'+suffix,headers);
       if(current!==audit)return;
-      if(data.database!==current.database||data.workspace!==current.workspace){
-        audit=null;
-        renderPunisher();
-        await loadWorkspace();
-        return;
-      }
-      current.report=data.report;
-      current.error=data.error?'Последняя попытка проверки не удалась. Можно повторить проверку.':'';
-      if(!current.error)current.errorSeen=false;
+      if(data.database!==current.database||data.workspace!==current.workspace)return reconnectPunisher();
+      // The server can restart on the same store between checks and lose its cache.
+      if(data.report)current.report=data.report;
+      if(data.error)current.error='Последняя попытка проверки не удалась. Можно повторить проверку.';
+      else if(data.report){current.error='';current.errorSeen=false;}
       current.next=Date.now()+data.check_after_seconds*1000;
       if(data.report&&!data.report.actionable)rememberPunisher();
-    }catch{
+    }catch(error){
+      if(current!==audit)return;
+      if(error.status===409)return reconnectPunisher();
       current.error='Не удалось получить новый отчёт. Можно повторить проверку.';
       current.next=Date.now()+60000;
     }finally{
@@ -1381,11 +1422,11 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
       job?.state==='done'?name+' обновлён.':job?.state==='failed'?name+'. Ошибка сборки: '+job.error:'';
     indexActions();
   }
-  async function readMapData(path){
+  async function readMapData(path,headers={[RULE_HEADER]:ruleSecret}){
     const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),25000);
     try{
-      const response=await fetch(path,{cache:'no-store',headers:{[RULE_HEADER]:ruleSecret},signal:controller.signal});
-      if(!response.ok)throw new Error('HTTP '+response.status);
+      const response=await fetch(path,{cache:'no-store',headers,signal:controller.signal});
+      if(!response.ok)throw Object.assign(new Error('HTTP '+response.status),{status:response.status});
       return await response.json();
     }finally{clearTimeout(timer);}
   }
