@@ -796,13 +796,15 @@ DETAILS = {
         copy's integrity. Without --output the copy goes to backups/ next to the
         database with a UTC timestamp; existing files are never overwritten, and a
         destination with leftover -wal, -shm or -journal files beside it is refused.
-        Captured Git artifacts in artifacts/git/ are not included: copy them
-        separately.""",
+        This copy contains SQLite only. To recover published files and referenced
+        Git snapshots, use richi artifact backup. Save the workspace config and
+        its independent registration in artifact-stores.json separately.
+        Preserve unreferenced Git snapshots in artifacts/git/ separately.""",
         examples=(("", "richi backup"), ("", "richi backup --output /path/to/memory-backup.sqlite3"),
                   ("Check the copy", "richi -w default --db '/path/to/memory-backup.sqlite3' check"),
                   ("Put a copy back at a cleared database path",
                    "richi --config '/path/to/config.json' --db '/path/to/memory-backup.sqlite3' backup --output '/path/to/memory.sqlite3'")),
-        see=("check", "migrate")),
+        see=("artifact backup", "artifact restore", "check", "migrate")),
     "storage": dict(about="""
         stats is read-only. optimize shows a plan; with --apply it makes a verified
         backup first and then maintains indexes for the whole workspace.""",

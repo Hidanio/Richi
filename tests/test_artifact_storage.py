@@ -1038,6 +1038,43 @@ with patch.object(target,method,stop):
             )
         self.assertTrue(orphan.exists())
 
+    def test_verify_requires_a_readable_inventory_even_without_published_files(self):
+        record, = artifact_workspace.registry().values()
+        root = artifact_workspace.store_root(record)
+        self.assertTrue(self.art("verify")["complete"])
+        orphan = artifact_objects.blob_path(root, "a" * 64)
+        orphan.parent.mkdir(parents=True)
+        orphan.write_bytes(b"orphan")
+        staging = root / "tmp"
+        staging.mkdir(exist_ok=True)
+        for directory in (root / "blobs", staging):
+            with self.subTest(directory=directory):
+                aside = directory.with_suffix(".saved")
+                directory.rename(aside)
+                try:
+                    # A regular file at the directory name is an I/O error, even as root.
+                    directory.touch()
+                    with self.assertRaises(artifact_workspace.ArtifactError) as exc:
+                        self.art("verify")
+                    self.assertEqual((exc.exception.code, exc.exception.details["complete"],
+                                      exc.exception.details["io_errors"]), ("io_error", False, 1))
+                finally:
+                    directory.unlink(missing_ok=True)
+                    aside.rename(directory)
+                self.assertEqual(self.art("verify")["orphan_count"], 1)
+
+        if os.geteuid() != 0:
+            blobs = root / "blobs"
+            mode = blobs.stat().st_mode & 0o777
+            try:
+                blobs.chmod(0)
+                with self.assertRaises(artifact_workspace.ArtifactError) as exc:
+                    self.art("verify")
+                self.assertEqual((exc.exception.code, exc.exception.details["complete"]), ("io_error", False))
+            finally:
+                blobs.chmod(mode)
+            self.assertEqual(self.art("verify")["orphan_count"], 1)
+
     def test_backup_snapshot_during_publication_and_physical_accounting(self):
         from richi import artifact_backup
 

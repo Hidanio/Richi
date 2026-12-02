@@ -132,6 +132,19 @@ class HelpOutputTests(IsolatedCase):
                 self.assertEqual(code, 0)
                 self.assertIn("\n\n  richi help %s\n" % name, stdout)
 
+    def test_backup_help_routes_to_file_recovery_in_both_guides(self):
+        code, page, _ = self.help(["help", "backup"])
+        self.assertEqual(code, 0)
+        self.assertIn("richi help artifact backup", page)
+        self.assertIn("artifact-stores.json", page)
+        guides = Path(__file__).resolve().parents[1] / "skills" / "richi" / "references"
+        for suffix in (".md", ".ru.md"):
+            with self.subTest(suffix=suffix):
+                text = (guides / ("CLI" + suffix)).read_text(encoding="utf-8")
+                section = text.split("richi backup --output", 1)[1].split('<a id=', 1)[0]
+                for term in ("richi artifact backup --output", "artifact-stores.json", "ARTIFACTS" + suffix):
+                    self.assertIn(term, section)
+
     def test_pages_have_examples_links_and_readable_usage(self):
         code, stdout, _ = self.help(["help", "recall"])
         self.assertEqual(code, 0)

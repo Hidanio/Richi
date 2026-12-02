@@ -1,6 +1,6 @@
 """Command boundary for the local artifact store."""
 
-from contextlib import closing
+from contextlib import closing, contextmanager, ExitStack
 import errno
 from itertools import islice
 import json
@@ -231,6 +231,19 @@ def workspace_objects(db):
         after = page[-1][0]
 
 
+@contextmanager
+def inventory_entries(directory):
+    """Uncreated object and staging directories have an empty inventory."""
+    with ExitStack() as stack:
+        try:
+            fd = stack.enter_context(objects.directory_fd(directory))
+        except FileNotFoundError:
+            yield ()
+        else:
+            with os.scandir(fd) as entries:
+                yield entries
+
+
 def verify(catalog, args, rows, version=None):
     db = catalog.conn
     summary = dict(
@@ -275,25 +288,21 @@ def verify(catalog, args, rows, version=None):
 
     def inventory():
         base = catalog.root / "blobs" / "sha256"
-        if base.exists():
-            with objects.directory_fd(base) as fd, os.scandir(fd) as shards:
-                for shard in shards:
-                    with objects.directory_fd(base / shard.name) as shard_fd, os.scandir(shard_fd) as entries:
-                        for item in entries:
-                            name = item.name
-                            if (
-                                not db.execute(
-                                    "SELECT 1 FROM artifact_files WHERE sha256=?", (name,)
-                                ).fetchone()
-                                or name[:2] != shard.name
-                            ):
-                                report("orphan_count", name)
-                                summary["orphan_bytes"] += item.stat(follow_symlinks=False).st_size
-        temp = catalog.root / "tmp"
-        summary["staging_count"] = 0
-        if temp.is_dir():
-            with objects.directory_fd(temp) as fd, os.scandir(fd) as entries:
-                summary["staging_count"] = sum(1 for _ in entries)
+        with inventory_entries(base) as shards:
+            for shard in shards:
+                with objects.directory_fd(base / shard.name) as shard_fd, os.scandir(shard_fd) as entries:
+                    for item in entries:
+                        name = item.name
+                        if (
+                            not db.execute(
+                                "SELECT 1 FROM artifact_files WHERE sha256=?", (name,)
+                            ).fetchone()
+                            or name[:2] != shard.name
+                        ):
+                            report("orphan_count", name)
+                            summary["orphan_bytes"] += item.stat(follow_symlinks=False).st_size
+        with inventory_entries(catalog.root / "tmp") as entries:
+            summary["staging_count"] = sum(1 for _ in entries)
 
     if version is None:
         try:

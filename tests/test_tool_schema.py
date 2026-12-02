@@ -35,8 +35,11 @@ class ToolSchemaTests(unittest.TestCase):
             if version == 2:
                 legacy_sql = legacy_sql.replace(", 'tool'", "")
             memory.execute_script(self.conn, legacy_sql)
-        if version == 4:
+        if version >= 4:
             memory.execute_script(self.conn, (memory.BASE / "tracker_schema.sql").read_text())
+        if version >= 5:
+            memory.execute_script(self.conn, (memory.BASE / "board_schema.sql").read_text())
+            graph.index_tracker_sources(self.conn)
         self.conn.execute("PRAGMA user_version = " + str(version))
         with memory.transaction(self.conn):
             memory.project_put(self.conn, {"id": "demo", "name": "Demo"})
@@ -185,10 +188,7 @@ class ToolSchemaTests(unittest.TestCase):
             self.conn.execute("UPDATE graph_links SET kind='other'")
 
     def test_migration_keeps_positional_graph_consumers_working(self):
-        self.legacy(version=4)
-        memory.execute_script(self.conn, (memory.BASE / "board_schema.sql").read_text())
-        graph.index_tracker_sources(self.conn)
-        self.conn.execute("PRAGMA user_version=5")
+        self.legacy(version=5)
         self.conn.execute("CREATE VIEW named_links(a,b,c,d,e,f,g) AS SELECT * FROM graph_links")
         self.conn.execute("CREATE TABLE audit AS SELECT * FROM graph_links WHERE 0")
         self.conn.execute("""CREATE TRIGGER audit_project AFTER INSERT ON projects
@@ -203,6 +203,24 @@ class ToolSchemaTests(unittest.TestCase):
             self.assertEqual(list(map(tuple, self.conn.execute("SELECT * FROM named_links ORDER BY a"))), before)
             self.assertEqual(list(map(tuple, self.conn.execute("SELECT * FROM audit ORDER BY id"))), before)
             self.conn.execute("DELETE FROM audit")
+
+    @unittest.skipIf(sqlite3.sqlite_version_info < (3, 31), "SQLite lacks generated columns")
+    def test_migration_preserves_generated_columns_and_dependent_view_on_refusal(self):
+        self.legacy(version=5)
+        for storage in ("VIRTUAL", "STORED"):
+            self.conn.execute("ALTER TABLE entities ADD COLUMN title_" + storage +
+                              " TEXT GENERATED ALWAYS AS (lower(title)) " + storage)
+        self.put_entity()
+        self.conn.execute("CREATE VIEW folded AS SELECT title_virtual, title_stored FROM entities")
+
+        with self.assertRaisesRegex(memory.MemoryError, "entities columns"):
+            graph.migrate(self.conn, self.db, memory)
+        copy, = self.backups()
+        with closing(sqlite3.connect(str(copy))) as saved:
+            for database in (self.conn, saved):
+                self.assertEqual(database.execute("PRAGMA user_version").fetchone()[0], 5)
+                self.assertEqual(tuple(database.execute("SELECT * FROM folded").fetchone()),
+                                 ("lint demo", "lint demo"))
 
     def test_v1_upgrades_directly_to_current_schema_and_allows_tool(self):
         self.legacy(version=1)

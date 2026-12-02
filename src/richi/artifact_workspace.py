@@ -199,7 +199,7 @@ def check_registered_database(path, conn):
     if stored is None and 1 <= conn.execute("PRAGMA user_version").fetchone()[0] <= 5:
         # A pre-artifact migration backup can be put back at its original path.
         # The schema-4 artifact draft also predates schema 6, but has a catalog.
-        if not conn.execute("SELECT 1 FROM sqlite_master WHERE name COLLATE NOCASE "
+        if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name COLLATE NOCASE "
                             "IN ('artifact_catalog','artifact_versions') LIMIT 1").fetchone():
             return
     check_uuid(stored, record)

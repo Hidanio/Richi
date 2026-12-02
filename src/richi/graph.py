@@ -79,8 +79,11 @@ def _migrate_entities_v3(conn, api):
     SQLite's table-rebuild procedure, and checks every constraint before commit.
     Dependent tables keep referencing the name `entities` throughout the rebuild.
     """
-    columns = tuple(row[1] for row in conn.execute("PRAGMA table_info(entities)"))
-    if columns != ENTITY_FIELDS:
+    # table_info omits generated columns, which a canonical rebuild would discard.
+    columns = conn.execute("PRAGMA table_xinfo(entities)").fetchall()
+    if not columns:  # SQLite before table_xinfo also predates generated columns.
+        columns = conn.execute("PRAGMA table_info(entities)").fetchall()
+    if tuple(row[1] for row in columns) != ENTITY_FIELDS or any(len(row) > 6 and row[6] for row in columns):
         raise api.MemoryError("Existing entities columns do not match the migration contract")
     schema_objects = conn.execute("""
         SELECT sql FROM sqlite_master

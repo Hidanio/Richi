@@ -249,6 +249,16 @@ richi -w default --db '/путь с пробелами/memory-backup.sqlite3' ch
 
 Run the example with `--db` from a regular terminal. A bound agent chat rejects storage overrides. Without `--output`, a backup is saved in `backups/` with a UTC timestamp in its name. The SQLite backup API includes committed data from WAL and validates integrity. Existing files are not overwritten. To restore, first stop processes using the original database; the simplest safe option is to use the verified copy through `--db`. Do not copy only an active `memory.sqlite3` while ignoring `-wal` and `-shm`.
 
+For a workspace with published files, create a bundle:
+
+```sh
+richi artifact backup --output ./richi-bundle
+```
+
+The bundle includes the database, reachable file versions and referenced Git snapshots.
+Save the workspace config and its independent registration in `artifact-stores.json`
+separately. Restore both before running `richi artifact restore`. See [artifact recovery](ARTIFACTS.md).
+
 Git sources additionally use local repository objects and snapshots
 in `artifacts/git/` alongside the database. SQLite backup does not include these files; preserve them
 separately for a complete transfer of historical bytes. See [GIT.md](GIT.md).

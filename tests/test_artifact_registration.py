@@ -19,7 +19,7 @@ from unittest.mock import patch
 from urllib.request import urlopen
 
 from cli_environment import cli_environment, free_port, stop_test_map
-from richi import artifact_backup, artifact_workspace as workspace, memory
+from richi import artifact_backup, artifact_workspace as workspace, graph, memory
 from richi_launcher.config import resolve_settings
 
 
@@ -129,6 +129,21 @@ class ArtifactRegistrationTests(unittest.TestCase):
                 with self.assertRaises(workspace.ArtifactError) as refused:
                     self.run_cli("graph", "export")
                 self.assertEqual(refused.exception.code, "workspace_mismatch")
+
+    def test_restore_pre_artifact_backup_with_owner_triggers_named_like_tables(self):
+        self.legacy_store(self.db)
+        with closing(memory.connect(self.db)) as conn:
+            for schema in ("tracker_schema.sql", "board_schema.sql"):
+                memory.execute_script(conn, (memory.BASE / schema).read_text())
+            graph.index_tracker_sources(conn)
+            conn.execute("PRAGMA user_version=5")
+            for name in ("artifact_catalog", "Artifact_Versions"):
+                conn.execute("CREATE TRIGGER " + name + " AFTER INSERT ON projects BEGIN SELECT 1; END")
+        saved = self.run_cli("migrate")["backup"]
+        self.displace_database("upgraded")
+        self.run_cli("backup", "--output", self.db, db=saved)
+        self.assertEqual(self.run_cli("check")["schema_version"], 5)
+        self.assertEqual(self.run_cli("migrate")["status"], "migrated")
 
     def test_failed_migration_can_retry_after_restoring_its_verified_copy(self):
         for prior_state in ("new", "active", "pending"):
