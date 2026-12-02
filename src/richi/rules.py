@@ -234,8 +234,7 @@ def add_commands(commands, api):
                      help="How many of the latest changes to show, 1-%d (default: %%(default)s)" % MAX_LOG)
     clear = actions.add_parser("clear-log", help="Delete the recorded rule changes, all or those of one rule")
     clear.add_argument("--id", help="Only the changes of this rule")
-    from . import preference_review
-    preference_review.add_commands(actions)
+    return actions
 
 
 def writes(args):
@@ -273,9 +272,13 @@ def _shown(raw):
     return bytes(raw).decode("utf-8", "backslashreplace")
 
 
-def _text(value, api):
+def normalize_line_ends(value):
     # Line ends are not part of the user's wording: one form, which a page's text field keeps as it is.
-    value = api.string(value, "text").replace("\r\n", "\n").replace("\r", "\n")
+    return value.replace("\r\n", "\n").replace("\r", "\n")
+
+
+def _text(value, api):
+    value = normalize_line_ends(api.string(value, "text"))
     if not _storable(value):
         raise api.MemoryError("Rule text must not contain an unpaired surrogate character")
     if len(value) > MAX_TEXT:
@@ -760,10 +763,6 @@ def show(conn, api, workspace, project_id, agent=None, unmatched_path=None):
         agents=", ".join(item["id"] + ": " + item["name"] for item in known))
     result = {"view": "rules", "workspace": workspace, "project": project_id, "agent": agent, "rules": applicable,
               "note": NOTE.format(project=" and project " + project_id if project_id else "", skills=skill_note)}
-    from . import preference_review
-    review = preference_review.notice(conn, project_id)
-    if review:
-        result["preference_review"] = review
     if project_id is None:
         others = sorted({rule["project_id"] for rule in rules if rule["scope"] == "project"})
         if others:
@@ -993,36 +992,3 @@ def listing(conn, api, workspace=None, *, global_scope=False, project=None, fiel
               "agents": agents.describe(entries=settings.entries), "projects": projects,
               "characters": characters, "limit_characters": MAX_TOTAL}
     return _left_out(_settings_problem(result, settings), invalid, unsupported)
-
-
-def run(conn, args, api, workspace=None, checked_project=None, unmatched_path=None, request=None):
-    """Run a rules command; checked_project is the --project-path project ID.
-
-    request is the change of an add, update, remove or apply, read beforehand
-    with read_request: the caller locks the store for it, and no input may be
-    awaited under the lock. A change that is JSON null stays None and is refused.
-    """
-    if args.action in {"show", "check"}:
-        project_id = checked_project if args.project is None else args.project
-        if args.action == "show":
-            return show(conn, api, workspace, project_id, args.agent, unmatched_path)
-        return check_action(conn, api, workspace, project_id, args.kind, args.value, unmatched_path)
-    if args.action == "log":
-        return log(conn, args.id, args.entries)
-    if args.action == "clear-log":
-        return clear_log(conn, api, args.id)
-    if args.action == "list":
-        return listing(conn, api, workspace, global_scope=args.global_scope, project=args.project)
-    if args.action == "review-preferences":
-        from . import preference_review
-        if not 1 <= args.limit <= 10:
-            raise api.MemoryError("Review limit must be between 1 and 10 entries")
-        after = api.identifier(args.after, "--after") if args.after is not None else ""
-        page = preference_review.pending(conn, checked_project, all_projects=checked_project is None,
-                                         limit=args.limit, after=after)
-        return {"workspace": workspace, **page}
-    settings = agents.read_settings()
-    if args.action == "promote":
-        from . import preference_review
-        return preference_review.decide(conn, args, api, checked_project, current_author(entries=settings.entries), settings)
-    return change(conn, request, api, checked_project, current_author(entries=settings.entries), settings)

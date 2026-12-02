@@ -21,7 +21,7 @@ richi --compact-json --project-path /work/example rules show
 Run it after the chat is bound (and after `project check` for repository work),
 again after context compaction or restore, and when work moves to another
 project. `rules` holds every applicable rule in full: global ones first, then
-the project's, each with its `id`, scope, `text`, skills and `updated_at`. Where
+the project's, each with its `id`, optional `title`, scope, `text`, skills and `updated_at`. Where
 a rule came from and who changed it are in `rules list`. Without a project, `project_rules_not_shown` names projects whose
 rules were left out. If `--project-path` names a repository this workspace does
 not know, the global rules still come back and `project_path_problem` says why
@@ -135,6 +135,7 @@ are any, `invalid_rules`.
 
 ```sh
 richi --compact-json rules list --project example
+richi rules update branch-naming --title "Branch names" --expected-updated-at 2026-01-02T03:04:05.000000Z
 richi --compact-json rules update branch-naming \
   --expected-updated-at 2026-01-02T03:04:05.000000Z --text "Name branches EX-<number>_<topic>."
 richi --compact-json rules remove branch-naming \
@@ -143,9 +144,13 @@ richi --compact-json rules remove branch-naming \
 
 Pass the `updated_at` read from `show` or `list`. If the rule changed meanwhile,
 the command fails without writing: read it again and reconcile with the user's
-request. `update` changes the text, the skills, the source (an empty `--skill`
-or `--source` removes it) or several; `--skill` options replace all the rule's
-skills. To change a rule's scope, add the new rule and remove the old one.
+request. Find the rule the user means by title or wording. If several fit,
+show their titles, scopes and excerpts and ask which to edit. Use its stable ID
+for the change. `--title` accepts one printable line of up to 120 characters.
+An empty title clears it. An update can also change the text, branch check, skills
+and source. The supplied `--skill` options replace all skills, and an empty
+`--skill` or `--source` clears the corresponding field. To change a rule's scope,
+add the new rule and remove the old one.
 
 ## See what changed
 
@@ -190,7 +195,7 @@ richi --compact-json rules apply --json rule-change.json
 
 `rules apply` takes the same change as `add`, `update` and `remove` as one
 object: `action`, `id` and that action's fields. `add` has `scope` (`global`, or
-`project` with `project`), `text`, and optionally `skill`, `skills` and
+`project` with `project`), `text`, and optionally `title`, `check`, `skill`, `skills` and
 `source`; `update` has `expected_updated_at` and what changes; `remove` has
 `expected_updated_at`. `skill` is the skill for every agent and `skills` maps an
 agent ID to its own; an update that names either replaces both. `--json -` reads
@@ -200,7 +205,11 @@ rules about the user's explicit request apply.
 ## Rules in the map
 
 The map's **Rules** tab shows every rule of the workspace by scope, with its
-skills and size, and marks a skill an agent does not have. A page opened by
+titles, IDs, skills and size. Search by title, ID or wording. To pick an installed
+skill, type any part of its name. For example, `ops:che` ranks `ops:check` ahead
+of `acme-ops:check`. Use the arrows and Enter to choose, or Escape to close the
+list. After choosing a different skill, pressing Escape in the form asks before
+discarding the edit. The map also marks skills an agent lacks. A page opened by
 `richi map` adds, edits and removes rules: templates compose a skill rule
 ("when … use skill …") or a naming format. The skill field takes one skill for
 every agent; when an agent lacks the chosen skill, it switches to one list per
@@ -222,46 +231,65 @@ stored key identifies one row unambiguously.
 
 ## Preferences saved as entries
 
-After an update, inspect pending `preference:*` entries in the selected workspace.
-`rules show` includes a short `preference_review` for the applicable scope.
-Read the full review and comparison rules. Show what each decision would change before asking for confirmation.
+Run `rules review-preferences` in the selected workspace. `rules show` also
+previews pending entries for the current scope. To follow up on one, pass its
+exact ID with `--entry` and keep the same `--project-path` for repository work.
+The targeted review includes a dismissed scope when it is in view.
 
 ```sh
 richi rules review-preferences
 richi rules review-preferences --limit 3 --after preference:branch-naming
-richi --project-path /work/example rules review-preferences
-richi rules promote preference:branch-naming --project example --expected-updated-at 2026-01-02T03:04:05.000000Z --review-token TOKEN
+richi --project-path /work/example rules review-preferences --entry preference:branch-naming
 ```
 
-Use the entry's actual `updated_at`. Promotion records the original summary as
-the instruction and links the rule to the entry. The user can confirm revised
-wording with `--text`, another rule ID with `--rule-id`, or an explicit branch
-check with `--forbid-branch-prefix` or `--branch-format`. Unlinked entries offer
-`--global`. When several projects still need review, one copy of the entry
-lists their individual `scopes` and suggested rule IDs. Each scope has its own decision.
-Use `next_after` with `--after` to continue in the same workspace and project.
-If `text_truncated` or `title_truncated` is set, use `read_more` to read the original
-entry before confirming it. On an explicit decision to keep it
-as knowledge, pass `--dismiss`. Both decisions remove that suggestion from
-subsequent reviews. To promote a dismissed scope, read the entry again and obtain
-a new confirmation before adding `--reconsider-dismissed`. A repeated promotion
-reports a conflict if the original rule was removed or replaced. The original
-entry and its evidence stay available.
+For each scope, compare the entry with the global rules and that project's rules
+in `comparison_rules`. An unlinked entry has global scope. For an entry linked to
+several projects, use the matching item in `scopes`. Follow `next_after` with
+`--after` for more entries and `read_more` for truncated text or titles.
+`exact_matches` treats LF, CRLF and CR line breaks as equivalent, just as promotion
+does. Also compare meaning, skills and branch checks. Report
+`invalid_rules` or `unsupported_rules` when Richi cannot compare all instructions.
+Resolve the reported problem before recording a decision that relies on the comparison.
 
-## Review existing coverage and name rules
+Show the user which rules cover each requirement, what wording would be added,
+and any conflict. After explicit confirmation, copy the entry's `updated_at`
+and the chosen scope's `review_token` into the command. The examples below
+illustrate separate decisions.
 
-Compare the complete wording with comparison_rules before proposing a change. For each scope use global
-rules and the rules of that project. Name every rule needed for joint coverage. Explain partial overlap
-and any conflicting conditions, including skills and branch checks. Record only the decision confirmed
-by the user. Pass the review_token from that scope. A conflict requires another review. Coverage is
-reviewed again when the entry or a covering instruction changes. A title-only edit preserves coverage.
-
-Rules may have a human-readable title. Find a rule by title or wording among the applicable rules,
-disambiguate by scope and text, then use its stable ID and current updated_at. The map searches skills
-by any part of their name. Use arrows and Enter to select a result or Escape to cancel.
+| Confirmed decision | Options for `rules promote` |
+|---|---|
+| Existing rules cover the whole preference | Repeat `--covered-by ID` for each rule needed. |
+| A new rule is needed | The default wording is the entry summary. Give `--text` for approved alternative wording and `--rule-id` for a chosen ID. If rules already cover part, use `--text` for just the new condition and name every contributing rule with `--covered-by`. |
+| An existing rule needs a change | Pass `--update-rule ID` and its full approved replacement `--text`. The rule must be in the same scope. Name any additional contributing rules with `--covered-by`. |
+| Keep the entry as knowledge | Pass `--dismiss`. A token supplied for the first dismissal must still match the reviewed rules. |
 
 ```sh
-richi rules update branch-naming --title "Branch names" --expected-updated-at 2026-01-02T03:04:05.000000Z
-richi rules promote preference:branch-naming --global --expected-updated-at 2026-01-02T03:04:05.000000Z --review-token TOKEN --covered-by ticket-prefix --covered-by separator
-richi rules promote preference:commit-style --global --expected-updated-at 2026-01-02T03:04:05.000000Z --review-token TOKEN --update-rule commits --text "Start the subject with the issue key and a verb."
+richi rules promote preference:branch-naming --project example --expected-updated-at 2026-01-02T03:04:05.000000Z --review-token TOKEN --covered-by ticket-prefix --covered-by separator
+richi rules promote preference:branch-topic --project example --expected-updated-at 2026-01-02T03:04:05.000000Z --review-token TOKEN --covered-by ticket-prefix --text "Use lowercase for the branch topic."
+richi rules promote preference:experiments --project example --expected-updated-at 2026-01-02T03:04:05.000000Z --review-token TOKEN --update-rule branch-format --text "Start branch names with a ticket except for experiments." --clear-check --covered-by separator
+```
+
+Keep or replace a branch check with the confirmed wording. Pass `--branch-format`
+or `--forbid-branch-prefix` to set one. In a review, `--clear-check` removes a
+check only with `--update-rule`. When a decision links existing rules, Richi saves
+the coverage together with any approved creation or refinement. A change to the entry
+or the content of any covering rule returns the preference to the queue. Removal
+or replacement of a covering rule also reopens it. A title-only edit preserves coverage.
+If a refinement would duplicate another rule in the same scope, with the same
+wording, effective skills and branch check, Richi reports a conflict. Show the user
+both rules and confirm which instruction to retain before changing either one.
+For a standalone promotion, retrying after removal or replacement of the created
+rule reports a conflict.
+
+On conflict, reload the entry and scope, explain the current rules and get a new
+confirmation. The token checks both the applicable rules and the preference's
+previous decision in that scope. If someone undoes a refinement or removes a
+rule created for a missing condition, review the change before acting again.
+To reconsider a dismissal, get a fresh token with `--entry`, then add
+`--reconsider-dismissed` after the user
+confirms the new decision. The original entry and its sources remain available.
+
+```sh
+richi rules review-preferences --entry preference:branch-naming
+richi rules promote preference:branch-naming --global --expected-updated-at 2026-01-02T03:04:05.000000Z --review-token TOKEN --reconsider-dismissed
 ```

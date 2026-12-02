@@ -229,6 +229,33 @@ console.log(JSON.stringify([
         cleared = self.run_command(commands[2], VERSION=updated["updated_at"])["rule"]
         self.assertIsNone(cleared["check"])
 
+    def test_title_editor_accepts_120_unicode_characters_and_refuses_121(self):
+        database = self.root / "titles.sqlite3"
+        store = "richi --db " + shlex.quote(str(database))
+        self.run_command(store + " init")
+        original = self.run_command(store + " rules add naming --global --text Title")["rule"]
+        command = self.evaluate(r"""
+const fields=new Map(),make=()=>({value:'',events:{},append(){},insertBefore(){},focus(){},showModal(){},
+  add(){},setAttribute(){},addEventListener(key,fn){this.events[key]=fn;},querySelector(){return {};}}),
+  toolButton=make,Option=class {},panel={dialog:make(),form:make(),body:make(),foot:make()},
+  ruleField=(label,control)=>{fields.set(label,control);return make();},ruleScopeText=()=>'global',ruleDialog=()=>panel,
+  ruleSkillPicker=()=>({element:make(),value:()=>({skill:null,skills:null}),names:()=>[]}),
+  ruleTemplates={},namingTargets=[],skillSituations=[],ruleLength=value=>Array.from(value).length,
+  ruleList=()=>[],newerRuleCharacters=()=>0;
+const store=['--db',%s],ruleCommandFor=request=>ruleCommand(request,store);
+let problem,command;
+const ruleProblem=()=>value=>{problem=value;},ruleCommandBox=()=>value=>{command=value;};
+rulesState.editing=false;
+openRuleEditor({rule:{id:'naming',title:null,text:'Title',scope:'global',created_at:'v1',updated_at:'VERSION'}});
+const input=fields.get('Название'),valid='🚀'.repeat(120);
+assert.ok(input.maxLength>=valid.length);
+input.value=valid+'A';panel.form.events.submit({preventDefault(){}});
+assert.match(problem,/120/);assert.equal(command,undefined);
+input.value=valid;panel.form.events.submit({preventDefault(){}});
+assert.equal(problem,'');console.log(JSON.stringify(command));
+""" % json.dumps(str(database)), sections=(("  function openRuleEditor(", "  function openRuleRemoval("),))
+        self.assertEqual(self.run_command(command, VERSION=original["updated_at"])["rule"]["title"], "🚀" * 120)
+
     def test_a_composed_command_names_the_store_and_survives_a_shell(self):
         database = self.root / "my store" / "memory.sqlite3"
         database.parent.mkdir()
@@ -604,22 +631,34 @@ class Element {
   removeAttribute(key){delete this.attributes[key];}
   querySelectorAll(){return this.children.filter(el=>el.attributes.role==='option');}
   addEventListener(key,fn){this.events[key]=fn;}
-  scrollIntoView(){} dispatchEvent(){} focus(){}
+  scrollIntoView(){} focus(){}
+  dispatchEvent(event){if(event.type==='input'&&event.bubbles)committed.push(picker.value());}
 }
+const committed=[];
 let ruleFieldCount=0;
 const CustomEvent=class {},make=(tag,cls,label)=>Object.assign(new Element(),{textContent:label}),cut=x=>x;
 const agent='codex',catalog=names=>({skills:names.map(name=>({name,agents:[agent],description:name,kind:'skills'}))});
 setSkills(catalog([]),++agentSequence);rulesState.skillsLoading=true;
 const picker=skillSelect(agent,''),[search,options,input,hint]=picker.element.children;
 assert.match(hint.textContent,/Загружаем/);
-setSkills(catalog(['review','plugin:review']),++agentSequence);rulesState.skillsLoading=false;picker.refresh();
-search.events.focus();search.value='REVI';search.events.input({stopPropagation(){}});
+setSkills(catalog(['acme-ops:check','ops:check','review','plugin:review']),++agentSequence);rulesState.skillsLoading=false;picker.refresh();
+function searchFor(query){
+  search.events.click();search.value=query;
+  let stopped=false;search.events.input({stopPropagation(){stopped=true;}});assert.equal(stopped,true);
+}
+searchFor('REVI');
 assert.equal(picker.value(),'');
 assert.deepEqual(options.children.map(x=>x.textContent),['review','plugin:review','Без скилла','Другой скилл — ввести имя…']);
 const key=key=>search.events.keydown({key,preventDefault(){},stopPropagation(){}});
 key('ArrowDown');key('Enter');assert.equal(picker.value(),'plugin:review');assert.equal(options.hidden,true);
-search.events.click();search.value='none-found';search.events.input({stopPropagation(){}});
+assert.deepEqual(committed,['plugin:review']);
+searchFor('none-found');
 assert.equal(options.children[0].textContent,'Совпадений нет');key('Escape');assert.equal(picker.value(),'plugin:review');
+searchFor('plugin:review');key('Enter');
+assert.deepEqual(committed,['plugin:review']); // Filtering, cancelling and choosing the same value are clean.
+searchFor('OPS:CHE');
+assert.deepEqual(options.children.slice(0,2).map(row=>row.textContent),['ops:check','acme-ops:check']);
+key('Enter');assert.deepEqual(committed,['plugin:review','ops:check']);
 picker.set('review');assert.equal(picker.value(),'review');
 setSkills(catalog([]),++agentSequence);picker.refresh();assert.equal(input.value,'review');assert.equal(input.hidden,false);
 input.value=' pending ';setSkills(catalog(['pending']),++agentSequence);picker.refresh();

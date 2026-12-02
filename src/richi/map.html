@@ -1305,6 +1305,8 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
   // What the forms check before sending; the server checks again. tests/test_map_rules_ui.py holds
   // these against the Python validators, so the two cannot drift apart unnoticed.
   const RULE_NAME=/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,99}$/;
+  const RULE_TITLE_LIMIT=120;
+  const ruleTitleOk=value=>Array.from(value).length<=RULE_TITLE_LIMIT&&!/[\p{C}\p{Z}]/u.test(value.replace(/ /g,''));
   // u: characters are counted as Python counts them, and half of a surrogate pair is refused as there.
   const AGENT_ID=/^[a-z][a-z0-9-]{0,31}$/,AGENT_VARIABLE=/^[A-Za-z_][A-Za-z0-9_]{0,63}(=[^\x00-\x1f\x7f\ud800-\udfff]{1,100})?$/u;
   // As agents._one_line: at most limit characters as Python counts them, no control character, no
@@ -1645,8 +1647,12 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
     }
     function render(opening=false){
       const term=query.trim().toLowerCase();
-      const rank=name=>{const parts=name.toLowerCase().split(':');return name.toLowerCase()===term?0:
-        parts.includes(term)?1:parts.some(part=>part.startsWith(term))?2:3;};
+      const rank=name=>{
+        const full=name.toLowerCase(),parts=full.split(':');
+        if(full===term)return 0;
+        if(parts.includes(term))return 1;
+        return full.startsWith(term)||parts.some(part=>part.startsWith(term))?2:3;
+      };
       const kinds={skills:'Скиллы',system:'Встроенные скиллы',plugins:'Скиллы плагинов'};
       const matches=skills.filter(skill=>skill.name.toLowerCase().includes(term));
       if(term)matches.sort((a,b)=>rank(a.name)-rank(b.name));
@@ -1669,8 +1675,13 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
       input.value=query='';active=0;options.hidden=false;input.setAttribute('aria-expanded','true');render(true);
     }
     function choose(index){
-      const row=rows[index];manualMode=Boolean(row.manual);selected=row.name||'';
-      if(!manualMode)manual.value='';close();describe();notify(false);
+      const row=rows[index],previous=value();
+      manualMode=Boolean(row.manual);selected=row.name||'';
+      if(!manualMode)manual.value='';close();describe();
+      if(value()!==previous){
+        box.dispatchEvent(new Event('input',{bubbles:true}));
+        notify(false);
+      }
       if(manualMode)manual.focus();
     }
     input.addEventListener('focus',open);input.addEventListener('click',open);
@@ -1798,7 +1809,7 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
     }
     const idInput=make('input');idInput.type='text';idInput.maxLength=100;idInput.spellcheck=false;idInput.autocomplete='off';idInput.placeholder='branch-naming';
     const idField=ruleField('ID правила',idInput,'Латиница, цифры, «.», «_», «:» или «-». По ID правило потом меняют и удаляют.');idInput.addEventListener('input',()=>{idTouched=true;});
-    const titleInput=make('input');titleInput.type='text';titleInput.maxLength=120;titleInput.value=rule?.title||'';titleInput.placeholder='Например, Формат коммитов';
+    const titleInput=make('input');titleInput.type='text';titleInput.maxLength=2*RULE_TITLE_LIMIT;titleInput.value=rule?.title||'';titleInput.placeholder='Например, Формат коммитов';
     const titleField=ruleField('Название',titleInput,'По названию можно обратиться к правилу в чате.');
     if(rule){
       const copy=toolButton('Скопировать ID',async()=>{try{await navigator.clipboard.writeText(rule.id);copy.textContent='ID скопирован';}
@@ -1828,15 +1839,17 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
     function compose(){if(!rule&&!textTouched&&template!=='text')text.value=templateText();if(!rule&&!idTouched)idInput.value=suggestedId();updateCounter();}
     function change(){
       const value=text.value,setting=skill.value(),limit=rulesState.data?.limit_text||2000;
+      if(!ruleTitleOk(titleInput.value))return 'Название правила должно содержать до '+RULE_TITLE_LIMIT+' печатных символов в одну строку.';
+      const title=titleInput.value.trim();
       if(!value.trim())return 'Напишите текст правила.';if(value.trim()==='-')return 'Текст из одного дефиса команда прочитала бы как «возьми текст из stdin». Напишите правило словами.';if(ruleLength(value)>limit)return 'Текст длиннее '+limit+' символов. Разделите его на несколько правил.';
       if(skill.names().some(name=>!RULE_NAME.test(name)))return 'Имя скилла: латиница, цифры, «.», «_», «:» или «-», до 100 символов, начиная с буквы или цифры.';
       if(!rule&&template==='skill'&&!ruleHasSkill(setting))return 'Выберите скилл.';
       const check=branchCheckFromForm(checkKind.value,checkInput.value);
       if(typeof check==='string')return check;
-      if(rule)return ruleUpdate(opened,rule,value,setting,check,baseCheck,titleInput.value.trim())||'Изменений нет.';
+      if(rule)return ruleUpdate(opened,rule,value,setting,check,baseCheck,title)||'Изменений нет.';
       const id=idInput.value.trim();if(!RULE_NAME.test(id))return 'ID: 1–100 символов — латиница, цифры, «.», «_», «:» или «-», начиная с буквы или цифры.';
       if(ruleList().some(item=>item.id===id))return 'Правило с ID «'+id+'» уже есть.';const scope=scopeValue();if(!scope)return 'Выберите проект.';
-      const add={action:'add',id,scope:scope.scope,text:value};if(titleInput.value.trim())add.title=titleInput.value.trim();if(scope.project)add.project=scope.project;if(setting.skill)add.skill=setting.skill;if(setting.skills)add.skills=setting.skills;if(check)add.check=check;return add;
+      const add={action:'add',id,scope:scope.scope,text:value};if(title)add.title=title;if(scope.project)add.project=scope.project;if(setting.skill)add.skill=setting.skill;if(setting.skills)add.skills=setting.skills;if(check)add.check=check;return add;
     }
     text.addEventListener('input',()=>{textTouched=text.value!=='';if(!rule&&!idTouched&&template==='text')idInput.value=suggestedId();updateCounter();});
     for(const input of [situation,format,example])input.addEventListener('input',compose);target.addEventListener('change',compose);skill.element.addEventListener('skillchange',compose);

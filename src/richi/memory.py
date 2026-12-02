@@ -1145,9 +1145,9 @@ def _run_store(args, cli, settings, held_guards):
                 from .cli import run_tracker
                 return run_tracker(conn, args, checked_project)
             if args.command == "rules":
-                return rules.run(conn, args, sys.modules[__name__], workspace=settings.workspace,
-                                 checked_project=checked_project, unmatched_path=unmatched_path,
-                                 request=rule_request)
+                from .cli import run_rules
+                return run_rules(conn, args, sys.modules[__name__], workspace=settings.workspace,
+                                 checked_project=checked_project, unmatched_path=unmatched_path, request=rule_request)
             if scanning:
                 from .projects import project_scan
                 result = project_scan(conn, args.path, apply=args.apply, max_depth=args.max_depth)

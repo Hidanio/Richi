@@ -1,6 +1,41 @@
-"""CLI adapters for the map process and the project tracker."""
+"""CLI adapters for standing rules, preference review, the project tracker and the map."""
 
 import os
+
+
+def run_rules(conn, args, api, workspace=None, checked_project=None, unmatched_path=None, request=None):
+    """Dispatch within the caller's transaction. Rule change requests are read before locking."""
+    from . import agents, preference_review, rules
+    if args.action in {"show", "check"}:
+        project_id = checked_project if args.project is None else args.project
+        if args.action == "check":
+            return rules.check_action(conn, api, workspace, project_id, args.kind, args.value, unmatched_path)
+        result = rules.show(conn, api, workspace, project_id, args.agent, unmatched_path)
+        review = preference_review.notice(conn, project_id)
+        if review:
+            result["preference_review"] = review
+        return result
+    if args.action == "log":
+        return rules.log(conn, args.id, args.entries)
+    if args.action == "clear-log":
+        return rules.clear_log(conn, api, args.id)
+    if args.action == "list":
+        return rules.listing(conn, api, workspace, global_scope=args.global_scope, project=args.project)
+    if args.action == "review-preferences":
+        if not 1 <= args.limit <= 10:
+            raise api.MemoryError("Review limit must be between 1 and 10 entries")
+        after = api.identifier(args.after, "--after") if args.after is not None else ""
+        entry = api.identifier(args.entry, "--entry") if args.entry is not None else None
+        if entry is not None and not entry.startswith("preference:"):
+            raise api.MemoryError("--entry must name a preference: entry")
+        page = preference_review.pending(conn, checked_project, all_projects=checked_project is None,
+                                         limit=args.limit, after=after, entry=entry)
+        return {"workspace": workspace, **page}
+    settings = agents.read_settings()
+    author = rules.current_author(entries=settings.entries)
+    if args.action == "promote":
+        return preference_review.decide(conn, args, api, checked_project, author, settings)
+    return rules.change(conn, request, api, checked_project, author, settings)
 
 
 def run_tracker(conn, args, checked_project=None):
