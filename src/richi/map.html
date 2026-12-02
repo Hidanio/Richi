@@ -1232,14 +1232,23 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
     renderPunisher();
     // Every panel belongs to the old store. Leave open forms available to copy.
     const dialog=$('rule-dialog');
-    if(!dialog.open&&!modelDraft){location.reload();return;}
+    const inlineDraft=modelDraft||Boolean(agentsState.folderDraft);
+    if(!dialog.open&&!inlineDraft){location.reload();return;}
     // Keep the draft in this document without sending requests to the new store.
     const offline=document.createElement('meta');
     offline.httpEquiv='Content-Security-Policy';offline.content="connect-src 'none'";
     document.head.append(offline);
-    if(dialog.open)dialog.addEventListener('close',()=>location.reload(),{once:true});
+    const message='По этому адресу открыто другое пространство. Скопируйте нужные данные из формы.';
+    document.addEventListener('submit',event=>{event.preventDefault();event.stopImmediatePropagation();},true);
+    for(const button of document.querySelectorAll('button[type="submit"]'))button.disabled=true;
+    if(dialog.open){
+      const notice=make('p','rule-unsaved',message+(inlineDraft?'':' После закрытия формы карта перезагрузится.'));
+      notice.setAttribute('role','alert');
+      dialog.querySelector('.rule-dialog-foot').before(notice);
+      if(!inlineDraft)dialog.addEventListener('close',()=>location.reload(),{once:true});
+    }
     const banner=$('error-banner');
-    banner.replaceChildren('По этому адресу открыто другое пространство. Скопируйте нужные данные из формы. ',
+    banner.replaceChildren(message+' ',
       toolButton('Перезагрузить карту',()=>location.reload()));
     banner.hidden=false;
   }

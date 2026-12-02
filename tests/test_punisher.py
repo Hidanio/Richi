@@ -668,7 +668,13 @@ class PunisherNotificationTests(unittest.TestCase):
           let audit={...scope,storeKey,report:old}, auditTimer, mapStoreChanged=false, acknowledge=0, reconnect=0;
           const renderPunisher=()=>{}, schedulePunisher=()=>{}, inPunisher=()=>true;
           const acknowledgeVisibleReport=()=>{acknowledge++;};
-          const location={reload(){reconnect++;}}, state={request:0}, modelDraft=false, $=()=>({open:false});
+          const location={reload(){reconnect++;}}, state={request:0}, agentsState={folderDraft:''}, modelDraft=false;
+          const dialog={open:false,querySelector:()=>({before:node=>{dialog.notice=node;}}),
+            addEventListener:()=>assert.fail('an inline draft must outlive the modal')};
+          const banner={replaceChildren(){},hidden:true}, $=id=>id==='rule-dialog'?dialog:banner;
+          const docHead=[], submit={}, document={createElement:()=>({}),head:{append:node=>docHead.push(node)},
+            addEventListener(){},querySelectorAll:()=>[submit]};
+          const toolButton=()=>({}), make=()=>({setAttribute(){}});
           const storeRuleSecret=value=>assert.equal(value,'');
           const requests=[], replies=[];
           const readMapData=(path,headers)=>{
@@ -692,6 +698,13 @@ class PunisherNotificationTests(unittest.TestCase):
             replies.push(()=>Promise.reject(Object.assign(new Error('store changed'),{status:409})));
             await runPunisher('refresh');
             assert.equal(reconnect,1); assert.equal(audit,null); assert.equal(requests.length,4);
+            mapStoreChanged=false; agentsState.folderDraft='~/work/team-skills';
+            reconnectPunisher();
+            assert.equal(reconnect,1); assert.equal(agentsState.folderDraft,'~/work/team-skills');
+            assert.equal(banner.hidden,false); assert.equal(submit.disabled,true);
+            assert.equal(docHead[0].content,"connect-src 'none'");
+            mapStoreChanged=false; dialog.open=true;
+            reconnectPunisher(); assert.ok(dialog.notice); assert.equal(reconnect,1);
           })().catch(error=>{console.error(error);process.exitCode=1;});
         """
         subprocess.run([shutil.which("node"), "-e", script], check=True, timeout=10)
