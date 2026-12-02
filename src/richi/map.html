@@ -248,6 +248,9 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
 .settings-sections a{padding:7px 12px;border-radius:7px;color:var(--muted);text-decoration:none}
 .settings-sections a[aria-current=page]{background:var(--accent-soft);color:var(--accent);font-weight:600}
 .punisher-actions{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin:12px 0}
+#punisher-period{border:0;padding:0;min-width:0}
+#punisher-count{width:10ch;padding:7px;border:1px solid var(--line);border-radius:7px;background:var(--panel);color:var(--ink)}
+#punisher-unit{width:auto}
 .punisher-group{padding:8px 0;border-top:1px solid var(--line);overflow-wrap:anywhere}
 .punisher-group small{display:block;color:var(--muted);margin-top:3px}
 #punisher-prompt{width:100%;margin-top:8px;resize:vertical;color:var(--ink);background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:8px}
@@ -366,10 +369,23 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
           <h3 id="punisher-heading" tabindex="-1">Punisher</h3>
           <p class="index-detail">Проверяет карточки, источники и связи во всём открытом пространстве памяти.</p>
           <div class="punisher-actions">
-            <label><input id="punisher-auto" type="checkbox" checked disabled> Автопроверка при открытии и каждый час, пока карта видна</label>
+            <label><input id="punisher-auto" type="checkbox" checked disabled> Автопроверка, пока карта видна</label>
             <button type="button" id="punisher-run" disabled>Проверить сейчас</button>
           </div>
+          <form id="punisher-schedule">
+            <fieldset id="punisher-period" class="punisher-actions" disabled>
+              <legend>Интервал автопроверки</legend>
+              <input id="punisher-count" type="number" aria-label="Количество" min="1" max="52" step="1" value="1" required>
+              <select id="punisher-unit" aria-label="Единица времени">
+                <option value="60">мин.</option><option value="3600">ч.</option>
+                <option value="86400">дн.</option><option value="604800" selected>нед.</option>
+              </select>
+              <button type="submit">Сохранить интервал</button>
+              <output id="punisher-saved" role="status"></output>
+            </fieldset>
+          </form>
           <p id="punisher-status" class="index-detail" role="status">Подключение к пространству памяти…</p>
+          <p id="punisher-next" class="index-detail" hidden></p>
           <div id="punisher-results"></div>
           <div id="punisher-handoff" hidden>
             <div class="punisher-actions"><button type="button" id="punisher-copy">Скопировать промпт агенту</button><span id="punisher-copied" role="status"></span></div>
@@ -1150,25 +1166,48 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
   function lastViewedReport(){
     try{return JSON.parse(auditPreference('seen'));}catch{return null;}
   }
-  function writeAutoCookie(value){
-    if(!audit.autoCookie)return;
-    try{document.cookie=audit.autoCookie+'='+value+'; Path=/; Max-Age=34560000; SameSite=Strict';}
-    catch{/* Fall back to the preference in this origin or tab. */}
+  const maxPunisherInterval=365*86400;
+  function preferenceCookie(key){
+    // Keep the original opt-out cookie when upgrading an existing browser.
+    return 'richi_punisher_'+audit.storeKey+(key==='auto'?'':'_'+key);
   }
-  function readAutoPreference(){
-    if(audit.autoCookie){
-      try{
-        const prefix=audit.autoCookie+'=';
-        const value=document.cookie.split(';').map(part=>part.trim()).find(part=>part.startsWith(prefix))?.slice(prefix.length);
-        if(value==='on'||value==='off')return value==='on';
-      }catch{/* Cookies may be unavailable in this profile. */}
+  function saveStorePreference(key,value){
+    try{document.cookie=preferenceCookie(key)+'='+value+'; Path=/; Max-Age=34560000; SameSite=Strict';}
+    catch{/* The preference still applies in this origin or tab. */}
+    saveAuditPreference(key,value);
+  }
+  function storePreference(key){
+    try{
+      const prefix=preferenceCookie(key)+'=';
+      const cookie=document.cookie.split(';').find(part=>part.trim().startsWith(prefix));
+      if(cookie)return cookie.trim().slice(prefix.length);
+    }catch{/* Cookies may be unavailable in this profile. */}
+    const saved=auditPreference(key);
+    if(saved!==null)saveStorePreference(key,saved);
+    return saved;
+  }
+  function showPunisherInterval(){
+    const unit=$('punisher-unit');
+    const divisor=Array.from(unit.options).reverse().find(option=>audit.interval%Number(option.value)===0);
+    unit.value=divisor.value;
+    $('punisher-count').max=Math.floor(maxPunisherInterval/Number(unit.value));
+    $('punisher-count').value=audit.interval/Number(unit.value);
+    $('punisher-saved').textContent='';
+  }
+  function loadPunisherPreferences(){
+    const enabled=storePreference('auto');
+    if(enabled==='on'||enabled==='off')audit.enabled=enabled==='on';
+    const interval=Number(storePreference('interval'));
+    if(interval>=60&&interval<=maxPunisherInterval&&interval%60===0&&interval!==audit.interval){
+      audit.interval=interval;
+      audit.serverNext=0;
+      showPunisherInterval();
     }
-    const saved=auditPreference('auto');
-    if(saved==='on'||saved==='off'){
-      writeAutoCookie(saved);
-      return saved==='on';
-    }
-    return audit.enabled;
+    const checked=Number(storePreference('checked'));
+    if(checked>audit.checked&&checked<=Date.now())audit.checked=checked;
+  }
+  function nextPunisherCheck(){
+    return audit.retryAt||Math.max(audit.serverNext,audit.checked?audit.checked+audit.interval*1000:0);
   }
   function connectPunisher(health){
     const key='richi.punisher.'+JSON.stringify([health.workspace,health.database])+'.';
@@ -1181,19 +1220,19 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
       $('punisher-status').textContent='Для проверки обновите сервер карты до версии с поддержкой Punisher.';
       return;
     }
-    const autoCookie='richi_punisher_'+storeKey;
-    audit={key,storeKey,autoCookie,database:health.database,workspace:health.workspace,enabled:true,
-      report:null,pending:false,next:0,error:'',errorSeen:false,readAfterRequest:false};
-    audit.enabled=readAutoPreference();
+    audit={key,storeKey,database:health.database,workspace:health.workspace,enabled:true,interval:7*86400,
+      report:null,pending:false,checked:0,serverNext:0,retryAt:0,error:'',errorSeen:false,readAfterRequest:false};
+    showPunisherInterval();
+    loadPunisherPreferences();
     audit.seen=lastViewedReport();
     renderPunisher();
-    if(inPunisher())runPunisher('cached');
-    else schedulePunisher();
+    if(inPunisher()||audit.enabled&&!document.hidden)runPunisher('cached');
   }
   function schedulePunisher(){
     clearTimeout(auditTimer);
     if(!audit?.enabled||audit.pending||document.hidden)return;
-    auditTimer=setTimeout(()=>runPunisher('auto'),Math.max(0,audit.next-Date.now()));
+    // Browsers use a signed 32-bit millisecond timeout. Recheck longer intervals in chunks.
+    auditTimer=setTimeout(()=>runPunisher('auto'),Math.min(2147483647,Math.max(0,nextPunisherCheck()-Date.now())));
   }
   function rememberPunisher(){
     const report=audit.report;
@@ -1260,15 +1299,17 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
       return;
     }
     if(mode==='auto'){
-      current.enabled=readAutoPreference();
+      loadPunisherPreferences();
       if(!current.enabled||document.hidden){renderPunisher();return;}
+      if(nextPunisherCheck()>Date.now()){renderPunisher();schedulePunisher();return;}
     }
     clearTimeout(auditTimer);
     current.pending=mode;
     renderPunisher();
     try{
       const suffix=mode==='refresh'?'?refresh=1':mode==='cached'?'?cached=1':'';
-      const headers={'X-Richi-Punisher-Store':current.storeKey};
+      const interval=current.interval;
+      const headers={'X-Richi-Punisher-Store':current.storeKey,'X-Richi-Punisher-Interval':String(interval)};
       const data=await readMapData('/api/punisher'+suffix,headers);
       if(current!==audit)return;
       if(data.database!==current.database||data.workspace!==current.workspace)return reconnectPunisher();
@@ -1276,17 +1317,24 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
       if(data.report)current.report=data.report;
       if(data.error)current.error='Последняя попытка проверки не удалась. Можно повторить проверку.';
       else if(data.report){current.error='';current.errorSeen=false;}
-      current.next=Date.now()+data.check_after_seconds*1000;
+      const due=Date.now()+data.check_after_seconds*1000;
+      current.retryAt=data.error?due:0;
+      current.serverNext=data.report&&!data.error&&interval===current.interval?due:0;
+      const checked=Date.parse(data.report?.checked_at);
+      if(checked>current.checked&&checked<=Date.now()){
+        current.checked=checked;
+        if(!(Number(storePreference('checked'))>=checked))saveStorePreference('checked',String(checked));
+      }
       if(data.report&&!data.report.actionable)rememberPunisher();
     }catch(error){
       if(current!==audit)return;
       if(error.status===409)return reconnectPunisher();
       current.error='Не удалось получить новый отчёт. Можно повторить проверку.';
-      current.next=Date.now()+60000;
+      current.retryAt=Date.now()+60000;
     }finally{
       current.pending=false;
       if(current===audit){
-        const reread=current.readAfterRequest&&inPunisher();
+        const reread=current.readAfterRequest&&!document.hidden;
         current.readAfterRequest=false;
         if(reread)runPunisher('cached');
         else{acknowledgeVisibleReport();renderPunisher();schedulePunisher();}
@@ -1312,8 +1360,12 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
     const report=audit?.report;
     $('punisher-auto').disabled=!audit;
     $('punisher-auto').checked=audit?.enabled??true;
+    $('punisher-period').disabled=!audit;
     $('punisher-run').disabled=!audit||audit.pending;
     $('punisher-status').textContent=audit?.error||(audit?.pending?'Проверяем память…':report?'Последняя проверка · '+new Date(report.checked_at).toLocaleString('ru-RU'):audit?'Отчёта пока нет.':'Подключение к пространству памяти…');
+    const next=audit?.enabled&&nextPunisherCheck();
+    $('punisher-next').hidden=!(next>Date.now());
+    if(!$('punisher-next').hidden)$('punisher-next').textContent='Следующая автопроверка · '+new Date(next).toLocaleString('ru-RU');
     const root=$('punisher-results');
     root.replaceChildren();
     $('punisher-handoff').hidden=!report;
@@ -1340,10 +1392,22 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
   }
   $('punisher-auto').addEventListener('change',()=>{
     audit.enabled=$('punisher-auto').checked;
-    writeAutoCookie(audit.enabled?'on':'off');
-    saveAuditPreference('auto',audit.enabled?'on':'off');
+    saveStorePreference('auto',audit.enabled?'on':'off');
     schedulePunisher();
-    updatePunisherNotice();
+    renderPunisher();
+  });
+  $('punisher-unit').addEventListener('change',()=>{
+    $('punisher-count').max=Math.floor(maxPunisherInterval/Number($('punisher-unit').value));
+  });
+  $('punisher-schedule').addEventListener('input',()=>{$('punisher-saved').textContent='';});
+  $('punisher-schedule').addEventListener('submit',event=>{
+    event.preventDefault();
+    if(!audit||!event.target.reportValidity())return;
+    audit.interval=$('punisher-count').valueAsNumber*Number($('punisher-unit').value);
+    saveStorePreference('interval',String(audit.interval));
+    audit.serverNext=0;
+    $('punisher-saved').textContent='Сохранено';
+    renderPunisher();schedulePunisher();
   });
   $('punisher-run').addEventListener('click',()=>runPunisher('refresh'));
   $('punisher-dismiss').addEventListener('click',()=>{rememberPunisher();if(audit.error)audit.errorSeen=true;updatePunisherNotice();});
@@ -1355,15 +1419,18 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
   document.addEventListener('visibilitychange',()=>{
     if(!audit){if(!document.hidden)loadWorkspace();return;}
     if(!document.hidden){
-      audit.enabled=readAutoPreference();
-      if(inPunisher()){runPunisher('cached');return;}
+      loadPunisherPreferences();
+      if(inPunisher()||audit.enabled){runPunisher('cached');return;}
     }
     schedulePunisher();renderPunisher();
   });
   window.addEventListener('storage',event=>{
     if(!audit||(event.key!==null&&!event.key.startsWith(audit.key)))return;
-    audit.enabled=readAutoPreference();
+    loadPunisherPreferences();
     audit.seen=lastViewedReport();
+    if(event.key===audit.key+'checked'&&!document.hidden&&(inPunisher()||audit.enabled)){
+      runPunisher('cached');return;
+    }
     renderPunisher();schedulePunisher();
   });
 

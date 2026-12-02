@@ -148,7 +148,8 @@ GIT_OPERATION_TIMEOUT = 25
 GIT_WORKER_TIMEOUT = 30
 GIT_WORKER_OUTPUT_LIMIT = 450000
 GRAPH_WORKER_TIMEOUT = 20
-PUNISHER_INTERVAL = 3600
+PUNISHER_INTERVAL = 7 * 24 * 3600
+PUNISHER_MAX_INTERVAL = 365 * 24 * 3600
 PUNISHER_RETRY_INTERVAL = 300
 GRAPH_WORKER_OUTPUT_LIMIT = 32 * 1024 * 1024
 RULES_BODY_LIMIT = 64 * 1024
@@ -726,7 +727,7 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
     last_punisher_report = None
     punisher_error = None
     punisher_finished = None
-    punisher_next = 0
+    punisher_attempts = 0
     tools_lock = threading.Lock()
     index_lock = threading.Lock()
     build_lock = threading.Lock()
@@ -815,21 +816,28 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
             return self.headers.get("Sec-Fetch-Site") != "cross-site"
 
         def punisher_report(self, query):
-            nonlocal last_punisher_report, punisher_error, punisher_finished, punisher_next
+            nonlocal last_punisher_report, punisher_error, punisher_finished, punisher_attempts
             expected_store = self.headers.get("X-Richi-Punisher-Store")
             if expected_store is not None and expected_store != punisher_store_key:
                 return self.send_data(409, {"error": "The map now serves a different store", "code": "store_changed"})
             if query not in ("", "refresh=1", "cached=1"):
                 return self.send_data(400, {"error": "Unknown Punisher option"})
-            requested = time.monotonic()
+            interval = PUNISHER_INTERVAL
+            raw_interval = self.headers.get("X-Richi-Punisher-Interval")
+            if raw_interval is not None:
+                interval = int(raw_interval) if re.fullmatch(r"[0-9]{1,8}", raw_interval) else 0
+                if not 60 <= interval <= PUNISHER_MAX_INTERVAL:
+                    return self.send_data(400, {"error": f"Punisher interval must be between 60 and {PUNISHER_MAX_INTERVAL} seconds"})
+            # Calendar intervals include time spent asleep. Requests already waiting
+            # when a scan finishes share its result, even if the system clock changes.
+            previous_attempts = punisher_attempts
+            requested = time.time()
             if not punisher_lock.acquire(timeout=GRAPH_WORKER_TIMEOUT + 1):
                 return self.send_data(503, {"error": "Punisher is busy", "code": "busy"})
             try:
-                # Requests that waited for a scan share its outcome, including failures.
-                # A subsequent manual request can retry before the automatic cooldown.
-                due = punisher_finished is None or requested >= punisher_next
-                refresh = query == "refresh=1" and (punisher_finished is None or requested > punisher_finished)
-                if query != "cached=1" and (due or refresh):
+                cooldown = PUNISHER_RETRY_INTERVAL if punisher_error else interval
+                due = punisher_finished is None or requested >= punisher_finished + cooldown
+                if query != "cached=1" and previous_attempts == punisher_attempts and (due or query == "refresh=1"):
                     status, payload = _run_report("_punisher_report", database, runtime, config_file,
                                                   workspace, config_required)
                     if status == 200:
@@ -837,9 +845,12 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
                         punisher_error = None
                     else:
                         punisher_error = payload["error"]
-                    punisher_finished = time.monotonic()
-                    punisher_next = punisher_finished + (PUNISHER_RETRY_INTERVAL if punisher_error else PUNISHER_INTERVAL)
-                remaining = 0 if punisher_finished is None else max(0, math.ceil(punisher_next - time.monotonic()))
+                    punisher_finished = time.time()
+                    punisher_attempts += 1
+                remaining = 0
+                if punisher_finished is not None:
+                    cooldown = PUNISHER_RETRY_INTERVAL if punisher_error else interval
+                    remaining = max(0, math.ceil(punisher_finished + cooldown - time.time()))
                 answer = {"report": last_punisher_report, "error": punisher_error,
                           "database": str(database), "workspace": workspace,
                           "check_after_seconds": remaining}

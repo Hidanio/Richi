@@ -204,7 +204,7 @@ class PunisherCacheTests(unittest.TestCase):
             now = 20
             return 503, {"error": "Punisher timed out", "code": "timeout"}
 
-        with mock.patch.object(serve, "time", monotonic=clock), \
+        with mock.patch.object(serve, "time", time=clock), \
                 mock.patch.object(serve, "_run_report", side_effect=fail) as worker, ThreadPoolExecutor(2) as pool:
             first = pool.submit(self.request)
             self.assertTrue(started.wait(5))
@@ -227,11 +227,42 @@ class PunisherCacheTests(unittest.TestCase):
             self.assertEqual(recovered["check_after_seconds"], serve.PUNISHER_INTERVAL)
             self.assertEqual(worker.call_count, 2)
 
+    def test_schedule_changes_use_the_last_scan_and_manual_checks_restart_the_interval(self):
+        now = 100
+        daily = {"X-Richi-Punisher-Interval": "86400"}
+        weekly = 7 * 86400
+        with mock.patch.object(serve, "time", time=lambda: now, monotonic=lambda: 100), \
+                mock.patch.object(serve, "_run_report", return_value=(200, {"checked_at": "new"})) as worker:
+            self.assertEqual(self.request()["check_after_seconds"], weekly)
+            now += 86400 - 1
+            self.assertEqual(self.request(headers=daily)["check_after_seconds"], 1)
+            now += 1
+            self.assertEqual(self.request("cached=1", daily)["check_after_seconds"], 0)
+            self.assertEqual(self.request()["check_after_seconds"], weekly - 86400)
+            worker.assert_called_once()
+            self.assertEqual(self.request(headers=daily)["check_after_seconds"], 86400)
+            now += 1
+            self.assertEqual(self.request("refresh=1", daily)["check_after_seconds"], 86400)
+            self.assertEqual(self.request()["check_after_seconds"], weekly)
+            self.assertEqual(worker.call_count, 3)
+
+    def test_interval_boundaries_and_shared_retry_after_failure(self):
+        with mock.patch.object(serve, "time", time=lambda: 100), \
+                mock.patch.object(serve, "_run_report", return_value=(503, {"error": "failed"})) as worker:
+            for value in ("0", "59", "-1", "1.5", "nan", "31536001", "9" * 100):
+                with self.subTest(value=value):
+                    self.request(headers={"X-Richi-Punisher-Interval": value}, expected_status=400)
+            worker.assert_not_called()
+            for value in ("60", "31536000"):
+                result = self.request(headers={"X-Richi-Punisher-Interval": value})
+                self.assertEqual(result["check_after_seconds"], serve.PUNISHER_RETRY_INTERVAL)
+            worker.assert_called_once()
+
     def test_failed_automatic_refresh_keeps_report_until_next_eligible_attempt(self):
         now = 100
         previous, current = {"checked_at": "previous"}, {"checked_at": "current"}
         outcomes = [(200, previous), (503, {"error": "Punisher unavailable"}), (200, current)]
-        with mock.patch.object(serve, "time", monotonic=lambda: now), \
+        with mock.patch.object(serve, "time", time=lambda: now), \
                 mock.patch.object(serve, "_run_report", side_effect=outcomes) as worker:
             self.assertIsNone(self.request("cached=1")["report"])
             self.assertEqual(self.request()["report"], previous)

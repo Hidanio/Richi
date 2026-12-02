@@ -665,7 +665,7 @@ class PunisherNotificationTests(unittest.TestCase):
           const assert = require('node:assert/strict');
           const scope = {database:'db',workspace:'w'}, storeKey='a'.repeat(64);
           const old={actionable:1}, fresh={actionable:2};
-          let audit={...scope,storeKey,report:old}, auditTimer, mapStoreChanged=false, acknowledge=0, reconnect=0;
+          let audit={...scope,storeKey,report:old,interval:86400}, auditTimer, mapStoreChanged=false, acknowledge=0, reconnect=0;
           const renderPunisher=()=>{}, schedulePunisher=()=>{}, inPunisher=()=>true;
           const acknowledgeVisibleReport=()=>{acknowledge++;};
           const location={reload(){reconnect++;}}, state={request:0}, agentsState={folderDraft:''}, modelDraft=false;
@@ -678,7 +678,7 @@ class PunisherNotificationTests(unittest.TestCase):
           const storeRuleSecret=value=>assert.equal(value,'');
           const requests=[], replies=[];
           const readMapData=(path,headers)=>{
-            assert.deepEqual(headers,{'X-Richi-Punisher-Store':storeKey});
+            assert.deepEqual(headers,{'X-Richi-Punisher-Store':storeKey,'X-Richi-Punisher-Interval':'86400'});
             requests.push(path);
             return replies.shift()();
           };
@@ -709,30 +709,50 @@ class PunisherNotificationTests(unittest.TestCase):
         """
         subprocess.run([shutil.which("node"), "-e", script], check=True, timeout=10)
 
-    def test_existing_opt_out_moves_to_host_cookie_and_new_choice_wins(self):
+    def test_schedule_and_legacy_opt_out_follow_the_store_across_ports(self):
         page = (Path(punisher.__file__).parent / "map.html").read_text(encoding="utf-8")
-        behavior = page[page.index("  function writeAutoCookie("):page.index("  function connectPunisher(")]
+        behavior = page[page.index("  const maxPunisherInterval="):page.index("  function connectPunisher(")]
         script = """
           const assert = require('node:assert/strict');
-          const cookies = new Map(), audit = {enabled:true,autoCookie:'richi_punisher_store1'};
-          let local = 'off';
-          const auditPreference = () => local;
+          const cookies = new Map(), local = new Map([['auto','off']]);
+          const initial = {enabled:true,storeKey:'store1',checked:0,serverNext:0,retryAt:0,interval:7*86400};
+          let audit = {...initial};
+          const unit = {options:[60,3600,86400,604800].map(value=>({value:String(value)}))};
+          const count = {}, saved = {};
+          const $ = id=>({'punisher-unit':unit,'punisher-count':count,'punisher-saved':saved})[id];
+          const auditPreference = key => local.get(key)??null;
+          const saveAuditPreference = (key,value) => local.set(key,value);
           const document = {
             get cookie(){return [...cookies].map(([k,v])=>k+'='+v).join('; ');},
             set cookie(entry){const [k,v]=entry.split(';')[0].split('='); cookies.set(k,v);}
           };
         """ + behavior + """
-          assert.equal(readAutoPreference(),false); // migrate the existing local choice
-          local=null; assert.equal(readAutoPreference(),false); // another port
-          writeAutoCookie('on');
-          local='off'; assert.equal(readAutoPreference(),true); // old origin
-          local=null; audit.autoCookie='richi_punisher_otherstore';
-          assert.equal(readAutoPreference(),true);
+          loadPunisherPreferences();
+          assert.equal(audit.enabled,false); // migrate the existing local opt-out
+          assert.equal(cookies.get('richi_punisher_store1'),'off');
+          const checked=Date.now()-1000;
+          saveStorePreference('interval','7200');
+          saveStorePreference('checked',String(checked));
+          local.clear(); audit={...initial}; // another port and a fresh map server
+          loadPunisherPreferences();
+          assert.equal(audit.enabled,false);
+          assert.equal(nextPunisherCheck(),checked+7200000);
+          assert.equal(unit.value,'3600'); assert.equal(count.value,2);
+          saveStorePreference('auto','on');
+          local.set('auto','off'); loadPunisherPreferences();
+          assert.equal(audit.enabled,true); // old origin with a stale local opt-out
+          local.clear(); audit={...initial,storeKey:'other'};
+          loadPunisherPreferences();
+          assert.equal(audit.enabled,true); assert.equal(audit.interval,604800);
+          assert.equal(nextPunisherCheck(),0);
           Object.defineProperty(document,'cookie',{
             get(){throw Error('cookies blocked');}, set(){throw Error('cookies blocked');}
           });
-          local='off'; assert.equal(readAutoPreference(),false);
-          local=null; audit.enabled=false; assert.equal(readAutoPreference(),false);
+          local.set('auto','off'); local.set('interval','0'); loadPunisherPreferences();
+          assert.equal(audit.enabled,false); assert.equal(audit.interval,604800);
+          saveStorePreference('interval','86400'); loadPunisherPreferences();
+          assert.equal(audit.interval,86400); // same origin without cookies
+          local.clear(); loadPunisherPreferences(); assert.equal(audit.enabled,false);
         """
         subprocess.run([shutil.which("node"), "-e", script], check=True, timeout=10)
 

@@ -75,14 +75,18 @@ The diagnostic command is `punisher`.
 <a id="map-punisher"></a>
 The map’s **Settings → Punisher** shows the last workspace-wide check, counts by
 category, a few example IDs and whether the scan covered the full store. The
-map requests a check on opening and hourly while visible. Tabs share a recent
-result from the same map server. Turn off automatic checks in this section or
-run a fresh check manually. Opening this section reads the latest result shared
+first visible visit runs a check. Further checks are due one week after the last
+successful scan by default. Set an interval in minutes, hours, days or weeks
+(one minute to 365 days), turn off automatic checks or run a check manually.
+A shorter interval takes effect immediately if the check is overdue. After time
+away, the next visible visit runs the overdue check. Opening this section reads the latest result shared
 by the tabs. If a check fails, the notification shows the failure and the time
 of the last successful report when available. Automatic retries share a five-minute
 cooldown. You can retry manually at once.
-The browser remembers the switch for this store across map ports when cookies
-are available. Viewed and dismissed findings are remembered at this map address.
+The browser remembers the switch, interval and last successful scan time for
+this store across map ports when cookies are available. The map server keeps
+the report in memory. After a restart you can run a manual check for a new report
+before the next scheduled check. Viewed and dismissed findings are remembered at this map address.
 Informational findings appear in the report. Errors and review items trigger a notification when the set changes.
 Copy the report’s prompt into an agent chat to act on those findings using the
 maintenance procedure. The map check itself only reads the store.
