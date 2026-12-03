@@ -4,6 +4,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import shlex
 import shutil
 import sqlite3
@@ -12,6 +13,7 @@ import sys
 import tempfile
 import unittest
 from unittest import mock
+from xml.etree import ElementTree
 
 from richi import agents, memory, rules, serve, skill_catalog
 
@@ -78,6 +80,206 @@ class RulesPageLogicTests(unittest.TestCase):
             return json.loads(text)
         except ValueError:
             self.fail(command + " printed something other than one JSON value: " + repr(text))
+
+    def writing_page(self, checks):
+        source = MAP.read_text(encoding="utf-8")
+        form = source[source.index("  let audit=null"):source.index("  function auditPreference(")]
+        health = source[source.index("  async function loadWorkspace("):source.index("  async function loadGraph(")]
+        start = source.index('<select id="writing-skill">')
+        select = ElementTree.fromstring(source[start:source.index("</select>", start) + len("</select>")])
+        options = [{"value": option.attrib["value"], "text": option.text} for option in select.findall("option")]
+        self.evaluate("const initialOptions=" + json.dumps(options) + ";\n" + r"""
+const controls=new Map(), document={}, location={hash:'#settings/writing'}, state={mode:'settings'};
+const history={
+  state:null,previousHash:'',
+  pushState(nextState,_title,hash){this.previousHash=location.hash;this.state=nextState;location.hash=hash;},
+  back(){location.hash=this.previousHash;this.state=null;}
+};
+function $(id){
+  if(!controls.has(id))controls.set(id,{
+    options:[],value:'',textContent:'',disabled:false,hidden:false,
+    set length(size){this.options.length=size;},
+    add(option){this.options.push(option);},
+    addEventListener(event,handler){this[event]=handler;},
+    setAttribute(){},removeAttribute(){},focus(){}
+  });
+  return controls.get(id);
+}
+$('writing-skill').options=initialOptions;
+class Option {constructor(text,value){this.text=text;this.value=value;}}
+let selected='@builtin',editing=true,catalog={skills:[]},requests=[],reads=[];
+async function readMapData(path){
+  reads.push(path);
+  if(path==='/api/skills')return catalog;
+  assert.equal(path,'/api/writing-skill');
+  return {selected,editing};
+}
+let beforeCommit=async()=>{},afterCommit=()=>{};
+async function sendMapChange(path,change){
+  assert.equal(path,'/api/writing-skill');
+  requests.push(change);
+  await beforeCommit();
+  assert.equal(change.expected,selected);
+  selected=change.selected;
+  afterCommit();
+}
+function choose(value){
+  $('writing-skill').value=value;
+  $('writing-skill').change();
+}
+function submit(){return $('writing-section').submit({preventDefault(){}});}
+const loadIndexes=()=>{},connectPunisher=()=>{};
+""" + form + health + "\n(async()=>{\n" + checks + "\n})().catch(err=>{console.error(err);process.exitCode=1;});")
+
+    def test_unreadable_writing_selection_can_be_replaced_from_the_form(self):
+        self.writing_page("""
+selected='@invalid-test-text';
+await loadWritingSkill();
+const damaged=$('writing-skill').options.find(option=>option.value===selected);
+assert.ok(damaged.disabled);
+assert.match(damaged.text,/не читается/);
+assert.equal($('writing-save').disabled,true);
+choose('@builtin');
+await submit();
+assert.deepEqual(requests,[{selected:'@builtin',expected:'@invalid-test-text'}]);
+assert.equal($('writing-skill').value,'@builtin');
+assert.ok(!$('writing-skill').options.some(option=>option.value==='@invalid-test-text'));
+""")
+
+    def test_partial_writing_catalog_accepts_an_omitted_name(self):
+        self.writing_page("""
+catalog={truncated:true,skills:[{name:'first'}]};
+await loadWritingSkill();
+assert.match($('writing-status').textContent,/часть/);
+assert.ok($('writing-skill').options.some(option=>option?.value==='@manual'));
+choose('@manual');
+assert.equal($('writing-manual').hidden,false);
+for(const value of ['', '@builtin', '../wrong']){
+  $('writing-name').value=value;
+  $('writing-name').input();
+  assert.equal($('writing-save').disabled,true);
+}
+$('writing-name').value=' team:reports ';
+$('writing-name').input();
+assert.equal($('writing-save').disabled,false);
+await submit();
+assert.deepEqual(requests,[{selected:'team:reports',expected:'@builtin'}]);
+assert.equal($('writing-skill').value,'team:reports');
+assert.ok($('writing-skill').options.some(option=>option?.value==='team:reports'));
+assert.equal($('writing-manual').hidden,true);
+""")
+
+    def test_writing_link_opens_form_and_accepts_name_outside_full_catalog(self):
+        page = MAP.read_text(encoding="utf-8")
+        link = ElementTree.fromstring(re.search(r'<a id="writing-link"[^>]*>[^<]*</a>', page).group())
+        router = page[page.index("  function applyToolsLocation("):page.index("  function setMode(")]
+        handlers = page[page.index("  for(const id of ['indexes-link'"):page.index("  for(const mode of viewModes)", page.index("  $('settings-back').addEventListener"))]
+        self.writing_page(router + handlers + "const href=" + json.dumps(link.attrib["href"]) + ";\n" + """
+location.hash='#settings';
+$('settings-back-label').textContent='К карте';
+showSettingsSection();
+catalog={skills:[],truncated:false};
+$('writing-link').click({button:0,currentTarget:{hash:href},preventDefault(){}});
+await new Promise(setImmediate);
+assert.equal(location.hash,'#settings/writing');
+assert.equal($('settings-back-label').textContent,'Назад');
+assert.equal($('writing-section').hidden,false);
+assert.equal($('indexes-section').hidden,true);
+assert.equal(reads.filter(path=>path==='/api/writing-skill').length,1);
+assert.ok($('writing-skill').options.some(option=>option?.value==='@manual'));
+choose('@manual');
+$('writing-name').value='team-reports';
+$('writing-name').input();
+await submit();
+assert.deepEqual(requests,[{selected:'team-reports',expected:'@builtin'}]);
+assert.equal($('writing-skill').value,'team-reports');
+$('settings-back').click();
+applyToolsLocation();
+assert.equal(location.hash,'#settings');
+assert.equal($('indexes-section').hidden,false);
+assert.equal($('settings-back-label').textContent,'К карте');
+""")
+
+    def test_readonly_writing_hint_tracks_the_store_even_when_health_arrives_last(self):
+        self.writing_page("""
+editing=false;
+await loadWritingSkill();
+assert.equal($('writing-access').hidden,false);
+assert.equal($('writing-map-command').textContent,'');
+for(const [store,command] of [
+  [['--workspace','team'],'richi --workspace team map'],
+  [['--config','/tmp/team config','--db','/tmp/team db'],"richi --config '/tmp/team config' --db '/tmp/team db' map"]
+]){
+  global.fetch=async()=>({ok:true,json:async()=>({workspace:'team',store_arguments:store})});
+  await loadWorkspace();
+  assert.equal($('writing-map-command').textContent,command);
+}
+editing=true;
+await loadWritingSkill();
+assert.equal($('writing-access').hidden,true);
+""")
+
+    def test_refresh_writing_settings_selects_the_installed_namesake_by_label(self):
+        self.writing_page("""
+await loadWritingSkill();
+// Another tab changed the preference and the catalog now includes the namesake.
+selected='@none';
+catalog={skills:[{name:'engineering-writing'}]};
+$('refresh').click();
+await new Promise(setImmediate);
+assert.equal($('writing-skill').value,'@none');
+const installed=$('writing-skill').options.find(option=>option?.text.includes('установленный навык'));
+assert.ok(installed);
+choose(installed.value);
+await submit();
+const builtin=$('writing-skill').options.find(option=>option?.text.includes('встроен в Richi'));
+assert.ok(builtin);
+choose(builtin.value);
+await submit();
+assert.deepEqual(requests,[{selected:'engineering-writing',expected:'@none'},
+                           {selected:'@builtin',expected:'engineering-writing'}]);
+""")
+
+    def test_writing_confirmation_reflects_a_second_tab_saving_after_commit(self):
+        self.writing_page("""
+await loadWritingSkill();
+choose('@none');
+afterCommit=()=>{selected='team-reports';};
+await submit();
+assert.equal($('writing-skill').value,'team-reports');
+assert.match($('writing-status').textContent,/изменили в другом окне/);
+afterCommit=()=>{};
+choose('@builtin');
+await submit();
+assert.equal($('writing-status').textContent,'Выбор сохранён.');
+""")
+
+    def test_return_to_writing_during_save_reconciles_before_the_next_choice(self):
+        self.writing_page("""
+await loadWritingSkill();
+choose('@none');
+let release;
+beforeCommit=()=>new Promise(resolve=>{release=resolve;});
+const pending=submit();
+location.hash='#settings';
+showSettingsSection();
+location.hash='#settings/writing';
+showSettingsSection();
+await new Promise(setImmediate);
+assert.equal(selected,'@builtin');
+assert.equal($('writing-actions').disabled,true);
+release();
+await pending;
+assert.equal(selected,'@none');
+assert.equal($('writing-skill').value,selected);
+assert.equal($('writing-actions').disabled,false);
+assert.equal($('writing-save').disabled,true);
+beforeCommit=async()=>{};
+choose('@builtin');
+await submit();
+assert.deepEqual(requests,[{selected:'@none',expected:'@builtin'},{selected:'@builtin',expected:'@none'}]);
+assert.equal($('writing-skill').value,'@builtin');
+""")
 
     def test_skills_are_read_and_sent_per_agent(self):
         requests = self.evaluate(r"""

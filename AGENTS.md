@@ -40,6 +40,7 @@ Launcher changes require reinstalling the package. Use `richi config show`
 to inspect the selected runtime. For an isolated module invocation use
 `python -I -m richi` with the installation's Python.
 
+Install test-only dependencies with `python -m pip install -r tests/requirements.txt`.
 Run `python scripts/check_cli_docs.py`,
 `python -m unittest discover -s tests -v` and `python evals/evaluate_recall.py`.
 CI fails unless every command, subcommand and option has help text and a page

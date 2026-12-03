@@ -23,7 +23,7 @@ richi_test_venv="$(mktemp -d "${TMPDIR:-/tmp}/richi-tests.XXXXXX")"
 python3 -m venv "$richi_test_venv"
 . "$richi_test_venv/bin/activate"
 python -m pip install --upgrade pip
-python -m pip install .
+python -m pip install . -r tests/requirements.txt
 python scripts/check_cli_docs.py
 python -m unittest discover -s tests -v
 python evals/evaluate_recall.py

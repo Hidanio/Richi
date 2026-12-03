@@ -22,6 +22,7 @@ benchmark. Наличие тестов не доказывает качеств�
 Синтетические тесты репозитория запускаются из его корня:
 
 ```sh
+python -m pip install -r tests/requirements.txt
 python -m unittest discover -s tests -v
 python evals/evaluate_recall.py
 ```

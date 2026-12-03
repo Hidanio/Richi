@@ -855,6 +855,9 @@ class MapRulesAPITests(unittest.TestCase):
             memory.project_put(conn, {"id": "service", "name": "Service", "repo_path": str(repository)})
         finally:
             conn.close()
+        self.start_map()
+
+    def start_map(self):
         self.server = serve.LoopbackHTTPServer(("127.0.0.1", 0), serve.handler_for(self.database))
         self.server.daemon_threads = True
         thread = threading.Thread(target=self.server.serve_forever, daemon=True)
@@ -893,6 +896,150 @@ class MapRulesAPITests(unittest.TestCase):
         status, payload = self.request("GET", "/api/rules", headers={map_access.HEADER: secret} if secret else {})
         self.assertEqual(status, 200, payload)
         return payload
+
+    def test_workspace_writing_choice_reaches_agent_context(self):
+        url = "/api/writing-skill"
+        def context():
+            conn = memory.connect(self.database, readonly=True)
+            try:
+                return rules.show(conn, memory, "default", "service", "codex")["writing_skill"]
+            finally:
+                conn.close()
+
+        builtin = context()
+        self.assertEqual((builtin["source"], builtin["name"]), ("builtin", "engineering-writing"))
+        entry = Path(builtin["path"])
+        self.assertTrue(entry.is_file())
+        self.assertTrue((entry.parent / "references" / "long-documents.md").is_file())
+        self.assertEqual(self.request("GET", url), (200, {"selected": "@builtin", "editing": False}))
+        choose = {"selected": "pr-description", "expected": "@builtin"}
+        self.assertEqual(self.request("POST", url, choose)[0], 403)
+        headers = {map_access.HEADER: self.secret()}
+        self.assertEqual(self.request("POST", url, choose, headers)[0], 200)
+        self.assertEqual(context(), {"source": "agent", "name": "pr-description"})
+        self.assertEqual(self.request("POST", url, {"selected": "@none", "expected": "@builtin"}, headers)[0], 409)
+        self.assertEqual(self.request("POST", url, {"selected": "../invalid", "expected": "pr-description"}, headers)[0], 400)
+        self.assertEqual(self.request("GET", url, headers=headers)[1]["selected"], "pr-description")
+        self.assertEqual(self.request("POST", url, {"selected": "@none", "expected": "pr-description"}, headers)[0], 200)
+        self.assertIsNone(context())
+        self.assertEqual(self.request("POST", url, {"selected": "@builtin", "expected": "@none"}, headers)[0], 200)
+        self.assertEqual(context(), builtin)
+
+    def test_writing_choice_round_trips_in_each_sqlite_encoding(self):
+        url = "/api/writing-skill"
+        for encoding in ("UTF-8", "UTF-16le", "UTF-16be"):
+            with self.subTest(encoding=encoding):
+                self.database = self.root / (encoding + ".sqlite3")
+                with closing(memory.connect(self.database, create=True)) as conn:
+                    conn.execute("PRAGMA encoding = '%s'" % encoding)
+                    memory.initialize(conn, self.database)
+                    self.assertEqual(conn.execute("PRAGMA encoding").fetchone()[0], encoding)
+                self.start_map()
+                headers = {map_access.HEADER: self.secret()}
+                previous = "@builtin"
+                for selected, source in (("@none", None), ("team-docs", "agent"), ("@builtin", "builtin")):
+                    request = {"selected": selected, "expected": previous}
+                    self.assertEqual(self.request("POST", url, request, headers)[0], 200)
+                    self.assertEqual(self.request("GET", url)[1]["selected"], selected)
+                    context = json.loads(subprocess.check_output(
+                        [sys.executable, "-I", "-m", "richi", "--db", str(self.database),
+                         "rules", "show", "--agent", "codex"], timeout=20))
+                    self.assertNotIn("writing_skill_problem", context)
+                    if source is None:
+                        self.assertIsNone(context["writing_skill"])
+                    else:
+                        self.assertEqual(context["writing_skill"]["source"], source)
+                        self.assertEqual(context["writing_skill"]["name"],
+                                         "engineering-writing" if source == "builtin" else selected)
+                    previous = selected
+
+    def test_damaged_writing_selection_keeps_chat_rules_and_can_be_repaired(self):
+        url = "/api/writing-skill"
+        headers = {map_access.HEADER: self.secret()}
+        self.change(headers[map_access.HEADER], action="add", id="units", scope="global", text="Keep the units.")
+        config_path = config.resolve_settings(workspace="default").config_file
+        config_path.parent.mkdir(parents=True, exist_ok=True)
+        config_path.write_text(json.dumps({"database": str(self.database)}), encoding="utf-8")
+        cli = [sys.executable, "-I", "-m", "richi", "--chat", "codex:writing-recovery", "chat"]
+        subprocess.run([*cli, "bind", "default"], check=True, capture_output=True, timeout=20)
+
+        def chat_rules():
+            return json.loads(subprocess.check_output([*cli, "current", "--with-rules"], timeout=20))["rules_context"]
+
+        previous = "@builtin"
+        for expression, raw in (("CAST(? AS TEXT)", b"\x80"), ("?", b"team-reports"), ("?", "@unknown")):
+            with self.subTest(raw=raw):
+                with closing(memory.connect(self.database)) as conn, memory.transaction(conn):
+                    conn.execute("INSERT OR REPLACE INTO metadata(key, value) VALUES ('writing_skill', "
+                                 + expression + ")", (raw,))
+                context = chat_rules()
+                self.assertEqual([rule["id"] for rule in context["rules"]], ["units"])
+                self.assertIsNone(context["writing_skill"])
+                self.assertEqual(context["writing_skill_problem"]["code"], "invalid_selection")
+                status, setting = self.request("GET", url)
+                self.assertEqual(status, 200)
+                self.assertFalse(setting["editing"])
+                token = setting["selected"]
+                self.assertTrue(token.startswith("@invalid-"))
+                self.assertNotEqual(token, previous)
+                self.assertEqual(self.request("POST", url, {"expected": previous, "selected": "@none"}, headers)[0], 409)
+                self.assertEqual(self.request("POST", url, {"expected": token, "selected": token}, headers)[0], 400)
+                previous = token
+
+        repair = {"expected": previous, "selected": "@builtin"}
+        self.assertEqual(self.request("POST", url, repair)[0], 403)
+        self.assertEqual(self.request("POST", url, repair, headers)[0], 200)
+        context = chat_rules()
+        self.assertNotIn("writing_skill_problem", context)
+        self.assertEqual(context["writing_skill"]["source"], "builtin")
+        self.assertEqual([rule["id"] for rule in context["rules"]], ["units"])
+
+    def test_writing_skill_from_an_alternate_agent_profile_reaches_chat(self):
+        name = "team-reports"
+        profile = self.root / "team-claude"
+        write_skill(profile / "skills" / name, "---\nname: team-reports\ndescription: Team reports.\n---\n")
+        catalog = self.request("GET", "/api/skills")[1]
+        self.assertFalse(catalog["truncated"])
+        self.assertNotIn(name, [item["name"] for item in catalog["skills"]])
+        headers = {map_access.HEADER: self.secret()}
+        self.assertEqual(self.request("POST", "/api/writing-skill",
+                                      {"selected": name, "expected": "@builtin"}, headers)[0], 200)
+
+        config_path = config.resolve_settings(workspace="default").config_file
+        config_path.parent.mkdir(parents=True, exist_ok=True)
+        config_path.write_text(json.dumps({"database": str(self.database)}), encoding="utf-8")
+        with mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(profile)}):
+            visible = {item["name"]: item["agents"] for item in skill_catalog.catalog()["skills"]}
+            self.assertIn("claude", visible[name])
+            cli = [sys.executable, "-I", "-m", "richi", "--chat", "claude:writing-profile", "chat"]
+            subprocess.run([*cli, "bind", "default"], check=True, capture_output=True, timeout=20)
+            current = json.loads(subprocess.check_output([*cli, "current", "--with-rules"], timeout=20))
+        self.assertEqual(current["rules_context"]["writing_skill"], {"source": "agent", "name": name})
+
+    def test_chat_distinguishes_the_installed_writing_skill_from_its_namesake(self):
+        name = "engineering-writing"
+        write_skill(self.root / "home" / ".agents" / "skills" / name,
+                    "---\nname: engineering-writing\ndescription: Local writing guide.\n---\n")
+        catalog = self.request("GET", "/api/skills")[1]
+        self.assertIn(name, [item["name"] for item in catalog["skills"] if "codex" in item["agents"]])
+        config_path = config.resolve_settings(workspace="default").config_file
+        config_path.parent.mkdir(parents=True, exist_ok=True)
+        config_path.write_text(json.dumps({"database": str(self.database)}), encoding="utf-8")
+        cli = [sys.executable, "-I", "-m", "richi", "--chat", "codex:writing-choice", "chat"]
+        subprocess.run([*cli, "bind", "default"], check=True, capture_output=True, timeout=20)
+        headers = {map_access.HEADER: self.secret()}
+
+        def select(value, previous):
+            status, payload = self.request("POST", "/api/writing-skill",
+                                           {"selected": value, "expected": previous}, headers)
+            self.assertEqual(status, 200, payload)
+            context = json.loads(subprocess.check_output([*cli, "current", "--with-rules"], timeout=20))
+            return context["rules_context"]["writing_skill"]
+
+        self.assertEqual(select(name, "@builtin"), {"source": "agent", "name": name})
+        builtin = select("@builtin", name)
+        self.assertEqual((builtin["source"], builtin["name"]), ("builtin", name))
+        self.assertTrue(Path(builtin["path"]).is_file())
 
     def test_branch_check_is_visible_and_editable_with_the_map(self):
         secret = self.secret()
