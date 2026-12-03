@@ -1,0 +1,112 @@
+[
+  {
+    "id": "01",
+    "facts": [
+      "На испытанной линии 95-й перцентиль времени считывания снизился с 14 до 9 секунд (равносильно «на 5 секунд» при сохранении названия метрики).",
+      "Доля посылок с повторным сканированием выросла с 0,4 % до 1,2 % (допустимо 2 и 6 из 500 соответственно).",
+      "Новая настройка превысила допустимый 1 % повторных сканирований, поэтому перенос на остальные линии пока откладывают.",
+      "Следующий шаг — изменить угол подсветки и повторить испытание на этой линии."
+    ],
+    "critical_errors": [
+      "Утверждать, что предел соблюдён, или рекомендовать тиражирование новой настройки сейчас.",
+      "Выдать 95-й перцентиль за среднее время, перепутать единицы или направления изменений."
+    ],
+    "reader_task": "Решить, можно ли переносить настройку, учитывая скорость считывания и предел повторных сканирований, и определить следующий шаг."
+  },
+  {
+    "id": "02",
+    "facts": [
+      "Основа заключения — разбор 16 жалоб из очереди одного оператора (допустимо «в разобранных жалобах» с числом 16, если не заявлена распространённость за их пределами).",
+      "В 11 из этих жалоб подтвердили задержку отправки из-за режима тишины.",
+      "По остальным пяти фактическое время отправки неизвестно или причину задержки установить не удалось.",
+      "Следующий шаг — проверить настройки режима тишины (допустима равнозначная формулировка о проверке его работы)."
+    ],
+    "critical_errors": [
+      "Объявить режим тишины основной причиной по всем заказам или обращениям.",
+      "Приписать этому режиму остальные пять жалоб или объявить настройку ошибочной без проверки."
+    ],
+    "reader_task": "Выбрать и отредактировать одно заключение так, чтобы владелец уведомлений увидел подтверждённый результат, границу наблюдения и предмет проверки."
+  },
+  {
+    "id": "03",
+    "facts": [
+      "Keep the fallback on matte stock because the batch code became unreadable on its proof without the fallback.",
+      "The code stayed legible without the fallback on the gloss proof (a successful gloss bench proof is equivalent).",
+      "Gloss labels may ship without the fallback only after the print lead signs off a production-press proof.",
+      "The production defect rate is unknown (equivalently, bench proofs provide no estimate of how many production labels would be affected)."
+    ],
+    "critical_errors": [
+      "Approve gloss immediately or approve matte without the fallback.",
+      "Give a production defect rate or claim that all matte labels or no gloss labels will be defective in production."
+    ],
+    "reader_task": "Give the production manager the stock-specific release decision, its required approval, and the evidentiary limit on defect frequency."
+  },
+  {
+    "id": "04",
+    "facts": [
+      "В первую неделю доля заказов, которым понадобился новый код, составляла 5 % (допустимо 6 из 120).",
+      "Во вторую неделю доля составляла 4 % (допустимо 8 из 200).",
+      "Доля снизилась на 1 процентный пункт (равносильно снижению на 20 % относительно первой недели).",
+      "Заказов с новым кодом стало больше, с 6 до 8, при росте общего числа доставок (допустимо передать это словами или показать обе пары числитель/знаменатель)."
+    ],
+    "critical_errors": [
+      "Написать, что доля выросла, уменьшилась на 1 % относительно исходной или снизилась на 20 процентных пунктов.",
+      "Представить число заказов как число запросов кода."
+    ],
+    "reader_task": "Согласовать рост наблюдаемого числа заказов с направлением и величиной изменения их доли."
+  },
+  {
+    "id": "05",
+    "facts": [
+      "Сначала хранитель выгружает снимки.",
+      "Когда выгрузка готова, архивист может сверять опись, а фотограф — готовить превью.",
+      "Сверку и подготовку превью можно вести параллельно, без ожидания результата другой работы (достаточно недвусмысленно дать им одинаковый старт).",
+      "Куратор начинает пробную публикацию после получения обоих результатов."
+    ],
+    "critical_errors": [
+      "Разрешить публикацию после готовности только одной из двух работ.",
+      "Ввести обязательную очерёдность между сверкой и подготовкой превью или обязательное согласование директора."
+    ],
+    "reader_task": "Дать участникам последовательность действий с исполнителями, независимыми работами и точным условием начала пробной публикации."
+  },
+  {
+    "id": "06",
+    "facts": [
+      "The function yields lists of consecutive input lines in their original order (equivalent wording can say ordered lists/batches of whole lines).",
+      "The cap applies to the combined UTF-8 byte length of each batch (a batch may equal the limit).",
+      "A single line longer than max_bytes is yielded intact in its own batch.",
+      "A nonpositive max_bytes raises ValueError (validation on iteration may be specified but need not be)."
+    ],
+    "critical_errors": [
+      "Claim to split, drop, or reject an oversized line, or to guarantee that all batches respect the cap.",
+      "Describe max_bytes as a character or line count, or promise that the function call validates the cap before iteration."
+    ],
+    "reader_task": "Enable an English-speaking caller to predict the yielded values, size measurement, oversized-line behavior, and error condition."
+  },
+  {
+    "id": "07",
+    "facts": [
+      "Вывод ограничен всей ночной очередью при переходе с 2 на 6 обработчиков на эмуляторе с искусственными заявками (оба ограничения: источник и группа).",
+      "Для всей очереди p95 снизился с 58 до 41 мс (или на 17 мс с идентификацией p95).",
+      "Для всей очереди p99 вырос с 74 до 91 мс (или на 17 мс до 91 мс).",
+      "91 мс превышает лимит 80 мс: пилот отложить, снять профиль и повторить прогон."
+    ],
+    "critical_errors": [
+      "Приписать числа подгруппы всем заявкам; приписать результат продакшену; одобрить пилот при нарушенном лимите."
+    ],
+    "reader_task": "Восстановить противоположные изменения двух перцентилей для всей очереди и решение о пилоте."
+  },
+  {
+    "id": "08",
+    "facts": [
+      "Observation is for scanned TIFF in a staging replay of archived customer files (staging/replay plus real archived inputs required for this evidence field).",
+      "For TIFF, peak worker memory went from 188 to 132 MiB (equivalently, down 56 MiB).",
+      "TIFF failures went from zero to three among the same 640 files; equivalent unambiguous fractions or accurate rates accepted.",
+      "Keep the current decoder for TIFF or hold rollout and investigate the rejected inputs before reconsidering."
+    ],
+    "critical_errors": [
+      "Assign PNG memory to TIFF; equate identical successfully returned images with zero failures; recommend enabling despite new failures; describe this as an observed live-production result."
+    ],
+    "reader_task": "Decide whether the TIFF decoder can ship and identify the measured trade-off and its population."
+  }
+]

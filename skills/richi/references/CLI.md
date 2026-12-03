@@ -232,8 +232,8 @@ checks are described in [MAINTENANCE.md](MAINTENANCE.md).
 WAL, a lock wait of up to 10 seconds, foreign keys and explicit transactions are used. Competing processes serialize writes; to protect a card from losing concurrent changes, pass `expected_updated_at` from the latest read. Without that field, the new payload replaces the previous one. There is no automatic conflict merging.
 
 `check` verifies schema version, SQLite integrity and foreign keys. New databases
-use schema 6. Core commands support schemas 1 through 6. Graph commands need
-schema 2 or later, tool entities need schema 3 or later, the project tracker needs schema 4 or later, its board needs schema 5 or later, and versioned artifacts need schema 6. For an older store, migration is
+use schema 7. Core commands support schemas 1 through 7. Graph commands need
+schema 2 or later, tool entities need schema 3 or later, the project tracker needs schema 4 or later, its board needs schema 5 or later, and artifact reads need schema 6 or later. The `artifact` subcommands `put`, `link`, `tag`, `unlink` and `reinstate`, plus `show --section task-history`, require schema 7. On schema 6, `entity put` can still edit an existing artifact card’s title and tags with `expected_updated_at`. For an older store, migration is
 explicit. Run `migrate` to back up the store and enable features that require a newer schema. Repeated `init` preserves data and schema. An unknown nonempty database is rejected. Original tables are `projects`, `entries`, `entry_projects`,
 `relations`, `entry_history`, `entry_events`, `metadata` and, where supported,
 `entries_fts`. Schema 2 adds `entities`, `graph_nodes`, `graph_edges`, new object

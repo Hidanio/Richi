@@ -17,6 +17,14 @@ class ArtifactError(MemoryError):
         self.details = details
 
 
+def require_json1(conn, error_type=MemoryError):
+    """Report a missing SQLite collection capability before querying stored JSON."""
+    try:
+        conn.execute("SELECT json_array_length('[]'), value FROM json_each('[1]')").fetchone()
+    except sqlite3.Error as exc:
+        raise error_type("Composite collection filters require SQLite JSON1 support") from exc
+
+
 def store_busy(exc):
     """Whether SQLite gave up waiting for a lock that another connection holds."""
     while isinstance(exc, MemoryError) and exc.__cause__ is not None:

@@ -1,5 +1,5 @@
 <a id="граф-знаний-схема-2"></a>
-# Knowledge graph, schemas 2 through 6
+# Knowledge graph, schemas 2 through 7
 
 English | [Русский](GRAPH.ru.md)
 
@@ -48,7 +48,7 @@ richi check
 `migrate` first writes a verified copy of the store to `backups/` beside the
 database, named after the schema the copy has (`memory-schema2-<time>.sqlite3`),
 and reports its path as `backup`. Without the copy it changes nothing. Then it
-migrates schemas 1–5 to schema 6 in one transaction. It preserves tracker cards, links, receipts and board assignments. An earlier artifact development store on schema 4 also retains its registered workspace UUID and published versions.
+migrates schemas 1–6 to schema 7 in one transaction. It preserves tracker cards, links, receipts and board assignments. An earlier artifact development store on schema 4 also retains its registered workspace UUID and published versions.
 From schema 1 it adds the graph tables, indexes, triggers and references to
 existing projects/entries. From schema 2 it expands the entity-kind constraint
 to allow `tool`. IDs, payloads, history, graph links and existing search indexes
@@ -58,7 +58,8 @@ On an earlier schema 5 store, `migrate` backs up the store and adds the index fo
 counting thoughts linked to a task. It preserves current board assignments and
 receipts. If an earlier development build created schema 6, run `richi migrate`
 to update the trigger that checks a version's manifest before publication.
-Once schema 6 is complete, the command returns `existing` without
+On schema 7 the graph shows a task using a card while at least one version has an active use in the selected project. Migration preserves the workspace UUID, publication URIs and initial task roles.
+Once schema 7 is complete, the command returns `existing` without
 creating another backup. Run `richi check` to check integrity and foreign keys on the current schema.
 Unknown versions are rejected before any copy is made.
 
@@ -67,8 +68,8 @@ created by Richi. If the owner changed that definition, for example by adding a
 generated column or an inline constraint, migration stops and reports the path
 to the verified backup. The original table and its views remain usable.
 
-The current runtime reads and writes schemas 1 through 6. Graph operations require
-schema 2 or later. Writing a `tool` requires schema 3 or later. New stores use schema 6.
+The current runtime reads and writes schemas 1 through 7. Graph operations require
+schema 2 or later. Writing a `tool` requires schema 3 or later. New stores use schema 7.
 Existing stores keep their schema across init, reads, dev mode and package updates.
 To rehearse a migration of a pre-artifact store, make a separate copy with `richi backup`. For a registered artifact store, follow the [artifact recovery procedure](ARTIFACTS.md#recovery). In a regular
 terminal, target that copy by absolute path, for example
@@ -117,6 +118,8 @@ Required fields are `id`, `kind`, `title`, `summary`. Allowed kinds:
 `pull_request`, `metric`, `component`, `concept`, `tool`, `document`, `jira`. Other fields
 are `sources`, `knowledge_state` (default `hypothesis`), `verified_at`, `tags`,
 `aliases`, `expected_updated_at`.
+
+An `artifact` entity is created when files are published. To edit its title or tags, preserve the full entity payload and supply its `expected_updated_at`. For a tag-only change, `artifact tag` accepts additions and removals directly. [Workspace artifacts](ARTIFACTS.md)
 
 Sources use the same format as entries: an array of objects with required
 `reference` and optional `label`, `type`, `observed_at`. Every new `confirmed`

@@ -153,7 +153,7 @@ Richi 0.1.0 в disposable venv. Параллельные тестовые про
 GROWTH_VENV="$(mktemp -d /tmp/richi-growth-venv.XXXXXX)"
 python3 -m venv "$GROWTH_VENV"
 "$GROWTH_VENV/bin/python" -m pip install --upgrade pip
-"$GROWTH_VENV/bin/python" -m pip install .
+"$GROWTH_VENV/bin/python" -m pip install . -r tests/requirements.txt
 "$GROWTH_VENV/bin/python" evals/evaluate_memory_growth.py --quick --repeats 1
 "$GROWTH_VENV/bin/python" evals/evaluate_memory_growth.py --repeats 3 --output /tmp/richi-memory-growth-new.json
 ```

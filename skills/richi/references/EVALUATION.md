@@ -22,6 +22,7 @@ create a separate dataset version and a corresponding database snapshot.
 Run the repository's synthetic tests from its root:
 
 ```sh
+python -m pip install -r tests/requirements.txt
 python -m unittest discover -s tests -v
 python evals/evaluate_recall.py
 ```

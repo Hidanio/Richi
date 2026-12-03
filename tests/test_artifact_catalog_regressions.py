@@ -7,9 +7,57 @@ from pathlib import Path
 import subprocess
 import unittest
 from unittest.mock import patch
+from uuid import UUID
 
 import test_artifact_storage
-from richi import artifact_commands, artifact_objects, artifacts, git_evidence, memory
+from artifact_legacy_fixture import previous_artifact_layout
+from richi import artifact_commands, artifact_objects, artifact_workspace, artifacts, git_evidence, memory
+
+
+class CatalogPaginationTests(unittest.TestCase):
+    def setUp(self):
+        self.store = test_artifact_storage.ArtifactTests()
+        self.addCleanup(self.store.doCleanups)
+        # Reproduce the workspace and version identities used to issue the saved cursors.
+        with patch.object(artifact_workspace, "uuid") as identity:
+            identity.uuid4.side_effect = [UUID(int=1, version=4), UUID(int=2, version=4)]
+            self.store.setUp()
+        with patch.object(artifacts, "uuid") as version:
+            version.uuid4.return_value = UUID(int=3, version=4)
+            self.alpha = self.create("alpha")
+        self.beta = self.create("beta")
+
+    def create(self, name):
+        return self.store.art("put", self.store.metrics, "--id", name, "--title", name, "--type", "report",
+                              "--base", "0", "--project", "search", "--request-id", name)
+
+    def test_list_resumes_cursors_issued_before_catalog_filters(self):
+        # Captured from main 5f303e2 with 'list --project search --limit 1', with and without --all-versions.
+        checksums = (
+            ([], "559db639aff43e4579e237b6c1961380f681efaae98455d2456b16116fdd0a64"),
+            (["--all-versions"], "ef05f82f705822684ab1c5ee43e75274f32ad48eaa505a598d8fd247ed47d80a"),
+        )
+        for flags, checksum in checksums:
+            with self.subTest(flags=flags):
+                token = self.alpha["version_uid"] + "." + checksum
+                args = ["list", "--project", "search", *flags, "--after", token]
+                last = self.store.art(*args)
+                self.assertEqual([row["matched_version_uri"] for row in last["rows"]], [self.beta["version_uri"]])
+                self.assertIsNone(last["next_after"])
+                self.store.assertCode("invalid_cursor", self.store.art, *args, "--general")
+
+    def test_general_history_resumes_at_first_version_of_following_card(self):
+        second = self.store.art("put", self.store.metrics, "--id", "alpha", "--base", self.alpha["version_uid"],
+                                "--project", "search", "--request-id", "second")
+        args = ["list", "--project", "search", "--general", "--all-versions", "--limit", 2]
+        first = self.store.art(*args)
+        self.assertEqual([row["matched_version_uri"] for row in first["rows"]],
+                         [self.alpha["version_uri"], second["version_uri"]])
+        self.assertTrue(first["has_more"])
+        last = self.store.art(*args, "--after", first["next_after"])
+        self.assertEqual([row["matched_version_uri"] for row in last["rows"]], [self.beta["version_uri"]])
+        self.assertFalse(last["has_more"])
+        self.assertIsNone(last["next_after"])
 
 
 class CatalogRegressionTests(unittest.TestCase):
@@ -234,9 +282,7 @@ class CatalogRegressionTests(unittest.TestCase):
                            "--project", "search", "--request-id", "second")
         # Schema 4 on the artifact branch had the published catalog and neither tracker generation.
         with closing(memory.connect(store.db)) as conn, memory.transaction(conn):
-            for table in ("tracker_board", "tracker_receipts", "tracker_links", "tracker_items"):
-                conn.execute("DROP TABLE " + table)
-            conn.execute("PRAGMA user_version=4")
+            previous_artifact_layout(conn, 4)
             self.assertTrue(memory.graph.is_artifact_draft(conn))
             before = list(map(tuple, conn.execute("SELECT * FROM metadata ORDER BY key")))
         stats = store.run_cli("storage", "stats")
@@ -281,7 +327,7 @@ class CatalogRegressionTests(unittest.TestCase):
                 self.assertNotIn("artifact_objects", stats)
                 store.assertCode("migration_required", lambda: store.run_cli("artifact", "list", db=db))
                 migrated = store.run_cli("migrate", db=db)
-                self.assertEqual((migrated["from_version"], migrated["schema_version"]), (version, 6))
+                self.assertEqual((migrated["from_version"], migrated["schema_version"]), (version, memory.SCHEMA))
                 with closing(memory.connect(db)) as conn, memory.transaction(conn):
                     self.assertEqual(tracker.command(conn, "add", add), task)
                 receipt = store.run_cli("artifact", *self.create_args("first"), "--task", task["task_id"], db=db)

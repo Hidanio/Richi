@@ -9,6 +9,11 @@ richi artifact put ./report.md --id demo --base 0 --type report --title Report -
 richi artifact receipt trial1
 richi artifact link demo --project service-example
 richi artifact list --project service-example
+richi artifact list --project service-example --general
+richi artifact list --project service-example --general --count
+richi artifact list --project service-example --task task:compare --tag latency
+richi artifact suggest metr --project service-example --task task:compare
+richi artifact tag demo --project service-example --add latency --expected-updated-at 2026-01-02T03:04:05Z
 richi artifact show richi://artifact/a22c0000-0000-4000-8000-000000000001/demo/versions/47b83ce9-b808-4b31-adce-a88e299da2e2 --section files
 richi artifact cat richi://artifact/a22c0000-0000-4000-8000-000000000001/demo/versions/47b83ce9-b808-4b31-adce-a88e299da2e2/report.md
 richi artifact export richi://artifact/a22c0000-0000-4000-8000-000000000001/demo/versions/47b83ce9-b808-4b31-adce-a88e299da2e2/report.md ./report-copy.md
@@ -27,7 +32,39 @@ A directory publication reads files in sequence. Finish writing the report, benc
 
 Publishing files and restoring SQLite require an atomic operation that refuses an existing destination. Richi uses a hard link where possible and can use exclusive rename on local volumes that support it. If the volume supports neither, choose another destination. After an interrupted restore, use the attempt UUID to resume or, before SQLite is installed, to cancel.
 
+## Browse the catalog
+
+Open all project materials with `artifact list --project PROJECT`. Use `--general` for versions with no producing task in this project. A task using a general guide adds a second way to open the guide. If a task later produces v2, the General view can still return v1. A card explicitly linked to another project appears under that project's General view for versions without a local producing task.
+
+Add `--count` to count all matching cards in the same view. With `--all-versions` it counts matching versions instead. The response gives the total and its unit. `--limit` affects pages only. Omit `--after` when requesting a total.
+
+Use `--task TASK` to open a task's materials. Each card appears once, with its latest matching version. `version` and `matched_version_uri` identify that version, and `latest_version_uri` points to the card's current head. `roles` shows how the selected task participated in the matching version. Narrow by `--role produced` or `--role used` and use `--all-versions` for the matching history. In a project view, `external_project: true` marks a version published in another project. For a task shared across projects, `project_id` identifies the project when exactly one matches. If several match, it is `null`. The row contains all roles the task has in those matching projects for this version. Use `--project` to see them separately.
+
+Use `artifact suggest PREFIX` to find words in titles, file names and tags across the selected view. It reads catalog metadata and returns up to eight choices by default. A file suggestion includes its relative path and exact `file_uri`, ready for `artifact cat` or `artifact export`. Two files named `metrics.json` in different directories have distinct paths and URIs. A prefix can start after a space, hyphen or underscore. A combining accent within a word keeps that word together. Prefix matching ignores soft hyphens, word joiners (U+2060) and script joining controls in both the name and the query. Prefix matching ignores case and treats Russian е and ё alike. To browse files in a specific older version, use `artifact show VERSION_URI --section files`. Use a tag suggestion's original label with `--tag`, which matches a whole, case-sensitive tag. `truncated: true` means some matches exceeded `--limit` or the JSON budget. Narrow the prefix, raise `--limit` for more choices, or raise `--max-chars` for longer paths and tags.
+
+Tags describe the card across its versions and projects. Before editing, read its `updated_at` from `artifact list` or `entity get artifact:ID` and substitute that timestamp in the example above. Use `--add TAG` and `--remove TAG` as often as needed. When there is a conflicting edit, reread the card before retrying. Changing tags records a card revision and preserves all file URIs. When a list row or tag receipt marks `tags_truncated`, follow `read_more` for the complete tag set.
+
+To see which tasks produced or used a particular version, pass its version URI to `artifact show` with `--section tasks`. Pass `--project PROJECT` or a checked project path to see only that project's associations. With neither selector, the response covers the bound workspace. Follow `next_after` with `--after` for more.
+
+## Correct a task’s use of a version
+
+If a task was linked to the wrong benchmark run, call `show --section tasks` on that version. Take `generation` from the top of the response and `revision` from the task’s `used` row. Pass both values from that same read to `unlink`. The original link starts at revision 0. Replace the sample generation UUID and revision below with your values. Use the exact version URI, task and project, or select the project through a checked `--project-path`. Give a reason of 1–300 characters.
+
+```sh
+richi artifact link richi://artifact/a22c0000-0000-4000-8000-000000000001/demo/versions/47b83ce9-b808-4b31-adce-a88e299da2e2 --project service-example --task task:compare --role used
+richi artifact show richi://artifact/a22c0000-0000-4000-8000-000000000001/demo/versions/47b83ce9-b808-4b31-adce-a88e299da2e2 --project service-example --section tasks
+richi artifact unlink richi://artifact/a22c0000-0000-4000-8000-000000000001/demo/versions/47b83ce9-b808-4b31-adce-a88e299da2e2 --project service-example --task task:compare --role used --expected-revision 0 --expected-generation 8207afe6-b895-4fa8-b7c1-253c9d826482 --reason "Wrong benchmark run"
+richi artifact show richi://artifact/a22c0000-0000-4000-8000-000000000001/demo/versions/47b83ce9-b808-4b31-adce-a88e299da2e2 --project service-example --section task-history
+richi artifact reinstate richi://artifact/a22c0000-0000-4000-8000-000000000001/demo/versions/47b83ce9-b808-4b31-adce-a88e299da2e2 --project service-example --task task:compare --role used --expected-revision 1 --expected-generation 8207afe6-b895-4fa8-b7c1-253c9d826482 --reason "Source verified"
+```
+
+After withdrawal the task catalog, its suggestions and the graph reflect the remaining active roles. The report still opens the exact JSON it cited. A producing task, another version or the same task in a second project keeps its own association. Read `task-history` in the selected project for the initial link, subsequent revisions, reasons and times. Use its own `next_after` value to continue.
+
+If the response was lost, retry the same command with its original generation, revision and reason. When the latest event is that correction, Richi returns its original receipt, including after a restore that retained the event. Before making a new correction after restore, read `show --section task-history` and use the generation from that response and the latest revision for the task. On `revision_conflict`, review the intervening history before deciding whether to proceed. An ordinary `link` to a withdrawn use returns `link_revoked`. Use `reinstate` to record why the task should use the version again.
+
 ## Recovery
+
+A full `artifact restore` starts a new generation. If only SQLite was lost and the independent registration and object files survive, Richi can also restore a SQLite snapshot to its vacant registered database path with `backup --output`. This recovery starts a new generation too. A snapshot at an ordinary path keeps its original generation. Copying that file into place outside Richi also copies the old generation, so use the Richi recovery commands when agents may retry earlier operations. [SQLite recovery procedure](../../../docs/UPDATES.md#forward-only)
 
 On Linux, if the database is missing and restore asks for its registered spelling, use the exact `database` path from `artifact-stores.json`, including capitalization. A directory can contain two independent stores whose names differ only in case.
 
@@ -35,7 +72,7 @@ For a named workspace in a clean destination profile, run `richi workspace creat
 
 When moving to another home directory, edit the outer JSON key for the registration as well as its fields. For a configured workspace, replace `config:/old/profile/config.json` with `config:/new/profile/config.json` using the absolute path to the restored config. For a database selected directly, replace `database:/old/data/memory.sqlite3` with `database:/new/data/memory.sqlite3` using the absolute destination database path. Update `database` and `data_dir` inside the same record to match the new configuration. Preserve its `uuid`, its active state and all unrelated registrations. Remove the old key when renaming it. Perform the move with Richi stopped.
 
-Before upgrading an older workspace, use the explicit migrate command. A flat database backup contains SQLite only. An artifact backup includes the workspace database, all reachable artifact versions, Git snapshots referenced by entries or their history, and a manifest. A standalone `sources capture --worktree` can produce a snapshot before an entry references it. Attach it to an entry before backup or save the returned snapshot bytes separately. Keep the independent registration and workspace config separately. The owner should preserve the private `artifact-stores.json` next to `workspaces.json`. In a clean offline profile restore the matching config and its registration entry, preserve its UUID, and map the database and data_dir fields to the empty destination. Keep registry and config owner-only (0600). Keep a single registration for each UUID. Restore checks the database path and all SQLite sidecars and refuses to replace a live store. Re-run the same bundle to finish an interrupted restore. Terminal maintenance supports `--resume-pending ATTEMPT_UUID` after installation and `--abort-pending ATTEMPT_UUID` before installation. After restoration, read a known historical file URI and a known entry.
+Before migrating a registered schema 6 store to schema 7, create a full bundle with `artifact backup` and preserve the matching registration and configuration. Restore the bundle with the schema-6 runtime in an empty registered destination to return to schema 6. On a fresh restore the schema-7 runtime upgrades its staged copy to schema 7. To preserve subsequent corrections, take a new full backup on schema 7. A replay receipt for an already completed restore describes that earlier attempt. Use `check` and read a known URI to verify the current store. A flat database backup contains SQLite only. An artifact backup includes the workspace database, all reachable artifact versions, Git snapshots referenced by entries or their history, and a manifest. A standalone `sources capture --worktree` can produce a snapshot before an entry references it. Attach it to an entry before backup or save the returned snapshot bytes separately. Keep the independent registration and workspace config separately. The owner should preserve the private `artifact-stores.json` next to `workspaces.json`. In a clean offline profile restore the matching config and its registration entry, preserve its UUID, and map the database and data_dir fields to the empty destination. Keep registry and config owner-only (0600). Keep a single registration for each UUID. Restore checks the database path and all SQLite sidecars and refuses to replace a live store. Re-run the same bundle to finish an interrupted restore. Terminal maintenance supports `--resume-pending ATTEMPT_UUID` after installation and `--abort-pending ATTEMPT_UUID` before installation. After restoration, read a known historical file URI and a known entry.
 
 <a id="pending-legacy-copy"></a>
 ### Recovering an interrupted first migration from a replacement file

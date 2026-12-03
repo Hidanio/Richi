@@ -28,7 +28,7 @@ from . import decision_cards
 # Release contract (docs/RELEASING.md): SCHEMA stays a top-level int literal,
 # because bootstrap parses it for generations installed by 1.0.1, and support
 # is every schema from 1 to SCHEMA.
-SCHEMA = 6
+SCHEMA = 7
 SUPPORTED_VERSIONS = set(range(1, SCHEMA + 1))
 # Frozen at 2. Updaters up to 1.0.1 read memory.VERSION in a release's
 # self-check as its map wire schema and refuse the update unless it equals 2,
@@ -762,16 +762,21 @@ def _publish_backup(snapshot, destination):
 
 def backup(conn, database, output, label=None):
     """Publish a verified, standalone SQLite snapshot without replacing an existing file."""
+    from . import artifact_workspace
+
     destination = _backup_destination(database, output, label)
     _check_backup_destination(destination, database)
     _ensure_backup_directory(destination.parent)
-    with _directory_fd(destination.parent) as directory, \
+    with artifact_workspace.flat_backup_destination(destination) as (destination, registration), \
+            _directory_fd(destination.parent) as directory, \
             tempfile.TemporaryDirectory(dir=destination.parent, prefix=".richi-backup-") as staging:
         # SQLite may create sidecars. Keep all of them private until the snapshot is closed.
         snapshot = Path(staging) / "snapshot.sqlite3"
         snapshot.touch(mode=0o600)
         with closing(sqlite3.connect(str(snapshot))) as target:
             conn.backup(target)
+            if registration:
+                artifact_workspace.renew_recovered_generation(target, registration)
             busy, _, _ = target.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
             if busy:
                 raise MemoryError("Backup checkpoint failed")
@@ -987,6 +992,8 @@ def global_option_rules(path, apply=False):
         rules["--project-path"] = "Rule history belongs to the whole workspace; omit --project-path to clear it."
     elif command == "skill-sources":
         rules["--project-path"] = "Agents are described for this computer, not for a project; omit --project-path."
+    elif command == "notifications":
+        rules["--project-path"] = "Notifications belong to the entire workspace; omit --project-path."
     elif command == "semantic-index":
         rules["--project-path"] = "The semantic index covers the whole workspace; omit --project-path."
     return rules
@@ -1034,6 +1041,18 @@ def run(args, cli=None):
     from richi_launcher.config import resolve_settings
     settings = resolve_settings(db=args.db, config_file=getattr(args, "config", None),
                                 workspace=getattr(args, "workspace", None))
+    if args.command == "notifications":
+        from . import notifications
+        api = sys.modules[__name__]
+        if args.action == "read":
+            return notifications.mark_read(settings, args.id, all_active=args.all_active, api=api)
+        if args.check_punisher:
+            from . import punisher
+            with database_guard(settings.database) as database:
+                with closing(connect_workspace(database, readonly=True)) as conn, transaction(conn, write=False):
+                    report = punisher.workspace_map_report(conn, api)
+                return notifications.list_notifications(settings, punisher_report=report, api=api)
+        return notifications.list_notifications(settings, api=api)
     from . import artifact_workspace
 
     if args.command == "artifact":
@@ -1206,7 +1225,11 @@ def _run_store(args, cli, settings, held_guards):
             if args.command in {"entity", "edge", "graph"}:
                 graph.require_v2(conn, sys.modules[__name__])
                 if writing:
-                    return {"results": [graph.put(conn, item, args.command, sys.modules[__name__], settings=settings) for item in items]}
+                    return {"results": [
+                        graph.put(conn, item, args.command, sys.modules[__name__],
+                                  settings=settings, checked_project=checked_project)
+                        for item in items
+                    ]}
                 if args.command == "graph":
                     return graph.export(conn, args, sys.modules[__name__], checked_project=checked_project)
                 return graph.get(conn, args.command, args.id, sys.modules[__name__], history=getattr(args, "history", False))

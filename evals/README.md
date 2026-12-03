@@ -2,6 +2,20 @@
 
 English | [Русский](README.ru.md)
 
+## Engineering writing
+
+Start with the [API reference](writing_technical/api.txt) and the [interrupted import](writing_technical/recovery.txt). Give the editor one source file. Give a reader the resulting document and the questions from the [reviewer key](writing_technical/reader_questions.json). Use case `a` for the API. For recovery, supply the questions from case `b` and the four terminal snapshots in `reader_inputs` so the operator can see the state of the batch. Keep the expected answers with the reviewer. Ask what the caller will observe or what command the operator will run in each state. Then compare those answers with the key. Record an unsupported guarantee or an unsafe retry separately, even if the rest of the document reads well.
+
+The [eight editing tasks](writing_cases/) cover report conclusions, a plan and a Python docstring. Give the editor one numbered input file and the skill under test. Keep the input in its original language. Keep the [scoring key](writing_rubric.json) with the reviewer. To compare revisions, use the same model and first-attempt budget, start fresh sessions and let each editor choose its own references.
+
+Hide the revision names and vary the order of the drafts. For each case, score the four facts independently and record any critical error, with the phrase that caused it. Check the requested language and format. Ask which version makes the reader’s decision easier and allow a tie. Report results by task so a more precise report does not mask a broken caller contract. Use fresh material for assessing changes tuned on these cases.
+
+To check the reviewer, use the [four calibration pairs](writing_calibration.json). Each contains a verified answer and one replacement that introduces a critical error. Make both versions, hide the key, shuffle them and score them against the task. Record missed errors and false alarms separately from the editor’s results.
+
+For a full report, give the editor the [live-caption trial notes](writing_long_report/input.txt). Keep the [eight reader questions and answer key](writing_long_report/reader_tasks.json) with the reviewer. Ask the reviewer to locate the decision, recover the measurements for each window and identify the source behind each conclusion. Record where each answer appears. The example.test links are synthetic. Check their targets against the notes.
+
+To test the opening on its own, use the [print-run notes in Russian](writing_openings/ru.txt) or the [audio-player handover in English](writing_openings/en.txt). Give one reviewer only the title and first paragraph. Can they identify the affected group, the measurement that drove the decision and the threshold it had to meet? Give a second reviewer the full report and the [scoring key](writing_openings/criteria.json). Record the two results separately. An opening can explain the numbers clearly while the rest of the report loses which alternatives the team considered.
+
 ## Recall acceptance cases
 
 Run from the repository with the Python interpreter of a disposable virtual

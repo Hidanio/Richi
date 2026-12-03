@@ -30,7 +30,7 @@ GROUPS = (
     ("getting started", ("setup", "agents", "init", "status")),
     ("find knowledge", ("recall", "brief", "discover", "fetch", "search", "context")),
     ("read and write records", ("entry", "entity", "edge", "relation", "tracker")),
-    ("explore and analyze", ("map", "graph", "tools", "query", "punisher")),
+    ("explore and analyze", ("map", "graph", "tools", "query", "punisher", "notifications")),
     ("files and code evidence", ("artifact", "sources")),
     ("projects, workspaces and chats", ("project", "workspace", "use", "chat", "rules", "skill-sources")),
     ("configuration and updates", ("config", "update")),
@@ -298,7 +298,11 @@ DETAILS = {
     "artifact put": dict(examples=(("", "richi artifact put ./report.md --id demo --base 0 --type report --title Report --project service-example --request-id trial1"),), guide="ARTIFACTS.md"),
     "artifact receipt": dict(examples=(("", "richi artifact receipt trial1"),), guide="ARTIFACTS.md"),
     "artifact link": dict(examples=(("", "richi artifact link demo --project service-example"),), guide="ARTIFACTS.md"),
+    "artifact unlink": dict(examples=(("", 'richi artifact unlink richi://artifact/a22c0000-0000-4000-8000-000000000001/demo/versions/47b83ce9-b808-4b31-adce-a88e299da2e2 --project service-example --task task:compare --role used --expected-revision 0 --expected-generation 8207afe6-b895-4fa8-b7c1-253c9d826482 --reason "Wrong benchmark run"'),), guide="ARTIFACTS.md"),
+    "artifact reinstate": dict(examples=(("", 'richi artifact reinstate richi://artifact/a22c0000-0000-4000-8000-000000000001/demo/versions/47b83ce9-b808-4b31-adce-a88e299da2e2 --project service-example --task task:compare --role used --expected-revision 1 --expected-generation 8207afe6-b895-4fa8-b7c1-253c9d826482 --reason "Source verified"'),), guide="ARTIFACTS.md"),
     "artifact list": dict(examples=(("", "richi artifact list --project service-example"),), guide="ARTIFACTS.md"),
+    "artifact suggest": dict(examples=(("", "richi artifact suggest metr --project service-example --task task:compare"),), guide="ARTIFACTS.md"),
+    "artifact tag": dict(examples=(("", "richi artifact tag demo --project service-example --add latency --expected-updated-at 2026-01-02T03:04:05Z"),), guide="ARTIFACTS.md"),
     "artifact show": dict(examples=(("", "richi artifact show richi://artifact/a22c0000-0000-4000-8000-000000000001/demo/versions/47b83ce9-b808-4b31-adce-a88e299da2e2 --section files"),), guide="ARTIFACTS.md"),
     "artifact cat": dict(examples=(("", "richi artifact cat richi://artifact/a22c0000-0000-4000-8000-000000000001/demo/versions/47b83ce9-b808-4b31-adce-a88e299da2e2/report.md"),), guide="ARTIFACTS.md"),
     "artifact verify": dict(examples=(("", "richi artifact verify richi://artifact/a22c0000-0000-4000-8000-000000000001/demo/versions/47b83ce9-b808-4b31-adce-a88e299da2e2"),), guide="ARTIFACTS.md"),
@@ -418,7 +422,8 @@ DETAILS = {
 
         Fields: id, kind, title, summary, sources, knowledge_state, verified_at,
         tags, aliases. Confirmed entities need at least one source; tool entities
-        need schema 3 or later. Artifact entities are created by artifact put in schema 6.""",
+        need schema 3 or later. Artifact entities are created by artifact put on the current schema.
+        Their title and tags can be edited with expected_updated_at.""",
         examples=(("", "richi entity put --json entity.json"),)),
     "entity get": dict(examples=(("", "richi entity get concept:connection-pool --history"),)),
     "edge": dict(about="""
@@ -572,6 +577,11 @@ DETAILS = {
         ref of a page as --after to continue; each page reads a new snapshot.""",
         examples=(("", "richi query select --project service-example --fields ref,title,verified_at --limit 50"),
                   ("Next page", "richi query select --project service-example --after entry:task:ABC-123"))),
+    "notifications": dict(guide="DIAGNOSTICS.md", see=("notifications list", "notifications read")),
+    "notifications list": dict(about="Read this workspace's active conditions, read receipts and resolved history, shared with the map.",
+        examples=(("", "richi notifications list"), ("Check Punisher now", "richi notifications list --check-punisher")), guide="DIAGNOSTICS.md"),
+    "notifications read": dict(about="Use an ID from the list or --all for the current active set. Reading a notice leaves the underlying condition active.",
+        examples=(("Mark the active set", "richi notifications read --all"),), guide="DIAGNOSTICS.md"),
     "punisher": dict(about="""
         A read-only report: database health plus candidates for manual review, such
         as old verification dates (--stale-days), missing sources, duplicate-looking

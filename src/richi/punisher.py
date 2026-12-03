@@ -502,6 +502,15 @@ LIMIT 1
     return response
 
 
+def workspace_map_report(conn, api):
+    """Timestamp the snapshot before the first transaction read, independently of scan duration."""
+    observed_at = datetime.now(timezone.utc).isoformat()
+    api.backend(conn)
+    report = map_report(conn, api)
+    report["observed_at"] = observed_at
+    return report
+
+
 def map_report(conn, api):
     """Count findings before CLI truncation; reveal only a few example refs per group."""
     from types import SimpleNamespace

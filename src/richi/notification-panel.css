@@ -1,0 +1,77 @@
+.notification-entry { display: inline-flex; gap: 7px; align-items: center; flex-wrap: wrap; }
+.notification-entry:empty { display: none; }
+.notification-entry button, .richi-notices button { font: inherit; cursor: pointer; }
+.notification-bell {
+  position: relative; display: inline-grid; place-items: center; width: 40px; height: 40px;
+  padding: 0; border: 1px solid var(--line); border-radius: 9px; color: var(--ink); background: var(--panel);
+}
+.notification-bell svg { width: 21px; height: 21px; fill: none; stroke: currentColor; stroke-width: 1.65; stroke-linecap: round; stroke-linejoin: round; }
+.notification-badge {
+  position: absolute; top: -5px; right: -5px; min-width: 17px; padding: 0 4px; border-radius: 10px;
+  color: #fff; background: #344eb8; border: 1px solid var(--panel); font: 650 11px/16px system-ui, sans-serif;
+}
+.notification-entry .notification-hint {
+  max-width: 22ch; text-align: start; white-space: normal; overflow-wrap: anywhere;
+  color: var(--ink); background: var(--panel-soft,var(--panel)); border: 1px solid var(--line);
+  padding: 5px 8px; border-radius: 7px; font-size: 12px; line-height: 1.3;
+}
+.notification-entry [hidden], .richi-notices [hidden] { display: none; }
+.richi-notices {
+  position: fixed; inset: 0 0 0 auto; margin: 0; padding: 0; width: min(440px, 100%);
+  height: 100vh; height: 100dvh; max-height: 100%; max-width: 100%; box-sizing: border-box;
+  overflow: hidden; border: 0; border-left: 1px solid var(--line); border-radius: 15px 0 0 15px;
+  color: var(--ink); background: var(--panel); box-shadow: -6px 0 40px #18233424;
+  font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; text-align: start;
+}
+.richi-notices[open] { display: flex; flex-direction: column; }
+.richi-notices::backdrop { background: #17223538; }
+.richi-notices *, .richi-notices *::before { box-sizing: border-box; }
+.richi-notices :is(h2,h3,p) { margin: 0; overflow-wrap: anywhere; }
+.richi-notices :is(button,a,pre):focus-visible, .notification-entry button:focus-visible {
+  outline: 3px solid var(--accent); outline-offset: 2px;
+}
+.richi-notices button, .richi-notices .notice-link {
+  display: inline-flex; align-items: center; justify-content: center; min-width: 0; max-width: 100%;
+  border: 1px solid var(--line); border-radius: 7px; padding: 6px 10px; white-space: normal;
+  overflow-wrap: anywhere; color: var(--ink); background: var(--panel); text-decoration: none; font-size: 13px;
+}
+.richi-notices :is(button,.notice-link):hover { color: var(--accent); border-color: var(--accent); }
+.richi-notices button:disabled { opacity: .65; cursor: default; }
+.notice-head { display: grid; grid-template-columns: minmax(0,1fr) 38px; gap: 10px; align-items: start; padding: 21px 20px 14px; border-bottom: 1px solid var(--line); }
+.notice-head h2 { font-size: 23px; line-height: 1.2; letter-spacing: -.5px; }
+.notice-workspace, .notice-meta { color: var(--muted); font-size: 12px; }
+.notice-workspace { margin-top: 5px !important; }
+.notice-head button { width: 38px; height: 38px; font-size: 22px; padding: 0; }
+.notice-scroll { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 16px 20px 28px; }
+.notice-controls, .notice-actions, .notice-tabs { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; }
+.notice-controls { justify-content: space-between; margin: 10px 0; }
+.notice-tabs { gap: 13px; border-bottom: 1px solid var(--line); }
+.notice-tabs button { border: 0; border-bottom: 2px solid transparent; border-radius: 0; background: transparent; padding: 5px 0 9px; }
+.notice-tabs button[aria-pressed=true] { border-bottom-color: var(--accent); color: var(--accent); font-weight: 650; }
+.notice-cards { display: grid; gap: 10px; }
+.notice-card { display: grid; grid-template-columns: 35px minmax(0,1fr); align-content: start; gap: 11px; border: 1px solid var(--line); border-radius: 11px; padding: 12px; }
+.notice-card h3, .notice-detail h3 { font-size: 16px; line-height: 1.35; }
+.notice-card h3 { margin: 3px 0; }
+.notice-card .notice-meta { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.notice-new { display: inline-block; flex: none; width: 7px; height: 7px; background: var(--accent); border-radius: 50%; }
+.notice-mark { display: grid; place-items: center; width: 35px; height: 35px; background: var(--panel-soft,var(--panel)); border-radius: 8px; }
+.notice-mark img { width: 24px; height: 24px; object-fit: contain; }
+.notice-card .notice-actions { margin-top: 9px; }
+.richi-notices .notice-primary { color: var(--accent); background: var(--accent-soft,var(--soft)); font-weight: 600; }
+.notice-detail { display: grid; gap: 12px; }
+.notice-detail .notice-actions { justify-content: flex-start; }
+.richi-notices pre { margin: 0; padding: 11px; border-radius: 8px; border: 1px solid var(--line); background: var(--panel-soft,var(--panel)); color: var(--ink); white-space: pre-wrap; overflow-wrap: anywhere; user-select: all; font: 12px/1.6 ui-monospace, monospace; }
+.notice-footer { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; border-top: 1px solid var(--line); background: var(--panel-soft,var(--panel)); padding: 12px 20px; }
+.notice-feedback:not(:empty) { padding: 10px 20px; font-size: 13px; border-top: 1px solid var(--line); }
+.notice-problem { margin-bottom: 14px !important; padding: 9px 10px; background: var(--panel-soft,var(--panel)); border-left: 3px solid var(--accent); overflow-wrap: anywhere; }
+@media (max-width:760px) {
+  .header-actions .notification-entry { grid-column: 1/-1; justify-content: end; }
+  .notification-entry .notification-hint { max-width: 18ch; }
+}
+@media (max-width:460px) {
+  .richi-notices { border-radius: 0; width: 100%; }
+  .notice-head { padding: 16px 13px 10px; }
+  .notice-scroll { padding: 12px 13px 22px; }
+  .notice-footer { padding: 10px 13px; }
+  .notice-card { padding: 10px; gap: 8px; }
+}

@@ -11,11 +11,12 @@ from pathlib import Path
 import re
 import stat
 import sys
+from types import SimpleNamespace
 import uuid
 
 from richi_launcher.config import ConfigError, _platform_dirs
 from richi_launcher.workspaces import _status, choose_config
-from . import private_files
+from . import artifact_catalog, private_files
 from .artifact_paths import directory_case, folded_spelling, listed_linux_alias, location_identity, observed_case
 from .errors import ArtifactError
 from .artifact_format import valid_uuid
@@ -254,16 +255,47 @@ def check_uuid(stored, record):
 def check_registered_database(path, conn):
     """Flat SQLite copies have no registration. A registered artifact catalog must match its UUID."""
     _, record = database_registration(path, registry())
-    if not record:
-        return
+    if record:
+        _registered_artifact_catalog(conn, record)
+
+
+def _registered_artifact_catalog(conn, record):
     stored = metadata(conn, "artifact_store_uuid")
     if stored is None and 1 <= conn.execute("PRAGMA user_version").fetchone()[0] <= 5:
         # A pre-artifact migration backup can be put back at its original path.
         # The schema-4 artifact draft also predates schema 6, but has a catalog.
         if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name COLLATE NOCASE "
                             "IN ('artifact_catalog','artifact_versions') LIMIT 1").fetchone():
-            return
+            return False
     check_uuid(stored, record)
+    return True
+
+
+@contextlib.contextmanager
+def flat_backup_destination(destination):
+    """Returning SQLite to a registered name shares its lock with full restore and ordinary readers."""
+    _, record = database_registration(destination, registry())
+    if not record:
+        yield destination, None
+        return
+    settings = SimpleNamespace(database=Path(record["database"]))
+    with operation_lock(settings, exclusive=True, create=True):
+        if database_registration(settings.database, registry())[1] != record:
+            raise ArtifactError("busy", "Workspace registration changed; retry the recovery")
+        check_pending(settings)
+        yield settings.database, record
+
+
+def renew_recovered_generation(conn, record):
+    """The staged catalog keeps its store UUID and its original correction receipts."""
+    if _registered_artifact_catalog(conn, record):
+        if not valid_uuid(metadata(conn, "artifact_generation")):
+            raise ArtifactError("workspace_mismatch", "The recovered catalog lacks a valid artifact generation")
+        generation = str(uuid.uuid4())
+        with conn:
+            conn.execute("UPDATE metadata SET value=? WHERE key='artifact_generation'", (generation,))
+            if metadata(conn, "artifact_generation") != generation:
+                raise ArtifactError("restore_conflict", "Could not renew the recovered artifact generation")
 
 
 def registration(settings, conn=None):
@@ -419,8 +451,8 @@ def provision(settings, conn, action, api):
     if action == "init":
         api.check_initializable(conn)
     stored = metadata(conn, "artifact_store_uuid") if version else None
-    restoring_legacy = action == "migrate" and 0 < version < api.SCHEMA and stored is None
-    if version == api.SCHEMA and not stored:
+    restoring_legacy = action == "migrate" and 0 < version < 6 and stored is None
+    if version >= 6 and not stored:
         raise ArtifactError("workspace_mismatch", "The current database has no artifact store UUID")
     stat = settings.database.stat()
     identity = [stat.st_dev, stat.st_ino]
@@ -510,11 +542,29 @@ def _legacy_links_sql(conn, api):
     return definition
 
 
+def has_task_generations(conn):
+    return conn.execute(
+        "SELECT 1 FROM pragma_table_info('artifact_task_events') WHERE name='request_generation'"
+    ).fetchone() is not None
+
+
+def install_task_generations(conn, api):
+    api.execute_script(conn, (api.BASE / "artifact_task_generations.sql").read_text(encoding="utf-8"))
+
+
+def install_task_events(conn, api, *, draft=False):
+    api.execute_script(conn, (api.BASE / "artifact_task_events.sql").read_text(encoding="utf-8"))
+    if not draft:
+        install_task_generations(conn, api)
+    conn.execute("CREATE VIEW artifact_active_tasks AS " + artifact_catalog.active_tasks_sql())
+    conn.execute("CREATE VIEW artifact_projected_links AS " + api.graph.artifact_projection_sql())
+
+
 def install_schema(conn, api, store_uuid=None):
     legacy = _legacy_links_sql(conn, api)
     api.execute_script(conn, (api.BASE / "artifact_schema.sql").read_text(encoding="utf-8"))
     conn.execute(api.graph.artifact_close_sql())
-    conn.execute("CREATE VIEW artifact_projected_links AS " + api.graph.artifact_projection_sql())
+    install_task_events(conn, api)
     conn.execute("INSERT INTO metadata VALUES ('artifact_store_uuid', ?)", (store_uuid or str(uuid.uuid4()),))
     conn.execute("INSERT INTO metadata VALUES ('artifact_generation', ?)", (str(uuid.uuid4()),))
     # DROP VIEW removes its INSTEAD OF triggers, including those installed by the owner.

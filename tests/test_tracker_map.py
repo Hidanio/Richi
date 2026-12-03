@@ -11,6 +11,7 @@ import unittest
 from unittest.mock import patch
 from urllib.parse import urlencode
 
+from artifact_legacy_fixture import previous_artifact_layout
 from richi import map_access, memory, serve, tracker
 
 
@@ -223,9 +224,7 @@ class TrackerMapTests(unittest.TestCase):
 
     def test_artifact_draft_keeps_project_overview_and_task_card_until_migration(self):
         with closing(memory.connect(self.database)) as conn, memory.transaction(conn):
-            for table in ("tracker_board", "tracker_receipts", "tracker_links", "tracker_items"):
-                conn.execute("DROP TABLE " + table)
-            conn.execute("PRAGMA user_version=4")
+            previous_artifact_layout(conn, 4)
         status, page = self.fetch("GET", "/api/project?project=alpha")
         self.assertEqual(status, 200)
         self.assertEqual(page["project_card"]["native_id"], "alpha")

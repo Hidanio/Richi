@@ -197,6 +197,38 @@ class ArtifactTests(unittest.TestCase):
         self.assertEqual(self.art("restore", bundle)["status"], "replayed")
         self.assertEqual(self.art("receipt", "again")["version_uid"], new["version_uid"])
 
+    def test_exact_version_task_memberships_page_within_project(self):
+        from richi.artifact_format import digest
+
+        v1 = self.publish()
+        uri = v1["version_uri"]
+        self.art("link", uri, "--project", "search", "--task", "task:compare", "--role", "used")
+        self.art("link", "bench", "--project", "other")
+        self.sqlwrite("entry", dict(id="task:audit", kind="task", project_ids=["other"],
+                                    title="Audit", summary="Compare the original benchmark"))
+        self.art("link", uri, "--project", "other", "--task", "task:audit", "--role", "used")
+        v2 = self.art("put", self.metrics, "--id", "bench", "--base", v1["version_uid"],
+                      "--request-id", "again", "--project", "search")
+        tasks = [dict(project_id="other", task_id="task:audit", role="used", revision=0),
+                 dict(project_id="search", task_id="task:compare", role="produced"),
+                 dict(project_id="search", task_id="task:compare", role="used", revision=0)]
+        show = ["artifact", "show", uri, "--section", "tasks"]
+        self.assertEqual(self.run_cli(*show)["tasks"], tasks)
+        scoped = ["--project-path", self.root / "repo", *show]
+        first = self.run_cli(*scoped, "--limit", 1)
+        self.assertEqual(first["tasks"], tasks[1:2])
+        self.assertTrue(first["has_more"])
+        last = self.run_cli(*scoped, "--after", first["next_after"])
+        self.assertEqual(last["tasks"], tasks[2:])
+        self.assertIsNone(last["next_after"])
+        self.assertCode("invalid_cursor", self.run_cli, *show, "--after", first["next_after"])
+        self.assertEqual(self.art("show", v2["version_uri"], "--section", "tasks")["tasks"], [])
+        self.assertCode("invalid_reference", self.art, "show", v1["files"][0]["uri"], "--section", "tasks")
+        with closing(memory.connect(self.db, readonly=True)) as conn:
+            generation = artifact_workspace.metadata(conn, "artifact_generation")
+        scope = digest([uri.split("/")[3], generation, None, [uri, "tasks"]])
+        self.assertCode("invalid_cursor", self.run_cli, *show, "--after", scope + "." + digest("unknown"))
+
     def test_workspace_and_project_isolation(self):
         v = self.publish()
         original = v["files"][0]["uri"]
@@ -391,6 +423,39 @@ with patch.object(target,method,stop):
             conn.execute("PRAGMA journal_mode=DELETE").fetchone()
         for path in (self.db, *(Path(str(self.db) + s) for s in ("-wal", "-shm", "-journal"))):
             path.unlink(missing_ok=True)
+
+    def test_flat_recovery_keeps_saved_receipt_and_fences_every_new_line_of_history(self):
+        uri = self.publish()["version_uri"]
+        flags = (uri, "--project", "search", "--task", "task:compare", "--role", "used")
+        history = ("show", uri, "--project", "search", "--section", "task-history")
+        self.art("link", *flags)
+        original = self.art(*history)["generation"]
+        revocation = ("unlink", *flags, "--expected-revision", 0, "--expected-generation", original,
+                      "--reason", "Wrong run")
+        receipt = self.art(*revocation)
+        snapshot = self.root / "revoked.sqlite3"
+        self.run_cli("backup", "--output", snapshot)
+        with artifact_backup.snapshot(snapshot) as saved:
+            self.assertEqual(artifact_workspace.metadata(saved, "artifact_generation"), original)
+        generations = {original}
+        reinstate = ("reinstate", *flags, "--expected-revision", 1, "--reason", "Checked run", "--expected-generation")
+        self.art(*reinstate, original)
+        for _ in range(2):
+            self.lose_db()
+            self.run_cli("backup", "--output", self.db, db=snapshot)
+            page = self.art(*history)
+            current = page["generation"]
+            self.assertNotIn(current, generations)
+            self.assertEqual(self.art(*revocation), receipt)
+            for stale in generations:
+                self.assertCode("revision_conflict", self.art, *reinstate, stale)
+            self.assertEqual(self.art(*history), page)
+            self.assertEqual(self.art(*reinstate, current)["revision"], 2)
+            for stale in generations:
+                self.assertCode("revision_conflict", self.art, *reinstate, stale)
+            generations.add(current)
+        with artifact_backup.snapshot(snapshot) as saved:
+            self.assertEqual(artifact_workspace.metadata(saved, "artifact_generation"), original)
 
     def test_interrupted_publish_retries_without_partial_catalog(self):
         for hook in ("staging", "install", "before_commit", "after_commit"):

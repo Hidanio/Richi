@@ -2,7 +2,8 @@
 """Loopback viewer for project memory. Python standard library only.
 
 A page opened by `richi map` (map_access) can update the project tracker,
-build derived indexes and change the user's standing rules and agent settings.
+build derived indexes and change standing rules, agent settings and the workspace writing skill.
+Any same-origin map page can mark workspace notifications as read with a separate token.
 
 Like the knowledge itself, the rules, the agents with their skill folders (as
 the user wrote them, under the home directory as ~/...) and the names and
@@ -21,6 +22,7 @@ import os
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import re
+import secrets
 import selectors
 import shlex
 import signal
@@ -95,7 +97,7 @@ def handoff_supported():
 CAPABILITIES = (["git_source_viewer", "legacy_git_source_viewer", "standalone_runtime",
                  "runtime_selection", "runtime_reload", "workspace_selection", "tool_catalog", "rules_editor",
                  "agents_editor", "search_index_status", "search_index_build", "project_tracker", "tracker_board",
-                 "project_page", "punisher_report", "sanitizer"]
+                 "project_page", "punisher_report", "sanitizer", "writing_skill", "notifications"]
                 + ([maps.HANDOFF_CAPABILITY] if handoff_supported() else []))
 
 
@@ -143,6 +145,14 @@ def foreign_answer(port, health):
     return reason
 
 
+NOTIFICATION_ASSETS = {
+    "/notification-panel.js": "text/javascript; charset=utf-8",
+    "/notification-panel.css": "text/css; charset=utf-8",
+    **{"/notification-" + name + ".webp": "image/webp"
+       for name in ("db", "build", "error", "punisher", "sanitizer")},
+}
+NOTIFICATION_TOKEN_HEADER = "X-Richi-Notifications-Token"
+
 GIT_QUERY_LIMIT = 8192
 GIT_OPERATION_TIMEOUT = 25
 GIT_WORKER_TIMEOUT = 30
@@ -162,7 +172,7 @@ CHANGE_ERROR_STATUS = {"not_found": 404, "conflict": 409, "exists": 409, "settin
 # How long a request waits for its turn: reading for another reading, a change for another change.
 TURN_TIMEOUT = RULES_WORKER_TIMEOUT + 5
 RULES_SOURCE = "richi map"
-CHANGES_ONLY = "The map changes only tracker items, standing rules, agent settings, search indexes and sanitizer settings"
+CHANGES_ONLY = "The map changes only notification read state, tracker items, standing rules, agent settings, the writing skill sanitizer settings and search indexes"
 # What a page that may not edit is told about agent settings that cannot be used: the full text names the file.
 SETTINGS_PROBLEM = "The agent settings cannot be used now"
 # No change the page sends nests deeper; a deeper body is refused before anything else reads it.
@@ -557,10 +567,10 @@ def _report_worker(operation, database):
     from . import memory, punisher, search_index, semantic_index
 
     with closing(memory.connect_workspace(Path(database), readonly=True)) as conn, memory.transaction(conn, write=False):
-        memory.backend(conn)
         if operation == "_punisher_report":
-            report = punisher.map_report(conn, memory)
+            report = punisher.workspace_map_report(conn, memory)
         else:
+            memory.backend(conn)
             report = {"search": search_index.status(conn), "semantic": semantic_index.status(conn)}
     print(json.dumps(report))
     return 0
@@ -713,8 +723,12 @@ def compatible_health(health, database, runtime=None, config_file=None):
 
 
 def handler_for(database, config_file=None, runtime=None, config_required=False, workspace=None,
-                capabilities=None, store=None, settings=None):
+                capabilities=None, store=None, *, settings=None):
     database = Path(database).expanduser().resolve()
+    if settings is not None and (settings.database.resolve() != database or settings.workspace != workspace):
+        raise ValueError("Notification settings must select the map's workspace and database")
+    database_identity = database.stat() if settings is not None else None
+    read_token = secrets.token_urlsafe(32)
     # Without a resolved answer, the file itself is the one selector that cannot name another store.
     store = list(store) if store is not None else store_arguments(database, config_file, None, config_required)
     runtime = runtime or current_runtime()
@@ -728,6 +742,7 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
     last_punisher_report = None
     punisher_error = None
     punisher_finished = None
+    punisher_notification_error = None
     punisher_attempts = 0
     tools_lock = threading.Lock()
     index_lock = threading.Lock()
@@ -857,8 +872,85 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
                 if changing:
                     sanitizer_lock.release()
 
+        def notification_database_matches(self):
+            try:
+                return database_identity is not None and os.path.samestat(database_identity, database.stat())
+            except FileNotFoundError:
+                return False
+
+        def notification_snapshot(self, raw=None):
+            from . import memory, notifications
+
+            if settings is None:
+                return self.send_data(503, {"error": "Настройки уведомлений недоступны", "code": "unavailable"})
+            if raw is not None:
+                supplied = self.headers.get(NOTIFICATION_TOKEN_HEADER, "")
+                if (self.headers.get("Origin") != "http://" + self.headers["Host"]
+                        or not supplied.isascii() or not secrets.compare_digest(read_token, supplied)):
+                    return self.send_data(403, {"error": "Обновите страницу для работы с уведомлениями",
+                                                "code": "notification_token_invalid"})
+                body = self.parse_change(raw)
+                if body is INVALID:
+                    return
+                if (not isinstance(body, dict) or set(body) != {"store_key", "ids"}
+                        or not isinstance(body["store_key"], str) or not re.fullmatch(r"[a-f0-9]{64}", body["store_key"])
+                        or not isinstance(body["ids"], list) or not 1 <= len(body["ids"]) <= 100
+                        or not all(isinstance(item, str) and re.fullmatch(r"[a-f0-9]{32}", item) for item in body["ids"])
+                        or len(set(body["ids"])) != len(body["ids"])):
+                    return self.send_data(400, {"error": "Нужны ключ рабочего пространства и список уведомлений",
+                                                "code": "invalid_request"})
+            try:
+                if not self.notification_database_matches():
+                    return self.send_data(409, {"error": "База рабочего пространства изменилась. Откройте карту снова",
+                                                "code": "store_changed"})
+                if raw is None:
+                    snapshot = notifications.list_notifications(settings, api=memory, punisher_report=last_punisher_report)
+                else:
+                    snapshot = notifications.mark_read(settings, notification_ids=body["ids"],
+                                                       expected_store_key=body["store_key"], api=memory,
+                                                       punisher_report=last_punisher_report)
+            except MemoryError as exc:
+                status = {
+                    "store_changed": 409, "workspace_mismatch": 409, "not_found": 404,
+                    "invalid_request": 400,
+                }.get(exc.code, 503)
+                return self.send_data(status, {"error": str(exc), "code": exc.code})
+            except (OSError, sqlite3.Error):
+                return self.send_data(503, {"error": "Уведомления временно недоступны", "code": "unavailable"})
+            for card in snapshot["active"]:
+                if card["action"] == "migration":
+                    port = str(self.server.server_address[1])
+                    # Explicit database selection must preserve the artifact directory as well.
+                    command = ["richi", *store]
+                    if "--db" in store:
+                        command = ["env", "RICHI_DATA_DIR=" + str(settings.data_dir), *command]
+                    card["details"]["commands"] = [
+                        shlex.join([*command, *args])
+                        for args in (["map", "stop", "--port", port], ["migrate"], ["map", "--port", port, "--no-open"])
+                    ]
+                elif card["action"] == "update" and settings.dev and settings.development_source:
+                    card["details"]["development_source"] = str(settings.development_source)
+            return self.send_data(200, dict(snapshot, read_token=read_token))
+
+        def record_notification_report(self, report):
+            from . import memory, notifications
+
+            if settings is None:
+                return None
+            try:
+                if not self.notification_database_matches():
+                    return "База рабочего пространства изменилась"
+                snapshot = notifications.record_punisher(settings, report, api=memory)
+                if snapshot["source_status"]["punisher"] != "unknown" and "punisher" not in snapshot["source_errors"]:
+                    return None
+            except (MemoryError, OSError, sqlite3.Error):
+                pass
+            # The report remains usable. A later panel refresh retries with the cached report.
+            return "Не удалось сохранить уведомление о проверке"
+
         def punisher_report(self, query):
             nonlocal last_punisher_report, punisher_error, punisher_finished, punisher_attempts
+            nonlocal punisher_notification_error
             expected_store = self.headers.get("X-Richi-Punisher-Store")
             if expected_store is not None and expected_store != punisher_store_key:
                 return self.send_data(409, {"error": "The map now serves a different store", "code": "store_changed"})
@@ -885,10 +977,15 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
                     if status == 200:
                         last_punisher_report = payload
                         punisher_error = None
+                        punisher_notification_error = self.record_notification_report(payload)
                     else:
                         punisher_error = payload["error"]
                     punisher_finished = time.time()
                     punisher_attempts += 1
+                elif punisher_notification_error and last_punisher_report is not None:
+                    # Reconfirm the cached report after a transient sidecar failure.
+                    # The notification panel may already have saved it on its own poll.
+                    punisher_notification_error = self.record_notification_report(last_punisher_report)
                 remaining = 0
                 if punisher_finished is not None:
                     cooldown = PUNISHER_RETRY_INTERVAL if punisher_error else interval
@@ -896,6 +993,8 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
                 answer = {"report": last_punisher_report, "error": punisher_error,
                           "database": str(database), "workspace": workspace,
                           "check_after_seconds": remaining}
+                if punisher_notification_error:
+                    answer["notification_error"] = punisher_notification_error
             finally:
                 punisher_lock.release()
             return self.send_data(200, answer)
@@ -907,6 +1006,15 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
             if not self.allowed_origin():
                 return self.send_data(403, {"error": "Only same-origin loopback access is allowed"})
             url = urlsplit(self.path)
+            if url.path in NOTIFICATION_ASSETS and not url.query:
+                try:
+                    return self.send_data(200, (BASE / url.path[1:]).read_bytes(), NOTIFICATION_ASSETS[url.path])
+                except OSError:
+                    return self.send_data(503, {"error": "Ресурс панели уведомлений недоступен"})
+            if url.path == "/api/notifications":
+                if url.query:
+                    return self.send_data(400, {"error": "Неизвестный параметр уведомлений", "code": "invalid_request"})
+                return self.notification_snapshot()
             if url.path in {"/", "/map.html"} and not url.query:
                 try:
                     return self.send_data(200, (BASE / "map.html").read_bytes(), "text/html; charset=utf-8")
@@ -985,6 +1093,8 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
                     return self.send_data(503, {"error": "Git navigation is unavailable", "code": "git_unavailable"})
                 finally:
                     git_lock.release()
+            if url.path == "/api/writing-skill" and not url.query:
+                return self.writing_preference()
             if url.path == "/api/rules" and not url.query:
                 editing = self.edit_key()
                 if editing is None:
@@ -1100,12 +1210,14 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
 
         def post(self):
             path = urlsplit(self.path)
-            if path.path not in {"/api/session", "/api/rules", "/api/agents", "/api/search-indexes/build",
-                                 "/api/sanitizer/configure", "/api/sanitizer/check", "/api/tracker"} or path.query:
+            if path.path not in {"/api/session", "/api/notifications/read", "/api/rules", "/api/agents", "/api/search-indexes/build", "/api/tracker", "/api/writing-skill",
+                                 "/api/sanitizer/configure", "/api/sanitizer/check"} or path.query:
                 return self.send_data(405, {"error": CHANGES_ONLY})
             raw = self.read_change()
             if raw is None:
                 return None
+            if path.path == "/api/notifications/read":
+                return self.notification_snapshot(raw)
             if path.path == "/api/session":
                 # A ticket is 64 hexadecimal characters: nothing longer is parsed without the secret.
                 body = self.parse_change(raw) if len(raw) <= 256 else {}
@@ -1128,6 +1240,9 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
                 return None
             if path.path in {"/api/sanitizer/configure", "/api/sanitizer/check"}:
                 return self.sanitizer_request(path.path.rsplit("/", 1)[1], body)
+
+            if path.path == "/api/writing-skill":
+                return self.writing_preference(body)
             if path.path == "/api/tracker":
                 return self.tracker_request(body=body)
             if path.path == "/api/search-indexes/build":
@@ -1154,6 +1269,27 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
             finally:
                 lock.release()
             return self.send_data(status, payload)
+
+        def writing_preference(self, body=None):
+            from . import memory
+
+            writing = self.command == "POST"
+            editing = self.edit_key()
+            if editing is None:
+                return
+            try:
+                with closing(memory.connect_workspace(database, readonly=not writing)) as conn, memory.transaction(conn, write=writing):
+                    memory.backend(conn)
+                    if writing and not self.require_edit_key():
+                        return
+                    selected = rules.change_writing_skill(conn, body) if writing else rules.writing_selection(conn)
+            except rules.WritingSelectionChanged as exc:
+                return self.send_data(409, {"error": str(exc), "code": "conflict"})
+            except ValueError as exc:
+                return self.send_data(400, {"error": str(exc), "code": "invalid_request"})
+            except (MemoryError, sqlite3.Error, OSError):
+                return self.send_data(503, {"error": "Writing settings are unavailable", "code": "unavailable"})
+            return self.send_data(200, {"selected": selected, "editing": editing})
 
         def tracker_request(self, *, query=None, body=None, card=False, board=False, project_page=False):
             from . import graph, memory, project_page as pages, recall, tracker
@@ -1611,8 +1747,16 @@ def _serve_selected(settings, args, parser):
     schema = database_schema(database, starting=True)
     if schema is None:
         parser.error("Cannot read the database: " + str(database))
-    if schema == 1 or schema not in SUPPORTED_VERSIONS:
-        parser.error("The map requires a supported schema of version 2 or later; run richi migrate, which backs up the store first")
+    if schema > max(SUPPORTED_VERSIONS):
+        from .notifications import workspace_command
+        parser.error("Обновите Richi. Схема базы — {}, эта сборка поддерживает схемы до {}. "
+                     "Проверьте выбранную сборку командой {}. Уведомления доступны через {}.".format(
+                         schema, max(SUPPORTED_VERSIONS), workspace_command(settings, "config", "show"),
+                         workspace_command(settings, "notifications", "list")))
+    if schema == 1:
+        parser.error("The map requires schema 2 or later; run richi migrate, which backs up the store first")
+    if schema not in SUPPORTED_VERSIONS:
+        parser.error("Unknown database schema: " + str(schema))
     # Taken before anything copies the environment: no child may see them.
     listener = inherited_listener(args.port)
     restarted = os.environ.pop(RESTARTED_ENV, None) == "1"

@@ -114,6 +114,130 @@ class RulesTests(unittest.TestCase):
             argv += ["--" + key, value]
         return self.command(store, *argv)["rule"]
 
+    def test_damaged_writing_text_and_blob_need_distinct_repair_tokens(self):
+        for encoding, first, second in (("UTF-8", b"\xff", b"\xfe"), ("UTF-16le", b"\x00\xd8", b"\x01\xd8"),
+                                        ("UTF-16be", b"\xd8\x00", b"\xd8\x01")):
+            with self.subTest(encoding=encoding), closing(sqlite3.connect(":memory:")) as conn:
+                conn.execute("PRAGMA encoding = '%s'" % encoding)
+                conn.execute("CREATE TABLE metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+                # A SQL literal preserves the malformed code unit in the database's native encoding.
+                def store_damaged_text(suffix):
+                    raw = "@none".encode(encoding) + suffix
+                    conn.execute("INSERT OR REPLACE INTO metadata VALUES ('writing_skill', CAST(X'%s' AS TEXT))"
+                                 % raw.hex())
+                    stored = conn.execute("SELECT typeof(value), CAST(value AS BLOB) FROM metadata").fetchone()
+                    self.assertEqual(stored, ("text", raw))
+                    return raw
+
+                store_damaged_text(first)
+                stale = rules.writing_selection(conn)
+                # Both malformed suffixes would produce the same Unicode replacement character.
+                raw = store_damaged_text(second)
+                with self.assertRaises(rules.WritingSelectionChanged):
+                    rules.change_writing_skill(conn, {"expected": stale, "selected": "@builtin"})
+                text_token = rules.writing_selection(conn)
+                self.assertTrue(text_token.startswith("@invalid-"))
+                conn.execute("UPDATE metadata SET value = ?", (raw,))
+                blob_token = rules.writing_selection(conn)
+                self.assertTrue(blob_token.startswith("@invalid-"))
+                self.assertNotEqual(text_token, blob_token)
+                with self.assertRaises(rules.WritingSelectionChanged):
+                    rules.change_writing_skill(conn, {"expected": text_token, "selected": "@builtin"})
+                conn.execute("UPDATE metadata SET value = ?", (b"other damage",))
+                with self.assertRaises(rules.WritingSelectionChanged):
+                    rules.change_writing_skill(conn, {"expected": blob_token, "selected": "@none"})
+                rules.change_writing_skill(conn, {"expected": rules.writing_selection(conn), "selected": "@none"})
+                self.assertEqual(rules.writing_selection(conn), "@none")
+
+    def test_standing_rule_and_its_history_survive_each_database_encoding(self):
+        for encoding in ("UTF-8", "UTF-16le", "UTF-16be"):
+            with self.subTest(encoding=encoding):
+                directory = self.root / encoding
+                directory.mkdir()
+                self.configs[encoding] = directory / "config.json"
+                self.configs[encoding].write_text(json.dumps({"database": "memory.sqlite3"}), encoding="utf-8")
+                database = directory / "memory.sqlite3"
+                with closing(memory.connect(database, create=True)) as conn:
+                    conn.execute("PRAGMA encoding = '%s'" % encoding)
+                    memory.initialize(conn, database)
+                with mock.patch.object(memory, "now", return_value="2026-01-02T00:00:00.000000Z"):
+                    first = self.add(encoding, "house", "--global", text="Сохрани единицы.", skill="house-style")
+                    shown = self.command(encoding, "rules", "show", "--agent", "codex")
+                    self.assertNotIn("invalid_rules", shown)
+                    self.assertEqual([(r["text"], r["use_skill"]) for r in shown["rules"]],
+                                     [("Сохрани единицы.", "house-style")])
+                    self.assertEqual(shown["writing_skill"]["source"], "builtin")
+                    second = self.command(encoding, "rules", "update", "house", "--text", "Проверь единицы.",
+                                          "--expected-updated-at", first["updated_at"])["rule"]
+                    self.command(encoding, "rules", "remove", "house", "--expected-updated-at", second["updated_at"])
+                    history = self.command(encoding, "rules", "log", "--id", "house")["entries"]
+                    self.assertEqual([entry["action"] for entry in history], ["removed", "updated", "created"])
+                    self.assertEqual(history[0]["before"]["text"], "Проверь единицы.")
+                    # A store from an older writer may have only the log to establish the last version.
+                    with closing(memory.connect(database)) as conn, memory.transaction(conn):
+                        conn.execute("DELETE FROM metadata WHERE key = 'rule_clock'")
+                    self.command(encoding, "rules", "clear-log", "--id", "house")
+                    self.assertEqual(self.command(encoding, "rules", "log")["entries"], [])
+                    replacement = self.add(encoding, "house", "--global")
+                    self.assertGreater(replacement["updated_at"], history[0]["at"])
+                    self.assertEqual(self.command(encoding, "rules", "remove", "house",
+                                                  "--expected-updated-at", first["updated_at"], ok=False)["code"],
+                                     "conflict")
+
+    def test_utf16_rules_keep_recovery_bytes_and_read_existing_utf8_blob_values(self):
+        for encoding, damage in (("UTF-16le", b"\x00\xd8"), ("UTF-16be", b"\xd8\x00")):
+            with self.subTest(encoding=encoding), closing(sqlite3.connect(":memory:")) as conn:
+                conn.execute("PRAGMA encoding = '%s'" % encoding)
+                conn.execute("CREATE TABLE metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+                rule = rules.change(conn, {"action": "add", "id": "house", "scope": "global",
+                                           "text": "Сохрани единицы."}, memory)["rule"]
+                conn.execute("UPDATE metadata SET value = ? WHERE key = 'rule:house'",
+                             (json.dumps(rule, ensure_ascii=False).encode("utf-8"),))
+                def unreadable_version(raw):
+                    conn.execute("INSERT OR REPLACE INTO metadata VALUES ('rule:broken', CAST(X'%s' AS TEXT))"
+                                 % raw.hex())
+                    valid, invalid, _ = rules.scan(conn)
+                    self.assertEqual([(r["id"], r["text"]) for r in valid], [("house", rule["text"])])
+                    self.assertEqual([r["id"] for r in invalid], ["broken"])
+                    return invalid[0]["updated_at"]
+
+                old = unreadable_version(damage)
+                current = unreadable_version(damage + damage)
+                self.assertNotEqual(old, current)
+                remove = {"action": "remove", "id": "broken", "expected_updated_at": old}
+                with self.assertRaisesRegex(memory.MemoryError, "conflict"):
+                    rules.change(conn, remove, memory)
+                rules.change(conn, dict(remove, expected_updated_at=current), memory)
+                self.assertEqual(rules.scan(conn)[1], [])
+
+    def test_existing_rules_compose_with_the_workspace_writing_default(self):
+        exclusive = "Use only the house style for reports."
+        self.add("alpha", "reports", "--global", text=exclusive, skill="team-reports")
+        self.add("alpha", "figures", "--project", "service", text="Check the appendix figures.", skill="audit")
+        # Workspaces created before this preference have no writing_skill row.
+        def context(store, project):
+            return self.command(store, "rules", "show", "--project", project, "--agent", "codex")
+
+        scoped = context("alpha", "service")
+        self.assertEqual([(r["text"], r["use_skill"]) for r in scoped["rules"]],
+                         [(exclusive, "team-reports"), ("Check the appendix figures.", "audit")])
+        self.assertEqual(scoped["writing_skill"]["source"], "builtin")
+        self.assertIn("code comments and docstrings", scoped["note"])
+        self.assertIn("current request and applicable standing rules take precedence", scoped["note"])
+        self.assertIn("compatible requirements", scoped["note"])
+        self.assertEqual([r["id"] for r in context("alpha", "tools")["rules"]], ["reports"])
+        fresh = context("beta", "service")
+        self.assertEqual(fresh["writing_skill"], scoped["writing_skill"])
+        self.assertEqual(fresh["rules"], [])
+
+        database = self.configs["alpha"].parent / "memory.sqlite3"
+        with closing(memory.connect(database)) as conn, memory.transaction(conn):
+            rules.change_writing_skill(conn, {"expected": "@builtin", "selected": "@none"})
+        disabled = context("alpha", "service")
+        self.assertIsNone(disabled["writing_skill"])
+        self.assertEqual(disabled["rules"], scoped["rules"])
+        self.assertNotIn("writing_skill", disabled["note"])
+
     def test_show_returns_global_then_project_rules_in_full(self):
         long_text = "Keep this exact wording. " * 70
         self.add("alpha", "zeta-global", "--global", text="Reply in Russian.", source="claude:example")
