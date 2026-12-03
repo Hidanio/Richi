@@ -180,6 +180,44 @@ class ArtifactQueryPlans(unittest.TestCase):
         self.assertEqual(result["count"], expected)
         return steps
 
+    def test_imported_task_history_skips_unrelated_entry_memberships(self):
+        store = self.store
+        store.run_cli("storage", "optimize", "--apply")
+        imports = [f"reader-{i}" for i in range(8)]
+        store.sqlwrite("project", [dict(id=p, name=p) for p in imports])
+        store.sqlwrite("entry", dict(id="task:compare", kind="task", project_ids=["search", *imports[:2]],
+                                     title="Compare", summary="Compare runs"))
+        for project in imports:
+            store.art("link", "bench", "--project", project)
+        head = self.extend_history(self.first, 16, produced=True)
+        last = store.art("receipt", head)["version_uri"]
+        for uri in (self.first["version_uri"], last):
+            store.art("link", uri, "--project", imports[0], "--task", "task:compare", "--role", "used")
+
+        def check_page():
+            command = ("list", "--task", "task:compare", "--role", "used", "--all-versions", "--limit", 1)
+            page, steps = self.measured(*command)
+            row, = page["rows"]
+            self.assertEqual((row["matched_version_uri"], row["project_id"], row["roles"]),
+                             (self.first["version_uri"], imports[0], ["used"]))
+            self.assertTrue(page["has_more"])
+            # The task and card are unchanged when unrelated entries join the projects.
+            self.assertLess(steps, 20000)
+            end = store.art(*command, "--after", page["next_after"])
+            self.assertEqual([r["matched_version_uri"] for r in end["rows"]], [last])
+            self.assertFalse(end["has_more"])
+
+        note_projects = ("search", imports[0])
+        for start, end in ((0, 128), (128, 512)):
+            store.sqlwrite("entry", [dict(id=f"note:{i}", kind="note", title="Note", summary="Unrelated",
+                                          project_ids=[note_projects[i % 2]]) for i in range(start, end)])
+            with self.subTest(notes=end, fresh=False):
+                check_page()
+        with closing(memory.connect(store.db)) as conn:
+            conn.execute("ANALYZE")
+        with self.subTest(notes=512, fresh=True):
+            check_page()
+
     def test_latest_general_pages_and_suggestions_search_each_produced_history_once(self):
         store = self.store
         # Older SQLite releases may skip ANALYZE during a public optimize.

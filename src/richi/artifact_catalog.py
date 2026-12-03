@@ -50,14 +50,14 @@ def version_membership(filters):
     return " AND v.version_uid IN (SELECT t.version_uid FROM artifact_tasks t WHERE " + task_conditions(filters) + ")"
 
 
-TASK_PROJECTS = "SELECT project_id FROM entry_projects WHERE entry_id=:task"
+TASK_PROJECTS = "SELECT ep.project_id FROM entry_projects ep WHERE likelihood(ep.entry_id=:task,0.0001)"
 
 
 def shared_task_projects(card):
-    # Each fact requires both memberships. Either side can be the smaller
-    # lookup for a widely imported card or a task shared by many projects.
-    return f"""SELECT ap.project_id FROM artifact_projects ap JOIN entry_projects ep USING(project_id)
-               WHERE unlikely(ap.entity_id={card}) AND ep.entry_id=:task"""
+    # A task has at most 100 project memberships. Probe each membership by
+    # the card/project key so unrelated entries and imports cannot multiply.
+    return TASK_PROJECTS + f""" AND EXISTS (SELECT 1 FROM artifact_projects ap
+               WHERE likelihood(ap.entity_id={card},0.0001) AND likelihood(ap.project_id=ep.project_id,0.0001))"""
 
 
 def role_columns(filters):
