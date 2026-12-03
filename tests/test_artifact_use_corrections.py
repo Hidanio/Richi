@@ -63,6 +63,29 @@ class ArtifactUseCorrections(unittest.TestCase):
         self.reject("revision_conflict", self.art, *unlink)
         self.assertEqual([r["revision"] for r in self.art(*self.history)["task-history"]], [0, 1, 2, 3])
 
+    def test_unlink_in_importing_project_preserves_the_publication_projects_use(self):
+        self.store.sqlwrite("entry", dict(id="task:compare", kind="task", project_ids=["search", "other"],
+                                          title="Compare", summary="Compare runs"))
+        self.art("link", "bench", "--project", "other")
+        self.art(*self.link)
+        imported = ("--project", "other", "--task", "task:compare", "--role", "used")
+        self.art("link", self.uri, *imported)
+
+        published_history = self.art(*self.history)
+        history = ("show", self.uri, "--project", "other", "--section", "task-history")
+        observed = self.art(*history)
+        initial, = observed["task-history"]
+        receipt = self.art("unlink", self.uri, *imported, "--expected-revision", initial["revision"],
+                           "--expected-generation", observed["generation"], "--reason", "Wrong input for this project")
+
+        self.assertEqual((receipt["project_id"], receipt["revision"], receipt["state"]), ("other", 1, "revoked"))
+        self.assertEqual(self.art(*self.history), published_history)
+        first, revoked = self.art(*history)["task-history"]
+        self.assertEqual(first, initial)
+        self.assertEqual(revoked, {k: v for k, v in receipt.items() if k not in ("status", "version_uri")})
+        self.assertEqual(self.art("list", *self.use, "--count")["count"], 1)
+        self.assertEqual(self.art("list", *imported, "--count")["count"], 0)
+
     def test_restore_replays_only_the_committed_request_and_requires_a_fresh_read_for_pending_writes(self):
         self.art(*self.link)
         original = self.correction("unlink", 0, "Incorrect version")

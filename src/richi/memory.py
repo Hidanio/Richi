@@ -762,16 +762,21 @@ def _publish_backup(snapshot, destination):
 
 def backup(conn, database, output, label=None):
     """Publish a verified, standalone SQLite snapshot without replacing an existing file."""
+    from . import artifact_workspace
+
     destination = _backup_destination(database, output, label)
     _check_backup_destination(destination, database)
     _ensure_backup_directory(destination.parent)
-    with _directory_fd(destination.parent) as directory, \
+    with artifact_workspace.flat_backup_destination(destination) as (destination, registration), \
+            _directory_fd(destination.parent) as directory, \
             tempfile.TemporaryDirectory(dir=destination.parent, prefix=".richi-backup-") as staging:
         # SQLite may create sidecars. Keep all of them private until the snapshot is closed.
         snapshot = Path(staging) / "snapshot.sqlite3"
         snapshot.touch(mode=0o600)
         with closing(sqlite3.connect(str(snapshot))) as target:
             conn.backup(target)
+            if registration:
+                artifact_workspace.renew_recovered_generation(target, registration)
             busy, _, _ = target.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
             if busy:
                 raise MemoryError("Backup checkpoint failed")

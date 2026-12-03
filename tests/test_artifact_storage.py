@@ -424,6 +424,39 @@ with patch.object(target,method,stop):
         for path in (self.db, *(Path(str(self.db) + s) for s in ("-wal", "-shm", "-journal"))):
             path.unlink(missing_ok=True)
 
+    def test_flat_recovery_keeps_saved_receipt_and_fences_every_new_line_of_history(self):
+        uri = self.publish()["version_uri"]
+        flags = (uri, "--project", "search", "--task", "task:compare", "--role", "used")
+        history = ("show", uri, "--project", "search", "--section", "task-history")
+        self.art("link", *flags)
+        original = self.art(*history)["generation"]
+        revocation = ("unlink", *flags, "--expected-revision", 0, "--expected-generation", original,
+                      "--reason", "Wrong run")
+        receipt = self.art(*revocation)
+        snapshot = self.root / "revoked.sqlite3"
+        self.run_cli("backup", "--output", snapshot)
+        with artifact_backup.snapshot(snapshot) as saved:
+            self.assertEqual(artifact_workspace.metadata(saved, "artifact_generation"), original)
+        generations = {original}
+        reinstate = ("reinstate", *flags, "--expected-revision", 1, "--reason", "Checked run", "--expected-generation")
+        self.art(*reinstate, original)
+        for _ in range(2):
+            self.lose_db()
+            self.run_cli("backup", "--output", self.db, db=snapshot)
+            page = self.art(*history)
+            current = page["generation"]
+            self.assertNotIn(current, generations)
+            self.assertEqual(self.art(*revocation), receipt)
+            for stale in generations:
+                self.assertCode("revision_conflict", self.art, *reinstate, stale)
+            self.assertEqual(self.art(*history), page)
+            self.assertEqual(self.art(*reinstate, current)["revision"], 2)
+            for stale in generations:
+                self.assertCode("revision_conflict", self.art, *reinstate, stale)
+            generations.add(current)
+        with artifact_backup.snapshot(snapshot) as saved:
+            self.assertEqual(artifact_workspace.metadata(saved, "artifact_generation"), original)
+
     def test_interrupted_publish_retries_without_partial_catalog(self):
         for hook in ("staging", "install", "before_commit", "after_commit"):
             with self.subTest(hook=hook):

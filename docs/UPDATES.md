@@ -121,6 +121,8 @@ richi --config '/path/to/config.json' --db '/path/to/backups/memory-schema2-2026
 richi --config '/path/to/config.json' --db '/path/to/memory.sqlite3' check
 ```
 
+For a registered artifact workspace, the SQLite-only command above can recover the catalog at its original path when its registration and all referenced files are still present. Restore the registration first. Writing to the vacant registered database path starts a new artifact generation. Read the task-use history again before issuing a correction. A copy made at an ordinary backup path preserves the original generation. Use `artifact restore` with a full bundle to recover missing files.
+
 `backup` verifies what it wrote and refuses a path that still has a database or
 any of its SQLite sidecars. The original database may need them for recovery. Records
 written after the migration are not in the copy. Migration does not touch the

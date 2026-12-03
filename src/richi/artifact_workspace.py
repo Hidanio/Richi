@@ -11,6 +11,7 @@ from pathlib import Path
 import re
 import stat
 import sys
+from types import SimpleNamespace
 import uuid
 
 from richi_launcher.config import ConfigError, _platform_dirs
@@ -254,16 +255,47 @@ def check_uuid(stored, record):
 def check_registered_database(path, conn):
     """Flat SQLite copies have no registration. A registered artifact catalog must match its UUID."""
     _, record = database_registration(path, registry())
-    if not record:
-        return
+    if record:
+        _registered_artifact_catalog(conn, record)
+
+
+def _registered_artifact_catalog(conn, record):
     stored = metadata(conn, "artifact_store_uuid")
     if stored is None and 1 <= conn.execute("PRAGMA user_version").fetchone()[0] <= 5:
         # A pre-artifact migration backup can be put back at its original path.
         # The schema-4 artifact draft also predates schema 6, but has a catalog.
         if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name COLLATE NOCASE "
                             "IN ('artifact_catalog','artifact_versions') LIMIT 1").fetchone():
-            return
+            return False
     check_uuid(stored, record)
+    return True
+
+
+@contextlib.contextmanager
+def flat_backup_destination(destination):
+    """Returning SQLite to a registered name shares its lock with full restore and ordinary readers."""
+    _, record = database_registration(destination, registry())
+    if not record:
+        yield destination, None
+        return
+    settings = SimpleNamespace(database=Path(record["database"]))
+    with operation_lock(settings, exclusive=True, create=True):
+        if database_registration(settings.database, registry())[1] != record:
+            raise ArtifactError("busy", "Workspace registration changed; retry the recovery")
+        check_pending(settings)
+        yield settings.database, record
+
+
+def renew_recovered_generation(conn, record):
+    """The staged catalog keeps its store UUID and its original correction receipts."""
+    if _registered_artifact_catalog(conn, record):
+        if not valid_uuid(metadata(conn, "artifact_generation")):
+            raise ArtifactError("workspace_mismatch", "The recovered catalog lacks a valid artifact generation")
+        generation = str(uuid.uuid4())
+        with conn:
+            conn.execute("UPDATE metadata SET value=? WHERE key='artifact_generation'", (generation,))
+            if metadata(conn, "artifact_generation") != generation:
+                raise ArtifactError("restore_conflict", "Could not renew the recovered artifact generation")
 
 
 def registration(settings, conn=None):

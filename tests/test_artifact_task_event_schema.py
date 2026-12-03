@@ -114,7 +114,8 @@ class ArtifactTaskEventSchemaTests(unittest.TestCase):
             conn.execute("DROP VIEW artifact_projected_links")
             conn.execute("DROP VIEW artifact_active_tasks")
             conn.execute("DROP TABLE artifact_task_events")
-            artifact_workspace.install_task_events(conn, memory, draft=True)
+            fixture = Path(__file__).parent / "fixtures" / "artifact_task_schema_7_draft.sql"
+            memory.execute_script(conn, fixture.read_text(encoding="utf-8"))
             conn.execute("INSERT INTO artifact_task_events VALUES (?,?,?,?,?,?,?,?,?)",
                          (*self.key, 1, "revoked", "Wrong run", self.at))
         show = ("show", self.version["version_uri"], "--project", "search", "--section", "task-history")
