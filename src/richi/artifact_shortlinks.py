@@ -1,0 +1,75 @@
+"""Workspace-local aliases for exact, canonical artifact URIs."""
+
+import base64
+import hashlib
+import re
+
+from . import artifact_objects as objects
+from .artifact_workspace import metadata
+from .errors import ArtifactError
+
+
+PREFIX = "ra:"
+KEY_PREFIX = "artifact_short:v1:"
+TOKEN_LENGTHS = (16, 20, 24, 28, 32, 36, 40, 43)
+
+
+def is_short(uri):
+    return uri.startswith(PREFIX)
+
+
+def is_token(uri):
+    token = uri[len(PREFIX):]
+    return is_short(uri) and len(token) in TOKEN_LENGTHS and re.fullmatch(r"[a-zA-Z0-9_-]+", token) is not None
+
+
+def _fingerprint(uri):
+    digest = hashlib.sha256(uri.encode("utf-8")).digest()
+    return base64.urlsafe_b64encode(digest).decode("ascii").rstrip("=")
+
+
+def _registered(conn, token):
+    row = conn.execute("SELECT value FROM metadata WHERE key=?", (KEY_PREFIX + token,)).fetchone()
+    if row is None:
+        return None
+    uri = row[0]
+    if (not isinstance(uri, str) or not uri.startswith("richi://artifact/")
+            or not _fingerprint(uri).startswith(token)):
+        raise ArtifactError("integrity_error", "Stored short link does not match its target")
+    return uri
+
+
+def expand(conn, uri, *, project=None):
+    if not is_short(uri):
+        return uri
+    token = uri[len(PREFIX):]
+    if not is_token(uri):
+        raise ArtifactError("invalid_reference", "Malformed artifact short link")
+    target = _registered(conn, token)
+    if target is None:
+        raise ArtifactError("not_found", "Short link not found in this workspace")
+    store = metadata(conn, "artifact_store_uuid")
+    entity, uid, path = objects.parse(target, store)
+    if objects.address(store, entity, uid, path) != target:
+        raise ArtifactError("integrity_error", "Stored short link target is not a canonical URI")
+    if project is not None and not conn.execute(
+        "SELECT 1 FROM artifact_projects WHERE entity_id=? AND project_id=?", (entity, project)
+    ).fetchone():
+        raise ArtifactError("not_found", "Artifact version not found")
+    return target
+
+
+def shorten(conn, canonical_uri):
+    """The command holds a write transaction across target lookup and registration."""
+    digest = _fingerprint(canonical_uri)
+    for length in TOKEN_LENGTHS:
+        token = digest[:length]
+        existing = _registered(conn, token)
+        if existing is None:
+            conn.execute("INSERT INTO metadata(key,value) VALUES (?,?)", (KEY_PREFIX + token, canonical_uri))
+            return PREFIX + token
+        if existing == canonical_uri:
+            return PREFIX + token
+        if _fingerprint(existing) == digest:
+            break
+    raise ArtifactError("short_link_conflict", "No unique short link for this artifact URI")

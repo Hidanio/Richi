@@ -33,6 +33,22 @@ A directory publication reads files in sequence. Finish writing the report, benc
 
 Publishing files and restoring SQLite require an atomic operation that refuses an existing destination. Richi uses a hard link where possible and can use exclusive rename on local volumes that support it. If the volume supports neither, choose another destination. After an interrupted restore, use the attempt UUID to resume or, before SQLite is installed, to cancel.
 
+## Short links to versions and files
+
+To share a published version or a file with a long path, copy its exact URI from `artifact show` or the publication receipt. Run `artifact shorten` in the same workspace and copy the returned `short_uri`. For example, these commands shorten the sample report file's URI and expand its short link back to the full `uri`.
+
+```sh
+richi artifact shorten richi://artifact/a22c0000-0000-4000-8000-000000000001/demo/versions/47b83ce9-b808-4b31-adce-a88e299da2e2/report.md --project service-example
+richi artifact expand ra:16PpOhEDADu0S3zb --project service-example
+richi artifact cat ra:16PpOhEDADu0S3zb
+```
+
+A short link usually contains 19 characters including `ra:`. You can pass it wherever an artifact command takes a version or file URI, including a file dependency in `put --uses`. Shortening the same URI again returns the same link. A new publication gets its own links, even for files with identical bytes. To open a link from a checkout, use the global `--project-path` option. Project visibility applies to both forms.
+
+Creating a link requires a writable schema 7 workspace. When publishing with an explicit project, use a short dependency link visible in that project. An intentional cross-project dependency can use the full target URI. An artifact source in an entry, entity or edge accepts the short link and stores its canonical URI. File sources also require the original SHA-256.
+
+The workspace database stores each requested link. A workspace backup preserves the links registered in its snapshot. If you restore an older backup and it contains the version or file, run `artifact shorten` on its full URI and use the returned link.
+
 ## Compare two published versions
 
 Pass the earlier and later version URIs of one card to `artifact diff`. The `files` array lists added, removed and changed paths with their SHA-256 and size in bytes on each available side. A rename appears as a removal and an addition. The `uses` array lists added and removed dependencies by source path and exact target file URI. A report can have an empty `files` array and two `uses` changes when it cites a new benchmark version. If both targets are visible in your project, open their URIs with `artifact cat` to compare the measured values. To inspect corrections to a task's use of the version, open the `task-history` section of `artifact show`.

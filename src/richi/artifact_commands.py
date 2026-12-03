@@ -9,7 +9,7 @@ from pathlib import Path
 import re
 import sqlite3
 
-from . import artifact_objects as objects, artifact_workspace as workspace, artifacts, output
+from . import artifact_objects as objects, artifact_shortlinks, artifact_workspace as workspace, artifacts, output
 from .errors import ArtifactCodecUnavailable, ArtifactError, require_json1, store_busy
 from .artifact_paths import intersects_managed
 from .artifact_format import destination_receipt
@@ -26,6 +26,8 @@ ACTIONS = {
     "tag": "Add or remove tags on an artifact card",
     "show": "Read a manifest, history or exact file dependencies",
     "diff": "Compare files and outgoing uses between two exact versions of one artifact",
+    "shorten": "Create or reuse a short workspace link to an exact artifact version or file",
+    "expand": "Read the canonical URI of an artifact version or file from its short link",
     "cat": "Verify the whole file and show a bounded UTF-8 preview",
     "export": "Write a verified file or tree to a new local path",
     "verify": "Check the bytes and inventory of the selected scope",
@@ -61,7 +63,7 @@ def add_commands(commands, limit, bounded):
     put.add_argument("--commit", help="Full commit ID of the measured code")
     p["receipt"].add_argument("key", help="Publication request ID")
     p["link"].add_argument("target", help="Artifact ID for project membership or version URI for a task")
-    for name in ("put", "link", "unlink", "reinstate", "list", "suggest", "tag", "show", "diff"):
+    for name in ("put", "link", "unlink", "reinstate", "list", "suggest", "tag", "show", "diff", "shorten", "expand"):
         p[name].add_argument("--project", required=name == "link", help="Workspace project ID")
     for name in ("put", "link", "list", "suggest"):
         p[name].add_argument("--task", help="Task entry ID")
@@ -94,6 +96,8 @@ def add_commands(commands, limit, bounded):
         p[name].add_argument("uri", help="Exact workspace version or file URI")
     p["diff"].add_argument("before", metavar="BEFORE_URI", help="Exact version URI to compare from")
     p["diff"].add_argument("after_version", metavar="AFTER_URI", help="Exact version URI to compare to")
+    for name in ("shorten", "expand"):
+        p[name].add_argument("uri", metavar="REF", help="Exact artifact version or file URI, or its short link")
     p["verify"].add_argument("uri", nargs="?", help="Optional exact version or file URI")
     p["repack"].add_argument("--raw", action="store_true", help="Expand all digest-addressed objects, including orphans")
     p["show"].add_argument(
@@ -105,7 +109,7 @@ def add_commands(commands, limit, bounded):
     for name in ("list", "show", "diff"):
         p[name].add_argument("--after", help="Opaque continuation from the previous matching page")
         p[name].add_argument("--limit", type=limit, default=50, help="Maximum rows per page (1-200)")
-    for name in ("list", "suggest", "tag", "show", "diff", "put", "cat", "verify", "receipt", "export", "backup"):
+    for name in ("list", "suggest", "tag", "show", "diff", "shorten", "expand", "put", "cat", "verify", "receipt", "export", "backup"):
         p[name].add_argument(
             "--max-chars",
             type=compact.max_chars,
@@ -413,7 +417,7 @@ def verify(catalog, args, rows, version=None):
 def scoped_catalog(conn, record, args, api):
     project = None
     requested = getattr(args, "project", None)
-    scoped_action = args.action in ("show", "diff", "unlink", "reinstate")
+    scoped_action = args.action in ("show", "diff", "shorten", "expand", "unlink", "reinstate")
     if requested is not None and (args.project_path or scoped_action):
         api.identifier(requested, "project")
     if args.project_path:
@@ -439,7 +443,7 @@ def run(settings, args, api):
         except OSError as exc:
             raise ArtifactError("io_error", str(exc)) from exc
     workspace.check_pending(settings)
-    writing = args.action in ("put", "link", "unlink", "reinstate", "tag")
+    writing = args.action in ("put", "link", "unlink", "reinstate", "tag", "shorten")
     try:
         with closing(api.connect(settings.database, readonly=not writing)) as conn:
             schema = conn.execute("PRAGMA user_version").fetchone()[0]
@@ -503,6 +507,12 @@ def run(settings, args, api):
                     return artifact_tags.update(catalog, args)
                 if args.action == "show":
                     return catalog.show(args)
+                if args.action in ("shorten", "expand"):
+                    version, file = catalog.lookup(args.uri)
+                    uri = catalog.uri(version, file["path"] if file is not None else None)
+                    if args.action == "shorten":
+                        return {"status": "ok", "short_uri": artifact_shortlinks.shorten(conn, uri)}
+                    return catalog.bounded({"status": "ok", "uri": uri}, args)
                 if args.action == "diff":
                     from . import artifact_diff
 

@@ -255,6 +255,15 @@ DETAILS = {
     "artifact suggest": dict(examples=(("", "richi artifact suggest metr --project service-example --task task:compare"),), guide="ARTIFACTS.md"),
     "artifact tag": dict(examples=(("", "richi artifact tag demo --project service-example --add latency --expected-updated-at 2026-01-02T03:04:05Z"),), guide="ARTIFACTS.md"),
     "artifact show": dict(examples=(("", "richi artifact show richi://artifact/a22c0000-0000-4000-8000-000000000001/demo/versions/47b83ce9-b808-4b31-adce-a88e299da2e2 --section files"),), guide="ARTIFACTS.md"),
+    "artifact shorten": dict(
+        about="Saves a short link in the workspace and returns it in short_uri. "
+              "The link keeps pointing to the same published version or file.",
+        examples=(("", "richi artifact shorten richi://artifact/a22c0000-0000-4000-8000-000000000001/demo/versions/47b83ce9-b808-4b31-adce-a88e299da2e2/report.md --project service-example"),),
+        guide="ARTIFACTS.md", see=("artifact expand", "artifact show")),
+    "artifact expand": dict(
+        about="Returns the canonical artifact URI in uri. The artifact must be visible in the selected project.",
+        examples=(("", "richi artifact expand ra:16PpOhEDADu0S3zb --project service-example"),),
+        guide="ARTIFACTS.md", see=("artifact shorten", "artifact show")),
     "artifact diff": dict(about="Compares the published manifests and outgoing uses in the given order. "
                                 "Follow next_after with --after to read the remaining changes.",
                           examples=(("", "richi artifact diff richi://artifact/a22c0000-0000-4000-8000-000000000001/demo/versions/47b83ce9-b808-4b31-adce-a88e299da2e2 richi://artifact/a22c0000-0000-4000-8000-000000000001/demo/versions/586022ee-aa64-4370-8544-d5bb292fb661 --project service-example"),),

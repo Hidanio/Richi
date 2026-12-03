@@ -1,0 +1,152 @@
+"""Short artifact links through the CLI against disposable workspace stores."""
+
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
+from pathlib import Path
+import unittest
+from unittest.mock import patch
+
+import test_artifact_storage
+from richi import artifact_shortlinks, memory
+
+
+class ArtifactShortLinkTests(unittest.TestCase):
+    def setUp(self):
+        self.store = test_artifact_storage.ArtifactTests()
+        self.addCleanup(self.store.doCleanups)
+        self.store.setUp()
+        self.art = self.store.art
+
+    def shorten(self, uri, *options):
+        return self.art("shorten", uri, *options)["short_uri"]
+
+    def test_exact_versions_and_long_unicode_paths(self):
+        # The quoted URI exceeds the smallest JSON budget, the short link fits.
+        path = self.store.source
+        for i in range(3):
+            path = path / ("измерение" * 13 + str(i))
+            path.mkdir()
+        sample = path / ("результат" * 12 + " #?.txt")
+        sample.write_text("before")
+        first = self.store.publish()
+        first_file = next(file for file in first["files"] if file["path"].endswith(sample.name))
+        uri = first_file["uri"]
+        self.assertGreater(len(uri), 2000)
+        version1 = self.shorten(first["version_uri"])
+        short = self.shorten(uri, "--max-chars", 2000)
+        self.assertRegex(short, r"^ra:[0-9A-Za-z_-]{16}$")
+        self.assertEqual(self.shorten(short), short)
+        self.assertEqual(self.shorten(uri.replace("%D0", "%d0")), short)
+        self.store.assertCode("budget_too_small", self.art, "expand", short, "--max-chars", 2000)
+        self.assertEqual(self.art("expand", short)["uri"], uri)
+        self.assertEqual(self.art("expand", uri)["uri"], uri)
+
+        sample.write_text("after")
+        second = self.art("put", self.store.source, "--id", "bench", "--base", first["version_uid"],
+                          "--request-id", "second", "--project", "search")
+        second_file = next(file for file in second["files"] if file["path"] == first_file["path"])
+        version2 = self.shorten(second["version_uri"])
+        short2 = self.shorten(second_file["uri"])
+        self.assertEqual(len({version1, version2, short, short2}), 4)
+        self.assertEqual(self.art("cat", short)["text"], "before")
+        self.assertEqual(self.art("cat", short2)["text"], "after")
+        self.assertEqual(self.art("show", version1)["version_uri"], first["version_uri"])
+        full_diff = self.art("diff", first["version_uri"], second["version_uri"])
+        self.assertEqual(self.art("diff", version1, version2), full_diff)
+        self.store.assertCode("invalid_reference", self.art, "diff", short, version2)
+        self.assertEqual(self.art("verify", short)["checked"], 1)
+        destination = self.store.root / "sample-copy"
+        self.art("export", short, destination)
+        self.assertEqual(destination.read_text(), "before")
+
+    def test_visibility_independent_of_link_creation(self):
+        version = self.store.publish()
+        uri = version["files"][0]["uri"]
+        self.store.assertCode("not_found", self.art, "shorten", uri, "--project", "other")
+        short = self.shorten(uri, "--project", "search")
+        scoped = ("--project-path", self.store.root / "other", "artifact")
+        for action in ("shorten", "expand", "cat"):
+            self.store.assertCode("not_found", self.store.run_cli, *scoped, action, short)
+        self.store.assertCode("project_mismatch", self.store.run_cli, *scoped, "expand", short, "--project", "search")
+        self.art("link", "bench", "--project", "other")
+        self.assertEqual(self.store.run_cli(*scoped, "expand", short)["uri"], uri)
+        self.assertEqual(self.shorten(uri, "--project", "other"), short)
+        foreign = self.store.root / "foreign.sqlite3"
+        self.store.run_cli("init", db=foreign)
+        self.store.assertCode("not_found", lambda: self.store.run_cli("artifact", "expand", short, db=foreign))
+        self.store.assertCode("invalid_reference", self.art, "expand", "ra:broken")
+
+    def test_collisions_keep_existing_links_and_parallel_retries_reuse_them(self):
+        version = self.store.publish()
+        uris = [f["uri"] for f in version["files"]]
+        # Force two distinct digests to share just the initially issued prefix.
+        digests = {uri: "X" * 16 + suffix * 27 for uri, suffix in zip(uris, "AB")}
+        with patch.object(artifact_shortlinks, "_fingerprint", side_effect=digests.__getitem__):
+            first = self.shorten(uris[0])
+            with ThreadPoolExecutor(max_workers=4) as clients:
+                links = list(clients.map(self.shorten, [uris[1]] * 4))
+            second = links[0]
+            self.assertEqual(links, [second] * 4)
+            self.assertEqual((len(first), len(second)), (19, 23))
+            for uri, short in zip(uris, (first, second)):
+                self.assertEqual(self.art("expand", short)["uri"], uri)
+                self.assertEqual(self.shorten(uri), short)
+
+    def test_corrupt_binding_and_full_hash_collision_never_replace_a_link(self):
+        first, second = [file["uri"] for file in self.store.publish()["files"]]
+        with patch.object(artifact_shortlinks, "_fingerprint", return_value="A" * 43):
+            protected = self.shorten(first)
+            self.store.assertCode("short_link_conflict", self.art, "shorten", second)
+            self.assertEqual(self.art("expand", protected)["uri"], first)
+        short = self.shorten(second)
+        with closing(memory.connect(self.store.db)) as conn:
+            conn.execute("UPDATE metadata SET value=? WHERE key=?",
+                         (first, artifact_shortlinks.KEY_PREFIX + short[3:]))
+            conn.commit()
+        self.store.assertCode("integrity_error", self.art, "expand", short)
+        self.store.assertCode("integrity_error", self.art, "shorten", second)
+
+    def test_task_use_and_publication_retries_share_the_canonical_reference(self):
+        benchmark = self.store.publish()
+        target = benchmark["files"][0]["uri"]
+        file_link = self.shorten(target)
+        version_link = self.shorten(benchmark["version_uri"])
+        role = ("--project", "search", "--task", "task:compare", "--role", "used")
+        self.art("link", version_link, *role)
+        generation = self.art("show", version_link, "--section", "tasks", "--project", "search")["generation"]
+        correction = (*role, "--expected-generation", generation, "--reason", "wrong measurement")
+        self.art("unlink", version_link, *correction, "--expected-revision", 0)
+        self.assertEqual(self.art("reinstate", version_link, *correction, "--expected-revision", 1)["revision"], 2)
+
+        report = self.store.root / "report.md"
+        report.write_text("Summary")
+        put = ("put", report, "--id", "report", "--type", "report", "--title", "Report",
+               "--base", "0", "--request-id", "report-1")
+        self.store.assertCode("not_found", self.art, *put, "--project", "other", "--uses", "report.md", file_link)
+        published = self.art(*put, "--project", "search", "--uses", "report.md", file_link)
+        replay = self.art(*put, "--project", "search", "--uses", "report.md", target)
+        self.assertEqual(published["version_uri"], replay["version_uri"])
+        rows = self.art("show", published["files"][0]["uri"], "--section", "outgoing")
+        self.assertEqual(rows["outgoing"][0]["target_uri"], target)
+
+    def test_restore_keeps_registered_links_and_can_recreate_later_ones(self):
+        version = self.store.publish()
+        saved = self.shorten(version["version_uri"])
+        bundle = self.store.root / "bundle"
+        self.art("backup", "--output", bundle)
+        uri = version["files"][0]["uri"]
+        later = self.shorten(uri)
+        with closing(memory.connect(self.store.db)) as conn:
+            conn.execute("PRAGMA journal_mode=DELETE")
+        self.store.db.unlink()
+        for suffix in ("-wal", "-shm", "-journal"):
+            Path(str(self.store.db) + suffix).unlink(missing_ok=True)
+        self.assertEqual(self.art("restore", bundle)["status"], "restored")
+        self.assertEqual(self.art("expand", saved)["uri"], version["version_uri"])
+        self.store.assertCode("not_found", self.art, "expand", later)
+        self.assertEqual(self.shorten(uri), later)
+        self.assertEqual(self.art("expand", later)["uri"], uri)
+
+
+if __name__ == "__main__":
+    unittest.main()

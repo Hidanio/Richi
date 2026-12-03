@@ -8,7 +8,7 @@ import tempfile
 import time
 import uuid
 
-from . import artifact_catalog, artifact_objects as objects, artifact_task_uses, output
+from . import artifact_catalog, artifact_objects as objects, artifact_shortlinks, artifact_task_uses, output
 from .artifact_format import digest
 from .errors import ArtifactError
 from .artifact_paths import intersects_managed
@@ -81,7 +81,7 @@ class Catalog:
     def lookup(self, uri, *, unrestricted=False, version_only=False):
         if version_only and objects.ID.fullmatch(uri):
             raise ArtifactError("invalid_reference", "Expected an exact artifact version URI")
-        entity, uid, path = objects.parse(uri, self.uid)
+        entity, uid, path = objects.parse(artifact_shortlinks.expand(self.conn, uri), self.uid)
         if version_only and path is not None:
             raise ArtifactError("invalid_reference", "Expected a version URI without a file path")
         version = self.conn.execute(
@@ -382,7 +382,8 @@ class Catalog:
         if args.task is not None:
             self.api.identifier(args.task, "task")
         self.api.require_project(self.conn, args.project)
-        if args.task is not None or args.role is not None or args.target.startswith("richi:"):
+        if (args.task is not None or args.role is not None
+                or args.target.startswith("richi:") or artifact_shortlinks.is_short(args.target)):
             if not (args.task and args.role == "used"):
                 raise ArtifactError("invalid_reference", "Link an exact version with --task and --role used")
             version, file = self.lookup(args.target)
@@ -452,7 +453,8 @@ class Catalog:
                 raise ArtifactError("project_mismatch", "First link this artifact to the publication project")
         uses = set()
         for source, uri in args.uses:
-            target, uid, path = objects.parse(uri, self.uid)
+            expanded = artifact_shortlinks.expand(self.conn, uri, project=selected_project)
+            target, uid, path = objects.parse(expanded, self.uid)
             if path is None:
                 raise ArtifactError("invalid_reference", "A uses dependency needs a file URI")
             if source.startswith("./-"):
@@ -635,11 +637,17 @@ class Catalog:
         self.lookup(objects.address(self.uid, entity, uid))
 
 
-def validate_sources(conn, sources, old, settings=None):
+def short_source(source):
+    uri = source["reference"]
+    return artifact_shortlinks.is_short(uri) and (source.get("type") == "artifact" or artifact_shortlinks.is_token(uri))
+
+
+def validate_sources(conn, sources, old, settings=None, *, checked_project=None):
     """Unchanged historical source payloads retain their original interpretation."""
     for source in sources:
         uri = source["reference"]
-        if not uri.startswith("richi://artifact/"):
+        short = short_source(source)
+        if not short and not uri.startswith("richi://artifact/"):
             continue
         if old and source in old["sources"]:
             continue
@@ -649,6 +657,8 @@ def validate_sources(conn, sources, old, settings=None):
             from .artifact_workspace import registration
 
             registration(settings, conn)
+        if short:
+            uri = artifact_shortlinks.expand(conn, uri, project=checked_project)
         entity, uid, path = objects.parse(uri, metadata(conn, "artifact_store_uuid"))
         if source.get("type") != "artifact":
             raise ArtifactError("invalid_reference", "Expected source type artifact")
@@ -666,3 +676,5 @@ def validate_sources(conn, sources, old, settings=None):
             ).fetchone()
             if not row or source.get("sha256") != row[0]:
                 raise ArtifactError("invalid_reference", "File source needs its matching catalog SHA-256")
+        if short:
+            source["reference"] = uri

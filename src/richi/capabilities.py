@@ -28,6 +28,8 @@ COMMANDS = (
     ('artifact suggest', 'artifacts', 'read', 'Find a title, file or tag by prefix in the selected catalog view.', 'ARTIFACTS.md'),
     ('artifact tag', 'artifacts', 'write', 'Add or remove card tags using its metadata revision.', 'ARTIFACTS.md'),
     ('artifact show', 'artifacts', 'read', 'Read a manifest, find tasks for a version or follow exact file dependencies.', 'ARTIFACTS.md'),
+    ('artifact shorten', 'artifacts', 'write', 'Save a short link to an exact published version or file.', 'ARTIFACTS.md'),
+    ('artifact expand', 'artifacts', 'read', 'Get the full version or file URI from its short link.', 'ARTIFACTS.md'),
     ('artifact diff', 'artifacts', 'read', 'Compare file bytes by digest and outgoing uses by exact target version and path.', 'ARTIFACTS.md'),
     ('artifact cat', 'artifacts', 'read', 'Read a verified bounded UTF-8 prefix.', 'ARTIFACTS.md'),
     ('artifact export', 'artifacts', 'write', 'Export verified bytes to a new path.', 'ARTIFACTS.md'),
