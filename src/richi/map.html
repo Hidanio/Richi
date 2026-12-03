@@ -290,6 +290,14 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
 .disk-item input{width:16px;height:16px;margin:3px 0 0;accent-color:var(--accent)}
 .disk-item:has(input:checked){background:var(--accent-soft)}
 .disk-path,#task-file-cards summary{overflow-wrap:anywhere}
+#task-file-cards .task-file-card{padding:10px 0}
+#task-file-cards .task-file-card+.task-file-card{border-top:1px solid var(--line)}
+#task-file-cards .task-file-card>summary{width:fit-content;max-width:100%;font-weight:600}
+#task-file-cards .disk-group{padding-left:12px;border-left:3px solid var(--line)}
+#task-file-cards .task-report-command{margin-top:12px}
+#task-file-cards .task-report-command summary{width:fit-content;max-width:100%}
+#task-file-cards .task-report-command code{display:block;margin-top:6px;user-select:all;white-space:pre-wrap}
+#task-file-cards button{margin:10px 8px 0 0}
 .disk-path code{display:block;font-size:13px;color:var(--ink);white-space:pre-wrap}
 .disk-bytes{font-weight:600;font-variant-numeric:tabular-nums}
 .disk-actions{position:sticky;top:0;z-index:2;margin-top:8px;padding:8px 0;border-bottom:1px solid var(--line);background:var(--panel)}
@@ -1525,12 +1533,12 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
     const version=JSON.stringify([target,cards]);
     if(version===taskFileVersion)return;
     const host=$('task-file-cards');
-    const expanded=new Set(Array.from(host.querySelectorAll('details[open]'),el=>el.dataset.receipt));
+    const expanded=new Set(Array.from(host.querySelectorAll('details[data-receipt][open]'),el=>el.dataset.receipt));
     host.replaceChildren();taskFileVersion=version;
     if(target&&!list(cards).some(card=>String(card.receipt)===target))host.append(make('p','','Снимок этой задачи не найден в выбранном workspace.'));
     if(!list(cards).length)host.append(make('p','','Здесь появятся файлы завершённых задач, для которых выбран эксперимент.'));
     for(const card of list(cards)){
-      const box=make('details');box.dataset.receipt=String(card.receipt);
+      const box=make('details','task-file-card');box.dataset.receipt=String(card.receipt);
       box.open=expanded.has(box.dataset.receipt)||(target===box.dataset.receipt && focusedResult!==target);
       box.append(make('summary','',card.task_title+' · '+card.project));
       box.append(make('p','index-detail','На момент завершения · '+new Date(card.recorded_at).toLocaleString('ru-RU')));
@@ -1548,7 +1556,9 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
       if(card.items_omitted)box.append(make('p','','Ещё путей в полном отчёте: '+card.items_omitted));
       if(card.process_check==='unavailable')box.append(make('p','','Рабочие каталоги процессов проверить не удалось.'));
       const command=['richi',...list(state.mapStore),'cleanup','report',card.experiment].map(shellQuote).join(' ');
-      box.append(make('p','index-detail','Проверить текущее состояние в терминале'),make('code','disk-path',command));
+      const terminal=make('details','task-report-command');
+      terminal.append(make('summary','','Команда для свежего отчёта'),make('code','disk-path',command));
+      box.append(terminal);
       const copy=make('button','','Скопировать запрос на разбор');copy.type='button';
       const feedback=make('span','index-detail');feedback.setAttribute('role','status');
       copy.addEventListener('click',async()=>{
