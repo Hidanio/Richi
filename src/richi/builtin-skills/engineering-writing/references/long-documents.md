@@ -14,7 +14,7 @@ If a decision applies only on one date, in one environment, or for one group, pu
 
 Before moving paragraphs, locate the decision, its evidence, the conditions needed to reproduce it, the exceptions, and the open questions. Arrange them in an order that answers the reader's questions. A timeline may suit an incident review. A wiki page built from successive updates may read better with the dates attached to individual observations.
 
-Read just the headings. Can the on-call engineer find the reason for rollback? Can a developer find the steps for reproducing the discrepancy? “Why we stopped the small-request trial” is easier to find than “Additional results.” Keep a version or date in a heading when it distinguishes two similar trials.
+Read just the headings. An on-call engineer looking for the reason the trial stopped can start at “Why we stopped the small-request trial.” A developer who needs the steps can start at “How to reproduce the discrepancy on small requests.” If both sections are called “Additional results,” readers have to search the text. Include a date or version when it distinguishes two similar trials.
 
 ## Highlight the thought someone will look for
 

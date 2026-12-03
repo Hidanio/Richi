@@ -6,10 +6,10 @@ from pathlib import Path
 import re
 import sqlite3
 import unittest
-from urllib.parse import unquote
+from urllib.parse import unquote, urlsplit
 
-from github_slugger import GithubSlugger
 from markdown_it import MarkdownIt
+from mdit_py_plugins.anchors import anchors_plugin
 
 from richi import rules
 
@@ -19,7 +19,7 @@ GUIDES = (
     ("SKILL.ru.md", "technical-docs.ru.md", "Комментарии в коде и docstring"),
 )
 TOPIC = "<!-- topic: code-comments -->"
-MARKDOWN = MarkdownIt("commonmark")
+MARKDOWN = MarkdownIt("commonmark").use(anchors_plugin, max_level=6)
 
 
 def inline_text(children):
@@ -27,26 +27,36 @@ def inline_text(children):
                    for child in children if child.type in ("text", "code_inline", "softbreak", "hardbreak"))
 
 
-def action_links(markdown, label):
+def entry_blocks(markdown):
     if markdown.startswith("---\n"):
         _, _, markdown = markdown[4:].partition("\n---\n")
-    links = []
-    for block in MARKDOWN.parse(markdown):
+    return MARKDOWN.parse(markdown)
+
+
+def markdown_links(blocks):
+    for block in blocks:
         if block.type != "inline":
             continue
         children = iter(block.children)
         for child in children:
             if child.type == "link_open":
                 caption = inline_text(takewhile(lambda token: token.type != "link_close", children))
-                if caption == label:
-                    links.append(child.attrGet("href"))
-    return links
+                yield caption, child.attrGet("href")
+
+
+def action_links(markdown, label):
+    return [href for caption, href in markdown_links(entry_blocks(markdown)) if caption == label]
+
+
+def linked_pages(blocks):
+    targets = (urlsplit(href) for _, href in markdown_links(blocks))
+    return {unquote(url.path) for url in targets if not url.scheme and not url.netloc and url.path.endswith(".md")}
 
 
 def comment_section(markdown, fragment):
     """Resolve the link first, then verify that its destination owns the worked example."""
     blocks = MARKDOWN.parse(markdown)
-    slugger = GithubSlugger()
+    anchor = unquote(fragment)
     start = None
     depth = None
     end = len(blocks)
@@ -57,8 +67,7 @@ def comment_section(markdown, fragment):
         if start is not None and level <= depth:
             end = index
             break
-        title = inline_text(blocks[index + 1].children)
-        if slugger.slug(title) == unquote(fragment):
+        if block.attrGet("id") == anchor:
             # A heading consists of an opening token, its inline content, and a closing token.
             start, depth = index + 3, level
     if start is None:
@@ -74,6 +83,14 @@ def examples(section, language):
             if block.type == "fence" and block.info.split()[:1] == [language]]
 
 
+def public_docstrings(code):
+    tree = ast.parse(code)
+    # Parsing alone accepts context errors such as a break outside a loop.
+    compile(tree, "<guide example>", "exec")
+    return [ast.get_docstring(node) for node in ast.walk(tree)
+            if isinstance(node, (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef))]
+
+
 class WritingGuideTests(unittest.TestCase):
     def test_only_the_action_link_in_rendered_prose_counts(self):
         for _, _, label in GUIDES:
@@ -86,11 +103,15 @@ class WritingGuideTests(unittest.TestCase):
                 quoted_code = f"> ~~~markdown\n> {action}\n> ~~~"
                 self.assertEqual(action_links(quoted_code, label), [])
                 self.assertEqual(action_links(f"{quoted_code}\n\n> {action}", label), ["guide#topic"])
+                navigation = MARKDOWN.parse("> ~~~md\n> [Example](missing.md)\n> ~~~\n\n> [Guide](real.md)")
+                self.assertEqual(linked_pages(navigation), {"real.md"})
+                self.assertEqual(linked_pages(MARKDOWN.parse("[Guide][g]\n\n[g]: real.md")), {"real.md"})
+                self.assertFalse(linked_pages(MARKDOWN.parse("> ~~~md\n> [Guide](real.md)\n> ~~~")))
                 self.assertEqual(action_links(f"`{action}` and !{action}\n\n```md\n{action}\n```", label), [])
 
     def test_atx_and_setext_headings_share_the_same_anchor_sequence(self):
-        for _, _, title in GUIDES:
-            slug = GithubSlugger().slug(title)
+        for title, slug in (("Code comments and docstrings", "code-comments-and-docstrings"),
+                            ("Комментарии в коде и docstring", "комментарии-в-коде-и-docstring")):
             atx = f"## {title}"
             setext = f"{title}\n------"
             for earlier, target in ((atx, setext), (setext, atx)):
@@ -123,6 +144,38 @@ class WritingGuideTests(unittest.TestCase):
                             with self.assertRaises(IndentationError):
                                 ast.parse(block)
 
+    def test_python_examples_compile_without_executing_them(self):
+        self.assertIn("Caller contract.", public_docstrings('def read():\n    """Caller contract."""\n    1 / 0'))
+        with self.assertRaises(SyntaxError):
+            public_docstrings('def read():\n    """Caller contract."""\n    break')
+
+    def test_builtin_writing_guides_are_reachable_in_both_languages(self):
+        bundle = Path(rules.writing_context(rules.BUILTIN_WRITING)["path"]).parent
+        topics = ("from-notes", "long-documents", "plans-and-briefs",
+                  "experiments", "technical-docs", "evaluating-texts")
+        for entry, counterpart, suffix, other_suffix, editing, other_editing in (
+            ("SKILL.md", "SKILL.ru.md", ".md", ".ru.md", "english-editing.md", "russian-editing.md"),
+            ("SKILL.ru.md", "SKILL.md", ".ru.md", ".md", "russian-editing.md", "english-editing.md"),
+        ):
+            peers = {topic + suffix: topic + other_suffix for topic in topics}
+            peers[editing] = other_editing
+            with self.subTest(entry=entry):
+                links = linked_pages(entry_blocks((bundle / entry).read_text(encoding="utf-8")))
+                self.assertIn(counterpart, links)
+                self.assertEqual({name for name in links if name.startswith("references/")},
+                                 {"references/" + name for name in peers})
+            for name, peer in peers.items():
+                with self.subTest(guide=name):
+                    guide = MARKDOWN.parse((bundle / "references" / name).read_text(encoding="utf-8"))
+                    self.assertEqual((guide[0].type, guide[0].tag), ("heading_open", "h1"))
+                    self.assertEqual(guide[3].type, "paragraph_open")
+                    self.assertEqual(linked_pages([guide[4]]), {peer}, "The first paragraph links to the other language")
+                    body = guide[6:]
+                    paragraphs = [body[i + 1].content for i, block in enumerate(body) if block.type == "paragraph_open"]
+                    self.assertTrue(any(text[:1].isalpha() and " " in text for text in paragraphs),
+                                    "The guide must include a paragraph of writing advice")
+                    self.assertLessEqual(linked_pages(body), set(peers))
+
     def test_comment_links_reach_the_worked_docstring_example_in_both_languages(self):
         bundle = Path(rules.writing_context(rules.BUILTIN_WRITING)["path"]).parent
         with closing(sqlite3.connect(":memory:")) as example:
@@ -142,9 +195,7 @@ class WritingGuideTests(unittest.TestCase):
                     query = queries[0]
                     parameter = re.search(r":(\w+)", query)
                     self.assertIsNotNone(parameter, "The example must take a cursor parameter")
-                    docstrings = [ast.get_docstring(node) for code in examples(section, "python")
-                                  for node in ast.walk(ast.parse(code))
-                                  if isinstance(node, (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef))]
+                    docstrings = [doc for code in examples(section, "python") for doc in public_docstrings(code)]
                     self.assertTrue(any(parameter[1] in re.findall(r"\w+", doc or "") for doc in docstrings),
                                     "Show the caller-facing docstring with the exact parameter name")
                     for after_id, expected in ((5, [6, 8, 9]), (8, [9])):

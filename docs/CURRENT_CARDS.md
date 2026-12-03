@@ -138,7 +138,7 @@ From the checkout root, install normally in a disposable venv:
 CARDS_VENV="$(mktemp -d /tmp/richi-cards-venv.XXXXXX)"
 python3 -m venv "$CARDS_VENV"
 "$CARDS_VENV/bin/python" -m pip install --upgrade pip
-"$CARDS_VENV/bin/python" -m pip install .
+"$CARDS_VENV/bin/python" -m pip install . -r tests/requirements.txt
 "$CARDS_VENV/bin/python" -m unittest discover -s tests -v
 "$CARDS_VENV/bin/python" evals/evaluate_recall.py
 "$CARDS_VENV/bin/python" tests/test_card_maintenance.py --report

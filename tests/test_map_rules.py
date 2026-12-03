@@ -994,37 +994,6 @@ class MapRulesAPITests(unittest.TestCase):
         self.assertEqual(context["writing_skill"]["source"], "builtin")
         self.assertEqual([rule["id"] for rule in context["rules"]], ["units"])
 
-    def test_builtin_writing_guides_are_reachable_in_both_languages(self):
-        with closing(memory.connect(self.database, readonly=True)) as conn:
-            entry = Path(rules.show(conn, memory, "default", None, "codex")["writing_skill"]["path"])
-
-        def linked_pages(text):
-            return set(re.findall(r"\]\(([^()#:\s]+\.md)(?:#[^()\s]*)?\)", text))
-
-        topics = ("from-notes", "long-documents", "plans-and-briefs",
-                  "experiments", "technical-docs", "evaluating-texts")
-        russian = entry.with_name("SKILL.ru.md")
-        for start, counterpart, suffix, other_suffix, editing, other_editing in (
-            (entry, russian, ".md", ".ru.md", "english-editing.md", "russian-editing.md"),
-            (russian, entry, ".ru.md", ".md", "russian-editing.md", "english-editing.md"),
-        ):
-            peers = {topic + suffix: topic + other_suffix for topic in topics}
-            peers[editing] = other_editing
-            with self.subTest(entry=start.name):
-                links = linked_pages(start.read_text(encoding="utf-8"))
-                self.assertIn(counterpart.name, links)
-                self.assertEqual({name for name in links if name.startswith("references/")},
-                                 {"references/" + name for name in peers})
-            for name, peer in peers.items():
-                with self.subTest(guide=name):
-                    guide = start.parent / "references" / name
-                    title, languages, body = guide.read_text(encoding="utf-8").split("\n\n", 2)
-                    self.assertTrue(title.startswith("# "))
-                    self.assertEqual(linked_pages(languages), {peer})
-                    self.assertTrue(any(line[:1].isalpha() and " " in line for line in body.splitlines()),
-                                    "The guide must include a paragraph of writing advice")
-                    self.assertLessEqual(linked_pages(body), set(peers))
-
     def test_writing_skill_from_an_alternate_agent_profile_reaches_chat(self):
         name = "team-reports"
         profile = self.root / "team-claude"
