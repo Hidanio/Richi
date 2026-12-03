@@ -12,6 +12,8 @@ When shortening, preserve negation, the scope of “only” and “except,” un
 
 ## Code comments and docstrings
 
+<!-- topic: code-comments -->
+
 Read the surrounding code and the relevant test or contract. An inline comment earns its place when it explains a constraint a maintainer might accidentally break. Put it beside the affected line. If it only narrates the next statement, omit it. Preserve directives used by compilers, linters and generators when editing prose.
 
 Suppose a failed batch must be read again from the same cursor. A comment saying “Update the cursor” repeats the call below it. Explain why the write comes first.

@@ -1,8 +1,10 @@
 """The map changes standing rules only from a page opened by richi map; synthetic stores and homes only."""
+import ast
 from contextlib import closing
 import errno
 import html
 import http.client
+from itertools import groupby
 import json
 import os
 from pathlib import Path
@@ -29,24 +31,45 @@ def write_skill(directory, header):
     (directory / "SKILL.md").write_text(header, encoding="utf-8")
 
 
+def guide_lines(markdown):
+    """Classify lines in these guides as prose, fence delimiters or fenced code."""
+    fence = language = None
+    for line in markdown.splitlines():
+        marker = re.match(r"^ {0,3}(`{3,}|~{3,})(.*)$", line)
+        if marker and fence is None:
+            fence, info = marker.groups()
+            language = info.strip().lower()
+            yield "delimiter", line
+        elif marker and marker[1].startswith(fence) and not marker[2].strip():
+            fence = language = None
+            yield "delimiter", line
+        else:
+            yield language, line
+
+
+def routing_links(markdown, label):
+    """Read the action link in prose, excluding links displayed as code or images."""
+    if markdown.startswith("---\n"):
+        _, _, markdown = markdown[4:].partition("\n---\n")
+    prose = "\n".join(line if kind is None and not line.startswith(("    ", "\t")) else ""
+                      for kind, line in guide_lines(markdown))
+    prose = re.sub(r"<!--.*?-->", "", prose, flags=re.DOTALL)
+    destinations = []
+    for paragraph in re.split(r"\n\s*\n", prose):
+        visible = re.sub(r"(?<!`)(`+)(?!`).*?(?<!`)\1(?!`)", " ", paragraph, flags=re.DOTALL)
+        destinations.extend(re.findall(r"(?<![!\\])\[" + re.escape(label) + r"\]\(([^\s)]+)\)", visible))
+    return destinations
+
+
 def linked_guide_section(markdown, fragment):
-    """Find an ATX heading in the writing guides and return its section, including subsections."""
+    """Resolve the guides' ATX headings in document order, ignoring headings printed as code."""
     lines = markdown.splitlines()
     anchors = set()
-    fence = ""
     start = None
     depth = 0
-    for index, line in enumerate(lines):
-        marker = re.match(r"^ {0,3}(`{3,}|~{3,})(.*)$", line)
-        if marker:
-            run, tail = marker.groups()
-            if fence and run.startswith(fence) and not tail.strip():
-                fence = ""
-            elif not fence:
-                fence = run
-            continue
-        heading = re.match(r"^ {0,3}(#{1,6})[ \t]+(.+)$", line)
-        if fence or not heading:
+    for index, (kind, line) in enumerate(guide_lines(markdown)):
+        heading = re.match(r"^ {0,3}(#{1,6})[ \t]+(.+)$", line) if kind is None else None
+        if not heading:
             continue
         level = len(heading[1])
         if start is not None and level <= depth:
@@ -64,6 +87,14 @@ def linked_guide_section(markdown, fragment):
     return "\n".join(lines[start:]) if start is not None else None
 
 
+def comment_guide_section(markdown, fragment):
+    """Identify the topic independently of the link, heading language and heading depth."""
+    section = linked_guide_section(markdown, fragment)
+    if section is not None and section.lstrip().partition("\n")[0] == "<!-- topic: code-comments -->":
+        return section
+    return None
+
+
 class WritingGuideAnchorTests(unittest.TestCase):
     def test_duplicates_use_document_order_and_fenced_headings_never_claim_an_anchor(self):
         guide = ("# Guide\n### Comments\nEarlier section\n"
@@ -78,6 +109,25 @@ class WritingGuideAnchorTests(unittest.TestCase):
         self.assertIn("Nested advice", target)
         self.assertNotIn("Other topic", target)
         self.assertIsNone(linked_guide_section(guide, "comments-2"))
+
+    def test_only_the_dedicated_section_owns_the_comment_examples(self):
+        guide = ('# Guide\n## Examples\n### Notes for callers\n\n<!-- topic: code-comments -->\n'
+                 '\n#### Worked example\nThe public docstring\n## Next\n')
+        self.assertIn("The public docstring", comment_guide_section(guide, "notes-for-callers"))
+        for fragment in ("guide", "examples", "worked-example", "missing"):
+            with self.subTest(fragment=fragment):
+                self.assertIsNone(comment_guide_section(guide, fragment))
+
+    def test_action_link_ignores_code_and_other_links_in_the_same_paragraph(self):
+        for label in ("Code comments and docstrings", "Комментарии в коде и docstring"):
+            with self.subTest(label=label):
+                action = f"[{label}](guide#topic)"
+                wrong = f"[{label}](guide#overview)"
+                other = "[Background](guide#topic)"
+                self.assertEqual(routing_links(f"{other} and {wrong}", label), ["guide#overview"])
+                self.assertEqual(routing_links(f"{action} and {other}", label), ["guide#topic"])
+                self.assertEqual(routing_links(f"`{action}` and !{action}\n\n~~~md\n{action}\n~~~", label), [])
+                self.assertEqual(routing_links(f"See `docstring` and {action}", label), ["guide#topic"])
 
 
 def clean_environment(test, home):
@@ -1083,25 +1133,33 @@ class MapRulesAPITests(unittest.TestCase):
         with closing(sqlite3.connect(":memory:")) as example:
             example.execute("CREATE TABLE records (id INTEGER, created_at INTEGER)")
             example.executemany("INSERT INTO records VALUES (?, ?)", [(9, 2), (5, 1), (6, 4), (4, 3), (8, 5)])
-            for start, page in ((entry, "technical-docs.md"), (entry.with_name("SKILL.ru.md"), "technical-docs.ru.md")):
+            guides = ((entry, "technical-docs.md", "Code comments and docstrings"),
+                      (entry.with_name("SKILL.ru.md"), "technical-docs.ru.md", "Комментарии в коде и docstring"))
+            for start, page, label in guides:
                 with self.subTest(entry=start.name):
-                    paragraphs = start.read_text(encoding="utf-8").split("\n\n")
-                    routing = "\n".join(p for p in paragraphs if "docstring" in p.lower())
-                    link = re.search(r"\]\(references/" + re.escape(page) + r"#([^\s)]+)\)", routing)
-                    self.assertIsNotNone(link, "Link directly from the comment guidance to its section")
-
+                    links = routing_links(start.read_text(encoding="utf-8"), label)
+                    self.assertEqual(len(links), 1, "The comment action must be a clickable link")
+                    page_path, separator, fragment = links[0].partition("#")
+                    self.assertEqual((page_path, separator), ("references/" + page, "#"))
                     guide = (start.parent / "references" / page).read_text(encoding="utf-8")
-                    section = linked_guide_section(guide, link[1])
-                    self.assertIsNotNone(section, "The linked section must exist")
-                    query = re.search(r"^```sql\n(.+?)\n```$", section, re.MULTILINE | re.DOTALL)
-                    self.assertIsNotNone(query, "The linked section must include the docstring's query")
-                    parameter = re.search(r":(\w+)", query[1])
+                    section = comment_guide_section(guide, fragment)
+                    self.assertIsNotNone(section, "The action must land at the dedicated comment section")
+                    blocks = [(kind, "\n".join(line for _, line in lines))
+                              for kind, lines in groupby(guide_lines(section), key=lambda item: item[0])]
+                    queries = [body for kind, body in blocks if kind == "sql"]
+                    self.assertEqual(len(queries), 1, "The worked example must identify its query")
+                    query = queries[0]
+                    parameter = re.search(r":(\w+)", query)
                     self.assertIsNotNone(parameter, "The example must take a cursor parameter")
-                    docstring = re.search(r'(?m)^"""([^"]+)"""$', section)
-                    self.assertIsNotNone(docstring, "Show the caller-facing docstring")
-                    self.assertIn(parameter[1], re.findall(r"\w+", docstring[1]))
+                    docstrings = []
+                    for kind, body in blocks:
+                        if kind == "python":
+                            docstrings.extend(ast.get_docstring(node) for node in ast.walk(ast.parse(body))
+                                              if isinstance(node, (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef)))
+                    self.assertTrue(any(parameter[1] in re.findall(r"\w+", doc or "") for doc in docstrings),
+                                    "Show the caller-facing docstring with the exact parameter name")
                     for after_id, expected in ((5, [6, 8, 9]), (8, [9])):
-                        ids = [row[0] for row in example.execute(query[1], {parameter[1]: after_id})]
+                        ids = [row[0] for row in example.execute(query, {parameter[1]: after_id})]
                         self.assertEqual(ids, expected, "The boundary is exclusive and IDs are in ascending order")
 
     def test_writing_skill_from_an_alternate_agent_profile_reaches_chat(self):
