@@ -1,5 +1,7 @@
 # Experiment designs and results
 
+English | [Русский](experiments.ru.md)
+
 ## Before the run
 
 Ask a question that still makes sense if the candidate is slower or gives the same result. “How many minutes will this save?” presumes a gain. “How does waiting time compare with the current mode?” leaves the outcome open. Attach any pilot result to the load or stage at which it was observed.

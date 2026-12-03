@@ -1,5 +1,7 @@
 # Comparing two drafts
 
+English | [Русский](evaluating-texts.ru.md)
+
 Use the same source revision for both drafts. Record the genre, intended reader, and task the reader opens the document to perform. Save both versions before scoring.
 
 ## Can the reader answer the question?

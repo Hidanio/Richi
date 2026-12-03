@@ -1,5 +1,7 @@
 # Plans, briefs, and status updates
 
+English | [Русский](plans-and-briefs.ru.md)
+
 ## Open a brief with the work
 
 An introductory brief answers “What are we proposing, and why?” A decision brief answers “What do we still have to choose, and how do the options differ?” Infer the purpose from the request. A short project description often needs just the change, its basis, and a material limit on scope. Only name an approver if that role is established.

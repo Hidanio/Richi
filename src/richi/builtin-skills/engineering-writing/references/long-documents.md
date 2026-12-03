@@ -1,5 +1,7 @@
 # Long reports and documentation
 
+English | [Русский](long-documents.ru.md)
+
 Read the whole page, including its tables, captions, and appendices. A search extract can miss the exception or a decision recorded further down. For a shared knowledge base, record the page revision and the date of the events it describes. Today's edit date says little about the current state of the system.
 
 ## Choose where the reader enters

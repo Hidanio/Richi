@@ -114,6 +114,33 @@ class RulesTests(unittest.TestCase):
             argv += ["--" + key, value]
         return self.command(store, *argv)["rule"]
 
+    def test_existing_rules_compose_with_the_workspace_writing_default(self):
+        exclusive = "Use only the house style for reports."
+        self.add("alpha", "reports", "--global", text=exclusive, skill="team-reports")
+        self.add("alpha", "figures", "--project", "service", text="Check the appendix figures.", skill="audit")
+        # Workspaces created before this preference have no writing_skill row.
+        def context(store, project):
+            return self.command(store, "rules", "show", "--project", project, "--agent", "codex")
+
+        scoped = context("alpha", "service")
+        self.assertEqual([(r["text"], r["use_skill"]) for r in scoped["rules"]],
+                         [(exclusive, "team-reports"), ("Check the appendix figures.", "audit")])
+        self.assertEqual(scoped["writing_skill"]["source"], "builtin")
+        self.assertIn("current request and applicable standing rules take precedence", scoped["note"])
+        self.assertIn("compatible requirements", scoped["note"])
+        self.assertEqual([r["id"] for r in context("alpha", "tools")["rules"]], ["reports"])
+        fresh = context("beta", "service")
+        self.assertEqual(fresh["writing_skill"], scoped["writing_skill"])
+        self.assertEqual(fresh["rules"], [])
+
+        database = self.configs["alpha"].parent / "memory.sqlite3"
+        with closing(memory.connect(database)) as conn, memory.transaction(conn):
+            rules.change_writing_skill(conn, {"expected": "@builtin", "selected": "@none"})
+        disabled = context("alpha", "service")
+        self.assertIsNone(disabled["writing_skill"])
+        self.assertEqual(disabled["rules"], scoped["rules"])
+        self.assertNotIn("writing_skill", disabled["note"])
+
     def test_show_returns_global_then_project_rules_in_full(self):
         long_text = "Keep this exact wording. " * 70
         self.add("alpha", "zeta-global", "--global", text="Reply in Russian.", source="claude:example")

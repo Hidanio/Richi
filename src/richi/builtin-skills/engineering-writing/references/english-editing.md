@@ -1,5 +1,7 @@
 # Editing English technical prose
 
+For Russian documents, see [Editing Russian technical prose](russian-editing.md).
+
 Start where a reader could misunderstand the system or the strength of the author's claim. Read that sentence and the next one together. A phrase that sounds awkward may be carrying the only condition on a result.
 
 ## Find the action and its owner
@@ -14,7 +16,7 @@ Choose a verb with the right endpoint. A client can start sending a file, finish
 
 | Wording to check | Reader's question | Edit if the source supports it |
 |---|---|---|
-| “The service notifies the client after updating its settings.” | Whose settings change? | “When the client's settings change, the service sends the client a notification.” |
+| “The service notifies the client after updating its settings.” | Whose settings change? | “After the service updates the client’s settings, it notifies the client.” |
 | “The worker only retries timed-out requests.” | Does it retry only those requests, or is retrying its only action? | For the first meaning, write “The worker retries only requests that timed out.” |
 | “Processing can continue after an error.” | Does it resume automatically or can the user choose to continue? | “After an error, the user can resume processing” if the user decides. |
 | “The check takes five minutes.” | Is that one run, an upper bound, or a schedule? | “In the trial run, the check took five minutes.” Describe a five-minute polling interval separately. |

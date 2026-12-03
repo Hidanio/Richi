@@ -4,6 +4,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import shlex
 import shutil
 import sqlite3
@@ -95,25 +96,27 @@ function $(id){
     set length(size){this.options.length=size;},
     add(option){this.options.push(option);},
     addEventListener(event,handler){this[event]=handler;},
-    setAttribute(){},removeAttribute(){}
+    setAttribute(){},removeAttribute(){},focus(){}
   });
   return controls.get(id);
 }
 $('writing-skill').options=initialOptions;
 class Option {constructor(text,value){this.text=text;this.value=value;}}
-let selected='@builtin',editing=true,catalog={skills:[]},requests=[];
+let selected='@builtin',editing=true,catalog={skills:[]},requests=[],reads=[];
 async function readMapData(path){
+  reads.push(path);
   if(path==='/api/skills')return catalog;
   assert.equal(path,'/api/writing-skill');
   return {selected,editing};
 }
-let beforeCommit=async()=>{};
+let beforeCommit=async()=>{},afterCommit=()=>{};
 async function sendMapChange(path,change){
   assert.equal(path,'/api/writing-skill');
   requests.push(change);
   await beforeCommit();
   assert.equal(change.expected,selected);
   selected=change.selected;
+  afterCommit();
 }
 function choose(value){
   $('writing-skill').value=value;
@@ -144,6 +147,31 @@ assert.deepEqual(requests,[{selected:'team:reports',expected:'@builtin'}]);
 assert.equal($('writing-skill').value,'team:reports');
 assert.ok($('writing-skill').options.some(option=>option?.value==='team:reports'));
 assert.equal($('writing-manual').hidden,true);
+""")
+
+    def test_writing_link_opens_form_and_accepts_name_outside_full_catalog(self):
+        page = MAP.read_text(encoding="utf-8")
+        link = ElementTree.fromstring(re.search(r'<a id="writing-link"[^>]*>[^<]*</a>', page).group())
+        router = page[page.index("  function applyToolsLocation("):page.index("  function setMode(")]
+        handlers = page[page.index("  for(const id of ['indexes-link'"):page.index("  $('settings-back').addEventListener")]
+        self.writing_page(router + handlers + "const href=" + json.dumps(link.attrib["href"]) + ";\n" + """
+const history={pushState(_state,_title,hash){location.hash=hash;}};
+location.hash='#settings';
+$('writing-section').hidden=true;
+catalog={skills:[],truncated:false};
+$('writing-link').click({button:0,currentTarget:{hash:href},preventDefault(){}});
+await new Promise(setImmediate);
+assert.equal(location.hash,'#settings/writing');
+assert.equal($('writing-section').hidden,false);
+assert.equal($('indexes-section').hidden,true);
+assert.equal(reads.filter(path=>path==='/api/writing-skill').length,1);
+assert.ok($('writing-skill').options.some(option=>option?.value==='@manual'));
+choose('@manual');
+$('writing-name').value='team-reports';
+$('writing-name').input();
+await submit();
+assert.deepEqual(requests,[{selected:'team-reports',expected:'@builtin'}]);
+assert.equal($('writing-skill').value,'team-reports');
 """)
 
     def test_readonly_writing_hint_tracks_the_store_even_when_health_arrives_last(self):
@@ -184,6 +212,20 @@ choose(builtin.value);
 await submit();
 assert.deepEqual(requests,[{selected:'engineering-writing',expected:'@none'},
                            {selected:'@builtin',expected:'engineering-writing'}]);
+""")
+
+    def test_writing_confirmation_reflects_a_second_tab_saving_after_commit(self):
+        self.writing_page("""
+await loadWritingSkill();
+choose('@none');
+afterCommit=()=>{selected='team-reports';};
+await submit();
+assert.equal($('writing-skill').value,'team-reports');
+assert.match($('writing-status').textContent,/изменили в другом окне/);
+afterCommit=()=>{};
+choose('@builtin');
+await submit();
+assert.equal($('writing-status').textContent,'Выбор сохранён.');
 """)
 
     def test_return_to_writing_during_save_reconciles_before_the_next_choice(self):

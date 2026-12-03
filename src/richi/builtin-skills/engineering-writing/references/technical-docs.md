@@ -1,5 +1,7 @@
 # Requirements, reference pages, and instructions
 
+English | [Русский](technical-docs.ru.md)
+
 ## Requirements and acceptance criteria
 
 Name the actor, the eligible starting state, the action, and its observable effect. Identify the object precisely. A collection, an item in it, and its on-screen representation can behave differently. Specify the button, command, or API when that method is part of the requirement. A mockup for one role seldom defines a neighboring role's permissions.

@@ -808,8 +808,9 @@ def show(conn, api, workspace, project_id, agent=None, unmatched_path=None):
               "note": NOTE.format(project=" and project " + project_id if project_id else "", skills=skill_note)}
     result["writing_skill"] = writing_context(conn)
     if result["writing_skill"]:
-        result["note"] += (" When writing or editing reports, plans or documentation, use writing_skill. "
-                           "For the built-in skill read the file at its path.")
+        result["note"] += (" For reports, plans and documentation, writing_skill is the workspace default. "
+                           "The current request and applicable standing rules take precedence over this default. "
+                           "Apply compatible requirements alongside it. When using the built-in skill, read the file at its path.")
     if project_id is None:
         others = sorted({rule["project_id"] for rule in rules if rule["scope"] == "project"})
         if others:

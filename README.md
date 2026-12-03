@@ -146,7 +146,7 @@ shared repositories and settings.
 - [Metadata without loading cards](skills/richi/references/QUERY_TOOLS.md):
   `query count`, `exists`, `facets`, `select`; operation catalog: `capabilities list`.
 - [Search index setup](skills/richi/references/SEMANTIC.md#opting-in). Open the gear in the top-right corner of the map to build or refresh this workspace’s exact-search and semantic indexes.
-- The map setting **Settings → Technical writing** selects the writing skill for this workspace. The built-in `engineering-writing` is the default for reports, plans and documentation. It follows the requested document language and includes English and Russian guides. You can select an installed skill or turn the preference off.
+- The map setting **Настройки → Технические тексты** (Settings → Technical writing) selects the workspace’s default writing skill. The current request and applicable standing rules take precedence. The built-in `engineering-writing` is the default for reports, plans and documentation. It follows the requested document language and includes English and Russian guides. You can select an installed skill or turn the preference off.
 - [Punisher in map settings](skills/richi/references/DIAGNOSTICS.md#map-punisher). The visible map checks the workspace weekly by default. Choose a different interval or run a check now in Settings → Punisher. Open the notification to see the report and copy an agent prompt for the findings.
 - [Composed filters and indexed search](skills/richi/references/FILTERS.md):
   strict `--where` filters and explicit construction of a derived index.

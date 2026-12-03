@@ -379,7 +379,7 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
             <label for="writing-skill">При написании отчётов, планов и документации использовать</label>
             <select id="writing-skill">
               <option value="@builtin">engineering-writing (встроен в Richi)</option>
-              <option value="@none">Без навыка</option>
+              <option value="@none">Без навыка по умолчанию</option>
             </select>
             <div id="writing-manual" hidden>
               <label for="writing-name">Имя навыка у агента</label>
@@ -387,7 +387,7 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
             </div>
             <button type="submit" id="writing-save" disabled>Сохранить</button>
           </fieldset>
-          <p class="index-detail">Выбор действует для агентов этого рабочего пространства.</p>
+          <p class="index-detail">Агенты используют этот навык по умолчанию. Запрос пользователя и действующие правила имеют приоритет.</p>
           <p id="writing-access" class="index-detail" hidden>Для редактирования откройте карту этого хранилища из терминала. <code id="writing-map-command"></code></p>
           <p id="writing-status" class="index-feedback" role="status"></p>
           <button type="button" id="writing-retry" hidden>Повторить загрузку</button>
@@ -1202,7 +1202,7 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
     const value=writingValue();
     $('writing-save').disabled=value===writingSelection||(manual&&!RULE_NAME.test(value));
   }
-  async function loadWritingSkill(message=''){
+  async function loadWritingSkill(message='',savedSelection=null){
     if(writingSaving)return;
     const request=++writingRequest;
     $('writing-actions').disabled=true;
@@ -1212,13 +1212,14 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
       const [setting,catalog]=await Promise.all([readMapData('/api/writing-skill'),readMapData('/api/skills').catch(()=>null)]);
       if(request!==writingRequest)return;
       writingSelection=setting.selected;
+      if(savedSelection!==null&&savedSelection!==writingSelection)message='После сохранения выбор изменили в другом окне. Показано текущее значение.';
       const names=new Set(list(catalog?.skills).map(item=>item.name));
       if(!['@builtin','@none'].includes(writingSelection))names.add(writingSelection);
       writingSelect.length=2;
       for(const name of [...names].sort()){
         writingSelect.add(new Option(name==='engineering-writing'?name+' (установленный навык)':name,name));
       }
-      if(!catalog||catalog.truncated)writingSelect.add(new Option('Ввести имя навыка…','@manual'));
+      writingSelect.add(new Option('Ввести имя навыка…','@manual'));
       writingSelect.value=writingSelection;
       writingName.value='';
       updateWritingInput();
@@ -1246,15 +1247,16 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
     $('writing-actions').disabled=true;
     $('writing-retry').hidden=true;
     $('writing-status').textContent='Сохранение…';
-    let message='Выбор сохранён.';
+    let message='Выбор сохранён.',savedSelection=null;
     try{
       await sendMapChange('/api/writing-skill',{selected,expected:writingSelection});
+      savedSelection=selected;
     }catch(error){
       message=error.code==='conflict'?'Выбор изменили в другом окне. Проверьте текущее значение.':'Не удалось подтвердить сохранение. Проверьте текущее значение.';
     }finally{
       writingSaving=false;
     }
-    await loadWritingSkill(message);
+    await loadWritingSkill(message,savedSelection);
   });
   function auditPreference(key){
     try{return localStorage.getItem(audit.key+key);}catch{return null;}

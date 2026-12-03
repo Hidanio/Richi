@@ -1,5 +1,7 @@
 # From notes to a technical document
 
+English | [Русский](from-notes.ru.md)
+
 ## Decide what the sources establish
 
 Read the whole brief. In conversation, people often state an idea, narrow its scope, and change their minds. Find the last agreement on each question. “Actually,” “for now,” and “if we have time” may correct a previous statement or qualify it. Keep the correction or condition when you remove the spoken aside.

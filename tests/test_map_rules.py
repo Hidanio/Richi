@@ -926,26 +926,52 @@ class MapRulesAPITests(unittest.TestCase):
         with closing(memory.connect(self.database, readonly=True)) as conn:
             entry = Path(rules.writing_context(conn)["path"])
 
-        def linked_pages(page):
-            return set(re.findall(r"\]\(([^()#:\s]+\.md)\)", page.read_text(encoding="utf-8")))
+        def linked_pages(text):
+            return set(re.findall(r"\]\(([^()#:\s]+\.md)(?:#[^()\s]*)?\)", text))
 
         topics = ("from-notes", "long-documents", "plans-and-briefs",
                   "experiments", "technical-docs", "evaluating-texts")
         russian = entry.with_name("SKILL.ru.md")
-        for start, counterpart, suffix, editing in (
-            (entry, russian, ".md", "english-editing.md"),
-            (russian, entry, ".ru.md", "russian-editing.md"),
+        for start, counterpart, suffix, other_suffix, editing, other_editing in (
+            (entry, russian, ".md", ".ru.md", "english-editing.md", "russian-editing.md"),
+            (russian, entry, ".ru.md", ".md", "russian-editing.md", "english-editing.md"),
         ):
+            peers = {topic + suffix: topic + other_suffix for topic in topics}
+            peers[editing] = other_editing
             with self.subTest(entry=start.name):
-                guides = {topic + suffix for topic in topics} | {editing}
-                links = linked_pages(start)
+                links = linked_pages(start.read_text(encoding="utf-8"))
                 self.assertIn(counterpart.name, links)
                 self.assertEqual({name for name in links if name.startswith("references/")},
-                                 {"references/" + name for name in guides})
-                for name in guides:
+                                 {"references/" + name for name in peers})
+            for name, peer in peers.items():
+                with self.subTest(guide=name):
                     guide = start.parent / "references" / name
-                    self.assertTrue(guide.is_file(), guide)
-                    self.assertLessEqual(linked_pages(guide), guides, guide)
+                    title, languages, body = guide.read_text(encoding="utf-8").split("\n\n", 2)
+                    self.assertTrue(title.startswith("# "))
+                    self.assertEqual(linked_pages(languages), {peer})
+                    self.assertLessEqual(linked_pages(body), set(peers))
+
+    def test_writing_skill_from_an_alternate_agent_profile_reaches_chat(self):
+        name = "team-reports"
+        profile = self.root / "team-claude"
+        write_skill(profile / "skills" / name, "---\nname: team-reports\ndescription: Team reports.\n---\n")
+        catalog = self.request("GET", "/api/skills")[1]
+        self.assertFalse(catalog["truncated"])
+        self.assertNotIn(name, [item["name"] for item in catalog["skills"]])
+        headers = {map_access.HEADER: self.secret()}
+        self.assertEqual(self.request("POST", "/api/writing-skill",
+                                      {"selected": name, "expected": "@builtin"}, headers)[0], 200)
+
+        config_path = config.resolve_settings(workspace="default").config_file
+        config_path.parent.mkdir(parents=True, exist_ok=True)
+        config_path.write_text(json.dumps({"database": str(self.database)}), encoding="utf-8")
+        with mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(profile)}):
+            visible = {item["name"]: item["agents"] for item in skill_catalog.catalog()["skills"]}
+            self.assertIn("claude", visible[name])
+            cli = [sys.executable, "-I", "-m", "richi", "--chat", "claude:writing-profile", "chat"]
+            subprocess.run([*cli, "bind", "default"], check=True, capture_output=True, timeout=20)
+            current = json.loads(subprocess.check_output([*cli, "current", "--with-rules"], timeout=20))
+        self.assertEqual(current["rules_context"]["writing_skill"], {"source": "agent", "name": name})
 
     def test_chat_distinguishes_the_installed_writing_skill_from_its_namesake(self):
         name = "engineering-writing"
