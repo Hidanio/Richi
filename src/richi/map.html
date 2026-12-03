@@ -282,7 +282,7 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
 .disk-metrics dd{margin:0;font-size:clamp(18px,2vw,24px);font-weight:650;font-variant-numeric:tabular-nums}
 .disk-group{margin-top:16px}
 .disk-list,#disk-roots{margin:5px 0;padding:0;list-style:none}
-#disk-roots li,.disk-item{overflow-wrap:anywhere}
+#disk-roots li,#disk-duplicate-groups li,.disk-item{overflow-wrap:anywhere}
 .disk-item{display:grid;grid-template-columns:20px minmax(0,1.6fr) minmax(82px,.3fr) minmax(0,1fr);align-items:start;gap:6px 12px;padding:12px 4px;border-top:1px solid var(--line);cursor:pointer}
 .disk-item input{width:16px;height:16px;margin:3px 0 0;accent-color:var(--accent)}
 .disk-item:has(input:checked){background:var(--accent-soft)}
@@ -1387,7 +1387,7 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
       group.append(make('h5','',title+' · '+items.length),rows);
       $('disk-items').append(group);
     }
-    if(!list(scan.items).length)$('disk-items').append(make('p','','В проверенных каталогах подходящих путей не найдено.'));
+    if(!list(scan.items).length&&!list(duplicates?.groups).length)$('disk-items').append(make('p','','В проверенных каталогах подходящих путей не найдено.'));
   }
   let sanitizerEditVersion=-1;
   function canChangeSanitizer(){

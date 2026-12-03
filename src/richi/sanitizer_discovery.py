@@ -82,6 +82,7 @@ def _chat_area(path, home):
 class _Scope:
     def __init__(self, home, mounts, roots, temp):
         self.home, self.mounts, self.roots, self.temp = home, mounts, roots, temp
+        self.home_temp = [root for root in temp if home in root.parents]
         self.home_parents = {Path("/Users"), Path("/home")}
         if home.parent.name in ("Users", "home"):
             self.home_parents.add(home.parent)
@@ -95,6 +96,10 @@ class _Scope:
             return False
         covered = [self.mounts[parent] for parent in (path, *path.parents) if parent in self.mounts]
         return bool(covered) and all(covered)
+
+    def is_temporary(self, path):
+        roots = self.home_temp if _under(path, (self.home,)) else self.temp
+        return _under(path, roots)
 
     @contextmanager
     def directory(self, path):
@@ -283,8 +288,7 @@ class _Discovery:
                     self.visited[key] = remaining
                     if not depth and len(self.active_roots) < 100:
                         self.active_roots.append(str(path))
-                    temporary = (_under(path, self.scope.temp) and not _under(path, (self.scope.home,))
-                                 and not _under(path, self.registered))
+                    temporary = self.scope.is_temporary(path) and not _under(path, self.registered)
                     if path / ".git" in self.scope.mounts:
                         continue
                     try:
@@ -485,9 +489,11 @@ def _recommend(row, path, now, modified, deadline):
         return "review", "Общий кэш инструментов. Его используют и обычные сборки; принадлежность агенту не установлена."
     if path == _path(os.getcwd()) or path in _path(os.getcwd()).parents:
         return "keep", "В этом каталоге запущен текущий процесс."
-    if modified > now - 7 * DAY:
-        return "review", "Файлы менялись за последние семь дней. Проверьте, завершена ли работа."
+    recent = modified > now - 7 * DAY
+    recent_reason = "Файлы менялись за последние семь дней. Проверьте, завершена ли работа."
     if row["kind"] == "cache":
+        if recent:
+            return "review", recent_reason
         return "candidate", "Известный кэш приложения или инструментов сборки. После очистки его потребуется построить заново."
     try:
         with git_evidence.operation_deadline(deadline):
@@ -503,6 +509,8 @@ def _recommend(row, path, now, modified, deadline):
             return "review", "Git требует дополнительной проверки перед очисткой этой копии."
     except (ValueError, OSError, RuntimeError):
         return "review", "Не удалось подтвердить состояние Git. Нужна ручная проверка."
+    if recent:
+        return "review", recent_reason
     return "candidate", "Связанная копия чистая, история закреплена в Git. Проверьте открытые задачи, PR и процессы."
 
 
@@ -534,7 +542,9 @@ def discover(registered_paths=(), *, roots=None, home=None, timeout=120, clock=t
     if configured and os.path.isabs(configured):
         if sys.platform == "darwin" and configured.startswith("/var/folders/"):
             configured = "/private" + configured
-        temp.append(_path(configured))
+        candidate = _path(configured)
+        if candidate not in (home, *home.parents, Path("/private")) and str(candidate) not in SYSTEM:
+            temp.append(candidate)
     scope = _Scope(home, mounts, explicit, temp)
     scan = _Discovery(scope, registered, deadline, clock, now if now is not None else time.time(), max_dirs, environ)
     scan.caches()

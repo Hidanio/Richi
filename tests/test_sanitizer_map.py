@@ -160,6 +160,8 @@ function runPunisher(){calls.push('punisher')}function loadIndexes(){calls.push(
   assert.ok(!selected.includes(diskScan.items[1].path));
   renderSanitizer({...data,disk_scan:{...diskScan,checked_at:'2026-01-01T11:00:00Z'}});
   assert.equal($('disk-selection').textContent,'Выбрано путей: 0');
+  renderSanitizer({...data,disk_scan:{...diskScan,items:[],checked_at:'2026-01-01T12:00:00Z'}});
+  assert.equal($('disk-duplicates').hidden,false);assert.equal($('disk-items').children.length,0);
   renderSanitizer({...data,disk_scan:null});assert.equal($('disk-data').hidden,true);
   location.hash='#settings/punisher';showSettingsSection();assert.equal(calls.pop(),'punisher');
   location.hash='#settings';showSettingsSection();assert.equal(calls.pop(),'indexes');

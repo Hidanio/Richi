@@ -17,7 +17,7 @@ def _version(info):
 def _digest(scope, path, expected, clock, deadline):
     with scope.directory(path.parent) as parent:
         fd = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
-        with os.fdopen(fd, "rb") as stream:
+        try:
             info = os.fstat(fd)
             if not stat.S_ISREG(info.st_mode) or _version(info) != expected:
                 raise OSError("Temporary file changed before comparison")
@@ -26,7 +26,7 @@ def _digest(scope, path, expected, clock, deadline):
             while remaining:
                 if clock() >= deadline:
                     raise TimeoutError
-                chunk = stream.read(min(1024 * 1024, remaining))
+                chunk = os.read(fd, min(1024 * 1024, remaining))
                 if not chunk:
                     raise OSError("Temporary file changed during comparison")
                 digest.update(chunk)
@@ -35,6 +35,8 @@ def _digest(scope, path, expected, clock, deadline):
             if _version(os.fstat(fd)) != expected or _version(current) != expected:
                 raise OSError("Temporary file changed during comparison")
             return digest.digest()
+        finally:
+            os.close(fd)
 
 
 class LargeFiles:
@@ -61,6 +63,10 @@ class LargeFiles:
         budget = MAX_READ_BYTES
         for size in sorted(sizes, reverse=True):
             if len(sizes[size]) < 2:
+                continue
+            if 2 * size > budget:
+                # Reading a single copy cannot establish a match. Keep the budget for smaller pairs.
+                self.partial = True
                 continue
             matches = defaultdict(list)
             for path, version in sorted(sizes[size]):

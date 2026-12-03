@@ -67,6 +67,27 @@ class DiscoveryTests(unittest.TestCase):
         self.git(repo, *author, "commit", "-qam", "Local work")
         self.assertIn("коммиты", result()["reason"])
 
+    def test_recent_linked_checkout_with_untracked_work_is_protected(self):
+        checkout = self.home / "scratch" / "linked"
+        self.linked(checkout)
+        (checkout / "result.md").write_text("pending")
+        scan = discovery.discover(home=self.home, roots=[self.home], environ={}, mounts={Path("/"): True})
+        row = next(item for item in scan["items"] if item["path"] == str(checkout))
+        self.assertEqual((row["kind"], row["recommendation"]), ("worktree", "keep"))
+
+    def test_home_and_root_are_not_temporary_repositories(self):
+        source = self.home / "service"
+        source.mkdir()
+        self.git(source, "init", "-q")
+        for configured in ("/", str(self.home)):
+            self.assertNotIn(str(source), [r["path"] for r in self.scan(environ={"TMPDIR": configured})["items"]])
+        temp = self.home / "tmp"
+        temp.mkdir()
+        repo = temp / "project"
+        self.git(temp, "clone", "-q", source, repo)
+        rows = self.scan(environ={"TMPDIR": str(temp)})["items"]
+        self.assertEqual([(r["path"], r["kind"]) for r in rows], [(str(repo), "temporary_repo")])
+
     def test_duplicate_files_are_compared_in_temp_trees_and_snapshots_only(self):
         temp = self.base / "scratch"
         temp.mkdir()
