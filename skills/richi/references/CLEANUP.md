@@ -27,7 +27,7 @@ An external temporary path appears in the inventory for review. Automatic remova
 richi --project-path . cleanup report EXPERIMENT
 ```
 
-When completing a tracker task, pass `--experiment EXPERIMENT` to `richi tracker finish` instead. It builds the report before completing the claim and includes it as `cleanup_report` in the response. A failure to build the report leaves the claim open. See the [tracker example](TRACKER.md).
+When completing a tracker task, pass `--experiment EXPERIMENT` to `richi tracker finish` instead. It builds the report before completing the claim and includes it as `cleanup_report` in the response. A failure to build the first report leaves the claim open. Repeating a completed request returns its saved review. If the experiment can no longer be inspected, the CLI includes the reason in `cleanup_report_error`. See the [tracker example](TRACKER.md).
 
 Before your final response, show the user the paths, sizes, statuses and reasons, including what would be lost and where the final results are stored. Each row counts allocated filesystem blocks at inspection time, counting hard-linked files once within that row. Links outside the row and shared clone blocks can reduce the space recovered.
 

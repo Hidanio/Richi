@@ -28,6 +28,25 @@ class SanitizerTests(unittest.TestCase):
         self.addCleanup(mock.stop)
         return mock.start()
 
+    def test_registered_directory_supersedes_stale_manual_discovery_measurements(self):
+        sanitizer.configure(self.settings, growth_bytes=100)
+        path = str(self.root / "agent-cache")
+        def publish(minute, size, registered):
+            stamp = "2026-03-01T10:{:02}:00+00:00".format(minute)
+            row = dict(path=path, directory_id=[1, 2], size_complete=True, bytes_allocated=size)
+            measured = dict(checked_at=stamp, partial=False, free_bytes=self.disk.free,
+                            known_bytes=0, items=[], item_count=0)
+            manual = None if registered else dict(checked_at=stamp, partial=False, items=[row])
+            return sanitizer._publish(self.settings, measured, False, manual, [row] if registered else [])
+
+        self.assertIsNone(publish(0, 0, False)["alert"])
+        self.assertEqual(publish(10, 1000, False)["alert"]["reasons"], ["rapid_growth"])
+        latest = publish(20, 0, True)
+        self.assertEqual(latest["growth"]["items"], [])
+        self.assertIsNone(latest["alert"])
+        current, = publish(30, 200, True)["growth"]["items"]
+        self.assertEqual((current["after_bytes"], current["checked_at"]), (200, "2026-03-01T10:30:00+00:00"))
+
     def test_idle_status_and_manual_scan_do_not_notify(self):
         state = sanitizer.status(self.settings)
         self.assertFalse(state["enabled"])

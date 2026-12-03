@@ -232,6 +232,12 @@ def _publish(settings, measured, notify, disk_scan, growth_rows):
     history = state.get("growth_history", {})
     if history.get("store") != store:
         history = {"store": store}
+    # Registered paths have their own measurement method. Once adopted, a path
+    # must not inherit a stale manual-discovery alert during background checks.
+    discovered = history.get("discovered", {})
+    for row in growth_rows:
+        if row.get("directory_id"):
+            discovered.pop(row["path"], None)
     findings = []
     compared = 0
     stamp = measured["checked_at"]

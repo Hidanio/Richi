@@ -31,6 +31,18 @@ def _working_directories():
     return result
 
 
+def finish_review(settings, experiment, project, *, timeout=None):
+    from . import cleanup
+    from .errors import MemoryError
+
+    try:
+        report = cleanup.finish_report(settings, experiment, checked_project=project, timeout=timeout)
+    except MemoryError as exc:
+        # The tracker checks for a committed receipt before it needs a new review.
+        return None, None, exc
+    return report, card(report), None
+
+
 def card(report):
     processes = _working_directories() if report["items"] else []
     by_directory = {}

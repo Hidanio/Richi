@@ -133,11 +133,17 @@ class ExperimentCleanupTests(unittest.TestCase):
         self.assertEqual(card["items"][0]["outputs"], [str(report)])
         (scratch / "later.pdf").write_text("New file")
         self.assertEqual(self.cli(*finish)["task_files"], card)
+        scratch.rename(scratch.with_name("retained-results"))
+        scratch.mkdir(mode=0o700)
+        replay = self.cli(*finish)
+        self.assertEqual(replay["task_files"], card)
+        self.assertNotIn("cleanup_report", replay)
+        self.assertIn("replaced", replay["cleanup_report_error"])
         saved, = self.cli("sanitizer", "status")["task_files"]
         self.assertEqual((saved["task_id"], saved["items"]), (task, card["items"]))
         event = self.cli("tracker", "history", task, *args)["items"][0]
         self.assertEqual(event["task_file_receipt"], saved["receipt"])
-        self.assertTrue(report.is_file())
+        self.assertTrue((scratch.with_name("retained-results") / report.name).is_file())
 
     def test_tracker_can_finish_with_a_cleanup_proposal_still_awaiting_approval(self):
         project = self.root / "project"

@@ -1543,7 +1543,7 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
       box.append(make('summary','',card.task_title+' · '+card.project));
       box.append(make('p','index-detail','На момент завершения · '+new Date(card.recorded_at).toLocaleString('ru-RU')));
       if(card.legacy)box.append(make('p','','Для этого эксперимента доступен текущий отчёт CLI.'));
-      else if(!list(card.items).length)box.append(make('p','','В эксперименте не было файлов на момент завершения.'));
+      else if(!list(card.items).length && !card.items_omitted)box.append(make('p','','В эксперименте не было файлов на момент завершения.'));
       for(const row of list(card.items)){
         const labels={in_use:'Используется процессом',preserve:'Проверить и сохранить',inspect:'Проверить перед очисткой'};
         const entry=make('div','disk-group');
@@ -1691,7 +1691,9 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
     $('disk-data').setAttribute('aria-busy','true');
     try{
       const timeout=checking?480000:CHANGE_TIMEOUT;
-      const data=await sendMapChange('/api/sanitizer/'+action,change,{'X-Richi-Sanitizer-Store':sanitizerStore},timeout);
+      const target=new URLSearchParams(location.search).get('task_files');
+      const body=target?{...change,task_files:target}:change;
+      const data=await sendMapChange('/api/sanitizer/'+action,body,{'X-Richi-Sanitizer-Store':sanitizerStore},timeout);
       if(mapStoreChanged)return;
       if(action==='configure')sanitizerDirty=false;
       if(keyVersion===ruleKeyVersion)renderSanitizer(data);

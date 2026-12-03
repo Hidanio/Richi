@@ -48,11 +48,11 @@ class SanitizerHTTPTests(unittest.TestCase):
     def test_reads_persisted_alert_and_only_explicit_same_origin_actions_touch_scheduler_or_disk(self):
         status = {"enabled": True, "alert": {"id": "notice", "prompt": "Review the experiment"}}
         thresholds = {"enabled": True, "min_free_bytes": 1000000000, "leftover_bytes": 0}
-        with patch("richi.sanitizer.status", return_value=status) as read, \
-                patch("richi.sanitizer.configure", return_value=status) as configure, \
-                patch("richi.sanitizer.check", return_value=status) as check, \
+        with patch("richi.sanitizer.status", return_value=dict(status)) as read, \
+                patch("richi.sanitizer.configure", return_value=dict(status)) as configure, \
+                patch("richi.sanitizer.check", return_value=dict(status)) as check, \
                 patch("richi.artifact_workspace.operation_lock"), patch("richi.artifact_workspace.check_pending"):
-            self.assertEqual(self.request("GET", "/api/sanitizer", store=self.store), (200, dict(status, editing=False)))
+            self.assertEqual(self.request("GET", "/api/sanitizer", store=self.store), (200, dict(status, task_files=[], editing=False)))
             read.assert_called_once_with(self.settings)
             self.assertTrue(self.request("GET", "/api/sanitizer", key=self.secret, store=self.store)[1]["editing"])
             self.assertFalse(self.request("GET", "/api/sanitizer", key="stale", store=self.store)[1]["editing"])
@@ -70,10 +70,18 @@ class SanitizerHTTPTests(unittest.TestCase):
             configure.assert_not_called()
             check.assert_not_called()
             self.assertEqual(self.request("POST", "/api/sanitizer/configure", thresholds, self.secret,
-                                          store=self.store), (200, dict(status, editing=True)))
+                                          store=self.store), (200, dict(status, task_files=[], editing=True)))
             configure.assert_called_once_with(self.settings, **thresholds)
-            self.assertEqual(self.request("POST", "/api/sanitizer/check", {}, self.secret, store=self.store), (200, dict(status, editing=True)))
+            self.assertEqual(self.request("POST", "/api/sanitizer/check", {}, self.secret, store=self.store), (200, dict(status, task_files=[], editing=True)))
             check.assert_called_once_with(self.settings, discover=True, record=notifications.record_sanitizer)
+            with patch("richi.sanitizer_tasks.recent", return_value=[{"receipt": 7}]) as cards:
+                for action, body in (("configure", thresholds), ("check", {})):
+                    response = self.request("POST", "/api/sanitizer/" + action, dict(body, task_files="7"),
+                                            self.secret, store=self.store)
+                    self.assertEqual(response[1]["task_files"], [{"receipt": 7}])
+                    self.assertEqual(cards.call_args.args[1], 7)
+                self.assertEqual(self.request("POST", "/api/sanitizer/check", {"task_files": "0"},
+                                              self.secret, store=self.store)[0], 400)
             check.side_effect = OSError("Temporary storage unavailable")
             self.assertEqual(self.request("POST", "/api/sanitizer/check", {}, self.secret,
                                           store=self.store)[1]["code"], "unavailable")

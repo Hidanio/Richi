@@ -172,7 +172,7 @@ CHANGE_ERROR_STATUS = {"not_found": 404, "conflict": 409, "exists": 409, "settin
 # How long a request waits for its turn: reading for another reading, a change for another change.
 TURN_TIMEOUT = RULES_WORKER_TIMEOUT + 5
 RULES_SOURCE = "richi map"
-CHANGES_ONLY = "The map changes only notification read state, tracker items, standing rules, agent settings, the writing skill sanitizer settings and search indexes"
+CHANGES_ONLY = "The map changes only notification read state, tracker items, standing rules, agent settings, the writing skill, sanitizer settings and search indexes"
 # What a page that may not edit is told about agent settings that cannot be used: the full text names the file.
 SETTINGS_PROBLEM = "The agent settings cannot be used now"
 # No change the page sends nests deeper; a deeper body is refused before anything else reads it.
@@ -839,6 +839,11 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
             expected = self.headers.get("X-Richi-Sanitizer-Store")
             if expected != punisher_store_key and (expected is not None or action != "status"):
                 return self.send_data(409, {"error": "The map now serves a different store", "code": "store_changed"})
+            if isinstance(body, dict) and "task_files" in body:
+                target = body.pop("task_files")
+                if not isinstance(target, str) or not re.fullmatch(r"[1-9][0-9]{0,17}", target):
+                    return self.send_data(400, {"error": "Invalid task file receipt", "code": "invalid_request"})
+                receipt = int(target)
             if action == "configure":
                 keys = {"enabled", "min_free_bytes", "leftover_bytes"}
                 if (not isinstance(body, dict) or set(body) not in (keys, keys | {"growth_bytes"}) or type(body["enabled"]) is not bool
@@ -1345,12 +1350,13 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
                     params["actor"] = "human:local"
             try:
                 experiment = params.pop("experiment", None) if not reading and action == "finish" else None
-                task_files = None
+                task_files = review_error = None
                 if experiment is not None:
-                    from . import cleanup, sanitizer_tasks
+                    from . import sanitizer_tasks
                     if settings is None or not isinstance(experiment, str) or not re.fullmatch(r"[a-f0-9]{32}", experiment):
                         return self.send_data(400, {"error": "Invalid experiment ID", "code": "invalid_request"})
-                    task_files = sanitizer_tasks.card(cleanup.finish_report(settings, experiment, checked_project=params.get("project"), timeout=8))
+                    _, task_files, review_error = sanitizer_tasks.finish_review(
+                        settings, experiment, params.get("project"), timeout=8)
                 with closing(memory.connect_workspace(database, readonly=reading)) as conn, memory.transaction(conn, write=not reading):
                     memory.backend(conn)
                     if reading:
@@ -1418,7 +1424,8 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
                         # The original edit key may have expired while waiting to acquire the write lock.
                         if not self.require_edit_key():
                             return
-                        payload = tracker.command(conn, action, params, experiment=experiment, task_files=task_files)
+                        payload = tracker.command(conn, action, params, experiment=experiment,
+                                                  task_files=task_files, review_error=review_error)
             except MemoryError as exc:
                 code = exc.code or "invalid_request"
                 status = {"not_found": 404, "conflict": 409, "migration_required": 409}.get(code, 400)

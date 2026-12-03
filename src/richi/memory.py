@@ -1123,7 +1123,7 @@ def _run_store(args, cli, settings, held_guards):
         if args.command == "backup":
             return backup(conn, database, args.output)
         finish_experiment = args.command == "tracker" and getattr(args, "experiment", None) is not None
-        cleanup_report = task_files = None
+        cleanup_report = task_files = review_error = None
         if args.command == "sanitizer":
             from . import sanitizer
             if args.action == "status":
@@ -1152,9 +1152,9 @@ def _run_store(args, cli, settings, held_guards):
             if args.command == "cleanup":
                 return cleanup.run(settings, args, checked_project=checked_project)
             # Finish only after the inventory succeeds, without holding the board's write lock during the scan.
-            cleanup_report = cleanup.finish_report(settings, args.experiment, checked_project=checked_project or args.project)
             from . import sanitizer_tasks
-            task_files = sanitizer_tasks.card(cleanup_report)
+            cleanup_report, task_files, review_error = sanitizer_tasks.finish_review(
+                settings, args.experiment, checked_project or args.project)
         if args.command == "semantic-index":
             # Manages its own transactions: embeddings are computed without holding a write lock.
             from . import semantic_index
@@ -1189,7 +1189,9 @@ def _run_store(args, cli, settings, held_guards):
                             raise MemoryError("Relation must include checked project " + project["id"])
             if args.command == "tracker":
                 from .cli import run_tracker
-                result = run_tracker(conn, args, checked_project, task_files=task_files)
+                result = run_tracker(conn, args, checked_project, task_files=task_files, review_error=review_error)
+                if review_error is not None:
+                    result["cleanup_report_error"] = str(review_error)
                 if cleanup_report is not None:
                     result["cleanup_report"] = cleanup_report
                 return result

@@ -1,6 +1,7 @@
 """Exercise the installed terminal commands and durable read receipts."""
 
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -42,6 +43,32 @@ class NotificationCLITests(unittest.TestCase):
         self.assertIsNotNone(checked_again["active"][0]["read_at"])
         self.assertEqual(self.cli("notifications", "read", "--all")["unread_count"], 0)
         self.assertEqual(self.cli("notifications", "list")["active"], checked_again["active"])
+
+    def test_directory_growth_is_readable_then_moves_to_history_without_an_open_map(self):
+        self.env["TMPDIR"] = str(self.root)
+        self.cli("init")
+        self.cli("sanitizer", "configure", "--growth-gb", "0.00006", "--min-free-gb", "0", "--leftover-gb", "0")
+        scratch = Path(self.cli("cleanup", "start")["scratch_dir"])
+        output = scratch / "results"
+        output.mkdir()
+        self.assertIsNone(self.cli("sanitizer", "check")["alert"])
+        payload = output / "measurement.bin"
+        payload.write_bytes(os.urandom(128 * 1024))
+        check = self.cli("sanitizer", "check")
+        item, = check["growth"]["items"]
+        self.assertEqual(item["path"], str(output))
+        self.assertGreaterEqual(item["delta_bytes"], 60_000)
+        notice, = self.cli("notifications", "list")["active"]
+        self.assertEqual(notice["kind"], "directory_growth")
+        self.assertEqual(notice["details"]["growth"], [item])
+        marked, = self.cli("notifications", "read", notice["id"])["active"]
+        payload.unlink()
+        self.assertIsNone(self.cli("sanitizer", "check")["alert"])
+        closed = self.cli("notifications", "list")
+        self.assertEqual(closed["active"], [])
+        self.assertTrue(marked["read_at"])
+        self.assertEqual((closed["history"][0]["id"], closed["history"][0]["read_at"]),
+                         (notice["id"], marked["read_at"]))
 
     def test_cold_map_and_cli_explain_a_newer_workspace_schema(self):
         from contextlib import closing

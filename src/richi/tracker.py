@@ -155,7 +155,7 @@ def _promote(conn, todo, params):
     return {"id": target, "task_id": target, "todo_id": todo_id, "status": "promoted"}
 
 
-def command(conn, action, params, *, experiment=None, task_files=None):
+def command(conn, action, params, *, experiment=None, task_files=None, review_error=None):
     """Execute the complete command inside the caller's immediate transaction."""
     board = isinstance(action, str) and action in tracker_board.ACTIONS
     _require_schema(conn, board=board)
@@ -179,6 +179,8 @@ def command(conn, action, params, *, experiment=None, task_files=None):
                 error.details = tracker_board.card(conn, values["task_id"], project)
             raise error
         return json.loads(saved["result_json"])
+    if review_error is not None:
+        raise review_error
 
     memory.require_project(conn, project)
     if board:
