@@ -29,6 +29,57 @@ def write_skill(directory, header):
     (directory / "SKILL.md").write_text(header, encoding="utf-8")
 
 
+def linked_guide_section(markdown, fragment):
+    """Find an ATX heading in the writing guides and return its section, including subsections."""
+    lines = markdown.splitlines()
+    anchors = set()
+    fence = ""
+    start = None
+    depth = 0
+    for index, line in enumerate(lines):
+        marker = re.match(r"^ {0,3}(`{3,}|~{3,})(.*)$", line)
+        if marker:
+            run, tail = marker.groups()
+            if fence and run.startswith(fence) and not tail.strip():
+                fence = ""
+            elif not fence:
+                fence = run
+            continue
+        heading = re.match(r"^ {0,3}(#{1,6})[ \t]+(.+)$", line)
+        if fence or not heading:
+            continue
+        level = len(heading[1])
+        if start is not None and level <= depth:
+            return "\n".join(lines[start:index])
+        title = re.sub(r"[ \t]+#+$", "", heading[2].strip())
+        slug = re.sub(r"[^\w -]", "", title.lower()).replace(" ", "-")
+        anchor = slug
+        suffix = 0
+        while anchor in anchors:
+            suffix += 1
+            anchor = f"{slug}-{suffix}"
+        anchors.add(anchor)
+        if anchor == fragment:
+            start, depth = index + 1, level
+    return "\n".join(lines[start:]) if start is not None else None
+
+
+class WritingGuideAnchorTests(unittest.TestCase):
+    def test_duplicates_use_document_order_and_fenced_headings_never_claim_an_anchor(self):
+        guide = ("# Guide\n### Comments\nEarlier section\n"
+                 "````python\n```\n## Comments\n````\n"
+                 "## Comments\nPublic docstring\n### Example\n"
+                 "~~~text\n## Comments\n~~~\nNested advice\n## Next\nOther topic")
+        earlier = linked_guide_section(guide, "comments")
+        target = linked_guide_section(guide, "comments-1")
+        self.assertIn("Earlier section", earlier)
+        self.assertNotIn("Public docstring", earlier)
+        self.assertIn("Public docstring", target)
+        self.assertIn("Nested advice", target)
+        self.assertNotIn("Other topic", target)
+        self.assertIsNone(linked_guide_section(guide, "comments-2"))
+
+
 def clean_environment(test, home):
     patch = mock.patch.dict(os.environ, {"HOME": str(home)})
     patch.start()
@@ -1040,25 +1091,15 @@ class MapRulesAPITests(unittest.TestCase):
                     self.assertIsNotNone(link, "Link directly from the comment guidance to its section")
 
                     guide = (start.parent / "references" / page).read_text(encoding="utf-8")
-                    sections = re.split(r"^## (.+)$", guide, flags=re.MULTILINE)
-                    bodies = {}
-                    for title, body in zip(sections[1::2], sections[2::2]):
-                        slug = re.sub(r"[^\w -]", "", title.lower()).replace(" ", "-")
-                        anchor = slug
-                        suffix = 0
-                        while anchor in bodies:
-                            suffix += 1
-                            anchor = f"{slug}-{suffix}"
-                        bodies[anchor] = body
-                    self.assertIn(link[1], bodies, "The linked section must exist")
-                    section = bodies[link[1]]
+                    section = linked_guide_section(guide, link[1])
+                    self.assertIsNotNone(section, "The linked section must exist")
                     query = re.search(r"^```sql\n(.+?)\n```$", section, re.MULTILINE | re.DOTALL)
                     self.assertIsNotNone(query, "The linked section must include the docstring's query")
                     parameter = re.search(r":(\w+)", query[1])
                     self.assertIsNotNone(parameter, "The example must take a cursor parameter")
                     docstring = re.search(r'(?m)^"""([^"]+)"""$', section)
                     self.assertIsNotNone(docstring, "Show the caller-facing docstring")
-                    self.assertIn(parameter[1], docstring[1])
+                    self.assertIn(parameter[1], re.findall(r"\w+", docstring[1]))
                     for after_id, expected in ((5, [6, 8, 9]), (8, [9])):
                         ids = [row[0] for row in example.execute(query[1], {parameter[1]: after_id})]
                         self.assertEqual(ids, expected, "The boundary is exclusive and IDs are in ascending order")
