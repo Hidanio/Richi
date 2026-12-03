@@ -1,8 +1,9 @@
-"""Tagged task history stays ordered across sparse facts, dense histories and project roles."""
+"""Task history stays ordered across sparse facts, dense histories and project roles."""
 
 from contextlib import closing
 import json
 import unittest
+from unittest.mock import patch
 
 import test_artifact_query_plans
 from richi import memory
@@ -30,6 +31,49 @@ class TaggedTaskHistory(unittest.TestCase):
             versions = conn.execute("""SELECT version_uid FROM artifact_versions WHERE entity_id='artifact:bench'
                                        AND version>=? ORDER BY version LIMIT ?""", (start, count))
             return [self.first["version_uri"].replace(self.first["version_uid"], uid) for uid, in versions]
+
+    def test_history_pages_without_a_tag_filter_bound_work_with_large_card_tags(self):
+        self.set_tags(["x" * 200000])
+        self.fixture.extend_history(self.first, 256, produced=True)
+        self.analyze()
+        expected = self.version_uris(2)
+        for scope in ((), ("--project", "search")):
+            after = ()
+            for uri in expected:
+                with self.subTest(scope=scope, uri=uri):
+                    page, steps = self.fixture.measured(*self.command, *scope, "--limit", 1, *after)
+                    row, = page["rows"]
+                    self.assertEqual(row["matched_version_uri"], uri)
+                    self.assertTrue(row["tags_truncated"])
+                    self.assertTrue(page["has_more"])
+                    after = ("--after", page["next_after"])
+                    self.assertLess(steps, 2500)
+
+    def test_late_task_facts_do_not_project_tags_while_sorting_versions(self):
+        tags = ["visible", "x" * 8000]
+        self.set_tags(tags)
+        self.fixture.extend_history(self.first, 192, produced=False)
+        self.fixture.extend_history(self.first, 256, produced=True)
+        self.analyze()
+        encoded = json.dumps(tags)
+        checked = memory.connect(self.store.db, readonly=True)
+        projections = 0
+
+        def length(value):
+            nonlocal projections
+            if value == encoded:
+                projections += 1
+            return len(value) if value is not None else None
+
+        checked.create_function("length", 1, length, deterministic=True)
+        with patch.object(memory, "connect", return_value=checked):
+            first = self.store.art(*self.command, "--limit", 1, "--max-chars", 2000)
+        self.assertEqual(first["rows"][0]["matched_version_uri"], self.first["version_uri"])
+        self.assertTrue(first["has_more"])
+        self.assertTrue(first["rows"][0]["tags_truncated"])
+        self.assertLessEqual(projections, 4)
+        second = self.store.art(*self.command, "--limit", 1, "--after", first["next_after"])
+        self.assertEqual(second["rows"][0]["version"], 193)
 
     def test_dense_positive_pages_and_negative_tag_skip_the_rest_of_history(self):
         self.set_tags(["a-match"] + [f"other-{n:02}" for n in range(99)])

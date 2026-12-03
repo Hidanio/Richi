@@ -1,6 +1,7 @@
 """Metadata selection shared by catalog pages and search suggestions."""
 
 from heapq import merge
+from itertools import groupby, islice
 
 from .errors import ArtifactError
 
@@ -194,7 +195,9 @@ def latest_query(filters, *, one_card=False):
     # index over the whole workspace before returning even a one-card page.
     tables = f"""{members} CROSS JOIN entities e ON likelihood(e.id={card},0.0001)
                   CROSS JOIN artifact_versions v ON unlikely(v.version_uid=({matching}))"""
-    return catalog_query(filters, tables, predicate + metadata_conditions(filters), card)
+    if not one_card:
+        predicate += metadata_conditions(filters)
+    return catalog_query(filters, tables, predicate, card)
 
 
 def selection_sql(filters, after=None, *, tag_budget=512, count=False):
@@ -237,65 +240,95 @@ def task_cards(conn, filters, entity_after, *, inclusive):
     if filters["id"] is not None:
         sql += " AND t.entity_id='artifact:'||:id"
 
+    filtered = filters["kind"] is not None or "tag" in filters
+
     def cards_in_scope(project, role):
-        params = dict(filters, project=project, role=role, last=entity_after)
+        params = dict(filters, project=project, role=role, last=entity_after, batch=4 if filtered else 1)
         comparison = ">=" if inclusive else ">"
         while True:
-            row = conn.execute(f"{sql} AND t.entity_id{comparison}:last ORDER BY t.entity_id LIMIT 1", params).fetchone()
-            if row is None:
+            first = f"{sql} AND t.entity_id{comparison}:last ORDER BY t.entity_id LIMIT 1"
+            query = first
+            if filtered:
+                # Seek to distinct card IDs, including when a single card has
+                # thousands of task facts. Sort only this bounded batch.
+                successor = f"{sql} AND t.entity_id>cards.id ORDER BY t.entity_id LIMIT 1"
+                query = f"""WITH RECURSIVE cards(id) AS (
+                            SELECT ({first}) UNION ALL SELECT ({successor}) FROM cards
+                            WHERE cards.id IS NOT NULL LIMIT :batch)
+                            SELECT id FROM cards WHERE id IS NOT NULL ORDER BY id"""
+            rows = conn.execute(query, params).fetchall()
+            yield from (row[0] for row in rows)
+            if len(rows) < params["batch"]:
                 return
-            yield row[0]
-            params["last"], comparison = row[0], ">"
+            params["last"], comparison = rows[-1][0], ">"
+            if filtered:
+                params["batch"] = min(128, 2 * params["batch"])
 
     projects = (filters["project"],)
     if filters["project"] is None:
         projects = (p for p, in conn.execute(TASK_PROJECTS, filters))
     roles = (filters["role"],) if filters["role"] is not None else ("produced", "used")
-    previous = None
-    for card in merge(*(cards_in_scope(project, role) for project in projects for role in roles)):
-        if card != previous:
-            yield card
-            previous = card
+    scopes = (cards_in_scope(project, role) for project in projects for role in roles)
+    cards = (card for card, _ in groupby(merge(*scopes)))
+    if filtered:
+        yield from filter_task_cards(conn, filters, cards)
+    else:
+        yield from cards
+
+
+def filter_task_cards(conn, filters, cards):
+    # A card can participate in several projects and roles. Check its shared
+    # metadata after merging those streams, before opening any version history.
+    tables = "batch b CROSS JOIN artifact_catalog c ON unlikely(c.entity_id=b.id)"
+    if "tag" in filters:
+        tables += " CROSS JOIN entities e ON unlikely(e.id=b.id)"
+    predicate = metadata_conditions(filters)
+    size = 4
+    while group := list(islice(cards, size)):
+        keys = {f"card{i}": card for i, card in enumerate(group)}
+        values = ",".join(f"(:{key})" for key in keys)
+        query = f"WITH batch(id) AS (VALUES {values}) SELECT b.id FROM {tables} WHERE 1 {predicate} ORDER BY b.id"
+        yield from (row[0] for row in conn.execute(query, {**filters, **keys}))
+        size = min(128, 2 * size)
 
 
 VERSION_METADATA = """ CROSS JOIN artifact_catalog c ON unlikely(c.entity_id=v.entity_id)
                        CROSS JOIN entities e ON unlikely(e.id=v.entity_id)"""
 
 
-def tagged_task_history(conn, filters, after, *, tag_budget):
-    # Check shared tags once per task card before reading its history.
-    metadata = "SELECT (SELECT max(version) FROM artifact_versions WHERE entity_id=e.id) FROM entities e"
-    if filters["kind"] is not None:
-        metadata += " CROSS JOIN artifact_catalog c ON unlikely(c.entity_id=e.id)"
-    metadata += " WHERE unlikely(e.id=:card)" + metadata_conditions(filters)
-
+def task_history(conn, filters, after, *, tag_budget):
+    # Card membership and metadata have already been checked by task_cards.
+    maximum = "SELECT max(version) FROM artifact_versions WHERE entity_id=:card"
     facts = "FROM artifact_tasks t INDEXED BY artifact_tasks_by_task WHERE " + card_task_conditions(filters, ":card")
     exact = f"""(SELECT DISTINCT t.version_uid {facts}) u CROSS JOIN artifact_versions v
                 ON unlikely(v.version_uid=u.version_uid)"""
     eligible = "v.closed=1 AND v.version>:lower"
-    exact_sql = catalog_query(filters, exact + VERSION_METADATA, eligible, "v.version")
+    exact_sql = f"SELECT v.version FROM {exact} WHERE {eligible} ORDER BY v.version"
     membership = f" AND EXISTS (SELECT 1 {facts} AND t.version_uid=v.version_uid)"
-    window_sql = catalog_query(filters, "artifact_versions v" + VERSION_METADATA,
-                               eligible + " AND unlikely(v.entity_id=:card) AND v.version<=:upper" + membership, "v.version")
+    window_sql = f"""SELECT v.version FROM artifact_versions v WHERE {eligible}
+                     AND unlikely(v.entity_id=:card) AND v.version<=:upper {membership} ORDER BY v.version"""
+    # Sort only immutable version keys. Long shared tags and per-version roles
+    # are projected lazily for the rows the page actually consumes.
+    detail = catalog_query(filters, "artifact_versions v" + VERSION_METADATA,
+                           "v.entity_id=:card AND v.version=:number", "v.version")
     entity_after = after["entity_id"] if after else ""
     for card in task_cards(conn, filters, entity_after, inclusive=True):
         params = dict(filters, card=card, tag_budget=tag_budget)
-        head = conn.execute(metadata, params).fetchone()
-        if head is None:
-            continue
+        last_version = conn.execute(maximum, params).fetchone()[0]
         lower = after["version"] if card == entity_after else 0
         # Facts are ordered by UUID, history by version number. Stream a short
         # chronological window while there are more facts than versions to
         # probe. Doubling bounds the total probing before a sparse task can
         # switch to its exact UIDs, including on the last page after an old v1.
         width = 8
-        while lower < head[0]:
-            upper = min(head[0], lower + width)
+        while lower < last_version:
+            upper = min(last_version, lower + width)
             params.update(lower=lower, upper=upper, width=upper - lower)
-            if conn.execute(f"SELECT 1 {facts} LIMIT 1 OFFSET :width", params).fetchone() is None:
-                yield from conn.execute(exact_sql, params)
+            sparse = conn.execute(f"SELECT 1 {facts} LIMIT 1 OFFSET :width", params).fetchone() is None
+            for number, in conn.execute(exact_sql if sparse else window_sql, params):
+                yield from conn.execute(detail, dict(params, number=number))
+            if sparse:
                 break
-            yield from conn.execute(window_sql, params)
             lower = upper
             width *= 2
 
@@ -309,8 +342,8 @@ def listing_rows(conn, filters, after, *, tag_budget):
         for card in task_cards(conn, filters, entity_after, inclusive=False):
             yield from conn.execute(sql, dict(params, card=card))
         return
-    if filters["all"] and filters["task"] is not None and "tag" in filters:
-        yield from tagged_task_history(conn, filters, after, tag_budget=tag_budget)
+    if filters["all"] and filters["task"] is not None:
+        yield from task_history(conn, filters, after, tag_budget=tag_budget)
         return
     if not filters["all"] or not (filters.get("general") or "tag" in filters):
         sql, params = selection_sql(filters, after, tag_budget=tag_budget)

@@ -2,6 +2,7 @@
 
 from contextlib import closing
 import unittest
+from unittest.mock import patch
 
 import test_artifact_query_plans
 from richi import memory
@@ -20,8 +21,8 @@ class LatestCatalogPlans(unittest.TestCase):
         with closing(memory.connect(self.store.db)) as conn:
             conn.execute("ANALYZE")
 
-    def create(self, name, *flags):
-        return self.store.art("put", self.store.metrics, "--id", name, "--title", name, "--type", "note",
+    def create(self, name, *flags, kind="note"):
+        return self.store.art("put", self.store.metrics, "--id", name, "--title", name, "--type", kind,
                               "--base", 0, "--project", "search", "--request-id", name, *flags)
 
     def page(self, flags, expected, after=None, *, budget=4000):
@@ -68,6 +69,34 @@ class LatestCatalogPlans(unittest.TestCase):
         for flags in scopes:
             self.assertIsNone(self.page(flags, self.first))
             self.file_hit(flags, 4000)
+
+    def test_rare_task_type_and_tag_page_without_querying_each_rejected_card(self):
+        task = ("--task", "task:compare")
+        for i in range(96):
+            self.create(f"a-{i:03}", *task)
+        last = self.create("z-match", *task, kind="benchmark")
+        for card in (self.first, last):
+            entity = self.store.run_cli("entity", "get", "artifact:" + card["artifact_id"])
+            self.store.art("tag", card["artifact_id"], "--add", "rare", "--expected-updated-at", entity["updated_at"])
+        self.analyze()
+        for selector in (("--type", "benchmark"), ("--tag", "rare")):
+            with self.subTest(selector=selector):
+                statements = []
+                with closing(memory.connect(self.store.db, readonly=True)) as conn:
+                    conn.set_trace_callback(statements.append)
+                    with patch.object(memory, "connect", return_value=conn):
+                        page = self.store.art("list", *task, *selector, "--limit", 1)
+                self.assertEqual([r["matched_version_uri"] for r in page["rows"]], [self.first["version_uri"]])
+                self.assertTrue(page["has_more"])
+                self.assertIsNone(self.page((*task, *selector), last, page["next_after"]))
+                reads = sum(sql.lstrip().upper().startswith(("SELECT", "WITH")) for sql in statements)
+                self.assertLess(reads, 32)
+
+    def test_type_filter_skips_the_dense_history_of_a_rejected_card(self):
+        card = self.create("a-heavy", "--task", "task:compare")
+        self.fixture.extend_history(card, 1024, produced=True)
+        self.analyze()
+        self.assertIsNone(self.page((*self.task, "--type", "benchmark"), self.first))
 
     def test_dense_task_opens_the_head_and_its_manifest_across_projects(self):
         self.store.sqlwrite("entry", dict(id="task:compare", kind="task", project_ids=["search", "other"],

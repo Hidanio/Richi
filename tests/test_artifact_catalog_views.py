@@ -197,6 +197,30 @@ class ArtifactCatalogViews(unittest.TestCase):
         following = store.art("list", "--project", "search", "--general", "--after", cursor)
         self.assertEqual([r["artifact_id"] for r in following["rows"]], ["second"])
 
+    def test_tag_cursor_only_continues_the_original_tag(self):
+        store = self.store
+        versions = {card: self.create(card) for card in ("a", "b", "c")}
+        store.art("put", store.metrics, "--id", "c", "--project", "search", "--base", versions["c"]["version_uid"],
+                  "--request-id", "c-v2")
+        for card, tags in (("a", ["blue"]), ("b", ["red"]), ("c", ["red", "blue"])):
+            revision = store.art("list", "--id", card)["rows"][0]["updated_at"]
+            store.art("tag", card, "--expected-updated-at", revision,
+                      *(arg for tag in tags for arg in ("--add", tag)))
+
+        for mode, rest in (((), [("c", 2)]), (("--all-versions",), [("c", 1), ("c", 2)])):
+            with self.subTest(mode=mode):
+                command = ("list", "--limit", 1, *mode, "--tag")
+                for tag, first, other in (("red", "b", "blue"), ("blue", "a", "red")):
+                    page = store.art(*command, tag)
+                    self.assertEqual([(r["artifact_id"], r["version"]) for r in page["rows"]], [(first, 1)])
+                    self.assertTrue(page["has_more"])
+                    cursor = page["next_after"]
+                    following = store.art("list", *mode, "--tag", tag, "--after", cursor)
+                    self.assertEqual([(r["artifact_id"], r["version"]) for r in following["rows"]], rest)
+                    self.assertFalse(following["has_more"])
+                    self.assertIsNone(following["next_after"])
+                    store.assertCode("invalid_cursor", store.art, *command, other, "--after", cursor)
+
     def test_tag_filters_exact_full_values_including_tags_too_large_for_list(self):
         store = self.store
         self.create("first")
