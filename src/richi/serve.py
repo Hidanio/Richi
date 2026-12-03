@@ -567,10 +567,10 @@ def _report_worker(operation, database):
     from . import memory, punisher, search_index, semantic_index
 
     with closing(memory.connect_workspace(Path(database), readonly=True)) as conn, memory.transaction(conn, write=False):
-        memory.backend(conn)
         if operation == "_punisher_report":
-            report = punisher.map_report(conn, memory)
+            report = punisher.workspace_map_report(conn, memory)
         else:
+            memory.backend(conn)
             report = {"search": search_index.status(conn), "semantic": semantic_index.status(conn)}
     print(json.dumps(report))
     return 0

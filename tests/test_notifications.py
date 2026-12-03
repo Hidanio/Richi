@@ -4,7 +4,9 @@ from dataclasses import replace
 from functools import partial
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+import json
 import os
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -57,6 +59,7 @@ class NotificationTests(unittest.TestCase):
         result = self.snapshot(self.settings)
         self.assertEqual(result["storage"]["state"], "migration_required")
         self.assertFalse(result["storage"]["catalog_available"])
+        self.assertIsNone(result["storage"]["has_artifacts"])
         warning, = result["active"]
         read = self.read(self.settings, warning["id"])["active"][0]
         self.assertIsNotNone(read["read_at"])
@@ -66,6 +69,16 @@ class NotificationTests(unittest.TestCase):
         self.cli("migrate")
         verified = self.snapshot(self.settings)
         self.assertTrue(verified["storage"]["can_publish"])
+        self.assertIs(verified["storage"]["has_artifacts"], False)
+        self.assertEqual(self.cli("artifact", "list")["rows"], [])
+        self.cli("project", "add", str(self.root), "--id", "sample")
+        source = self.root / "report.txt"
+        source.write_text("Trial report")
+        receipt = self.cli("artifact", "put", str(source), "--id", "result", "--type", "report",
+                           "--project", "sample", "--base", "0", "--title", "Result", "--request-id", "trial")
+        self.assertEqual(receipt["version"], 1)
+        self.assertIs(self.snapshot(self.settings)["storage"]["has_artifacts"], True)
+        self.assertEqual(self.cli("artifact", "list")["rows"][0]["artifact_id"], "result")
         self.assertEqual(verified["active"], [])
         saved, = verified["history"]
         self.assertEqual((saved["id"], saved["read_at"]), (warning["id"], read["read_at"]))
@@ -85,6 +98,7 @@ class NotificationTests(unittest.TestCase):
     def test_no_database_creation_wrong_db_or_artifact_registration(self):
         missing = self.snapshot(self.settings)
         self.assertFalse(self.settings.database.exists())
+        self.assertFalse(missing["receipts_available"])
         self.assertEqual(missing["storage"]["state"], "uninitialized")
         self.cli("init")
         self.report_check(self.settings, self.report(0))
@@ -92,6 +106,7 @@ class NotificationTests(unittest.TestCase):
             conn.execute("UPDATE metadata SET value='wrong' WHERE key='artifact_store_uuid'")
         broken = self.snapshot(self.settings)
         self.assertEqual(broken["storage"]["code"], "workspace_mismatch")
+        self.assertFalse(broken["receipts_available"])
         self.assertEqual([x["source"] for x in broken["active"]], ["storage"])
         self.assertEqual(broken["history"], [])
         with self.assertRaises(ArtifactError) as caught:
@@ -105,6 +120,7 @@ class NotificationTests(unittest.TestCase):
         warning, = [item for item in future["active"] if item["source"] == "schema"]
         self.assertEqual(warning["kind"], "update_required")
         self.assertFalse(future["storage"]["can_publish"])
+        self.assertEqual(shlex.split(future["storage"]["config_command"])[-2:], ["config", "show"])
 
     def test_observed_all_recurrence_errors_partial_and_stale_report(self):
         self.legacy()
@@ -173,8 +189,20 @@ class NotificationTests(unittest.TestCase):
         with patch.dict(sys.modules, {"richi.sanitizer": provider}):
             notice = next(x for x in self.snapshot(self.settings)["active"] if x["source"] == "sanitizer")
             self.assertEqual(notice["details"]["known_bytes"], 200)
+            with patch.dict(sys.modules, {"richi.sanitizer": None}):
+                hidden = self.read(self.settings, all_active=True)
+                self.assertEqual(hidden["source_status"]["sanitizer"], "absent")
+                self.assertEqual(hidden["unread_count"], 0)
+            shown = self.snapshot(self.settings)
+            self.assertEqual(shown["unread_count"], 1)
+            self.assertIsNone(next(x for x in shown["active"] if x["source"] == "sanitizer")["read_at"])
             self.read(self.settings, notice["id"])
             saved["alert"] = None
+            saved["last_check"] = {}
+            failed = self.snapshot(self.settings)
+            self.assertIn("sanitizer", failed["source_errors"])
+            self.assertEqual(next(x for x in failed["active"] if x["source"] == "sanitizer")["id"], notice["id"])
+            saved["last_check"] = measured
             measured["partial"] = True
             partial = self.snapshot(self.settings)
             self.assertEqual(next(x for x in partial["active"] if x["source"] == "sanitizer")["id"], notice["id"])
@@ -182,3 +210,92 @@ class NotificationTests(unittest.TestCase):
             closed = self.snapshot(self.settings)
             self.assertEqual(closed["history"][0]["id"], notice["id"])
         self.assertEqual(self.snapshot(self.settings)["source_status"]["sanitizer"], "absent")
+
+    def test_foreign_database_and_replacement_are_kept_separate(self):
+        with closing(memory.connect(self.settings.database, create=True)) as conn:
+            conn.execute("CREATE TABLE unrelated (id)")
+            conn.execute("PRAGMA user_version=5")
+        foreign = self.snapshot(self.settings)
+        self.assertEqual(foreign["storage"]["state"], "unavailable")
+        self.assertIsNone(foreign["storage"]["has_artifacts"])
+        self.settings.database.rename(self.root / "foreign.sqlite3")
+        self.legacy()
+        original = self.snapshot(self.settings)
+        old_id = original["active"][0]["id"]
+        self.read(self.settings, old_id)
+        self.settings.database.rename(self.root / "first.sqlite3")
+        missing = self.snapshot(self.settings)
+        self.assertEqual(missing["storage"]["state"], "unavailable")
+        self.assertEqual(missing["history"], [])
+        self.legacy()
+        replaced = self.snapshot(self.settings)
+        self.assertNotEqual(replaced["active"][0]["id"], old_id)
+        self.assertEqual(replaced["unread_count"], 1)
+        self.assertEqual(replaced["history"], [])
+
+    def test_history_retention_and_incompatible_sidecar(self):
+        self.legacy()
+        with patch.object(notifications, "HISTORY_LIMIT", 2):
+            for minute in range(5):
+                snapshot = self.report_check(self.settings, self.report(minute, signature=str(minute)))
+            self.assertEqual(snapshot["history_limit"], 2)
+            self.assertEqual(snapshot["history_omitted"], 2)
+            self.assertEqual([x["signature"] for x in snapshot["history"]], ["3", "2"])
+        path, = (self.settings.data_dir / "notifications").glob("*.json")
+        state = json.loads(path.read_text())
+        state["active"]["schema"]["details"] = "corrupt"
+        path.write_text(json.dumps(state))
+        before = path.read_bytes()
+        with self.assertRaises(ArtifactError) as caught:
+            self.snapshot(self.settings)
+        self.assertEqual(caught.exception.code, "invalid_state")
+        self.assertEqual(path.read_bytes(), before)
+
+    def test_slow_report_cannot_overwrite_a_newer_observation(self):
+        self.legacy()
+        old_check = self.report(5)
+        old_check["observed_at"] = self.report(1)["checked_at"]
+        newer_check = self.report(4, count=0)
+        newer_check["observed_at"] = self.report(2)["checked_at"]
+        self.report_check(self.settings, newer_check)
+        snapshot = self.report_check(self.settings, old_check)
+        self.assertEqual([x["source"] for x in snapshot["active"]], ["schema"])
+
+    def test_registered_hardlink_reuses_canonical_receipts(self):
+        self.cli("init")
+        original = self.report_check(self.settings, self.report(0))
+        alias = self.settings.database.with_name("another-name.sqlite3")
+        os.link(self.settings.database, alias)
+        alias_settings = replace(self.settings, database=alias)
+        # Compare the CLI selection to the canonical settings used by the running map.
+        canonical = artifact_workspace.canonical_settings(alias_settings)
+        self.assertEqual(self.snapshot(canonical)["store_key"], original["store_key"])
+        opened = self.snapshot(alias_settings)
+        self.assertEqual(opened["store_key"], original["store_key"])
+        event, = opened["active"]
+        self.read(alias_settings, event["id"])
+        self.assertEqual(self.snapshot(canonical)["unread_count"], 0)
+
+    def test_partial_catalog_layout_never_advertises_ready(self):
+        self.cli("init")
+        with closing(memory.connect(self.settings.database)) as conn:
+            conn.execute("DROP TABLE artifact_files")
+        snapshot = self.snapshot(self.settings)
+        self.assertEqual(snapshot["storage"]["code"], "invalid_schema")
+        self.assertIsNone(snapshot["storage"]["has_artifacts"])
+        self.assertFalse(snapshot["storage"]["can_publish"])
+        self.assertFalse(snapshot["receipts_available"])
+
+    def test_list_command_pins_custom_database_and_artifact_directory(self):
+        directory = self.root / "artifacts & data"
+        db = self.root / "a file's name.sqlite3"
+        with patch.dict(os.environ, {"RICHI_DATA_DIR": str(directory)}):
+            self.settings = resolve_settings(db=db)
+            self.cli("init")
+            snapshot = self.snapshot(self.settings)
+        words = shlex.split(snapshot["storage"]["list_command"])
+        self.assertEqual(words[:3], ["env", "RICHI_DATA_DIR=" + str(directory), "richi"])
+        args = self.parser.parse_args(words[3:])
+        with patch.dict(os.environ, {"RICHI_DATA_DIR": str(directory)}):
+            self.assertEqual(resolve_settings(db=args.db, workspace=args.workspace).database, db)
+            self.assertEqual(memory.run(args, self.parser)["rows"], [])

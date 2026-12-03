@@ -107,14 +107,16 @@
   function storageIssue() {
     return data?.active.find(row => row.source === 'storage') || data?.active.find(row => row.source === 'schema');
   }
+  function receiptsAvailable() { return Boolean(data && data.receipts_available !== false); }
   function renderBell() {
-    const count = data?.unread_count;
-    badge.textContent = error ? '!' : count > 99 ? '99+' : count || '';
+    const count = receiptsAvailable() ? data.unread_count : null;
+    const failed = error || data?.storage?.state === 'unavailable';
+    badge.textContent = failed ? '!' : count > 99 ? '99+' : count || '';
     badge.hidden = !badge.textContent;
     bell.setAttribute('aria-expanded', String(dialog.open));
     const label = text('Уведомления', 'Notifications');
-    bell.title = bell.ariaLabel = error ? label + ' · ' + text('Ошибка проверки', 'Check failed')
-      : data ? label + ' · ' + text('Непрочитанных: ', 'Unread: ') + count : label;
+    bell.title = bell.ariaLabel = failed ? label + ' · ' + text('Ошибка проверки', 'Check failed')
+      : count !== null ? label + ' · ' + text('Непрочитанных: ', 'Unread: ') + count : label;
     const issue = storageIssue();
     hint.hidden = Boolean(error || !issue || issue.read_at || !['migration', 'update'].includes(issue.action));
     if (!hint.hidden) {
@@ -132,7 +134,7 @@
     return ({
       migration: text('Как обновить базу', 'How to update the database'),
       update: text('Как обновить Richi', 'How to update Richi'),
-      punisher: text('Открыть отчёт Punisher', 'Open Punisher report'),
+      punisher: text('Посмотреть сводку', 'View summary'),
       sanitizer: text('Открыть отчёт', 'Open report'),
       retry: text('Посмотреть причину', 'View details')
     })[action] || text('Подробнее', 'View details');
@@ -141,7 +143,7 @@
     const outer = element('article', undefined, 'notice-card');
     const content = element('div');
     const meta = element('p', '', 'notice-meta');
-    if (!archived && !row.read_at) {
+    if (!archived && receiptsAvailable() && !row.read_at) {
       const dot = element('span', '', 'notice-new');
       dot.setAttribute('aria-hidden', 'true');
       meta.append(dot);
@@ -154,7 +156,7 @@
       const actions = element('div', undefined, 'notice-actions');
       const open = button(labelFor(row.action), 'open:' + row.id, () => openItem(row), 'notice-primary');
       actions.append(open);
-      if (!row.read_at) {
+      if (receiptsAvailable() && !row.read_at) {
         const read = button(text('Отметить прочитанным', 'Mark as read'), 'read:' + row.id, () => mark([row.id]));
         read.disabled = writing || Boolean(error);
         actions.append(read);
@@ -187,7 +189,7 @@
     }
     body.append(tabs);
     const tools = element('div', undefined, 'notice-controls');
-    if (view === 'active') {
+    if (view === 'active' && receiptsAvailable()) {
       tools.append(element('span', text('Непрочитанных: ', 'Unread: ') + data.unread_count, 'notice-meta'));
       if (data.unread_count) {
         const ids = data.active.filter(row => !row.read_at).map(row => row.id);
@@ -195,8 +197,8 @@
         all.disabled = writing || Boolean(error);
         tools.append(all);
       }
-    } else tools.append(element('span', text('Завершённые события', 'Resolved events'), 'notice-meta'));
-    body.append(tools);
+    } else if (view === 'history') tools.append(element('span', text('Завершённые события', 'Resolved events'), 'notice-meta'));
+    if (tools.childElementCount) body.append(tools);
     const rows = element('div', undefined, 'notice-cards');
     const items = view === 'active' ? [...data.active].sort((a,b) =>
       Number(!['schema','storage'].includes(a.source)) - Number(!['schema','storage'].includes(b.source))) : data.history;
@@ -221,12 +223,12 @@
       notify(text('Текст выделен. Скопируйте его с клавиатуры.', 'Text selected. Copy it using the keyboard.'));
     }
   }
-  function commandBlock(host, commands) {
+  function commandBlock(host, commands, suffix = '') {
     const pre = element('pre', commands.join('\n'));
     pre.tabIndex = 0;
-    pre.dataset.noticeKey = 'command';
+    pre.dataset.noticeKey = 'command' + suffix;
     const copy = button(commands.length > 1 ? text('Скопировать команды', 'Copy commands')
-      : text('Скопировать команду', 'Copy command'), 'copy', () => copyCommand(pre, copy));
+      : text('Скопировать команду', 'Copy command'), 'copy' + suffix, () => copyCommand(pre, copy));
     const actions = element('div', undefined, 'notice-actions');
     actions.append(copy);
     host.append(pre, actions);
@@ -235,6 +237,12 @@
     if (row) host.append(element('h3', titleFor(row)), element('p', messageFor(row)));
     const access = data.storage || {};
     const details = row?.details || {};
+    if (access.catalog_available && access.has_artifacts === false) {
+      host.append(element('p', access.can_publish ? text('Файлов пока нет. Можно сохранить первый файл.', 'There are no files yet. You can publish the first file.')
+        : text('Файлов пока нет. Каталог проверен.', 'There are no files yet. The catalog was checked.')));
+    } else if (access.catalog_available && access.has_artifacts === true) {
+      host.append(element('p', text('В каталоге уже есть опубликованные файлы.', 'This catalog already contains published files.')));
+    }
     if (row?.action === 'migration') {
       host.append(element('p', text('До миграции Richi создаст и проверит резервную копию этой базы. Скопируйте шаги до остановки сервера карты и выполняйте их по очереди.',
         'Richi creates and verifies a database backup before migration. Copy these steps before stopping the map server and run them one at a time.')));
@@ -245,11 +253,16 @@
       if (details.development_source) host.append(element('p', text('Активный checkout: ', 'Active checkout: ') + details.development_source));
       host.append(element('p', text('Проверьте выбранный runtime. В режиме разработки обновите активный checkout до совместимой ревизии. Для установленной версии проверьте доступные релизы.',
         'Check the selected runtime. In development mode, update the active checkout to a compatible revision. For an installed release, check for updates.')));
-      commandBlock(host, ['richi config show', 'richi update check']);
+      const commands = [];
+      if (typeof access.config_command === 'string' && access.config_command) commands.push(access.config_command);
+      commands.push('richi update check');
+      commandBlock(host, commands);
     } else if (access.catalog_available && access.can_publish) {
       host.append(element('h3', text('Хранилище готово к публикации', 'File storage is ready to publish')),
         element('p', text('Чтение каталога и публикация доступны. Файл появится после отдельной команды публикации в этом workspace.',
           'Catalog reads and publishing are available. Files appear after you publish them in this workspace.')));
+      host.append(element('p', text('Для публикации укажите файл и его зарегистрированный проект. Параметры команды:',
+        'To publish, choose a file and its registered project. Command options:')));
       commandBlock(host, ['richi help artifact put']);
     } else if (access.state === 'uninitialized') {
       host.append(element('p', text('База этого workspace ещё не инициализирована. Проверьте конфигурацию workspace в терминале.',
@@ -258,6 +271,10 @@
       host.append(element('p', access.catalog_available ? text('Каталог доступен для чтения. Допуск к публикации пока не подтверждён.',
         'The catalog can be read. Publishing has not been confirmed.')
         : text('Готовность каталога пока не подтверждена.', 'Catalog availability has not been confirmed.')));
+    }
+    if (access.catalog_available && typeof access.list_command === 'string') {
+      host.append(element('p', text('Посмотреть файлы выбранного workspace:', 'List files in this workspace:')));
+      commandBlock(host, [access.list_command], '-catalog');
     }
   }
   function sanitizerDetails(host, row) {
@@ -271,6 +288,24 @@
     }
     if (typeof d.command === 'string' && d.command) commandBlock(host, [d.command]);
   }
+  function punisherDetails(host, row) {
+    const d = row.details || {};
+    host.append(element('h3', text('Сводка проверки Punisher', 'Punisher review summary')));
+    host.append(element('p', Number.isInteger(d.actionable_count)
+      ? text('Требуют проверки: ', 'Items requiring review: ') + d.actionable_count + '.' : messageFor(row)));
+    if (d.checked_at) host.append(element('p', text('Проверено: ', 'Checked: ') + dateLabel(d.checked_at), 'notice-meta'));
+    if (typeof d.coverage?.complete === 'boolean') {
+      host.append(element('p', d.coverage.complete ? text('Охват проверки: полный.', 'Review coverage: complete.')
+        : text('Охват проверки: частичный.', 'Review coverage: partial.'), 'notice-meta'));
+    }
+    const link = element('a', text('Настройки и новая проверка Punisher', 'Punisher settings and new review'), 'notice-link');
+    link.href = '/#settings/punisher';
+    link.dataset.noticeKey = 'punisher-settings';
+    link.addEventListener('click', event => {
+      if (!event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey) closePanel();
+    });
+    host.append(link);
+  }
   function item() {
     const row = view === 'storage' ? storageIssue() : data.active.find(n => n.id === itemId);
     const detail = element('div', undefined, 'notice-detail');
@@ -280,13 +315,8 @@
       detail.append(element('h3', (archived && titleFor(archived)) || text('Событие больше не активно', 'This event is no longer active')));
       if (archived?.resolved_at) detail.append(element('p', text('Завершено: ', 'Resolved: ') + dateLabel(archived.resolved_at)));
     } else if (row.action === 'sanitizer') sanitizerDetails(detail, row);
-    else {
-      detail.append(element('h3', titleFor(row)), element('p', messageFor(row)));
-      if (row.action === 'punisher') {
-        const link = element('a', labelFor('punisher'), 'notice-link');
-        link.href = '/#settings/punisher';detail.append(link);
-      }
-    }
+    else if (row.action === 'punisher') punisherDetails(detail, row);
+    else detail.append(element('h3', titleFor(row)), element('p', messageFor(row)));
     body.append(detail);
   }
   function findControl(key) { return [...dialog.querySelectorAll('[data-notice-key]')].find(n => n.dataset.noticeKey === key); }
@@ -306,6 +336,10 @@
       body.append(element('p', error + previous, 'notice-problem'));
     }
     if (data) {
+      if (!receiptsAvailable()) {
+        body.append(element('p', text('Отметки прочтения недоступны, пока Richi не подтвердит базу workspace.',
+          'Read receipts are unavailable until Richi can verify the workspace database.'), 'notice-problem'));
+      }
       if (view === 'active' || view === 'history') list(); else item();
       if (data.source_status?.punisher === 'partial') {
         body.append(element('p', text('Последняя проверка Punisher охватила часть записей.',
@@ -344,24 +378,19 @@
   }
   function acknowledgeStorage() {
     const row = storageIssue();
-    if (row && !row.read_at && !error) mark([row.id]);
+    if (row && receiptsAvailable() && !row.read_at && !error) mark([row.id]);
   }
   function openStorage() {
     switchView('storage');close.focus();acknowledgeStorage();refresh();
   }
-  async function openItem(row) {
-    if (row.action === 'punisher') {
-      if (!row.read_at && !(await mark([row.id]))) return;
-      if (!dialog.open) return;
-      closePanel();location.assign('/#settings/punisher');return;
-    }
+  function openItem(row) {
     view = ['schema','storage'].includes(row.source) ? 'storage' : 'item';
     itemId = row.id;notify('');render();body.scrollTop = 0;close.focus();
-    if (!row.read_at && !error) mark([row.id]);
+    if (receiptsAvailable() && !row.read_at && !error) mark([row.id]);
   }
   function accept(snapshot) {
     if (!snapshot || typeof snapshot.store_key !== 'string' || typeof snapshot.read_token !== 'string' ||
-      !Array.isArray(snapshot.active) || !Array.isArray(snapshot.history) || !Number.isInteger(snapshot.unread_count)) {
+      !Array.isArray(snapshot.active) || !Array.isArray(snapshot.history) || (snapshot.receipts_available !== false && !Number.isInteger(snapshot.unread_count))) {
       throw new Error(text('Некорректный ответ сервера уведомлений.', 'Invalid notification server response.'));
     }
     if (data && data.store_key !== snapshot.store_key) { view = 'active';itemId = null;notify(''); }
@@ -418,7 +447,7 @@
     }
   }
   async function mark(ids) {
-    if (!data || writing || error || !ids.length) return false;
+    if (!receiptsAvailable() || writing || error || !ids.length) return false;
     writing = true;
     ++generation;controller?.abort();controller = null;busyReading = false;clearTimeout(timer);
     const scope = data.store_key;
@@ -431,6 +460,7 @@
         body:JSON.stringify({store_key:scope, ids})}, ctrl);
       if (snapshot.store_key !== scope) throw new Error('Workspace changed');
       accept(snapshot);
+      if (!receiptsAvailable()) return false;
       notify(text('Отметка прочтения сохранена.', 'Read state saved.'));
       try { localStorage.setItem(broadcastKey, JSON.stringify([scope,Date.now()])); } catch {}
       return true;
@@ -464,14 +494,14 @@
   let lastViewedEpisode = null;
   window.addEventListener('richi-notifications-source-update', () => refresh());
   window.addEventListener('richi-punisher-viewed', event => {
-    if (document.hidden || writing || error || !data || location.hash !== '#settings/punisher') return;
+    if (document.hidden || writing || error || !receiptsAvailable() || location.hash !== '#settings/punisher') return;
     const seen = event.detail;
     if (!seen || data.workspace !== seen.workspace) return;
     const row = data.active.find(n => n.source === 'punisher' && !n.read_at &&
       n.details.signature === seen.signature && n.details.checked_at === seen.checkedAt);
     if (!row || row.id === lastViewedEpisode) return;
     lastViewedEpisode = row.id;
-    queueMicrotask(() => { if (!document.hidden && location.hash === '#settings/punisher' && data.active.some(n => n.id === row.id && !n.read_at)) mark([row.id]); });
+    queueMicrotask(() => { if (!document.hidden && location.hash === '#settings/punisher' && receiptsAvailable() && data.active.some(n => n.id === row.id && !n.read_at)) mark([row.id]); });
   });
   new MutationObserver(render).observe(document.documentElement,{attributes:true,attributeFilter:['lang']});
   renderBell();refresh();

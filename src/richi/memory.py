@@ -1045,8 +1045,7 @@ def run(args, cli=None):
             from . import punisher
             with database_guard(settings.database) as database:
                 with closing(connect_workspace(database, readonly=True)) as conn, transaction(conn, write=False):
-                    backend(conn)
-                    report = punisher.map_report(conn, api)
+                    report = punisher.workspace_map_report(conn, api)
                 return notifications.list_notifications(settings, punisher_report=report, api=api)
         return notifications.list_notifications(settings, api=api)
     from . import artifact_workspace

@@ -69,7 +69,7 @@ not promise byte-identical diagnostic JSON at the same budget.
 
 ## Workspace notifications
 
-Open the bell in the map or run `richi notifications list`. Both show the active conditions, unread count and resolved history for the selected workspace. Reading a notice clears its unread indicator. The notice stays active until its source reports that the condition has ended. A recurrence creates a new unread item.
+Open the bell in the map or run `richi notifications list`. Both show the active conditions, unread count and the last 100 resolved notices for the selected workspace. Reading a notice clears its unread indicator. The notice stays active until its source reports that the condition has ended. A recurrence creates a new unread item.
 
 ```sh
 richi notifications list
