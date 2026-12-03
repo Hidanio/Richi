@@ -28,6 +28,14 @@ Read the decision section on its own. If the source reports end-to-end latency, 
 
 Keep a comparison table where people need to look up results. Check each moved row and column for the operation, workload, unit, control, candidate, difference, and link to the measurement. Distinguish bench runs from production traffic, handler time from client latency, and allocation count from bytes allocated. When splitting a table, account for each row that could affect a decision. A heading labeled “Resources” or a dashboard link alone cannot recover a missing CPU measurement.
 
+When a measurement table appears in both versions, compare the values for each group and window. Save each table in full in its own UTF-8 file. For plain Markdown pipe tables, run the [cell comparison](../scripts/compare_tables.py) from the skill directory. For example, with two windows per group:
+
+```sh
+python3 scripts/compare_tables.py before.md after.md --key 'Group' --key 'Window' --value 'p95 (ms)' --value 'p99 (ms)'
+```
+
+Rows and columns can change order. Exit code 0 means the selected cells match, 1 reports differences, and 2 means the comparison could not run. The script compares cell text, so a change in number formatting also appears in the output. Include units in the selected heading or value. If the table became prose, the groups were renamed, or the script is unavailable, check each measurement against its original group by hand.
+
 ## Keep qualifications attached
 
 Put the timed boundaries of a benchmark where the gain appears. If a later run explained a failure for a subset of requests, keep that subset and run distinct. Moving all qualifications to a generic risks section can leave the result claiming more than the test established.
