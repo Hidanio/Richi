@@ -10,6 +10,8 @@ Hide the revision names and vary the order of the drafts. For each case, score t
 
 To check the reviewer, use the [four calibration pairs](writing_calibration.json). Each contains a verified answer and one replacement that introduces a critical error. Make both versions, hide the key, shuffle them and score them against the task. Record missed errors and false alarms separately from the editor’s results.
 
+For a full report, give the editor the [live-caption trial notes](writing_long_report/input.txt). Keep the [eight reader questions and answer key](writing_long_report/reader_tasks.json) with the reviewer. Ask the reviewer to locate the decision, recover the measurements for each window and identify the source behind each conclusion. Record where each answer appears. The example.test links are synthetic. Check their targets against the notes.
+
 ## Recall acceptance cases
 
 Run from the repository with the Python interpreter of a disposable virtual
