@@ -115,15 +115,26 @@ class RulesTests(unittest.TestCase):
         return self.command(store, *argv)["rule"]
 
     def test_damaged_writing_text_and_blob_need_distinct_repair_tokens(self):
-        for encoding, invalid in (("UTF-8", b"\xff"), ("UTF-16le", b"\x00\xd8"), ("UTF-16be", b"\xd8\x00")):
+        for encoding, first, second in (("UTF-8", b"\xff", b"\xfe"), ("UTF-16le", b"\x00\xd8", b"\x01\xd8"),
+                                        ("UTF-16be", b"\xd8\x00", b"\xd8\x01")):
             with self.subTest(encoding=encoding), closing(sqlite3.connect(":memory:")) as conn:
                 conn.execute("PRAGMA encoding = '%s'" % encoding)
                 conn.execute("CREATE TABLE metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
-                raw = "@none".encode(encoding) + invalid
                 # A SQL literal preserves the malformed code unit in the database's native encoding.
-                conn.execute("INSERT INTO metadata VALUES ('writing_skill', CAST(X'%s' AS TEXT))" % raw.hex())
-                stored = conn.execute("SELECT typeof(value), CAST(value AS BLOB) FROM metadata").fetchone()
-                self.assertEqual(stored, ("text", raw))
+                def store_damaged_text(suffix):
+                    raw = "@none".encode(encoding) + suffix
+                    conn.execute("INSERT OR REPLACE INTO metadata VALUES ('writing_skill', CAST(X'%s' AS TEXT))"
+                                 % raw.hex())
+                    stored = conn.execute("SELECT typeof(value), CAST(value AS BLOB) FROM metadata").fetchone()
+                    self.assertEqual(stored, ("text", raw))
+                    return raw
+
+                store_damaged_text(first)
+                stale = rules.writing_selection(conn)
+                # Both malformed suffixes would produce the same Unicode replacement character.
+                raw = store_damaged_text(second)
+                with self.assertRaises(rules.WritingSelectionChanged):
+                    rules.change_writing_skill(conn, {"expected": stale, "selected": "@builtin"})
                 text_token = rules.writing_selection(conn)
                 self.assertTrue(text_token.startswith("@invalid-"))
                 conn.execute("UPDATE metadata SET value = ?", (raw,))

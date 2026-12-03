@@ -1041,16 +1041,26 @@ class MapRulesAPITests(unittest.TestCase):
 
                     guide = (start.parent / "references" / page).read_text(encoding="utf-8")
                     sections = re.split(r"^## (.+)$", guide, flags=re.MULTILINE)
-                    bodies = {re.sub(r"[^\w -]", "", title.lower()).replace(" ", "-"): body
-                              for title, body in zip(sections[1::2], sections[2::2])}
+                    bodies = {}
+                    for title, body in zip(sections[1::2], sections[2::2]):
+                        slug = re.sub(r"[^\w -]", "", title.lower()).replace(" ", "-")
+                        anchor = slug
+                        suffix = 0
+                        while anchor in bodies:
+                            suffix += 1
+                            anchor = f"{slug}-{suffix}"
+                        bodies[anchor] = body
                     self.assertIn(link[1], bodies, "The linked section must exist")
                     section = bodies[link[1]]
-                    self.assertRegex(section, r'(?m)^"""[^"]*\bafter_id\b[^"]*"""$',
-                                     "Show the caller-facing docstring for this parameter")
                     query = re.search(r"^```sql\n(.+?)\n```$", section, re.MULTILINE | re.DOTALL)
                     self.assertIsNotNone(query, "The linked section must include the docstring's query")
+                    parameter = re.search(r":(\w+)", query[1])
+                    self.assertIsNotNone(parameter, "The example must take a cursor parameter")
+                    docstring = re.search(r'(?m)^"""([^"]+)"""$', section)
+                    self.assertIsNotNone(docstring, "Show the caller-facing docstring")
+                    self.assertIn(parameter[1], docstring[1])
                     for after_id, expected in ((5, [6, 8, 9]), (8, [9])):
-                        ids = [row[0] for row in example.execute(query[1], {"after_id": after_id})]
+                        ids = [row[0] for row in example.execute(query[1], {parameter[1]: after_id})]
                         self.assertEqual(ids, expected, "The boundary is exclusive and IDs are in ascending order")
 
     def test_writing_skill_from_an_alternate_agent_profile_reaches_chat(self):
