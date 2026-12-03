@@ -34,7 +34,7 @@ GROUPS = (
     ("files and code evidence", ("artifact", "sources")),
     ("projects, workspaces and chats", ("project", "workspace", "use", "chat", "rules", "skill-sources")),
     ("configuration and updates", ("config", "update")),
-    ("maintenance", ("check", "backup", "storage", "search-index", "semantic-index", "migrate")),
+    ("maintenance", ("check", "backup", "storage", "cleanup", "sanitizer", "search-index", "semantic-index", "migrate")),
     ("help", ("help", "capabilities")),
 )
 
@@ -245,6 +245,52 @@ CHANGE_RECORD = """
 # Longer pages for runtime commands, keyed by command path. The one-line
 # summary is the `help=` of the declaration and heads every page.
 DETAILS = {
+    "sanitizer": dict(about="""
+        Monitor free disk space and experiment leftovers for this workspace.
+        The local scheduler can run checks hourly even when the map is closed.
+        Review the report and collect a separate approval before cleaning up files.""",
+        guide="SANITIZER.md", see=("sanitizer status", "sanitizer check", "sanitizer configure")),
+    "sanitizer status": dict(about="""
+        Show the current schedule, disk thresholds and last check. Settings apply
+        to the selected workspace.""", examples=(("", "richi sanitizer status"),),
+        see=("sanitizer configure", "sanitizer check")),
+    "sanitizer check": dict(about="""
+        Measure free space and experiment leftovers now. Use --notify to request
+        a local alert when the workspace's thresholds are reached.""",
+        examples=(("", "richi sanitizer check"), ("Request a local alert", "richi sanitizer check --notify")),
+        see=("sanitizer status", "cleanup report")),
+    "sanitizer configure": dict(about="""
+        Supply at least one setting. The default thresholds are 20 decimal GB of
+        free space and 5 decimal GB of leftovers. A zero value disables the
+        corresponding threshold. --enable and --disable control the hourly job.""",
+        examples=(("", "richi sanitizer configure --enable --min-free-gb 20 --leftover-gb 5"),
+                  ("Turn off the hourly job", "richi sanitizer configure --disable")),
+        see=("sanitizer status", "sanitizer check")),
+    "cleanup": dict(about="""
+        Keep an inventory of temporary experiment files in the selected workspace.
+        Start the experiment before creating files. Review the report with the user
+        before removing anything. Each experiment has its own ID and scratch directory.""",
+        guide="CLEANUP.md", see=("cleanup start", "cleanup track", "cleanup report", "cleanup apply")),
+    "cleanup start": dict(about="""
+        Save the returned experiment ID and use its scratch_dir for this experiment's
+        temporary files and linked Git worktrees. Keep deliverables outside scratch.""",
+        examples=(("", "richi cleanup start"),), see=("cleanup track", "cleanup report")),
+    "cleanup track": dict(about="""
+        Register a path created for this experiment, including one created outside
+        scratch. Review holds and eligibility in the cleanup report.""",
+        examples=(("", "richi cleanup track EXPERIMENT /tmp/demo-benchmark --kind temp"),),
+        see=("cleanup report",)),
+    "cleanup report": dict(about="""
+        Read the current inventory, including paths, byte counts and any reasons to
+        keep them. Filesystem sharing can change how much space removal would free.
+        Show the rows to the user and retain the proposal token for their selection.""",
+        examples=(("", "richi cleanup report EXPERIMENT"),), see=("cleanup apply",)),
+    "cleanup apply": dict(about="""
+        Run only after the user approves specific rows. Pass the token from the report
+        and each approved path exactly as shown. If the proposal is stale, review a
+        fresh report with the user before retrying.""",
+        examples=(("", "richi cleanup apply EXPERIMENT --proposal TOKEN --path /tmp/demo-worktree"),),
+        see=("cleanup report",)),
     "artifact": dict(guide="ARTIFACTS.md", see=("artifact put","artifact show","artifact backup")),
     "artifact put": dict(examples=(("", "richi artifact put ./report.md --id demo --base 0 --type report --title Report --project service-example --request-id trial1"),), guide="ARTIFACTS.md"),
     "artifact receipt": dict(examples=(("", "richi artifact receipt trial1"),), guide="ARTIFACTS.md"),
@@ -478,9 +524,12 @@ DETAILS = {
         examples=(("", "richi tracker claim task:EXAMPLE-17 --project demo --revision 1 --request-id claim-17"),)),
     "tracker finish": dict(about="""
         Complete this assignment using its private claim ID and revision.
-        Describe the actual result so the next reader can understand what happened.""",
+        Describe the actual result. For an experiment, pass --experiment to inspect
+        its files before marking the task done and return cleanup_report with the
+        result. File removal requires a separate approval and cleanup apply.""",
         examples=(("", 'richi tracker finish task:EXAMPLE-17 --project demo --revision 2 '
-                  '--claim-id CLAIM_ID --result "Attached the benchmark report" --request-id finish-17'),)),
+                  '--claim-id CLAIM_ID --result "Attached the benchmark report" --request-id finish-17 '
+                  '--experiment EXPERIMENT'),), see=("cleanup report",)),
     "tracker release": dict(about="""
         Give up this assignment. Its task returns to Planned and can be taken
         again with a new claim.""",

@@ -95,7 +95,7 @@ def handoff_supported():
 CAPABILITIES = (["git_source_viewer", "legacy_git_source_viewer", "standalone_runtime",
                  "runtime_selection", "runtime_reload", "workspace_selection", "tool_catalog", "rules_editor",
                  "agents_editor", "search_index_status", "search_index_build", "project_tracker", "tracker_board",
-                 "project_page", "punisher_report"]
+                 "project_page", "punisher_report", "sanitizer"]
                 + ([maps.HANDOFF_CAPABILITY] if handoff_supported() else []))
 
 
@@ -162,7 +162,7 @@ CHANGE_ERROR_STATUS = {"not_found": 404, "conflict": 409, "exists": 409, "settin
 # How long a request waits for its turn: reading for another reading, a change for another change.
 TURN_TIMEOUT = RULES_WORKER_TIMEOUT + 5
 RULES_SOURCE = "richi map"
-CHANGES_ONLY = "The map changes only tracker items, standing rules, agent settings and search indexes"
+CHANGES_ONLY = "The map changes only tracker items, standing rules, agent settings, search indexes and sanitizer settings"
 # What a page that may not edit is told about agent settings that cannot be used: the full text names the file.
 SETTINGS_PROBLEM = "The agent settings cannot be used now"
 # No change the page sends nests deeper; a deeper body is refused before anything else reads it.
@@ -713,7 +713,7 @@ def compatible_health(health, database, runtime=None, config_file=None):
 
 
 def handler_for(database, config_file=None, runtime=None, config_required=False, workspace=None,
-                capabilities=None, store=None):
+                capabilities=None, store=None, settings=None):
     database = Path(database).expanduser().resolve()
     # Without a resolved answer, the file itself is the one selector that cannot name another store.
     store = list(store) if store is not None else store_arguments(database, config_file, None, config_required)
@@ -721,6 +721,7 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
     # A running map may withdraw a capability it can no longer provide.
     capabilities = list(CAPABILITIES) if capabilities is None else capabilities
     export_lock = threading.Lock()
+    sanitizer_lock = threading.Lock()
     punisher_lock = threading.Lock()
     store_identity = json.dumps([workspace, str(database)], ensure_ascii=True, separators=(",", ":"))
     punisher_store_key = hashlib.sha256(store_identity.encode("ascii")).hexdigest()
@@ -815,6 +816,44 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
                 return False
             return self.headers.get("Sec-Fetch-Site") != "cross-site"
 
+        def sanitizer_request(self, action, body=None):
+            from . import artifact_workspace, sanitizer
+
+            if settings is None or settings.database != database or settings.workspace != workspace:
+                return self.send_data(409, {"error": "Reopen the map in the selected workspace", "code": "store_changed"})
+            expected = self.headers.get("X-Richi-Sanitizer-Store")
+            if expected != punisher_store_key and (expected is not None or action != "status"):
+                return self.send_data(409, {"error": "The map now serves a different store", "code": "store_changed"})
+            if action == "configure":
+                keys = {"enabled", "min_free_bytes", "leftover_bytes"}
+                if (not isinstance(body, dict) or set(body) != keys or type(body["enabled"]) is not bool
+                        or any(type(body[key]) is not int or body[key] < 0 for key in ("min_free_bytes", "leftover_bytes"))):
+                    return self.send_data(400, {"error": "Supply enabled and two nonnegative integer byte thresholds",
+                                                "code": "invalid_request"})
+            elif action == "check" and body != {}:
+                return self.send_data(400, {"error": "Check accepts an empty object", "code": "invalid_request"})
+            changing = action != "status"
+            if changing and not sanitizer_lock.acquire(blocking=False):
+                return self.send_data(503, {"error": "A sanitizer request is in progress", "code": "busy"})
+            try:
+                with artifact_workspace.operation_lock(settings):
+                    artifact_workspace.check_pending(settings)
+                    if action == "status":
+                        payload = sanitizer.status(settings)
+                    elif action == "configure":
+                        payload = sanitizer.configure(settings, **body)
+                    else:
+                        payload = sanitizer.check(settings, notify=False)
+                return self.send_data(200, payload)
+            except MemoryError as exc:
+                return self.send_data(CHANGE_ERROR_STATUS.get(exc.code, 409),
+                                      {"error": str(exc), "code": exc.code or "sanitizer"})
+            except OSError as exc:
+                return self.send_data(503, {"error": str(exc), "code": "unavailable"})
+            finally:
+                if changing:
+                    sanitizer_lock.release()
+
         def punisher_report(self, query):
             nonlocal last_punisher_report, punisher_error, punisher_finished, punisher_attempts
             expected_store = self.headers.get("X-Richi-Punisher-Store")
@@ -884,6 +923,8 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
                 return self.tracker_request(query=url.query, card=True)
             if url.path == "/api/tracker/board":
                 return self.tracker_request(query=url.query, board=True)
+            if url.path == "/api/sanitizer" and not url.query:
+                return self.sanitizer_request("status")
             if url.path == "/api/punisher":
                 return self.punisher_report(url.query)
             if url.path == "/favicon.ico":
@@ -920,7 +961,7 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
                 return
             if url.path == "/api/health" and not url.query:
                 return self.send_data(200, {"application": "project-memory-map", "database": str(database),
-                                            "punisher_store_key": punisher_store_key,
+                                            "punisher_store_key": punisher_store_key, "maintenance_store_key": punisher_store_key,
                                             "api_version": API_VERSION, "capabilities": list(capabilities),
                                             "runtime": runtime.as_dict(), "workspace": workspace, "pid": os.getpid(),
                                             "launcher": str(LAUNCHER_ROOT),
@@ -1056,7 +1097,8 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
 
         def post(self):
             path = urlsplit(self.path)
-            if path.path not in {"/api/session", "/api/rules", "/api/agents", "/api/search-indexes/build", "/api/tracker"} or path.query:
+            if path.path not in {"/api/session", "/api/rules", "/api/agents", "/api/search-indexes/build",
+                                 "/api/sanitizer/configure", "/api/sanitizer/check", "/api/tracker"} or path.query:
                 return self.send_data(405, {"error": CHANGES_ONLY})
             raw = self.read_change()
             if raw is None:
@@ -1081,6 +1123,8 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
             body = self.parse_change(raw)
             if body is INVALID:
                 return None
+            if path.path in {"/api/sanitizer/configure", "/api/sanitizer/check"}:
+                return self.sanitizer_request(path.path.rsplit("/", 1)[1], body)
             if path.path == "/api/tracker":
                 return self.tracker_request(body=body)
             if path.path == "/api/search-indexes/build":
@@ -1596,7 +1640,7 @@ def _serve_selected(settings, args, parser):
     try:
         server = LoopbackHTTPServer(("127.0.0.1", args.port),
                                     handler_for(database, settings.config_file, runtime, config_required,
-                                                settings.workspace, capabilities, store),
+                                                settings.workspace, capabilities, store, settings=settings),
                                     listener=listener)
     except OSError as exc:
         problem = str(exc)

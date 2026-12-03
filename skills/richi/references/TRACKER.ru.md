@@ -41,6 +41,8 @@ richi --project-path . tracker claim TASK_ID --project demo --revision 1 --reque
 richi --project-path . tracker list --view in_progress --project demo
 ```
 
+Если в ходе работы проводился эксперимент, добавьте `--experiment EXPERIMENT` к команде завершения ниже. Подставьте ID из `richi cleanup start`. Richi составит опись перед завершением задачи и вернёт её в поле `cleanup_report`. Покажите её пользователю для отдельного согласования конкретных путей. [Уборка после эксперимента](CLEANUP.ru.md)
+
 **Запишите мысль по задаче и завершите работу.** Для `--source` добавьте `entry:` перед полным ID полученной задачи. Например, `task:abc` превращается в `entry:task:abc`. В командах доски, `--task-id`, `entry get` и `tracker history` используйте исходный ID. При завершении передайте версию и приватный ID из ответа на `claim` и укажите фактический результат.
 
 ```sh

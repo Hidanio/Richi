@@ -179,6 +179,15 @@ def _git(cwd, args, *, allowed=(0,), maximum=MAX_GIT_OUTPUT):
     return output, process.returncode
 
 
+def git_path(path, flag):
+    output, _ = _git(path, ["rev-parse", flag], maximum=16384)
+    value = output.decode("utf-8").removesuffix("\n")
+    if not value or any(ord(char) < 32 for char in value):
+        raise ValueError("Git returned an invalid repository path")
+    result = Path(value)
+    return (path / result).resolve(strict=True)
+
+
 def _decode(data):
     try:
         return data.decode("utf-8")

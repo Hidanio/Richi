@@ -981,6 +981,8 @@ def global_option_rules(path, apply=False):
         rules["--project-path"] = "Use project upsert without --project-path for deliberate registration changes."
     elif command == "storage" and action == "optimize" and apply:
         rules["--project-path"] = "Storage optimization affects the whole workspace; omit --project-path."
+    elif command == "sanitizer":
+        rules["--project-path"] = "The sanitizer monitors the whole workspace; omit --project-path."
     elif command == "rules" and action == "clear-log":
         rules["--project-path"] = "Rule history belongs to the whole workspace; omit --project-path to clear it."
     elif command == "skill-sources":
@@ -1022,6 +1024,9 @@ def run(args, cli=None):
     if args.command in LAUNCHER_COMMANDS:
         raise MemoryError("Use the installed richi " + args.command + " command")
     check_global_options(args)
+    if args.command == "sanitizer" and args.action == "configure":
+        if args.enabled is None and args.min_free_bytes is None and args.leftover_bytes is None:
+            raise usage("Choose --enable, --disable, --min-free-gb or --leftover-gb", "richi help sanitizer configure")
     if args.command == "skill-sources":
         # Agent settings are the user's, shared by every workspace: no store is opened.
         from . import agent_commands
@@ -1098,17 +1103,35 @@ def _run_store(args, cli, settings, held_guards):
             return artifact_workspace.provision(settings, conn, "migrate", sys.modules[__name__])
         if args.command == "backup":
             return backup(conn, database, args.output)
-        if args.command == "storage":
-            from . import storage
+        finish_experiment = args.command == "tracker" and getattr(args, "experiment", None) is not None
+        cleanup_report = None
+        if args.command == "sanitizer":
+            from . import sanitizer
+            if args.action == "status":
+                return sanitizer.status(settings)
+            if args.action == "check":
+                return sanitizer.check(settings, notify=args.notify)
+            return sanitizer.configure(settings, enabled=args.enabled, min_free_bytes=args.min_free_bytes,
+                                       leftover_bytes=args.leftover_bytes)
+        if args.command in {"cleanup", "storage"} or finish_experiment:
+            checked_project = None
             if project_path is not None:
                 from .projects import ensure_project_context
                 with transaction(conn, write=False):
-                    ensure_project_context(conn, project_path)
-            args.storage_workspace = settings.workspace
-            if getattr(args, "files", False) and graph.has_artifacts(conn):
-                registration = artifact_workspace.registration(settings, conn)
-                args.artifact_root = artifact_workspace.store_root(registration)
-            return storage.run(conn, args, sys.modules[__name__], database)
+                    project = ensure_project_context(conn, project_path, expected_id=getattr(args, "project", None))
+                    checked_project = project["id"]
+            if args.command == "storage":
+                from . import storage
+                args.storage_workspace = settings.workspace
+                if getattr(args, "files", False) and graph.has_artifacts(conn):
+                    registration = artifact_workspace.registration(settings, conn)
+                    args.artifact_root = artifact_workspace.store_root(registration)
+                return storage.run(conn, args, sys.modules[__name__], database)
+            from . import cleanup
+            if args.command == "cleanup":
+                return cleanup.run(settings, args, checked_project=checked_project)
+            # Finish only after the inventory succeeds, without holding the board's write lock during the scan.
+            cleanup_report = cleanup.finish_report(settings, args.experiment, checked_project=checked_project or args.project)
         if args.command == "semantic-index":
             # Manages its own transactions: embeddings are computed without holding a write lock.
             from . import semantic_index
@@ -1143,7 +1166,10 @@ def _run_store(args, cli, settings, held_guards):
                             raise MemoryError("Relation must include checked project " + project["id"])
             if args.command == "tracker":
                 from .cli import run_tracker
-                return run_tracker(conn, args, checked_project)
+                result = run_tracker(conn, args, checked_project)
+                if cleanup_report is not None:
+                    result["cleanup_report"] = cleanup_report
+                return result
             if args.command == "rules":
                 from .cli import run_rules
                 return run_rules(conn, args, sys.modules[__name__], workspace=settings.workspace,

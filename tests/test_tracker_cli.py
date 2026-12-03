@@ -91,6 +91,36 @@ class TrackerCliTests(unittest.TestCase):
         self.assertNotIn(receipt["claim_id"], json.dumps(history))
         self.assertNotIn(reclaimed["claim_id"], json.dumps(history))
 
+    def test_finish_with_experiment_reports_files_before_marking_done(self):
+        self.environment["TMPDIR"] = str(self.root)
+        project = ("--project", "a")
+        task = self.invoke("tracker", "add", "Compare runs", *project, "--outcome", "Report",
+                           "--request-id", "create")["task_id"]
+        planned = self.invoke("tracker", "plan", task, *project, "--request-id", "plan")
+        claim = self.invoke("tracker", "claim", task, *project, "--revision", str(planned["revision"]),
+                            "--request-id", "claim")
+        finish = ("tracker", "finish", task, *project, "--revision", str(claim["revision"]),
+                  "--claim-id", claim["claim_id"], "--result", "Saved the report", "--request-id", "finish")
+
+        foreign = self.invoke("--project-path", str(self.root / "b"), "cleanup", "start")
+        self.invoke(*finish, "--experiment", foreign["experiment"], ok=False)
+        active = self.invoke("tracker", "list", *project, "--view", "in_progress")["items"]
+        self.assertEqual([row["id"] for row in active], [task])
+
+        started = self.invoke("--project-path", str(self.root / "a"), "cleanup", "start")
+        sample = Path(started["scratch_dir"]) / "benchmark.txt"
+        sample.write_text("result")
+        result = self.invoke(*finish, "--experiment", started["experiment"])
+        self.assertEqual(result["experiment"], started["experiment"])
+        self.assertEqual(self.invoke(*finish, "--experiment", started["experiment"]), result)
+        self.invoke(*finish, ok=False)  # A retry cannot silently drop the experiment.
+        report = result["cleanup_report"]
+        self.assertEqual(report["experiment"], started["experiment"])
+        self.assertEqual([Path(row["path"]) for row in report["items"]], [sample])
+        self.assertEqual(sample.read_text(), "result")
+        done = self.invoke("tracker", "list", *project, "--view", "done")["items"]
+        self.assertEqual([row["id"] for row in done], [task])
+
     def test_capture_promote_and_find_the_original_task_after_a_retry(self):
         project = ("--project", "a")
         capture = ("tracker", "capture", "Keep a report", *project, "--source",

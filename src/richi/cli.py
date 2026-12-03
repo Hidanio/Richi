@@ -55,7 +55,7 @@ def run_tracker(conn, args, checked_project=None):
         # Keep its namespace distinct from the local operator.
         chat_id = os.environ.get("RICHI_CHAT_ID")
         params["actor"] = "chat:" + chat_id if chat_id else "human:local"
-    return tracker.command(conn, args.action, params)
+    return tracker.command(conn, args.action, params, experiment=getattr(args, "experiment", None))
 
 
 def run_map(args):

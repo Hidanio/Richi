@@ -47,20 +47,11 @@ def _marker(path):
     return True
 
 
-def _git_path(path, flag):
-    output, _ = git_evidence._git(path, ["rev-parse", flag], maximum=16384)
-    value = output.decode("utf-8").removesuffix("\n")
-    if not value or any(ord(char) < 32 for char in value):
-        raise ValueError("Git returned an invalid repository path")
-    result = Path(value)
-    return (path / result).resolve(strict=True)
-
-
 def _repository(path, worktrees=False):
-    root = _git_path(path, "--show-toplevel")
+    root = git_evidence.git_path(path, "--show-toplevel")
     if root != path:
         raise ValueError("Git marker does not describe this checkout")
-    common = _git_path(root, "--git-common-dir")
+    common = git_evidence.git_path(root, "--git-common-dir")
     result = {"repo_path": str(root), "git_common_dir": str(common)}
     if worktrees:
         output, _ = git_evidence._git(root, ["worktree", "list", "--porcelain", "-z"], maximum=65536)

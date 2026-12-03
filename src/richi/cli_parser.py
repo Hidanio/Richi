@@ -6,6 +6,7 @@ Every command and option carries a help string; cli_help adds the longer
 pages, examples and the grouped overview when help is printed.
 """
 import argparse
+from decimal import Decimal, InvalidOperation
 import os
 from pathlib import Path
 from types import SimpleNamespace
@@ -47,6 +48,57 @@ LAUNCHER_COMMANDS = {
     "chat": "Show or set the workspace bound to an agent chat",
     "config": "Inspect effective settings and choose installed or development code",
 }
+
+
+def gb_to_bytes(value):
+    """Keep the CLI's decimal units exact; a positive threshold is at least one byte."""
+    try:
+        gb = Decimal(value)
+    except InvalidOperation:
+        raise argparse.ArgumentTypeError("Use a nonnegative decimal number of GB") from None
+    if not gb.is_finite() or gb < 0 or gb > Decimal("9223372036.854775807"):
+        raise argparse.ArgumentTypeError("Use a finite nonnegative GB threshold within signed 64-bit byte range")
+    if gb == 0:
+        return 0
+    if gb < Decimal("0.000000001"):
+        return 1
+    numerator, denominator = gb.as_integer_ratio()
+    return (numerator * 1_000_000_000 + denominator - 1) // denominator
+
+
+def add_sanitizer_commands(commands):
+    sanitizer = commands.add_parser("sanitizer", help="Monitor free disk space and registered experiment leftovers")
+    actions = sanitizer.add_subparsers(dest="action", required=True)
+    actions.add_parser("status", help="Show the selected workspace's sanitizer configuration and last check")
+    check = actions.add_parser("check", help="Check free space and registered experiment files now")
+    check.add_argument("--notify", action="store_true", help="Request a local notification when a threshold is reached")
+    configure = actions.add_parser("configure", help="Change the hourly schedule or disk thresholds for this workspace")
+    mode = configure.add_mutually_exclusive_group()
+    mode.add_argument("--enable", dest="enabled", action="store_const", const=True,
+                      help="Enable hourly checks through the local scheduler")
+    mode.add_argument("--disable", dest="enabled", action="store_const", const=False,
+                      help="Disable the hourly checks")
+    configure.add_argument("--min-free-gb", dest="min_free_bytes", type=gb_to_bytes, metavar="N",
+                           help="Minimum free space in decimal GB (default 20, zero disables this threshold)")
+    configure.add_argument("--leftover-gb", dest="leftover_bytes", type=gb_to_bytes, metavar="N",
+                           help="Experiment leftover threshold in decimal GB (default 5, zero disables this threshold)")
+
+
+def add_cleanup_commands(commands):
+    cleanup = commands.add_parser("cleanup", help="Track an experiment's scratch files and review them for removal")
+    actions = cleanup.add_subparsers(dest="action", required=True)
+    actions.add_parser("start", help="Create an experiment and its scratch directory")
+    track = actions.add_parser("track", help="Register one temporary path or linked Git worktree")
+    report = actions.add_parser("report", help="Inspect experiment paths and print a cleanup proposal")
+    apply = actions.add_parser("apply", help="Remove exact paths approved from a current proposal")
+    for action in (track, report, apply):
+        action.add_argument("experiment", metavar="EXPERIMENT", help="Experiment ID returned by cleanup start")
+    track.add_argument("path", metavar="PATH", help="Path to register in this experiment")
+    track.add_argument("--kind", required=True, choices=("temp", "worktree"),
+                       help="Record temporary data or a linked Git worktree")
+    apply.add_argument("--proposal", required=True, metavar="TOKEN", help="Proposal token from cleanup report")
+    apply.add_argument("--path", dest="paths", action="append", required=True, metavar="PATH",
+                       help="Exact path approved for removal from this report (repeat for each selection)")
 
 
 def add_tracker_commands(commands, limit, positive_int):
@@ -93,6 +145,8 @@ def add_tracker_commands(commands, limit, positive_int):
     for action in (finish, release):
         action.add_argument("--claim-id", required=True, metavar="ID", help="Private ID in your successful claim receipt")
     finish.add_argument("--result", required=True, help="Actual outcome to record with completion")
+    finish.add_argument("--experiment", metavar="EXPERIMENT",
+                        help="Include the read-only cleanup report for this experiment before completing the task")
     for action in (capture, add, promote, defer, restore, plan, claim, finish, release, requeue):
         action.add_argument("--project", required=True, help="Registered project ID")
         action.add_argument("--request-id", required=True, metavar="KEY",
@@ -325,6 +379,8 @@ def build_parser(parser_class, *, limit, positive_int, scan_depth, bounded):
     artifact_commands.add_commands(commands, limit, bounded)
     graph.add_commands(commands, limit)
     add_tracker_commands(commands, limit, positive_int)
+    add_cleanup_commands(commands)
+    add_sanitizer_commands(commands)
     from . import tool_catalog
     tool_catalog.add_commands(commands, limit)
     # Words after the first one stay words, so `richi help recall --help`

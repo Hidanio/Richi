@@ -248,7 +248,17 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
 .index-fields input,.index-fields select{width:100%;min-width:0;max-width:none;padding:8px;border:1px solid var(--line);border-radius:7px;background:var(--panel);color:var(--ink);font:inherit;font-size:14px}
 .index-feedback{color:var(--ink);margin:10px 0;overflow-wrap:anywhere}.index-feedback:empty{display:none}
 #indexes-section>a{display:inline-block;margin-top:8px}
-.settings-sections{display:flex;gap:6px;margin:12px 0 20px;flex-wrap:wrap}
+.settings-sections{display:flex;align-items:flex-end;gap:10px 18px;margin:12px 0 20px;flex-wrap:wrap}
+.settings-sections a{display:inline-block}
+.settings-maintenance{border-inline-start:1px solid var(--line);padding-inline-start:12px}
+.settings-maintenance strong{display:block;color:var(--muted);font-size:.85em;margin:0 12px 2px}
+#sanitizer-controls{display:flex;align-items:end;flex-wrap:wrap;gap:10px 16px;border:0;margin:12px 0;padding:0}
+#sanitizer-controls label{display:grid;gap:3px}
+#sanitizer-controls input[type=number]{width:14ch;max-width:100%;padding:7px;border:1px solid var(--line);border-radius:7px;background:var(--panel);color:var(--ink)}
+#sanitizer-results{padding-left:1.3em;overflow-wrap:anywhere}
+#sanitizer-results li{padding:4px 0}
+#sanitizer-handoff{margin-top:12px}
+.map-notifications{position:fixed;z-index:12;right:16px;bottom:16px;max-width:min(440px,calc(100vw - 32px));max-height:70vh;overflow:auto;display:grid;gap:8px}
 .settings-sections a{padding:7px 12px;border-radius:7px;color:var(--muted);text-decoration:none}
 .settings-sections a[aria-current=page]{background:var(--accent-soft);color:var(--accent);font-weight:600}
 .punisher-actions{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin:12px 0}
@@ -257,10 +267,10 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
 #punisher-unit{width:auto}
 .punisher-group{padding:8px 0;border-top:1px solid var(--line);overflow-wrap:anywhere}
 .punisher-group small{display:block;color:var(--muted);margin-top:3px}
-#punisher-prompt{width:100%;margin-top:8px;resize:vertical;color:var(--ink);background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:8px}
-#punisher-notice{position:fixed;z-index:12;right:16px;bottom:16px;max-width:calc(100vw - 32px);padding:12px 15px;border:1px solid var(--line);border-left:3px solid var(--accent);border-radius:10px;background:var(--panel);box-shadow:0 6px 24px #0002}
-#punisher-notice a{color:var(--accent);margin-right:12px}
-#punisher-notice p{margin:0 0 7px}
+#punisher-prompt,#sanitizer-prompt{width:100%;margin-top:8px;resize:vertical;color:var(--ink);background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:8px}
+#punisher-notice,#sanitizer-notice{padding:12px 15px;border:1px solid var(--line);border-left:3px solid var(--accent);border-radius:10px;background:var(--panel);box-shadow:0 6px 24px #0002}
+#punisher-notice a,#sanitizer-notice a{color:var(--accent);margin-right:12px}
+#punisher-notice p,#sanitizer-notice p{margin:0 0 7px}
 </style>
 <style>
 .project-action,.project-group-link{display:inline-flex;align-items:center;min-height:40px;gap:6px;padding:7px 11px;border:1px solid var(--line);border-radius:8px;text-decoration:none;color:var(--accent);background:var(--panel-soft);font-weight:600}.project-action:hover,.project-group-link:hover,.project-action:focus-visible,.project-group-link:focus-visible{background:var(--accent-soft)}
@@ -337,7 +347,11 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
         <h2 id="settings-heading" tabindex="-1">Настройки</h2>
         <nav class="settings-sections" aria-label="Разделы настроек">
           <a id="indexes-link" href="#settings" aria-current="page">Индексы поиска</a>
-          <a id="punisher-link" href="#settings/punisher">Punisher</a>
+          <div class="settings-maintenance" role="group" aria-labelledby="maintenance-label">
+            <strong id="maintenance-label">Обслуживание</strong>
+            <a id="punisher-link" href="#settings/punisher">Punisher — качество памяти</a>
+            <a id="sanitizer-link" href="#settings/sanitizer">Санитайзер — место на диске</a>
+          </div>
         </nav>
         <div id="indexes-section">
         <p>Обычный поиск работает сразу. Дополнительные индексы настраиваются отдельно для каждого workspace.</p>
@@ -397,17 +411,48 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
             <details id="punisher-preview"><summary>Текст промпта</summary><textarea id="punisher-prompt" rows="7" aria-label="Промпт агенту" readonly></textarea></details>
           </div>
         </section>
+        <section id="sanitizer-section" class="tools-panel" aria-labelledby="sanitizer-heading" hidden>
+          <h3 id="sanitizer-heading" tabindex="-1">Санитайзер — место на диске</h3>
+          <p>Локальная проверка следит за свободным местом и файлами экспериментов этого пространства. При достижении порога вы получите уведомление и промпт для разбора с агентом. Проверка не расходует токены и не удаляет файлы.</p>
+          <form id="sanitizer-form">
+            <fieldset id="sanitizer-controls" disabled>
+              <label><span><input id="sanitizer-enabled" type="checkbox"> Фоновая проверка</span></label>
+              <label>Минимум свободного места, ГБ<input id="sanitizer-free" type="number" step="any" min="0" required aria-describedby="sanitizer-units"></label>
+              <label>Порог объёма экспериментов, ГБ<input id="sanitizer-leftover" type="number" step="any" min="0" required aria-describedby="sanitizer-units"></label>
+              <button type="submit">Сохранить</button>
+            </fieldset>
+          </form>
+          <p class="index-detail" id="sanitizer-units">1 ГБ = 1 000 000 000 байт. Ноль отключает соответствующий порог.</p>
+          <button type="button" id="sanitizer-check" disabled>Проверить сейчас</button>
+          <span id="sanitizer-feedback" role="status"></span>
+          <h4>Последняя проверка</h4>
+          <p id="sanitizer-status" role="status">Загружаем состояние…</p>
+          <p id="sanitizer-coverage" class="index-detail"></p>
+          <ul id="sanitizer-results"></ul>
+          <div id="sanitizer-handoff" hidden>
+            <p id="sanitizer-reasons"></p>
+            <div class="punisher-actions"><button type="button" id="sanitizer-copy">Скопировать промпт агенту</button><span id="sanitizer-copied" role="status"></span></div>
+            <details id="sanitizer-preview"><summary>Текст промпта</summary><textarea id="sanitizer-prompt" rows="7" aria-label="Промпт для разбора места на диске" readonly></textarea></details>
+          </div>
+        </section>
       </div>
     </section>
     <aside class="sidebar" id="sidebar" aria-label="Карточка выбранного объекта"><span id="panel-grip" class="panel-grip" role="separator" tabindex="0" aria-label="Ширина карточки" aria-orientation="vertical" aria-controls="sidebar" aria-valuemin="360" aria-valuemax="640" aria-valuenow="480"></span><div class="sidebar-heading"><span id="detail-label">Как читать карту</span><button class="icon" id="close-details" type="button" title="Свернуть карточку" aria-label="Свернуть карточку">×</button></div><div class="detail" id="detail"></div></aside>
   </div>
   <div class="notice"><span id="data-note">Локальная память · только чтение</span><span id="view-hint">Перетаскивайте карту и узлы · колесо — масштаб</span></div>
 </div></div>
+<div class="map-notifications">
 <aside id="punisher-notice" aria-label="Уведомление Punisher" hidden>
   <p id="punisher-notice-text" role="status"></p>
   <a id="punisher-open" href="#settings/punisher">Открыть отчёт</a>
   <button type="button" id="punisher-dismiss" class="small">Скрыть</button>
 </aside>
+<aside id="sanitizer-notice" aria-label="Уведомление Санитайзера" hidden>
+  <p id="sanitizer-notice-text" role="alert"></p>
+  <a id="sanitizer-open" href="#settings/sanitizer">Открыть отчёт Санитайзера</a>
+  <button type="button" id="sanitizer-dismiss" class="small">Скрыть</button>
+</aside>
+</div>
 <dialog class="git-dialog" id="git-dialog" aria-labelledby="git-title" aria-describedby="git-footer">
   <div class="git-heading"><div class="git-heading-main"><div class="git-eyebrow" id="git-repository">Git-источник</div><h2 id="git-title">История кода</h2><div class="git-captured" id="git-captured"></div><div class="git-owner" id="git-owner"></div></div><button type="button" class="icon" id="git-close" aria-label="Закрыть просмотр Git" title="Закрыть · Esc">×</button></div>
   <div class="git-tabs" role="tablist" aria-label="Просмотр Git-источника">
@@ -1043,9 +1088,9 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
     }
     else if(location.hash==='#rules'){if(state.mode!=='rules')setMode('rules',false);}
     else if(location.hash==='#agents'){if(state.mode!=='agents')setMode('agents',false);}
-    else if(['#settings','#settings/punisher'].includes(location.hash)){
+    else if(['#settings','#settings/punisher','#settings/sanitizer'].includes(location.hash)){
       if(state.mode!=='settings')setMode('settings',false);
-      else if($('punisher-section').hidden===inPunisher())showSettingsSection();
+      else if($(settingsSection()+'-section').hidden)showSettingsSection();
     }
     else if(['#map','#encyclopedia',''].includes(location.hash))setMode(location.hash==='#encyclopedia'?'encyclopedia':'map',false);
   }
@@ -1095,6 +1140,7 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
       if(state.mode==='rules')renderRules();
       $('workspace-name').textContent='Workspace: '+name;document.title='Карта знаний · '+name;
       connectPunisher(health);
+      connectSanitizer(health);
     }
     catch(_error){
       $('workspace-name').textContent='Workspace: недоступен';
@@ -1130,7 +1176,7 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
   function endDrag(event){if(!drag||drag.pointerId!==event.pointerId)return;state.suppressClick=drag.moved;const captureTarget=drag.captureTarget;drag=null;svg.classList.remove('panning');if(captureTarget.hasPointerCapture(event.pointerId))captureTarget.releasePointerCapture(event.pointerId);setTimeout(()=>{state.suppressClick=false;},0);}
   svg.addEventListener('pointerup',endDrag);svg.addEventListener('pointercancel',endDrag);
   svg.addEventListener('wheel',event=>{event.preventDefault();const rect=svg.getBoundingClientRect();zoom(Math.exp(-event.deltaY*.0015),event.clientX-rect.left,event.clientY-rect.top);},{passive:false});
-  $('zoom-in').addEventListener('click',()=>zoom(1.25));$('zoom-out').addEventListener('click',()=>zoom(.8));$('fit').addEventListener('click',fitGraph);$('reset').addEventListener('click',()=>resetView());$('refresh').addEventListener('click',()=>inPunisher()?runPunisher('refresh'):state.mode==='settings'?loadIndexes():loadGraph());$('hypotheses').addEventListener('change',loadGraph);$('superseded').addEventListener('change',loadGraph);$('message-action').addEventListener('click',()=>{$('message-action').dataset.action==='retry'?loadGraph():resetView();});
+  $('zoom-in').addEventListener('click',()=>zoom(1.25));$('zoom-out').addEventListener('click',()=>zoom(.8));$('fit').addEventListener('click',fitGraph);$('reset').addEventListener('click',()=>resetView());$('refresh').addEventListener('click',()=>inPunisher()?runPunisher('refresh'):state.mode==='settings'?(settingsSection()==='sanitizer'?loadSanitizer():loadIndexes()):loadGraph());$('hypotheses').addEventListener('change',loadGraph);$('superseded').addEventListener('change',loadGraph);$('message-action').addEventListener('click',()=>{$('message-action').dataset.action==='retry'?loadGraph():resetView();});
   $('project-filter').addEventListener('change',event=>{if(state.mode==='rules'){rulesState.scope=event.target.value;renderRules();}else if(state.mode==='tools'){state.toolFilter=event.target.value;openTool('');}else if(state.mode==='encyclopedia'){state.conceptProject=event.target.value;renderEncyclopedia();}else{event.target.value?focusNode(event.target.value):resetView(false);}});document.querySelectorAll('[data-depth]').forEach(b=>b.addEventListener('click',()=>{state.depth=Number(b.dataset.depth);renderGraph(true);}));
   $('search').addEventListener('input',runSearch);$('search').addEventListener('focus',()=>{if($('search').value&&state.mode!=='tools')runSearch();});$('search').addEventListener('keydown',event=>{if(event.key==='Escape'){hideSearch();return;}if(event.key==='ArrowDown'){event.preventDefault();$('search-results').querySelector('button')?.focus();}if(event.key==='Enter'&&state.mode==='tools'){$('tools-content').querySelector('[data-tool]')?.focus();}if(event.key==='Enter'&&state.mode==='encyclopedia'){$('concepts').querySelector('button')?.focus();}if(event.key==='Enter'&&state.mode==='map'){$('search-results').querySelector('button')?.click();}});$('search-results').addEventListener('keydown',event=>{const buttons=[...$('search-results').querySelectorAll('button')],index=buttons.indexOf(document.activeElement);if(event.key==='ArrowDown'){event.preventDefault();buttons[Math.min(index+1,buttons.length-1)]?.focus();}if(event.key==='ArrowUp'){event.preventDefault();index<=0?$('search').focus():buttons[index-1]?.focus();}if(event.key==='Escape'){hideSearch();$('search').focus();}});document.addEventListener('click',event=>{if(!event.target.closest('.search-wrap'))hideSearch();});
   $('close-details').addEventListener('click',()=>{if(state.mode==='tools'){closeToolRecord();$('tools-content').querySelector('.tool-detail-heading')?.focus({preventScroll:true});return;}state.sidebarOpen=false;$('main').classList.add('sidebar-closed');$('open-details').hidden=false;});$('open-details').addEventListener('click',openSidebar);
@@ -1153,15 +1199,152 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
   };
   let audit=null,auditTimer,mapStoreChanged=false;
   const inPunisher=()=>state.mode==='settings'&&location.hash==='#settings/punisher';
+  function settingsSection(){
+    return location.hash==='#settings/sanitizer'?'sanitizer':inPunisher()?'punisher':'indexes';
+  }
   function showSettingsSection(){
-    const show=inPunisher();
-    $('punisher-section').hidden=!show;
-    $('indexes-section').hidden=show;
-    (show?$('indexes-link'):$('punisher-link')).removeAttribute('aria-current');
-    (show?$('punisher-link'):$('indexes-link')).setAttribute('aria-current','page');
-    if(show)runPunisher('cached');
+    const active=settingsSection();
+    for(const name of ['indexes','punisher','sanitizer']){
+      $(name+'-section').hidden=name!==active;
+      if(name===active)$(name+'-link').setAttribute('aria-current','page');
+      else $(name+'-link').removeAttribute('aria-current');
+    }
+    if(active==='punisher')runPunisher('cached');
+    else if(active==='sanitizer')loadSanitizer();
     else loadIndexes();
   }
+  let sanitizerStore='',sanitizerData=null,sanitizerTimer,sanitizerReading=false,sanitizerSaving=false,sanitizerDirty=false;
+  const sanitizerGB=1000000000;
+  function sanitizerSize(bytes){
+    if(!Number.isFinite(bytes))return 'размер неизвестен';
+    const [unit,scale]=bytes>=sanitizerGB?['ГБ',sanitizerGB]:bytes>=1000000?['МБ',1000000]:bytes>=1000?['КБ',1000]:['Б',1];
+    return (bytes/scale).toLocaleString('ru-RU',{maximumFractionDigits:2})+' '+unit;
+  }
+  function sanitizerReasons(alert){
+    const labels={low_disk:'Свободного места меньше заданного минимума',large_leftovers:'Объём файлов экспериментов достиг заданного порога'};
+    return list(alert?.reasons).map(reason=>labels[reason]||reason).join('. ');
+  }
+  function sanitizerControls(){
+    const disabled=!sanitizerData||!ruleSecret||sanitizerSaving||mapStoreChanged;
+    $('sanitizer-controls').disabled=disabled;
+    $('sanitizer-check').disabled=disabled;
+  }
+  function renderSanitizer(data){
+    sanitizerData=data;
+    if(!sanitizerDirty){
+      $('sanitizer-enabled').checked=data.enabled;
+      $('sanitizer-free').value=data.min_free_bytes/sanitizerGB;
+      $('sanitizer-leftover').value=data.leftover_bytes/sanitizerGB;
+    }
+    sanitizerControls();
+    const last=data.last_check,alert=data.alert;
+    const when=last&&new Date(last.checked_at).toLocaleString('ru-RU');
+    const status=last?when+' · Свободно '+sanitizerSize(last.free_bytes)+' · Файлы экспериментов '+sanitizerSize(last.known_bytes):'В этом пространстве ещё не было проверки.';
+    if($('sanitizer-status').textContent!==status)$('sanitizer-status').textContent=status;
+    const results=$('sanitizer-results');
+    results.replaceChildren();
+    for(const item of list(last?.items)){
+      const size=item.size_complete===false
+        ?(item.bytes_allocated>0?'измерено '+sanitizerSize(item.bytes_allocated)+', частично':'объём не измерен')
+        :sanitizerSize(item.bytes_allocated);
+      const row=make('li'),parts=[size,item.status,item.reason].filter(Boolean);
+      row.append(make('code','',item.path),document.createTextNode(' · '+parts.join(' · ')));
+      results.append(row);
+    }
+    const notes=[];
+    if(last)notes.push('Путей в отчёте: '+last.item_count+'.');
+    if(last&&!alert)notes.push('На момент проверки пороги для учтённых значений не сработали.');
+    if(last?.items_omitted)notes.push('Не показано строк: '+last.items_omitted+'.');
+    if(last?.partial||list(last?.errors).length)notes.push('Часть путей или их объёма осталась неучтённой.');
+    if(list(last?.errors).length)notes.push(last.errors.join(' · '));
+    if(last?.errors_omitted)notes.push('Ещё ошибок: '+last.errors_omitted+'.');
+    if(last)notes.push('Показаны выделенные блоки. Фактически высвобождаемый объём может быть меньше.');
+    if(!ruleSecret)notes.push('Для настройки и ручной проверки откройте карту командой richi map.');
+    $('sanitizer-coverage').textContent=notes.join(' ');
+    const reasons=sanitizerReasons(alert);
+    const delivery=alert?.delivery==='failed'?' Не удалось доставить системное уведомление. '+(alert.delivery_error||''):'';
+    $('sanitizer-handoff').hidden=!alert;
+    $('sanitizer-reasons').textContent=reasons+delivery;
+    if($('sanitizer-prompt').value!==(alert?.prompt||'')){
+      $('sanitizer-prompt').value=alert?.prompt||'';
+      $('sanitizer-copied').textContent='';
+    }
+    let dismissed='';
+    try{dismissed=sessionStorage.getItem('richi.sanitizer.dismissed.'+sanitizerStore);}catch{}
+    const show=data.enabled&&alert&&dismissed!==alert.id;
+    $('sanitizer-notice').hidden=!show;
+    const notice=show?'Санитайзер: '+reasons+'.':'';
+    if($('sanitizer-notice-text').textContent!==notice)$('sanitizer-notice-text').textContent=notice;
+  }
+  function connectSanitizer(health){
+    if(!list(health.capabilities).includes('sanitizer')){
+      $('sanitizer-status').textContent='Для Санитайзера требуется обновить сервер карты.';
+      return;
+    }
+    if(sanitizerStore&&sanitizerStore!==health.maintenance_store_key)return reconnectPunisher();
+    sanitizerStore=health.maintenance_store_key;
+    loadSanitizer();
+  }
+  function scheduleSanitizer(){
+    clearTimeout(sanitizerTimer);
+    if(!document.hidden&&!mapStoreChanged)sanitizerTimer=setTimeout(loadSanitizer,60000);
+  }
+  async function loadSanitizer(){
+    if(!sanitizerStore||sanitizerReading||sanitizerSaving||mapStoreChanged)return;
+    const generation=sanitizerVersion;
+    sanitizerReading=true;
+    try{
+      const data=await readMapData('/api/sanitizer',{'X-Richi-Sanitizer-Store':sanitizerStore});
+      if(!mapStoreChanged&&generation===sanitizerVersion)renderSanitizer(data);
+    }catch(error){
+      if(error.code==='store_changed')return reconnectPunisher();
+      if(generation===sanitizerVersion)$('sanitizer-status').textContent='Не удалось обновить состояние Санитайзера. '+error.message+'. Карта повторит запрос.';
+    }finally{sanitizerReading=false;scheduleSanitizer();}
+  }
+  let sanitizerVersion=0;
+  async function changeSanitizer(action,change){
+    if(!ruleSecret||!sanitizerStore||sanitizerSaving||mapStoreChanged)return;
+    ++sanitizerVersion;
+    sanitizerSaving=true;sanitizerControls();
+    const feedback=$('sanitizer-feedback');
+    feedback.textContent=action==='check'?'Проверяем диск…':'Сохраняем настройки…';
+    try{
+      // The local inventory can take four minutes on large experiment trees.
+      const timeout=action==='check'?300000:CHANGE_TIMEOUT;
+      const data=await sendMapChange('/api/sanitizer/'+action,change,{'X-Richi-Sanitizer-Store':sanitizerStore},timeout);
+      if(mapStoreChanged)return;
+      if(action==='configure')sanitizerDirty=false;
+      renderSanitizer(data);
+      feedback.textContent=action==='check'?'Проверка завершена.':'Настройки сохранены.';
+    }catch(error){
+      if(error.code==='store_changed')return reconnectPunisher();
+      feedback.textContent=editKeyProblem(error)||(error.code==='busy'?'Идёт другая проверка. Повторите позже.':'Запрос не выполнен. '+error.message);
+    }finally{sanitizerSaving=false;sanitizerControls();scheduleSanitizer();}
+  }
+  $('sanitizer-form').addEventListener('input',()=>{sanitizerDirty=true;});
+  $('sanitizer-form').addEventListener('submit',event=>{
+    event.preventDefault();
+    const bytes=id=>Math.round($(id).valueAsNumber*sanitizerGB);
+    const minimum=bytes('sanitizer-free'),leftover=bytes('sanitizer-leftover');
+    if(![minimum,leftover].every(value=>Number.isSafeInteger(value)&&value>=0)){
+      $('sanitizer-feedback').textContent='Укажите допустимое число гигабайт для каждого порога.';return;
+    }
+    changeSanitizer('configure',{enabled:$('sanitizer-enabled').checked,min_free_bytes:minimum,leftover_bytes:leftover});
+  });
+  $('sanitizer-check').addEventListener('click',()=>changeSanitizer('check',{}));
+  $('sanitizer-dismiss').addEventListener('click',()=>{
+    try{sessionStorage.setItem('richi.sanitizer.dismissed.'+sanitizerStore,sanitizerData.alert.id);}catch{}
+    $('sanitizer-notice').hidden=true;
+  });
+  $('sanitizer-copy').addEventListener('click',async()=>{
+    const field=$('sanitizer-prompt');
+    try{await navigator.clipboard.writeText(field.value);$('sanitizer-copied').textContent='Скопировано';}
+    catch{$('sanitizer-preview').open=true;field.focus();field.select();$('sanitizer-copied').textContent='Текст выделен для копирования';}
+  });
+  document.addEventListener('visibilitychange',()=>{
+    if(document.hidden)clearTimeout(sanitizerTimer);
+    else loadSanitizer();
+  });
   function auditPreference(key){
     try{return localStorage.getItem(audit.key+key);}catch{return null;}
   }
@@ -1507,7 +1690,10 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
     const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),25000);
     try{
       const response=await fetch(path,{cache:'no-store',headers,signal:controller.signal});
-      if(!response.ok)throw Object.assign(new Error('HTTP '+response.status),{status:response.status});
+      if(!response.ok){
+        const body=await response.json().catch(()=>null);
+        throw Object.assign(new Error(body?.error||'HTTP '+response.status),{status:response.status,code:body?.code});
+      }
       return await response.json();
     }finally{clearTimeout(timer);}
   }
@@ -1928,14 +2114,14 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
     }catch{if(request===ticketRequest)rulesState.notice='unavailable';}
     finally{
       clearTimeout(timeout);
-      if(request===ticketRequest){if(state.mode==='rules'||rulesState.data)loadRules();if(state.mode==='agents'||agentsState.data)loadAgents();if(state.mode==='settings')loadIndexes();}
+      if(request===ticketRequest){if(state.mode==='rules'||rulesState.data)loadRules();if(state.mode==='agents'||agentsState.data)loadAgents();if(state.mode==='settings'){if(settingsSection()==='indexes')loadIndexes();else if(settingsSection()==='sanitizer'&&sanitizerData)renderSanitizer(sanitizerData);}}
     }
   }
   const sendRuleChange=change=>sendMapChange('/api/rules',change);
-  async function sendMapChange(url,change){
-    const keyVersion=ruleKeyVersion,controller=new AbortController(),timeout=setTimeout(()=>controller.abort(),CHANGE_TIMEOUT);let response,data=null;
+  async function sendMapChange(url,change,extraHeaders={},timeoutMs=CHANGE_TIMEOUT){
+    const keyVersion=ruleKeyVersion,controller=new AbortController(),timeout=setTimeout(()=>controller.abort(),timeoutMs);let response,data=null;
     try{
-      try{response=await fetch(url,{method:'POST',cache:'no-store',headers:{'Content-Type':'application/json',[RULE_HEADER]:ruleSecret},body:JSON.stringify(change),signal:controller.signal});}
+      try{response=await fetch(url,{method:'POST',cache:'no-store',headers:{'Content-Type':'application/json',[RULE_HEADER]:ruleSecret,...extraHeaders},body:JSON.stringify(change),signal:controller.signal});}
       catch(error){if(error.name==='AbortError')throw error;const offline=new Error(error.message);offline.code='offline';throw offline;}
       try{data=await response.json();}catch(error){if(error.name==='AbortError')throw error;data=null;}
     }finally{clearTimeout(timeout);}
@@ -2631,14 +2817,14 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
     setMode('settings');
     $('settings-heading').focus();
   });
-  for(const id of ['indexes-link','punisher-link','punisher-open']){
+  for(const id of ['indexes-link','punisher-link','punisher-open','sanitizer-link','sanitizer-open']){
     $(id).addEventListener('click',event=>{
       if(event.button!==0||event.ctrlKey||event.metaKey||event.shiftKey||event.altKey)return;
       event.preventDefault();
       const hash=event.currentTarget.hash;
       if(location.hash!==hash)history.pushState({fromRichiView:true},'',hash);
       applyToolsLocation();
-      (inPunisher()?$('punisher-heading'):$('settings-heading')).focus();
+      $(settingsSection()==='indexes'?'settings-heading':settingsSection()+'-heading').focus();
     });
   }
   $('settings-back').addEventListener('click',()=>{

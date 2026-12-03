@@ -21,7 +21,7 @@ TEXT_LIMITS = {"text": 2000, "outcome": 8000, "source": 2048, "result": 8000}
 VIEWS = {"todos", "deferred", "promoted", "backlog", "tasks", "all", *tracker_board.STAGES}
 TODO_VIEWS = {"todos": "open", "deferred": "deferred", "promoted": "promoted"}
 PUBLIC_EVENT_FIELDS = {"action", "project", "id", "task_id", "todo_id", "status", "recorded_at",
-                       "board_stage", "owner", "revision", "result", "actor"}
+                       "board_stage", "owner", "revision", "result", "actor", "experiment"}
 
 
 class TrackerConflict(memory.MemoryError):
@@ -155,7 +155,7 @@ def _promote(conn, todo, params):
     return {"id": target, "task_id": target, "todo_id": todo_id, "status": "promoted"}
 
 
-def command(conn, action, params):
+def command(conn, action, params, *, experiment=None):
     """Execute the complete command inside the caller's immediate transaction."""
     board = isinstance(action, str) and action in tracker_board.ACTIONS
     _require_schema(conn, board=board)
@@ -163,6 +163,10 @@ def command(conn, action, params):
         raise memory.MemoryError("Tracker commands require a write transaction")
     values = _params(action, params)
     request_id, project = values["request_id"], values["project"]
+    # CLI finish validates the experiment before this transaction. Retain its identity
+    # in the small tracker receipt; the potentially large live inventory can change on retry.
+    if experiment is not None:
+        values["experiment"] = experiment
     digest = hashlib.sha256(memory.dumps([action, values]).encode("utf-8")).hexdigest()
     saved = conn.execute("SELECT payload_hash, result_json FROM tracker_receipts WHERE request_id = ?",
                          (request_id,)).fetchone()
@@ -208,6 +212,8 @@ def command(conn, action, params):
                          (state, project, todo_id))
             result = {"id": todo_id, "todo_id": todo_id,
                       "status": "unchanged" if todo["state"] == state else state}
+    if experiment is not None:
+        result["experiment"] = experiment
     result.update(action=action, project=project, recorded_at=memory.now())
     changed = result["status"] not in {"unchanged", "already_promoted"}
     conn.execute("""INSERT INTO tracker_receipts
