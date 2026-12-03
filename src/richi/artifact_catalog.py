@@ -303,14 +303,15 @@ def task_history(conn, filters, after, *, tag_budget):
     exact = f"""(SELECT DISTINCT t.version_uid {facts}) u CROSS JOIN artifact_versions v
                 ON unlikely(v.version_uid=u.version_uid)"""
     eligible = "v.closed=1 AND v.version>:lower"
-    exact_sql = f"SELECT v.version FROM {exact} WHERE {eligible} ORDER BY v.version"
+    exact_sql = f"SELECT v.version_uid FROM {exact} WHERE {eligible} ORDER BY v.version"
     membership = f" AND EXISTS (SELECT 1 {facts} AND t.version_uid=v.version_uid)"
-    window_sql = f"""SELECT v.version FROM artifact_versions v WHERE {eligible}
+    window_sql = f"""SELECT v.version_uid FROM artifact_versions v WHERE {eligible}
                      AND unlikely(v.entity_id=:card) AND v.version<=:upper {membership} ORDER BY v.version"""
     # Sort only immutable version keys. Long shared tags and per-version roles
-    # are projected lazily for the rows the page actually consumes.
+    # are projected lazily for the rows the page actually consumes. The UID
+    # is unique even when the last ANALYZE saw a single version.
     detail = catalog_query(filters, "artifact_versions v" + VERSION_METADATA,
-                           "v.entity_id=:card AND v.version=:number", "v.version")
+                           "likelihood(v.version_uid=:uid,0.0001)", "v.version")
     entity_after = after["entity_id"] if after else ""
     for card in task_cards(conn, filters, entity_after, inclusive=True):
         params = dict(filters, card=card, tag_budget=tag_budget)
@@ -325,8 +326,8 @@ def task_history(conn, filters, after, *, tag_budget):
             upper = min(last_version, lower + width)
             params.update(lower=lower, upper=upper, width=upper - lower)
             sparse = conn.execute(f"SELECT 1 {facts} LIMIT 1 OFFSET :width", params).fetchone() is None
-            for number, in conn.execute(exact_sql if sparse else window_sql, params):
-                yield from conn.execute(detail, dict(params, number=number))
+            for uid, in conn.execute(exact_sql if sparse else window_sql, params):
+                yield from conn.execute(detail, dict(params, uid=uid))
             if sparse:
                 break
             lower = upper
