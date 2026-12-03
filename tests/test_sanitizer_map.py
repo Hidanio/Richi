@@ -112,7 +112,7 @@ class SanitizerBrowserTests(unittest.TestCase):
                      + html[html.index("  let sanitizerStore="):html.index("  function auditPreference(key){")])
         script = """
 const assert=require('node:assert/strict');
-const history={state:null};const elems=new Map(),storage=new Map(),calls=[],CHANGE_TIMEOUT=25000;
+const history={state:null,replaceState(_,title,url){location.href=url.href;location.search=url.search;}};const elems=new Map(),storage=new Map(),calls=[],CHANGE_TIMEOUT=25000;
 function make(tag,cls,text=''){return {textContent:text,hidden:false,children:[],listeners:{},
   querySelectorAll(){return []},addEventListener(name,fn){this.listeners[name]=fn},setAttribute(){},removeAttribute(){},focus(){},select(){},
   append(...children){this.children.push(...children)},replaceChildren(){this.children=[]}}}
@@ -121,7 +121,7 @@ const document=make('document');document.createTextNode=text=>text;
 const sessionStorage={getItem:k=>storage.get(k),setItem:(k,v)=>storage.set(k,v)};
 const clip={writeText:async prompt=>{calls.push(prompt)}};
 Object.defineProperty(globalThis,'navigator',{value:{clipboard:clip},configurable:true});
-const list=v=>Array.isArray(v)?v:[],location={hash:'#settings/sanitizer'};
+const list=v=>Array.isArray(v)?v:[],location={hash:'#settings/sanitizer',href:'http://localhost/#settings/sanitizer',search:''};
 const state={mapStore:['-w','demo']},shellQuote=String;
 const setTimeout=()=>1,clearTimeout=()=>{},editKeyProblem=()=>'',inPunisher=()=>location.hash==='#settings/punisher';
 const RULE_HEADER='X-Richi-Map-Secret';let ruleSecret='synthetic-key',ruleKeyVersion=1,mapStoreChanged=false;
@@ -199,9 +199,13 @@ function runPunisher(){calls.push('punisher')}function loadIndexes(){calls.push(
   $('disk-next').listeners.click();assert.equal($('disk-range').textContent,'6–10 из 12');
   $('disk-next').listeners.click();assert.equal($('disk-range').textContent,'11–12 из 12');
   assert.equal($('disk-next').disabled,true);
+  assert.match(location.search,/disk_page=3/);
+  renderSanitizer({...data,disk_scan:{...diskScan,items:many,checked_at:'reopened'}});
+  assert.equal($('disk-range').textContent,'11–12 из 12');
   $('disk-filter-keep').listeners.click();assert.equal($('disk-range').textContent,'0 путей');
   assert.equal($('disk-prev').disabled,true);
   assert.match($('disk-action-help').textContent,/потерять|признаки текущей работы/);
+  $('disk-filter-candidate').listeners.click();
   const target={...diskScan.items[0],directory_id:[1,2],can_delete:true};
   const scan={...diskScan,items:[target],checked_at:'one-click'};
   renderSanitizer({...data,disk_scan:scan});

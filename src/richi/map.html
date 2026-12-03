@@ -1620,11 +1620,16 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
     $('disk-range').textContent=items.length?(start+1)+'–'+limit+' из '+items.length:'0 путей';
     $('disk-prev').disabled=diskPage===0;$('disk-next').disabled=diskPage+1>=pages;
   }
-  for(const key of Object.keys(diskGroups))$('disk-filter-'+key).addEventListener('click',()=>{
-    diskGroup=key;diskPage=0;renderDiskPage();
-  });
-  $('disk-prev').addEventListener('click',()=>{diskPage--;renderDiskPage();});
-  $('disk-next').addEventListener('click',()=>{diskPage++;renderDiskPage();});
+  function openDiskPage(group,page){
+    diskGroup=group;diskPage=page;renderDiskPage();
+    const url=new URL(location.href);
+    url.searchParams.set('disk_group',diskGroup);
+    if(diskPage)url.searchParams.set('disk_page',String(diskPage+1));else url.searchParams.delete('disk_page');
+    history.replaceState(history.state,'',url);
+  }
+  for(const key of Object.keys(diskGroups))$('disk-filter-'+key).addEventListener('click',()=>openDiskPage(key,0));
+  $('disk-prev').addEventListener('click',()=>openDiskPage(diskGroup,diskPage-1));
+  $('disk-next').addEventListener('click',()=>openDiskPage(diskGroup,diskPage+1));
   $('disk-bulk').addEventListener('toggle',()=>{if(sanitizerData?.disk_scan)renderDiskPage();});
   async function removeDiskItem(item,button,feedback){
     if(!canChangeSanitizer()||sanitizerSaving)return;
@@ -1664,7 +1669,12 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
     const rows=availableDiskRows(scan);
     if(displayedDiskScan!==(scan?.checked_at||null)){
       diskSelection.clear();diskPage=0;
-      diskGroup=Object.keys(diskGroups).find(key=>rows.some(row=>row.recommendation===key))||'candidate';
+      const query=new URLSearchParams(location.search),requested=query.get('disk_group');
+      if(Object.keys(diskGroups).includes(requested)){
+        diskGroup=requested;
+        const page=Number(query.get('disk_page'));
+        diskPage=Number.isSafeInteger(page)&&page>0?page-1:0;
+      }else diskGroup=Object.keys(diskGroups).find(key=>rows.some(row=>row.recommendation===key))||'candidate';
     }else{
       const paths=new Set(rows.map(item=>item.path));
       for(const path of diskSelection)if(!paths.has(path))diskSelection.delete(path);
