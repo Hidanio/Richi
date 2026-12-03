@@ -500,6 +500,26 @@ def _retain_tracker_context(conn, old, record):
             raise MemoryError("A tracker item must retain its original source: " + item["source_ref"])
 
 
+def _event_revision(conn, event):
+    """Find the immutable source spellings accepted by this delivery."""
+    row = conn.execute("""SELECT after_json FROM entry_history WHERE event_id=?
+        UNION ALL SELECT after_json FROM entry_history WHERE entry_id=? AND id=(
+            SELECT value FROM metadata WHERE key=?) LIMIT 1""",
+        (event["event_id"], event["entry_id"], "entry_event_revision:" + event["event_id"])).fetchone()
+    if row:
+        return json.loads(row[0])
+    # Older unchanged deliveries only have a hash. The matching revision still
+    # belongs to this entry, even after later edits replaced all its sources.
+    for row in conn.execute("SELECT after_json FROM entry_history WHERE entry_id=? ORDER BY id DESC",
+                            (event["entry_id"],)):
+        saved = json.loads(row[0])
+        saved.pop("created_at", None)
+        saved.pop("updated_at", None)
+        if payload_digest(saved) == event["payload_hash"]:
+            return saved
+    return None
+
+
 def entry_put(conn, obj, settings=None, *, checked_project=None):
     allowed = set(ENTRY_FIELDS) - {"created_at", "updated_at"} | {"project_ids", "event_id", "expected_updated_at", "decision_card"}
     fields(obj, allowed)
@@ -524,7 +544,7 @@ def entry_put(conn, obj, settings=None, *, checked_project=None):
         raise MemoryError("Confirmed facts and decisions require at least one source")
     event_id = identifier(obj["event_id"], "event_id") if "event_id" in obj else None
     expected_updated_at = timestamp(obj.get("expected_updated_at"), "expected_updated_at")
-    from .artifacts import short_source, validate_sources
+    from .artifacts import artifact_source, validate_sources
 
     if event_id:
         event = conn.execute("SELECT * FROM entry_events WHERE 1=1 AND event_id = ?", (event_id,)).fetchone()
@@ -532,9 +552,8 @@ def entry_put(conn, obj, settings=None, *, checked_project=None):
             # Older events can contain opaque ra: references. Replay their original payload as it was written.
             digest = payload_digest(record)
             if event["entry_id"] == record["id"] and event["payload_hash"] != digest:
-                aliases = [source for source in record["sources"] if short_source(source)]
-                if aliases:
-                    validate_sources(conn, aliases, entry_record(conn, record["id"]), settings,
+                if any(artifact_source(source) for source in record["sources"]):
+                    validate_sources(conn, record["sources"], _event_revision(conn, event), settings,
                                      checked_project=checked_project)
                     digest = payload_digest(record)
             if event["entry_id"] != record["id"] or event["payload_hash"] != digest:
@@ -580,6 +599,9 @@ def entry_put(conn, obj, settings=None, *, checked_project=None):
     if event_id:
         conn.execute("INSERT INTO entry_events(event_id, entry_id, payload_hash) VALUES (?, ?, ?)",
                      (event_id, record["id"], digest))
+        if status == "unchanged" and any(artifact_source(source) for source in record["sources"]):
+            conn.execute("""INSERT INTO metadata(key,value) SELECT ?,id FROM entry_history
+                WHERE entry_id=? ORDER BY id DESC LIMIT 1""", ("entry_event_revision:" + event_id, record["id"]))
     return {"id": record["id"], "status": status}
 
 

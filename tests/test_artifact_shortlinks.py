@@ -59,6 +59,25 @@ class ArtifactShortLinkTests(unittest.TestCase):
         self.art("export", short, destination)
         self.assertEqual(destination.read_text(), "before")
 
+    def test_binary_preview_keeps_short_link_in_export_command(self):
+        directory = self.store.source
+        for i in range(4):
+            directory = directory / ("ж" * 100 + str(i))
+            directory.mkdir()
+        binary = directory / "run.bin"
+        binary.write_bytes(b"\0\xff")
+        version = self.store.publish()
+        uri = next(file["uri"] for file in version["files"] if file["path"].endswith("run.bin"))
+        self.assertGreater(len(uri), 2000)
+        link = self.shorten(uri)
+        preview = self.art("cat", link, "--max-chars", 2000)
+        self.assertTrue(preview["binary"])
+        command = preview["read_more"]["args"]
+        self.assertEqual(command, ["artifact", "export", link, "NEW_PATH"])
+        dest = self.store.root / "download.bin"
+        self.store.run_cli(*command[:-1], dest)
+        self.assertEqual(dest.read_bytes(), binary.read_bytes())
+
     def test_visibility_independent_of_link_creation(self):
         version = self.store.publish()
         uri = version["files"][0]["uri"]

@@ -1,6 +1,8 @@
 """Short artifact references in evidence and historical memory events."""
 
+from contextlib import closing
 import json
+import sqlite3
 import unittest
 from unittest.mock import patch
 
@@ -52,6 +54,74 @@ class ArtifactShortLinkSources(unittest.TestCase):
         self.store.sqlwrite("entity", dict(card, title="Bench run"))
         saved = self.store.run_cli("entity", "get", "artifact:bench")
         self.assertEqual((saved["title"], saved["sources"][0]["reference"]), ("Bench run", full))
+
+    def test_mixed_historical_event_replays_after_sources_are_replaced(self):
+        opaque = dict(type="external", reference="ra:" + "Q" * 16)
+        full = dict(type="artifact", reference=self.version["version_uri"])
+        short = dict(full, reference=self.shorten(full["reference"]))
+        for event_id, status in (("noop", "unchanged"), ("legacy-noop", "unchanged"), ("edit", "updated")):
+            note = dict(id=event_id, kind="note", title="Run", summary="Compare")
+            with patch("richi.artifacts.validate_sources"):
+                old = [opaque, full] if status == "unchanged" else [opaque]
+                self.store.sqlwrite("entry", dict(note, sources=old))
+            event = dict(note, event_id=event_id, sources=[opaque, short])
+            self.assertEqual(self.store.sqlwrite("entry", event)["results"][0]["status"], status)
+            if event_id == "legacy-noop":
+                # The previous runtime recorded the hash of unchanged deliveries without a revision pointer.
+                with closing(sqlite3.connect(self.store.db)) as db, db:
+                    db.execute("DELETE FROM metadata WHERE key=?", ("entry_event_revision:" + event_id,))
+            self.store.sqlwrite("entry", dict(note, title="Later", sources=[]))
+            latest = self.store.run_cli("entry", "get", event_id, "--history")
+            if status == "unchanged":
+                self.assertFalse(any(row["event_id"] == event_id for row in latest["history"]))
+            for retry in (event, dict(event, sources=[opaque, full])):
+                self.assertEqual(self.store.sqlwrite("entry", retry)["results"][0]["status"], "replayed")
+            with self.assertRaisesRegex(memory.MemoryError, "different payload"):
+                self.store.sqlwrite("entry", dict(event, title="Different"))
+            self.assertEqual(self.store.run_cli("entry", "get", event_id, "--history"), latest)
+
+    def test_equivalent_percent_escapes_in_new_and_historical_sources(self):
+        path = self.store.root / "данные.txt"
+        path.write_text("measured")
+        version = self.store.art("put", path, "--id", "sample-file", "--type", "report", "--title", "Report",
+                                 "--project", "search", "--base", "0", "--request-id", "unicode")
+        file = version["files"][0]
+        full = dict(type="artifact", reference=file["uri"], sha256=file["sha256"])
+        lower = dict(full, reference=file["uri"].replace("%D0", "%d0"))
+        self.assertNotEqual(lower, full)
+        short = dict(full, reference=self.shorten(lower["reference"]))
+        for family, fields in (
+            ("entry", dict(kind="note", title="Run", summary="Results")),
+            ("entity", dict(kind="document", title="Run", summary="Results")),
+            ("edge", dict(kind="compares", from_ref="project:search", to_ref="project:other")),
+        ):
+            for first in ("lower", "short", "legacy"):
+                with self.subTest(family=family, first=first):
+                    payload = dict(fields, id=family + "-" + first)
+                    if family == "entry":
+                        payload["event_id"] = payload["id"]
+                    if first == "legacy":
+                        with patch("richi.artifacts.validate_sources"):
+                            self.store.sqlwrite(family, dict(payload, sources=[lower]))
+                    else:
+                        self.store.sqlwrite(family, dict(payload, sources=[short if first == "short" else lower]))
+                    saved = self.store.run_cli(family, "get", payload["id"], "--history")
+                    self.assertEqual(saved["sources"], [lower if first == "legacy" else full])
+                    for form in (short, full, lower):
+                        result = self.store.sqlwrite(family, dict(payload, sources=[form]))
+                        self.assertEqual(result["results"][0]["status"], "replayed" if family == "entry" else "unchanged")
+                    self.assertEqual(self.store.run_cli(family, "get", payload["id"], "--history"), saved)
+
+        # A previous release could store two spellings of the same citation side by side.
+        pair = dict(id="old-pair", kind="note", title="Run", summary="Compare", event_id="old-pair")
+        with patch("richi.artifacts.validate_sources"):
+            self.store.sqlwrite("entry", dict(pair, sources=[lower, full]))
+        for form in (short, full, lower):
+            self.assertEqual(self.store.sqlwrite("entry", dict(pair, sources=[form, form]))["results"][0]["status"],
+                             "replayed")
+        saved = self.store.run_cli("entry", "get", pair["id"], "--history")
+        self.assertEqual(saved["sources"], [lower, full])
+        self.assertEqual(len(saved["history"]), 1)
 
     def test_type_file_hash_and_workspace_are_checked(self):
         file = self.version["files"][0]

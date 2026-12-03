@@ -642,39 +642,60 @@ def short_source(source):
     return artifact_shortlinks.is_short(uri) and (source.get("type") == "artifact" or artifact_shortlinks.is_token(uri))
 
 
-def validate_sources(conn, sources, old, settings=None, *, checked_project=None):
-    """Unchanged historical source payloads retain their original interpretation."""
-    for source in sources:
-        uri = source["reference"]
-        short = short_source(source)
-        if not short and not uri.startswith("richi://artifact/"):
-            continue
-        if old and source in old["sources"]:
-            continue
-        if conn.execute("PRAGMA user_version").fetchone()[0] < 6:
-            raise ArtifactError("migration_required", "Adding an artifact source requires schema 6; run richi migrate")
-        if settings:
-            from .artifact_workspace import registration
+def artifact_source(source):
+    return source["reference"].startswith("richi://artifact/") or short_source(source)
 
-            registration(settings, conn)
-        if short:
-            uri = artifact_shortlinks.expand(conn, uri, project=checked_project)
-        entity, uid, path = objects.parse(uri, metadata(conn, "artifact_store_uuid"))
-        if source.get("type") != "artifact":
-            raise ArtifactError("invalid_reference", "Expected source type artifact")
-        if path is None:
-            exists = conn.execute(
-                "SELECT 1 FROM artifact_versions WHERE entity_id=? AND version_uid=? AND closed=1",
-                (entity, uid),
-            ).fetchone()
-            if not exists or "sha256" in source:
-                raise ArtifactError("invalid_reference", "Expected an existing version without a file hash")
+
+def _validated_source_uri(conn, source, settings, checked_project):
+    uri = source["reference"]
+    if conn.execute("PRAGMA user_version").fetchone()[0] < 6:
+        raise ArtifactError("migration_required", "Adding an artifact source requires schema 6; run richi migrate")
+    if settings:
+        from .artifact_workspace import registration
+
+        registration(settings, conn)
+    if short_source(source):
+        uri = artifact_shortlinks.expand(conn, uri, project=checked_project)
+    store = metadata(conn, "artifact_store_uuid")
+    entity, uid, path = objects.parse(uri, store)
+    if source.get("type") != "artifact":
+        raise ArtifactError("invalid_reference", "Expected source type artifact")
+    if path is None:
+        exists = conn.execute(
+            "SELECT 1 FROM artifact_versions WHERE entity_id=? AND version_uid=? AND closed=1",
+            (entity, uid),
+        ).fetchone()
+        if not exists or "sha256" in source:
+            raise ArtifactError("invalid_reference", "Expected an existing version without a file hash")
+    else:
+        row = conn.execute(
+            "SELECT sha256 FROM artifact_files WHERE entity_id=? AND version_uid=? AND path=?",
+            (entity, uid, path),
+        ).fetchone()
+        if not row or source.get("sha256") != row[0]:
+            raise ArtifactError("invalid_reference", "File source needs its matching catalog SHA-256")
+    return objects.address(store, entity, uid, path)
+
+
+def validate_sources(conn, sources, old, settings=None, *, checked_project=None):
+    """New citations use canonical addresses. Older receipts keep their accepted spelling."""
+    previous = old["sources"] if old else []
+    for index, source in enumerate(sources):
+        if not artifact_source(source):
+            continue
+        if source in previous:
+            uri = source["reference"]
+            if source.get("type") != "artifact" or not uri.startswith("richi://artifact/") or "%" not in uri:
+                continue  # Historical opaque references retain their original meaning.
+            canonical = objects.uppercase_escapes(uri)
         else:
-            row = conn.execute(
-                "SELECT sha256 FROM artifact_files WHERE entity_id=? AND version_uid=? AND path=?",
-                (entity, uid, path),
-            ).fetchone()
-            if not row or source.get("sha256") != row[0]:
-                raise ArtifactError("invalid_reference", "File source needs its matching catalog SHA-256")
-        if short:
-            source["reference"] = uri
+            canonical = _validated_source_uri(conn, source, settings, checked_project)
+        if "%" in canonical:
+            # Earlier receipts and tracker anchors can use lowercase percent escapes.
+            # Preserve the spelling at this position when equivalent citations occur twice.
+            for prior in previous[index:index + 1] + previous:
+                ref = prior["reference"]
+                if prior.get("type") == "artifact" and objects.uppercase_escapes(ref) == canonical:
+                    canonical = ref
+                    break
+        source["reference"] = canonical

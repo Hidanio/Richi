@@ -11,7 +11,6 @@ from pathlib import Path
 import re
 import stat
 import sys
-import tempfile
 import unicodedata
 import uuid
 from urllib.parse import quote, unquote_to_bytes
@@ -67,6 +66,10 @@ def address(store, entity, uid, path=None):
     return root if path is None else root + "/" + quote(relative(path), safe="/")
 
 
+def uppercase_escapes(uri):
+    return re.sub(r"%[a-fA-F0-9]{2}", lambda m: m.group().upper(), uri)
+
+
 def parse(uri, store):
     prefix = "richi://artifact/"
     parts = uri[len(prefix) :].split("/")
@@ -89,7 +92,7 @@ def parse(uri, store):
                 name = unquote_to_bytes(part).decode("utf-8")
             except UnicodeError as exc:
                 raise ArtifactError("invalid_path", "Invalid UTF-8 in URI") from exc
-            canonical = re.sub(r"%[a-fA-F0-9]{2}", lambda m: m.group().upper(), part)
+            canonical = uppercase_escapes(part)
             if "/" in name or quote(name, safe="") != canonical:
                 raise ArtifactError("invalid_path", "Noncanonical URI segment")
             decoded.append(name)
@@ -237,12 +240,13 @@ def regular(path):
             os.close(fd)
 
 
-def storage_candidate(path, size, *, directory=None):
-    """Choose one representation in a private staging directory before atomic installation."""
+def storage_candidate(path, size, *, candidate=None):
+    """Stage an encoded copy only if it meets both savings thresholds."""
     if bz2 is None or not MIN_COMPRESS_BYTES <= size <= MAX_FILE:
         return path
     limit = size - max(64, (size + 49) // 50)
-    candidate = (directory or path.parent) / (path.name + ".bz2")
+    if candidate is None:
+        candidate = path.with_name(path.name + ".bz2")
     encoder = bz2.BZ2Compressor(9)
     with regular(path) as source, candidate.open("xb") as out:
         os.fchmod(out.fileno(), 0o600)
@@ -335,7 +339,7 @@ def _verified(path, sha, size, sink, preview, *, allow_compression):
     return stored
 
 
-def _raw_candidate(target, sha, size, directory):
+def _raw_candidate(target, sha, size, candidate):
     """Return a raw candidate, stored length and logical length. Orphans have no recorded size."""
     with regular(target) as source:
         stored = os.fstat(source.fileno()).st_size
@@ -352,7 +356,6 @@ def _raw_candidate(target, sha, size, directory):
         limit = MAX_FILE if size is None else size
         if not stored < limit <= MAX_FILE:
             raise ArtifactError("integrity_error", "Object has an unexpected stored length: " + sha)
-        candidate = directory / sha
         with candidate.open("xb") as out:
             os.fchmod(out.fileno(), 0o600)
             for block in _decoded_blocks(source, limit, sha):
@@ -365,42 +368,52 @@ def _raw_candidate(target, sha, size, directory):
         return candidate, stored, logical
 
 
+@contextlib.contextmanager
+def _repack_staging(root, data_dir):
+    """Only the exclusive inventory lock holder owns this one scratch file."""
+    tmp = root / "tmp"
+    scratch = tmp / ".repack-candidate"
+    with directory_fd(tmp, create=True, creation_base=data_dir) as parent:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(scratch.name, dir_fd=parent)
+        try:
+            yield parent, scratch
+        finally:
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(scratch.name, dir_fd=parent)
+
+
 def repack(root, data_dir, rows, *, raw):
     """Rewrite one verified object at a time under the inventory lock."""
-    tmp = root / "tmp"
-    with directory_fd(tmp, create=True, creation_base=data_dir):
-        pass
     result = dict(status="ok", checked=0, rewritten=0, before_bytes=0, after_bytes=0,
                   orphans_checked=0, orphans_rewritten=0)
-    with tempfile.TemporaryDirectory(dir=tmp) as staging:
-        directory = Path(staging)
-        with directory_fd(directory) as staged:
-            for sha, size in rows:
-                target = blob_path(root, sha)
-                try:
-                    if raw:
-                        candidate, before, logical = _raw_candidate(target, sha, size, directory)
-                    else:
-                        before = verified(target, sha, size)
-                        logical = size
-                        candidate = storage_candidate(target, size, directory=directory) if before == size else target
-                except FileNotFoundError as exc:
-                    raise ArtifactError("integrity_error", "Missing object: " + sha) from exc
-                after = before
-                with directory_fd(target.parent) as parent:
-                    if candidate != target:
-                        after = verified(candidate, sha, logical)
-                        os.replace(candidate.name, sha, src_dir_fd=staged, dst_dir_fd=parent)
-                        result["rewritten"] += 1
-                        if size is None:
-                            result["orphans_rewritten"] += 1
-                    # A retry can see a replacement whose directory sync failed.
-                    os.fsync(parent)
-                result["checked"] += 1
-                if size is None:
-                    result["orphans_checked"] += 1
-                result["before_bytes"] += before
-                result["after_bytes"] += after
+    with _repack_staging(root, data_dir) as (staged, scratch):
+        for sha, size in rows:
+            target = blob_path(root, sha)
+            try:
+                if raw:
+                    candidate, before, logical = _raw_candidate(target, sha, size, scratch)
+                else:
+                    before = verified(target, sha, size)
+                    logical = size
+                    candidate = storage_candidate(target, size, candidate=scratch) if before == size else target
+            except FileNotFoundError as exc:
+                raise ArtifactError("integrity_error", "Missing object: " + sha) from exc
+            after = before
+            with directory_fd(target.parent) as parent:
+                if candidate != target:
+                    after = verified(candidate, sha, logical)
+                    os.replace(candidate.name, sha, src_dir_fd=staged, dst_dir_fd=parent)
+                    result["rewritten"] += 1
+                    if size is None:
+                        result["orphans_rewritten"] += 1
+                # A retry can see a replacement whose directory sync failed.
+                os.fsync(parent)
+            result["checked"] += 1
+            if size is None:
+                result["orphans_checked"] += 1
+            result["before_bytes"] += before
+            result["after_bytes"] += after
     return result
 
 

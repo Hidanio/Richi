@@ -184,7 +184,8 @@ def cat(catalog, args, version, file):
     preview = read_published(catalog, file, preview=args.max_bytes)
     result = dict(status="ok", binary=preview is None, size_bytes=file["size_bytes"], sha256=file["sha256"])
     if preview is None:
-        result["read_more"] = {"args": ["artifact", "export", catalog.uri(version, file["path"]), "NEW_PATH"]}
+        uri = args.uri if artifact_shortlinks.is_short(args.uri) else catalog.uri(version, file["path"])
+        result["read_more"] = {"args": ["artifact", "export", uri, "NEW_PATH"]}
         return catalog.bounded(result, args)
 
     def prefix(n):

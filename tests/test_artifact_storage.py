@@ -261,6 +261,80 @@ class ArtifactTests(unittest.TestCase):
         self.assertEqual(target.read_bytes(), body)
 
     @unittest.skipUnless(artifact_objects.bz2, "requires Python bz2")
+    def test_compression_requires_both_savings_thresholds(self):
+        # Fixed bzip2 savings on each side of the byte minimum and rounded percentage.
+        cases = ((2048, 438, 48, False), (2048, 451, 64, True), (8192, 565, 69, False),
+                 (3201, 549, 64, False), (3201, 558, 65, True))
+        for size, padding, savings, compress in cases:
+            with self.subTest(size=size, savings=savings):
+                body = random.Random(53).randbytes(size)[:size - padding] + bytes(padding)
+                self.assertEqual(size - len(artifact_objects.bz2.compress(body)), savings)
+                path = self.root / ("input-" + str(size) + "-" + str(savings))
+                path.write_bytes(body)
+                version = self.art("put", path, "--id", path.name, "--type", "benchmark", "--title", "Trial",
+                                   "--project", "search", "--base", "0", "--request-id", path.name)
+                uri = version["files"][0]["uri"]
+                result = self.art("verify", uri)
+                self.assertEqual(result["compressed_objects"], int(compress))
+                self.assertEqual(result["stored_bytes"], size - savings if compress else size)
+
+    @unittest.skipUnless(artifact_objects.bz2, "requires Python bz2")
+    def test_crashed_repack_reclaims_only_its_candidate_before_retry(self):
+        import subprocess
+        import sys
+
+        body = b"run42\n" * 20000
+        self.metrics.write_bytes(body)
+        version = self.publish()
+        file = version["files"][0]
+        root = artifact_workspace.store_root(next(iter(artifact_workspace.registry().values())))
+        tmp = root / "tmp"
+        foreign = tmp / "unfinished-publication"
+        foreign.mkdir()
+        (foreign / "0").write_bytes(b"sole copy from stdin")
+        blob = artifact_objects.blob_path(root, file["sha256"])
+        stop = """
+import os, sys
+from unittest.mock import patch
+from richi import memory
+with patch.object(os, 'replace', side_effect=lambda *a, **k: os._exit(72)):
+    sys.exit(memory.main(sys.argv[1:]))
+"""
+        for options in (("--raw",), ()):
+            before = blob.read_bytes()
+            def crash_before_replace():
+                process = subprocess.run([sys.executable, "-c", stop, "--db", str(self.db), "artifact", "repack",
+                                          *options], capture_output=True, timeout=30)
+                self.assertEqual(process.returncode, 72, process.stderr)
+            for _ in range(2):
+                crash_before_replace()
+                staged = [p for p in tmp.rglob("*") if p.is_file() and p.parent != foreign]
+                self.assertEqual(len(staged), 1)
+                self.assertGreater(staged[0].stat().st_size, 0)
+                self.assertEqual(blob.read_bytes(), before)
+            blob.write_bytes(b"damaged")
+            self.assertCode("integrity_error", self.art, "repack", *options)
+            self.assertEqual(blob.read_bytes(), b"damaged")
+            blob.write_bytes(before)
+            crash_before_replace()
+            open_path = Path.open
+
+            def space_for_one(path, mode="r", *args, **kwargs):
+                if mode == "xb" and tmp in path.parents:
+                    if any(p.is_file() and p.parent != foreign for p in tmp.rglob("*")):
+                        raise OSError(errno.ENOSPC, "Space for one repack candidate")
+                return open_path(path, mode, *args, **kwargs)
+
+            with patch.object(Path, "open", space_for_one):
+                self.assertEqual(self.art("repack", *options)["rewritten"], 1)
+            self.assertEqual(self.art("repack", *options)["rewritten"], 0)
+            self.assertEqual(list(tmp.iterdir()), [foreign])
+            self.assertEqual((foreign / "0").read_bytes(), b"sole copy from stdin")
+            dest = self.root / ("unpacked" if options else "recompressed")
+            self.art("export", file["uri"], dest)
+            self.assertEqual(dest.read_bytes(), body)
+
+    @unittest.skipUnless(artifact_objects.bz2, "requires Python bz2")
     def test_repack_retry_and_raw_downgrade_preserve_open_reader_and_version(self):
         body = bytes(range(256)) * 300
         self.metrics.write_bytes(body)
