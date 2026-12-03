@@ -722,6 +722,20 @@ def compatible_health(health, database, runtime=None, config_file=None):
             and health.get("config_file") == (str(config_file) if config_file is not None else None))
 
 
+def map_view_query(query):
+    """Recognize the read-only navigation parameters emitted by the map."""
+    if not query:
+        return True
+    patterns = {"section": r"files|tasks|growth|scope", "task_files": r"[1-9][0-9]{0,17}",
+                "disk_group": r"candidate|review|keep", "disk_page": r"[1-9][0-9]{0,2}"}
+    try:
+        fields = parse_qs(query, keep_blank_values=True, strict_parsing=True, max_num_fields=len(patterns))
+    except ValueError:
+        return False
+    return all(key in patterns and len(values) == 1 and re.fullmatch(patterns[key], values[0])
+               for key, values in fields.items())
+
+
 def handler_for(database, config_file=None, runtime=None, config_required=False, workspace=None,
                 capabilities=None, store=None, *, settings=None):
     database = Path(database).expanduser().resolve()
@@ -1041,7 +1055,7 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
                 if url.query:
                     return self.send_data(400, {"error": "Неизвестный параметр уведомлений", "code": "invalid_request"})
                 return self.notification_snapshot()
-            if url.path in {"/", "/map.html"} and (url.query in ("", "section=growth") or re.fullmatch(r"task_files=[1-9][0-9]{0,17}", url.query)):
+            if url.path in {"/", "/map.html"} and map_view_query(url.query):
                 try:
                     return self.send_data(200, (BASE / "map.html").read_bytes(), "text/html; charset=utf-8")
                 except OSError:

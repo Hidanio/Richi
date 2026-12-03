@@ -45,6 +45,15 @@ class SanitizerHTTPTests(unittest.TestCase):
         (page.get if method == "GET" else page.post)()
         return answer[0]
 
+    def test_report_links_open_the_map_on_first_load_and_refresh(self):
+        for query in ("disk_group=review&disk_page=6", "disk_page=2&disk_group=keep", "section=scope",
+                      "section=growth", "task_files=3"):
+            status, html = self.request("GET", "/?" + query)
+            self.assertEqual(status, 200, query)
+            self.assertIn(b'id="disk-items"', html)
+        for query in ("disk_group=other", "disk_page=-1", "disk_group=keep&disk_group=review", "unknown=0"):
+            self.assertNotEqual(self.request("GET", "/?" + query)[0], 200, query)
+
     def test_removal_requires_edit_key_same_origin_store_and_an_explicit_confirmation(self):
         item = {"path": "/synthetic/cache", "checked_at": "one"}
         with patch("richi.sanitizer.removal", return_value={"fingerprint": "a" * 64}) as removal, \
