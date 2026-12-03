@@ -22,6 +22,8 @@ COMMANDS = (
     ('artifact put', 'artifacts', 'write', 'Publish files with a request key and expected parent version.', 'ARTIFACTS.md'),
     ('artifact receipt', 'artifacts', 'read', 'Recover the result after an interrupted client response.', 'ARTIFACTS.md'),
     ('artifact link', 'artifacts', 'write', 'Register project membership or a task using a version.', 'ARTIFACTS.md'),
+    ('artifact unlink', 'artifacts', 'write', 'Revoke the use of an exact version by one task in one project.', 'ARTIFACTS.md'),
+    ('artifact reinstate', 'artifacts', 'write', 'Reinstate a revoked task use and record why.', 'ARTIFACTS.md'),
     ('artifact list', 'artifacts', 'read', 'Browse all, general or task materials by type and tag.', 'ARTIFACTS.md'),
     ('artifact suggest', 'artifacts', 'read', 'Find a title, file or tag by prefix in the selected catalog view.', 'ARTIFACTS.md'),
     ('artifact tag', 'artifacts', 'write', 'Add or remove card tags using its metadata revision.', 'ARTIFACTS.md'),

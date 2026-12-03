@@ -22,7 +22,7 @@ def _node(record):
     return value
 
 
-def _edge(conn, link, api):
+def _edge(conn, link, api, task_source):
     if link["origin"] == "entry_project":
         value = dict(link)
         native = value.pop("native_id")
@@ -33,7 +33,7 @@ def _edge(conn, link, api):
                      description_is_excerpt=False,
                      read_more={"command": "entry get", "id": native})
         return value
-    record = graph.edge(conn, link, api, counts_only=True)
+    record = graph.edge(conn, link, api, task_source=task_source, counts_only=True)
     description, partial = compact.excerpt(record.pop("description", ""), 500)
     sources = record["sources"]
     record.update(description_excerpt=description, description_is_excerpt=partial,
@@ -191,14 +191,15 @@ def neighbors(conn, args, api, *, project=None):
     root = args.ref
     graph.require_node(conn, root, api)
     states = graph.allowed_states(args)
-    selected, nodes_truncated = graph.traverse(conn, root, states, args.depth, args.limit, project)
-    links, edges_truncated = graph.selected_links(conn, selected, states, project)
+    task_source = graph.artifact_task_source(conn)
+    selected, nodes_truncated = graph.traverse(conn, root, states, args.depth, args.limit, project, task_source)
+    links, edges_truncated = graph.selected_links(conn, selected, states, project, task_source)
     connected, tree_ids = _connected(root, selected, links)
     retained = set(connected)
     retained_links = [link for link in links if link["from_ref"] in retained and link["to_ref"] in retained]
     response = {"schema_version": 2, "view": "compact", "view_schema_version": 1,
                 "generated_at": api.now(), "nodes": [_node(graph.node(conn, item, api, counts_only=True)) for item in connected],
-                "edges": [_edge(conn, link, api) for link in retained_links],
+                "edges": [_edge(conn, link, api, task_source) for link in retained_links],
                 "truncated": nodes_truncated or edges_truncated or len(connected) < len(selected),
                 "limits": {"max_nodes": args.limit, "max_edges": graph.MAX_EDGES,
                            "nodes_truncated": nodes_truncated, "edges_truncated": edges_truncated,

@@ -19,6 +19,7 @@ from unittest.mock import patch
 from urllib.request import urlopen
 
 from cli_environment import cli_environment, free_port, stop_test_map
+from artifact_legacy_fixture import previous_artifact_layout
 from richi import artifact_backup, artifact_workspace as workspace, graph, memory
 from richi_launcher.config import resolve_settings
 
@@ -51,11 +52,12 @@ class ArtifactRegistrationTests(unittest.TestCase):
             conn.execute("INSERT INTO metadata VALUES ('search_backend', 'scan')")
             conn.execute("PRAGMA user_version=3")
 
-    def displace_database(self, destination):
-        with closing(memory.connect(self.db)) as conn:
+    def displace_database(self, destination, db=None):
+        db = db or self.db
+        with closing(memory.connect(db)) as conn:
             conn.execute("PRAGMA journal_mode=DELETE").fetchone()
         for suffix in ("", "-wal", "-shm", "-journal"):
-            old = Path(str(self.db) + suffix)
+            old = Path(str(db) + suffix)
             if old.exists():
                 old.rename(self.root / (destination + suffix))
 
@@ -122,7 +124,7 @@ class ArtifactRegistrationTests(unittest.TestCase):
         self.run_cli("init")
         with closing(sqlite3.connect(self.db)) as conn, conn:
             conn.execute("DELETE FROM metadata WHERE key='artifact_store_uuid'")
-        for version in (6, 4):
+        for version in (7, 6, 4):
             with self.subTest(version=version):
                 with closing(sqlite3.connect(self.db)) as conn:
                     conn.execute("PRAGMA user_version=" + str(version))
@@ -144,6 +146,49 @@ class ArtifactRegistrationTests(unittest.TestCase):
         self.run_cli("backup", "--output", self.db, db=saved)
         self.assertEqual(self.run_cli("check")["schema_version"], 5)
         self.assertEqual(self.run_cli("migrate")["status"], "migrated")
+
+    def test_flat_recovery_renews_artifact_draft_and_schema_6_generation_before_migration(self):
+        for schema in (4, 6):
+            with self.subTest(schema=schema):
+                db = self.root / f"catalog-{schema}.sqlite3"
+                self.run_cli("init", db=db)
+                with closing(memory.connect(db)) as conn, memory.transaction(conn):
+                    previous_artifact_layout(conn, schema)
+                    original = workspace.metadata(conn, "artifact_generation")
+                saved = self.run_cli("migrate", db=db)["backup"]
+                alias = db.with_name(db.name.swapcase())
+                destination = alias if alias.exists() else db
+                self.displace_database(f"before-{schema}", db)
+                restored = self.run_cli("backup", "--output", destination, db=saved)
+                self.assertEqual(restored["backup"], str(db))
+                with closing(memory.connect(db)) as conn:
+                    self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], schema)
+                    generation = workspace.metadata(conn, "artifact_generation")
+                    self.assertNotEqual(generation, original)
+                self.assertEqual(self.run_cli("migrate", db=db)["schema_version"], memory.SCHEMA)
+                with closing(memory.connect(db)) as conn:
+                    self.assertEqual(workspace.metadata(conn, "artifact_generation"), generation)
+
+    def test_flat_recovery_respects_destination_uuid_lock_and_pending_restore(self):
+        self.run_cli("init")
+        snapshot = self.root / "saved.sqlite3"
+        self.run_cli("backup", "--output", snapshot)
+        foreign = self.root / "foreign.sqlite3"
+        self.run_cli("init", db=foreign)
+        self.displace_database("original")
+        settings = resolve_settings(db=str(self.db))
+        with self.assertRaises(workspace.ArtifactError) as refused:
+            self.run_cli("backup", "--output", self.db, db=foreign)
+        self.assertEqual(refused.exception.code, "workspace_mismatch")
+        with workspace.operation_lock(settings, create=True), self.assertRaises(workspace.ArtifactError) as busy:
+            self.run_cli("backup", "--output", self.db, db=snapshot)
+        self.assertEqual(busy.exception.code, "busy")
+        attempt = "72c394f0-f3f4-4604-a850-a33e5ff935fe"
+        artifact_backup.persist(settings, dict(phase="pending", attempt_uuid=attempt))
+        with self.assertRaises(workspace.ArtifactError) as busy:
+            self.run_cli("backup", "--output", self.db, db=snapshot)
+        self.assertEqual((busy.exception.code, busy.exception.details["attempt_uuid"]), ("busy", attempt))
+        self.assertFalse(self.db.exists())
 
     def test_failed_migration_can_retry_after_restoring_its_verified_copy(self):
         for prior_state in ("new", "active", "pending"):
@@ -678,11 +723,9 @@ sys.exit(memory.main(sys.argv[3:]))
         self.run_cli("artifact", "backup", "--output", bundle)
         path, manifest_path = bundle / "database.sqlite3", bundle / "manifest.json"
         manifest = json.loads(manifest_path.read_text())
-        self.assertEqual(manifest["database_schema"], 6)
+        self.assertEqual(manifest["database_schema"], memory.SCHEMA)
         with closing(sqlite3.connect(path)) as draft:
-            for table in ("tracker_board", "tracker_receipts", "tracker_links", "tracker_items"):
-                draft.execute("DROP TABLE " + table)
-            draft.execute("PRAGMA user_version=4")
+            previous_artifact_layout(draft, 4)
         manifest["database_schema"] = 4
 
         def seal_snapshot():
@@ -715,7 +758,7 @@ sys.exit(memory.main(sys.argv[3:]))
         result = self.run_cli("artifact", "restore", bundle)
         self.assertEqual(result["status"], "restored")
         self.assertEqual(path.read_bytes(), draft_snapshot)
-        self.assertEqual(self.run_cli("check")["schema_version"], 6)
+        self.assertEqual(self.run_cli("check")["schema_version"], memory.SCHEMA)
         for version, text, key in ((first, "first", "one"), (second, "second", "two")):
             self.assertEqual(self.run_cli("artifact", "cat", version["files"][0]["uri"])["text"], text)
             self.assertEqual(self.run_cli("artifact", "receipt", key)["version_uid"], version["version_uid"])
@@ -736,7 +779,7 @@ sys.exit(memory.main(sys.argv[3:]))
         resumed = self.run_cli("artifact", "restore", "--resume-pending", attempt)
         self.assertEqual((resumed["status"], resumed["schema_version"], resumed["next_command"]),
                          ("restored", 4, "richi migrate"))
-        self.assertEqual(self.run_cli("migrate")["schema_version"], 6)
+        self.assertEqual(self.run_cli("migrate")["schema_version"], memory.SCHEMA)
         self.assertEqual(self.run_cli("artifact", "cat", first["files"][0]["uri"])["text"], "first")
 
     def test_slow_migration_allows_provisioning_of_other_workspaces(self):

@@ -28,7 +28,7 @@ from . import decision_cards
 # Release contract (docs/RELEASING.md): SCHEMA stays a top-level int literal,
 # because bootstrap parses it for generations installed by 1.0.1, and support
 # is every schema from 1 to SCHEMA.
-SCHEMA = 6
+SCHEMA = 7
 SUPPORTED_VERSIONS = set(range(1, SCHEMA + 1))
 # Frozen at 2. Updaters up to 1.0.1 read memory.VERSION in a release's
 # self-check as its map wire schema and refuse the update unless it equals 2,
@@ -762,16 +762,21 @@ def _publish_backup(snapshot, destination):
 
 def backup(conn, database, output, label=None):
     """Publish a verified, standalone SQLite snapshot without replacing an existing file."""
+    from . import artifact_workspace
+
     destination = _backup_destination(database, output, label)
     _check_backup_destination(destination, database)
     _ensure_backup_directory(destination.parent)
-    with _directory_fd(destination.parent) as directory, \
+    with artifact_workspace.flat_backup_destination(destination) as (destination, registration), \
+            _directory_fd(destination.parent) as directory, \
             tempfile.TemporaryDirectory(dir=destination.parent, prefix=".richi-backup-") as staging:
         # SQLite may create sidecars. Keep all of them private until the snapshot is closed.
         snapshot = Path(staging) / "snapshot.sqlite3"
         snapshot.touch(mode=0o600)
         with closing(sqlite3.connect(str(snapshot))) as target:
             conn.backup(target)
+            if registration:
+                artifact_workspace.renew_recovered_generation(target, registration)
             busy, _, _ = target.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
             if busy:
                 raise MemoryError("Backup checkpoint failed")

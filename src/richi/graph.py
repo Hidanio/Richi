@@ -7,7 +7,7 @@ from pathlib import Path
 import json
 import sqlite3
 
-from . import compact, measurements
+from . import artifact_catalog, compact, measurements
 from .errors import ArtifactError
 
 
@@ -23,7 +23,7 @@ MAX_EDGES = 10000
 
 # The schema migrate produces; tests require it to equal memory.SCHEMA, so a
 # schema bump cannot ship without extending migrate.
-MIGRATION_TARGET = 6
+MIGRATION_TARGET = 7
 TRACKER_SOURCE_INDEX = "tracker_items_source"
 BASE_TABLES = {"projects", "entries", "entry_projects", "relations", "entry_history", "entry_events", "metadata"}
 GRAPH_TABLES = {"entities", "graph_nodes", "graph_edges", "entity_history", "edge_history"}
@@ -136,16 +136,22 @@ def _migrate_entities_v3(conn, api):
 
 def has_artifact_layout(conn, version):
     """Check the application objects and identities required by this snapshot format."""
-    if version not in (4, MIGRATION_TARGET):
+    if version not in (4, 6, MIGRATION_TARGET):
         return False
     objects = {"table": set(), "view": set()}
     for kind, name in conn.execute("SELECT type,name FROM sqlite_master WHERE type IN ('table','view')"):
         objects[kind].add(name)
     required = BASE_TABLES | GRAPH_TABLES | ARTIFACT_TABLES
     tracker = TRACKER_TABLES | {"tracker_board"}
-    if version == MIGRATION_TARGET:
+    if version >= 6:
         required |= tracker
     elif tracker & (objects["table"] | objects["view"]):
+        return False
+    if version >= 7:
+        required.add("artifact_task_events")
+        if "artifact_active_tasks" not in objects["view"]:
+            return False
+    elif {"artifact_task_events", "artifact_active_tasks"} & (objects["table"] | objects["view"]):
         return False
     if not required.issubset(objects["table"]) or not ARTIFACT_VIEWS.keys() <= objects["view"]:
         return False
@@ -191,22 +197,37 @@ def upgrade_artifact_close_trigger(conn, api):
         conn.execute(artifact_close_sql())
 
 
-def upgrade_artifact_draft(conn, api):
-    """Add the tracker to a verified draft store inside its migration or private restore transaction."""
-    if not conn.in_transaction or not is_artifact_draft(conn):
-        raise api.MemoryError("Expected the artifact schema 4 draft inside a transaction")
-    _upgrade_tracker(conn, api, 3)
+def upgrade_artifact_schema(conn, api, version):
+    """Upgrade an existing catalog in place, retaining fact rowids and both store identities."""
+    from . import artifact_workspace
+
+    if not conn.in_transaction or version not in (4, 6) or not has_artifact_layout(conn, version):
+        raise api.MemoryError("Expected an artifact schema 4 draft or schema 6 inside a transaction")
+    require_artifact_views(conn, api)
+    if version == 4:
+        _upgrade_tracker(conn, api, 3)
+    else:
+        index_tracker_sources(conn)
     upgrade_artifact_close_trigger(conn, api)
+    triggers = conn.execute("""SELECT sql FROM sqlite_master WHERE type='trigger'
+        AND tbl_name='artifact_projected_links' COLLATE NOCASE ORDER BY rowid""").fetchall()
+    conn.execute("DROP VIEW artifact_projected_links")
+    artifact_workspace.install_task_events(conn, api)
+    for (definition,) in triggers:
+        conn.execute(definition)
     conn.execute("PRAGMA user_version = " + str(MIGRATION_TARGET))
 
 
 def _pending_migration(conn, api):
     """Return the version to migrate, or None when the current layout is complete."""
+    from . import artifact_workspace
+
     version = conn.execute("PRAGMA user_version").fetchone()[0]
     if version not in api.SUPPORTED_VERSIONS:
         raise api.MemoryError("Cannot migrate unknown schema version: " + str(version))
     api.backend(conn)
-    if _tracker_source_index_present(conn, api) and version == MIGRATION_TARGET and _close_trigger_current(conn, api):
+    if (_tracker_source_index_present(conn, api) and version == MIGRATION_TARGET and _close_trigger_current(conn, api)
+            and artifact_workspace.has_task_generations(conn)):
         return None
     expected = set(BASE_TABLES)
     if version >= 2:
@@ -240,6 +261,7 @@ def _check_migration_snapshot(conn, store_uuid, api, *, changed):
         artifact_backup.validate_db(
             conn, store_uuid if store_uuid is not None else artifact_workspace.metadata(conn, "artifact_store_uuid"),
             api, expected_schema=MIGRATION_TARGET, layout_error="migration_required", check_contents=changed,
+            allow_task_draft=False,
         )
     except sqlite3.DatabaseError as exc:
         if "unsafe use of" in str(exc):
@@ -270,19 +292,23 @@ def migrate(conn, path, api, store_uuid=None):
                     copy = api.backup(reader, path, None, label="schema" + str(current))["backup"]
             except (api.MemoryError, sqlite3.Error, OSError) as exc:
                 raise api.MemoryError("Cannot back up the store, so migration did not start and nothing changed: " + str(exc)) from exc
-            if is_artifact_draft(conn):
-                upgrade_artifact_draft(conn, api)
+            if current == 6 or is_artifact_draft(conn):
+                upgrade_artifact_schema(conn, api, current)
+            elif current == MIGRATION_TARGET:
+                from . import artifact_workspace
+
+                index_tracker_sources(conn)
+                upgrade_artifact_close_trigger(conn, api)
+                if not artifact_workspace.has_task_generations(conn):
+                    artifact_workspace.install_task_generations(conn, api)
             else:
+                from .artifact_workspace import install_schema
                 if current == 1:
                     api.execute_script(conn, (api.BASE / "graph_schema.sql").read_text(encoding="utf-8"))
-                elif current < MIGRATION_TARGET:
+                else:
                     _migrate_entities_v3(conn, api)
                 _upgrade_tracker(conn, api, current)
-                if current < MIGRATION_TARGET:
-                    from .artifact_workspace import install_schema
-                    install_schema(conn, api, store_uuid)
-                else:
-                    upgrade_artifact_close_trigger(conn, api)
+                install_schema(conn, api, store_uuid)
             conn.execute("PRAGMA user_version = " + str(MIGRATION_TARGET))
             _check_migration_snapshot(conn, store_uuid, api, changed=True)
         return {"status": "migrated", "from_version": current, "schema_version": MIGRATION_TARGET, "database": str(path),
@@ -459,11 +485,11 @@ def node(conn, node_ref, api, *, counts_only=False):
     return dict(record, id=node_ref, native_id=record["id"], node_type="entity", project_ids=project_ids, work_state=None)
 
 
-def edge(conn, link, api, *, counts_only=False, owner=None):
+def edge(conn, link, api, *, task_source, counts_only=False, owner=None):
     result = dict(link)
     native_id = result.pop("native_id")
     if result["origin"] in {"artifact_project", "artifact_task"}:
-        table = "artifact_projects" if result["origin"] == "artifact_project" else "artifact_tasks"
+        table = "artifact_projects" if result["origin"] == "artifact_project" else task_source
         return dict(
             result,
             description=result["kind"].replace("_", " "),
@@ -511,24 +537,31 @@ def in_project(conn, row, neighbor, project):
 
 
 @lru_cache(maxsize=32)
-def artifact_projection_sql(memberships="1", tasks="1"):
+def artifact_projection_sql(memberships="1", tasks="1", *, active=True):
     """Use the same projection for the stored view and index-scoped graph reads."""
     template = Path(__file__).with_name("artifact_projection.sql").read_text(encoding="utf-8")
+    # An already-running schema 6 dev map can load this file after the checkout
+    # updates. Its renderer supplies just the two WHERE predicates.
+    if active:
+        template = template.replace("FROM artifact_tasks f", "FROM artifact_active_tasks f", 1)
     return template.format(memberships=memberships, tasks=tasks)
 
 
-def has_artifacts(conn):
-    """Public stores acquire the catalog at schema 6. Only the artifact draft had it earlier."""
+def artifact_task_source(conn):
+    """Choose the projection once per traversal, including before an explicit migration."""
     version = conn.execute("PRAGMA user_version").fetchone()[0]
-    return version == MIGRATION_TARGET or (version == 4 and is_artifact_draft(conn))
+    if 6 <= version <= MIGRATION_TARGET or (version == 4 and is_artifact_draft(conn)):
+        return artifact_catalog.task_table(version >= 7)
+    return None
 
 
-def legacy_link_view(conn):
-    return "artifact_legacy_links" if has_artifacts(conn) else "graph_links"
+def has_artifacts(conn):
+    return artifact_task_source(conn) is not None
 
 
-def links_at(conn, legacy_view, start, project, origin=None):
+def links_at(conn, task_source, start, project, origin=None):
     """Return outgoing links of one origin, or all incident links in BFS order."""
+    legacy_view = "artifact_legacy_links" if task_source else "graph_links"
     family, _, native = start.partition(":")
     params = {"start": start, "origin": origin, "native": native, "project": project}
     queries = []
@@ -536,7 +569,7 @@ def links_at(conn, legacy_view, start, project, origin=None):
         predicate = "(from_ref=:start OR to_ref=:start)" if origin is None else "from_ref=:start AND origin=:origin"
         queries.append("SELECT *, NULL AS project_id FROM " + legacy_view + " WHERE " + predicate)
 
-    if legacy_view == "artifact_legacy_links":
+    if task_source:
         memberships = tasks = "0"
         if family == "entity" and origin in (None, "artifact_project"):
             memberships = "p.entity_id=:native"
@@ -550,7 +583,7 @@ def links_at(conn, legacy_view, start, project, origin=None):
             if project is not None:
                 memberships += " AND p.project_id=:project"
                 tasks += " AND f.project_id=:project"
-            projection = artifact_projection_sql(memberships, tasks)
+            projection = artifact_projection_sql(memberships, tasks, active=task_source == "artifact_active_tasks")
             queries.append("SELECT id, id AS native_id, from_ref, to_ref, kind, knowledge_state, origin, project_id "
                            "FROM (" + projection + ")")
     if not queries:
@@ -558,18 +591,17 @@ def links_at(conn, legacy_view, start, project, origin=None):
     return conn.execute(" UNION ALL ".join(queries) + " ORDER BY id", params)
 
 
-def selected_links(conn, selected, states, project=None):
+def selected_links(conn, selected, states, project, task_source):
     """Keep the public origin / selection / edge-ID order for both graph views."""
     selected_set = set(selected)
     seen_ids = set()
     result = []
-    legacy = legacy_link_view(conn)
     origins = ["entry_project", "project_relation", "explicit"]
-    if legacy == "artifact_legacy_links":
+    if task_source:
         origins.extend(["artifact_project", "artifact_task"])
     for origin in origins:
         for start in selected:
-            for row in links_at(conn, legacy, start, project, origin):
+            for row in links_at(conn, task_source, start, project, origin):
                 if row["to_ref"] not in selected_set or row["knowledge_state"] not in states or row["id"] in seen_ids:
                     continue
                 if len(result) == MAX_EDGES:
@@ -579,18 +611,17 @@ def selected_links(conn, selected, states, project=None):
     return result, False
 
 
-def traverse(conn, seed, states, depth, cap, project=None):
+def traverse(conn, seed, states, depth, cap, project, task_source):
     if project and not in_project(conn, {"origin": "explicit"}, seed, project):
         raise ValueError("Graph node is outside the selected project")
     if node_state(conn, seed) not in states:
         return [], False
     selected, visited, queue = [seed], {seed}, deque([(seed, 0)])
-    legacy = legacy_link_view(conn)
     while queue:
         current, distance = queue.popleft()
         if depth is not None and distance >= depth:
             continue
-        for row in links_at(conn, legacy, current, project):
+        for row in links_at(conn, task_source, current, project):
             if row["knowledge_state"] not in states:
                 continue
             neighbor = row["to_ref"] if row["from_ref"] == current else row["from_ref"]
@@ -622,19 +653,20 @@ def export(conn, args, api, *, checked_project=None):
             from . import graph_view
             return graph_view.neighbors(conn, args, api, project=artifact_project)
     states = allowed_states(args)
+    task_source = artifact_task_source(conn)
     is_neighbors = args.action == "neighbors"
     cap = args.limit if is_neighbors else MAX_NODES
     root = args.ref if is_neighbors else "project:" + root_project if root_project else None
     if root:
         require_node(conn, root, api)
-        selected, truncated = traverse(conn, root, states, args.depth if is_neighbors else None, cap, artifact_project)
+        selected, truncated = traverse(conn, root, states, args.depth if is_neighbors else None, cap, artifact_project, task_source)
     else:
         placeholders = ",".join("?" for _ in states)
         # A checked checkout limits artifact visibility while preserving the workspace-wide
         # selection of ordinary nodes. Apply it before counting the extra truncation row.
         visibility = ""
         params = list(states)
-        if artifact_project and has_artifacts(conn):
+        if artifact_project and task_source:
             visibility = """ AND (ent.kind IS NOT 'artifact' OR EXISTS (
                 SELECT 1 FROM artifact_projects p WHERE p.entity_id=ent.id AND p.project_id=?))"""
             params.append(artifact_project)
@@ -650,8 +682,8 @@ def export(conn, args, api, *, checked_project=None):
         selected = [row[0] for row in rows[:cap]]
         truncated = len(rows) > cap
     nodes = {item: node(conn, item, api) for item in selected}
-    links, edges_truncated = selected_links(conn, selected, states, artifact_project)
-    result_edges = [edge(conn, link, api, owner=nodes[link["from_ref"]]) for link in links]
+    links, edges_truncated = selected_links(conn, selected, states, artifact_project, task_source)
+    result_edges = [edge(conn, link, api, task_source=task_source, owner=nodes[link["from_ref"]]) for link in links]
     return {"schema_version": MAP_SCHEMA_VERSION, "generated_at": api.now(), "nodes": list(nodes.values()),
             "edges": result_edges, "truncated": truncated or edges_truncated,
             "limits": {"max_nodes": cap, "max_edges": MAX_EDGES, "nodes_truncated": truncated, "edges_truncated": edges_truncated},

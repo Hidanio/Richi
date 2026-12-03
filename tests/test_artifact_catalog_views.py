@@ -4,6 +4,7 @@ from contextlib import closing
 import unittest
 from unittest.mock import patch
 
+from artifact_legacy_fixture import previous_artifact_layout
 import test_artifact_storage
 from richi import memory
 
@@ -58,6 +59,77 @@ class ArtifactCatalogViews(unittest.TestCase):
         self.assertTrue(other[0]["external_project"])
         self.assertNotIn("search", other[0].values())
 
+    def test_corrected_uses_select_the_latest_active_version_roles_and_project(self):
+        store = self.store
+        first = store.publish()
+        second = store.art("put", store.metrics, "--id", "bench", "--project", "search",
+                           "--base", first["version_uid"], "--request-id", "second")
+        task = ("--task", "task:compare")
+        used = (*task, "--role", "used")
+        local = ("--project", "search")
+        store.sqlwrite("entry", dict(id="task:compare", kind="task", project_ids=["search", "other"],
+                                     title="Compare", summary="Compare runs"))
+        store.art("link", "bench", "--project", "other")
+        for version, project in ((first, "other"), (first, "search"), (second, "search")):
+            store.art("link", version["version_uri"], "--project", project, *used)
+        tasks = store.art("show", first["version_uri"], *local, "--section", "tasks")
+        observed = ("--expected-generation", tasks["generation"])
+
+        def check(flags, versions):
+            context = f"flags={flags}, expected versions={versions}"
+            rows = store.art("list", *flags, "--all-versions")["rows"]
+            self.assertEqual([r["version"] for r in rows], versions, context)
+            self.assertEqual(store.art("list", *flags, "--all-versions", "--count")["count"], len(versions), context)
+            self.assertEqual(store.art("list", *flags, "--count")["count"], int(bool(versions)), context)
+            latest = store.art("list", *flags)["rows"]
+            self.assertEqual([r["version"] for r in latest], versions[-1:], context)
+            hits = store.art("suggest", "metrics", *flags)["suggestions"]
+            self.assertEqual([r["version"] for r in hits], versions[-1:], context)
+            if hits:
+                self.assertEqual(hits[0]["matched_version_uri"], latest[0]["matched_version_uri"], context)
+                self.assertEqual(hits[0]["project_id"], latest[0]["project_id"], context)
+            return latest
+
+        check((*used, *local), [1, 2])
+        store.art("unlink", second["version_uri"], *local, *used, *observed,
+                  "--expected-revision", 0, "--reason", "Wrong run")
+        row, = check((*used, *local), [1])
+        self.assertEqual((row["roles"], row["latest_version_uri"]), (["produced", "used"], second["version_uri"]))
+        store.art("unlink", first["version_uri"], *local, *used, *observed,
+                  "--expected-revision", 0, "--reason", "Wrong task")
+        check((*used, *local), [])
+        row, = check((*task, *local), [1])
+        self.assertEqual(row["roles"], ["produced"])
+        # The imported project still uses v1. The workspace role filter must
+        # only project roles from projects where that selected role remains active.
+        row, = check(used, [1])
+        self.assertEqual((row["project_id"], row["roles"]), ("other", ["used"]))
+        check((*local, "--general"), [2])
+        store.art("reinstate", second["version_uri"], *local, *used, *observed,
+                  "--expected-revision", 1, "--reason", "Verified second run")
+        check((*used, *local), [2])
+        check(used, [1, 2])
+
+    def test_schema_six_lists_counts_and_suggests_original_roles_before_migration(self):
+        store = self.store
+        first = store.publish()
+        store.art("link", first["version_uri"], "--project", "search", "--task", "task:compare", "--role", "used")
+        with closing(memory.connect(store.db)) as conn, memory.transaction(conn):
+            previous_artifact_layout(conn, 6)
+        for scope in ((), ("--project", "search")):
+            flags = (*scope, "--task", "task:compare", "--role", "used")
+            with self.subTest(scope=scope):
+                for versions in ((), ("--all-versions",)):
+                    row, = store.art("list", *versions, *flags)["rows"]
+                    self.assertEqual((row["matched_version_uri"], row["roles"]),
+                                     (first["version_uri"], ["produced", "used"]))
+                    self.assertEqual(store.art("list", *versions, *flags, "--count")["count"], 1)
+                hit, = store.art("suggest", "metrics", *flags)["suggestions"]
+                self.assertEqual((hit["version"], hit["project_id"]), (1, "search"))
+        self.assertEqual(store.art("list", "--general", "--project", "search")["rows"], [])
+        with closing(memory.connect(store.db, readonly=True)) as conn:
+            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 6)
+
     def test_workspace_task_view_attributes_only_a_unique_matching_project(self):
         store = self.store
         first = self.create("guide")
@@ -71,7 +143,7 @@ class ArtifactCatalogViews(unittest.TestCase):
             self.assertEqual(rows[0].get("external_project", False), expected == "other")
 
         command = ("show", first["version_uri"], "--section", "tasks")
-        expected = [dict(project_id=project, task_id="task:audit", role="used") for project in ("other", "search")]
+        expected = [dict(project_id=project, task_id="task:audit", role="used", revision=0) for project in ("other", "search")]
         self.assertEqual(store.art(*command)["tasks"], expected)
         page = store.art(*command, "--limit", 1)
         self.assertEqual(page["tasks"], expected[:1])
@@ -167,10 +239,10 @@ class ArtifactCatalogViews(unittest.TestCase):
                                          title=task, summary="Recheck measurements"))
             store.art("link", version["version_uri"], "--task", task, "--role", "used", "--project", "analysis")
         page = store.art(*command, "--project", "analysis", "--limit", 1)
-        self.assertEqual(page["tasks"], [dict(project_id="analysis", task_id="task:first", role="used")])
+        self.assertEqual(page["tasks"], [dict(project_id="analysis", task_id="task:first", role="used", revision=0)])
         next_page = ("--after", page["next_after"])
         self.assertEqual(store.art(*command, "--project", "analysis", *next_page)["tasks"],
-                         [dict(project_id="analysis", task_id="task:second", role="used")])
+                         [dict(project_id="analysis", task_id="task:second", role="used", revision=0)])
         store.assertCode("invalid_cursor", store.art, *command, "--project", "search", *next_page)
         store.assertCode("invalid_cursor", store.art, *command, *next_page)
         store.assertCode("project_mismatch", store.run_cli, "--project-path", store.root / "repo",

@@ -87,8 +87,8 @@ one on 1.0.1, therefore reaches the latest protocol-1 release with one
 `richi update apply` (or automatic installation), however many releases it
 skipped. Maintainers: see the [release contract](RELEASING.md#protocol-1-release-contract).
 
-This runtime supports database schemas 1 through 6. New stores use schema 6.
-Project to-dos and the backlog require schema 4 or later. The board requires schema 5 or later. Versioned artifacts require schema 6. Migrate an existing store explicitly to use them. See
+This runtime supports database schemas 1 through 7. New stores use schema 7.
+Project to-dos and the backlog require schema 4 or later. The board requires schema 5 or later. Artifact reads and full backups support schema 6. Migrate explicitly to schema 7 for `artifact put`, `link`, `tag`, `unlink`, `reinstate` and task-use history. On schema 6, `entity put` still supports edits to an existing artifact card’s title and tags with `expected_updated_at`. See
 [graph migration](../skills/richi/references/GRAPH.md).
 
 <a id="forward-only"></a>
@@ -100,8 +100,9 @@ upgrades such a store to the current schema. Nothing is promised the other way:
 an older release may not read a store that a newer one upgraded, and neither a
 package rollback nor a runtime switch downgrades a store.
 
-`migrate` therefore makes the way back itself. Before it changes anything, it
-writes a verified copy of the store to `backups/` beside the database, named
+For a registered artifact store, take a full `artifact backup` before migrating. Save the private configuration and registration with it. To return to schema 6, use the schema-6 runtime to restore that bundle into an empty registered destination. During a fresh restore of a schema-6 bundle the schema-7 runtime upgrades its staged copy to schema 7. [Artifact recovery](../skills/richi/references/ARTIFACTS.md#recovery)
+
+Before changing the schema, `migrate` writes a verified SQLite snapshot to `backups/` beside the database, named
 after the schema the copy has (`memory-schema2-<time>.sqlite3`), and reports the
 path as `backup`. If the copy cannot be written or fails its integrity check,
 migration does not start. If migration fails later, its transaction is rolled
@@ -119,6 +120,8 @@ no config file, replace `--config '/path/to/config.json'` below with `-w default
 richi --config '/path/to/config.json' --db '/path/to/backups/memory-schema2-20261115T101500000000Z.sqlite3' backup --output '/path/to/memory.sqlite3'
 richi --config '/path/to/config.json' --db '/path/to/memory.sqlite3' check
 ```
+
+For a registered artifact workspace, the SQLite-only command above can recover the catalog at its original path when its registration and all referenced files are still present. Restore the registration first. Writing to the vacant registered database path starts a new artifact generation. Read the task-use history again before issuing a correction. A copy made at an ordinary backup path preserves the original generation. Use `artifact restore` with a full bundle to recover missing files.
 
 `backup` verifies what it wrote and refuses a path that still has a database or
 any of its SQLite sidecars. The original database may need them for recovery. Records
