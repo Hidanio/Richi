@@ -68,6 +68,27 @@ _VARIABLE = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}(=[^\x00-\x1f\x7f\ud800-\udf
 # CLAUDE_CODE_DESKTOP_SKILLS_PLUGIN_DIR in that process; shells do not get them).
 CLAUDE_APP = Path("Library", "Application Support", "Claude", "local-agent-mode-sessions")
 
+# Explicit locations for disk discovery. Profile and chat directories can also
+# contain unique user data; only the named caches are eligible for a cache row.
+DISK_CACHE_PATHS = {
+    "Codex": (".codex/cache", "Library/Caches/Codex", "Library/Caches/com.openai.codex",
+              ".cache/codex", ".cache/openai-codex"),
+    "Claude": (".claude/cache", ".cache/claude", ".cache/claude-cli-nodejs",
+               "Library/Caches/claude-cli-nodejs", "Library/Caches/com.anthropic.claudefordesktop",
+               "Library/Caches/com.anthropic.claudefordesktop.ShipIt"),
+    "Cursor": (".cursor/cache", ".cache/cursor", "Library/Caches/Cursor",
+               "Library/Caches/cursor-compile-cache", "Library/Caches/com.todesktop.230313mzl4w4u92"),
+    "Antigravity": (".cache/antigravity", "Library/Caches/antigravity", "Library/Caches/com.google.antigravity"),
+    "Gemini": (".cache/gemini", "Library/Caches/com.google.GeminiMacOS"),
+    "OpenCode": (".cache/opencode",),
+    "Windsurf": (".cache/windsurf", "Library/Caches/Windsurf"),
+}
+DISK_ELECTRON_PROFILES = {"Codex": "Codex", "Claude": "Claude", "Cursor": "Cursor",
+                          "Antigravity": "Antigravity", "Windsurf": "Windsurf"}
+DISK_WORKTREE_ROOTS = {"Codex": (".codex/worktrees", "Documents/Codex"),
+                       "Claude": (".claude/worktrees", "Library/Application Support/Claude/scratch-workspaces"),
+                       "Cursor": (".cursor/worktrees",)}
+
 
 class SkillSource(NamedTuple):
     """A directory where an agent finds skills.

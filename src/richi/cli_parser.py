@@ -71,7 +71,10 @@ def add_sanitizer_commands(commands):
     actions = sanitizer.add_subparsers(dest="action", required=True)
     actions.add_parser("status", help="Show the selected workspace's sanitizer configuration and last check")
     check = actions.add_parser("check", help="Check free space and registered experiment files now")
-    check.add_argument("--notify", action="store_true", help="Request a local notification when a threshold is reached")
+    mode = check.add_mutually_exclusive_group()
+    mode.add_argument("--notify", action="store_true", help="Request a local notification when a threshold is reached")
+    mode.add_argument("--discover", action="store_true",
+                      help="Scan local paths on this computer and save cleanup recommendations for review")
     configure = actions.add_parser("configure", help="Change the hourly schedule or disk thresholds for this workspace")
     mode = configure.add_mutually_exclusive_group()
     mode.add_argument("--enable", dest="enabled", action="store_const", const=True,

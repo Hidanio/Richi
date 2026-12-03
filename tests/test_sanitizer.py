@@ -105,3 +105,50 @@ class SanitizerTests(unittest.TestCase):
         measured = sanitizer.check(self.settings)["last_check"]
         self.assertEqual(measured["item_count"], 1)
         self.assertEqual(len(measured["errors"]), 1)
+
+    def test_explicit_machine_scan_survives_regular_checks_and_configuration(self):
+        cache = {"path": "/sample/.cache/Codex/Cache", "kind": "cache", "bytes_allocated": 4096,
+                 "counted_bytes": 4096, "size_complete": True, "recommendation": "candidate", "reason": "cache"}
+        found = {"items": [cache], "partial": False, "errors": [], "roots": ["/sample"]}
+        self.assertIsNone(sanitizer.status(self.settings)["disk_scan"])
+        with patch("richi.sanitizer_discovery.discover", return_value=found) as discover:
+            sanitizer.check(self.settings, notify=True)
+            discover.assert_not_called()
+            scan = sanitizer.check(self.settings, discover=True)["disk_scan"]
+            self.assertEqual(scan["candidate_bytes"], 4096)
+            self.assertEqual(scan["bytes_allocated"], 4096)
+            self.assertEqual(scan["item_count"], 1)
+            self.assertTrue(scan["prompt"])
+            self.assertEqual(scan, sanitizer.configure(self.settings, leftover_bytes=1)["disk_scan"])
+            self.assertEqual(scan, sanitizer.check(self.settings, notify=True)["disk_scan"])
+            discover.assert_called_once_with(registered_paths=set(), hardlinks={})
+            self.notify.assert_not_called()
+
+    def test_discovery_receives_registered_paths_beyond_preview_and_protects_active_checkout(self):
+        self.settings.dev = True
+        self.settings.development_source = self.root / "current"
+        rows = [dict(experiment="run", path=str(self.root / str(i)), kind="temp", status="review",
+                     reason="", bytes_allocated=i + 1) for i in range(102)]
+        def row(path, size, counted, complete=True):
+            return {"path": str(path), "kind": "worktree", "bytes_allocated": size, "counted_bytes": counted,
+                    "size_complete": complete, "recommendation": "candidate", "reason": "example"}
+        items = [row(self.root / "current", 20, 20), row(self.root / "old", 30, 30),
+                 row(self.root / "old/inside", 10, 0), row(self.root / "uncertain", 5, 5, False)]
+        with patch.object(cleanup, "workspace_inventory", return_value=(rows, [])), \
+                patch("richi.sanitizer_discovery.discover",
+                      return_value=dict(items=items, partial=True, roots=[], errors=["unavailable"])) as scan:
+            state = sanitizer.check(self.settings, discover=True)
+        self.assertEqual(state["last_check"]["items_omitted"], 2)
+        scan.assert_called_once_with(registered_paths={r["path"] for r in rows}, hardlinks={})
+        manual = state["disk_scan"]
+        self.assertTrue(manual["partial"])
+        self.assertEqual((manual["item_count"], manual["bytes_allocated"], manual["candidate_bytes"]), (4, 55, 30))
+        recommendations = {Path(r["path"]).name: r["recommendation"] for r in manual["items"]}
+        self.assertEqual(recommendations, dict(old="candidate", inside="candidate", current="keep", uncertain="review"))
+
+    def test_candidate_bytes_require_last_link_and_skip_overlapping_directories(self):
+        roots = ["/example/a", "/example/b", "/example/b/subdir"]
+        rows = [dict(path=root, bytes_allocated=4096) for root in roots]
+        links = {root: {(1, 23): (4096, 2, 1)} for root in roots}
+        self.assertEqual(sanitizer._allocated(rows, links), 4096)
+        self.assertEqual(sanitizer._allocated(rows[1:], links), 0)

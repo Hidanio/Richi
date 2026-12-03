@@ -1,5 +1,6 @@
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from cli_environment import isolate_cli
 from richi import memory
@@ -26,10 +27,34 @@ class SanitizerCommandTests(unittest.TestCase):
         self.assertIs(args.enabled, True)
         self.assertEqual(args.leftover_bytes, 1)
 
-    def test_notifications_require_a_flag(self):
+    def test_discovery_and_notifications_are_separate_explicit_modes(self):
         self.assertEqual(self.parse("status").action, "status")
         self.assertIs(self.parse("check").notify, False)
-        self.assertIs(self.parse("check", "--notify").notify, True)
+        self.assertIs(self.parse("check").discover, False)
+        notify = self.parse("check", "--notify")
+        self.assertTrue(notify.notify)
+        self.assertFalse(notify.discover)
+        discover = self.parse("check", "--discover")
+        self.assertFalse(discover.notify)
+        self.assertTrue(discover.discover)
+        with self.assertRaises(memory.UsageError):
+            self.parse("check", "--notify", "--discover")
+
+    def test_only_manual_discovery_refreshes_the_saved_report(self):
+        with tempfile.TemporaryDirectory() as root:
+            isolate_cli(self, root)
+            memory.run(self.cli.parse_args(["init"]))
+            report = {"checked_at": "2026-03-01T10:00:00+00:00",
+                      "items": [{"path": root, "recommendation": "review"}],
+                      "prompt": "Review the measured paths."}
+            with patch("richi.sanitizer._disk_report", return_value=report) as scanner:
+                for flags in [(), ("--notify",)]:
+                    self.assertIsNone(memory.run(self.parse("check", *flags)).get("disk_scan"))
+                scanner.assert_not_called()
+                self.assertEqual(memory.run(self.parse("check", "--discover"))["disk_scan"], report)
+                for command in [("status",), ("check",), ("check", "--notify")]:
+                    self.assertEqual(memory.run(self.parse(*command))["disk_scan"], report)
+                scanner.assert_called_once()
 
     def test_workspace_commands_save_and_retrieve_the_same_check(self):
         with tempfile.TemporaryDirectory() as root:

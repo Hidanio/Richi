@@ -251,13 +251,16 @@ DETAILS = {
         Review the report and collect a separate approval before cleaning up files.""",
         guide="SANITIZER.md", see=("sanitizer status", "sanitizer check", "sanitizer configure")),
     "sanitizer status": dict(about="""
-        Show the current schedule, disk thresholds and last check. Settings apply
-        to the selected workspace.""", examples=(("", "richi sanitizer status"),),
+        Show the current schedule, disk thresholds, last check and the most recent
+        disk discovery report saved in this workspace.""", examples=(("", "richi sanitizer status"),),
         see=("sanitizer configure", "sanitizer check")),
     "sanitizer check": dict(about="""
         Measure free space and experiment leftovers now. Use --notify to request
-        a local alert when the workspace's thresholds are reached.""",
-        examples=(("", "richi sanitizer check"), ("Request a local alert", "richi sanitizer check --notify")),
+        a local alert when the workspace's thresholds are reached. To look for
+        other uses of disk space on this computer, run --discover manually.
+        Read the dated recommendations and agent prompt in disk_scan.""",
+        examples=(("", "richi sanitizer check"), ("Request a local alert", "richi sanitizer check --notify"),
+                  ("Find cleanup candidates on this computer", "richi sanitizer check --discover")),
         see=("sanitizer status", "cleanup report")),
     "sanitizer configure": dict(about="""
         Supply at least one setting. The default thresholds are 20 decimal GB of

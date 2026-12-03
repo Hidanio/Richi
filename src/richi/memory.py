@@ -1110,7 +1110,7 @@ def _run_store(args, cli, settings, held_guards):
             if args.action == "status":
                 return sanitizer.status(settings)
             if args.action == "check":
-                return sanitizer.check(settings, notify=args.notify)
+                return sanitizer.check(settings, notify=args.notify, discover=args.discover)
             return sanitizer.configure(settings, enabled=args.enabled, min_free_bytes=args.min_free_bytes,
                                        leftover_bytes=args.leftover_bytes)
         if args.command in {"cleanup", "storage"} or finish_experiment:

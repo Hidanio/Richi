@@ -51,8 +51,10 @@ class SanitizerHTTPTests(unittest.TestCase):
                 patch("richi.sanitizer.configure", return_value=status) as configure, \
                 patch("richi.sanitizer.check", return_value=status) as check, \
                 patch("richi.artifact_workspace.operation_lock"), patch("richi.artifact_workspace.check_pending"):
-            self.assertEqual(self.request("GET", "/api/sanitizer", store=self.store), (200, status))
+            self.assertEqual(self.request("GET", "/api/sanitizer", store=self.store), (200, dict(status, editing=False)))
             read.assert_called_once_with(self.settings)
+            self.assertTrue(self.request("GET", "/api/sanitizer", key=self.secret, store=self.store)[1]["editing"])
+            self.assertFalse(self.request("GET", "/api/sanitizer", key="stale", store=self.store)[1]["editing"])
             self.assertEqual(self.request("GET", "/api/sanitizer", store="old")[0], 409)
             for action, body in (("configure", thresholds), ("check", {})):
                 path = "/api/sanitizer/" + action
@@ -67,10 +69,10 @@ class SanitizerHTTPTests(unittest.TestCase):
             configure.assert_not_called()
             check.assert_not_called()
             self.assertEqual(self.request("POST", "/api/sanitizer/configure", thresholds, self.secret,
-                                          store=self.store), (200, status))
+                                          store=self.store), (200, dict(status, editing=True)))
             configure.assert_called_once_with(self.settings, **thresholds)
-            self.assertEqual(self.request("POST", "/api/sanitizer/check", {}, self.secret, store=self.store), (200, status))
-            check.assert_called_once_with(self.settings, notify=False)
+            self.assertEqual(self.request("POST", "/api/sanitizer/check", {}, self.secret, store=self.store), (200, dict(status, editing=True)))
+            check.assert_called_once_with(self.settings, discover=True)
             check.side_effect = OSError("Temporary storage unavailable")
             self.assertEqual(self.request("POST", "/api/sanitizer/check", {}, self.secret,
                                           store=self.store)[1]["code"], "unavailable")
@@ -96,14 +98,19 @@ const sessionStorage={getItem:k=>storage.get(k),setItem:(k,v)=>storage.set(k,v)}
 const clip={writeText:async prompt=>{calls.push(prompt)}};
 Object.defineProperty(globalThis,'navigator',{value:{clipboard:clip},configurable:true});
 const list=v=>Array.isArray(v)?v:[],location={hash:'#settings/sanitizer'};
+const state={mapStore:['-w','demo']},shellQuote=String;
 const setTimeout=()=>1,clearTimeout=()=>{},editKeyProblem=()=>'',inPunisher=()=>location.hash==='#settings/punisher';
-let ruleSecret='synthetic-key',mapStoreChanged=false;
-const data={enabled:true,min_free_bytes:2e9,leftover_bytes:9e8,
+const RULE_HEADER='X-Richi-Map-Secret';let ruleSecret='synthetic-key',ruleKeyVersion=1,mapStoreChanged=false;
+const diskScan={checked_at:'2026-01-01T10:00:00Z',item_count:3,items_omitted:1,candidate_bytes:400,bytes_allocated:600,
+  partial:true,directories_checked:48,max_search_depth:12,errors:['one unreadable directory'],roots:['/cache'],prompt:'Check each chosen path before approval.',
+  items:[{path:'/cache/<fixture>"',kind:'cache',recommendation:'candidate',bytes_allocated:400,reason:'regenerates'},
+         {path:'/repo/working',kind:'worktree',recommendation:'keep',bytes_allocated:200,reason:'modified files'}]};
+const data={enabled:true,editing:true,min_free_bytes:2e9,leftover_bytes:9e8,
   alert:{id:'a',reasons:['low_disk'],prompt:'Inspect these synthetic paths'},
   last_check:{checked_at:'2026-01-01T10:00:00Z',free_bytes:2,known_bytes:500,item_count:1,
     items:[{path:'/tmp/<fixture>',status:'review',bytes_allocated:500,reason:'external path'}],
     errors:[],items_omitted:0}};
-async function readMapData(path,headers){calls.push([path,headers]);return data}
+let nextStatus=null;async function readMapData(path,headers){calls.push([path,headers]);return nextStatus||data}
 async function sendMapChange(path,change,headers){calls.push([path,change,headers]);return data}
 function runPunisher(){calls.push('punisher')}function loadIndexes(){calls.push('indexes')}
 """ + functions + """
@@ -113,7 +120,7 @@ function runPunisher(){calls.push('punisher')}function loadIndexes(){calls.push(
   await Promise.resolve();
   assert.equal($('sanitizer-section').hidden,false);assert.equal($('punisher-section').hidden,true);
   assert.equal($('sanitizer-notice').hidden,false);assert.match($('sanitizer-notice-text').textContent,/Свободного места/);
-  assert.deepEqual(calls,[['/api/sanitizer',{'X-Richi-Sanitizer-Store':'store'}]]);
+  assert.deepEqual(calls,[['/api/sanitizer',{'X-Richi-Sanitizer-Store':'store',[RULE_HEADER]:'synthetic-key'}]]);
   assert.equal($('sanitizer-results').children[0].children[0].textContent,'/tmp/<fixture>');
   renderSanitizer({...data,last_check:{...data.last_check,items:[
     {...data.last_check.items[0],bytes_allocated:0,size_complete:false},
@@ -136,9 +143,32 @@ function runPunisher(){calls.push('punisher')}function loadIndexes(){calls.push(
   assert.equal($('sanitizer-handoff').hidden,false);
   renderSanitizer({...data,alert:null});assert.equal($('sanitizer-handoff').hidden,true);
   assert.equal($('sanitizer-prompt').value,'');
+  renderSanitizer({...data,last_check:null,alert:null,disk_scan:diskScan});
+  assert.equal($('disk-data').hidden,false);assert.equal($('disk-empty').hidden,true);
+  assert.deepEqual($('disk-items').children.map(group=>group.children[0].textContent),['Кандидаты на очистку · 1','Сохранить · 1']);
+  assert.match($('disk-coverage').textContent,/частичная/);
+  assert.match($('disk-scan-limits').textContent,/48.*12/);
+  const input=$('disk-items').children[0].children[1].children[0].children[0].children[0];
+  await $('disk-copy').listeners.click();assert.equal(calls.pop(),diskScan.prompt);
+  input.checked=true;input.listeners.change();
+  renderSanitizer({...data,alert:null,disk_scan:diskScan});assert.equal($('disk-selection').textContent,'Выбрано путей: 1');
+  await $('disk-copy').listeners.click();const selected=calls.pop();
+  assert.ok(selected.includes(JSON.stringify([diskScan.items[0].path],null,2)));
+  assert.ok(!selected.includes(diskScan.items[1].path));
+  renderSanitizer({...data,disk_scan:{...diskScan,checked_at:'2026-01-01T11:00:00Z'}});
+  assert.equal($('disk-selection').textContent,'Выбрано путей: 0');
+  renderSanitizer({...data,disk_scan:null});assert.equal($('disk-data').hidden,true);
   location.hash='#settings/punisher';showSettingsSection();assert.equal(calls.pop(),'punisher');
   location.hash='#settings';showSettingsSection();assert.equal(calls.pop(),'indexes');
   ruleSecret='';renderSanitizer(data);assert.equal($('sanitizer-controls').disabled,true);
+  assert.equal($('sanitizer-check').disabled,true);
+  assert.equal($('sanitizer-access').children.at(-1).textContent,'richi -w demo map');
+  let done;nextStatus=new Promise(resolve=>{done=resolve});
+  const old=loadSanitizer();ruleSecret='redeemed';ruleKeyVersion++;nextStatus=null;
+  done({...data,editing:false});await old;await Promise.resolve();
+  assert.equal(calls.at(-1)[1][RULE_HEADER],'redeemed');assert.equal($('sanitizer-check').disabled,false);
+  nextStatus={...data,editing:false};await loadSanitizer();assert.equal($('sanitizer-check').disabled,true);
+  assert.equal(ruleSecret,'redeemed');
 })().catch(err=>{console.error(err);process.exitCode=1});
 """
         result = subprocess.run([shutil.which("node"), "-e", script], text=True, capture_output=True, timeout=10)

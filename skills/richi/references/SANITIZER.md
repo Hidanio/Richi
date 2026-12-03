@@ -13,6 +13,20 @@ richi sanitizer check
 
 `status` returns the settings and the most recent saved check. Run `check` to take a fresh measurement. In `last_check`, read `checked_at`, `free_bytes` and `total_bytes` for the volume, and `known_bytes`, `item_count` and `items` for the experiments. Check `items_omitted` for additional rows and `errors` for gaps in coverage. Both `ready` and `review` items can count toward `known_bytes`. Review may reveal unique results that you need to keep.
 
+## Find what else is using space
+
+When you want a disk review that includes files outside registered experiments, run
+
+```sh
+richi sanitizer check --discover
+```
+
+Richi inspects local paths on this computer and saves the results in the selected workspace. Open **Settings → Maintenance → Sanitizer** or run `richi sanitizer status` to see the saved report. The top-level `disk_scan` includes the scan time in `checked_at`, a recommendation and reason for each path in `items`, and a `prompt` you can copy to your agent. Check the report's coverage and measurement errors before estimating how much space you could reclaim. Ask for approval of the exact paths before removing anything.
+
+The hourly job, `richi sanitizer check` and `richi sanitizer check --notify` measure free space and registered experiment paths. Run `--discover` again when you want to refresh the broader report.
+
+On supported platforms, the report labels shared developer caches separately, including Go build output, linter caches and Python bytecode. Regular builds can also use these caches. Discovery leaves the experiment registry untouched. Selecting rows on the map adds their paths to the agent prompt. For an item already registered in an experiment, use its current `richi cleanup report EXPERIMENT` proposal and obtain explicit approval before applying it. Review each independently discovered path separately with the user and obtain approval for the exact path and action.
+
 ## Enable hourly checks
 
 ```sh
@@ -39,9 +53,11 @@ On macOS, if a launchd job cannot read a development checkout in Documents or De
 <a id="map-sanitizer"></a>
 ## Use the map
 
-Open **Settings → Maintenance → Sanitizer** (`#settings/sanitizer`). Punisher in the same group reviews memory quality. Launch the map with `richi map` to change the two thresholds, turn background checks on or off, or choose **Check now**. The report lists the latest check time, free space and known paths with their sizes and reasons.
+Launch the map with `richi map` and open **Settings → Maintenance → Sanitizer** (`#settings/sanitizer`). Choose **Check now** to look for caches, Git checkouts and agent scratch directories on local volumes. The report shows when the scan ran, which directories it covered, and the size and recommendation for each path. Select paths to copy a prompt about those items, or leave all paths unchecked to copy the prompt for the whole report. The space shown for candidates is an estimate based on allocated blocks. Shared blocks and links affect how much space removal would free.
 
-When you open the map after a background alert, its banner links to this report. Choose **Copy prompt for agent** and paste the prompt into your chosen chat. Opening the alert does not start an agent. To inspect an experiment from the CLI, run
+Open **Background checks and thresholds** to change the hourly schedule and its two thresholds.
+
+When you open the map after a background alert, its banner links to this report. Choose **Copy prompt for alert** and paste the prompt into your chosen chat. Opening the alert does not start an agent. To inspect an experiment from the CLI, run
 
 ```sh
 richi cleanup report EXPERIMENT

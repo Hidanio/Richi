@@ -11,6 +11,7 @@ from .errors import MemoryError
 
 GB = 1_000_000_000
 MAX_ROWS = 100
+MAX_DISK_ROWS = 1000
 
 
 def _path(settings):
@@ -26,6 +27,7 @@ def status(settings):
                  "last_check": None, "alert": None}
     except (OSError, ValueError) as exc:
         raise MemoryError("Cannot read sanitizer settings: " + str(exc)) from exc
+    state.setdefault("disk_scan", None)
     return dict(state, workspace=settings.workspace)
 
 
@@ -56,7 +58,25 @@ def configure(settings, *, enabled=None, min_free_bytes=None, leftover_bytes=Non
         return state
 
 
-def _measure(settings):
+def _allocated(items, hardlinks=None):
+    """Count non-overlapping roots and, when measured, blocks released with their last link."""
+    counted, total = set(), 0
+    linked_files = {}
+    for item in sorted(items, key=lambda row: len(Path(row["path"]).parts)):
+        path = Path(item["path"])
+        if item["bytes_allocated"] and path not in counted and counted.isdisjoint(path.parents):
+            total += item["bytes_allocated"]
+            counted.add(path)
+            if hardlinks:
+                for inode, (blocks, nlink, entries) in hardlinks.get(item["path"], {}).items():
+                    total -= blocks
+                    prior = linked_files.get(inode)
+                    linked_files[inode] = (blocks, nlink, entries + (prior[2] if prior else 0))
+    total += sum(blocks for blocks, nlink, entries in linked_files.values() if entries == nlink)
+    return total
+
+
+def _measure(settings, registered_paths=None):
     usage = shutil.disk_usage(settings.database.parent)
     try:
         observed, errors = cleanup.workspace_inventory(settings)
@@ -69,18 +89,56 @@ def _measure(settings):
         item = {key: row[key] for key in ("experiment", "path", "kind", "status", "reason", "bytes_allocated")}
         item["size_complete"] = row.get("size_complete", True)
         items.setdefault(item["path"], item)
-    counted, known = set(), 0
-    for name in sorted(items, key=lambda p: len(Path(p).parts)):
-        path = Path(name)
-        if items[name]["bytes_allocated"] and not any(p in counted for p in path.parents):
-            known += items[name]["bytes_allocated"]
-            counted.add(path)
+    if registered_paths is not None:
+        registered_paths.update(items)
+    known = _allocated(items.values())
     rows = sorted(items.values(), key=lambda row: (-row["bytes_allocated"], row["path"]))
     return {"partial": bool(errors) or any(not item["size_complete"] for item in rows),
             "checked_at": datetime.now(timezone.utc).isoformat(), "free_bytes": usage.free,
             "total_bytes": usage.total, "known_bytes": known, "item_count": len(rows),
             "items": rows[:MAX_ROWS], "items_omitted": max(0, len(rows) - MAX_ROWS),
             "errors": errors[:MAX_ROWS], "errors_omitted": max(0, len(errors) - MAX_ROWS)}
+
+
+def _disk_report(settings, registered_paths):
+    from . import sanitizer_discovery
+
+    hardlinks = {}
+    try:
+        found = sanitizer_discovery.discover(registered_paths=registered_paths, hardlinks=hardlinks)
+    except OSError as exc:
+        found = {"items": [], "roots": [], "errors": [str(exc)], "partial": True}
+    items = found["items"]
+    # A clean checkout can still be the source currently running the user's Richi.
+    source = getattr(settings, "development_source", None) if getattr(settings, "dev", False) else None
+    protected = [Path(p).resolve() for p in (source, getattr(settings, "data_dir", None)) if p]
+    cwd = Path.cwd().resolve()
+    for item in items:
+        path = Path(item["path"])
+        if (path == cwd or path in cwd.parents or
+                any(path == p or path in p.parents or p in path.parents for p in protected)):
+            item.update(recommendation="keep", reason="Путь используется текущим процессом или установкой Richi.")
+        elif not item["size_complete"] and item["recommendation"] == "candidate":
+            item.update(recommendation="review", reason="Размер измерен частично. Перед очисткой проверьте содержимое.")
+    items.sort(key=lambda row: -row["bytes_allocated"])
+    errors = found["errors"]
+    total = sum(row["counted_bytes"] for row in items)
+    candidates = _allocated((row for row in items if row["recommendation"] == "candidate"), hardlinks)
+    report = {**found, "checked_at": datetime.now(timezone.utc).isoformat(),
+              "bytes_allocated": total, "item_count": len(items),
+              "candidate_bytes": min(candidates, total),
+              "items": items[:MAX_DISK_ROWS], "items_omitted": max(0, len(items) - MAX_DISK_ROWS),
+              "partial": bool(found["partial"] or errors or any(not row["size_complete"] for row in items)),
+              "errors": errors[:MAX_ROWS], "errors_omitted": max(0, len(errors) - MAX_ROWS)}
+    report["prompt"] = (
+        "Посмотри последний ручной отчёт disk_scan в richi sanitizer status для пространства "
+        f"{settings.workspace or '(локальная база)'}. Если я выбрал пути, разбери только выбранные. "
+        "Проверь, используется ли рабочая копия или кэш сейчас. Для копий проверь изменения, "
+        "сохранность результатов, коммитов и состояние задачи. Для кэшей укажи, как они восстанавливаются "
+        "и какое приложение нужно закрыть. Покажи, что стоит сохранить и сколько можно освободить. "
+        "Запроси моё явное согласие на конкретные пути перед удалением."
+    )
+    return report
 
 
 def _prompt(workspace, measured):
@@ -117,21 +175,25 @@ def _alert(state, measured):
     return dict(alert, prompt=_prompt(state["workspace"], measured))
 
 
-def check(settings, *, notify=False):
+def check(settings, *, notify=False, discover=False):
     state_file = _path(settings)
     scan_guard = state_file.with_name(state_file.name + ".scan")
     try:
         with private_files.locked(scan_guard, timeout=1):
-            measured = _measure(settings)
+            registered = set() if discover else None
+            measured = _measure(settings, registered)
+            disk_scan = _disk_report(settings, registered) if discover else None
             # Users can change thresholds or disable the timer while a large tree is scanned.
             with private_files.locked(state_file):
-                return _publish(settings, measured, notify)
+                return _publish(settings, measured, notify, disk_scan)
     except TimeoutError as exc:
         raise MemoryError("A sanitizer check is already running") from exc
 
 
-def _publish(settings, measured, notify):
+def _publish(settings, measured, notify, disk_scan):
     state = status(settings)
+    if disk_scan is not None:
+        state["disk_scan"] = disk_scan
     alert = _alert(state, measured)
     state.update(last_check=measured, alert=alert)
     _save(settings, state)

@@ -833,6 +833,9 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
             elif action == "check" and body != {}:
                 return self.send_data(400, {"error": "Check accepts an empty object", "code": "invalid_request"})
             changing = action != "status"
+            editing = True if changing else self.edit_key()
+            if editing is None:
+                return
             if changing and not sanitizer_lock.acquire(blocking=False):
                 return self.send_data(503, {"error": "A sanitizer request is in progress", "code": "busy"})
             try:
@@ -843,8 +846,8 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
                     elif action == "configure":
                         payload = sanitizer.configure(settings, **body)
                     else:
-                        payload = sanitizer.check(settings, notify=False)
-                return self.send_data(200, payload)
+                        payload = sanitizer.check(settings, discover=True)
+                return self.send_data(200, dict(payload, editing=editing))
             except MemoryError as exc:
                 return self.send_data(CHANGE_ERROR_STATUS.get(exc.code, 409),
                                       {"error": str(exc), "code": exc.code or "sanitizer"})

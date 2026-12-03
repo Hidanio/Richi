@@ -176,7 +176,7 @@ for removal. Call `richi cleanup apply` only with that separate, explicit select
 and the matching proposal token. Completing a task grants no removal permission.
 Use this procedure even when the experiment has no tracker task. [Commands and examples](references/CLEANUP.md)
 
-When asked about a disk alert, check `richi sanitizer status` in the selected workspace. Show the triggering threshold and affected experiment paths before asking about removal. [Disk monitoring](references/SANITIZER.md)
+When asked about a disk alert, check `richi sanitizer status` in the selected workspace. Show the triggering threshold and affected experiment paths before asking about removal. When the user requests a broader disk review, run `richi sanitizer check --discover` and read the dated `disk_scan` recommendations and prompt. Confirm exact paths before removing files. [Disk monitoring](references/SANITIZER.md)
 
 ## Save meaningful outcomes within authorization
 

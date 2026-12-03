@@ -75,7 +75,7 @@ COMMANDS = (
     ('cleanup report', 'maintenance', 'read', 'Review experiment paths, sizes and cleanup eligibility.', 'CLEANUP.md'),
     ('cleanup apply', 'maintenance', 'write', 'Remove only paths the user selected from a current proposal.', 'CLEANUP.md'),
     ('sanitizer status', 'maintenance', 'read', 'Read the workspace disk monitor configuration and last check.', 'SANITIZER.md'),
-    ('sanitizer check', 'maintenance', 'write', 'Measure workspace disk pressure and experiment leftovers; optionally notify locally.', 'SANITIZER.md'),
+    ('sanitizer check', 'maintenance', 'write', 'Measure disk pressure and experiment leftovers, request a local alert, or manually discover cleanup candidates on this computer.', 'SANITIZER.md'),
     ('sanitizer configure', 'maintenance', 'write', 'Change disk thresholds or enable or disable hourly checks in this workspace.', 'SANITIZER.md'),
     ('storage stats', 'maintenance', 'read', 'Measure data/history/index/WAL/file footprint and coverage.', 'STORAGE.md'),
     ('storage optimize', 'maintenance', 'conditional', 'Preview maintenance; --apply writes workspace-wide after a verified backup.', 'STORAGE.md'),
