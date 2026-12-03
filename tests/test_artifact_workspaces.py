@@ -12,9 +12,61 @@ import urllib.request
 from unittest.mock import patch
 
 from cli_environment import cli_environment, free_port, stop_test_map
+import test_artifact_storage
 
 
 class InstalledArtifactTests(unittest.TestCase):
+    def test_restore_separates_stale_corrections_from_saved_receipts(self):
+        store = test_artifact_storage.ArtifactTests()
+        self.addCleanup(store.doCleanups)
+        store.setUp()
+        version = store.publish()["version_uri"]
+        scope = ("--project", "search", "--task", "task:compare", "--role", "used")
+        store.art("link", version, *scope)
+
+        def artifact(*args, ok=True):
+            cmd = [sys.executable, "-I", "-m", "richi", "--db", str(store.db), "artifact", *map(str, args)]
+            proc = subprocess.run(cmd, capture_output=True, cwd=store.root, timeout=30, text=True)
+            self.assertEqual(proc.returncode, 0 if ok else 1, proc.stderr + proc.stdout)
+            return json.loads(proc.stdout if ok else proc.stderr)
+
+        def history():
+            return artifact("show", version, "--project", "search", "--section", "task-history")
+
+        def correction(action, observed, reason):
+            return (action, version, *scope, "--expected-generation", observed["generation"],
+                    "--expected-revision", observed["task-history"][-1]["revision"], "--reason", reason)
+
+        active = history()
+        initial = store.root / "initial"
+        artifact("backup", "--output", initial)
+        revoke_a = correction("unlink", active, "Wrong input")
+        receipt_a = artifact(*revoke_a)
+        revoked_a = history()
+        saved = store.root / "revoked"
+        artifact("backup", "--output", saved)
+        pending_a = correction("reinstate", revoked_a, "Verified source")
+
+        store.lose_db()
+        self.assertEqual(artifact("restore", initial)["status"], "restored")
+        restored = history()
+        self.assertNotEqual(restored["generation"], active["generation"])
+        artifact(*correction("unlink", restored, "Wrong input"))
+        revoked_b = history()
+        # A retry cannot claim B's matching receipt, and A's delayed first delivery cannot undo B.
+        self.assertEqual(artifact(*revoke_a, ok=False)["code"], "revision_conflict")
+        self.assertEqual(artifact(*pending_a, ok=False)["code"], "revision_conflict")
+        self.assertEqual(history(), revoked_b)
+        self.assertEqual(artifact(*correction("reinstate", revoked_b, "Verified source"))["revision"], 2)
+
+        store.lose_db()
+        self.assertEqual(artifact("restore", saved)["status"], "restored")
+        recovered = history()
+        self.assertNotEqual(recovered["generation"], revoked_a["generation"])
+        self.assertEqual(recovered["task-history"], revoked_a["task-history"])
+        self.assertEqual(artifact(*revoke_a), receipt_a)
+        self.assertEqual(history(), recovered)
+
     def test_restore_after_relocating_the_saved_registration(self):
         from richi import artifact_workspace, memory
         from richi_launcher.config import resolve_settings
@@ -268,23 +320,27 @@ class InstalledArtifactTests(unittest.TestCase):
             self.assertEqual(command(*scope, "suggest", "late", chat="agent-c")["suggestions"], [])
             found = command(*scope, "list", "--task", "task:compare", "--type", "report", chat="agent-b")
             self.assertEqual(found["rows"][0]["matched_version_uri"], report["version_uri"])
-            linked = command(
-                *scope, "show", report["files"][0]["uri"], "--section", "outgoing", chat="agent-b"
-            )
-            self.assertEqual(linked["outgoing"][0]["target_uri"], source)
-            self.assertEqual(
-                json.loads(command(*scope, "cat", source, chat="agent-b")["text"])["p95_ms"], 8.4
-            )
+            def read_report_source():
+                linked = command(*scope, "show", report["files"][0]["uri"], "--section", "outgoing", chat="agent-b")
+                citation, = linked["outgoing"]
+                self.assertEqual(citation["target_uri"], source)
+                return command(*scope, "cat", citation["target_uri"], chat="agent-b")
+
+            before_correction = read_report_source()
+            self.assertEqual(before_correction["text"], '{"p95_ms":8.4}')
             self.assertEqual(
                 command(*scope, "cat", source, chat="agent-c", ok=False)["code"], "workspace_mismatch"
             )
-            # Two independent chats correct the same use of v2. The report still cites v1.
-            target = latest["version_uri"]
+            # Two chats correct the exact version cited by the report. The card head is already v2.
+            target = original["version_uri"]
             use = ("--task", "task:compare", "--role", "used")
             command(*scope, "link", target, "--project", "search", *use, chat="agent-a")
+            observed = command(*scope, "show", target, "--section", "tasks", chat="agent-b")["generation"]
+            condition = ("--expected-generation", observed)
+
             def revoke(pair):
                 chat, reason = pair
-                return command(*scope, "unlink", target, *use, "--expected-revision", "0",
+                return command(*scope, "unlink", target, *use, *condition, "--expected-revision", "0",
                                "--reason", reason, chat=chat, ok=None)
 
             with ThreadPoolExecutor(max_workers=2) as pool:
@@ -295,17 +351,18 @@ class InstalledArtifactTests(unittest.TestCase):
             self.assertEqual(revoke(("agent-b", winner["reason"])), winner)
             self.assertEqual(command(*scope, "list", *use, "--count", chat="agent-a")["count"], 0)
             self.assertEqual(command(*scope, *task_files, "--role", "used", chat="agent-b")["suggestions"], [])
-            self.assertEqual(command(*scope, "cat", linked["outgoing"][0]["target_uri"], chat="agent-b")["text"],
-                             '{"p95_ms":8.4}')
-            self.assertEqual(command(*scope, "reinstate", target, *use, "--expected-revision", "1",
+            self.assertEqual(read_report_source(), before_correction)
+            self.assertEqual(command(*scope, "reinstate", target, *use, *condition, "--expected-revision", "1",
                                      "--reason", "Checked", chat="agent-c", ok=False)["code"], "workspace_mismatch")
-            command(*scope, "reinstate", target, *use, "--expected-revision", "1", "--reason", "Checked", chat="agent-a")
+            command(*scope, "reinstate", target, *use, *condition, "--expected-revision", "1",
+                    "--reason", "Checked", chat="agent-a")
+            self.assertEqual(read_report_source(), before_correction)
             self.assertEqual(revoke(("agent-b", winner["reason"]))["code"], "revision_conflict")
             history = command(*scope, "show", target, "--section", "task-history", chat="agent-b")["task-history"]
             self.assertEqual([(r["revision"], r["state"]) for r in history],
                              [(0, "active"), (1, "revoked"), (2, "reinstated")])
             match, = command(*scope, *task_files, "--role", "used", chat="agent-b")["suggestions"]
-            self.assertEqual(match["file_uri"], latest["files"][0]["uri"])
+            self.assertEqual(match["file_uri"], source)
 
             bundle = root / "backup"
             command("-w", "alpha", "artifact", "backup", "--output", bundle)

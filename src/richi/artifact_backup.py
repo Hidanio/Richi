@@ -106,8 +106,8 @@ def snapshot(path):
         yield conn
 
 
-@lru_cache(maxsize=6)
-def _required_layout(api, version, backend):
+@lru_cache(maxsize=8)
+def _required_layout(api, version, backend, task_draft):
     """Derive application tables, columns and trigger owners from the shipped SQL."""
     scripts = ["schema.sql", "graph_schema.sql", "artifact_schema.sql"]
     if version != 4:
@@ -118,7 +118,7 @@ def _required_layout(api, version, backend):
         reference.execute(api.graph.artifact_close_sql())
         journal_layout = []
         if version >= 7:
-            ws.install_task_events(reference, api)
+            ws.install_task_events(reference, api, draft=task_draft)
             # Schema 7 defines these semantics. Column names alone would accept a
             # journal without constraints or a projection that includes revoked facts.
             journal_layout = reference.execute("""SELECT type,name,sql FROM sqlite_master
@@ -135,14 +135,16 @@ def _required_layout(api, version, backend):
     return columns, triggers, journal_layout
 
 
-def validate_db(conn, store, api, *, expected_schema=None, layout_error="invalid_bundle", check_contents=True):
+def validate_db(conn, store, api, *, expected_schema=None, layout_error="invalid_bundle", check_contents=True,
+                allow_task_draft=True):
     version = conn.execute("PRAGMA user_version").fetchone()[0]
     if expected_schema is not None and version != expected_schema:
         raise ArtifactError("invalid_bundle", "Snapshot schema differs from its manifest")
     if not api.graph.has_artifact_layout(conn, version):
         raise ArtifactError(layout_error, "Snapshot is missing required schema objects or artifact identities")
     try:
-        columns, triggers, journal_layout = _required_layout(api, version, api.backend(conn))
+        task_draft = allow_task_draft and version == 7 and not ws.has_task_generations(conn)
+        columns, triggers, journal_layout = _required_layout(api, version, api.backend(conn), task_draft)
         # Prepare the actual tables and views without scanning rows. Older
         # projections and triggers can use different SQL for the same interface.
         api.graph.require_artifact_views(conn, api)
@@ -338,9 +340,10 @@ def marker(conn, entry):
     )
 
 
-def restored_receipt(status, entry, installed_schema, api):
+def restored_receipt(status, entry, conn, api):
     receipt = dict(status=status, bundle_id=entry["bundle_id"], attempt_uuid=entry["attempt_uuid"])
-    if installed_schema in (4, 6) and installed_schema < api.SCHEMA:
+    installed_schema = conn.execute("PRAGMA user_version").fetchone()[0]
+    if installed_schema < api.SCHEMA or (installed_schema == 7 and not ws.has_task_generations(conn)):
         # An older runtime may have installed its snapshot before stopping.
         # Finish that exact attempt before offering a separate live migration.
         receipt.update(schema_version=installed_schema, next_command="richi migrate")
@@ -366,10 +369,10 @@ def finish(settings, entry, record, api, *, installation_synced=False):
         with contextlib.closing(api.connect(settings.database, readonly=True)) as conn:
             if not marker(conn, entry) or ws.metadata(conn, "artifact_store_uuid") != record["uuid"]:
                 raise ArtifactError("restore_conflict", "Existing database differs from completed restore")
-            installed_schema = conn.execute("PRAGMA user_version").fetchone()[0]
+            receipt = restored_receipt("replayed", entry, conn, api)
         if not confirmed:
             persist(settings, dict(entry, completion_synced=True))
-        return restored_receipt("replayed", entry, installed_schema, api)
+        return receipt
     if sidecars(settings.database) or size_digest(settings.database)[1] != entry.get("prepared_sha256"):
         raise ArtifactError("restore_conflict", "Installed database differs from the prepared snapshot")
     raw = base64.b64decode(entry["manifest_b64"], validate=True)
@@ -382,7 +385,7 @@ def finish(settings, entry, record, api, *, installation_synced=False):
             raise ArtifactError("restore_conflict", "Database has a different restore marker")
         validate_db(conn, record["uuid"], api)
         closure(conn, manifest)
-        installed_schema = conn.execute("PRAGMA user_version").fetchone()[0]
+        receipt = restored_receipt("restored", entry, conn, api)
     for item in manifest["files"]:
         try:
             objects.verified(target(settings, record, item), item["sha256"], item["size_bytes"])
@@ -403,7 +406,7 @@ def finish(settings, entry, record, api, *, installation_synced=False):
     # Only the preceding directory sync makes it safe to admit ordinary
     # writers. Losing this second replacement can now lead only to another done.
     persist(settings, dict(entry, completion_synced=True))
-    return restored_receipt("restored", entry, installed_schema, api)
+    return receipt
 
 
 def install_file(src, dst, item, base):
@@ -572,10 +575,13 @@ def _restore(settings, args, api):
         with contextlib.closing(sqlite3.connect(staged)) as conn:
             conn.row_factory = sqlite3.Row
             with api.transaction(conn):
+                task_draft = manifest["database_schema"] == 7 and not ws.has_task_generations(conn)
                 if manifest["database_schema"] != api.SCHEMA:
                     api.graph.upgrade_artifact_schema(conn, api, manifest["database_schema"])
                 else:
                     api.graph.upgrade_artifact_close_trigger(conn, api)
+                    if task_draft:
+                        ws.install_task_generations(conn, api)
                 conn.executemany(
                     "INSERT OR REPLACE INTO metadata(key,value) VALUES (?,?)",
                     [
@@ -584,8 +590,8 @@ def _restore(settings, args, api):
                         ("artifact_generation", entry["attempt_uuid"]),
                     ],
                 )
-            if manifest["database_schema"] != api.SCHEMA:
-                validate_db(conn, record["uuid"], api, expected_schema=api.SCHEMA)
+            if manifest["database_schema"] != api.SCHEMA or task_draft:
+                validate_db(conn, record["uuid"], api, expected_schema=api.SCHEMA, allow_task_draft=False)
                 closure(conn, manifest)
             # Hash and install the final live database header. The bundle stays standalone.
             if conn.execute("PRAGMA journal_mode=WAL").fetchone()[0] != "wal":

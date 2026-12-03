@@ -26,9 +26,11 @@ class ArtifactUseCorrections(unittest.TestCase):
         self.history = ("show", self.uri, "--project", "search", "--section", "task-history")
         self.art = self.store.art
         self.reject = self.store.assertCode
+        self.generation = self.art(*self.history)["generation"]
 
-    def correction(self, action, revision, reason):
-        return (action, self.uri, *self.use, "--expected-revision", str(revision), "--reason", reason)
+    def correction(self, action, revision, reason, *, generation=None):
+        return (action, self.uri, *self.use, "--expected-revision", str(revision),
+                "--expected-generation", generation if generation is not None else self.generation, "--reason", reason)
 
     def test_exact_replay_after_commit_and_conflicting_updates(self):
         self.art(*self.link)
@@ -57,13 +59,65 @@ class ArtifactUseCorrections(unittest.TestCase):
         current = self.art("show", self.uri, "--section", "tasks")["tasks"]
         self.assertEqual([(r["role"], r.get("revision")) for r in current], [("produced", None), ("used", 2)])
         self.assertEqual([r["revision"] for r in self.art(*self.history)["task-history"]], [0, 1, 2])
+        self.art(*self.correction("unlink", 2, first["reason"]))
+        self.reject("revision_conflict", self.art, *unlink)
+        self.assertEqual([r["revision"] for r in self.art(*self.history)["task-history"]], [0, 1, 2, 3])
+
+    def test_restore_replays_only_the_committed_request_and_requires_a_fresh_read_for_pending_writes(self):
+        self.art(*self.link)
+        original = self.correction("unlink", 0, "Incorrect version")
+        pending = self.correction("reinstate", 1, "Source checked")
+        first = self.art(*original)
+        bundle = self.store.root / "revoked"
+        self.art("backup", "--output", bundle)
+        self.store.lose_db()
+        self.art("restore", bundle)
+        restored = self.art(*self.history)
+        self.assertNotEqual(restored["generation"], self.generation)
+        self.assertEqual(self.art(*original), first)
+        self.reject("revision_conflict", self.art, *pending)
+        self.assertEqual(self.art(*self.history), restored)
+        retry = self.correction("reinstate", 1, "Source checked", generation=restored["generation"])
+        self.assertEqual(self.art(*retry)["revision"], 2)
+
+    def test_divergent_generation_rejects_stale_initial_and_later_requests(self):
+        self.art(*self.link)
+        initial = self.store.root / "initial"
+        self.art("backup", "--output", initial)
+        unlink = self.correction("unlink", 0, "Wrong run")
+        reinstate = self.correction("reinstate", 1, "Reviewed again")
+        self.art(*unlink)
+        self.art(*reinstate)
+        for reason in ("Other author's reason", "Wrong run"):
+            with self.subTest(reason=reason):
+                self.store.lose_db()
+                self.art("restore", initial)
+                page = self.art(*self.history)
+                self.assertEqual([row["revision"] for row in page["task-history"]], [0])
+                self.reject("revision_conflict", self.art, *unlink)
+                self.assertEqual(self.art(*self.history), page)
+                fresh_unlink = self.correction("unlink", 0, reason, generation=page["generation"])
+                independently_revoked = self.art(*fresh_unlink)
+                observed = self.art(*self.history)
+                self.reject("revision_conflict", self.art, *unlink)
+                self.reject("revision_conflict", self.art, *reinstate)
+                self.assertEqual(self.art(*self.history), observed)
+                self.assertEqual(independently_revoked, self.art(*fresh_unlink))
 
     def test_effective_project_and_invalid_corrections(self):
-        flags = ("--expected-revision", 0, "--reason", "Reviewed evidence")
+        flags = ("--expected-revision", 0, "--expected-generation", self.generation, "--reason", "Reviewed evidence")
         self.reject("not_found", self.art, "unlink", self.uri, *self.use, *flags)
         self.reject("project_mismatch", self.art, "unlink", self.uri, "--task", "task:missing",
                     "--project", "search", "--role", "used", *flags)
         self.art(*self.link)
+        self.reject("invalid_reference", self.art, *self.correction("unlink", 0, "Wrong run", generation="invalid"))
+        with self.assertRaisesRegex(memory.UsageError, "invalid choice"):
+            self.art("unlink", self.uri, "--project", "search", "--task", "task:compare", "--role", "produced", *flags)
+        tasks = self.art("show", self.uri, "--section", "tasks")
+        self.assertEqual(tasks["generation"], self.generation)
+        self.assertEqual([row["role"] for row in tasks["tasks"]], ["produced", "used"])
+        self.assertEqual([(row["state"], row["revision"]) for row in self.art(*self.history)["task-history"]],
+                         [("active", 0)])
         self.reject("not_found", self.art, "unlink", self.uri, "--project", "other",
                     "--task", "task:compare", "--role", "used", *flags)
         for uri in (self.version["files"][0]["uri"], self.uri + "/nonexistent", "bench"):
@@ -84,6 +138,10 @@ class ArtifactUseCorrections(unittest.TestCase):
         self.art(*self.link)
         self.art(*self.correction("unlink", 0, "Wrong run"))
         self.art(*self.correction("reinstate", 1, "Checked report"))
+        self.store.sqlwrite("entry", dict(id="task:a", kind="task", project_ids=["other"],
+                                          title="Other project", summary="Compare runs"))
+        self.art("link", "bench", "--project", "other")
+        self.art("link", self.uri, "--task", "task:a", "--role", "used", "--project", "other")
         # Identifiers can include punctuation that would collide with a naive cursor delimiter.
         others = ("task:second.тест-α", "task:third")
         for task in others:
@@ -94,6 +152,9 @@ class ArtifactUseCorrections(unittest.TestCase):
         token = None
         while True:
             page = self.art(*self.history, "--limit", 1, *(("--after", token) if token else ()))
+            if not pages:
+                self.assertEqual([(r["project_id"], r["task_id"], r["revision"]) for r in page["task-history"]],
+                                 [("search", "task:compare", 0)])
             pages.append(page)
             token = page["next_after"]
             if not token:
@@ -102,7 +163,6 @@ class ArtifactUseCorrections(unittest.TestCase):
         self.assertEqual([(r["task_id"], r["revision"]) for p in pages for r in p["task-history"]],
                          [("task:compare", i) for i in (0, 1, 2)] + [(task, 0) for task in others])
         first = pages[0]["next_after"]
-        self.art("link", "bench", "--project", "other")
         second = self.art("put", self.store.source, "--id", "bench", "--project", "search",
                           "--request-id", "second", "--base", self.version["version_uid"])
         for changed in (("show", self.uri, "--project", "other", "--section", "task-history"),
@@ -163,8 +223,8 @@ with patch.object(artifact_task_uses, 'correct', interrupt):
             at = memory.now()
             with memory.transaction(conn):
                 conn.executemany(
-                    """INSERT INTO artifact_task_events VALUES (?,?,?,?,'used',?,?,?,?)""",
-                    ((*key, n, "revoked" if n % 2 else "reinstated", "Reviewed evidence", at)
+                    """INSERT INTO artifact_task_events VALUES (?,?,?,?,'used',?,?,?,?,?)""",
+                    ((*key, n, "revoked" if n % 2 else "reinstated", "Reviewed evidence", at, self.generation)
                      for n in range(1, 4097)),
                 )
             conn.execute("ANALYZE")

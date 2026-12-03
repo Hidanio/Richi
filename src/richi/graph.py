@@ -220,11 +220,14 @@ def upgrade_artifact_schema(conn, api, version):
 
 def _pending_migration(conn, api):
     """Return the version to migrate, or None when the current layout is complete."""
+    from . import artifact_workspace
+
     version = conn.execute("PRAGMA user_version").fetchone()[0]
     if version not in api.SUPPORTED_VERSIONS:
         raise api.MemoryError("Cannot migrate unknown schema version: " + str(version))
     api.backend(conn)
-    if _tracker_source_index_present(conn, api) and version == MIGRATION_TARGET and _close_trigger_current(conn, api):
+    if (_tracker_source_index_present(conn, api) and version == MIGRATION_TARGET and _close_trigger_current(conn, api)
+            and artifact_workspace.has_task_generations(conn)):
         return None
     expected = set(BASE_TABLES)
     if version >= 2:
@@ -258,6 +261,7 @@ def _check_migration_snapshot(conn, store_uuid, api, *, changed):
         artifact_backup.validate_db(
             conn, store_uuid if store_uuid is not None else artifact_workspace.metadata(conn, "artifact_store_uuid"),
             api, expected_schema=MIGRATION_TARGET, layout_error="migration_required", check_contents=changed,
+            allow_task_draft=False,
         )
     except sqlite3.DatabaseError as exc:
         if "unsafe use of" in str(exc):
@@ -291,8 +295,12 @@ def migrate(conn, path, api, store_uuid=None):
             if current == 6 or is_artifact_draft(conn):
                 upgrade_artifact_schema(conn, api, current)
             elif current == MIGRATION_TARGET:
+                from . import artifact_workspace
+
                 index_tracker_sources(conn)
                 upgrade_artifact_close_trigger(conn, api)
+                if not artifact_workspace.has_task_generations(conn):
+                    artifact_workspace.install_task_generations(conn, api)
             else:
                 from .artifact_workspace import install_schema
                 if current == 1:

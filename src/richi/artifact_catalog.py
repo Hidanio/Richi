@@ -99,7 +99,10 @@ def role_columns(filters):
         facts = by_task(filters)
         conditions += " AND t.project_id=:project"
     else:
-        conditions += f" AND t.project_id IN ({shared_task_projects('v.entity_id')})"
+        # Probe each task project with the complete task/project/role/card/UID
+        # key. The fact's foreign keys already require the card in that project.
+        facts = "entry_projects ep CROSS JOIN " + by_task(filters)
+        conditions += " AND likelihood(ep.entry_id=:task,0.0001) AND t.project_id=ep.project_id"
     # The version selection already established the requested role. Only the
     # other role needs a lookup within those same participating projects.
     return ", ".join(
@@ -131,6 +134,22 @@ def metadata_conditions(filters):
     return predicate
 
 
+def count_task_facts(filters):
+    source = by_task(filters)
+    scope = task_conditions(filters)
+    if filters["id"] is not None:
+        # Seek the full task/project/role/card key for each eligible pair.
+        # With IN predicates SQLite can stop the index prefix at the project
+        # and visit every sibling version even after a fresh ANALYZE.
+        if filters["project"] is None:
+            source = f"({TASK_PROJECTS}) p CROSS JOIN {source}"
+            scope += " AND t.project_id=p.project_id"
+        if filters["role"] is None:
+            source = f"(SELECT 'produced' AS role UNION ALL SELECT 'used') r CROSS JOIN {source}"
+            scope += " AND t.role=r.role"
+    return source, scope
+
+
 def count_sql(filters):
     # Start with the narrowest membership. Project links include imported cards,
     # and task facts already carry the exact project and version of participation.
@@ -139,8 +158,9 @@ def count_sql(filters):
         # Group the selected facts before checking a card's tags. With stale
         # statistics SQLite may otherwise scan all versions for each exact UID.
         matches = "count(DISTINCT t.version_uid)" if filters["all"] else "1"
-        tables = f"""(SELECT t.entity_id,{matches} AS matches FROM {by_task(filters)}
-                     WHERE {task_conditions(filters)} AND (SELECT v.closed FROM artifact_versions v
+        source, scope = count_task_facts(filters)
+        tables = f"""(SELECT t.entity_id,{matches} AS matches FROM {source}
+                     WHERE {scope} AND (SELECT v.closed FROM artifact_versions v
                      WHERE unlikely(v.version_uid=t.version_uid))=1 GROUP BY t.entity_id) m"""
         card, predicate = "m.entity_id", "1"
         aggregate = "coalesce(sum(m.matches),0)"

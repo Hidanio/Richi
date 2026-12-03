@@ -261,6 +261,8 @@ class Catalog:
             raise ArtifactError("invalid_reference", "Version sections are files, versions, tasks and task-history")
         if section == "task-history" and self.project is None:
             raise ArtifactError("project_mismatch", "Task history requires --project or --project-path")
+        if self.use_corrections and section in {"tasks", "task-history"}:
+            result["generation"] = self.generation
 
         scope = [self.uri(version, file["path"] if file else None), section]
         scope_key, after = self.cursor(args, scope, section=section, version=version)

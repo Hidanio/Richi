@@ -48,19 +48,19 @@ richi artifact restore ./richi-bundle
 
 ## Исправление связи задачи с версией
 
-Если задачу связали с ошибочным прогоном бенчмарка, прочитайте текущую ревизию роли `used` через `show --section tasks`. Ревизия исходной связи равна 0. Для исправления укажите точный URI версии, задачу, проект и причину длиной от 1 до 300 символов. Проект можно также выбрать через проверенный `--project-path`.
+Если задачу связали с ошибочным прогоном бенчмарка, вызовите `show --section tasks` для этой версии. Возьмите `generation` из верхнего уровня ответа и `revision` из строки роли `used` нужной задачи. Передайте оба значения из одного ответа в `unlink`. Исходная связь имеет ревизию 0. В примерах ниже подставьте свои значения поколения и ревизии. Для исправления укажите точный URI версии, задачу, проект и причину длиной от 1 до 300 символов. Проект можно также выбрать через проверенный `--project-path`.
 
 ```sh
 richi artifact link richi://artifact/a22c0000-0000-4000-8000-000000000001/demo/versions/47b83ce9-b808-4b31-adce-a88e299da2e2 --project service-example --task task:compare --role used
 richi artifact show richi://artifact/a22c0000-0000-4000-8000-000000000001/demo/versions/47b83ce9-b808-4b31-adce-a88e299da2e2 --project service-example --section tasks
-richi artifact unlink richi://artifact/a22c0000-0000-4000-8000-000000000001/demo/versions/47b83ce9-b808-4b31-adce-a88e299da2e2 --project service-example --task task:compare --role used --expected-revision 0 --reason "Wrong benchmark run"
+richi artifact unlink richi://artifact/a22c0000-0000-4000-8000-000000000001/demo/versions/47b83ce9-b808-4b31-adce-a88e299da2e2 --project service-example --task task:compare --role used --expected-revision 0 --expected-generation 8207afe6-b895-4fa8-b7c1-253c9d826482 --reason "Wrong benchmark run"
 richi artifact show richi://artifact/a22c0000-0000-4000-8000-000000000001/demo/versions/47b83ce9-b808-4b31-adce-a88e299da2e2 --project service-example --section task-history
-richi artifact reinstate richi://artifact/a22c0000-0000-4000-8000-000000000001/demo/versions/47b83ce9-b808-4b31-adce-a88e299da2e2 --project service-example --task task:compare --role used --expected-revision 1 --reason "Source verified"
+richi artifact reinstate richi://artifact/a22c0000-0000-4000-8000-000000000001/demo/versions/47b83ce9-b808-4b31-adce-a88e299da2e2 --project service-example --task task:compare --role used --expected-revision 1 --expected-generation 8207afe6-b895-4fa8-b7c1-253c9d826482 --reason "Source verified"
 ```
 
 После отзыва каталог задачи, подсказки и граф учитывают оставшиеся активные роли. Отчёт по-прежнему открывает тот JSON, на который сослался при публикации. Задача-создатель, другая версия и та же задача во втором проекте сохраняют свои связи. Раздел `task-history` показывает исходную связь, ревизии исправлений, их причины и время в выбранном проекте. Следующую страницу открывает его собственный `next_after`.
 
-Повтор последнего исправления с той же командой, ожидаемой ревизией и причиной возвращает исходную квитанцию. При `revision_conflict` перечитайте историю перед следующим изменением. Попытка повторить обычный `link` для отозванной связи вернёт `link_revoked`. Для восстановления используйте `reinstate` с текущей ревизией.
+Если ответ потерялся, повторите команду с исходными поколением, ревизией и причиной. Когда последним событием осталось именно это исправление, Richi вернёт его первоначальную квитанцию, в том числе после восстановления копии с этим событием. Восстановление из копии меняет поколение хранилища. Перед новым исправлением прочитайте `show --section task-history` и возьмите из ответа поколение и последнюю ревизию нужной задачи. При `revision_conflict` проверьте историю и решите, по-прежнему ли требуется изменение. Обычный `link` для отозванной связи вернёт `link_revoked`. Чтобы вернуть связь, запишите причину командой `reinstate`.
 
 ## Восстановление
 

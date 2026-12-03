@@ -510,8 +510,20 @@ def _legacy_links_sql(conn, api):
     return definition
 
 
-def install_task_events(conn, api):
+def has_task_generations(conn):
+    return conn.execute(
+        "SELECT 1 FROM pragma_table_info('artifact_task_events') WHERE name='request_generation'"
+    ).fetchone() is not None
+
+
+def install_task_generations(conn, api):
+    api.execute_script(conn, (api.BASE / "artifact_task_generations.sql").read_text(encoding="utf-8"))
+
+
+def install_task_events(conn, api, *, draft=False):
     api.execute_script(conn, (api.BASE / "artifact_task_events.sql").read_text(encoding="utf-8"))
+    if not draft:
+        install_task_generations(conn, api)
     conn.execute("CREATE VIEW artifact_active_tasks AS " + artifact_catalog.active_tasks_sql())
     conn.execute("CREATE VIEW artifact_projected_links AS " + api.graph.artifact_projection_sql())
 

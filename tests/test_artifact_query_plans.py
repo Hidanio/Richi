@@ -178,6 +178,57 @@ class ArtifactQueryPlans(unittest.TestCase):
         self.assertEqual(result["count"], expected)
         return steps
 
+    def test_exact_task_count_bounds_irrelevant_facts(self):
+        self.check_exact_task_count(legacy=False)
+
+    def test_exact_task_count_bounds_irrelevant_facts_on_schema_six(self):
+        self.check_exact_task_count(legacy=True)
+
+    def check_exact_task_count(self, *, legacy):
+        store = self.store
+        store.sqlwrite("entry", dict(id="task:compare", kind="task", project_ids=["search", "other"],
+                                     title="Compare", summary="Compare runs"))
+        store.art("link", "bench", "--project", "other")
+        flags = ("--id", "bench", "--task", "task:compare")
+        second = store.art("put", store.metrics, "--id", "bench", "--project", "search",
+                           "--base", self.first["version_uid"], "--request-id", "second")
+        store.art("link", second["version_uri"], "--project", "other", "--task", "task:compare", "--role", "used")
+        sibling = store.art("put", store.metrics, "--id", "sibling", "--project", "search",
+                            "--base", 0, "--request-id", "sibling", "--type", "note", "--title", "Sibling")
+        if legacy:
+            self.install_previous_layout(6)
+        with closing(memory.connect(store.db)) as conn:
+            conn.execute("ANALYZE")
+        # v1 was produced in search, v2 was used in other. Count both units
+        # across projects and check each project/role intersection.
+        cases = {}
+        for project in (None, "search", "other"):
+            for role in (None, "produced", "used"):
+                scope = (*flags, *(("--project", project) if project else ()), *(("--role", role) if role else ()))
+                versions = sum(project in (None, p) and role in (None, r)
+                               for p, r in (("search", "produced"), ("other", "used")))
+                cases[scope] = min(1, versions)
+                cases[(*scope, "--all-versions")] = versions
+        small = {scope: self.count_work(scope, count) for scope, count in cases.items()}
+
+        # One task has a long history on a different card, while many other
+        # tasks all share the selected version. Neither is relevant to the count.
+        self.extend_history(sibling, 512, produced=True)
+        with closing(memory.connect(store.db)) as conn, memory.transaction(conn):
+            tasks = [(f"task:reader-{i}",) for i in range(512)]
+            conn.executemany("""INSERT INTO entries(id,kind,title,summary,knowledge_state,created_at,updated_at)
+                             VALUES (?,'task','Reader','Read runs','hypothesis','2026','2026')""", tasks)
+            conn.executemany("INSERT INTO entry_projects VALUES (?,'other')", tasks)
+            conn.executemany("INSERT INTO artifact_tasks VALUES ('artifact:bench',?,'other',?,'used')",
+                             ((second["version_uid"], task) for task, in tasks))
+        for fresh in (False, True):
+            if fresh:
+                with closing(memory.connect(store.db)) as conn:
+                    conn.execute("ANALYZE")
+            for scope, count in cases.items():
+                with self.subTest(fresh=fresh, scope=scope):
+                    self.assertLess(self.count_work(scope, count), small[scope] + 600)
+
     def test_imported_task_history_skips_unrelated_entry_memberships(self):
         store = self.store
         store.run_cli("storage", "optimize", "--apply")
@@ -494,7 +545,8 @@ class ArtifactQueryPlans(unittest.TestCase):
             self.extend_history(sibling, stop, produced=True)
             with closing(memory.connect(store.db)) as conn, memory.transaction(conn):
                 conn.executemany("""INSERT INTO artifact_task_events
-                    VALUES ('artifact:bench',?,'other','task:reader','used',?,?,?,'2026-01-01T10:00:00Z')""",
+                    VALUES ('artifact:bench',?,'other','task:reader','used',?,?,?,'2026-01-01T10:00:00Z',
+                            (SELECT value FROM metadata WHERE key='artifact_generation'))""",
                     ((self.first["version_uid"], n, "revoked" if n % 2 else "reinstated", "Verified trial")
                      for n in range(start, stop + 1)))
             for fresh in (False, True):

@@ -48,19 +48,19 @@ To see which tasks produced or used a particular version, pass its version URI t
 
 ## Correct a task’s use of a version
 
-If a task was linked to the wrong benchmark run, read the current `used` revision with `show --section tasks`. The original link starts at revision 0. Use the exact version URI, task and project when correcting it. You can also select the project with a checked `--project-path`. Give a reason of 1–300 characters.
+If a task was linked to the wrong benchmark run, call `show --section tasks` on that version. Take `generation` from the top of the response and `revision` from the task’s `used` row. Pass both values from that same read to `unlink`. The original link starts at revision 0. Replace the sample generation UUID and revision below with your values. Use the exact version URI, task and project, or select the project through a checked `--project-path`. Give a reason of 1–300 characters.
 
 ```sh
 richi artifact link richi://artifact/a22c0000-0000-4000-8000-000000000001/demo/versions/47b83ce9-b808-4b31-adce-a88e299da2e2 --project service-example --task task:compare --role used
 richi artifact show richi://artifact/a22c0000-0000-4000-8000-000000000001/demo/versions/47b83ce9-b808-4b31-adce-a88e299da2e2 --project service-example --section tasks
-richi artifact unlink richi://artifact/a22c0000-0000-4000-8000-000000000001/demo/versions/47b83ce9-b808-4b31-adce-a88e299da2e2 --project service-example --task task:compare --role used --expected-revision 0 --reason "Wrong benchmark run"
+richi artifact unlink richi://artifact/a22c0000-0000-4000-8000-000000000001/demo/versions/47b83ce9-b808-4b31-adce-a88e299da2e2 --project service-example --task task:compare --role used --expected-revision 0 --expected-generation 8207afe6-b895-4fa8-b7c1-253c9d826482 --reason "Wrong benchmark run"
 richi artifact show richi://artifact/a22c0000-0000-4000-8000-000000000001/demo/versions/47b83ce9-b808-4b31-adce-a88e299da2e2 --project service-example --section task-history
-richi artifact reinstate richi://artifact/a22c0000-0000-4000-8000-000000000001/demo/versions/47b83ce9-b808-4b31-adce-a88e299da2e2 --project service-example --task task:compare --role used --expected-revision 1 --reason "Source verified"
+richi artifact reinstate richi://artifact/a22c0000-0000-4000-8000-000000000001/demo/versions/47b83ce9-b808-4b31-adce-a88e299da2e2 --project service-example --task task:compare --role used --expected-revision 1 --expected-generation 8207afe6-b895-4fa8-b7c1-253c9d826482 --reason "Source verified"
 ```
 
 After withdrawal the task catalog, its suggestions and the graph reflect the remaining active roles. The report still opens the exact JSON it cited. A producing task, another version or the same task in a second project keeps its own association. Read `task-history` in the selected project for the initial link, subsequent revisions, reasons and times. Use its own `next_after` value to continue.
 
-Retrying the most recent correction with the same operation, expected revision and reason returns its original receipt. On `revision_conflict`, read the history before deciding whether another change is warranted. An ordinary `link` to a withdrawn use returns `link_revoked`. To restore it, use `reinstate` with the current revision.
+If the response was lost, retry the same command with its original generation, revision and reason. When the latest event is that correction, Richi returns its original receipt, including after a restore that retained the event. Restoring a backup gives the store a new generation. Before making a new correction after restore, read `show --section task-history` and use the generation from that response and the latest revision for the task. On `revision_conflict`, review the intervening history before deciding whether to proceed. An ordinary `link` to a withdrawn use returns `link_revoked`. Use `reinstate` to record why the task should use the version again.
 
 ## Recovery
 

@@ -94,6 +94,8 @@ class ArtifactGraphRegressions(unittest.TestCase):
         used = ("--task", "task:compare", "--role", "used")
         for version, project in ((first, "search"), (second, "search"), (first, "other")):
             store.art("link", version["version_uri"], "--project", project, *used)
+        tasks = store.art("show", first["version_uri"], "--project", "search", "--section", "tasks")
+        observed = ("--expected-generation", tasks["generation"])
 
         def check(search_used):
             expected = ["other", "search"] if search_used else ["other"]
@@ -117,11 +119,11 @@ class ArtifactGraphRegressions(unittest.TestCase):
 
         check(True)
         for version, remaining in ((first, True), (second, False)):
-            store.art("unlink", version["version_uri"], "--project", "search", *used, "--expected-revision", 0,
-                      "--reason", "Unrelated run")
+            store.art("unlink", version["version_uri"], "--project", "search", *used, *observed,
+                      "--expected-revision", 0, "--reason", "Unrelated run")
             check(remaining)
-        store.art("reinstate", first["version_uri"], "--project", "search", *used, "--expected-revision", 1,
-                  "--reason", "Verified use")
+        store.art("reinstate", first["version_uri"], "--project", "search", *used, *observed,
+                  "--expected-revision", 1, "--reason", "Verified use")
         check(True)
 
     def test_live_template_supports_an_already_loaded_schema_six_renderer(self):
@@ -129,19 +131,22 @@ class ArtifactGraphRegressions(unittest.TestCase):
         uri = store.publish()["version_uri"]
         flags = ("--project", "search", "--task", "task:compare", "--role", "used")
         store.art("link", uri, *flags)
-        store.art("unlink", uri, *flags, "--expected-revision", 0, "--reason", "Unrelated run")
+        generation = store.art("show", uri, "--project", "search", "--section", "tasks")["generation"]
+        store.art("unlink", uri, *flags, "--expected-generation", generation,
+                  "--expected-revision", 0, "--reason", "Unrelated run")
 
         task = "f.task_id='task:compare'"
         # A dev process retains the old Python method but reads the updated file.
         template = (memory.BASE / "artifact_projection.sql").read_text(encoding="utf-8")
         old_renderer = template.format(memberships="0", tasks=task)
-        self.assertEqual(graph.artifact_projection_sql("0", task, active=False), old_renderer)
         with closing(memory.connect(store.db, readonly=True)) as conn:
-            def roles(sql):
-                return sorted(row["kind"] for row in conn.execute(sql))
+            def edges(sql):
+                return sorted((dict(row) for row in conn.execute(sql)), key=lambda row: row["kind"])
 
-            self.assertEqual(roles(old_renderer), ["produced_artifact", "used_artifact"])
-            self.assertEqual(roles(graph.artifact_projection_sql("0", task)), ["produced_artifact"])
+            original = edges(old_renderer)
+            self.assertEqual([edge["kind"] for edge in original], ["produced_artifact", "used_artifact"])
+            self.assertEqual(edges(graph.artifact_projection_sql("0", task, active=False)), original)
+            self.assertEqual(edges(graph.artifact_projection_sql("0", task)), original[:1])
 
     def test_pre_migration_graph_and_map_use_the_original_project_scoped_roles(self):
         store = self.store

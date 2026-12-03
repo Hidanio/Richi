@@ -72,6 +72,8 @@ class ArtifactCatalogViews(unittest.TestCase):
         store.art("link", "bench", "--project", "other")
         for version, project in ((first, "other"), (first, "search"), (second, "search")):
             store.art("link", version["version_uri"], "--project", project, *used)
+        tasks = store.art("show", first["version_uri"], *local, "--section", "tasks")
+        observed = ("--expected-generation", tasks["generation"])
 
         def check(flags, versions):
             with self.subTest(flags=flags, versions=versions):
@@ -89,10 +91,12 @@ class ArtifactCatalogViews(unittest.TestCase):
                 return latest
 
         check((*used, *local), [1, 2])
-        store.art("unlink", second["version_uri"], *local, *used, "--expected-revision", 0, "--reason", "Wrong run")
+        store.art("unlink", second["version_uri"], *local, *used, *observed,
+                  "--expected-revision", 0, "--reason", "Wrong run")
         row, = check((*used, *local), [1])
         self.assertEqual((row["roles"], row["latest_version_uri"]), (["produced", "used"], second["version_uri"]))
-        store.art("unlink", first["version_uri"], *local, *used, "--expected-revision", 0, "--reason", "Wrong task")
+        store.art("unlink", first["version_uri"], *local, *used, *observed,
+                  "--expected-revision", 0, "--reason", "Wrong task")
         check((*used, *local), [])
         row, = check((*task, *local), [1])
         self.assertEqual(row["roles"], ["produced"])
@@ -101,8 +105,8 @@ class ArtifactCatalogViews(unittest.TestCase):
         row, = check(used, [1])
         self.assertEqual((row["project_id"], row["roles"]), ("other", ["used"]))
         check((*local, "--general"), [2])
-        store.art("reinstate", second["version_uri"], *local, *used, "--expected-revision", 1,
-                  "--reason", "Verified second run")
+        store.art("reinstate", second["version_uri"], *local, *used, *observed,
+                  "--expected-revision", 1, "--reason", "Verified second run")
         check((*used, *local), [2])
         check(used, [1, 2])
 

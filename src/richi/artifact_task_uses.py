@@ -4,7 +4,8 @@ import base64
 import re
 import unicodedata
 
-from .artifact_format import digest
+from . import artifact_workspace
+from .artifact_format import digest, valid_uuid
 from .errors import ArtifactError
 
 
@@ -22,7 +23,7 @@ def require_task(conn, task, project):
 
 def latest(conn, key):
     return conn.execute(
-        "SELECT revision,state,reason,at FROM artifact_task_events WHERE " + USE
+        "SELECT * FROM artifact_task_events WHERE " + USE
         + " ORDER BY revision DESC LIMIT 1", key,
     ).fetchone()
 
@@ -31,6 +32,10 @@ def correct(catalog, args):
     conn, project = catalog.conn, catalog.project
     if project is None:
         raise ArtifactError("project_mismatch", "Select a project with --project or --project-path")
+    if not artifact_workspace.has_task_generations(conn):
+        raise ArtifactError("migration_required", "Run richi migrate to record task correction generations")
+    if not valid_uuid(args.expected_generation):
+        raise ArtifactError("invalid_reference", "Expected a workspace generation UUID from the task page")
     catalog.api.identifier(args.task, "task")
     reason = args.reason.strip()
     if not 1 <= len(reason) <= 300 or any(unicodedata.category(c) in {"Cc", "Cs"} for c in args.reason):
@@ -45,19 +50,22 @@ def correct(catalog, args):
     revision = previous["revision"] if previous else 0
     state = "revoked" if args.action == "unlink" else "reinstated"
     receipt = dict(status="ok", version_uri=catalog.uri(version), project_id=project, task_id=args.task, role="used")
-    if revision != args.expected_revision:
-        if (previous and revision == args.expected_revision + 1 and previous["state"] == state
-                and previous["reason"] == reason):
-            return dict(receipt, **previous)
-        raise ArtifactError("revision_conflict", "Task use revision has changed", current_revision=revision)
+    if (previous and revision == args.expected_revision + 1
+            and previous["request_generation"] == args.expected_generation
+            and previous["state"] == state and previous["reason"] == reason):
+        return dict(receipt, revision=revision, state=state, reason=reason, at=previous["at"])
+    if revision != args.expected_revision or catalog.generation != args.expected_generation:
+        raise ArtifactError("revision_conflict", "Task use revision or workspace generation has changed",
+                            current_revision=revision)
     current_state = previous["state"] if previous else "active"
     if state == current_state or (current_state == "active" and state == "reinstated"):
         raise ArtifactError("invalid_state", "Task use is already " + ("revoked" if state == "revoked" else "active"),
                             current_revision=revision)
     at = catalog.api.now()
     conn.execute(
-        """INSERT INTO artifact_task_events(entity_id,version_uid,project_id,task_id,role,revision,state,reason,at)
-           VALUES (?,?,?,?,'used',?,?,?,?)""", (*key, revision + 1, state, reason, at),
+        """INSERT INTO artifact_task_events(entity_id,version_uid,project_id,task_id,role,revision,state,reason,at,
+                                           request_generation)
+           VALUES (?,?,?,?,'used',?,?,?,?,?)""", (*key, revision + 1, state, reason, at, args.expected_generation),
     )
     return dict(receipt, revision=revision + 1, state=state, reason=reason, at=at)
 

@@ -69,6 +69,8 @@ def add_commands(commands, limit, bounded):
         p[name].add_argument("--role", choices=["used"], required=True, help="Correct the used role")
         p[name].add_argument("--expected-revision", type=bounded(0, 2**63 - 1, "expected-revision"),
                              required=True, metavar="N", help=f"Last observed use revision (0-{2**63 - 1})")
+        p[name].add_argument("--expected-generation", required=True, metavar="UUID",
+                             help="Workspace generation from the same tasks or task-history page as the revision")
         p[name].add_argument("--reason", required=True, help="Reason for the correction (1–300 characters)")
     for name in ("list", "suggest"):
         p[name].add_argument("--role", choices=["produced", "used"], help="Filter task participation by role")

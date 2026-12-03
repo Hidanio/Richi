@@ -21,11 +21,12 @@ class ArtifactTaskEventSchemaTests(unittest.TestCase):
         self.key = ("artifact:bench", self.version["version_uid"], "search", "task:compare", "used")
         self.store.art("link", self.version["version_uri"], "--project", "search", "--task", "task:compare",
                        "--role", "used")
+        self.generation = self.store.art("show", self.version["version_uri"], "--section", "tasks")["generation"]
         self.at = "2026-01-15T12:34:56.123456Z"
 
     def append(self, conn, revision, state, *, key=None, reason="Checked input", at=None):
-        conn.execute("INSERT INTO artifact_task_events VALUES (?,?,?,?,?,?,?,?,?)",
-                     (*(key or self.key), revision, state, reason, self.at if at is None else at))
+        conn.execute("INSERT INTO artifact_task_events VALUES (?,?,?,?,?,?,?,?,?,?)",
+                     (*(key or self.key), revision, state, reason, self.at if at is None else at, self.generation))
 
     def test_sql_requires_an_existing_use_and_consecutive_immutable_transitions(self):
         with closing(memory.connect(self.store.db)) as conn:
@@ -49,6 +50,14 @@ class ArtifactTaskEventSchemaTests(unittest.TestCase):
                     "SELECT role,revision FROM artifact_active_tasks ORDER BY role")]
 
             self.assertEqual(active(), [("produced", None), ("used", 0)])
+            old_insert = """INSERT INTO artifact_task_events
+                (entity_id,version_uid,project_id,task_id,role,revision,state,reason,at) VALUES (?,?,?,?,?,?,?,?,?)"""
+            values = (*self.key, 1, "revoked", "Reviewed evidence", self.at)
+            with self.assertRaisesRegex(sqlite3.IntegrityError, "generation"):
+                conn.execute(old_insert, values)
+            with self.assertRaisesRegex(sqlite3.IntegrityError, "generation"):
+                conn.execute("INSERT INTO artifact_task_events VALUES (?,?,?,?,?,?,?,?,?,?)",
+                             (*values, "299df16a-ca92-4263-8cee-c3f1fa75ad0a"))
             self.append(conn, 1, "revoked")
             self.assertEqual(active(), [("produced", None)])
             for sql in ("UPDATE artifact_task_events SET reason='different'", "DELETE FROM artifact_task_events",
@@ -100,6 +109,38 @@ class ArtifactTaskEventSchemaTests(unittest.TestCase):
                 conn.execute("DELETE FROM artifact_projected_links")
         self.assertEqual(self.store.run_cli("migrate")["status"], "existing")
 
+    def test_schema_7_draft_migration_and_restore_preserve_history_without_claiming_untracked_receipts(self):
+        with closing(memory.connect(self.store.db)) as conn, memory.transaction(conn):
+            conn.execute("DROP VIEW artifact_projected_links")
+            conn.execute("DROP VIEW artifact_active_tasks")
+            conn.execute("DROP TABLE artifact_task_events")
+            artifact_workspace.install_task_events(conn, memory, draft=True)
+            conn.execute("INSERT INTO artifact_task_events VALUES (?,?,?,?,?,?,?,?,?)",
+                         (*self.key, 1, "revoked", "Wrong run", self.at))
+        show = ("show", self.version["version_uri"], "--project", "search", "--section", "task-history")
+        flags = (self.version["version_uri"], "--project", "search", "--task", "task:compare", "--role", "used")
+        original = ("unlink", *flags, "--expected-revision", 0, "--expected-generation", self.generation,
+                    "--reason", "Wrong run")
+        history = self.store.art(*show)["task-history"]
+        self.store.assertCode("migration_required", self.store.art, *original)
+        bundle = self.store.root / "draft-7"
+        self.store.art("backup", "--output", bundle)
+        for operation in ("migrate", "restore"):
+            with self.subTest(operation=operation):
+                if operation == "migrate":
+                    result = self.store.run_cli("migrate")
+                    self.assertEqual((result["status"], result["from_version"], result["schema_version"]),
+                                     ("migrated", 7, 7))
+                else:
+                    self.store.lose_db()
+                    self.assertEqual(self.store.art("restore", bundle)["status"], "restored")
+                page = self.store.art(*show)
+                self.assertEqual(page["task-history"], history)
+                self.store.assertCode("revision_conflict", self.store.art, *original)
+                result = self.store.art("reinstate", *flags, "--expected-revision", 1,
+                                        "--expected-generation", page["generation"], "--reason", "Checked source")
+                self.assertEqual((result["revision"], result["state"]), (2, "reinstated"))
+
     def test_schema_6_bundle_prepare_resume_at_6_and_completed_replay(self):
         with closing(memory.connect(self.store.db)) as conn, memory.transaction(conn):
             previous_artifact_layout(conn, 6)
@@ -131,13 +172,29 @@ class ArtifactTaskEventSchemaTests(unittest.TestCase):
             self.store.lose_db()
             self.assertEqual(self.store.art("restore", bundle)["status"], "restored")
             self.assertEqual(self.store.art("restore", bundle)["status"], "replayed")
+            self.generation = self.store.art("show", self.version["version_uri"], "--section", "tasks")["generation"]
             with closing(memory.connect(self.store.db)) as conn:
                 self.assertEqual([tuple(row) for row in conn.execute(
                     "SELECT * FROM artifact_task_events ORDER BY revision")], events)
                 active = conn.execute("SELECT revision FROM artifact_active_tasks WHERE role='used'").fetchall()
                 self.assertEqual([row[0] for row in active], [] if state == "revoked" else [revision])
 
-    def test_resealed_bundles_with_broken_constraints_references_or_revision_gaps_are_refused(self):
+    def test_resealed_bundle_with_missing_append_guard_is_refused(self):
+        self.assert_resealed_bundle_refused("constraints", "invalid_bundle")
+
+    def test_resealed_bundle_with_revision_gap_is_refused(self):
+        self.assert_resealed_bundle_refused("gap", "integrity_error")
+
+    def test_resealed_bundle_with_orphaned_events_is_refused(self):
+        self.assert_resealed_bundle_refused("foreign_key", "integrity_error")
+
+    def test_resealed_bundle_disguised_as_schema_6_is_refused(self):
+        self.assert_resealed_bundle_refused("false_legacy", "invalid_bundle")
+
+    def test_resealed_bundle_with_incorrect_projection_is_refused(self):
+        self.assert_resealed_bundle_refused("projection", "invalid_bundle")
+
+    def assert_resealed_bundle_refused(self, change, code):
         with closing(memory.connect(self.store.db)) as conn:
             self.append(conn, 1, "revoked")
             self.append(conn, 2, "reinstated")
@@ -145,35 +202,29 @@ class ArtifactTaskEventSchemaTests(unittest.TestCase):
         self.store.art("backup", "--output", bundle)
         snapshot = bundle / "database.sqlite3"
         manifest_path = bundle / "manifest.json"
-        healthy = snapshot.read_bytes()
         manifest = json.loads(manifest_path.read_text())
         self.store.lose_db()
-        for change, code in (("constraints", "invalid_bundle"), ("gap", "integrity_error"), ("foreign_key", "integrity_error"),
-                             ("false_legacy", "invalid_bundle"), ("projection", "invalid_bundle")):
-            with self.subTest(change=change):
-                snapshot.write_bytes(healthy)
-                manifest["database_schema"] = 7
-                with closing(sqlite3.connect(snapshot)) as conn, conn:
-                    if change == "constraints":
-                        conn.execute("DROP TRIGGER artifact_task_events_append")
-                        conn.execute("""CREATE TRIGGER artifact_task_events_append BEFORE INSERT ON artifact_task_events
-                            BEGIN SELECT 1; END""")
-                    elif change == "false_legacy":
-                        conn.execute("PRAGMA user_version=6")
-                        manifest["database_schema"] = 6
-                    elif change == "projection":
-                        conn.execute("DROP VIEW artifact_active_tasks")
-                        conn.execute("""CREATE VIEW artifact_active_tasks AS
-                            SELECT t.*,t.rowid AS membership_id,0 AS revision FROM artifact_tasks t""")
-                    else:
-                        table = "artifact_task_events" if change == "gap" else "artifact_tasks"
-                        name = table + "_delete"
-                        trigger = conn.execute("SELECT sql FROM sqlite_master WHERE name=?", (name,)).fetchone()[0]
-                        conn.execute("DROP TRIGGER " + name)
-                        conn.execute("DELETE FROM " + table + (" WHERE revision=1" if change == "gap" else " WHERE role='used'"))
-                        conn.execute(trigger)
-                size, sha = artifact_backup.size_digest(snapshot)
-                manifest["database"].update(size_bytes=size, sha256=sha)
-                manifest_path.write_text(json.dumps(manifest))
-                self.store.assertCode(code, self.store.art, "restore", bundle)
-                self.assertFalse(self.store.db.exists())
+        with closing(sqlite3.connect(snapshot)) as conn, conn:
+            if change == "constraints":
+                conn.execute("DROP TRIGGER artifact_task_events_append")
+                conn.execute("""CREATE TRIGGER artifact_task_events_append BEFORE INSERT ON artifact_task_events
+                    BEGIN SELECT 1; END""")
+            elif change == "false_legacy":
+                conn.execute("PRAGMA user_version=6")
+                manifest["database_schema"] = 6
+            elif change == "projection":
+                conn.execute("DROP VIEW artifact_active_tasks")
+                conn.execute("""CREATE VIEW artifact_active_tasks AS
+                    SELECT t.*,t.rowid AS membership_id,0 AS revision FROM artifact_tasks t""")
+            else:
+                table = "artifact_task_events" if change == "gap" else "artifact_tasks"
+                name = table + "_delete"
+                trigger = conn.execute("SELECT sql FROM sqlite_master WHERE name=?", (name,)).fetchone()[0]
+                conn.execute("DROP TRIGGER " + name)
+                conn.execute("DELETE FROM " + table + (" WHERE revision=1" if change == "gap" else " WHERE role='used'"))
+                conn.execute(trigger)
+        size, sha = artifact_backup.size_digest(snapshot)
+        manifest["database"].update(size_bytes=size, sha256=sha)
+        manifest_path.write_text(json.dumps(manifest))
+        self.store.assertCode(code, self.store.art, "restore", bundle)
+        self.assertFalse(self.store.db.exists())
