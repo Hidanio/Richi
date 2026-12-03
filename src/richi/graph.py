@@ -8,6 +8,7 @@ import json
 import sqlite3
 
 from . import compact, measurements
+from .errors import ArtifactError
 
 
 ENTITY_KINDS = {"pull_request", "metric", "component", "concept", "document", "jira", "tool", "artifact"}
@@ -337,7 +338,7 @@ def get(conn, kind, identity, api, history=True, *, counts_only=False):
     return record
 
 
-def put(conn, obj, kind, api, *, publishing=False, settings=None):
+def put(conn, obj, kind, api, *, publishing=False, settings=None, checked_project=None):
     columns = ENTITY_FIELDS if kind == "entity" else EDGE_FIELDS
     api.fields(obj, set(columns) - {"created_at", "updated_at"} | {"expected_updated_at"})
     record = {"id": api.identifier(obj.get("id")),
@@ -377,13 +378,16 @@ def put(conn, obj, kind, api, *, publishing=False, settings=None):
     old = get(conn, kind, record["id"], api, history=False) if exists else None
     is_artifact = kind == "entity" and (record["kind"] == "artifact" or old and old["kind"] == "artifact")
     if is_artifact and not publishing:
-        if not old or any(record[k] != old[k] for k in record if k != "title"):
-            raise api.MemoryError("Artifact fields are managed by artifact put")
-        if "expected_updated_at" not in obj:
-            raise api.MemoryError("Renaming an artifact requires expected_updated_at")
-        from .artifacts import validate_title
+        from .artifacts import projects, validate_title
 
-        validate_title(record["title"])
+        if not old or any(record[k] != old[k] for k in record if k not in {"title", "tags"}):
+            raise api.MemoryError("Artifact fields are managed by artifact put")
+        if checked_project is not None and checked_project not in projects(conn, record["id"]):
+            raise ArtifactError("not_found", "Artifact not found")
+        if "expected_updated_at" not in obj:
+            raise api.MemoryError("Editing an artifact card requires expected_updated_at")
+        if record["title"] != old["title"]:
+            validate_title(record["title"])
     if not publishing:
         from .artifacts import validate_sources
 
@@ -394,6 +398,9 @@ def put(conn, obj, kind, api, *, publishing=False, settings=None):
         measurements.separate_inline(conn, kind, old, api.dumps)
         return {"id": record["id"], "status": status}
     if "expected_updated_at" in obj and expected != (old["updated_at"] if old else None):
+        if is_artifact and old:
+            raise ArtifactError("version_conflict", "Artifact card update conflict: expected_updated_at does not match",
+                                expected=expected, actual=old["updated_at"])
         raise api.MemoryError("{} update conflict: expected_updated_at does not match; read the current record".format(kind))
     if old and kind == "edge" and any(record[k] != old[k] for k in ("kind", "from_ref", "to_ref", "knowledge_state")):
         if conn.execute("PRAGMA user_version").fetchone()[0] >= 4 and not is_artifact_draft(conn) and conn.execute(

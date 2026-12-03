@@ -1,6 +1,7 @@
 """Exact verification and version sealing use the immutable manifest's composite key."""
 
 from contextlib import closing
+import json
 from pathlib import Path
 import sqlite3
 import unittest
@@ -96,26 +97,31 @@ class ArtifactQueryPlans(unittest.TestCase):
                     plan = [r[3] for r in conn.execute("EXPLAIN QUERY PLAN " + sql)]
                 self.assertTrue(any("SEARCH f " in step and "(" + key + ")" in step for step in plan), plan)
 
+    def extend_history(self, receipt, last_version, *, produced):
+        entity = "artifact:" + receipt["artifact_id"]
+        sha = receipt["files"][0]["sha256"]
+        with closing(memory.connect(self.store.db)) as conn, memory.transaction(conn):
+            start, parent = conn.execute("""SELECT version,version_uid FROM artifact_versions
+                                         WHERE entity_id=? ORDER BY version DESC LIMIT 1""", (entity,)).fetchone()
+            for version in range(start + 1, last_version + 1):
+                uid = str(uuid.uuid4())
+                conn.execute("""INSERT INTO artifact_versions
+                    (entity_id,version,version_uid,parent_uid,request_id,digest,project_id,created_at)
+                    VALUES (?,?,?,?,?,'trial','search','2026-01-01')""", (entity, version, uid, parent, uid))
+                conn.execute("INSERT INTO artifact_files VALUES (?,?,'record',?,'text/plain')", (entity, uid, sha))
+                if produced:
+                    conn.execute("INSERT INTO artifact_tasks VALUES (?,?,'search','task:compare','produced')",
+                                 (entity, uid))
+                conn.execute("UPDATE artifact_versions SET closed=1 WHERE version_uid=?", (uid,))
+                parent = uid
+        return parent
+
     def test_task_listing_does_not_rescan_a_sibling_cards_history(self):
         sibling = self.store.art("put", self.store.metrics, "--id", "sibling", "--project", "search",
                                  "--type", "benchmark", "--title", "Sibling", "--base", "0",
                                  "--request-id", "sibling", "--task", "task:compare")
-        sha = self.first["files"][0]["sha256"]
-        with closing(memory.connect(self.store.db)) as conn, memory.transaction(conn):
-            for receipt in (self.first, sibling):
-                entity = "artifact:" + receipt["artifact_id"]
-                parent = receipt["version_uid"]
-                for version in range(2, 130):
-                    uid = str(uuid.uuid4())
-                    conn.execute("""INSERT INTO artifact_versions
-                        (entity_id,version,version_uid,parent_uid,request_id,digest,project_id,created_at)
-                        VALUES (?,?,?,?,?,'trial','search','2026-01-01')""", (entity, version, uid, parent, uid))
-                    conn.execute("INSERT INTO artifact_files VALUES (?,?,'record',?,'text/plain')", (entity, uid, sha))
-                    if receipt is sibling:
-                        conn.execute("INSERT INTO artifact_tasks VALUES (?,?,'search','task:compare','produced')",
-                                     (entity, uid))
-                    conn.execute("UPDATE artifact_versions SET closed=1 WHERE version_uid=?", (uid,))
-                    parent = uid
+        self.extend_history(self.first, 129, produced=False)
+        self.extend_history(sibling, 129, produced=True)
 
         for flags in ([], ["--all-versions"]):
             checked = memory.connect(self.store.db, readonly=True)
@@ -126,6 +132,238 @@ class ArtifactQueryPlans(unittest.TestCase):
                 page = self.store.art("list", "--id", "bench", "--project", "search", "--task", "task:compare",
                                       "--role", "produced", "--limit", 1, *flags)
                 self.assertEqual([r["matched_version_uri"] for r in page["rows"]], [self.first["version_uri"]])
+
+    def measured(self, *args):
+        steps = 0
+
+        def progress():
+            nonlocal steps
+            steps += 100
+            return 0
+
+        checked = memory.connect(self.store.db, readonly=True)
+        checked.execute("SELECT id FROM projects LIMIT 1").fetchone()  # Load the schema and planner statistics.
+        checked.set_progress_handler(progress, 100)
+        with patch.object(memory, "connect", return_value=checked):
+            result = self.store.art(*args)
+        return result, steps
+
+    def test_workspace_task_history_resolves_each_versions_project_and_roles(self):
+        task = self.store.run_cli("entry", "get", "task:compare")
+        task["expected_updated_at"] = task.pop("updated_at")
+        del task["created_at"]
+        task["project_ids"] = ["search", "other"]
+        self.store.sqlwrite("entry", task)
+        self.store.art("link", "bench", "--project", "other")
+        self.store.art("link", self.first["version_uri"], "--project", "other",
+                       "--task", "task:compare", "--role", "used")
+        self.store.art("put", self.store.metrics, "--id", "a-neighbor", "--title", "Neighbor",
+                       "--project", "search", "--type", "note", "--base", 0, "--request-id", "neighbor")
+        self.store.run_cli("storage", "optimize", "--apply")
+        for size in (96, 256):
+            self.extend_history(self.first, size, produced=True)
+            for role, project, roles in ((None, None, ["produced", "used"]),
+                                         ("produced", "search", ["produced"])):
+                flags = ("--role", role) if role else ()
+                with self.subTest(versions=size, role=role):
+                    page, steps = self.measured("list", "--task", "task:compare", "--all-versions",
+                                                "--limit", 1, *flags)
+                    row, = page["rows"]
+                    self.assertEqual((row["matched_version_uri"], row["project_id"], row["roles"]),
+                                     (self.first["version_uri"], project, roles))
+                    # Ordering may inspect the whole history once. Resolving each
+                    # version's roles by scanning the entire task grows quadratically.
+                    self.assertLess(steps, 400 * size + 5000)
+
+    def count_work(self, flags, expected):
+        result, steps = self.measured("list", "--count", *flags)
+        self.assertEqual(result["count"], expected)
+        return steps
+
+    def test_imported_task_history_skips_unrelated_entry_memberships(self):
+        store = self.store
+        store.run_cli("storage", "optimize", "--apply")
+        imports = [f"reader-{i}" for i in range(8)]
+        store.sqlwrite("project", [dict(id=p, name=p) for p in imports])
+        store.sqlwrite("entry", dict(id="task:compare", kind="task", project_ids=["search", *imports[:2]],
+                                     title="Compare", summary="Compare runs"))
+        for project in imports:
+            store.art("link", "bench", "--project", project)
+        head = self.extend_history(self.first, 16, produced=True)
+        last = store.art("receipt", head)["version_uri"]
+        for uri in (self.first["version_uri"], last):
+            store.art("link", uri, "--project", imports[0], "--task", "task:compare", "--role", "used")
+
+        def check_page():
+            command = ("list", "--task", "task:compare", "--role", "used", "--all-versions", "--limit", 1)
+            page, steps = self.measured(*command)
+            row, = page["rows"]
+            self.assertEqual((row["matched_version_uri"], row["project_id"], row["roles"]),
+                             (self.first["version_uri"], imports[0], ["used"]))
+            self.assertTrue(page["has_more"])
+            # The task and card are unchanged when unrelated entries join the projects.
+            self.assertLess(steps, 20000)
+            end = store.art(*command, "--after", page["next_after"])
+            self.assertEqual([r["matched_version_uri"] for r in end["rows"]], [last])
+            self.assertFalse(end["has_more"])
+
+        note_projects = ("search", imports[0])
+        for start, end in ((0, 128), (128, 512)):
+            store.sqlwrite("entry", [dict(id=f"note:{i}", kind="note", title="Note", summary="Unrelated",
+                                          project_ids=[note_projects[i % 2]]) for i in range(start, end)])
+            with self.subTest(notes=end, fresh=False):
+                check_page()
+        with closing(memory.connect(store.db)) as conn:
+            conn.execute("ANALYZE")
+        with self.subTest(notes=512, fresh=True):
+            check_page()
+
+    def test_latest_general_pages_and_suggestions_search_each_produced_history_once(self):
+        store = self.store
+        # Older SQLite releases may skip ANALYZE during a public optimize.
+        with closing(memory.connect(store.db)) as conn:
+            conn.execute("ANALYZE")
+        cards = [store.art("put", store.metrics, "--id", name, "--title", name, "--type", "note",
+                           "--project", "search", "--base", 0, "--request-id", name) for name in ("middle", "tail")]
+        store.art("link", cards[0]["version_uri"], "--project", "search", "--task", "task:compare", "--role", "used")
+        flags = ("--general", "--project", "search", "--limit", 1)
+        first = store.art("list", *flags)
+        second = store.art("list", *flags, "--after", first["next_after"])
+        hit = store.art("suggest", "middle", *flags)
+        for result, key, card in ((first, "rows", cards[0]), (second, "rows", cards[1]),
+                                  (hit, "suggestions", cards[0])):
+            self.assertEqual([r["matched_version_uri"] for r in result[key]], [card["version_uri"]])
+        commands = [(("list", *flags), first), (("list", *flags, "--after", first["next_after"]), second),
+                    (("suggest", "middle", *flags), hit)]
+        for size in (128, 256):
+            parent = self.extend_history(self.first, size, produced=True)
+            for command, expected in commands:
+                with self.subTest(size=size, command=command):
+                    result, steps = self.measured(*command)
+                    self.assertEqual(result, expected)
+                    # The leading card can require a producer lookup per version.
+                    self.assertLess(steps, 100 * size)
+
+        # A matching head ends the descending lookup immediately, even though
+        # the same card has hundreds of older versions.
+        eligible = store.art("put", store.metrics, "--id", "bench", "--project", "search",
+                             "--base", parent, "--request-id", "eligible")
+        for refresh in (False, True):
+            if refresh:
+                with closing(memory.connect(store.db)) as conn:
+                    conn.execute("ANALYZE")
+            page, steps = self.measured("list", *flags)
+            self.assertEqual(page["rows"][0]["matched_version_uri"], eligible["version_uri"])
+            self.assertLess(steps, 3000)
+
+    def test_task_counts_seek_each_closed_version_with_stale_and_fresh_statistics(self):
+        store = self.store
+        store.art("put", store.metrics, "--id", "second", "--title", "Second", "--type", "note", "--project", "search",
+                  "--base", 0, "--request-id", "second", "--task", "task:compare")
+        with closing(memory.connect(store.db)) as conn:
+            conn.execute("ANALYZE")
+        flags = ("--task", "task:compare")
+        for size, refresh in ((128, False), (256, False), (256, True)):
+            self.extend_history(self.first, size, produced=True)
+            if refresh:
+                with closing(memory.connect(store.db)) as conn:
+                    conn.execute("ANALYZE")
+            for extra, expected in (((), 2), (("--all-versions",), size + 1)):
+                with self.subTest(size=size, extra=extra, refreshed=refresh):
+                    self.assertLess(self.count_work(flags + extra, expected), 100 * size)
+
+    def test_tagged_task_counts_parse_tags_once_per_participating_card(self):
+        store = self.store
+        store.sqlwrite("entry", dict(id="task:compare", kind="task", project_ids=["search", "other"],
+                                     title="Compare", summary="Index trials", knowledge_state="confirmed"))
+        store.art("link", "bench", "--project", "other")
+        for project in ("search", "other"):
+            store.art("link", self.first["version_uri"], "--project", project, "--task", "task:compare", "--role", "used")
+        parent = self.extend_history(self.first, 256, produced=True)
+        with closing(memory.connect(store.db)) as conn, memory.transaction(conn):
+            # Unsealed versions can already have task facts.
+            conn.execute("""INSERT INTO artifact_versions
+                (entity_id,version,version_uid,parent_uid,request_id,digest,project_id,created_at)
+                VALUES ('artifact:bench',257,'open',?,'open','trial','search','2026-01-01')""", (parent,))
+            conn.execute("INSERT INTO artifact_tasks VALUES ('artifact:bench','open','search','task:compare','produced')")
+            conn.execute("ANALYZE")
+        flags = ("--id", "bench", "--task", "task:compare", "--tag")
+        costs = []
+        for padding in ([], [f"tag-{i}" for i in range(64)]):
+            with closing(memory.connect(store.db)) as conn, memory.transaction(conn):
+                conn.execute("UPDATE entities SET tags=? WHERE id='artifact:bench'", (json.dumps(padding + ["match"]),))
+            costs.append([self.count_work((*flags, tag, *extra), expected) for tag, extra, expected in (
+                ("match", (), 1), ("match", ("--all-versions",), 256), ("absent", (), 0),
+                ("absent", ("--all-versions",), 0))])
+        for short, long in zip(*costs):
+            self.assertLess(long, short + 1000)
+
+    def test_scoped_history_counts_skip_unrelated_versions(self):
+        self.check_scoped_history_counts(early_analyze=False)
+
+    def test_scoped_history_counts_skip_unrelated_versions_after_early_analyze(self):
+        self.check_scoped_history_counts(early_analyze=True)
+
+    def check_scoped_history_counts(self, *, early_analyze):
+        store = self.store
+        store.art("put", store.metrics, "--id", "bench", "--project", "search", "--base", self.first["version_uid"],
+                  "--request-id", "second")
+        store.art("link", "bench", "--project", "other")
+        revision = store.art("list", "--id", "bench")["rows"][0]["updated_at"]
+        store.art("tag", "bench", "--add", "common", "--expected-updated-at", revision)
+        # Both published versions are imported into "other". The task produced
+        # the first version in "search", so both belong to General in "other".
+        cases = [
+            (("--project", "other"), 2),
+            (("--project", "other", "--general"), 2),
+            (("--project", "search", "--task", "task:compare"), 1),
+            (("--project", "search", "--task", "task:compare", "--tag", "common"), 1),
+            (("--project", "search", "--id", "bench"), 2),
+        ]
+
+        cases = [(("--all-versions", *flags), expected) for flags, expected in cases]
+        if early_analyze:
+            with closing(memory.connect(store.db)) as conn:
+                conn.execute("ANALYZE")
+        baseline = [self.count_work(flags, expected) for flags, expected in cases]
+        for index in range(64):
+            card = f"neighbor-{index}"
+            store.art("put", store.metrics, "--id", card, "--project", "search", "--type", "note",
+                      "--title", card, "--request-id", card, "--base", "0")
+        with closing(memory.connect(store.db)) as conn, memory.transaction(conn):
+            conn.execute("""UPDATE entities SET tags='["common"]' WHERE kind='artifact'""")
+        for (flags, expected), before in zip(cases, baseline):
+            with self.subTest(flags=flags):
+                self.assertLessEqual(self.count_work(flags, expected), before + 300)
+
+    def test_task_and_metadata_counts_skip_unrelated_history_before_and_after_analyze(self):
+        store = self.store
+        store.art("link", "bench", "--project", "other")
+        revision = store.art("list", "--id", "bench")["rows"][0]["updated_at"]
+        store.art("tag", "bench", "--expected-updated-at", revision, "--add", "needle")
+        sibling = store.art("put", store.metrics, "--id", "sibling", "--project", "search", "--type", "note",
+                            "--title", "Sibling", "--request-id", "sibling", "--base", "0")
+
+        cases = [("--project", "search", "--task", "task:compare"),
+                 ("--task", "task:compare", "--role", "produced", "--tag", "needle"),
+                 ("--all-versions", "--id", "bench"),
+                 ("--all-versions", "--project", "other", "--id", "bench"),
+                 ("--all-versions", "--tag", "needle")]
+        for project in ("search", "other"):
+            for metadata in (("--type", "benchmark"), ("--tag", "needle")):
+                cases.append(("--all-versions", "--project", project, *metadata))
+        cases.append(("--all-versions", "--project", "other", "--general", "--tag", "needle"))
+        baseline = [self.count_work(flags, 1) for flags in cases]
+        for index in range(96):
+            sibling = store.art("put", store.metrics, "--id", "sibling", "--project", "search",
+                                "--base", sibling["version_uid"], "--request-id", f"sibling-{index}")
+        for analyzed in (False, True):
+            if analyzed:
+                with closing(memory.connect(store.db)) as conn:
+                    conn.execute("ANALYZE")
+            for flags, before in zip(cases, baseline):
+                with self.subTest(flags=flags, analyzed=analyzed):
+                    self.assertLessEqual(self.count_work(flags, 1), before + 300)
 
     def test_hashing_all_verification_scopes_releases_the_wal_snapshot(self):
         store = self.store
@@ -200,3 +438,43 @@ class ArtifactQueryPlans(unittest.TestCase):
                 seal(last)
             finally:
                 conn.set_progress_handler(None, 0)
+
+    def test_general_history_pages_skip_foreign_versions_and_seek_each_producer(self):
+        store = self.store
+
+        def append(previous, project, name, *flags):
+            return store.art("put", store.metrics, "--id", previous["artifact_id"], "--project", project,
+                             "--base", previous["version_uid"], "--request-id", name, *flags)
+
+        first = append(self.first, "search", "first-general")
+        second = append(first, "search", "second-general")
+        foreign = store.art("put", store.metrics, "--id", "a-foreign", "--project", "other",
+                            "--type", "note", "--title", "Foreign history", "--base", "0", "--request-id", "foreign")
+        for i in range(256):
+            foreign = append(foreign, "other", f"foreign-{i}")
+        with closing(memory.connect(store.db)) as conn:
+            conn.execute("ANALYZE")
+        store.art("link", first["version_uri"], "--project", "search", "--task", "task:compare", "--role", "used")
+        latest = second
+        for i in range(96):
+            latest = append(latest, "search", f"produced-{i}", "--task", "task:compare")
+
+        for refresh in (False, True):
+            if refresh:
+                with closing(memory.connect(store.db)) as conn:
+                    conn.execute("ANALYZE")
+            with self.subTest(refreshed_statistics=refresh):
+                cursor = None
+                for expected, has_more in ((first, True), (second, False)):
+                    checked = memory.connect(store.db, readonly=True)
+                    checked.execute("SELECT id FROM projects LIMIT 1").fetchone()
+                    # The last page can inspect the 96 produced versions once.
+                    # Rescanning their task facts for every candidate exceeds this budget.
+                    checked.set_progress_handler(lambda: 1, 8000)
+                    with patch.object(memory, "connect", return_value=checked):
+                        page = store.art("list", "--project", "search", "--general", "--all-versions",
+                                         "--limit", 1, *(("--after", cursor) if cursor else ()))
+                    self.assertEqual([r["matched_version_uri"] for r in page["rows"]], [expected["version_uri"]])
+                    self.assertEqual(page["rows"][0]["latest_version_uri"], latest["version_uri"])
+                    cursor = page["next_after"]
+                    self.assertEqual(bool(cursor), has_more)

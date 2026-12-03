@@ -9,6 +9,11 @@ richi artifact put ./report.md --id demo --base 0 --type report --title Report -
 richi artifact receipt trial1
 richi artifact link demo --project service-example
 richi artifact list --project service-example
+richi artifact list --project service-example --general
+richi artifact list --project service-example --general --count
+richi artifact list --project service-example --task task:compare --tag latency
+richi artifact suggest metr --project service-example --task task:compare
+richi artifact tag demo --project service-example --add latency --expected-updated-at 2026-01-02T03:04:05Z
 richi artifact show richi://artifact/a22c0000-0000-4000-8000-000000000001/demo/versions/47b83ce9-b808-4b31-adce-a88e299da2e2 --section files
 richi artifact cat richi://artifact/a22c0000-0000-4000-8000-000000000001/demo/versions/47b83ce9-b808-4b31-adce-a88e299da2e2/report.md
 richi artifact export richi://artifact/a22c0000-0000-4000-8000-000000000001/demo/versions/47b83ce9-b808-4b31-adce-a88e299da2e2/report.md ./report-copy.md
@@ -26,6 +31,20 @@ On Linux, choose a new destination name that is distinct from Richi's managed pa
 A directory publication reads files in sequence. Finish writing the report, benchmark JSON and other files for one run before calling `artifact put`. Keep that directory stable until the command returns.
 
 Publishing files and restoring SQLite require an atomic operation that refuses an existing destination. Richi uses a hard link where possible and can use exclusive rename on local volumes that support it. If the volume supports neither, choose another destination. After an interrupted restore, use the attempt UUID to resume or, before SQLite is installed, to cancel.
+
+## Browse the catalog
+
+Open all project materials with `artifact list --project PROJECT`. Use `--general` for versions with no producing task in this project. A task using a general guide adds a second way to open the guide. If a task later produces v2, the General view can still return v1. A card explicitly linked to another project appears under that project's General view for versions without a local producing task.
+
+Add `--count` to count all matching cards in the same view. With `--all-versions` it counts matching versions instead. The response gives the total and its unit. `--limit` affects pages only. Omit `--after` when requesting a total.
+
+Use `--task TASK` to open a task's materials. Each card appears once, with its latest matching version. `version` and `matched_version_uri` identify that version, and `latest_version_uri` points to the card's current head. `roles` shows how the selected task participated in the matching version. Narrow by `--role produced` or `--role used` and use `--all-versions` for the matching history. In a project view, `external_project: true` marks a version published in another project. For a task shared across projects, `project_id` identifies the project when exactly one matches. If several match, it is `null`. The row contains all roles the task has in those matching projects for this version. Use `--project` to see them separately.
+
+Use `artifact suggest PREFIX` to find words in titles, file names and tags across the selected view. It reads catalog metadata and returns up to eight choices by default. A file suggestion includes its relative path and exact `file_uri`, ready for `artifact cat` or `artifact export`. Two files named `metrics.json` in different directories have distinct paths and URIs. A prefix can start after a space, hyphen or underscore. A combining accent within a word keeps that word together. Prefix matching ignores soft hyphens, word joiners (U+2060) and script joining controls in both the name and the query. Prefix matching ignores case and treats Russian е and ё alike. To browse files in a specific older version, use `artifact show VERSION_URI --section files`. Use a tag suggestion's original label with `--tag`, which matches a whole, case-sensitive tag. `truncated: true` means some matches exceeded `--limit` or the JSON budget. Narrow the prefix, raise `--limit` for more choices, or raise `--max-chars` for longer paths and tags.
+
+Tags describe the card across its versions and projects. Before editing, read its `updated_at` from `artifact list` or `entity get artifact:ID` and substitute that timestamp in the example above. Use `--add TAG` and `--remove TAG` as often as needed. When there is a conflicting edit, reread the card before retrying. Changing tags records a card revision and preserves all file URIs. When a list row or tag receipt marks `tags_truncated`, follow `read_more` for the complete tag set.
+
+To see which tasks produced or used a particular version, pass its version URI to `artifact show` with `--section tasks`. Pass `--project PROJECT` or a checked project path to see only that project's associations. With neither selector, the response covers the bound workspace. Follow `next_after` with `--after` for more.
 
 ## Recovery
 

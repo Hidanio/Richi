@@ -195,7 +195,7 @@ class InstalledArtifactTests(unittest.TestCase):
                 "report.md",
                 source,
             )
-            put(
+            latest = put(
                 "agent-a",
                 "update",
                 "bench",
@@ -204,7 +204,7 @@ class InstalledArtifactTests(unittest.TestCase):
                 "--base",
                 original["version_uid"],
             )
-            put(
+            other_benchmark = put(
                 "agent-c",
                 "run",
                 "bench",
@@ -216,6 +216,8 @@ class InstalledArtifactTests(unittest.TestCase):
                 "benchmark",
                 "--title",
                 "Bench",
+                "--task",
+                "task:compare",
             )
 
             # Two independent launcher processes race for the same head.
@@ -250,6 +252,19 @@ class InstalledArtifactTests(unittest.TestCase):
                     sorted(pool.map(advance, ("race1", "race2"))), ["created", "version_conflict"]
                 )
             command("use", "beta")
+            general = command(*scope, "list", "--general", "--id", "bench", chat="agent-b")["rows"][0]
+            self.assertEqual(general["matched_version_uri"], latest["version_uri"])
+            command(*scope, "tag", "bench", "--add", "latency",
+                    "--expected-updated-at", general["updated_at"], chat="agent-b")
+            for chat, expected in (("agent-b", 2), ("agent-c", 1)):
+                self.assertEqual(command(*scope, "list", "--task", "task:compare", "--count", chat=chat),
+                                 {"status": "ok", "count": expected, "unit": "cards"})
+            task_files = ("suggest", "metr", "--task", "task:compare")
+            match, = command(*scope, *task_files, "--tag", "latency", chat="agent-b")["suggestions"]
+            self.assertEqual((match["file_uri"], match["latest_version_uri"]), (source, latest["version_uri"]))
+            other_match, = command(*scope, *task_files, chat="agent-c")["suggestions"]
+            self.assertEqual(other_match["file_uri"], other_benchmark["files"][0]["uri"])
+            self.assertEqual(command(*scope, "suggest", "late", chat="agent-c")["suggestions"], [])
             found = command(*scope, "list", "--task", "task:compare", "--type", "report", chat="agent-b")
             self.assertEqual(found["rows"][0]["matched_version_uri"], report["version_uri"])
             linked = command(

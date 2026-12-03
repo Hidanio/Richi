@@ -1180,7 +1180,11 @@ def _run_store(args, cli, settings, held_guards):
             if args.command in {"entity", "edge", "graph"}:
                 graph.require_v2(conn, sys.modules[__name__])
                 if writing:
-                    return {"results": [graph.put(conn, item, args.command, sys.modules[__name__], settings=settings) for item in items]}
+                    return {"results": [
+                        graph.put(conn, item, args.command, sys.modules[__name__],
+                                  settings=settings, checked_project=checked_project)
+                        for item in items
+                    ]}
                 if args.command == "graph":
                     return graph.export(conn, args, sys.modules[__name__], checked_project=checked_project)
                 return graph.get(conn, args.command, args.id, sys.modules[__name__], history=getattr(args, "history", False))

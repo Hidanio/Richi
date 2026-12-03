@@ -1,5 +1,6 @@
 """Workspace-scoped publication and reads of immutable artifact versions."""
 
+import json
 from pathlib import Path
 import re
 import sys
@@ -7,7 +8,7 @@ import tempfile
 import time
 import uuid
 
-from . import artifact_objects as objects, output
+from . import artifact_catalog, artifact_objects as objects, output
 from .artifact_format import digest
 from .errors import ArtifactError
 from .artifact_paths import intersects_managed
@@ -155,22 +156,27 @@ class Catalog:
             raise ArtifactError("budget_too_small", "Increase --max-chars", required_chars=required)
         return result
 
-    def cursor(self, args, scope, *, file_key):
+    def cursor(self, args, scope, *, section, version_uid=None):
         scope_key = digest([self.uid, self.generation, self.project, scope])
         after = getattr(args, "after", None)
         if after is None:
             return scope_key, None
         key, _, checksum = after.partition(".")
-        if key == scope_key and re.fullmatch(r"[0-9a-f]{64}", checksum):
+        if section != "tasks" and key == scope_key and re.fullmatch(r"[0-9a-f]{64}", checksum):
             # Older runtimes issued scope + a one-way hash of the sort key.
             # That first continuation must locate the old row once.
             return scope_key, None
-        valid_key = bool(re.fullmatch(r"[1-9][0-9]{0,18}", key)) if file_key else objects.valid_uuid(key)
+        version_key = section in {"rows", "versions"}
+        valid_key = objects.valid_uuid(key) if version_key else re.fullmatch(r"[1-9][0-9]{0,18}", key)
         if not valid_key or checksum != digest([scope_key, key]):
             raise ArtifactError("invalid_cursor", "Cursor does not match this catalog query")
-        # A row id keeps arbitrarily long UTF-8 file paths out of the token. Both
-        # lookups address a unique immutable row in this generation of the store.
-        if file_key:
+        # A compact row id keeps file paths and task membership keys out of the token.
+        if section == "tasks":
+            row = self.conn.execute(
+                """SELECT project_id,task_id,role FROM artifact_tasks WHERE rowid=? AND version_uid=?
+                   AND (? IS NULL OR project_id=?)""", (key, version_uid, self.project, self.project)
+            ).fetchone()
+        elif not version_key:
             row = self.conn.execute(
                 "SELECT entity_id,version_uid,path FROM artifact_files WHERE rowid=?", (key,)
             ).fetchone()
@@ -209,6 +215,12 @@ class Catalog:
             page.append(row)
             result.update(has_more=following is not None, next_after=token)
             length = len(output.rendered(result))
+            if length > args.max_chars and len(page) == 1 and section == "rows" and row["tags"]:
+                # Pretty-printed tags may exceed the budget even when their stored
+                # JSON fits. Keep the card and its cursor usable at small budgets.
+                row.update(tags=[], tags_truncated=True,
+                           read_more={"args": ["entity", "get", "artifact:" + row["artifact_id"]]})
+                length = len(output.rendered(result))
             if length > args.max_chars:
                 page.pop()
                 if not page and not allow_empty:
@@ -238,22 +250,25 @@ class Catalog:
         if file:
             result["file"] = dict(file, uri=self.uri(version, file["path"]))
             if not section:
+                scope_args = ["--project=" + self.project] if self.project is not None else []
                 result["read_more"] = [
-                    {"args": ["artifact", "show", result["file"]["uri"], "--section", direction]}
+                    {"args": ["artifact", "show", result["file"]["uri"], "--section", direction, *scope_args]}
                     for direction in ("incoming", "outgoing")
                 ]
                 return self.bounded(result, args)
             if section not in {"incoming", "outgoing"}:
                 raise ArtifactError("invalid_reference", "File sections are incoming and outgoing")
-        elif section not in {"files", "versions"}:
-            raise ArtifactError("invalid_reference", "Version sections are files and versions")
+        elif section not in {"files", "versions", "tasks"}:
+            raise ArtifactError("invalid_reference", "Version sections are files, versions and tasks")
 
         scope = [self.uri(version, file["path"] if file else None), section]
-        scope_key, after = self.cursor(args, scope, file_key=section != "versions")
+        scope_key, after = self.cursor(args, scope, section=section, version_uid=version["version_uid"])
         if file:
             rows = self.relations(version, file["path"], section, after)
         elif section == "files":
             rows = self.file_rows(version, after)
+        elif section == "tasks":
+            rows = self.task_rows(version, after)
         else:
             rows = (
                 (r["version_uid"], dict(
@@ -270,6 +285,19 @@ class Catalog:
                 )
             )
         return self.page(result, section, rows, args, scope_key)
+
+    def task_rows(self, version, after):
+        sql = "SELECT rowid,project_id,task_id,role FROM artifact_tasks WHERE entity_id=? AND version_uid=?"
+        lower = tuple(after) if after is not None else ("", "", "")
+        params = (version["entity_id"], version["version_uid"])
+        if self.project is not None:
+            sql += " AND project_id=? AND (task_id,role)>(?,?)"
+            params += (self.project, *lower[1:])
+        else:
+            sql += " AND (project_id,task_id,role)>(?,?,?)"
+            params += lower
+        for row in self.conn.execute(sql + " ORDER BY project_id,task_id,role", params):
+            yield row["rowid"], dict(project_id=row["project_id"], task_id=row["task_id"], role=row["role"])
 
     def relations(self, version, path, direction, after):
         near, far = ("src", "dst") if direction == "outgoing" else ("dst", "src")
@@ -294,71 +322,38 @@ class Catalog:
             yield row["file_id"], link
 
     def listing(self, args):
-        project = self.project or args.project
-        if args.role and not args.task:
-            raise ArtifactError("invalid_reference", "--role requires --task")
-        filters = dict(
-            project=project, task=args.task, role=args.role, kind=args.type, id=args.id, all=args.all_versions
-        )
-        scope_key, after = self.cursor(args, ["list", filters], file_key=False)
-        params = dict(
-            filters,
-            entity_after=after["entity_id"] if after else "",
-            version_after=after["version"] if after else 0,
-        )
-        # Seek by the same keys the page orders by. The single-card form can
-        # skip its last card even if that card has since acquired a new head.
-        if args.all_versions:
-            selection = "FROM artifact_versions v JOIN artifact_catalog c USING(entity_id)"
-            predicate = "(v.entity_id,v.version)>(:entity_after,:version_after)"
-        else:
-            selection = "FROM artifact_catalog c JOIN artifact_versions v USING(entity_id)"
-            predicate = "c.entity_id>:entity_after"
-        participation = ""
-        if args.task is not None:
-            # A version UID is unique across cards. Collect matching facts once
-            # so a long history never rescans another card's task for each row.
-            matching = ["t.task_id=:task"]
-            if project is not None:
-                matching.append("t.project_id=:project")
-            if args.role is not None:
-                matching.append("t.role=:role")
-            if args.id is not None:
-                matching.append("t.entity_id='artifact:'||:id")
-            participation = (" AND v.version_uid IN (SELECT t.version_uid FROM artifact_tasks t WHERE "
-                             + " AND ".join(matching) + ")")
-        if args.all_versions:
-            predicate += participation
-            order = "v.entity_id,v.version"
-        else:
-            predicate += """ AND v.version_uid=(SELECT v.version_uid FROM artifact_versions v
-                WHERE v.entity_id=c.entity_id AND v.closed=1""" + participation + " ORDER BY v.version DESC LIMIT 1)"
-            order = "c.entity_id"
-        if args.id is not None:
-            predicate += " AND c.entity_id='artifact:'||:id"
-        if args.type is not None:
-            predicate += " AND c.artifact_type=:kind"
-        if project is not None:
-            predicate += """ AND EXISTS(SELECT 1 FROM artifact_projects p
-                            WHERE p.entity_id=c.entity_id AND p.project_id=:project)"""
-        sql = f"""SELECT v.entity_id,v.version_uid,substr(e.title,1,512) AS title,
-            length(e.title)>512 AS long_title,c.artifact_type,
-            (SELECT version_uid FROM artifact_versions h WHERE h.entity_id=c.entity_id AND h.closed=1
-             ORDER BY version DESC LIMIT 1) AS head
-            {selection} JOIN entities e ON e.id=c.entity_id
-            WHERE v.closed=1 AND {predicate} ORDER BY {order}"""
+        filters = artifact_catalog.filters_for(args, self.project or args.project)
+        if args.count:
+            if args.after is not None:
+                raise ArtifactError("invalid_reference", "--count cannot be combined with --after")
+            sql, params = artifact_catalog.selection_sql(filters, count=True)
+            count = self.conn.execute(sql, params).fetchone()[0]
+            unit = "versions" if filters["all"] else "cards"
+            return self.bounded({"status": "ok", "count": count, "unit": unit}, args)
+        scope_key, after = self.cursor(args, ["list", filters], section="rows")
+
         def rows():
-            for r in self.conn.execute(sql, params):
+            for r in artifact_catalog.listing_rows(self.conn, filters, after, tag_budget=args.max_chars):
                 card = dict(
                     artifact_id=r["entity_id"][9:],
                     title=r["title"],
                     artifact_type=r["artifact_type"],
+                    version=r["version"],
+                    project_id=r["project_id"],
+                    roles=[role for role in ("produced", "used") if r[role]],
+                    updated_at=r["updated_at"],
+                    tags=json.loads(r["tags"]) if r["tags"] is not None else [],
                     matched_version_uri=self.uri(r),
                     latest_version_uri=objects.address(self.uid, r["entity_id"], r["head"]),
                 )
+                if r["project_id"] is not None and r["project_id"] != r["publication_project"]:
+                    card["external_project"] = True
                 if r["long_title"]:
-                    # Previously accepted titles can exceed the entire public page budget.
-                    card.update(title_truncated=True, read_more={"args": ["entity", "get", r["entity_id"]]})
+                    card["title_truncated"] = True
+                if r["tags"] is None:
+                    card["tags_truncated"] = True
+                if r["long_title"] or r["tags"] is None:
+                    card["read_more"] = {"args": ["entity", "get", r["entity_id"]]}
                 yield r["version_uid"], card
 
         return self.page({"status": "ok"}, "rows", rows(), args, scope_key)
@@ -556,7 +551,7 @@ class Catalog:
                         self.publish(args, entity, project, fingerprint, manifest, uses)
             version = self.publication(args.request_id)
             receipt = self.receipt(version, "replayed" if existing else "created")
-            scope_key, _ = self.cursor(args, [self.uri(version), "files"], file_key=True)
+            scope_key, _ = self.cursor(args, [self.uri(version), "files"], section="files")
             return self.page(receipt, "files", self.file_rows(version), args, scope_key, allow_empty=True)
 
     def publish(self, args, entity, project, fingerprint, manifest, uses):
