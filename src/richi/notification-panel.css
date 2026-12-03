@@ -60,6 +60,10 @@
 .richi-notices .notice-primary { color: var(--accent); background: var(--accent-soft,var(--soft)); font-weight: 600; }
 .notice-detail { display: grid; gap: 12px; }
 .notice-detail .notice-actions { justify-content: flex-start; }
+.notice-growth { display: grid; gap: 5px; padding-inline-start: 12px; border-inline-start: 3px solid var(--line); }
+.notice-growth strong { font-size: 19px; }
+.notice-detail summary { cursor: pointer; color: var(--accent); }
+.notice-detail details[open] > * + * { margin-top: 8px; }
 .richi-notices pre { margin: 0; padding: 11px; border-radius: 8px; border: 1px solid var(--line); background: var(--panel-soft,var(--panel)); color: var(--ink); white-space: pre-wrap; overflow-wrap: anywhere; user-select: all; font: 12px/1.6 ui-monospace, monospace; }
 .notice-footer { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; border-top: 1px solid var(--line); background: var(--panel-soft,var(--panel)); padding: 12px 20px; }
 .notice-feedback:not(:empty) { padding: 10px 20px; font-size: 13px; border-top: 1px solid var(--line); }

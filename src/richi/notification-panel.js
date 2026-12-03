@@ -78,12 +78,13 @@
       case 'update_required': return 'This workspace uses schema ' + d.schema_version + '. This build supports schemas up to ' + d.required_schema + '.';
       case 'storage_error': return d.error || 'Could not verify workspace storage.';
       case 'punisher_findings': return 'Items requiring review: ' + d.actionable_count + '.';
-      case 'directory_growth': return (d.growth || []).map(item => item.path + ' · +' + new Intl.NumberFormat('en', {notation:'compact'}).format(item.delta_bytes) + ' bytes in ' + item.elapsed_seconds + ' s').join(' · ');
+      case 'directory_growth':
       case 'disk_alert': {
         const reasons = d.reasons || [];
         const messages = [];
         if (reasons.includes('low_disk')) messages.push('Free disk space is below the threshold.');
         if (reasons.includes('large_leftovers')) messages.push('Temporary files exceeded the configured limit.');
+        if (d.growth?.length) messages.push(d.growth[0].path + ' · ' + growthAmount(d.growth[0]));
         return messages.join(' ') || 'Open the saved disk report.';
       }
       default: return row.message;
@@ -282,25 +283,63 @@
       commandBlock(host, [access.list_command], '-catalog');
     }
   }
+  function diskSize(bytes) {
+    const units = ['byte', 'kilobyte', 'megabyte', 'gigabyte', 'terabyte'];
+    let scale = 0;
+    while (bytes >= 1000 && scale < units.length - 1) { bytes /= 1000; scale++; }
+    return new Intl.NumberFormat(document.documentElement.lang || 'ru', {
+      style: 'unit', unit: units[scale], maximumFractionDigits: 2
+    }).format(bytes);
+  }
+  function growthAmount(item) {
+    const seconds = item.elapsed_seconds;
+    const duration = seconds < 60 ? seconds + text(' с', ' s') : Math.round(seconds / 60) + text(' мин', ' min');
+    return '+' + diskSize(item.delta_bytes) + text(' за ', ' in ') + duration;
+  }
   function sanitizerDetails(host, row) {
-    host.append(element('h3', titleFor(row)), element('p', messageFor(row)));
+    host.append(element('h3', titleFor(row)));
     const d = row.details || {};
-    if (d.checked_at) host.append(element('p', text('Проверено: ', 'Checked: ') + dateLabel(d.checked_at), 'notice-meta'));
-    if (row.kind === 'directory_growth') {
-      const formatSize = new Intl.NumberFormat(document.documentElement.lang || 'ru', {style:'unit',unit:'byte',notation:'compact'});
-      for(const item of d.growth || []){
-        host.append(element('p', item.path + ' · ' + formatSize.format(item.before_bytes) + ' → ' + formatSize.format(item.after_bytes)));
+    const hasGrowth = row.kind === 'directory_growth' && d.growth?.length;
+    if (hasGrowth) {
+      for (const item of d.growth) {
+        const group = element('div', undefined, 'notice-growth');
+        group.append(element('strong', growthAmount(item)), element('p', item.path),
+          element('p', diskSize(item.before_bytes) + ' → ' + diskSize(item.after_bytes), 'notice-meta'));
+        if (item.checked_at) group.append(element('p', dateLabel(item.checked_at), 'notice-meta'));
+        host.append(group);
       }
-      const link = element('a', text('Посмотреть, что выросло', 'Review directory growth'));
+      const link = element('a', text('Посмотреть, что выросло', 'Review directory growth'), 'notice-link notice-primary');
+      link.dataset.noticeKey = 'sanitizer-growth';
       link.href = '/?section=growth#settings/sanitizer';
-      link.addEventListener('click', closePanel);host.append(link);
+      link.addEventListener('click', event => {
+        if (!event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey) closePanel();
+      });
+      host.append(link);
+    } else {
+      host.append(element('p', messageFor(row)));
+      if (d.checked_at) host.append(element('p', text('Проверено: ', 'Checked: ') + dateLabel(d.checked_at), 'notice-meta'));
     }
-    const format = new Intl.NumberFormat(document.documentElement.lang || 'ru');
-    for (const [field, label] of [['free_bytes',text('Свободное место', 'Free space')],['min_free_bytes',text('Минимум свободного места', 'Minimum free space')],
-      ['known_bytes',text('Размер найденных файлов', 'Size of known files')],['leftover_bytes',text('Порог временных файлов', 'Temporary file threshold')]]) {
-      if (Number.isFinite(d[field])) host.append(element('p', label + ' · ' + format.format(d[field]) + text(' байт', ' bytes'), 'notice-meta'));
+    for (const [reason, field, label] of [
+      ['low_disk','free_bytes',text('Свободное место', 'Free space')],
+      ['low_disk','min_free_bytes',text('Минимум свободного места', 'Minimum free space')],
+      ['large_leftovers','known_bytes',text('Размер найденных файлов', 'Size of known files')],
+      ['large_leftovers','leftover_bytes',text('Порог временных файлов', 'Temporary file threshold')]
+    ]) {
+      if (hasGrowth && !d.reasons?.includes(reason)) continue;
+      if (Number.isFinite(d[field])) {
+        const size = hasGrowth ? diskSize(d[field]) :
+          d[field].toLocaleString(document.documentElement.lang || 'ru') + text(' байт', ' bytes');
+        host.append(element('p', label + ' · ' + size, 'notice-meta'));
+      }
     }
-    if (typeof d.command === 'string' && d.command) commandBlock(host, [d.command]);
+    if (typeof d.command === 'string' && d.command) {
+      if (hasGrowth) {
+        const details = element('details');
+        details.append(element('summary', text('Команда для терминала', 'Terminal command')));
+        commandBlock(details, [d.command]);
+        host.append(details);
+      } else commandBlock(host, [d.command]);
+    }
   }
   function punisherDetails(host, row) {
     const d = row.details || {};
