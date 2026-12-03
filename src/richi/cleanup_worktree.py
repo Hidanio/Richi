@@ -95,7 +95,7 @@ def remove_worktree(item):
                 if (not os.path.samestat(admin.lstat(), original_admin)
                         or not os.path.samestat(hold.lstat(), os.fstat(hold_fd))):
                     raise MemoryError("The Git registration or recovery directory was replaced")
-                reason = cleanup_inspect.reflog_issue(common, admin)
+                reason = cleanup_inspect.private_state_issue(admin) or cleanup_inspect.reflog_issue(common, admin)
                 if reason:
                     raise MemoryError(reason)
                 git_evidence._git(common, ["worktree", "remove", "--", str(checkout)])

@@ -54,6 +54,20 @@ class WorktreeRemovalTests(unittest.TestCase):
         self.assertEqual(self.git("rev-parse", "refs/heads/trial"), self.item["head"])
         self.assertNotIn("refs/heads/trial", self.git("worktree", "list", "--porcelain"))
 
+    def test_late_notes_merge_keeps_its_private_resolution(self):
+        consume = cleanup_temp._consume
+        resolution = Path(self.item["admin_dir"]) / "NOTES_MERGE_WORKTREE" / "note"
+
+        def merge(fd, manifest):
+            resolution.parent.mkdir()
+            resolution.write_text("resolution in progress")
+            return consume(fd, manifest)
+
+        with patch.object(cleanup_temp, "_consume", side_effect=merge):
+            with self.assertRaisesRegex(MemoryError, "unfinished"):
+                cleanup_worktree.remove_worktree(self.item)
+        self.assertEqual(resolution.read_text(), "resolution in progress")
+
     def test_a_writer_recreating_the_original_name_keeps_its_new_data(self):
         consume = cleanup_temp._consume
 

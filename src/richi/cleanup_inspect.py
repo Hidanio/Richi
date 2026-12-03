@@ -170,6 +170,16 @@ def reflog_issue(common, admin):
     return None
 
 
+def private_state_issue(admin):
+    pending = ("index.lock", "HEAD.lock", "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD",
+               "rebase-merge", "rebase-apply", "sequencer", "BISECT_START", "refs/worktree",
+               "refs/rewritten", "refs/bisect", "logs/refs", "NOTES_MERGE_WORKTREE",
+               "NOTES_MERGE_PARTIAL", "NOTES_MERGE_REF", "MERGE_AUTOSTASH", "AUTO_MERGE")
+    if any(_exists(admin / name) for name in pending):
+        return "Worktree has an unfinished Git operation or private refs"
+    return None
+
+
 def _worktree(path, result):
     if git_evidence.git_path(path, "--show-toplevel") != path:
         return "Path is not the worktree root"
@@ -184,10 +194,9 @@ def _worktree(path, result):
         return "Git does not list this worktree"
     if any(field.split(b" ", 1)[0] in (b"locked", b"prunable") for field in record):
         return "Worktree is locked or marked prunable"
-    pending = ("index.lock", "HEAD.lock", "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD",
-               "rebase-merge", "rebase-apply", "sequencer", "BISECT_START", "refs/worktree")
-    if any(_exists(admin / name) for name in pending):
-        return "Worktree has an unfinished Git operation or private refs"
+    reason = private_state_issue(admin)
+    if reason:
+        return reason
     head = _git(path, "rev-parse", "--verify", "HEAD^{commit}").decode("ascii").strip()
     branch_ref = next((field[7:] for field in record if field.startswith(b"branch ")), None)
     if branch_ref is not None and not branch_ref.startswith(b"refs/heads/"):

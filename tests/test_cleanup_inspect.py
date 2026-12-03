@@ -155,6 +155,19 @@ class CleanupInspectionTests(unittest.TestCase):
         (admin / "MERGE_HEAD").write_text(self.git(checkout, "rev-parse", "HEAD") + "\n")
         self.assertIn("unfinished", inspect_path(checkout, "worktree")["reason"])
 
+    def test_unfinished_notes_and_private_worktree_refs_require_review(self):
+        _, checkout = self.worktree()
+        admin = Path(self.git(checkout, "rev-parse", "--absolute-git-dir"))
+        for name in ("NOTES_MERGE_WORKTREE", "NOTES_MERGE_PARTIAL", "NOTES_MERGE_REF",
+                     "refs/rewritten", "refs/bisect"):
+            with self.subTest(name=name):
+                private = admin / name
+                private.parent.mkdir(exist_ok=True)
+                private.write_text("manual resolution")
+                self.assertIn("unfinished", inspect_path(checkout, "worktree")["reason"])
+                self.assertEqual(private.read_text(), "manual resolution")
+                private.unlink()
+
     def test_previous_detached_commit_must_survive_worktree_reflog_removal(self):
         repo, checkout = self.worktree()
         self.git(checkout, "checkout", "--detach", "-q")
