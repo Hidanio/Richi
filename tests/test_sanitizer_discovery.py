@@ -39,6 +39,23 @@ class DiscoveryTests(unittest.TestCase):
         self.git(source, "worktree", "add", "-qb", "trial", checkout)
         return source
 
+    def test_agent_scope_excludes_shared_caches_and_sibling_git_registrations(self):
+        cache = self.home / ".codex/cache"
+        shared = self.home / ".cache/uv"
+        cache.mkdir(parents=True)
+        shared.mkdir(parents=True)
+        checkout = self.home / ".codex/worktrees/task/project"
+        source = self.linked(checkout)
+        sibling = self.home / "ordinary-work"
+        self.git(source, "worktree", "add", "-qb", "ordinary", sibling)
+        focused = self.scan(agent_only=True)
+        paths = {Path(row["path"]) for row in focused["items"]}
+        self.assertIn(cache, paths)
+        self.assertIn(checkout, paths)
+        self.assertTrue(paths.isdisjoint([shared, sibling]))
+        self.assertNotIn(str(self.base), focused["roots"])
+        self.assertTrue({str(shared), str(sibling)}.issubset({row["path"] for row in self.scan()["items"]}))
+
     def test_temporary_clones_expose_work_without_treating_a_cached_upstream_as_a_backup(self):
         source = self.home / "service"
         source.mkdir()

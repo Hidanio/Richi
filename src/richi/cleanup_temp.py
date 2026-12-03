@@ -85,25 +85,32 @@ def remove_temp(scratch, scratch_identity, item):
         if (list(scratch_identity) != [root.st_dev, root.st_ino] or root.st_uid != os.getuid()
                 or root.st_mode & 0o077):
             raise MemoryError("Original private scratch directory has changed")
-        before = _stat(root_fd, path.name)
-        if before.st_dev != root.st_dev or not (stat.S_ISDIR(before.st_mode) or stat.S_ISREG(before.st_mode)):
-            raise MemoryError("Selected scratch item was replaced")
-        hold = HOLD_PREFIX + secrets.token_hex(16)
-        os.mkdir(hold, mode=0o700, dir_fd=root_fd)
-        with _directory(hold, root_fd) as hold_fd:
-            try:
-                os.rename(path.name, "item", src_dir_fd=root_fd, dst_dir_fd=hold_fd)
-            except OSError:
-                os.rmdir(hold, dir_fd=root_fd)
-                raise
-            try:
-                if cleanup_inspect._contains_mount(scratch / hold / "item"):
-                    raise MemoryError("Isolated path includes a filesystem mount")
-                manifest = cleanup_inspect.approved_temp_manifest(hold_fd, "item", before, item["fingerprint"])
-                _consume(hold_fd, manifest)
-            except (OSError, ValueError, RuntimeError, MemoryError) as exc:
-                # The original name may already contain new output. Never replace it to undo a move.
-                remaining = [str(scratch / hold / name) for name in sorted(os.listdir(hold_fd))]
-                recovery = ", ".join(remaining) or str(scratch / hold)
-                raise MemoryError(f"Cleanup stopped for {path}: {exc}. Recover remaining data from {recovery}") from exc
-        os.rmdir(hold, dir_fd=root_fd)
+        remove_from_parent(root_fd, path, item)
+
+
+def remove_from_parent(root_fd, path, item):
+    """Claim the inventoried entry under a parent pinned and authorized by the caller."""
+    scratch = path.parent
+    root = os.fstat(root_fd)
+    before = _stat(root_fd, path.name)
+    if before.st_dev != root.st_dev or not (stat.S_ISDIR(before.st_mode) or stat.S_ISREG(before.st_mode)):
+        raise MemoryError("Selected scratch item was replaced")
+    hold = HOLD_PREFIX + secrets.token_hex(16)
+    os.mkdir(hold, mode=0o700, dir_fd=root_fd)
+    with _directory(hold, root_fd) as hold_fd:
+        try:
+            os.rename(path.name, "item", src_dir_fd=root_fd, dst_dir_fd=hold_fd)
+        except OSError:
+            os.rmdir(hold, dir_fd=root_fd)
+            raise
+        try:
+            if cleanup_inspect._contains_mount(scratch / hold / "item"):
+                raise MemoryError("Isolated path includes a filesystem mount")
+            manifest = cleanup_inspect.approved_temp_manifest(hold_fd, "item", before, item["fingerprint"])
+            _consume(hold_fd, manifest)
+        except (OSError, ValueError, RuntimeError, MemoryError) as exc:
+            # The original name may already contain new output. Never replace it to undo a move.
+            remaining = [str(scratch / hold / name) for name in sorted(os.listdir(hold_fd))]
+            recovery = ", ".join(remaining) or str(scratch / hold)
+            raise MemoryError(f"Cleanup stopped for {path}: {exc}. Recover remaining data from {recovery}") from exc
+    os.rmdir(hold, dir_fd=root_fd)

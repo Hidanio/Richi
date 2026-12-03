@@ -311,6 +311,40 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
   .disk-explanation{grid-column:2 / -1}.disk-bytes{max-width:92px;text-align:right;font-size:13px}
   .disk-metrics{gap:9px 18px}.disk-report-title{gap:2px 12px}
 }
+.disk-nav,.disk-filters,.disk-pager,.disk-row-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.disk-nav{margin:12px 0 20px;border-bottom:1px solid var(--line);gap:4px}
+.disk-nav button{background:transparent;border:0;border-bottom:3px solid transparent;border-radius:0;padding:9px 12px;color:var(--muted)}
+.disk-nav button[aria-pressed=true]{border-bottom-color:var(--accent);color:var(--ink);font-weight:650}
+.disk-check{background:var(--panel-soft);border-radius:10px;padding:14px 18px}
+.disk-check label{font-weight:600;margin-right:8px}.disk-check p,#disk-report-scope{font-size:13px;margin:6px 0;color:var(--muted)}
+.disk-filters{margin:14px 0 8px}.disk-filters button[aria-pressed=true]{background:var(--accent-soft);border-color:var(--accent);color:var(--accent)}
+.disk-list{margin:0;padding:0;list-style:none}.disk-list>li{border-top:1px solid var(--line);padding:11px 0}
+.disk-list .disk-item{grid-template-columns:18px minmax(0,1fr) auto;align-items:center;border:0;padding:0}
+.disk-list .disk-explanation{display:block;color:var(--muted);font-size:13px;margin:2px 0}
+.disk-list .disk-note{font-size:12px}.disk-row-body{margin-left:30px}
+.disk-row-actions{margin-top:5px}.disk-row-actions button,.disk-pager button{padding:4px 10px;min-height:32px}
+.disk-row-actions .disk-danger,.disk-danger{color:#ae3f36}
+.disk-pager{justify-content:flex-end;margin:12px 0}.disk-pager span{margin-right:auto;font-variant-numeric:tabular-nums;color:var(--muted)}
+.disk-methods{display:grid;gap:16px}.disk-methods dt{font-weight:650}.disk-methods dd{margin:2px 0;color:var(--muted)}
+#disk-scope ul{max-height:14rem;overflow:auto}#disk-bulk,#disk-duplicates{margin-top:12px}
+#disk-confirm{box-sizing:border-box;width:min(460px,92vw);border:1px solid var(--line);border-radius:12px;padding:24px;color:var(--ink);background:var(--panel)}
+#disk-confirm::backdrop{background:#19213b64}#disk-confirm-path{display:block;overflow-wrap:anywhere;padding:10px;background:var(--panel-soft)}
+#disk-confirm .disk-actions{justify-content:flex-end}
+.disk-top{display:flex;align-items:center;justify-content:space-between;gap:4px 16px;flex-wrap:wrap;border-bottom:1px solid var(--line);margin:8px 0 12px}
+.disk-top .disk-nav{margin:0;border-bottom:0}.disk-check p{margin:4px 0 0}.disk-check{padding:10px 0;background:transparent}
+.disk-metrics{margin:6px 0;gap:4px 16px}.disk-metrics>div{display:flex;align-items:baseline;gap:6px}.disk-metrics dd{font-size:15px}
+.disk-list .disk-path strong,.disk-list .disk-path .disk-note{display:block}
+.disk-list .disk-row-body{min-width:0}.disk-list>li{display:grid;grid-template-columns:minmax(0,1fr) auto;column-gap:20px}
+.disk-list .disk-item,.disk-list .disk-row-body{grid-column:1}.disk-list .disk-row-actions{grid-column:2;grid-row:1 / 3;align-self:start;margin:0}
+.disk-pager{margin:4px 0 8px}.disk-view-tools{display:flex;align-items:center;justify-content:space-between;gap:4px 15px;flex-wrap:wrap}
+.disk-view-tools .disk-filters,.disk-view-tools .disk-pager{margin:4px 0}.disk-view-tools{margin:8px 0}
+.disk-row-body .disk-note:not(:empty){display:block;font-weight:600;overflow-wrap:anywhere}
+@media(max-width:680px){
+  .disk-top .disk-nav{width:100%;gap:0}.disk-top .disk-nav button{padding:8px;font-size:13px}
+  .disk-heading.disk-check{flex-direction:row;align-items:center;flex-wrap:wrap;gap:5px 12px}
+  .disk-list>li{display:block}.disk-list .disk-row-actions{margin:6px 0 0 30px}
+  .disk-pager{width:100%}.disk-pager span{margin-right:auto}.disk-row-actions button{min-height:36px}
+}
 .map-notifications{position:fixed;z-index:12;right:16px;bottom:16px;max-width:min(440px,calc(100vw - 32px));max-height:70vh;overflow:auto;display:grid;gap:8px}
 .settings-sections a{padding:7px 12px;border-radius:7px;color:var(--muted);text-decoration:none}
 .settings-sections a[aria-current=page]{background:var(--accent-soft);color:var(--accent);font-weight:600}
@@ -488,38 +522,71 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
           </div>
         </section>
         <section id="sanitizer-section" aria-labelledby="sanitizer-heading" hidden>
-          <div class="disk-heading">
-            <div><h3 id="sanitizer-heading" tabindex="-1">Санитайзер — место на диске</h3>
-              <p id="disk-check-help">Проверка ищет кэши, рабочие папки агентов и копии Git на доступных локальных дисках, в том числе за пределами реестра экспериментов. Может занять несколько минут. Токены не расходуются, файлы остаются на месте.</p></div>
-            <button type="button" class="primary" id="sanitizer-check" aria-describedby="disk-check-help" disabled>Проверить сейчас</button>
-          </div>
+          <div class="disk-top"><h3 id="sanitizer-heading" tabindex="-1">Санитайзер</h3>
+          <nav class="disk-nav" aria-label="Разделы Санитайзера">
+            <button type="button" id="disk-nav-files" aria-controls="disk-view-files" aria-pressed="true">Файлы</button>
+            <button type="button" id="disk-nav-tasks" aria-controls="disk-view-tasks" aria-pressed="false">Задачи</button>
+            <button type="button" id="disk-nav-growth" aria-controls="disk-view-growth" aria-pressed="false">Рост и пороги</button>
+            <button type="button" id="disk-nav-scope" aria-controls="disk-view-scope" aria-pressed="false">Как проверяли</button>
+          </nav></div>
           <p id="sanitizer-access" class="disk-access" hidden></p>
           <p id="sanitizer-feedback" role="status"></p>
           <p id="sanitizer-load-error" class="disk-access" role="status" hidden></p>
+          <div id="disk-view-files">
+          <div class="disk-heading disk-check">
+            <div><label for="disk-mode">Где искать</label>
+              <select id="disk-mode"><option value="agents">В папках агентов</option><option value="local">На локальных дисках</option></select>
+              <p id="disk-check-help">Кэши приложений и рабочие папки Codex, Claude и других агентов.</p></div>
+            <button type="button" class="primary" id="sanitizer-check" aria-describedby="disk-check-help" disabled>Проверить сейчас</button>
+          </div>
           <section class="disk-report" aria-labelledby="disk-heading">
-            <div class="disk-report-title"><h4 id="disk-heading">Результаты ручной проверки</h4><span id="disk-date"></span></div>
+            <div class="disk-report-title"><h4 id="disk-heading">Найденные файлы</h4><span id="disk-date"></span></div>
             <p id="disk-empty" role="status">Загружаем последний отчёт…</p>
             <div id="disk-data" hidden>
               <dl class="disk-metrics">
-                <div><dt>Учтено на диске</dt><dd id="disk-total"></dd></div>
-                <div><dt>Кандидаты на очистку</dt><dd id="disk-candidates"></dd></div>
+                <div><dt>Объём при проверке</dt><dd id="disk-total"></dd></div>
+                <div><dt>Из них кандидаты</dt><dd id="disk-candidates"></dd></div>
                 <div><dt>Путей в отчёте</dt><dd id="disk-count"></dd></div>
               </dl>
-              <p id="disk-coverage"></p>
-              <details id="disk-scope">
-                <summary>Каталоги и ограничения проверки</summary>
-                <p>Поиск идёт с правами текущего пользователя на доступных локальных томах. Системные, сетевые и служебные каталоги исключаются. Ограничения доступа могут скрыть часть файлов.</p>
-                <p id="disk-scan-limits"></p><ul id="disk-roots"></ul>
-              </details>
-              <p id="disk-choose">Отметьте пути, которые хотите разобрать с агентом. Без выбора можно скопировать промпт по всему отчёту.</p>
-              <div class="disk-actions"><span id="disk-selection" aria-live="polite"></span><button type="button" id="disk-copy">Скопировать промпт по отчёту</button><span id="disk-copied" role="status"></span></div>
+              <p id="disk-report-scope"></p>
+              <div class="disk-view-tools"><div class="disk-filters" role="group" aria-label="Что показать">
+                <button id="disk-filter-candidate" type="button">Кандидаты</button>
+                <button id="disk-filter-review" type="button">На разбор</button>
+                <button id="disk-filter-keep" type="button">Сохранить</button>
+              </div>
+              <div class="disk-pager" aria-label="Страницы списка">
+                <span id="disk-range" role="status"></span><button type="button" id="disk-prev">Назад</button><button type="button" id="disk-next">Дальше</button>
+              </div>
+              </div>
               <div id="disk-items"></div>
+              <details id="disk-bulk"><summary>Передать несколько путей агенту</summary>
+                <p id="disk-choose">Отметьте нужные строки. Без выбора в запрос войдёт весь отчёт.</p>
+                <div class="disk-actions"><span id="disk-selection" aria-live="polite"></span><button type="button" id="disk-copy">Скопировать промпт по отчёту</button><span id="disk-copied" role="status"></span></div>
+                <details id="disk-prompt-preview"><summary>Текст промпта</summary><textarea id="disk-prompt" rows="6" readonly aria-label="Промпт по ручной проверке"></textarea></details>
+              </details>
               <details id="disk-duplicates" hidden><summary>Одинаковые крупные файлы во временных каталогах</summary>
                 <p>Совпадение содержимого подтверждено. Размер файла указан для одной копии. Проверьте владельца каждой копии перед очисткой.</p>
                 <ul id="disk-duplicate-groups"></ul>
               </details>
-              <details id="disk-prompt-preview"><summary>Текст промпта</summary><textarea id="disk-prompt" rows="6" readonly aria-label="Промпт по ручной проверке"></textarea></details>
             </div>
+          </section>
+          </div>
+          <section class="disk-report" id="disk-view-scope" hidden aria-labelledby="disk-method">
+            <h4 id="disk-method">Откуда взялись пути</h4>
+            <dl class="disk-methods">
+              <div><dt>Папки агентов</dt><dd>Richi знает расположение кэшей приложений и рабочих каталогов. Имя агента в строке указывает на такую папку. Конкретную задачу можно установить, если её связали с экспериментом.</dd></div>
+              <div><dt>Локальные диски</dt><dd>Расширенный поиск добавляет временные репозитории и общие кэши. У них может быть другой владелец. Содержимое крупных временных файлов сравнивается при поиске копий.</dd></div>
+              <div><dt>Границы доступа</dt><dd>Проверка идёт с правами вашего пользователя. Чужие профили, сетевые тома и папки с ключами исключаются из обхода. Недоступные пути и ограничения последнего прохода указаны ниже.</dd></div>
+            </dl>
+            <p id="disk-coverage">Ручную проверку ещё не запускали.</p>
+            <details id="disk-scope"><summary>Подробности последней проверки</summary>
+              <p id="disk-scan-limits"></p><h5>Просмотренные каталоги</h5><ul id="disk-roots"></ul>
+              <h5>Ограничения</h5><ul id="disk-errors"></ul>
+            </details>
+          </section>
+          <div id="disk-view-growth" hidden>
+          <section class="disk-report" aria-labelledby="growth-heading">
+            <h4 id="growth-heading" tabindex="-1">Рост каталогов</h4><div id="growth-items"></div>
           </section>
           <details id="sanitizer-monitor">
             <summary>Фоновая проверка и пороги <span id="monitor-state"></span></summary>
@@ -539,18 +606,21 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
             <p id="sanitizer-coverage" class="index-detail"></p>
             <ul id="sanitizer-results"></ul>
           </details>
-          <section class="disk-report" aria-labelledby="task-files-heading">
-            <h4 id="task-files-heading">Разобрать файлы задачи</h4>
-            <div id="task-file-cards"></div>
-          </section>
-          <section class="disk-report" aria-labelledby="growth-heading">
-            <h4 id="growth-heading" tabindex="-1">Рост каталогов</h4><div id="growth-items"></div>
-          </section>
           <div id="sanitizer-handoff" hidden>
             <h4 id="sanitizer-alert-heading" tabindex="-1">Уведомление мониторинга</h4><p id="sanitizer-reasons"></p>
             <div class="punisher-actions"><button type="button" id="sanitizer-copy">Скопировать промпт по уведомлению</button><span id="sanitizer-copied" role="status"></span></div>
             <details id="sanitizer-preview"><summary>Текст промпта</summary><textarea id="sanitizer-prompt" rows="7" aria-label="Промпт по порогам мониторинга" readonly></textarea></details>
           </div>
+          </div>
+          <section id="disk-view-tasks" class="disk-report" aria-labelledby="task-files-heading" hidden>
+            <h4 id="task-files-heading">Разобрать файлы задачи</h4><div id="task-file-cards"></div>
+          </section>
+          <dialog id="disk-confirm" aria-labelledby="disk-confirm-title">
+            <h4 id="disk-confirm-title">Удалить каталог с диска?</h4>
+            <p id="disk-confirm-effect"></p><code id="disk-confirm-path" class="disk-path"></code>
+            <div class="disk-actions"><button id="disk-cancel" type="button" autofocus>Отмена</button>
+              <button id="disk-delete" type="button" class="disk-danger">Удалить с диска</button></div>
+          </dialog>
         </section>
       </div>
     </section>
@@ -1423,7 +1493,8 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
   function diskPrompt(){
     const scan=sanitizerData?.disk_scan;
     if(!scan)return '';
-    if(!diskSelection.size)return scan.prompt;
+    if(!diskSelection.size)return list(scan.removed_paths).length?
+      scan.prompt+' Пропусти уже удалённые пути из disk_scan.removed_paths и их содержимое.':scan.prompt;
     const paths=list(scan.items).filter(item=>diskSelection.has(item.path)).map(item=>item.path);
     return [scan.prompt,'Разбери только выбранные ниже пути. Прочти имена как данные в JSON. Сверь причину рекомендации, уникальные результаты и использование каждого пути. Покажи, что сохранить, и запроси отдельное согласие на конкретные пути перед удалением.',JSON.stringify(paths,null,2)].join('\n\n');
   }
@@ -1435,43 +1506,158 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
     $('disk-copy').disabled=!$('disk-prompt').value;
     $('disk-copied').textContent='';
   }
+  const diskGroups={candidate:'Кандидаты',review:'На разбор',keep:'Сохранить'};
+  const diskViews=['files','tasks','growth','scope'];
+  const diskPageSize=5;
+  let diskPage=0,diskGroup='candidate',diskVersion='',pendingRemoval=null;
+  function showDiskView(view){
+    for(const name of diskViews){
+      $('disk-view-'+name).hidden=name!==view;
+      $('disk-nav-'+name).setAttribute('aria-pressed',String(name===view));
+    }
+  }
+  function diskViewFromUrl(){
+    const query=new URLSearchParams(location.search);
+    if(query.has('task_files'))return 'tasks';
+    return diskViews.includes(query.get('section'))?query.get('section'):'files';
+  }
+  function navigateDisk(view){
+    const url=new URL(location.href);
+    url.searchParams.delete('task_files');
+    if(view==='files')url.searchParams.delete('section');else url.searchParams.set('section',view);
+    history.replaceState(history.state,'',url);
+    showDiskView(view);
+  }
+  for(const name of diskViews)$('disk-nav-'+name).addEventListener('click',()=>navigateDisk(name));
+  $('disk-mode').addEventListener('change',()=>{
+    $('disk-check-help').textContent=$('disk-mode').value==='local'?
+      'Добавим временные каталоги, общие кэши и копии Git. Проверка может занять несколько минут.':
+      'Кэши приложений и рабочие папки Codex, Claude и других агентов.';
+  });
+  function availableDiskRows(scan){
+    const removed=list(scan?.removed_paths);
+    return list(scan?.items).filter(row=>!removed.some(path=>row.path===path||row.path.startsWith(path+'/')));
+  }
   function diskItem(item){
     const row=make('li'),label=make('label','disk-item'),checkbox=make('input');
-    checkbox.type='checkbox';
+    checkbox.type='checkbox';checkbox.checked=diskSelection.has(item.path);
     checkbox.setAttribute('aria-label','Выбрать для проверки: '+item.path);
     checkbox.addEventListener('change',()=>{
-      if(checkbox.checked)diskSelection.add(item.path);else diskSelection.delete(item.path);
+      if(checkbox.checked){diskSelection.add(item.path);$('disk-bulk').open=true;}else diskSelection.delete(item.path);
       updateDiskSelection();
     });
     const path=make('span','disk-path');
-    path.append(make('code','',item.path));
-    const kinds={cache:'Кэш',worktree:'Рабочая копия Git',workspace:'Рабочая папка',temporary_repo:'Самостоятельный временный репозиторий Git'};
-    const meta=[kinds[item.kind]||item.kind,item.agent];
-    if(item.last_modified){
-      const date=new Date(item.last_modified);
-      if(Number.isFinite(date.getTime()))meta.push('изменён '+date.toLocaleDateString('ru-RU'));
+    const kinds={cache:'Кэш',worktree:'Рабочая копия Git',workspace:'Рабочая папка',temporary_repo:'Временный репозиторий Git'};
+    const meta=[item.agent?'Папка '+item.agent:'Связь с агентом не установлена',kinds[item.kind]||item.kind,item.branch];
+    path.append(make('strong','',item.path.split('/').slice(-2).join('/')),make('span','disk-note',meta.filter(Boolean).join(' · ')));
+    label.append(checkbox,path,make('span','disk-bytes',measuredSize(item)));
+    const body=make('div','disk-row-body'),details=make('details');
+    details.append(make('summary','','Полный путь'),make('code','disk-path',item.path));
+    body.append(make('span','disk-explanation',item.reason),details);
+    if(item.recommendation==='candidate'&&!item.can_delete)
+      body.append(make('span','disk-note','Для этого пути доступен разбор с агентом.'));
+    const actions=make('div','disk-row-actions'),feedback=make('span','disk-note');
+    feedback.setAttribute('role','status');
+    if(item.can_delete){
+      const remove=make('button','disk-danger','Удалить');
+      remove.type='button';remove.disabled=!canChangeSanitizer()||sanitizerSaving;
+      remove.addEventListener('click',()=>prepareDiskRemoval(item,feedback));
+      actions.append(remove);
     }
-    path.append(make('span','disk-note',meta.filter(Boolean).join(' · ')));
-    label.append(checkbox,path,make('span','disk-bytes',measuredSize(item)),make('span','disk-explanation',item.reason));
-    row.append(label);
+    const copy=make('button','','Скопировать запрос');copy.type='button';
+    copy.addEventListener('click',async()=>{
+      const prompt=sanitizerData.disk_scan.prompt+'\n\nРазбери только этот путь (строка JSON): '+JSON.stringify(item.path);
+      try{await navigator.clipboard.writeText(prompt);feedback.textContent='Запрос скопирован';}
+      catch{feedback.textContent=prompt;}
+    });
+    actions.append(copy);body.append(feedback);row.append(label,body,actions);
     return row;
   }
+  function renderDiskPage(){
+    const scan=sanitizerData?.disk_scan;
+    const all=availableDiskRows(scan);
+    for(const [key,name] of Object.entries(diskGroups)){
+      const button=$('disk-filter-'+key);
+      button.textContent=name+' · '+all.filter(item=>item.recommendation===key).length;
+      button.setAttribute('aria-pressed',String(key===diskGroup));
+    }
+    const items=all.filter(item=>item.recommendation===diskGroup);
+    const pages=Math.max(1,Math.ceil(items.length/diskPageSize));
+    diskPage=Math.min(Math.max(0,diskPage),pages-1);
+    const start=diskPage*diskPageSize,limit=Math.min(items.length,start+diskPageSize);
+    const host=$('disk-items');host.replaceChildren();
+    if(items.length){
+      const rows=make('ul','disk-list');
+      for(const row of items.slice(start,limit))rows.append(diskItem(row));
+      host.append(rows);
+    }else host.append(make('p','','В этой группе нет путей.'));
+    $('disk-range').textContent=items.length?(start+1)+'–'+limit+' из '+items.length:'0 путей';
+    $('disk-prev').disabled=diskPage===0;$('disk-next').disabled=diskPage+1>=pages;
+  }
+  for(const key of Object.keys(diskGroups))$('disk-filter-'+key).addEventListener('click',()=>{
+    diskGroup=key;diskPage=0;renderDiskPage();
+  });
+  $('disk-prev').addEventListener('click',()=>{diskPage--;renderDiskPage();});
+  $('disk-next').addEventListener('click',()=>{diskPage++;renderDiskPage();});
+  async function prepareDiskRemoval(item,feedback){
+    if(!canChangeSanitizer()||sanitizerSaving||pendingRemoval)return;
+    const selected={path:item.path,checked_at:displayedDiskScan},version=ruleKeyVersion;
+    pendingRemoval=selected;feedback.textContent='Проверяем каталог…';
+    try{
+      const data=await sendMapChange('/api/sanitizer/prepare-delete',selected,{'X-Richi-Sanitizer-Store':sanitizerStore},90000);
+      if(!canChangeSanitizer()||version!==ruleKeyVersion||displayedDiskScan!==selected.checked_at)throw Error('Обновите список.');
+      pendingRemoval={...selected,fingerprint:data.fingerprint};
+      $('disk-confirm-path').textContent=item.path;
+      $('disk-confirm-effect').textContent=measuredSize(data)+' · '+(item.kind==='worktree'?
+        'Рабочая копия будет удалена. Ветка и история Git сохранятся. Убедитесь, что задача завершена.':
+        'Файлы кэша будут удалены без корзины. Закройте приложение, которое использует этот кэш.');
+      feedback.textContent='';$('disk-confirm').showModal();$('disk-cancel').focus();
+    }catch(error){pendingRemoval=null;feedback.textContent=error.message;if(error.code==='store_changed')reconnectPunisher();}
+  }
+  $('disk-confirm').addEventListener('close',()=>{pendingRemoval=null;});
+  $('disk-cancel').addEventListener('click',()=>$('disk-confirm').close());
+  $('disk-delete').addEventListener('click',async()=>{
+    if(!pendingRemoval?.fingerprint||!canChangeSanitizer()||sanitizerSaving)return;
+    const selected=pendingRemoval,version=ruleKeyVersion;
+    pendingRemoval=null;$('disk-confirm').close();sanitizerSaving=true;sanitizerControls();
+    const feedback=$('sanitizer-feedback');feedback.textContent='Удаляем '+selected.path;
+    try{
+      const data=await sendMapChange('/api/sanitizer/delete',selected,{'X-Richi-Sanitizer-Store':sanitizerStore},120000);
+      if(mapStoreChanged||version!==ruleKeyVersion)return;
+      renderSanitizer(data);feedback.textContent='Удалён каталог '+selected.path;
+      $('disk-filter-'+diskGroup).focus();
+    }catch(error){feedback.textContent=error.message;if(error.code==='store_changed')reconnectPunisher();}
+    finally{sanitizerSaving=false;sanitizerControls();renderDiskPage();scheduleSanitizer();}
+  });
   function renderDiskScan(scan){
     $('disk-empty').hidden=Boolean(scan);
     if(!scan)$('disk-empty').textContent='Ручную проверку ещё не запускали.';
     $('disk-data').hidden=!scan;
     // Keep focus and draft selections across the minute-by-minute status refresh.
-    if((scan?.checked_at||null)===displayedDiskScan)return;
+    const version=JSON.stringify([scan?.checked_at,scan?.removed_paths,canChangeSanitizer()]);
+    if(version===diskVersion)return;
+    diskVersion=version;
+    const rows=availableDiskRows(scan);
+    if(displayedDiskScan!==(scan?.checked_at||null)){
+      diskSelection.clear();diskPage=0;
+      diskGroup=Object.keys(diskGroups).find(key=>rows.some(row=>row.recommendation===key))||'candidate';
+    }else{
+      const paths=new Set(rows.map(item=>item.path));
+      for(const path of diskSelection)if(!paths.has(path))diskSelection.delete(path);
+    }
     displayedDiskScan=scan?.checked_at||null;
-    diskSelection.clear();
-    $('disk-items').replaceChildren();$('disk-roots').replaceChildren();
+    $('disk-items').replaceChildren();$('disk-roots').replaceChildren();$('disk-errors').replaceChildren();
+    $('disk-scope').hidden=!scan;
+    if(!scan)$('disk-coverage').textContent='Ручную проверку ещё не запускали.';
     $('disk-date').textContent=scan?new Date(scan.checked_at).toLocaleString('ru-RU'):'';
     updateDiskSelection();
     if(!scan)return;
     $('disk-total').textContent=sanitizerSize(scan.bytes_allocated);
     $('disk-candidates').textContent=sanitizerSize(scan.candidate_bytes);
     $('disk-count').textContent=scan.item_count;
-    const notes=['Показан объём выделенных блоков. Общие блоки и ссылки могут уменьшить освобождённое место.'];
+    const scope=scan.scope==='agents'?'Папки агентов':'Расширенный поиск по локальным дискам';
+    $('disk-report-scope').textContent=scope+(scan.partial?' · Часть путей недоступна или проверена не полностью':'');
+    const notes=[scope+'. Показан объём выделенных блоков. Общие блоки и ссылки могут уменьшить освобождённое место.'];
     if(scan.partial)notes.push('Проверка частичная.');
     if(scan.items_omitted)notes.push('Строк за пределами списка: '+scan.items_omitted+'.');
     if(scan.errors_omitted)notes.push('Дополнительных ошибок: '+scan.errors_omitted+'.');
@@ -1482,8 +1668,9 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
     $('disk-scan-limits').textContent=limits.join(' · ');
     const roots=$('disk-roots');
     for(const root of list(scan.roots))roots.append(make('li','',typeof root==='string'?root:root.path));
-    for(const error of list(scan.errors))roots.append(make('li','',typeof error==='string'?error:error.error||error.reason));
-    const groups=[['candidate','Кандидаты на очистку'],['review','Нужна проверка'],['keep','Сохранить']];
+    if(!list(scan.roots).length)roots.append(make('li','','Нет просмотренных корней обхода.'));
+    if(!list(scan.errors).length)$('disk-errors').append(make('li','','Ограничений не зафиксировано.'));
+    for(const error of list(scan.errors))$('disk-errors').append(make('li','',typeof error==='string'?error:error.error||error.reason));
     const duplicates=scan.duplicate_files;
     const copies=$('disk-duplicate-groups');copies.replaceChildren();
     $('disk-duplicates').hidden=!list(duplicates?.groups).length;
@@ -1495,15 +1682,7 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
       item.append(paths);copies.append(item);
     }
     if(duplicates?.groups_omitted)copies.append(make('li','','Ещё групп: '+duplicates.groups_omitted));
-    for(const [key,title] of groups){
-      const items=list(scan.items).filter(item=>item.recommendation===key);
-      if(!items.length)continue;
-      const group=make('section','disk-group'),rows=make('ul','disk-list');
-      for(const item of items)rows.append(diskItem(item));
-      group.append(make('h5','',title+' · '+items.length),rows);
-      $('disk-items').append(group);
-    }
-    if(!list(scan.items).length&&!list(duplicates?.groups).length)$('disk-items').append(make('p','','В проверенных каталогах подходящих путей не найдено.'));
+    renderDiskPage();
   }
   let sanitizerEditVersion=-1;
   function canChangeSanitizer(){
@@ -1593,6 +1772,7 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
   function renderSanitizer(data){
     $('sanitizer-load-error').hidden=true;
     sanitizerData=data;
+    showDiskView(diskViewFromUrl());
     if(!sanitizerDirty){
       $('sanitizer-enabled').checked=data.enabled;
       $('sanitizer-free').value=data.min_free_bytes/sanitizerGB;
@@ -1719,7 +1899,7 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
     }
     changeSanitizer('configure',{enabled:$('sanitizer-enabled').checked,min_free_bytes:minimum,leftover_bytes:leftover,growth_bytes:growth});
   });
-  $('sanitizer-check').addEventListener('click',()=>changeSanitizer('check',{}));
+  $('sanitizer-check').addEventListener('click',()=>changeSanitizer('check',{scope:$('disk-mode').value||'agents'}));
   $('sanitizer-dismiss').addEventListener('click',()=>{
     try{sessionStorage.setItem('richi.sanitizer.dismissed.'+sanitizerStore,sanitizerData.alert.id);}catch{}
     $('sanitizer-notice').hidden=true;
@@ -3231,7 +3411,7 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
       const hash=event.currentTarget.hash;
       if(location.hash!==hash)history.pushState({fromRichiView:true},'',hash);
       applyToolsLocation();
-      if(id==='sanitizer-open'&&!$('sanitizer-handoff').hidden)$('sanitizer-alert-heading').focus();
+      if(id==='sanitizer-open'&&!$('sanitizer-handoff').hidden){navigateDisk('growth');$('sanitizer-alert-heading').focus();}
       else $(settingsSection()==='indexes'?'settings-heading':settingsSection()+'-heading').focus();
     });
   }

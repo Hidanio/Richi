@@ -140,11 +140,26 @@ class _Scope:
                     yield child
 
 
+def cache_locations(home, cache_base, codex, claude):
+    yield codex / "cache", "Codex"
+    yield claude / "cache", "Claude"
+    for agent, paths in [(None, SHARED_CACHES), *agents.DISK_CACHE_PATHS.items()]:
+        for rel in paths:
+            yield home / rel, agent
+            if rel.startswith(".cache/"):
+                yield cache_base / rel[7:], agent
+    for agent, app in agents.DISK_ELECTRON_PROFILES.items():
+        for base in (home / "Library/Application Support" / app, home / ".config" / app):
+            for name in ELECTRON:
+                yield base / name, agent
+
+
 class _Discovery:
-    def __init__(self, scope, registered, deadline, clock, now, max_dirs, environ):
+    def __init__(self, scope, registered, deadline, clock, now, max_dirs, environ, *, agent_only=False):
         self.scope, self.registered = scope, registered
         self.deadline, self.clock, self.now, self.max_dirs = deadline, clock, now, max_dirs
         self.start = clock()
+        self.agent_only = agent_only
         self.errors, self.rows = [], {}
         self.limits, self.identities, self.git_activity = [], set(), {}
         self.partial = False
@@ -228,22 +243,11 @@ class _Discovery:
                 self.error(f"{path}: {exc}")
 
     def caches(self):
-        home = self.scope.home
-        self.add_cache(self.codex / "cache", "Codex")
-        self.add_cache(self.claude / "cache", "Claude")
-        for rel in SHARED_CACHES:
-            self.add_cache(home / rel, None)
-            if rel.startswith(".cache/"):
-                self.add_cache(self.cache_base / rel[7:], None)
-        for agent, paths in agents.DISK_CACHE_PATHS.items():
-            for rel in paths:
-                self.add_cache(home / rel, agent)
-                if rel.startswith(".cache/"):
-                    self.add_cache(self.cache_base / rel[7:], agent)
-        for agent, app in agents.DISK_ELECTRON_PROFILES.items():
-            for base in (home / "Library/Application Support" / app, home / ".config" / app):
-                for name in ELECTRON:
-                    self.add_cache(base / name, agent)
+        for path, agent in cache_locations(self.scope.home, self.cache_base, self.codex, self.claude):
+            if agent or not self.agent_only:
+                self.add_cache(path, agent)
+                if self.agent_only and path in self.rows and str(path) not in self.active_roots:
+                    self.active_roots.append(str(path))
 
     def linked(self, path, pointer=None):
         value = self.scope.pointer(path / ".git") if pointer is None else pointer
@@ -268,7 +272,7 @@ class _Discovery:
         return common
 
     def index(self, common):
-        if common in self.indexes:
+        if self.agent_only or common in self.indexes:
             return
         self.indexes.add(common)
         try:
@@ -539,7 +543,7 @@ def _volume_roots(mounts, scope):
 
 
 def discover(registered_paths=(), *, roots=None, home=None, timeout=120, clock=time.monotonic,
-             now=None, mounts=None, max_dirs=250000, environ=None, hardlinks=None):
+             now=None, mounts=None, max_dirs=250000, environ=None, hardlinks=None, agent_only=False):
     """Inspect local metadata within a shared time budget; explicit roots support scoped scans."""
     start = clock()
     deadline = start + max(0, timeout)
@@ -562,16 +566,19 @@ def discover(registered_paths=(), *, roots=None, home=None, timeout=120, clock=t
         if candidate not in (home, *home.parents, Path("/private")) and str(candidate) not in SYSTEM:
             temp.append(candidate)
     scope = _Scope(home, mounts, explicit, temp)
-    scan = _Discovery(scope, registered, deadline, clock, now if now is not None else time.time(), max_dirs, environ)
+    scan = _Discovery(scope, registered, deadline, clock, now if now is not None else time.time(), max_dirs, environ, agent_only=agent_only)
     scan.caches()
     quick = [p for p, _ in scan.agent_roots]
-    if explicit is None:
+    if agent_only:
+        wide = []
+    elif explicit is None:
         quick.extend([*temp, home / "worktrees", home / "Avito/worktrees"])
         wide = [home, *_volume_roots(mounts, scope), Path("/usr/local/src"), Path("/")]
     else:
         quick.extend(explicit)
         wide = list(explicit)
-    quick.extend(sorted(registered))
+    if not agent_only:
+        quick.extend(sorted(registered))
     scanned = scan.explore(quick, start + timeout * 0.25, 8)
     if not scanned:
         scan.limit("Не все приоритетные каталоги пройдены в отведённое время")
@@ -611,4 +618,4 @@ def discover(registered_paths=(), *, roots=None, home=None, timeout=120, clock=t
     return {"items": list(scan.rows.values()), "duplicate_files": duplicates,
             "partial": partial, "errors": scan.limits + scan.errors,
             "roots": list(dict.fromkeys(scan.active_roots)), "directories_checked": len(scan.visited),
-            "max_search_depth": 12}
+            "max_search_depth": 8 if agent_only else 12}

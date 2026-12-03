@@ -21,6 +21,8 @@ When you want a disk review that includes files outside registered experiments, 
 richi sanitizer check --discover
 ```
 
+In the map, open **Files**. The default scan covers known agent folders. Select local disks to include temporary repositories and shared caches. The scan details explain the scope and any limits. Each results page shows up to five paths. Copy a request from a row to discuss that path with an agent. In an editable map, eligible profile caches and clean linked Git worktrees have a Delete action. Richi checks the directory again and shows its full path before permanent removal.
+
 Richi inspects local paths on this computer and saves the results in the selected workspace. Open **Settings → Maintenance → Sanitizer** or run `richi sanitizer status` to see the saved report. The top-level `disk_scan` includes the scan time in `checked_at`, a recommendation and reason for each path in `items`, and a `prompt` you can copy to your agent. Check the report's coverage and measurement errors before estimating how much space you could reclaim. Ask for approval of the exact paths before removing anything.
 
 The hourly job, `richi sanitizer check` and `richi sanitizer check --notify` measure free space and registered experiment paths. Run `--discover` again when you want to refresh the broader report.
@@ -68,7 +70,7 @@ On macOS, if a launchd job cannot read a development checkout in Documents or De
 <a id="map-sanitizer"></a>
 ## Use the map
 
-Launch the map with `richi map` and open **Settings → Maintenance → Sanitizer** (`#settings/sanitizer`). Choose **Check now** to look for caches, Git checkouts and agent scratch directories on local volumes. The report shows when the scan ran, which directories it covered, and the size and recommendation for each path. Select paths to copy a prompt about those items, or leave all paths unchecked to copy the prompt for the whole report. The space shown for candidates is an estimate based on allocated blocks. Shared blocks and links affect how much space removal would free.
+Launch the map with `richi map` and open **Settings → Maintenance → Sanitizer** (`#settings/sanitizer`). Choose the scan scope, then select **Check now**. The report shows when the scan ran, which directories it covered, and the size and recommendation for each path. Select paths to copy a prompt about those items, or leave all paths unchecked to copy the prompt for the whole report. The space shown for candidates is an estimate based on allocated blocks. Shared blocks and links affect how much space removal would free.
 
 Open **Background checks and thresholds** to change the schedule, minimum free space, leftover file threshold and directory growth threshold.
 

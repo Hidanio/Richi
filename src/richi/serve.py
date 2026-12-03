@@ -850,8 +850,14 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
                         or any(type(body[key]) is not int or body[key] < 0 for key in body if key != "enabled")):
                     return self.send_data(400, {"error": "Supply enabled and nonnegative integer byte thresholds",
                                                 "code": "invalid_request"})
-            elif action == "check" and body != {}:
-                return self.send_data(400, {"error": "Check accepts an empty object", "code": "invalid_request"})
+            elif action in ("prepare-delete", "delete"):
+                keys = {"path", "checked_at"} | ({"fingerprint"} if action == "delete" else set())
+                if (not isinstance(body, dict) or set(body) != keys or
+                        not all(isinstance(value, str) and value and "\0" not in value for value in body.values())
+                        or action == "delete" and not re.fullmatch(r"[a-f0-9]{64}", body["fingerprint"])):
+                    return self.send_data(400, {"error": "Invalid removal selection", "code": "invalid_request"})
+            elif action == "check" and body not in ({}, {"scope": "agents"}, {"scope": "local"}):
+                return self.send_data(400, {"error": "Invalid check scope", "code": "invalid_request"})
             changing = action != "status"
             editing = True if changing else self.edit_key()
             if editing is None:
@@ -867,9 +873,19 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
                         payload = sanitizer.status(settings)
                     elif action == "configure":
                         payload = sanitizer.configure(settings, **body)
+                    elif action in ("prepare-delete", "delete"):
+                        if not self.require_edit_key():
+                            return
+                        try:
+                            payload = sanitizer.removal(settings, **body)
+                        except (OSError, ValueError, RuntimeError) as exc:
+                            raise MemoryError("Не удалось подтвердить путь. " + str(exc)) from exc
+                        if action == "prepare-delete":
+                            return self.send_data(200, payload)
                     else:
                         from . import notifications
-                        payload = sanitizer.check(settings, discover=True, record=notifications.record_sanitizer)
+                        options = {"agent_only": True} if body.get("scope") == "agents" else {}
+                        payload = sanitizer.check(settings, discover=True, record=notifications.record_sanitizer, **options)
                     with closing(memory.connect_workspace(database, readonly=True)) as conn:
                         payload["task_files"] = sanitizer_tasks.recent(conn, receipt)
                 return self.send_data(200, dict(payload, editing=editing))
@@ -1233,7 +1249,7 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
         def post(self):
             path = urlsplit(self.path)
             if path.path not in {"/api/session", "/api/notifications/read", "/api/rules", "/api/agents", "/api/search-indexes/build", "/api/tracker", "/api/writing-skill",
-                                 "/api/sanitizer/configure", "/api/sanitizer/check"} or path.query:
+                                 "/api/sanitizer/configure", "/api/sanitizer/check", "/api/sanitizer/prepare-delete", "/api/sanitizer/delete"} or path.query:
                 return self.send_data(405, {"error": CHANGES_ONLY})
             raw = self.read_change()
             if raw is None:
@@ -1260,7 +1276,7 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
             body = self.parse_change(raw)
             if body is INVALID:
                 return None
-            if path.path in {"/api/sanitizer/configure", "/api/sanitizer/check"}:
+            if path.path in {"/api/sanitizer/configure", "/api/sanitizer/check", "/api/sanitizer/prepare-delete", "/api/sanitizer/delete"}:
                 return self.sanitizer_request(path.path.rsplit("/", 1)[1], body)
 
             if path.path == "/api/writing-skill":

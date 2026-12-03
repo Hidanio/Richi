@@ -60,9 +60,7 @@ def _registration(path, admin, root_fd, admin_fd):
 
 
 @contextmanager
-def _admin(path, experiment, *, write):
-    if not isinstance(experiment, str) or not re.fullmatch(r"[a-f0-9]{32}", experiment):
-        raise ValueError("Invalid experiment ID")
+def _admin(path, *, write):
     path = Path(path)
     if not path.is_absolute():
         raise ValueError("Expected the absolute path of a linked worktree")
@@ -85,11 +83,27 @@ def _admin(path, experiment, *, write):
             # path renamed during the operation cannot redirect a marker write.
             fcntl.flock(admin_fd, fcntl.LOCK_EX if write else fcntl.LOCK_SH | fcntl.LOCK_NB)
             identity = _registration(path, admin, root_fd, admin_fd)
-            yield admin_fd, _PREFIX + experiment, identity
+            yield admin_fd, identity
         finally:
             os.close(admin_fd)
     finally:
         os.close(root_fd)
+
+
+@contextmanager
+def _experiment_admin(path, experiment, *, write):
+    if not isinstance(experiment, str) or not re.fullmatch(r"[a-f0-9]{32}", experiment):
+        raise ValueError("Invalid experiment ID")
+    with _admin(path, write=write) as (fd, identity):
+        yield fd, _PREFIX + experiment, identity
+
+
+@contextmanager
+def unclaimed(path):
+    with _admin(path, write=True) as (fd, _):
+        if any(name.casefold().startswith(_PREFIX) for name in os.listdir(fd)):
+            raise MemoryError("Копия закреплена за экспериментом. Откройте его отчёт для очистки.")
+        yield
 
 
 def _issue(fd, name, identity):
@@ -106,7 +120,7 @@ def _issue(fd, name, identity):
 def register(path, experiment):
     """Record a claim if possible; return a review reason unless it is the sole valid claim."""
     try:
-        with _admin(path, experiment, write=True) as (fd, name, identity):
+        with _experiment_admin(path, experiment, write=True) as (fd, name, identity):
             try:
                 marker = os.open(name, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600, dir_fd=fd)
             except FileExistsError:
@@ -124,7 +138,7 @@ def register(path, experiment):
 def ownership(path, experiment):
     """A read-only check for the report. An unavailable registration always needs review."""
     try:
-        with _admin(path, experiment, write=False) as context:
+        with _experiment_admin(path, experiment, write=False) as context:
             return _issue(*context)
     except _FAILURES as exc:
         return "Cannot verify exclusive worktree ownership: " + str(exc)
@@ -134,7 +148,7 @@ def ownership(path, experiment):
 def exclusive(path, experiment):
     """Hold the same registration lock throughout the caller's final Git check and removal."""
     try:
-        with _admin(path, experiment, write=True) as context:
+        with _experiment_admin(path, experiment, write=True) as context:
             issue = _issue(*context)
             if issue:
                 raise MemoryError(issue)

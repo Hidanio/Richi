@@ -40,7 +40,15 @@ def _state(settings):
 
 
 def _public(state):
-    return {key: value for key, value in state.items() if key != "growth_history"}
+    from . import sanitizer_removal
+
+    result = {key: value for key, value in state.items() if key != "growth_history"}
+    if result.get("disk_scan"):
+        caches = sanitizer_removal.profile_caches()
+        scan = result["disk_scan"]
+        result["disk_scan"] = dict(scan, items=[dict(row, can_delete=True) if sanitizer_removal.eligible(row, caches) else row
+                                                for row in scan.get("items", [])])
+    return result
 
 
 def status(settings):
@@ -71,6 +79,22 @@ def configure(settings, *, enabled=None, min_free_bytes=None, leftover_bytes=Non
             if enabled is not None and enabled != previous_enabled:
                 sanitizer_schedule.set_enabled(settings, previous_enabled)
             raise
+        return _public(state)
+
+
+def removal(settings, path, checked_at, fingerprint=None):
+    """Serialize a single confirmed removal with rescans and configuration updates."""
+    from . import sanitizer_removal
+
+    state_file = _path(settings)
+    with private_files.locked(state_file.with_name(state_file.name + ".scan"), timeout=1), private_files.locked(state_file):
+        state = _state(settings)
+        scan = state.get("disk_scan") or {}
+        preview = sanitizer_removal.process(settings, scan, path, checked_at, fingerprint)
+        if fingerprint is None:
+            return preview
+        scan.setdefault("removed_paths", []).append(path)
+        _save(settings, state)
         return _public(state)
 
 
@@ -118,12 +142,12 @@ def _measure(settings, registered_paths=None, growth_rows=None):
             "errors": errors[:MAX_ROWS], "errors_omitted": max(0, len(errors) - MAX_ROWS)}
 
 
-def _disk_report(settings, registered_paths):
+def _disk_report(settings, registered_paths, *, agent_only=False):
     from . import sanitizer_discovery
 
     hardlinks = {}
     try:
-        found = sanitizer_discovery.discover(registered_paths=registered_paths, hardlinks=hardlinks)
+        found = sanitizer_discovery.discover(registered_paths=registered_paths, hardlinks=hardlinks, **({"agent_only": True} if agent_only else {}))
     except OSError as exc:
         found = {"items": [], "roots": [], "errors": [str(exc)], "partial": True}
     items = found["items"]
@@ -142,7 +166,7 @@ def _disk_report(settings, registered_paths):
     errors = found["errors"]
     total = sum(row["counted_bytes"] for row in items)
     candidates = _allocated((row for row in items if row["recommendation"] == "candidate"), hardlinks)
-    report = {**found, "checked_at": datetime.now(timezone.utc).isoformat(),
+    report = {**found, "scope": "agents" if agent_only else "local", "checked_at": datetime.now(timezone.utc).isoformat(),
               "bytes_allocated": total, "item_count": len(items),
               "candidate_bytes": min(candidates, total),
               "items": items[:MAX_DISK_ROWS], "items_omitted": max(0, len(items) - MAX_DISK_ROWS),
@@ -204,7 +228,7 @@ def _alert(state, measured):
     return dict(alert, prompt=prompt)
 
 
-def check(settings, *, notify=False, discover=False, record=None):
+def check(settings, *, notify=False, discover=False, record=None, agent_only=False):
     state_file = _path(settings)
     scan_guard = state_file.with_name(state_file.name + ".scan")
     try:
@@ -212,7 +236,9 @@ def check(settings, *, notify=False, discover=False, record=None):
             registered = set() if discover else None
             growth_rows = []
             measured = _measure(settings, registered, growth_rows)
-            disk_scan = _disk_report(settings, registered) if discover else None
+            disk_scan = None
+            if discover:
+                disk_scan = _disk_report(settings, registered, agent_only=True) if agent_only else _disk_report(settings, registered)
             # Users can change thresholds or disable the timer while a large tree is scanned.
             with private_files.locked(state_file):
                 result = _publish(settings, measured, notify, disk_scan, growth_rows)

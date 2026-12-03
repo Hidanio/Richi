@@ -45,6 +45,20 @@ class SanitizerHTTPTests(unittest.TestCase):
         (page.get if method == "GET" else page.post)()
         return answer[0]
 
+    def test_removal_requires_edit_key_same_origin_store_and_an_explicit_confirmation(self):
+        item = {"path": "/synthetic/cache", "checked_at": "one"}
+        with patch("richi.sanitizer.removal", return_value={"fingerprint": "a" * 64}) as removal, \
+                patch("richi.artifact_workspace.operation_lock"), patch("richi.artifact_workspace.check_pending"):
+            for action, body in (("prepare-delete", item), ("delete", dict(item, fingerprint="a" * 64))):
+                path = "/api/sanitizer/" + action
+                self.assertEqual(self.request("POST", path, body, store=self.store)[0], 403)
+                self.assertEqual(self.request("POST", path, body, self.secret, "https://example.test", self.store)[0], 403)
+                self.assertEqual(self.request("POST", path, body, self.secret, store="other")[0], 409)
+            self.assertEqual(self.request("POST", "/api/sanitizer/delete", item, self.secret, store=self.store)[0], 400)
+            removal.assert_not_called()
+            self.assertEqual(self.request("POST", "/api/sanitizer/prepare-delete", item, self.secret, store=self.store)[0], 200)
+            removal.assert_called_once_with(self.settings, **item)
+
     def test_reads_persisted_alert_and_only_explicit_same_origin_actions_touch_scheduler_or_disk(self):
         status = {"enabled": True, "alert": {"id": "notice", "prompt": "Review the experiment"}}
         thresholds = {"enabled": True, "min_free_bytes": 1000000000, "leftover_bytes": 0}
@@ -158,10 +172,12 @@ function runPunisher(){calls.push('punisher')}function loadIndexes(){calls.push(
   assert.equal($('disk-data').hidden,false);assert.equal($('disk-empty').hidden,true);
   assert.equal($('disk-duplicates').hidden,false);
   assert.equal($('disk-duplicate-groups').children[0].children[1].children[1].textContent,'/tmp/sample/b');
-  assert.deepEqual($('disk-items').children.map(group=>group.children[0].textContent),['Кандидаты на очистку · 1','Сохранить · 1']);
+  assert.equal($('disk-filter-candidate').textContent,'Кандидаты · 1');
+  assert.equal($('disk-filter-keep').textContent,'Сохранить · 1');
+  assert.equal($('disk-items').children[0].children.length,1);
   assert.match($('disk-coverage').textContent,/частичная/);
   assert.match($('disk-scan-limits').textContent,/48.*12/);
-  const input=$('disk-items').children[0].children[1].children[0].children[0].children[0];
+  const input=$('disk-items').children[0].children[0].children[0].children[0];
   await $('disk-copy').listeners.click();assert.equal(calls.pop(),diskScan.prompt);
   input.checked=true;input.listeners.change();
   renderSanitizer({...data,alert:null,disk_scan:diskScan});assert.equal($('disk-selection').textContent,'Выбрано путей: 1');
@@ -171,7 +187,15 @@ function runPunisher(){calls.push('punisher')}function loadIndexes(){calls.push(
   renderSanitizer({...data,disk_scan:{...diskScan,checked_at:'2026-01-01T11:00:00Z'}});
   assert.equal($('disk-selection').textContent,'Выбрано путей: 0');
   renderSanitizer({...data,disk_scan:{...diskScan,items:[],checked_at:'2026-01-01T12:00:00Z'}});
-  assert.equal($('disk-duplicates').hidden,false);assert.equal($('disk-items').children.length,0);
+  assert.equal($('disk-duplicates').hidden,false);assert.match($('disk-items').children[0].textContent,/нет путей/);
+  const many=Array.from({length:12},(_,i)=>({...diskScan.items[0],path:'/cache/'+i}));
+  renderSanitizer({...data,disk_scan:{...diskScan,items:many,checked_at:'later'}});
+  assert.equal($('disk-range').textContent,'1–5 из 12');
+  $('disk-next').listeners.click();assert.equal($('disk-range').textContent,'6–10 из 12');
+  $('disk-next').listeners.click();assert.equal($('disk-range').textContent,'11–12 из 12');
+  assert.equal($('disk-next').disabled,true);
+  $('disk-filter-keep').listeners.click();assert.equal($('disk-range').textContent,'0 путей');
+  assert.equal($('disk-prev').disabled,true);
   renderSanitizer({...data,disk_scan:null});assert.equal($('disk-data').hidden,true);
   location.hash='#settings/punisher';showSettingsSection();assert.equal(calls.pop(),'punisher');
   location.hash='#settings';showSettingsSection();assert.equal(calls.pop(),'indexes');

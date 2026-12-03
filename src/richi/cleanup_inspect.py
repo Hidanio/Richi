@@ -42,6 +42,7 @@ class _Inventory:
         self.device = device
         self.deadline = deadline
         self.outputs = []
+        self.latest_mtime = 0
         self.shared_file = False
         self.digest = hashlib.sha256()
         self.bytes_allocated = 0
@@ -61,6 +62,7 @@ class _Inventory:
         info = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
         if info.st_dev != self.device:
             raise ValueError("A filesystem boundary prevents a complete inventory")
+        self.latest_mtime = max(self.latest_mtime, info.st_mtime)
         signature = _signature(info)
         recorded = record_as.get(relative, signature) if record_as else signature
         self.digest.update(os.fsencode(relative) + b"\0" + str(recorded).encode("ascii") + b"\0")
@@ -292,6 +294,7 @@ def inspect_path(path, kind, *, deadline=None):
     except (OSError, ValueError, RuntimeError) as exc:
         result["reason"] = str(exc)
     if inventory is not None:
+        result["latest_mtime"] = inventory.latest_mtime
         result["bytes_allocated"] = inventory.bytes_allocated
         if inventory.shared_file:
             result["shared_file"] = True
