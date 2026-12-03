@@ -57,7 +57,10 @@ class RemovalTests(unittest.TestCase):
         self.assertEqual(self.file.read_bytes(), b"new")
         self.remove(self.remove()["fingerprint"])
         self.assertFalse(self.cache.exists())
-        self.assertEqual(sanitizer.status(self.settings)["disk_scan"]["removed_paths"], [str(self.cache)])
+        scan = sanitizer.status(self.settings)["disk_scan"]
+        self.assertEqual(scan["removed_paths"], [str(self.cache)])
+        self.assertTrue(scan["items"][0]["removed"])
+        self.assertFalse(scan["items"][0]["can_delete"])
         self.cache.mkdir()
         with self.assertRaises(MemoryError):
             self.remove(first["fingerprint"])

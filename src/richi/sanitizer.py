@@ -46,8 +46,17 @@ def _public(state):
     if result.get("disk_scan"):
         caches = sanitizer_removal.profile_caches()
         scan = result["disk_scan"]
-        result["disk_scan"] = dict(scan, items=[dict(row, can_delete=True) if sanitizer_removal.eligible(row, caches) else row
-                                                for row in scan.get("items", [])])
+        removed = {Path(path) for path in scan.get("removed_paths", [])}
+        items = []
+        for row in scan.get("items", []):
+            path = Path(row["path"])
+            if path in removed or not removed.isdisjoint(path.parents):
+                items.append(dict(row, removed=True, can_delete=False))
+            elif sanitizer_removal.eligible(row, caches):
+                items.append(dict(row, can_delete=True))
+            else:
+                items.append(row)
+        result["disk_scan"] = dict(scan, items=items)
     return result
 
 

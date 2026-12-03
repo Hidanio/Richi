@@ -21,7 +21,7 @@ When you want a disk review that includes files outside registered experiments, 
 richi sanitizer check --discover
 ```
 
-In the map, open **Files**. The default scan covers known agent folders. Select local disks to include temporary repositories and shared caches. The scan details explain the scope and any limits. Each results page shows up to five paths. Copy a request from a row to discuss that path with an agent. In an editable map, eligible profile caches and clean linked Git worktrees have a Delete action. Richi checks the directory again and shows its full path before permanent removal.
+In the map, open **Files**. The default scan covers known agent folders. Select local disks to include temporary repositories and shared caches. The scan details explain the scope and any limits. Each results page shows up to five paths. Copy a request from a row to discuss that path with an agent. In an editable map, eligible profile caches and clean linked Git worktrees have a Delete action. Richi checks the directory again and shows its full path before permanent removal. After a removal, the saved scan keeps its measurements. In CLI status, removed rows have `removed: true` and `can_delete: false`. A new scan refreshes the totals.
 
 Richi inspects local paths on this computer and saves the results in the selected workspace. Open **Settings → Maintenance → Sanitizer** or run `richi sanitizer status` to see the saved report. The top-level `disk_scan` includes the scan time in `checked_at`, a recommendation and reason for each path in `items`, and a `prompt` you can copy to your agent. Check the report's coverage and measurement errors before estimating how much space you could reclaim. Ask for approval of the exact paths before removing anything.
 
