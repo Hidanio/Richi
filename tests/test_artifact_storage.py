@@ -239,13 +239,17 @@ class ArtifactTests(unittest.TestCase):
         body = '{"отчёт":"замер"}\n'.encode() * 3000
         self.metrics.write_bytes(body)
         (self.source / "copy.json").write_bytes(body)
-        version = self.publish()
+        # Exercise the inclusive publication limit with a small fixture.
+        with patch.object(artifact_objects, "MAX_FILE", len(body)):
+            version = self.publish()
         root = artifact_workspace.store_root(next(iter(artifact_workspace.registry().values())))
         sha = hashlib.sha256(body).hexdigest()
         blob = artifact_objects.blob_path(root, sha)
         size = blob.stat().st_size
         self.assertLess(size, len(body) // 10)
-        self.assertEqual(bz2.decompress(blob.read_bytes()), body)
+        encoded = blob.read_bytes()
+        self.assertEqual(encoded[:4], b"BZh9")
+        self.assertEqual(bz2.decompress(encoded), body)
         uri = version["files"][0]["uri"]
         self.assertEqual(version["files"][0]["sha256"], sha)
         self.assertTrue(body.startswith(self.art("cat", uri, "--max-bytes", "10")["text"].encode()))
@@ -353,25 +357,40 @@ with patch.object(os, 'replace', side_effect=lambda *a, **k: os._exit(72)):
         parent = blob.parent.stat()
         original_fsync = os.fsync
 
-        def fail_object_directory(fd):
-            if os.path.samestat(parent, os.fstat(fd)) and blob.read_bytes() == body:
-                raise OSError(errno.EIO, "cannot persist the replaced object name")
-            return original_fsync(fd)
-
-        with blob.open("rb") as reader, patch.object(os, "fsync", fail_object_directory):
-            self.assertCode("io_error", self.art, "repack", "--raw")
-            self.assertEqual(reader.read(), packed)
-            self.assertEqual(blob.read_bytes(), body)
-            # The replacement is visible, but a retry must still persist its directory entry.
-            self.assertCode("io_error", self.art, "repack", "--raw")
-        self.assertEqual(self.art("repack", "--raw")["rewritten"], 0)
-        self.assertTrue(self.art("cat", uri)["binary"])
+        # Verify the receipt of an uninterrupted compression before exercising both retries.
+        self.assertEqual(self.art("repack", "--raw")["rewritten"], 1)
         receipt = self.art("repack")
         self.assertEqual((receipt["checked"], receipt["rewritten"], receipt["before_bytes"],
                           receipt["after_bytes"]), (2, 1, len(body) + 5, len(packed) + 5))
-        self.assertEqual(blob.read_bytes(), packed)
-        self.assertEqual(self.art("repack")["rewritten"], 0)
-        self.assertEqual(self.art("verify", uri)["compressed_objects"], 1)
+        for options, old, new in ((("--raw",), packed, body), ((), body, packed)):
+            with self.subTest(options=options):
+                def fail_object_directory(fd):
+                    if os.path.samestat(parent, os.fstat(fd)) and blob.read_bytes() == new:
+                        raise OSError(errno.EIO, "cannot persist the replaced object name")
+                    return original_fsync(fd)
+
+                with blob.open("rb") as reader, patch.object(os, "fsync", fail_object_directory):
+                    self.assertCode("io_error", self.art, "repack", *options)
+                    self.assertEqual(reader.read(), old)
+                    self.assertEqual(blob.read_bytes(), new)
+                    self.assertCode("io_error", self.art, "repack", *options)
+                self.assertEqual(self.art("repack", *options)["rewritten"], 0)
+                self.assertTrue(self.art("cat", uri)["binary"])
+                self.assertEqual(self.art("verify", uri)["compressed_objects"], int(not options))
+
+    @unittest.skipUnless(artifact_objects.bz2, "requires Python bz2")
+    def test_inventory_reader_excludes_both_repack_directions(self):
+        from richi_launcher.config import resolve_settings
+
+        self.metrics.write_bytes(b"sample\n" * 1024)
+        uri = self.publish()["files"][0]["uri"]
+        settings = resolve_settings(db=str(self.db))
+        with artifact_workspace.operation_lock(settings, inventory=True):
+            for options in ((), ("--raw",)):
+                self.assertCode("busy", self.art, "repack", *options)
+            self.assertEqual(self.art("verify", uri)["compressed_objects"], 1)
+        self.assertEqual(self.art("repack", "--raw")["rewritten"], 1)
+        self.assertEqual(self.art("verify", uri)["compressed_objects"], 0)
 
     @unittest.skipUnless(artifact_objects.bz2, "requires Python bz2")
     def test_storage_codec_rejects_trailing_truncated_and_overlong_streams(self):
