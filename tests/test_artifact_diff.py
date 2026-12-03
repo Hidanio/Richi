@@ -81,6 +81,8 @@ class ArtifactDiffTests(unittest.TestCase):
             dict(path="run.log", change="removed", before=metadata(old[1])),
         ])
         reverse = self.art("diff", args[2], args[1])
+        self.assertEqual((view["before_uri"], view["after_uri"]), (args[1], args[2]))
+        self.assertEqual((reverse["before_uri"], reverse["after_uri"]), (args[2], args[1]))
         self.assertEqual([r["change"] for r in reverse["files"]], ["changed", "removed", "added"])
         self.assertEqual(reverse["files"][0]["before"], metadata(new[0]))
         same = self.art("diff", args[1], args[1])

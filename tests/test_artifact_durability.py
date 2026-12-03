@@ -3,6 +3,7 @@
 import errno
 import hashlib
 import os
+import stat
 import unittest
 from unittest.mock import patch
 
@@ -54,6 +55,29 @@ class DirectoryDurabilityTests(unittest.TestCase):
     def test_put_retries_visible_managed_directory_sync(self):
         self.fail_twice(self.put, self.root / "blobs", self.root, self.check_no_receipt)
         self.assertEqual(self.put()["status"], "created")
+
+    @unittest.skipUnless(artifact_objects.bz2, "requires Python bz2")
+    def test_repack_verifies_the_candidate_before_replacing_the_live_object(self):
+        self.store.metrics.write_bytes(b"measurement\n" * 1024)
+        file = self.put()["files"][0]
+        blob = artifact_objects.blob_path(self.root, file["sha256"])
+        self.store.art("repack", "--raw")
+        fsync = os.fsync
+
+        def damage_staged_file(fd):
+            if stat.S_ISREG(os.fstat(fd).st_mode):
+                os.pwrite(fd, b"\x00", 0)
+            fsync(fd)
+
+        for options in ((), ("--raw",)):
+            with self.subTest(options=options):
+                live = blob.read_bytes()
+                with patch.object(os, "fsync", damage_staged_file):
+                    self.store.assertCode("integrity_error", self.store.art, "repack", *options)
+                self.assertEqual(blob.read_bytes(), live)
+                self.assertEqual(self.store.art("verify", file["uri"])["checked"], 1)
+                self.assertEqual(self.store.art("repack", *options)["rewritten"], 1)
+                self.assertEqual(self.store.art("verify", file["uri"])["compressed_objects"], int(not options))
 
     def restore_after_failure(self, visible, directory):
         self.put()

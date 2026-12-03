@@ -1450,6 +1450,31 @@ with patch.object(target,method,stop):
             self.assertEqual(self.publish()["status"], "created")
 
     @unittest.skipUnless(artifact_objects.bz2, "requires Python bz2")
+    def test_raw_repack_expands_every_orphan_across_inventory_batches(self):
+        import bz2
+        from itertools import count
+
+        record, = artifact_workspace.registry().values()
+        root = artifact_workspace.store_root(record)
+        originals = {}
+        # One shard with 257 distinct objects requires a second inventory query.
+        for number in count():
+            body = b"sample" * 200 + str(number).encode("ascii")
+            sha = hashlib.sha256(body).hexdigest()
+            if sha.startswith("a5"):
+                path = artifact_objects.blob_path(root, sha)
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(bz2.compress(body))
+                originals[path] = body
+                if len(originals) == 257:
+                    break
+
+        receipt = self.art("repack", "--raw")
+        self.assertEqual((receipt["orphans_checked"], receipt["orphans_rewritten"]), (257, 257))
+        for path, body in originals.items():
+            self.assertEqual(path.read_bytes(), body, path.name)
+
+    @unittest.skipUnless(artifact_objects.bz2, "requires Python bz2")
     def test_raw_repack_leaves_invalid_or_oversized_orphans_untouched(self):
         import bz2
         import hashlib
