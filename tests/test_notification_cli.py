@@ -43,6 +43,22 @@ class NotificationCLITests(unittest.TestCase):
         self.assertEqual(self.cli("notifications", "read", "--all")["unread_count"], 0)
         self.assertEqual(self.cli("notifications", "list")["active"], checked_again["active"])
 
+    def test_cold_map_and_cli_explain_a_newer_workspace_schema(self):
+        from contextlib import closing
+        import sqlite3
+        from richi import memory
+
+        self.cli("init")
+        with closing(sqlite3.connect(self.database)) as conn:
+            conn.execute("PRAGMA user_version = %d" % (memory.SCHEMA + 1))
+        snapshot = self.cli("notifications", "list")
+        self.assertEqual(snapshot["storage"]["state"], "update_required")
+        error = self.cli("map", "serve", code=1)["error"]
+        self.assertIn("Обновите Richi", error)
+        self.assertIn(snapshot["storage"]["config_command"], error)
+        self.assertIn("notifications list", error)
+        self.assertNotIn("migrate", error)
+
     def test_read_requires_a_single_target(self):
         for arguments in ((), ("one", "--all")):
             with self.subTest(arguments=arguments):

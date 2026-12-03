@@ -940,6 +940,10 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
                         punisher_error = payload["error"]
                     punisher_finished = time.time()
                     punisher_attempts += 1
+                elif punisher_notification_error and last_punisher_report is not None:
+                    # Reconfirm the cached report after a transient sidecar failure.
+                    # The notification panel may already have saved it on its own poll.
+                    punisher_notification_error = self.record_notification_report(last_punisher_report)
                 remaining = 0
                 if punisher_finished is not None:
                     cooldown = PUNISHER_RETRY_INTERVAL if punisher_error else interval
@@ -1695,8 +1699,16 @@ def _serve_selected(settings, args, parser):
     schema = database_schema(database, starting=True)
     if schema is None:
         parser.error("Cannot read the database: " + str(database))
-    if schema == 1 or schema not in SUPPORTED_VERSIONS:
-        parser.error("The map requires a supported schema of version 2 or later; run richi migrate, which backs up the store first")
+    if schema > max(SUPPORTED_VERSIONS):
+        from .notifications import workspace_command
+        parser.error("Обновите Richi. Схема базы — {}, эта сборка поддерживает схемы до {}. "
+                     "Проверьте выбранную сборку командой {}. Уведомления доступны через {}.".format(
+                         schema, max(SUPPORTED_VERSIONS), workspace_command(settings, "config", "show"),
+                         workspace_command(settings, "notifications", "list")))
+    if schema == 1:
+        parser.error("The map requires schema 2 or later; run richi migrate, which backs up the store first")
+    if schema not in SUPPORTED_VERSIONS:
+        parser.error("Unknown database schema: " + str(schema))
     # Taken before anything copies the environment: no child may see them.
     listener = inherited_listener(args.port)
     restarted = os.environ.pop(RESTARTED_ENV, None) == "1"

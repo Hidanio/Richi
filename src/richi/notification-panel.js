@@ -51,7 +51,7 @@
 
   let data = null, view = 'active', itemId = null, opener = bell, error = '', lastChecked = null;
   let controller = null, generation = 0, writing = false, busyReading = false, timer = null;
-  let fingerprint = '', message = '';
+  let fingerprint = '', message = '', incompatible = null;
   const broadcastKey = 'richi-notifications-read-v1';
   const pollInterval = 15000;
 
@@ -115,11 +115,15 @@
     badge.hidden = !badge.textContent;
     bell.setAttribute('aria-expanded', String(dialog.open));
     const label = text('Уведомления', 'Notifications');
-    bell.title = bell.ariaLabel = failed ? label + ' · ' + text('Ошибка проверки', 'Check failed')
+    bell.title = bell.ariaLabel = incompatible ? label + ' · ' + text('Обновите Richi', 'Update Richi')
+      : failed ? label + ' · ' + text('Ошибка проверки', 'Check failed')
       : count !== null ? label + ' · ' + text('Непрочитанных: ', 'Unread: ') + count : label;
     const issue = storageIssue();
-    hint.hidden = Boolean(error || !issue || issue.read_at || !['migration', 'update'].includes(issue.action));
-    if (!hint.hidden) {
+    hint.hidden = !incompatible && Boolean(error || !issue || issue.read_at || !['migration', 'update'].includes(issue.action));
+    if (incompatible) {
+      hint.textContent = text('Обновить Richi', 'Update Richi') + (incompatible.workspace ? ' · ' + incompatible.workspace : '');
+      hint.title = text('Центру уведомлений нужна новая сборка Richi.', 'The notification center requires a newer Richi build.');
+    } else if (!hint.hidden) {
       hint.textContent = (issue.action === 'migration' ? text('Обновить базу', 'Update database')
         : text('Обновить Richi', 'Update Richi')) + ' · ' + (data.workspace || text('локальная база', 'local database'));
       hint.title = messageFor(issue);
@@ -233,6 +237,12 @@
     actions.append(copy);
     host.append(pre, actions);
   }
+  function updateGuidance(host, checkout, configCommand) {
+    if (checkout) host.append(element('p', text('Активный checkout: ', 'Active checkout: ') + checkout));
+    host.append(element('p', text('Проверьте выбранный runtime. В режиме разработки обновите активный checkout до совместимой ревизии. Для установленной версии проверьте доступные релизы.',
+      'Check the selected runtime. In development mode, update the active checkout to a compatible revision. For an installed release, check for updates.')));
+    commandBlock(host, configCommand ? [configCommand, 'richi update check'] : ['richi update check']);
+  }
   function storageDetails(host, row) {
     if (row) host.append(element('h3', titleFor(row)), element('p', messageFor(row)));
     const access = data.storage || {};
@@ -250,13 +260,7 @@
       host.append(element('p', text('После запуска карты вернитесь к этой странице и проверьте доступность файлов.',
         'After restarting the map, return here and check file access again.')));
     } else if (row?.action === 'update' || access.state === 'update_required') {
-      if (details.development_source) host.append(element('p', text('Активный checkout: ', 'Active checkout: ') + details.development_source));
-      host.append(element('p', text('Проверьте выбранный runtime. В режиме разработки обновите активный checkout до совместимой ревизии. Для установленной версии проверьте доступные релизы.',
-        'Check the selected runtime. In development mode, update the active checkout to a compatible revision. For an installed release, check for updates.')));
-      const commands = [];
-      if (typeof access.config_command === 'string' && access.config_command) commands.push(access.config_command);
-      commands.push('richi update check');
-      commandBlock(host, commands);
+      updateGuidance(host, details.development_source, access.config_command);
     } else if (access.catalog_available && access.can_publish) {
       host.append(element('h3', text('Хранилище готово к публикации', 'File storage is ready to publish')),
         element('p', text('Чтение каталога и публикация доступны. Файл появится после отдельной команды публикации в этом workspace.',
@@ -329,9 +333,17 @@
     const scroll = body.scrollTop;
     close.ariaLabel = text('Закрыть уведомления', 'Close notifications');
     heading.textContent = view === 'storage' ? text('Файлы workspace', 'Workspace files') : text('Уведомления', 'Notifications');
-    workspace.textContent = data ? text('Workspace · ', 'Workspace · ') + scopeLabel() : '';
+    const currentScope = data ? scopeLabel() : incompatible?.workspace;
+    workspace.textContent = currentScope ? 'Workspace · ' + currentScope : '';
     body.replaceChildren();foot.replaceChildren();
-    if (error) {
+    if (incompatible) {
+      const info = element('div', undefined, 'notice-detail');
+      info.append(element('h3', text('Обновите Richi', 'Update Richi')),
+        element('p', text('Эта сборка карты не поддерживает центр уведомлений. Проверить доступность файлов можно после обновления приложения.',
+          'This map build does not support notifications. Update Richi to check file access.')));
+      updateGuidance(info, incompatible.runtime?.source, incompatible.configCommand);
+      body.append(info);
+    } else if (error) {
       const previous = lastChecked ? text(' Последняя успешная проверка: ', ' Last successful check: ') + dateLabel(lastChecked) : '';
       body.append(element('p', error + previous, 'notice-problem'));
     }
@@ -396,7 +408,7 @@
     if (data && data.store_key !== snapshot.store_key) { view = 'active';itemId = null;notify(''); }
     const next = JSON.stringify(snapshot);
     const changed = fingerprint !== next || Boolean(error);
-    fingerprint = next;data = snapshot;lastChecked = new Date().toISOString();error = '';
+    fingerprint = next;data = snapshot;lastChecked = new Date().toISOString();error = '';incompatible = null;
     document.documentElement.setAttribute('data-notifications-ready', '');
     const report = data.active.find(n => n.source === 'punisher');
     document.documentElement.setAttribute('data-notification-punisher', report?.details?.signature || '');
@@ -432,16 +444,30 @@
       if (manual) notify(text('Уведомления и доступность файлов проверены.', 'Notifications and file access checked.'));
     } catch (problem) {
       if (serial !== generation) return;
-      if (problem.status === 409) {
-        data = null;fingerprint = '';itemId = null;lastChecked = null;view = 'active';
-        document.documentElement.removeAttribute('data-notifications-ready');
-        document.documentElement.removeAttribute('data-notification-punisher');
-        window.dispatchEvent(new CustomEvent('richi-notifications-updated'));
-      }
+      const hadSnapshot = Boolean(data);
+      data = null;fingerprint = '';itemId = null;view = 'active';incompatible = null;message = '';
+      if (problem.status === 409) lastChecked = null;
+      document.documentElement.removeAttribute('data-notifications-ready');
+      document.documentElement.removeAttribute('data-notification-punisher');
+      if (hadSnapshot) window.dispatchEvent(new CustomEvent('richi-notifications-updated'));
       error = problem.status === 409 ? text('База workspace изменилась. Откройте карту этого workspace снова.', 'The workspace database changed. Reopen its map.')
         : problem.name === 'AbortError' ? text('Сервер не ответил вовремя.', 'The server did not respond in time.')
         : text('Не удалось обновить уведомления.', 'Could not refresh notifications.');
       render();
+      if (problem.status === 404 || problem.status === 405) {
+        try {
+          const health = await request('/api/health', {}, ctrl);
+          if (serial === generation && health?.application === 'project-memory-map' &&
+              Array.isArray(health.capabilities) && !health.capabilities.includes('notifications')) {
+            const args = health.store_arguments;
+            const quote = value => /^[A-Za-z0-9_./:@%+=,-]+$/.test(value) ? value : "'" + value.replaceAll("'", "'\\''") + "'";
+            const configCommand = Array.isArray(args) && args.length && args.every(a => typeof a === 'string')
+              ? ['richi', ...args, 'config', 'show'].map(quote).join(' ') : '';
+            incompatible = {workspace:health.workspace, runtime:health.runtime, configCommand};
+            render();
+          }
+        } catch { /* Without a verified capability list the transport error remains. */ }
+      }
     } finally {
       if (serial === generation) { busyReading = false;controller = null;schedule(); }
     }
@@ -472,7 +498,7 @@
       return false;
     } finally {
       writing = false;render();
-      if (reload) refresh(); else schedule();
+      if (reload) await refresh(); else schedule();
     }
   }
   dialog.addEventListener('cancel', event => { event.preventDefault();closePanel(); });
@@ -491,7 +517,7 @@
     if (event.key !== broadcastKey || !event.newValue) return;
     try { if (JSON.parse(event.newValue)[0] === data?.store_key) refresh(); } catch {}
   });
-  let lastViewedEpisode = null;
+  let pendingViewedEpisode = null;
   window.addEventListener('richi-notifications-source-update', () => refresh());
   window.addEventListener('richi-punisher-viewed', event => {
     if (document.hidden || writing || error || !receiptsAvailable() || location.hash !== '#settings/punisher') return;
@@ -499,9 +525,14 @@
     if (!seen || data.workspace !== seen.workspace) return;
     const row = data.active.find(n => n.source === 'punisher' && !n.read_at &&
       n.details.signature === seen.signature && n.details.checked_at === seen.checkedAt);
-    if (!row || row.id === lastViewedEpisode) return;
-    lastViewedEpisode = row.id;
-    queueMicrotask(() => { if (!document.hidden && location.hash === '#settings/punisher' && receiptsAvailable() && data.active.some(n => n.id === row.id && !n.read_at)) mark([row.id]); });
+    if (!row || pendingViewedEpisode) return;
+    pendingViewedEpisode = row.id;
+    queueMicrotask(async () => {
+      try {
+        if (!document.hidden && location.hash === '#settings/punisher' && receiptsAvailable() &&
+            data.active.some(n => n.id === row.id && !n.read_at)) await mark([row.id]);
+      } finally { pendingViewedEpisode = null; }
+    });
   });
   new MutationObserver(render).observe(document.documentElement,{attributes:true,attributeFilter:['lang']});
   renderBell();refresh();

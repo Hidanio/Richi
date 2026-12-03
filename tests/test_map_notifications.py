@@ -135,6 +135,24 @@ class MapNotificationTests(unittest.TestCase):
         self.assertIsNotNone(resolved["resolved_at"])
         self.assertNotEqual(before["read_token"], after["read_token"])
 
+    def test_cached_punisher_clears_notification_error_after_sidecar_recovers(self):
+        with closing(memory.connect(self.db, readonly=True)) as conn, memory.transaction(conn, write=False):
+            report = punisher.workspace_map_report(conn, memory)
+        directory = self.settings.data_dir / "notifications"
+        directory.parent.mkdir(parents=True, exist_ok=True)
+        directory.write_text("Simulate an unavailable notifications directory")
+        with patch.object(serve, "_run_report", return_value=(200, report)) as worker:
+            failed = self.request(path="/api/punisher?refresh=1")[2]
+            self.assertIn("notification_error", failed)
+            self.assertEqual(self.request(path="/api/punisher?cached=1")[2]["notification_error"],
+                             failed["notification_error"])
+            directory.unlink()
+            self.assertEqual(self.snapshot()["source_status"]["punisher"], "ok")
+            recovered = self.request(path="/api/punisher?cached=1")[2]
+            self.assertNotIn("notification_error", recovered)
+            self.assertEqual(recovered["report"], report)
+            worker.assert_called_once()
+
     def test_loopback_origin_token_and_store_scope(self):
         snapshot = self.snapshot()
         ids = [snapshot["active"][0]["id"]]

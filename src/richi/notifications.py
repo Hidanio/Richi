@@ -35,7 +35,7 @@ def store_key(settings):
     return hashlib.sha256(json.dumps(scope).encode("ascii")).hexdigest()
 
 
-def _command(settings, *words):
+def workspace_command(settings, *words):
     if settings.workspace not in (None, "default"):
         args = ["richi", "--workspace", settings.workspace]
     else:
@@ -79,7 +79,7 @@ def _probe(settings, api):
             conn.execute("SELECT id, repo_path FROM projects LIMIT 0")
             if version > api.SCHEMA:
                 storage = _storage(api.SCHEMA, "update_required", version,
-                                   config_command=_command(settings, "config", "show"))
+                                   config_command=workspace_command(settings, "config", "show"))
             else:
                 api.backend(conn)
                 storage = _storage(api.SCHEMA, "ready" if version == api.SCHEMA else "migration_required", version)
@@ -96,7 +96,7 @@ def _probe(settings, api):
                     # disk capacity and the supplied artifact at the time of the write.
                     storage.update(catalog_available=True, can_publish=version == api.SCHEMA,
                                    has_artifacts=published is not None,
-                                   list_command=_command(settings, "artifact", "list"))
+                                   list_command=workspace_command(settings, "artifact", "list"))
             if record and record["state"] != "active":
                 raise ArtifactError("registration_required", "Workspace registration is pending")
     if _identity(settings.database) != inode:
@@ -130,7 +130,7 @@ def _schema(state, storage, settings):
     if kind == "migration_required":
         message = ("Каталог доступен для просмотра. Для сохранения файлов нужна схема {}."
                    if storage["catalog_available"] else "Чтобы открыть каталог и сохранить первый файл, нужна схема {}.")
-        details = dict(storage, command=_command(settings, "migrate"))
+        details = dict(storage, command=workspace_command(settings, "migrate"))
         _observe(state, "schema", "migration:" + str(required), kind=kind, title="Обновите базу workspace",
                  message="Текущая схема — {}. ".format(version) + message.format(required),
                  action="migration", details=details)
@@ -195,7 +195,7 @@ def _sanitizer(state, settings):
         if "large_leftovers" in reasons:
             messages.append("Временные файлы превысили заданный порог.")
         details = dict(alert_id=alert["id"], reasons=reasons, checked_at=measured["checked_at"],
-                       command=_command(settings, "sanitizer", "status"))
+                       command=workspace_command(settings, "sanitizer", "status"))
         for key in ("free_bytes", "known_bytes"):
             details[key] = measured[key]
         for key in ("min_free_bytes", "leftover_bytes"):
