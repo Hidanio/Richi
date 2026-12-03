@@ -12,6 +12,8 @@ To check the reviewer, use the [four calibration pairs](writing_calibration.json
 
 For a full report, give the editor the [live-caption trial notes](writing_long_report/input.txt). Keep the [eight reader questions and answer key](writing_long_report/reader_tasks.json) with the reviewer. Ask the reviewer to locate the decision, recover the measurements for each window and identify the source behind each conclusion. Record where each answer appears. The example.test links are synthetic. Check their targets against the notes.
 
+To test the opening on its own, use the [print-run notes in Russian](writing_openings/ru.txt) or the [audio-player handover in English](writing_openings/en.txt). Give one reviewer only the title and first paragraph. Can they identify the affected group, the measurement that drove the decision and the threshold it had to meet? Give a second reviewer the full report and the [scoring key](writing_openings/criteria.json). Record the two results separately. An opening can explain the numbers clearly while the rest of the report loses which alternatives the team considered.
+
 ## Recall acceptance cases
 
 Run from the repository with the Python interpreter of a disposable virtual

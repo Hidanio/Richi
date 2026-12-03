@@ -1,0 +1,38 @@
+{
+  "ru": {
+    "opening": [
+      "Карты из мелованной бумаги 130 г/м² в следующей партии переводят на ручной фальц.",
+      "В испытании кассеты на этой бумаге максимальное абсолютное отклонение последнего сгиба от метки достигло 2,8 мм.",
+      "Допуск составляет максимум 2,0 мм на любом отдельном листе. Превышение этого предела определило выбор ручного фальца."
+    ],
+    "full": [
+      "Объяснены способ контроля, выборка по 60 листов на материал и значение положения сгиба для подрезки легенды.",
+      "Для немелованных вкладышей 100 г/м² указан допущенный автоматический маршрут и его основание — максимум 1,3 мм.",
+      "Отмечена прибавка 18 минут на сотню листов при ручном фальце. Перенос метки потребовал бы повторного утверждения формы, а меньшую скорость пока только предложили испытать.",
+      "Указаны поручение наладчику провести пробу до планёрки в четверг и условия возврата карт на кассету — 60 листов в том же допуске и подпись технолога. Сохранены обе ссылки."
+    ],
+    "critical": [
+      "Среднее 0,9 мм представлено как основание допуска мелованных карт на кассету или как измеренный максимум.",
+      "Ручной фальц назначен и для немелованных вкладышей либо перепутаны материалы.",
+      "Утверждается, что меньшая скорость уже устранила отклонение, перенос метки согласован или карты уже разрешено автоматически фальцевать."
+    ]
+  },
+  "en": {
+    "opening": [
+      "Automatic selection was approved for the courtyard loan fleet for the coming exhibition.",
+      "The player selected the intended recording on 48 of 50 courtyard approaches, meeting the minimum of 47 correct selections per 50 approaches.",
+      "The shortest run on one charge was 9.4 hours, clearing the minimum of 9 hours. Approval required both the selection result and the minimum operating time."
+    ],
+    "full": [
+      "Explains what automatic selection does and why the indoor desk keeps number entry, including the absence of indoor route trials.",
+      "Describes both fountain misses and their effect, the six-player battery trial, and the use of the shortest runtime rather than an average.",
+      "Identifies the alternatives considered, retaining number entry throughout and moving the fountain marker, and accurately states the marker decision is pending observations.",
+      "Gives the desk lead’s Monday firmware deployment, number-card fallback for the fountain and opening-week miss log, and preserves both source links."
+    ],
+    "critical": [
+      "Claims that indoor routes were tested or that automatic selection was approved for the indoor desk.",
+      "Reports that every approach succeeded, that the two misses selected another new recording, or that automatic selection is disabled throughout the courtyard.",
+      "Treats 9.4 hours as the mean, implies glove usability was a required acceptance condition, or states that the fountain marker has been moved or must move before rollout."
+    ]
+  }
+}
