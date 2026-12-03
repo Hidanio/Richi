@@ -155,6 +155,8 @@ def notify(settings, alert):
         messages.append("На диске мало свободного места.")
     if "large_leftovers" in reasons:
         messages.append("Временные файлы экспериментов заняли много места.")
+    if "rapid_growth" in reasons:
+        messages.append("Быстро растёт каталог. Посмотрите путь и прирост в отчёте Санитайзера.")
     if not messages:
         raise MemoryError("The sanitizer has no notification reason")
     messages.append("Откройте карту Richi → Настройки → Обслуживание → Санитайзер.")

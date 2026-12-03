@@ -116,6 +116,29 @@ class ExperimentCleanupTests(unittest.TestCase):
         self.cli("cleanup", "apply", experiment, "--proposal", proposal, "--path", selected, ok=False)
         self.assertEqual(selected.read_text(), "original store")
 
+    def test_finish_preserves_the_original_task_file_review_and_workspace_identity(self):
+        project = self.root / "project"
+        project.mkdir()
+        self.cli("project", "add", project, "--id", "sample")
+        args = ("--project", "sample")
+        task = self.cli("tracker", "add", "Inspect output", *args, "--outcome", "Review", "--request-id", "add")["task_id"]
+        plan = self.cli("tracker", "plan", task, *args, "--request-id", "plan")
+        claim = self.cli("tracker", "claim", task, *args, "--revision", plan["revision"], "--request-id", "claim")
+        experiment, scratch = self.start()
+        report = scratch / "report.md"
+        report.write_text("Synthetic result")
+        finish = ("tracker", "finish", task, *args, "--revision", claim["revision"], "--claim-id", claim["claim_id"],
+                  "--request-id", "finish", "--result", "Review output", "--experiment", experiment)
+        card = self.cli(*finish)["task_files"]
+        self.assertEqual(card["items"][0]["outputs"], [str(report)])
+        (scratch / "later.pdf").write_text("New file")
+        self.assertEqual(self.cli(*finish)["task_files"], card)
+        saved, = self.cli("sanitizer", "status")["task_files"]
+        self.assertEqual((saved["task_id"], saved["items"]), (task, card["items"]))
+        event = self.cli("tracker", "history", task, *args)["items"][0]
+        self.assertEqual(event["task_file_receipt"], saved["receipt"])
+        self.assertTrue(report.is_file())
+
     def test_tracker_can_finish_with_a_cleanup_proposal_still_awaiting_approval(self):
         project = self.root / "project"
         project.mkdir()

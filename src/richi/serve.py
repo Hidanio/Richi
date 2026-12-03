@@ -831,8 +831,8 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
                 return False
             return self.headers.get("Sec-Fetch-Site") != "cross-site"
 
-        def sanitizer_request(self, action, body=None):
-            from . import artifact_workspace, sanitizer
+        def sanitizer_request(self, action, body=None, receipt=None):
+            from . import artifact_workspace, memory, sanitizer, sanitizer_tasks
 
             if settings is None or settings.database != database or settings.workspace != workspace:
                 return self.send_data(409, {"error": "Reopen the map in the selected workspace", "code": "store_changed"})
@@ -841,9 +841,9 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
                 return self.send_data(409, {"error": "The map now serves a different store", "code": "store_changed"})
             if action == "configure":
                 keys = {"enabled", "min_free_bytes", "leftover_bytes"}
-                if (not isinstance(body, dict) or set(body) != keys or type(body["enabled"]) is not bool
-                        or any(type(body[key]) is not int or body[key] < 0 for key in ("min_free_bytes", "leftover_bytes"))):
-                    return self.send_data(400, {"error": "Supply enabled and two nonnegative integer byte thresholds",
+                if (not isinstance(body, dict) or set(body) not in (keys, keys | {"growth_bytes"}) or type(body["enabled"]) is not bool
+                        or any(type(body[key]) is not int or body[key] < 0 for key in body if key != "enabled")):
+                    return self.send_data(400, {"error": "Supply enabled and nonnegative integer byte thresholds",
                                                 "code": "invalid_request"})
             elif action == "check" and body != {}:
                 return self.send_data(400, {"error": "Check accepts an empty object", "code": "invalid_request"})
@@ -856,12 +856,17 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
             try:
                 with artifact_workspace.operation_lock(settings):
                     artifact_workspace.check_pending(settings)
+                    if not self.notification_database_matches():
+                        return self.send_data(409, {"error": "Reopen the map in the selected workspace", "code": "store_changed"})
                     if action == "status":
                         payload = sanitizer.status(settings)
                     elif action == "configure":
                         payload = sanitizer.configure(settings, **body)
                     else:
-                        payload = sanitizer.check(settings, discover=True)
+                        from . import notifications
+                        payload = sanitizer.check(settings, discover=True, record=notifications.record_sanitizer)
+                    with closing(memory.connect_workspace(database, readonly=True)) as conn:
+                        payload["task_files"] = sanitizer_tasks.recent(conn, receipt)
                 return self.send_data(200, dict(payload, editing=editing))
             except MemoryError as exc:
                 return self.send_data(CHANGE_ERROR_STATUS.get(exc.code, 409),
@@ -1015,7 +1020,7 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
                 if url.query:
                     return self.send_data(400, {"error": "Неизвестный параметр уведомлений", "code": "invalid_request"})
                 return self.notification_snapshot()
-            if url.path in {"/", "/map.html"} and not url.query:
+            if url.path in {"/", "/map.html"} and (url.query in ("", "section=growth") or re.fullmatch(r"task_files=[1-9][0-9]{0,17}", url.query)):
                 try:
                     return self.send_data(200, (BASE / "map.html").read_bytes(), "text/html; charset=utf-8")
                 except OSError:
@@ -1034,8 +1039,20 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
                 return self.tracker_request(query=url.query, card=True)
             if url.path == "/api/tracker/board":
                 return self.tracker_request(query=url.query, board=True)
-            if url.path == "/api/sanitizer" and not url.query:
-                return self.sanitizer_request("status")
+            if url.path == "/api/sanitizer/experiments":
+                from . import cleanup
+                query = parse_qs(url.query)
+                if settings is None or set(query) != {"project"} or len(query["project"]) != 1:
+                    return self.send_data(400, {"error": "Select a project"})
+                if not self.notification_database_matches():
+                    return self.send_data(409, {"error": "Reopen the map in the selected workspace", "code": "store_changed"})
+                try:
+                    return self.send_data(200, {"experiments": cleanup.experiment_choices(settings, query["project"][0])})
+                except (MemoryError, OSError) as exc:
+                    return self.send_data(503, {"error": str(exc)})
+            if url.path == "/api/sanitizer" and (not url.query or re.fullmatch(r"task_files=[1-9][0-9]{0,17}", url.query)):
+                receipt = int(url.query.split("=")[1]) if url.query else None
+                return self.sanitizer_request("status", receipt=receipt)
             if url.path == "/api/punisher":
                 return self.punisher_report(url.query)
             if url.path == "/favicon.ico":
@@ -1327,6 +1344,13 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
                 if action in {"claim", "release", "finish", "requeue"}:
                     params["actor"] = "human:local"
             try:
+                experiment = params.pop("experiment", None) if not reading and action == "finish" else None
+                task_files = None
+                if experiment is not None:
+                    from . import cleanup, sanitizer_tasks
+                    if settings is None or not isinstance(experiment, str) or not re.fullmatch(r"[a-f0-9]{32}", experiment):
+                        return self.send_data(400, {"error": "Invalid experiment ID", "code": "invalid_request"})
+                    task_files = sanitizer_tasks.card(cleanup.finish_report(settings, experiment, checked_project=params.get("project"), timeout=8))
                 with closing(memory.connect_workspace(database, readonly=reading)) as conn, memory.transaction(conn, write=not reading):
                     memory.backend(conn)
                     if reading:
@@ -1394,7 +1418,7 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
                         # The original edit key may have expired while waiting to acquire the write lock.
                         if not self.require_edit_key():
                             return
-                        payload = tracker.command(conn, action, params)
+                        payload = tracker.command(conn, action, params, experiment=experiment, task_files=task_files)
             except MemoryError as exc:
                 code = exc.code or "invalid_request"
                 status = {"not_found": 404, "conflict": 409, "migration_required": 409}.get(code, 400)

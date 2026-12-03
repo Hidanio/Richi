@@ -289,6 +289,7 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
 .disk-item{display:grid;grid-template-columns:20px minmax(0,1.6fr) minmax(82px,.3fr) minmax(0,1fr);align-items:start;gap:6px 12px;padding:12px 4px;border-top:1px solid var(--line);cursor:pointer}
 .disk-item input{width:16px;height:16px;margin:3px 0 0;accent-color:var(--accent)}
 .disk-item:has(input:checked){background:var(--accent-soft)}
+.disk-path,#task-file-cards summary{overflow-wrap:anywhere}
 .disk-path code{display:block;font-size:13px;color:var(--ink);white-space:pre-wrap}
 .disk-bytes{font-weight:600;font-variant-numeric:tabular-nums}
 .disk-actions{position:sticky;top:0;z-index:2;margin-top:8px;padding:8px 0;border-bottom:1px solid var(--line);background:var(--panel)}
@@ -519,6 +520,7 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
               <fieldset id="sanitizer-controls" disabled>
                 <label><span><input id="sanitizer-enabled" type="checkbox"> Фоновая проверка</span></label>
                 <label>Минимум свободного места, ГБ<input id="sanitizer-free" type="number" step="any" min="0" required aria-describedby="sanitizer-units"></label>
+                <label>Прирост за два часа, ГБ<input id="sanitizer-growth" type="number" step="any" min="0" required aria-describedby="sanitizer-units"></label>
                 <label>Порог объёма экспериментов, ГБ<input id="sanitizer-leftover" type="number" step="any" min="0" required aria-describedby="sanitizer-units"></label>
                 <button type="submit">Сохранить</button>
               </fieldset>
@@ -529,6 +531,13 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
             <p id="sanitizer-coverage" class="index-detail"></p>
             <ul id="sanitizer-results"></ul>
           </details>
+          <section class="disk-report" aria-labelledby="task-files-heading">
+            <h4 id="task-files-heading">Разобрать файлы задачи</h4>
+            <div id="task-file-cards"></div>
+          </section>
+          <section class="disk-report" aria-labelledby="growth-heading">
+            <h4 id="growth-heading" tabindex="-1">Рост каталогов</h4><div id="growth-items"></div>
+          </section>
           <div id="sanitizer-handoff" hidden>
             <h4 id="sanitizer-alert-heading" tabindex="-1">Уведомление мониторинга</h4><p id="sanitizer-reasons"></p>
             <div class="punisher-actions"><button type="button" id="sanitizer-copy">Скопировать промпт по уведомлению</button><span id="sanitizer-copied" role="status"></span></div>
@@ -1385,6 +1394,7 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
       writingSaving=false;
     }
     await loadWritingSkill(message,savedSelection);
+  });
   let sanitizerStore='',sanitizerData=null,sanitizerTimer,sanitizerReading=false,sanitizerSaving=false,sanitizerDirty=false;
   const sanitizerGB=1000000000;
   function sanitizerSize(bytes){
@@ -1393,7 +1403,7 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
     return (bytes/scale).toLocaleString('ru-RU',{maximumFractionDigits:2})+' '+unit;
   }
   function sanitizerReasons(alert){
-    const labels={low_disk:'Свободного места меньше заданного минимума',large_leftovers:'Объём файлов экспериментов достиг заданного порога'};
+    const labels={rapid_growth:'Быстро растёт каталог',low_disk:'Свободного места меньше заданного минимума',large_leftovers:'Объём файлов экспериментов достиг заданного порога'};
     return list(alert?.reasons).map(reason=>labels[reason]||reason).join('. ');
   }
   function measuredSize(item){
@@ -1505,6 +1515,71 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
       $('sanitizer-access').append(make('code','',command));
     }
   }
+  let taskFileVersion=null,focusedResult=null;
+  function focusSanitizerResult(key,el){
+    if(focusedResult===key)return;
+    focusedResult=key;requestAnimationFrame(()=>{if(!el.closest("[hidden]"))el.focus();});
+  }
+  function renderTaskFiles(cards){
+    const target=new URLSearchParams(location.search).get('task_files');
+    const version=JSON.stringify([target,cards]);
+    if(version===taskFileVersion)return;
+    const host=$('task-file-cards');
+    const expanded=new Set(Array.from(host.querySelectorAll('details[open]'),el=>el.dataset.receipt));
+    host.replaceChildren();taskFileVersion=version;
+    if(target&&!list(cards).some(card=>String(card.receipt)===target))host.append(make('p','','Снимок этой задачи не найден в выбранном workspace.'));
+    if(!list(cards).length)host.append(make('p','','Здесь появятся файлы завершённых задач, для которых выбран эксперимент.'));
+    for(const card of list(cards)){
+      const box=make('details');box.dataset.receipt=String(card.receipt);
+      box.open=expanded.has(box.dataset.receipt)||(target===box.dataset.receipt && focusedResult!==target);
+      box.append(make('summary','',card.task_title+' · '+card.project));
+      box.append(make('p','index-detail','На момент завершения · '+new Date(card.recorded_at).toLocaleString('ru-RU')));
+      if(card.legacy)box.append(make('p','','Для этого эксперимента доступен текущий отчёт CLI.'));
+      else if(!list(card.items).length)box.append(make('p','','В эксперименте не было файлов на момент завершения.'));
+      for(const row of list(card.items)){
+        const labels={in_use:'Используется процессом',preserve:'Проверить и сохранить',inspect:'Проверить перед очисткой'};
+        const entry=make('div','disk-group');
+        entry.append(make('strong','',labels[row.priority]),make('p','disk-path',row.path+' · '+measuredSize(row)));
+        for(const proc of list(row.processes))entry.append(make('p','','Рабочий каталог процесса '+proc.name+' · PID '+proc.pid));
+        for(const file of list(row.outputs))entry.append(make('p','disk-path','Возможный результат · '+file));
+        if(row.priority==='preserve'&&!list(row.outputs).length)entry.append(make('p','',row.reason));
+        box.append(entry);
+      }
+      if(card.items_omitted)box.append(make('p','','Ещё путей в полном отчёте: '+card.items_omitted));
+      if(card.process_check==='unavailable')box.append(make('p','','Рабочие каталоги процессов проверить не удалось.'));
+      const command=['richi',...list(state.mapStore),'cleanup','report',card.experiment].map(shellQuote).join(' ');
+      box.append(make('p','index-detail','Проверить текущее состояние в терминале'),make('code','disk-path',command));
+      const copy=make('button','','Скопировать запрос на разбор');copy.type='button';
+      const feedback=make('span','index-detail');feedback.setAttribute('role','status');
+      copy.addEventListener('click',async()=>{
+        const prompt='Разбери файлы задачи '+JSON.stringify(card.task_id)+' в проекте '+JSON.stringify(card.project)+
+          '. Получи свежий отчёт командой '+command+'. Проверь активные процессы и сохранность результатов. Предложи действие для каждого пути.';
+        try{await navigator.clipboard.writeText(prompt);feedback.textContent='Скопировано';}
+        catch{feedback.textContent=prompt;}
+      });
+      box.append(copy,feedback);host.append(box);
+      if(target===box.dataset.receipt)focusSanitizerResult(target,box.querySelector('summary'));
+    }
+  }
+  function renderGrowth(data){
+    const host=$('growth-items');host.replaceChildren();
+    if(new URLSearchParams(location.search).get('section')==='growth')focusSanitizerResult('growth',$('growth-heading'));
+    const rows=list(data.growth?.items);
+    if(data.growth?.partial)host.append(make('p','index-detail','Охват неполный. Для сравнения использованы доступные полные замеры.'));
+    if(!rows.length){
+      const message=data.growth_bytes===0?'Уведомления о росте отключены.':
+        !data.growth?.compared?'Нужны два полных замера одного каталога в пределах двух часов.':
+        'В сравнённых каталогах прирост ниже заданного порога.';
+      host.append(make('p','',message));return;
+    }
+    for(const row of rows){
+      const item=make('div','disk-group');
+      item.append(make('strong','disk-path',row.path),make('p','','+'+sanitizerSize(row.delta_bytes)+' за '+(row.elapsed_seconds<60?row.elapsed_seconds+' с':Math.round(row.elapsed_seconds/60)+' мин')+' · '+sanitizerSize(row.before_bytes)+' → '+sanitizerSize(row.after_bytes)));
+      item.append(make('p','index-detail','Замер · '+new Date(row.checked_at).toLocaleString('ru-RU')));
+      host.append(item);
+    }
+    if(data.growth.omitted)host.append(make('p','','Ещё каталогов: '+data.growth.omitted));
+  }
   function renderSanitizer(data){
     $('sanitizer-load-error').hidden=true;
     sanitizerData=data;
@@ -1512,9 +1587,12 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
       $('sanitizer-enabled').checked=data.enabled;
       $('sanitizer-free').value=data.min_free_bytes/sanitizerGB;
       $('sanitizer-leftover').value=data.leftover_bytes/sanitizerGB;
+      $('sanitizer-growth').value=(data.growth_bytes??sanitizerGB)/sanitizerGB;
     }
     sanitizerControls();
     renderDiskScan(data.disk_scan);
+    renderTaskFiles(data.task_files);
+    renderGrowth(data);
     $('monitor-state').textContent=data.enabled?'· включена':'· выключена';
     const last=data.last_check,alert=data.alert;
     const when=last&&new Date(last.checked_at).toLocaleString('ru-RU');
@@ -1572,7 +1650,8 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
     if(ruleSecret)headers[RULE_HEADER]=ruleSecret;
     sanitizerReading=true;
     try{
-      const data=await readMapData('/api/sanitizer',headers);
+      const target=new URLSearchParams(location.search).get('task_files');
+      const data=await readMapData('/api/sanitizer'+(target?'?task_files='+encodeURIComponent(target):''),headers);
       if(!mapStoreChanged&&generation===sanitizerVersion&&keyVersion===ruleKeyVersion){
         sanitizerEditVersion=keyVersion;
         renderSanitizer(data);
@@ -1622,11 +1701,11 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
   $('sanitizer-form').addEventListener('submit',event=>{
     event.preventDefault();
     const bytes=id=>Math.round($(id).valueAsNumber*sanitizerGB);
-    const minimum=bytes('sanitizer-free'),leftover=bytes('sanitizer-leftover');
-    if(![minimum,leftover].every(value=>Number.isSafeInteger(value)&&value>=0)){
+    const minimum=bytes('sanitizer-free'),leftover=bytes('sanitizer-leftover'),growth=bytes('sanitizer-growth');
+    if(![minimum,leftover,growth].every(value=>Number.isSafeInteger(value)&&value>=0)){
       $('sanitizer-feedback').textContent='Укажите допустимое число гигабайт для каждого порога.';return;
     }
-    changeSanitizer('configure',{enabled:$('sanitizer-enabled').checked,min_free_bytes:minimum,leftover_bytes:leftover});
+    changeSanitizer('configure',{enabled:$('sanitizer-enabled').checked,min_free_bytes:minimum,leftover_bytes:leftover,growth_bytes:growth});
   });
   $('sanitizer-check').addEventListener('click',()=>changeSanitizer('check',{}));
   $('sanitizer-dismiss').addEventListener('click',()=>{

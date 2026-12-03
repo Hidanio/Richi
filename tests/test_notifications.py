@@ -209,7 +209,7 @@ class NotificationTests(unittest.TestCase):
             measured["partial"] = False
             closed = self.snapshot(self.settings)
             self.assertEqual(closed["history"][0]["id"], notice["id"])
-        self.assertEqual(self.snapshot(self.settings)["source_status"]["sanitizer"], "absent")
+        self.assertEqual(self.snapshot(self.settings)["source_status"]["sanitizer"], "unknown")
 
     def test_foreign_database_and_replacement_are_kept_separate(self):
         with closing(memory.connect(self.settings.database, create=True)) as conn:

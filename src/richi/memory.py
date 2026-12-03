@@ -1032,8 +1032,8 @@ def run(args, cli=None):
         raise MemoryError("Use the installed richi " + args.command + " command")
     check_global_options(args)
     if args.command == "sanitizer" and args.action == "configure":
-        if args.enabled is None and args.min_free_bytes is None and args.leftover_bytes is None:
-            raise usage("Choose --enable, --disable, --min-free-gb or --leftover-gb", "richi help sanitizer configure")
+        if args.enabled is None and args.min_free_bytes is None and args.leftover_bytes is None and args.growth_bytes is None:
+            raise usage("Choose --enable, --disable, --min-free-gb, --leftover-gb or --growth-gb", "richi help sanitizer configure")
     if args.command == "skill-sources":
         # Agent settings are the user's, shared by every workspace: no store is opened.
         from . import agent_commands
@@ -1123,15 +1123,17 @@ def _run_store(args, cli, settings, held_guards):
         if args.command == "backup":
             return backup(conn, database, args.output)
         finish_experiment = args.command == "tracker" and getattr(args, "experiment", None) is not None
-        cleanup_report = None
+        cleanup_report = task_files = None
         if args.command == "sanitizer":
             from . import sanitizer
             if args.action == "status":
-                return sanitizer.status(settings)
+                from . import sanitizer_tasks
+                return dict(sanitizer.status(settings), task_files=sanitizer_tasks.recent(conn))
             if args.action == "check":
-                return sanitizer.check(settings, notify=args.notify, discover=args.discover)
+                from . import notifications
+                return sanitizer.check(settings, notify=args.notify, discover=args.discover, record=notifications.record_sanitizer)
             return sanitizer.configure(settings, enabled=args.enabled, min_free_bytes=args.min_free_bytes,
-                                       leftover_bytes=args.leftover_bytes)
+                                       leftover_bytes=args.leftover_bytes, growth_bytes=args.growth_bytes)
         if args.command in {"cleanup", "storage"} or finish_experiment:
             checked_project = None
             if project_path is not None:
@@ -1151,6 +1153,8 @@ def _run_store(args, cli, settings, held_guards):
                 return cleanup.run(settings, args, checked_project=checked_project)
             # Finish only after the inventory succeeds, without holding the board's write lock during the scan.
             cleanup_report = cleanup.finish_report(settings, args.experiment, checked_project=checked_project or args.project)
+            from . import sanitizer_tasks
+            task_files = sanitizer_tasks.card(cleanup_report)
         if args.command == "semantic-index":
             # Manages its own transactions: embeddings are computed without holding a write lock.
             from . import semantic_index
@@ -1185,7 +1189,7 @@ def _run_store(args, cli, settings, held_guards):
                             raise MemoryError("Relation must include checked project " + project["id"])
             if args.command == "tracker":
                 from .cli import run_tracker
-                result = run_tracker(conn, args, checked_project)
+                result = run_tracker(conn, args, checked_project, task_files=task_files)
                 if cleanup_report is not None:
                     result["cleanup_report"] = cleanup_report
                 return result

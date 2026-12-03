@@ -38,7 +38,7 @@ def run_rules(conn, args, api, workspace=None, checked_project=None, unmatched_p
     return rules.change(conn, request, api, checked_project, author, settings)
 
 
-def run_tracker(conn, args, checked_project=None):
+def run_tracker(conn, args, checked_project=None, *, task_files=None):
     from . import tracker
     if args.action == "history":
         return tracker.history(conn, args.id, project=args.project or checked_project,
@@ -55,7 +55,7 @@ def run_tracker(conn, args, checked_project=None):
         # Keep its namespace distinct from the local operator.
         chat_id = os.environ.get("RICHI_CHAT_ID")
         params["actor"] = "chat:" + chat_id if chat_id else "human:local"
-    return tracker.command(conn, args.action, params, experiment=getattr(args, "experiment", None))
+    return tracker.command(conn, args.action, params, experiment=getattr(args, "experiment", None), task_files=task_files)
 
 
 def run_map(args):

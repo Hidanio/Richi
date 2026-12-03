@@ -264,7 +264,7 @@ DETAILS = {
         see=("sanitizer status", "cleanup report")),
     "sanitizer configure": dict(about="""
         Supply at least one setting. The default thresholds are 20 decimal GB of
-        free space and 5 decimal GB of leftovers. A zero value disables the
+        free space, 5 decimal GB of leftovers and 1 GB of directory growth within two hours. A zero value disables the
         corresponding threshold. --enable and --disable control the hourly job.""",
         examples=(("", "richi sanitizer configure --enable --min-free-gb 20 --leftover-gb 5"),
                   ("Turn off the hourly job", "richi sanitizer configure --disable")),

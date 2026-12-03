@@ -194,13 +194,27 @@ def _sanitizer(state, settings):
             messages.append("На диске мало свободного места.")
         if "large_leftovers" in reasons:
             messages.append("Временные файлы превысили заданный порог.")
+        growth = result.get("growth", {}).get("items", []) if "rapid_growth" in reasons else []
+        if growth:
+            first = growth[0]
+            amount = first["delta_bytes"]
+            if type(amount) is not int or amount <= 0:
+                raise ValueError("Invalid directory growth size")
+            units = ((10**9, "ГБ"), (10**6, "МБ"), (1000, "КБ"), (1, "Б"))
+            scale, unit = next((scale, unit) for scale, unit in units if amount >= scale)
+            duration = (f'{first["elapsed_seconds"]} с' if first["elapsed_seconds"] < 60
+                        else f'{round(first["elapsed_seconds"]/60)} мин')
+            messages.append(f'{first["path"]} · +{amount/scale:.2f} {unit} за {duration}.')
         details = dict(alert_id=alert["id"], reasons=reasons, checked_at=measured["checked_at"],
                        command=workspace_command(settings, "sanitizer", "status"))
         for key in ("free_bytes", "known_bytes"):
             details[key] = measured[key]
         for key in ("min_free_bytes", "leftover_bytes"):
             details[key] = result[key]
-        _observe(state, "sanitizer", alert["id"], kind="disk_alert", title="Санитайзер просит проверить диск",
+        if growth:
+            details["growth"] = growth
+        _observe(state, "sanitizer", alert["id"], kind="directory_growth" if growth else "disk_alert",
+                 title="Быстро растёт каталог" if growth else "Санитайзер просит проверить диск",
                  message=" ".join(messages) or "Откройте последний отчёт.", action="sanitizer", details=details)
     elif not measured["partial"]:
         _observe(state, "sanitizer")
@@ -357,6 +371,16 @@ def _run(settings, api, report, ids=None, all_active=False, expected_store_key=N
 
 def list_notifications(settings, *, api, punisher_report=None):
     return _run(settings, api, punisher_report)
+
+
+def record_sanitizer(settings):
+    """Observe the saved check before the next scan can resolve a short-lived alert."""
+    from . import memory
+    try:
+        snapshot = list_notifications(settings, api=memory)
+        return snapshot["source_errors"].get("sanitizer") or snapshot["source_errors"].get("storage")
+    except (MemoryError, OSError, sqlite3.Error) as exc:
+        return str(exc)
 
 
 def record_punisher(settings, report, *, api):

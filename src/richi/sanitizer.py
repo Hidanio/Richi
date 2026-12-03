@@ -5,7 +5,7 @@ from pathlib import Path
 import secrets
 import shutil
 
-from . import cleanup, private_files, sanitizer_schedule
+from . import cleanup, private_files, sanitizer_growth, sanitizer_schedule
 from .errors import MemoryError
 
 
@@ -18,7 +18,7 @@ def _path(settings):
     return settings.database.with_name(settings.database.name + ".sanitizer.json")
 
 
-def status(settings):
+def _state(settings):
     """Return the last saved check without starting a scan or contacting the GUI."""
     try:
         state = json.loads(_path(settings).read_text(encoding="utf-8"))
@@ -27,22 +27,38 @@ def status(settings):
                  "last_check": None, "alert": None}
     except (OSError, ValueError) as exc:
         raise MemoryError("Cannot read sanitizer settings: " + str(exc)) from exc
+    previous_store = state.get("growth_history", {}).get("store")
+    if previous_store is not None:
+        info = settings.database.stat()
+        if previous_store != [info.st_dev, info.st_ino]:
+            for field in ("growth_history", "growth", "disk_scan", "last_check", "alert"):
+                state.pop(field, None)
+            state.update(last_check=None, alert=None)
+    state.setdefault("growth_bytes", GB)
     state.setdefault("disk_scan", None)
     return dict(state, workspace=settings.workspace)
+
+
+def _public(state):
+    return {key: value for key, value in state.items() if key != "growth_history"}
+
+
+def status(settings):
+    return _public(_state(settings))
 
 
 def _save(settings, state):
     private_files.replace(_path(settings), json.dumps(state, sort_keys=True))
 
 
-def configure(settings, *, enabled=None, min_free_bytes=None, leftover_bytes=None):
+def configure(settings, *, enabled=None, min_free_bytes=None, leftover_bytes=None, growth_bytes=None):
     if enabled is not None and type(enabled) is not bool:
         raise MemoryError("Expected a boolean for enabled")
-    updates = {"min_free_bytes": min_free_bytes, "leftover_bytes": leftover_bytes}
+    updates = {"min_free_bytes": min_free_bytes, "leftover_bytes": leftover_bytes, "growth_bytes": growth_bytes}
     if any(v is not None and (type(v) is not int or v < 0) for v in updates.values()):
         raise MemoryError("Sanitizer thresholds must be nonnegative integer byte counts")
     with private_files.locked(_path(settings)):
-        state = status(settings)
+        state = _state(settings)
         state.update({k: v for k, v in updates.items() if v is not None})
         previous_enabled = state["enabled"]
         if enabled is not None and (enabled or previous_enabled):
@@ -55,7 +71,7 @@ def configure(settings, *, enabled=None, min_free_bytes=None, leftover_bytes=Non
             if enabled is not None and enabled != previous_enabled:
                 sanitizer_schedule.set_enabled(settings, previous_enabled)
             raise
-        return state
+        return _public(state)
 
 
 def _allocated(items, hardlinks=None):
@@ -76,10 +92,10 @@ def _allocated(items, hardlinks=None):
     return total
 
 
-def _measure(settings, registered_paths=None):
+def _measure(settings, registered_paths=None, growth_rows=None):
     usage = shutil.disk_usage(settings.database.parent)
     try:
-        observed, errors = cleanup.workspace_inventory(settings)
+        observed, errors = cleanup.workspace_inventory(settings, growth_roots=growth_rows)
     except (MemoryError, OSError, ValueError) as exc:
         # A denied folder must not suppress a low-space alert for the entire volume.
         observed, errors = [], [str(exc)]
@@ -89,6 +105,8 @@ def _measure(settings, registered_paths=None):
         item = {key: row[key] for key in ("experiment", "path", "kind", "status", "reason", "bytes_allocated")}
         item["size_complete"] = row.get("size_complete", True)
         items.setdefault(item["path"], item)
+    if growth_rows is not None:
+        growth_rows.extend(row for row in observed if row.get("directory_id"))
     if registered_paths is not None:
         registered_paths.update(items)
     known = _allocated(items.values())
@@ -168,32 +186,70 @@ def _alert(state, measured):
         reasons.append("low_disk")
     if state["leftover_bytes"] and measured["known_bytes"] >= state["leftover_bytes"]:
         reasons.append("large_leftovers")
+    growth = state.get("growth", {}).get("items", [])
+    if growth:
+        reasons.append("rapid_growth")
     if not reasons:
         return None
     alert = state["alert"]
-    if not alert or alert["reasons"] != reasons:
+    growth_paths = {row["path"] for row in growth}
+    if not alert or alert["reasons"] != reasons or growth_paths.difference(alert.get("growth_paths", [])):
         alert = {"id": secrets.token_hex(12), "created_at": measured["checked_at"],
                  "reasons": reasons, "delivery": "pending"}
-    return dict(alert, prompt=_prompt(state["workspace"], measured))
+    if growth:
+        alert["growth_paths"] = sorted(growth_paths)
+    prompt = _prompt(state["workspace"], measured)
+    if growth:
+        prompt += "\nПроверь измерения каталогов в поле growth команды richi sanitizer status."
+    return dict(alert, prompt=prompt)
 
 
-def check(settings, *, notify=False, discover=False):
+def check(settings, *, notify=False, discover=False, record=None):
     state_file = _path(settings)
     scan_guard = state_file.with_name(state_file.name + ".scan")
     try:
         with private_files.locked(scan_guard, timeout=1):
             registered = set() if discover else None
-            measured = _measure(settings, registered)
+            growth_rows = []
+            measured = _measure(settings, registered, growth_rows)
             disk_scan = _disk_report(settings, registered) if discover else None
             # Users can change thresholds or disable the timer while a large tree is scanned.
             with private_files.locked(state_file):
-                return _publish(settings, measured, notify, disk_scan)
+                result = _publish(settings, measured, notify, disk_scan, growth_rows)
+            if record is not None:
+                error = record(settings)
+                if error:
+                    result["notification_error"] = error
+            return result
     except TimeoutError as exc:
         raise MemoryError("A sanitizer check is already running") from exc
 
 
-def _publish(settings, measured, notify, disk_scan):
-    state = status(settings)
+def _publish(settings, measured, notify, disk_scan, growth_rows):
+    state = _state(settings)
+    stat = settings.database.stat()
+    store = [stat.st_dev, stat.st_ino]
+    history = state.get("growth_history", {})
+    if history.get("store") != store:
+        history = {"store": store}
+    findings = []
+    compared = 0
+    stamp = measured["checked_at"]
+    scans = [("registered", growth_rows, stamp, measured["partial"])]
+    if disk_scan is not None:
+        scans.append(("discovered", disk_scan["items"], disk_scan.get("checked_at", stamp),
+                      disk_scan.get("partial", False) or bool(disk_scan.get("items_omitted"))))
+    else:
+        scans.append(("discovered", [], stamp, True))
+    for name, rows, checked_at, partial in scans:
+        history[name], found, count = sanitizer_growth.observe(history.get(name, {}), rows, checked_at,
+                                                               state["growth_bytes"], partial=partial)
+        findings.append(found)
+        compared += count
+    partial = (measured["partial"] or len(growth_rows) > sanitizer_growth.MAX_PATHS or
+               bool(disk_scan and (disk_scan.get("partial") or disk_scan.get("items_omitted"))))
+    state.update(growth_history=history, growth=dict(sanitizer_growth.summarize(findings),
+                                                     compared=compared, partial=partial))
     if disk_scan is not None:
         state["disk_scan"] = disk_scan
     alert = _alert(state, measured)
@@ -207,4 +263,4 @@ def _publish(settings, measured, notify, disk_scan):
         except MemoryError as exc:
             alert.update(delivery="failed", delivery_error=str(exc))
         _save(settings, state)
-    return state
+    return _public(state)

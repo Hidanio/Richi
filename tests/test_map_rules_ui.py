@@ -83,7 +83,7 @@ class RulesPageLogicTests(unittest.TestCase):
 
     def writing_page(self, checks):
         source = MAP.read_text(encoding="utf-8")
-        form = source[source.index("  let audit=null"):source.index("  function auditPreference(")]
+        form = source[source.index("  let audit=null"):source.index("  let sanitizerStore=")] + "\nfunction connectSanitizer(){}\n"
         health = source[source.index("  async function loadWorkspace("):source.index("  async function loadGraph(")]
         start = source.index('<select id="writing-skill">')
         select = ElementTree.fromstring(source[start:source.index("</select>", start) + len("</select>")])

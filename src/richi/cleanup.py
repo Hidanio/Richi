@@ -1,6 +1,7 @@
 """Per-experiment receipts and explicit, snapshot-bound cleanup of local scratch data."""
 
 import hashlib
+from itertools import islice
 import json
 import os
 from pathlib import Path
@@ -223,7 +224,7 @@ def _report(settings, receipt, claims=None, cache=None, deadline=None):
     return result
 
 
-def workspace_inventory(settings):
+def workspace_inventory(settings, growth_roots=None):
     """Read each registered experiment once for a workspace-wide background check."""
     registry = _registry(settings)
     receipts, errors = [], []
@@ -247,6 +248,13 @@ def workspace_inventory(settings):
             report = _report(settings, receipt, claims, cache, deadline)
             if report.get("unmeasured_items"):
                 errors.append(f"{receipt['experiment']}: time limit; unmeasured items: {report['unmeasured_items']}")
+            if growth_roots is not None and report["scratch_present"] and not report.get("unmeasured_items"):
+                scratch = Path(report["scratch_dir"])
+                children = [row for row in report["items"] if Path(row["path"]).parent == scratch]
+                if all(row["size_complete"] and not row.get("shared_file") for row in children):
+                    growth_roots.append({"path": str(scratch), "directory_id": receipt["scratch_identity"],
+                                         "bytes_allocated": sum(row["bytes_allocated"] for row in children),
+                                         "size_complete": True})
             for item in report["items"]:
                 if item["status"] != "missing":
                     reports.append(dict(item, experiment=receipt["experiment"]))
@@ -255,10 +263,41 @@ def workspace_inventory(settings):
     return reports, errors
 
 
-def finish_report(settings, experiment, *, checked_project=None):
+def experiment_choices(settings, project):
+    registry = _registry(settings)
+    if not registry.exists():
+        return []
+    _directory(registry)
+    choices = []
+    for path in registry.glob("*.json"):
+        try:
+            receipt = _load(settings, path.stem, None)
+            if receipt["project"] not in (None, project):
+                continue
+            examples = [Path(name).name for name in islice(receipt["tracked"], 2)]
+            if _scratch_present(receipt):
+                fd = os.open(receipt["scratch_dir"], os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+                try:
+                    current = os.fstat(fd)
+                    if [current.st_dev, current.st_ino] != receipt["scratch_identity"]:
+                        continue
+                    with os.scandir(fd) as entries:
+                        examples.extend(entry.name for entry in islice(entries, 2 - len(examples)))
+                finally:
+                    os.close(fd)
+            elif not examples:
+                continue
+            choices.append({"id": path.stem, "updated": path.stat().st_mtime, "examples": examples})
+        except (MemoryError, OSError, ValueError, KeyError):
+            continue
+    return sorted(choices, key=lambda item: (-item["updated"], item["id"]))[:50]
+
+
+def finish_report(settings, experiment, *, checked_project=None, timeout=None):
     """Report a linked experiment before committing a tracker finish."""
     try:
-        return _report(settings, _load(settings, experiment, checked_project))
+        deadline = None if timeout is None else time.monotonic() + timeout
+        return _report(settings, _load(settings, experiment, checked_project), cache={}, deadline=deadline)
     except (OSError, ValueError, KeyError) as exc:
         raise MemoryError("Cannot read experiment inventory: " + str(exc)) from exc
 

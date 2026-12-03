@@ -11,7 +11,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from richi import map_access, serve
+from richi import map_access, notifications, serve
 
 
 class SanitizerHTTPTests(unittest.TestCase):
@@ -19,6 +19,7 @@ class SanitizerHTTPTests(unittest.TestCase):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         database = Path(folder.name).resolve() / "synthetic.db"
+        database.touch()
         self.settings = SimpleNamespace(database=database, workspace="test")
         self.handler = serve.handler_for(database, workspace="test", settings=self.settings, store=[])
         self.origin = "http://127.0.0.1:19876"
@@ -72,7 +73,7 @@ class SanitizerHTTPTests(unittest.TestCase):
                                           store=self.store), (200, dict(status, editing=True)))
             configure.assert_called_once_with(self.settings, **thresholds)
             self.assertEqual(self.request("POST", "/api/sanitizer/check", {}, self.secret, store=self.store), (200, dict(status, editing=True)))
-            check.assert_called_once_with(self.settings, discover=True)
+            check.assert_called_once_with(self.settings, discover=True, record=notifications.record_sanitizer)
             check.side_effect = OSError("Temporary storage unavailable")
             self.assertEqual(self.request("POST", "/api/sanitizer/check", {}, self.secret,
                                           store=self.store)[1]["code"], "unavailable")
@@ -85,12 +86,13 @@ class SanitizerBrowserTests(unittest.TestCase):
         for text in ('id="maintenance-label">Обслуживание', 'href="#settings/punisher">Punisher — качество памяти',
                      'href="#settings/sanitizer">Санитайзер — место на диске'):
             self.assertIn(text, html)
-        functions = html[html.index("  function settingsSection(){"):html.index("  function auditPreference(key){")]
+        functions = (html[html.index("  const settingsSection="):html.index("  let writingSelection=")]
+                     + html[html.index("  let sanitizerStore="):html.index("  function auditPreference(key){")])
         script = """
 const assert=require('node:assert/strict');
-const elems=new Map(),storage=new Map(),calls=[],CHANGE_TIMEOUT=25000;
+const history={state:null};const elems=new Map(),storage=new Map(),calls=[],CHANGE_TIMEOUT=25000;
 function make(tag,cls,text=''){return {textContent:text,hidden:false,children:[],listeners:{},
-  addEventListener(name,fn){this.listeners[name]=fn},setAttribute(){},removeAttribute(){},focus(){},select(){},
+  querySelectorAll(){return []},addEventListener(name,fn){this.listeners[name]=fn},setAttribute(){},removeAttribute(){},focus(){},select(){},
   append(...children){this.children.push(...children)},replaceChildren(){this.children=[]}}}
 const $=id=>{if(!elems.has(id))elems.set(id,make('div'));return elems.get(id)};
 const document=make('document');document.createTextNode=text=>text;
@@ -134,9 +136,9 @@ function runPunisher(){calls.push('punisher')}function loadIndexes(){calls.push(
   renderSanitizer({...data,alert:{...data.alert,id:'next'}});assert.equal($('sanitizer-notice').hidden,false);
   $('sanitizer-form').listeners.input();$('sanitizer-leftover').value=0;
   renderSanitizer(data);assert.equal($('sanitizer-leftover').value,0);
-  $('sanitizer-free').valueAsNumber=1.25;$('sanitizer-leftover').valueAsNumber=0;
+  $('sanitizer-free').valueAsNumber=1.25;$('sanitizer-leftover').valueAsNumber=0;$('sanitizer-growth').valueAsNumber=1;
   $('sanitizer-form').listeners.submit({preventDefault(){}});await Promise.resolve();
-  assert.deepEqual(calls.pop(),['/api/sanitizer/configure',{enabled:true,min_free_bytes:1250000000,leftover_bytes:0},
+  assert.deepEqual(calls.pop(),['/api/sanitizer/configure',{enabled:true,min_free_bytes:1250000000,leftover_bytes:0,growth_bytes:1000000000},
     {'X-Richi-Sanitizer-Store':'store'}]);
   $('sanitizer-check').listeners.click();await Promise.resolve();
   assert.equal(calls.pop()[0],'/api/sanitizer/check');

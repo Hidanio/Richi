@@ -41,6 +41,8 @@ class _Inventory:
         self.kind = kind
         self.device = device
         self.deadline = deadline
+        self.outputs = []
+        self.shared_file = False
         self.digest = hashlib.sha256()
         self.bytes_allocated = 0
         self.hardlinks = set()
@@ -87,6 +89,11 @@ class _Inventory:
             finally:
                 os.close(descriptor)
         elif stat.S_ISREG(info.st_mode):
+            if info.st_nlink > 1:
+                self.shared_file = True
+            if (self.kind == "temp" and len(self.outputs) < 8
+                    and Path(name).suffix.lower() in {".md", ".pdf", ".html", ".csv", ".json", ".patch", ".prof", ".xlsx"}):
+                self.outputs.append(relative)
             if not os.access(name, os.R_OK, dir_fd=parent_fd):
                 raise PermissionError("File is unreadable: " + relative)
         elif stat.S_ISLNK(info.st_mode):
@@ -250,6 +257,8 @@ def inspect_path(path, kind, *, deadline=None):
         except FileNotFoundError:
             result.update(status="missing", reason="Path does not exist", size_complete=True)
             return result
+        if stat.S_ISDIR(root.st_mode):
+            result["directory_id"] = [root.st_dev, root.st_ino]
         if stat.S_ISLNK(root.st_mode):
             raise ValueError("Root path is a symbolic link")
         if _contains_mount(path):
@@ -284,4 +293,8 @@ def inspect_path(path, kind, *, deadline=None):
         result["reason"] = str(exc)
     if inventory is not None:
         result["bytes_allocated"] = inventory.bytes_allocated
+        if inventory.shared_file:
+            result["shared_file"] = True
+        if inventory.outputs:
+            result["possible_outputs"] = [str(path / name) if name else str(path) for name in inventory.outputs]
     return result

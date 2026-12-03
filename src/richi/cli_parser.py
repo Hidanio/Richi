@@ -83,6 +83,8 @@ def add_sanitizer_commands(commands):
                       help="Disable the hourly checks")
     configure.add_argument("--min-free-gb", dest="min_free_bytes", type=gb_to_bytes, metavar="N",
                            help="Minimum free space in decimal GB (default 20, zero disables this threshold)")
+    configure.add_argument("--growth-gb", dest="growth_bytes", type=gb_to_bytes, metavar="N",
+                           help="Alert when a directory grows by N decimal GB within two hours (0 disables)")
     configure.add_argument("--leftover-gb", dest="leftover_bytes", type=gb_to_bytes, metavar="N",
                            help="Experiment leftover threshold in decimal GB (default 5, zero disables this threshold)")
 

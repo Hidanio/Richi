@@ -66,7 +66,7 @@
     if (row.action === 'migration') return text('Обновите базу workspace «', 'Update the database for “') + scopeLabel() + text('»', '”');
     if (document.documentElement.lang !== 'en') return row.title;
     return ({update_required:'Update Richi', storage_error:'Workspace storage check failed',
-      punisher_findings:'Punisher found items to review', disk_alert:'Sanitizer disk alert'})[row.kind] || row.title;
+      punisher_findings:'Punisher found items to review', directory_growth:'A directory is growing quickly', disk_alert:'Sanitizer disk alert'})[row.kind] || row.title;
   }
   function messageFor(row) {
     if (document.documentElement.lang !== 'en') return row.message;
@@ -78,6 +78,7 @@
       case 'update_required': return 'This workspace uses schema ' + d.schema_version + '. This build supports schemas up to ' + d.required_schema + '.';
       case 'storage_error': return d.error || 'Could not verify workspace storage.';
       case 'punisher_findings': return 'Items requiring review: ' + d.actionable_count + '.';
+      case 'directory_growth': return (d.growth || []).map(item => item.path + ' · +' + new Intl.NumberFormat('en', {notation:'compact'}).format(item.delta_bytes) + ' bytes in ' + item.elapsed_seconds + ' s').join(' · ');
       case 'disk_alert': {
         const reasons = d.reasons || [];
         const messages = [];
@@ -285,6 +286,15 @@
     host.append(element('h3', titleFor(row)), element('p', messageFor(row)));
     const d = row.details || {};
     if (d.checked_at) host.append(element('p', text('Проверено: ', 'Checked: ') + dateLabel(d.checked_at), 'notice-meta'));
+    if (row.kind === 'directory_growth') {
+      const formatSize = new Intl.NumberFormat(document.documentElement.lang || 'ru', {style:'unit',unit:'byte',notation:'compact'});
+      for(const item of d.growth || []){
+        host.append(element('p', item.path + ' · ' + formatSize.format(item.before_bytes) + ' → ' + formatSize.format(item.after_bytes)));
+      }
+      const link = element('a', text('Посмотреть, что выросло', 'Review directory growth'));
+      link.href = '/?section=growth#settings/sanitizer';
+      link.addEventListener('click', closePanel);host.append(link);
+    }
     const format = new Intl.NumberFormat(document.documentElement.lang || 'ru');
     for (const [field, label] of [['free_bytes',text('Свободное место', 'Free space')],['min_free_bytes',text('Минимум свободного места', 'Minimum free space')],
       ['known_bytes',text('Размер найденных файлов', 'Size of known files')],['leftover_bytes',text('Порог временных файлов', 'Temporary file threshold')]]) {
@@ -316,7 +326,8 @@
     if (view === 'storage' || (row && ['schema','storage'].includes(row.source))) storageDetails(detail, row);
     else if (!row) {
       const archived = data.history.find(n => n.id === itemId);
-      detail.append(element('h3', (archived && titleFor(archived)) || text('Событие больше не активно', 'This event is no longer active')));
+      if(archived?.kind==='directory_growth')sanitizerDetails(detail,archived);
+      else detail.append(element('h3', (archived && titleFor(archived)) || text('Событие больше не активно', 'This event is no longer active')));
       if (archived?.resolved_at) detail.append(element('p', text('Завершено: ', 'Resolved: ') + dateLabel(archived.resolved_at)));
     } else if (row.action === 'sanitizer') sanitizerDetails(detail, row);
     else if (row.action === 'punisher') punisherDetails(detail, row);

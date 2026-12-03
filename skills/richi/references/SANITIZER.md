@@ -31,6 +31,17 @@ The manual report includes standalone Git repositories in temporary directories.
 
 The map and `disk_scan.duplicate_files` also show groups of identical temporary files of at least 32 MiB. The manual scan compares SHA-256 digests of files of equal size, counts hard links once and reports incomplete coverage when it reaches its limits. A group's logical size does not establish how much disk space removal would release.
 
+## Task files and directory growth
+
+Choose an experiment when finishing a task on the board, or pass its ID with `tracker finish --experiment`. The task history keeps a snapshot. Sanitizer and the `task_files` field of `richi sanitizer status` show the latest 20 task reviews. Working directories of visible user processes and possible outputs appear first. Request a fresh experiment report before cleanup.
+
+By default, 1 decimal GB of additional allocated space within two hours triggers an alert. The first complete measurement establishes a baseline. Hourly checks cover registered directories. Manual discovery also compares directories from the disk report. Open the notification details or inspect `growth` in the CLI for the path, size change and interval.
+
+```sh
+richi sanitizer configure --growth-gb 1
+richi notifications list
+```
+
 ## Enable hourly checks
 
 ```sh

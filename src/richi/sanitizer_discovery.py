@@ -218,7 +218,7 @@ class _Discovery:
             self.limit("Достигнут предел в 3000 найденных каталогов")
             return
         self.identities.add(identity)
-        self.rows[path] = {"path": str(path), "kind": kind, "agent": agent}
+        self.rows[path] = {"path": str(path), "kind": kind, "agent": agent, "directory_id": list(identity)}
 
     def add_cache(self, path, agent):
         try:
