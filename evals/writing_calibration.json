@@ -1,0 +1,26 @@
+[
+  {
+    "id": "04",
+    "verified_answer": "В первую неделю новый код понадобился в 6 из 120 доставленных заказов (5 %), во вторую — в 8 из 200 (4 %). Таких заказов стало больше, а их доля снизилась на один процентный пункт.",
+    "replace": "на один процентный пункт",
+    "with_error": "на один процент относительно первой недели"
+  },
+  {
+    "id": "06",
+    "verified_answer": "\"\"\"Yield consecutive input lines in order as lists of whole lines. Fill each list up to max_bytes of UTF-8 data. Yield an oversized line intact in a list of its own. A nonpositive max_bytes raises ValueError on iteration.\"\"\"",
+    "replace": "Yield an oversized line intact in a list of its own.",
+    "with_error": "Drop any single line that exceeds the cap."
+  },
+  {
+    "id": "07",
+    "verified_answer": "Отложим пилот. В эмуляторе на искусственных заявках при переходе с 2 на 6 обработчиков p95 всей ночной очереди снизился с 58 до 41 мс, а p99 вырос с 74 до 91 мс при лимите 80 мс. Инженер снимет профиль и повторит прогон.",
+    "replace": "с 58 до 41 мс",
+    "with_error": "с 58 до 28 мс"
+  },
+  {
+    "id": "08",
+    "verified_answer": "Keep the current decoder for scanned TIFFs. In a staging replay of archived customer files, peak memory fell from 188 to 132 MiB, but failures rose from 0 to 3 on the same 640 TIFFs. Investigate the three rejected inputs before reconsidering release.",
+    "replace": "In a staging replay of archived customer files",
+    "with_error": "In live production traffic"
+  }
+]
