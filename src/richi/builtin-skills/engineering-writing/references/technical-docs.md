@@ -6,7 +6,7 @@ English | [Русский](technical-docs.ru.md)
 
 Name the actor, the eligible starting state, the action, and its observable effect. Identify the object precisely. A collection, an item in it, and its on-screen representation can behave differently. Specify the button, command, or API when that method is part of the requirement. A mockup for one role seldom defines a neighboring role's permissions.
 
-Test the wording against two nearby cases. “After the period closes, the author can correct a comment. The amount stays the same” limits editing to a comment. “The author can correct a closed report” grants broader permission. For acceptance, check whether the comment changed and whether the amount was preserved. A storage mechanism is an implementation choice unless the requirement prescribes one.
+Test the wording against two nearby cases. Suppose a requirement says, “After the period closes, the author can correct a comment. The amount stays the same.” It names the field the author can edit and the value the edit must preserve. “The author can correct a closed report” leaves both details open. For acceptance, check whether the comment changed and whether the amount was preserved. A storage mechanism is an implementation choice unless the requirement prescribes one.
 
 When shortening, preserve negation, the scope of “only” and “except,” units, time zones, and comparison operators. For “strictly before March 10,” test an item dated March 10. If the two drafts put it in different sets, restore the original boundary. Passing an acceptance check establishes the specified behavior. Evidence about whether it solves the original problem is a separate matter.
 
@@ -26,7 +26,7 @@ At an integration boundary, identify who assigns the ID, which event confirms a 
 
 State where the reader can start. Lead each step with an action they can take. If the next action depends on the previous outcome, give the visible signal to wait for. Number steps when their order matters. Group independent settings where readers will look for them. Call a procedure verified only if someone actually ran it. Check what happens when the same step runs twice before telling someone to retry. Match labels to the interface and commands to the supported version.
 
-Suppose an editor accepts PNG and JPEG files and preserves a typed caption when an upload fails. The error can give the reader a way forward:
+Suppose an editor accepts PNG and JPEG files. A user selects an unsupported format. The editor rejects the image and keeps the caption. The message can tell the user what to do next.
 
 > This image format could not be added. Your caption is still in the editor. Choose a PNG or JPEG file.
 

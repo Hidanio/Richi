@@ -1087,7 +1087,6 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
       closeToolRecord();
       if(updateLocation)history.pushState({fromRichiView:true},'','#settings');
       $('settings-link').setAttribute('aria-current','page');
-      $('settings-back-label').textContent=history.state?.fromRichiView?'Назад':'К карте';
       showSettingsSection();
     }
     else if(tools){closeToolRecord();renderTools();if((!state.toolsData||state.toolsFlags!==toolsFilterKey())&&(!state.toolsLoading||state.toolsRequestedFlags!==toolsFilterKey()))loadTools();ensureToolDetail();if(updateLocation)writeToolsLocation();}
@@ -1181,6 +1180,7 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
   $('refresh').addEventListener('click',()=>state.mode==='settings'?showSettingsSection('refresh'):loadGraph());
   function showSettingsSection(punisherMode='cached'){
     const active=settingsSection();
+    $('settings-back-label').textContent=history.state?.fromRichiView?'Назад':'К карте';
     for(const section of ['indexes','writing','punisher']){
       $(section+'-section').hidden=section!==active;
       if(section===active)$(section+'-link').setAttribute('aria-current','page');

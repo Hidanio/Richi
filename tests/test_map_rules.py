@@ -949,6 +949,8 @@ class MapRulesAPITests(unittest.TestCase):
                     title, languages, body = guide.read_text(encoding="utf-8").split("\n\n", 2)
                     self.assertTrue(title.startswith("# "))
                     self.assertEqual(linked_pages(languages), {peer})
+                    self.assertTrue(any(line[:1].isalpha() and " " in line for line in body.splitlines()),
+                                    "The guide must include a paragraph of writing advice")
                     self.assertLessEqual(linked_pages(body), set(peers))
 
     def test_writing_skill_from_an_alternate_agent_profile_reaches_chat(self):

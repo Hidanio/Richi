@@ -90,6 +90,11 @@ class RulesPageLogicTests(unittest.TestCase):
         options = [{"value": option.attrib["value"], "text": option.text} for option in select.findall("option")]
         self.evaluate("const initialOptions=" + json.dumps(options) + ";\n" + r"""
 const controls=new Map(), document={}, location={hash:'#settings/writing'}, state={mode:'settings'};
+const history={
+  state:null,previousHash:'',
+  pushState(nextState,_title,hash){this.previousHash=location.hash;this.state=nextState;location.hash=hash;},
+  back(){location.hash=this.previousHash;this.state=null;}
+};
 function $(id){
   if(!controls.has(id))controls.set(id,{
     options:[],value:'',textContent:'',disabled:false,hidden:false,
@@ -153,15 +158,16 @@ assert.equal($('writing-manual').hidden,true);
         page = MAP.read_text(encoding="utf-8")
         link = ElementTree.fromstring(re.search(r'<a id="writing-link"[^>]*>[^<]*</a>', page).group())
         router = page[page.index("  function applyToolsLocation("):page.index("  function setMode(")]
-        handlers = page[page.index("  for(const id of ['indexes-link'"):page.index("  $('settings-back').addEventListener")]
+        handlers = page[page.index("  for(const id of ['indexes-link'"):page.index("  for(const mode of viewModes)", page.index("  $('settings-back').addEventListener"))]
         self.writing_page(router + handlers + "const href=" + json.dumps(link.attrib["href"]) + ";\n" + """
-const history={pushState(_state,_title,hash){location.hash=hash;}};
 location.hash='#settings';
-$('writing-section').hidden=true;
+$('settings-back-label').textContent='К карте';
+showSettingsSection();
 catalog={skills:[],truncated:false};
 $('writing-link').click({button:0,currentTarget:{hash:href},preventDefault(){}});
 await new Promise(setImmediate);
 assert.equal(location.hash,'#settings/writing');
+assert.equal($('settings-back-label').textContent,'Назад');
 assert.equal($('writing-section').hidden,false);
 assert.equal($('indexes-section').hidden,true);
 assert.equal(reads.filter(path=>path==='/api/writing-skill').length,1);
@@ -172,6 +178,11 @@ $('writing-name').input();
 await submit();
 assert.deepEqual(requests,[{selected:'team-reports',expected:'@builtin'}]);
 assert.equal($('writing-skill').value,'team-reports');
+$('settings-back').click();
+applyToolsLocation();
+assert.equal(location.hash,'#settings');
+assert.equal($('indexes-section').hidden,false);
+assert.equal($('settings-back-label').textContent,'К карте');
 """)
 
     def test_readonly_writing_hint_tracks_the_store_even_when_health_arrives_last(self):
