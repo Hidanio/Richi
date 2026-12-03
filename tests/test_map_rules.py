@@ -922,9 +922,50 @@ class MapRulesAPITests(unittest.TestCase):
         self.assertEqual(self.request("POST", url, {"selected": "@builtin", "expected": "@none"}, headers)[0], 200)
         self.assertEqual(context(), builtin)
 
+    def test_damaged_writing_selection_keeps_chat_rules_and_can_be_repaired(self):
+        url = "/api/writing-skill"
+        headers = {map_access.HEADER: self.secret()}
+        self.change(headers[map_access.HEADER], action="add", id="units", scope="global", text="Keep the units.")
+        config_path = config.resolve_settings(workspace="default").config_file
+        config_path.parent.mkdir(parents=True, exist_ok=True)
+        config_path.write_text(json.dumps({"database": str(self.database)}), encoding="utf-8")
+        cli = [sys.executable, "-I", "-m", "richi", "--chat", "codex:writing-recovery", "chat"]
+        subprocess.run([*cli, "bind", "default"], check=True, capture_output=True, timeout=20)
+
+        def chat_rules():
+            return json.loads(subprocess.check_output([*cli, "current", "--with-rules"], timeout=20))["rules_context"]
+
+        previous = "@builtin"
+        for expression, raw in (("CAST(? AS TEXT)", b"\x80"), ("?", b"team-reports"), ("?", "@unknown")):
+            with self.subTest(raw=raw):
+                with closing(memory.connect(self.database)) as conn, memory.transaction(conn):
+                    conn.execute("INSERT OR REPLACE INTO metadata(key, value) VALUES ('writing_skill', "
+                                 + expression + ")", (raw,))
+                context = chat_rules()
+                self.assertEqual([rule["id"] for rule in context["rules"]], ["units"])
+                self.assertIsNone(context["writing_skill"])
+                self.assertEqual(context["writing_skill_problem"]["code"], "invalid_selection")
+                status, setting = self.request("GET", url)
+                self.assertEqual(status, 200)
+                self.assertFalse(setting["editing"])
+                token = setting["selected"]
+                self.assertTrue(token.startswith("@invalid-"))
+                self.assertNotEqual(token, previous)
+                self.assertEqual(self.request("POST", url, {"expected": previous, "selected": "@none"}, headers)[0], 409)
+                self.assertEqual(self.request("POST", url, {"expected": token, "selected": token}, headers)[0], 400)
+                previous = token
+
+        repair = {"expected": previous, "selected": "@builtin"}
+        self.assertEqual(self.request("POST", url, repair)[0], 403)
+        self.assertEqual(self.request("POST", url, repair, headers)[0], 200)
+        context = chat_rules()
+        self.assertNotIn("writing_skill_problem", context)
+        self.assertEqual(context["writing_skill"]["source"], "builtin")
+        self.assertEqual([rule["id"] for rule in context["rules"]], ["units"])
+
     def test_builtin_writing_guides_are_reachable_in_both_languages(self):
         with closing(memory.connect(self.database, readonly=True)) as conn:
-            entry = Path(rules.writing_context(conn)["path"])
+            entry = Path(rules.show(conn, memory, "default", None, "codex")["writing_skill"]["path"])
 
         def linked_pages(text):
             return set(re.findall(r"\]\(([^()#:\s]+\.md)(?:#[^()\s]*)?\)", text))

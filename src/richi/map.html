@@ -376,7 +376,7 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
         <form id="writing-section" class="tools-panel" aria-labelledby="writing-heading" hidden>
           <h3 id="writing-heading" tabindex="-1">Технические тексты</h3>
           <fieldset id="writing-actions" class="index-form" disabled>
-            <label for="writing-skill">При написании отчётов, планов и документации использовать</label>
+            <label for="writing-skill">При написании отчётов, планов, документации и комментариев в коде использовать</label>
             <select id="writing-skill">
               <option value="@builtin">engineering-writing (встроен в Richi)</option>
               <option value="@none">Без навыка по умолчанию</option>
@@ -1214,8 +1214,12 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
       writingSelection=setting.selected;
       if(savedSelection!==null&&savedSelection!==writingSelection)message='После сохранения выбор изменили в другом окне. Показано текущее значение.';
       const names=new Set(list(catalog?.skills).map(item=>item.name));
-      if(!['@builtin','@none'].includes(writingSelection))names.add(writingSelection);
       writingSelect.length=2;
+      if(writingSelection.startsWith('@invalid-')){
+        const damaged=new Option('Сохранённый выбор не читается',writingSelection);
+        damaged.disabled=true;
+        writingSelect.add(damaged);
+      }else if(!['@builtin','@none'].includes(writingSelection))names.add(writingSelection);
       for(const name of [...names].sort()){
         writingSelect.add(new Option(name==='engineering-writing'?name+' (установленный навык)':name,name));
       }

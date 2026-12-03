@@ -10,6 +10,20 @@ Test the wording against two nearby cases. Suppose a requirement says, “After 
 
 When shortening, preserve negation, the scope of “only” and “except,” units, time zones, and comparison operators. For “strictly before March 10,” test an item dated March 10. If the two drafts put it in different sets, restore the original boundary. Passing an acceptance check establishes the specified behavior. Evidence about whether it solves the original problem is a separate matter.
 
+## Code comments and docstrings
+
+Read the surrounding code and the relevant test or contract. An inline comment earns its place when it explains a constraint a maintainer might accidentally break. Put it beside the affected line. If it only narrates the next statement, omit it. Preserve directives used by compilers, linters and generators when editing prose.
+
+Suppose a failed batch must be read again from the same cursor. A comment saying “Update the cursor” repeats the call below it. Explain why the write comes first.
+
+```python
+write_batch(records)
+# A failed write must leave the cursor in place so the next run reads this batch again.
+save_cursor(next_cursor)
+```
+
+In a public docstring, give callers the behavior they need to use the API. Include a boundary, unit, side effect or failure mode when it changes how they should call it. If the contract says that `after_id` is exclusive and results are ordered, “Return records with IDs greater than `after_id`, in ascending ID order” tells callers where the next page begins. Check each promise against the implementation or tests.
+
 ## Reference pages and mechanisms
 
 Start where a reader looks for a particular answer. For a parameter, give its exact name, permitted values, behavior when omitted, and any material exception. Put the version beside a difference in behavior. Add a minimal example if it settles an ambiguity and verify its names and result against the contract.

@@ -131,6 +131,21 @@ function submit(){return $('writing-section').submit({preventDefault(){}});}
 const loadIndexes=()=>{},connectPunisher=()=>{};
 """ + form + health + "\n(async()=>{\n" + checks + "\n})().catch(err=>{console.error(err);process.exitCode=1;});")
 
+    def test_unreadable_writing_selection_can_be_replaced_from_the_form(self):
+        self.writing_page("""
+selected='@invalid-test-text';
+await loadWritingSkill();
+const damaged=$('writing-skill').options.find(option=>option.value===selected);
+assert.ok(damaged.disabled);
+assert.match(damaged.text,/не читается/);
+assert.equal($('writing-save').disabled,true);
+choose('@builtin');
+await submit();
+assert.deepEqual(requests,[{selected:'@builtin',expected:'@invalid-test-text'}]);
+assert.equal($('writing-skill').value,'@builtin');
+assert.ok(!$('writing-skill').options.some(option=>option.value==='@invalid-test-text'));
+""")
+
     def test_partial_writing_catalog_accepts_an_omitted_name(self):
         self.writing_page("""
 catalog={truncated:true,skills:[{name:'first'}]};

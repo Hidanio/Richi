@@ -360,8 +360,16 @@ WRITING_NAME = "engineering-writing"
 
 
 def writing_selection(conn):
-    row = conn.execute("SELECT value FROM metadata WHERE key = ?", (WRITING_KEY,)).fetchone()
-    return row[0] if row is not None else BUILTIN_WRITING
+    row = conn.execute("SELECT typeof(value), CAST(value AS BLOB) FROM metadata WHERE key = ?",
+                       (WRITING_KEY,)).fetchone()
+    if row is None:
+        return BUILTIN_WRITING
+    storage_type, raw = row
+    selected = _text_of(raw) if storage_type == "text" else None
+    if selected in (BUILTIN_WRITING, NO_WRITING_SKILL) or valid_skill(selected):
+        return selected
+    # A repair must match the damaged value the settings page actually read.
+    return "@" + recovery_version(raw) + "-" + storage_type
 
 
 class WritingSelectionChanged(ValueError):
@@ -385,8 +393,7 @@ def change_writing_skill(conn, request):
     return selected
 
 
-def writing_context(conn):
-    selected = writing_selection(conn)
+def writing_context(selected):
     if selected == BUILTIN_WRITING:
         bundle = Path(__file__).resolve().parent / "builtin-skills"
         return {"source": "builtin", "name": WRITING_NAME, "path": str(bundle / WRITING_NAME / "SKILL.md")}
@@ -806,11 +813,19 @@ def show(conn, api, workspace, project_id, agent=None, unmatched_path=None):
         agents=", ".join(item["id"] + ": " + item["name"] for item in known))
     result = {"view": "rules", "workspace": workspace, "project": project_id, "agent": agent, "rules": applicable,
               "note": NOTE.format(project=" and project " + project_id if project_id else "", skills=skill_note)}
-    result["writing_skill"] = writing_context(conn)
+    selected = writing_selection(conn)
+    result["writing_skill"] = writing_context(selected)
     if result["writing_skill"]:
-        result["note"] += (" For reports, plans and documentation, writing_skill is the workspace default. "
+        result["note"] += (" For reports, plans, documentation, code comments and docstrings, "
+                           "writing_skill is the workspace default. "
                            "The current request and applicable standing rules take precedence over this default. "
                            "Apply compatible requirements alongside it. When using the built-in skill, read the file at its path.")
+    elif selected != NO_WRITING_SKILL:
+        result["writing_skill_problem"] = {
+            "code": "invalid_selection",
+            "error": "The stored writing skill could not be read.",
+            "next": "Choose a writing skill again in the map under Settings → Technical writing.",
+        }
     if project_id is None:
         others = sorted({rule["project_id"] for rule in rules if rule["scope"] == "project"})
         if others:

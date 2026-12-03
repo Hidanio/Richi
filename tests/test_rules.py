@@ -126,6 +126,7 @@ class RulesTests(unittest.TestCase):
         self.assertEqual([(r["text"], r["use_skill"]) for r in scoped["rules"]],
                          [(exclusive, "team-reports"), ("Check the appendix figures.", "audit")])
         self.assertEqual(scoped["writing_skill"]["source"], "builtin")
+        self.assertIn("code comments and docstrings", scoped["note"])
         self.assertIn("current request and applicable standing rules take precedence", scoped["note"])
         self.assertIn("compatible requirements", scoped["note"])
         self.assertEqual([r["id"] for r in context("alpha", "tools")["rules"]], ["reports"])

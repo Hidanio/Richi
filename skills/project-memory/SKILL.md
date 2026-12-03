@@ -89,16 +89,18 @@ standing rules, loaded with `rules show`.
    (Richi cannot use the agent settings, all or some agents'; its `next` says what
    to tell the user).
 
-For reports, plans and technical documentation, `writing_skill` in `rules_context`
-(or `richi rules show`) is the workspace default. Follow the writing method
-specified by the current request or an applicable standing rule. Keep compatible
+When writing or editing reports, plans, documentation, code comments or docstrings,
+use `writing_skill` in `rules_context` (or `richi rules show`) as the workspace
+default. This includes comments you add or edit while changing code. Follow the
+method specified by the current request or an applicable standing rule. Keep compatible
 requirements, such as a separate check of the figures, alongside the chosen method.
 
 When the default applies, open a built-in skill at its returned `path`. For an
 agent skill, use its `name` only if this chat allows automatic invocation.
 Tell the user if the selected skill is unavailable for that use. An empty
-selection leaves the request and standing rules in effect. Change the default
-in the map under **Настройки → Технические тексты** (Settings → Technical writing).
+selection leaves the request and standing rules in effect. If `writing_skill_problem`
+is present, report its recovery step and continue using the applicable rules.
+Change the default in the map under **Настройки → Технические тексты** (Settings → Technical writing).
 
 ## Retrieve the evidence needed
 
