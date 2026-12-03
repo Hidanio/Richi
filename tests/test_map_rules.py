@@ -1031,7 +1031,7 @@ class MapRulesAPITests(unittest.TestCase):
 
         with closing(sqlite3.connect(":memory:")) as example:
             example.execute("CREATE TABLE records (id INTEGER, created_at INTEGER)")
-            example.executemany("INSERT INTO records VALUES (?, ?)", [(9, 1), (5, 2), (6, 3), (4, 4)])
+            example.executemany("INSERT INTO records VALUES (?, ?)", [(9, 2), (5, 1), (6, 4), (4, 3), (8, 5)])
             for start, page in ((entry, "technical-docs.md"), (entry.with_name("SKILL.ru.md"), "technical-docs.ru.md")):
                 with self.subTest(entry=start.name):
                     paragraphs = start.read_text(encoding="utf-8").split("\n\n")
@@ -1044,10 +1044,14 @@ class MapRulesAPITests(unittest.TestCase):
                     bodies = {re.sub(r"[^\w -]", "", title.lower()).replace(" ", "-"): body
                               for title, body in zip(sections[1::2], sections[2::2])}
                     self.assertIn(link[1], bodies, "The linked section must exist")
-                    query = re.search(r"^```sql\n(.+?)\n```$", bodies[link[1]], re.MULTILINE | re.DOTALL)
+                    section = bodies[link[1]]
+                    self.assertRegex(section, r'(?m)^"""[^"]*\bafter_id\b[^"]*"""$',
+                                     "Show the caller-facing docstring for this parameter")
+                    query = re.search(r"^```sql\n(.+?)\n```$", section, re.MULTILINE | re.DOTALL)
                     self.assertIsNotNone(query, "The linked section must include the docstring's query")
-                    ids = [row[0] for row in example.execute(query[1], {"after_id": 5})]
-                    self.assertEqual(ids, [6, 9], "The boundary is exclusive and IDs are in ascending order")
+                    for after_id, expected in ((5, [6, 8, 9]), (8, [9])):
+                        ids = [row[0] for row in example.execute(query[1], {"after_id": after_id})]
+                        self.assertEqual(ids, expected, "The boundary is exclusive and IDs are in ascending order")
 
     def test_writing_skill_from_an_alternate_agent_profile_reaches_chat(self):
         name = "team-reports"

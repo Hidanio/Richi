@@ -22,13 +22,17 @@ write_batch(records)
 save_cursor(next_cursor)
 ```
 
-In a public docstring, give callers the behavior they need to use the API. Include a boundary, unit, side effect or failure mode when it changes how they should call it. Suppose a function returns the rows from this query.
+In a public docstring, give callers the behavior they need to use the API. Include a boundary, unit, side effect or failure mode when it changes how they should call it. Check each promise against the implementation or tests. Suppose a function returns the rows from this query.
 
 ```sql
 SELECT id, created_at FROM records WHERE id > :after_id ORDER BY id ASC;
 ```
 
-“Return records with IDs greater than `after_id`, in ascending ID order.” The filter establishes which records qualify. The sort clause establishes their order. Check each promise against the implementation or tests.
+The filter establishes which records qualify. The sort clause establishes their order. The docstring can state both in one sentence.
+
+```python
+"""Return records with IDs greater than after_id, in ascending ID order."""
+```
 
 ## Reference pages and mechanisms
 

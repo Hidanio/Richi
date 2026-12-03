@@ -132,7 +132,10 @@ class RulesTests(unittest.TestCase):
                 self.assertNotEqual(text_token, blob_token)
                 with self.assertRaises(rules.WritingSelectionChanged):
                     rules.change_writing_skill(conn, {"expected": text_token, "selected": "@builtin"})
-                rules.change_writing_skill(conn, {"expected": blob_token, "selected": "@none"})
+                conn.execute("UPDATE metadata SET value = ?", (b"other damage",))
+                with self.assertRaises(rules.WritingSelectionChanged):
+                    rules.change_writing_skill(conn, {"expected": blob_token, "selected": "@none"})
+                rules.change_writing_skill(conn, {"expected": rules.writing_selection(conn), "selected": "@none"})
                 self.assertEqual(rules.writing_selection(conn), "@none")
 
     def test_existing_rules_compose_with_the_workspace_writing_default(self):
