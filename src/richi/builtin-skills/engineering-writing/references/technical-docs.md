@@ -22,7 +22,13 @@ write_batch(records)
 save_cursor(next_cursor)
 ```
 
-In a public docstring, give callers the behavior they need to use the API. Include a boundary, unit, side effect or failure mode when it changes how they should call it. If the contract says that `after_id` is exclusive and results are ordered, “Return records with IDs greater than `after_id`, in ascending ID order” tells callers where the next page begins. Check each promise against the implementation or tests.
+In a public docstring, give callers the behavior they need to use the API. Include a boundary, unit, side effect or failure mode when it changes how they should call it. Suppose a function returns the rows from this query.
+
+```sql
+SELECT id, created_at FROM records WHERE id > :after_id ORDER BY id ASC;
+```
+
+“Return records with IDs greater than `after_id`, in ascending ID order.” The filter establishes which records qualify. The sort clause establishes their order. Check each promise against the implementation or tests.
 
 ## Reference pages and mechanisms
 

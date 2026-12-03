@@ -855,6 +855,9 @@ class MapRulesAPITests(unittest.TestCase):
             memory.project_put(conn, {"id": "service", "name": "Service", "repo_path": str(repository)})
         finally:
             conn.close()
+        self.start_map()
+
+    def start_map(self):
         self.server = serve.LoopbackHTTPServer(("127.0.0.1", 0), serve.handler_for(self.database))
         self.server.daemon_threads = True
         thread = threading.Thread(target=self.server.serve_forever, daemon=True)
@@ -921,6 +924,34 @@ class MapRulesAPITests(unittest.TestCase):
         self.assertIsNone(context())
         self.assertEqual(self.request("POST", url, {"selected": "@builtin", "expected": "@none"}, headers)[0], 200)
         self.assertEqual(context(), builtin)
+
+    def test_writing_choice_round_trips_in_each_sqlite_encoding(self):
+        url = "/api/writing-skill"
+        for encoding in ("UTF-8", "UTF-16le", "UTF-16be"):
+            with self.subTest(encoding=encoding):
+                self.database = self.root / (encoding + ".sqlite3")
+                with closing(memory.connect(self.database, create=True)) as conn:
+                    conn.execute("PRAGMA encoding = '%s'" % encoding)
+                    memory.initialize(conn, self.database)
+                    self.assertEqual(conn.execute("PRAGMA encoding").fetchone()[0], encoding)
+                self.start_map()
+                headers = {map_access.HEADER: self.secret()}
+                previous = "@builtin"
+                for selected, source in (("@none", None), ("team-docs", "agent"), ("@builtin", "builtin")):
+                    request = {"selected": selected, "expected": previous}
+                    self.assertEqual(self.request("POST", url, request, headers)[0], 200)
+                    self.assertEqual(self.request("GET", url)[1]["selected"], selected)
+                    context = json.loads(subprocess.check_output(
+                        [sys.executable, "-I", "-m", "richi", "--db", str(self.database),
+                         "rules", "show", "--agent", "codex"], timeout=20))
+                    self.assertNotIn("writing_skill_problem", context)
+                    if source is None:
+                        self.assertIsNone(context["writing_skill"])
+                    else:
+                        self.assertEqual(context["writing_skill"]["source"], source)
+                        self.assertEqual(context["writing_skill"]["name"],
+                                         "engineering-writing" if source == "builtin" else selected)
+                    previous = selected
 
     def test_damaged_writing_selection_keeps_chat_rules_and_can_be_repaired(self):
         url = "/api/writing-skill"
@@ -993,6 +1024,30 @@ class MapRulesAPITests(unittest.TestCase):
                     self.assertTrue(any(line[:1].isalpha() and " " in line for line in body.splitlines()),
                                     "The guide must include a paragraph of writing advice")
                     self.assertLessEqual(linked_pages(body), set(peers))
+
+    def test_comment_links_reach_the_worked_docstring_example_in_both_languages(self):
+        with closing(memory.connect(self.database, readonly=True)) as conn:
+            entry = Path(rules.show(conn, memory, "default", None, "codex")["writing_skill"]["path"])
+
+        with closing(sqlite3.connect(":memory:")) as example:
+            example.execute("CREATE TABLE records (id INTEGER, created_at INTEGER)")
+            example.executemany("INSERT INTO records VALUES (?, ?)", [(9, 1), (5, 2), (6, 3), (4, 4)])
+            for start, page in ((entry, "technical-docs.md"), (entry.with_name("SKILL.ru.md"), "technical-docs.ru.md")):
+                with self.subTest(entry=start.name):
+                    paragraphs = start.read_text(encoding="utf-8").split("\n\n")
+                    routing = "\n".join(p for p in paragraphs if "docstring" in p.lower())
+                    link = re.search(r"\]\(references/" + re.escape(page) + r"#([^\s)]+)\)", routing)
+                    self.assertIsNotNone(link, "Link directly from the comment guidance to its section")
+
+                    guide = (start.parent / "references" / page).read_text(encoding="utf-8")
+                    sections = re.split(r"^## (.+)$", guide, flags=re.MULTILINE)
+                    bodies = {re.sub(r"[^\w -]", "", title.lower()).replace(" ", "-"): body
+                              for title, body in zip(sections[1::2], sections[2::2])}
+                    self.assertIn(link[1], bodies, "The linked section must exist")
+                    query = re.search(r"^```sql\n(.+?)\n```$", bodies[link[1]], re.MULTILINE | re.DOTALL)
+                    self.assertIsNotNone(query, "The linked section must include the docstring's query")
+                    ids = [row[0] for row in example.execute(query[1], {"after_id": 5})]
+                    self.assertEqual(ids, [6, 9], "The boundary is exclusive and IDs are in ascending order")
 
     def test_writing_skill_from_an_alternate_agent_profile_reaches_chat(self):
         name = "team-reports"

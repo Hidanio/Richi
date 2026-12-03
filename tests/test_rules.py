@@ -114,6 +114,27 @@ class RulesTests(unittest.TestCase):
             argv += ["--" + key, value]
         return self.command(store, *argv)["rule"]
 
+    def test_damaged_writing_text_and_blob_need_distinct_repair_tokens(self):
+        for encoding, invalid in (("UTF-8", b"\xff"), ("UTF-16le", b"\x00\xd8"), ("UTF-16be", b"\xd8\x00")):
+            with self.subTest(encoding=encoding), closing(sqlite3.connect(":memory:")) as conn:
+                conn.execute("PRAGMA encoding = '%s'" % encoding)
+                conn.execute("CREATE TABLE metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+                raw = "@none".encode(encoding) + invalid
+                # A SQL literal preserves the malformed code unit in the database's native encoding.
+                conn.execute("INSERT INTO metadata VALUES ('writing_skill', CAST(X'%s' AS TEXT))" % raw.hex())
+                stored = conn.execute("SELECT typeof(value), CAST(value AS BLOB) FROM metadata").fetchone()
+                self.assertEqual(stored, ("text", raw))
+                text_token = rules.writing_selection(conn)
+                self.assertTrue(text_token.startswith("@invalid-"))
+                conn.execute("UPDATE metadata SET value = ?", (raw,))
+                blob_token = rules.writing_selection(conn)
+                self.assertTrue(blob_token.startswith("@invalid-"))
+                self.assertNotEqual(text_token, blob_token)
+                with self.assertRaises(rules.WritingSelectionChanged):
+                    rules.change_writing_skill(conn, {"expected": text_token, "selected": "@builtin"})
+                rules.change_writing_skill(conn, {"expected": blob_token, "selected": "@none"})
+                self.assertEqual(rules.writing_selection(conn), "@none")
+
     def test_existing_rules_compose_with_the_workspace_writing_default(self):
         exclusive = "Use only the house style for reports."
         self.add("alpha", "reports", "--global", text=exclusive, skill="team-reports")

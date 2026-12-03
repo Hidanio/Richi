@@ -256,14 +256,14 @@ def _readable(value):
     return value.encode("utf-8", "backslashreplace").decode("utf-8")
 
 
-def _text_of(raw):
-    """A column read as bytes (CAST AS BLOB) as text, or None when it is not UTF-8.
+def _text_of(raw, encoding="utf-8"):
+    """Decode a column read as bytes, or return None for malformed text.
 
     Richi writes only text, but another program may store other bytes, and one
     such row must not stop a command that reads all of them.
     """
     try:
-        return bytes(raw).decode("utf-8")
+        return bytes(raw).decode(encoding)
     except (UnicodeDecodeError, TypeError):
         return None
 
@@ -365,9 +365,12 @@ def writing_selection(conn):
     if row is None:
         return BUILTIN_WRITING
     storage_type, raw = row
-    selected = _text_of(raw) if storage_type == "text" else None
-    if selected in (BUILTIN_WRITING, NO_WRITING_SKILL) or valid_skill(selected):
-        return selected
+    if storage_type == "text":
+        # SQLite's TEXT-to-BLOB cast preserves the database encoding.
+        encoding = conn.execute("PRAGMA main.encoding").fetchone()[0]
+        selected = _text_of(raw, encoding)
+        if selected in (BUILTIN_WRITING, NO_WRITING_SKILL) or valid_skill(selected):
+            return selected
     # A repair must match the damaged value the settings page actually read.
     return "@" + recovery_version(raw) + "-" + storage_type
 
