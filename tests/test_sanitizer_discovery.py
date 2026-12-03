@@ -5,6 +5,7 @@ import subprocess
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 
 from richi import sanitizer_discovery as discovery
 
@@ -37,6 +38,57 @@ class DiscoveryTests(unittest.TestCase):
         checkout.parent.mkdir(parents=True, exist_ok=True)
         self.git(source, "worktree", "add", "-qb", "trial", checkout)
         return source
+
+    def test_temporary_clones_expose_work_without_treating_a_cached_upstream_as_a_backup(self):
+        source = self.home / "service"
+        source.mkdir()
+        self.git(source, "init", "-q")
+        author = ("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid")
+        self.git(source, *author, "commit", "--allow-empty", "-qm", "Published")
+        temp = self.base / "scratch"
+        temp.mkdir()
+        repo = temp / "trial"
+        self.git(temp, "clone", "-q", source, repo)
+
+        def result():
+            scan = self.scan(environ={"TMPDIR": str(temp)})
+            self.assertNotIn(str(source), [row["path"] for row in scan["items"]])
+            return next(row for row in scan["items"] if row["path"] == str(repo))
+
+        clean = result()
+        self.assertEqual((clean["kind"], clean["recommendation"]), ("temporary_repo", "review"))
+        (repo / "report.md").write_text("unfinished")
+        self.assertEqual(result()["recommendation"], "keep")
+        self.git(repo, "add", "report.md")
+        self.assertIn("файлы", result()["reason"])
+        self.git(repo, *author, "stash", "push", "-qm", "local report")
+        self.assertIn("stash", result()["reason"])
+        self.git(repo, "stash", "pop", "-q")
+        self.git(repo, *author, "commit", "-qam", "Local work")
+        self.assertIn("коммиты", result()["reason"])
+
+    def test_duplicate_files_are_compared_in_temp_trees_and_snapshots_only(self):
+        temp = self.base / "scratch"
+        temp.mkdir()
+        a = temp / "first.json"
+        a.write_bytes(b"a" * 2048)
+        b = temp / "snapshot" / "renamed.bin"
+        b.parent.mkdir()
+        b.write_bytes(a.read_bytes())
+        os.link(a, temp / "hardlink")
+        (temp / "different").write_bytes(b"x" * 2048)
+        (temp / "symlink").symlink_to(a)
+        (self.home / "private").write_bytes(a.read_bytes())
+        with patch.object(discovery.sanitizer_duplicates, "MIN_BYTES", 1024):
+            report = self.scan(environ={"TMPDIR": str(temp)})["duplicate_files"]
+            limited = {"TMPDIR": str(temp)}
+            with patch.object(discovery.sanitizer_duplicates, "MAX_READ_BYTES", 2048):
+                self.assertTrue(self.scan(environ=limited)["duplicate_files"]["partial"])
+        self.assertFalse(report["partial"])
+        group, = report["groups"]
+        self.assertEqual((group["file_bytes"], group["copies"]), (2048, 2))
+        self.assertIn(str(b), group["paths"])
+        self.assertTrue(any(path in group["paths"] for path in (str(a), str(temp / "hardlink"))))
 
     def test_registered_linked_checkout_found_via_main_git_index_at_unusual_path(self):
         checkout = self.home / "unusual" / "deep" / "crosscat-example" / "repo"

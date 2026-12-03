@@ -102,6 +102,7 @@ const state={mapStore:['-w','demo']},shellQuote=String;
 const setTimeout=()=>1,clearTimeout=()=>{},editKeyProblem=()=>'',inPunisher=()=>location.hash==='#settings/punisher';
 const RULE_HEADER='X-Richi-Map-Secret';let ruleSecret='synthetic-key',ruleKeyVersion=1,mapStoreChanged=false;
 const diskScan={checked_at:'2026-01-01T10:00:00Z',item_count:3,items_omitted:1,candidate_bytes:400,bytes_allocated:600,
+  duplicate_files:{groups:[{file_bytes:100000000,copies:2,paths:['/tmp/sample/a','/tmp/sample/b']}],groups_omitted:0},
   partial:true,directories_checked:48,max_search_depth:12,errors:['one unreadable directory'],roots:['/cache'],prompt:'Check each chosen path before approval.',
   items:[{path:'/cache/<fixture>"',kind:'cache',recommendation:'candidate',bytes_allocated:400,reason:'regenerates'},
          {path:'/repo/working',kind:'worktree',recommendation:'keep',bytes_allocated:200,reason:'modified files'}]};
@@ -145,6 +146,8 @@ function runPunisher(){calls.push('punisher')}function loadIndexes(){calls.push(
   assert.equal($('sanitizer-prompt').value,'');
   renderSanitizer({...data,last_check:null,alert:null,disk_scan:diskScan});
   assert.equal($('disk-data').hidden,false);assert.equal($('disk-empty').hidden,true);
+  assert.equal($('disk-duplicates').hidden,false);
+  assert.equal($('disk-duplicate-groups').children[0].children[1].children[1].textContent,'/tmp/sample/b');
   assert.deepEqual($('disk-items').children.map(group=>group.children[0].textContent),['Кандидаты на очистку · 1','Сохранить · 1']);
   assert.match($('disk-coverage').textContent,/частичная/);
   assert.match($('disk-scan-limits').textContent,/48.*12/);

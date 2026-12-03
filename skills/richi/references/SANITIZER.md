@@ -27,6 +27,10 @@ The hourly job, `richi sanitizer check` and `richi sanitizer check --notify` mea
 
 On supported platforms, the report labels shared developer caches separately, including Go build output, linter caches and Python bytecode. Regular builds can also use these caches. Discovery leaves the experiment registry untouched. Selecting rows on the map adds their paths to the agent prompt. For an item already registered in an experiment, use its current `richi cleanup report EXPERIMENT` proposal and obtain explicit approval before applying it. Review each independently discovered path separately with the user and obtain approval for the exact path and action.
 
+The manual report includes standalone Git repositories in temporary directories. Changed or ignored files, a stash, linked worktrees and commits outside cached remote branches are reasons to keep a repository. Even a clean clone needs independent confirmation that its history is saved and its task has finished. The check uses local Git information and leaves the repository in place.
+
+The map and `disk_scan.duplicate_files` also show groups of identical temporary files of at least 32 MiB. The manual scan compares SHA-256 digests of files of equal size, counts hard links once and reports incomplete coverage when it reaches its limits. A group's logical size does not establish how much disk space removal would release.
+
 ## Enable hourly checks
 
 ```sh

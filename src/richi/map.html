@@ -479,6 +479,10 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
               <p id="disk-choose">Отметьте пути, которые хотите разобрать с агентом. Без выбора можно скопировать промпт по всему отчёту.</p>
               <div class="disk-actions"><span id="disk-selection" aria-live="polite"></span><button type="button" id="disk-copy">Скопировать промпт по отчёту</button><span id="disk-copied" role="status"></span></div>
               <div id="disk-items"></div>
+              <details id="disk-duplicates" hidden><summary>Одинаковые крупные файлы во временных каталогах</summary>
+                <p>Совпадение содержимого подтверждено. Размер файла указан для одной копии. Проверьте владельца каждой копии перед очисткой.</p>
+                <ul id="disk-duplicate-groups"></ul>
+              </details>
               <details id="disk-prompt-preview"><summary>Текст промпта</summary><textarea id="disk-prompt" rows="6" readonly aria-label="Промпт по ручной проверке"></textarea></details>
             </div>
           </section>
@@ -1325,7 +1329,7 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
     });
     const path=make('span','disk-path');
     path.append(make('code','',item.path));
-    const kinds={cache:'Кэш',worktree:'Рабочая копия Git',workspace:'Рабочая папка'};
+    const kinds={cache:'Кэш',worktree:'Рабочая копия Git',workspace:'Рабочая папка',temporary_repo:'Самостоятельный временный репозиторий Git'};
     const meta=[kinds[item.kind]||item.kind,item.agent];
     if(item.last_modified){
       const date=new Date(item.last_modified);
@@ -1364,6 +1368,17 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
     for(const root of list(scan.roots))roots.append(make('li','',typeof root==='string'?root:root.path));
     for(const error of list(scan.errors))roots.append(make('li','',typeof error==='string'?error:error.error||error.reason));
     const groups=[['candidate','Кандидаты на очистку'],['review','Нужна проверка'],['keep','Сохранить']];
+    const duplicates=scan.duplicate_files;
+    const copies=$('disk-duplicate-groups');copies.replaceChildren();
+    $('disk-duplicates').hidden=!list(duplicates?.groups).length;
+    for(const group of list(duplicates?.groups)){
+      const item=make('li'),paths=make('ul');
+      item.append(make('strong','',sanitizerSize(group.file_bytes)+' · копий '+group.copies));
+      for(const path of list(group.paths))paths.append(make('li','',path));
+      if(group.copies>paths.children.length)paths.append(make('li','','Ещё копий: '+(group.copies-paths.children.length)));
+      item.append(paths);copies.append(item);
+    }
+    if(duplicates?.groups_omitted)copies.append(make('li','','Ещё групп: '+duplicates.groups_omitted));
     for(const [key,title] of groups){
       const items=list(scan.items).filter(item=>item.recommendation===key);
       if(!items.length)continue;

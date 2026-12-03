@@ -12,7 +12,7 @@ import subprocess
 import sys
 import time
 
-from . import agents, cleanup_inspect, git_evidence
+from . import agents, cleanup_inspect, git_evidence, sanitizer_duplicates
 
 
 LOCAL_FS = {"apfs", "hfs", "hfsplus", "ext2", "ext3", "ext4", "xfs", "btrfs", "zfs",
@@ -145,6 +145,7 @@ class _Discovery:
         self.partial = False
         self.visited, self.indexes = {}, set()
         self.depth_skips = 0
+        self.duplicates = sanitizer_duplicates.LargeFiles()
         self.active_roots = []
         self.agent_roots = [(scope.home / rel, agent) for agent, paths in agents.DISK_WORKTREE_ROOTS.items()
                             for rel in paths]
@@ -161,6 +162,12 @@ class _Discovery:
     def limit(self, message):
         if message not in self.limits:
             self.limits.append(message)
+
+    def compare_files(self, cutoff):
+        result = self.duplicates.compare(self.scope, self.clock, cutoff)
+        if result["partial"]:
+            self.limit("Сравнены не все крупные временные файлы")
+        return result
 
     def agent(self, path):
         for root, agent in self.agent_roots:
@@ -276,6 +283,8 @@ class _Discovery:
                     self.visited[key] = remaining
                     if not depth and len(self.active_roots) < 100:
                         self.active_roots.append(str(path))
+                    temporary = (_under(path, self.scope.temp) and not _under(path, (self.scope.home,))
+                                 and not _under(path, self.registered))
                     if path / ".git" in self.scope.mounts:
                         continue
                     try:
@@ -294,6 +303,14 @@ class _Discovery:
                             self.index(common)
                     elif marker and stat.S_ISDIR(marker.st_mode):
                         self.index(path / ".git")
+                        if temporary:
+                            with self.scope.directory(path / ".git") as admin:
+                                try:
+                                    head = os.stat("HEAD", dir_fd=admin, follow_symlinks=False)
+                                    if stat.S_ISREG(head.st_mode):
+                                        self.add(path, "temporary_repo")
+                                except FileNotFoundError:
+                                    pass
                     if path.name.endswith(".git"):
                         self.index(path)
                         continue
@@ -318,7 +335,11 @@ class _Discovery:
                                 return False
                             name = entry.name
                             child = path / name
-                            if child in self.scope.mounts or not entry.is_dir(follow_symlinks=False):
+                            if child in self.scope.mounts:
+                                continue
+                            if not entry.is_dir(follow_symlinks=False):
+                                if temporary and not name.startswith(".") and entry.is_file(follow_symlinks=False):
+                                    self.duplicates.consider(child, entry.stat(follow_symlinks=False))
                                 continue
                             if agent and name in GENERATED:
                                 self.add_cache(child, agent)
@@ -337,7 +358,7 @@ class _Discovery:
                                     or (path in self.scope.temp and name.startswith("com.apple."))
                                     or str(child) in SYSTEM or name.startswith(".richi-cleanup-hold-")):
                                 continue
-                            if marker and not scan_sources and name not in ("worktrees", "experiments", "work"):
+                            if marker and not temporary and not scan_sources and name not in ("worktrees", "experiments", "work"):
                                 continue
                             if depth >= depth_limit:
                                 self.depth_skips += 1
@@ -416,7 +437,42 @@ def _measure(scope, path, clock, deadline, registered, counted_links, count, lin
     return size, contribution, latest, complete
 
 
+def _temporary_repository(path, row):
+    """A ref in this clone (even origin/*) cannot prove a second copy survives removal."""
+    git = cleanup_inspect._git
+    admin = path / ".git"
+    if (git_evidence.git_path(path, "--show-toplevel") != path
+            or git_evidence.git_path(path, "--git-common-dir") != admin
+            or git_evidence.git_path(path, "--absolute-git-dir") != admin):
+        return "review", "Не удалось подтвердить отдельный корень репозитория."
+    if cleanup_inspect.private_state_issue(admin, linked=False):
+        return "keep", "В репозитории есть незавершённая операция Git или служебные ссылки."
+    if len(git(path, "worktree", "list", "--porcelain", "-z").rstrip(b"\0").split(b"\0\0")) > 1:
+        return "keep", "От этого репозитория зависят другие рабочие копии."
+    if git(path, "for-each-ref", "--count=1", "--format=%(refname)", "refs/stash"):
+        return "keep", "В репозитории есть отложенные изменения (stash)."
+    issue = cleanup_inspect.checkout_files_issue(path)
+    if issue:
+        if "modified, untracked or ignored" in issue:
+            return "keep", "Есть изменённые, неотслеживаемые или игнорируемые файлы."
+        return "review", "Git не подтвердил чистоту всех файлов. Требуется отдельная проверка."
+    branch, _ = git_evidence._git(path, ["symbolic-ref", "--quiet", "--short", "HEAD"], allowed=(0, 1))
+    row["branch"] = os.fsdecode(branch.strip()) or None
+    row["head"] = git(path, "rev-parse", "--verify", "HEAD^{commit}").decode("ascii").strip()
+    if git(path, "rev-list", "--max-count=1", "HEAD", "--all", "--reflog", "--not", "--remotes", "--"):
+        return "keep", "Есть коммиты вне известных удалённых веток. Проверьте, где сохранена их история."
+    return "review", "Рабочая копия чистая. Перед удалением подтвердите историю в другом репозитории и завершение задачи."
+
+
 def _recommend(row, path, now, modified, deadline):
+    if row["kind"] == "temporary_repo":
+        if path == _path(os.getcwd()) or path in _path(os.getcwd()).parents:
+            return "keep", "В этом каталоге запущен текущий процесс."
+        try:
+            with git_evidence.operation_deadline(deadline):
+                return _temporary_repository(path, row)
+        except (ValueError, OSError, RuntimeError):
+            return "review", "Не удалось полностью проверить Git. Сохранность работы требует проверки."
     if path.name.endswith(".ShipIt") or path.name in ("com.openai.codex", "com.anthropic.claudefordesktop"):
         return "review", "Каталог может содержать подготовленное обновление приложения. Проверьте, завершилась ли установка."
     if not row["size_complete"]:
@@ -496,6 +552,7 @@ def discover(registered_paths=(), *, roots=None, home=None, timeout=120, clock=t
     if not scan.explore(wide, start + timeout * 0.48, 12, scan_sources=True):
         scan.limit("Широкий поиск остановлен по лимиту времени или числа каталогов")
 
+    duplicates = scan.compare_files(min(deadline, clock() + timeout * 0.15))
     paths = sorted(scan.rows, key=lambda p: (len(p.parts), str(p)))
     measured = set()
     counted_links = set()
@@ -524,6 +581,7 @@ def discover(registered_paths=(), *, roots=None, home=None, timeout=120, clock=t
     if scan.depth_skips:
         scan.limit(f"На заданной глубине остались вложенные каталоги: {scan.depth_skips}")
     partial = bool(scan.limits) or scan.partial or any(not row["size_complete"] for row in scan.rows.values())
-    return {"items": list(scan.rows.values()), "partial": partial, "errors": scan.limits + scan.errors,
+    return {"items": list(scan.rows.values()), "duplicate_files": duplicates,
+            "partial": partial, "errors": scan.limits + scan.errors,
             "roots": list(dict.fromkeys(scan.active_roots)), "directories_checked": len(scan.visited),
             "max_search_depth": 12}

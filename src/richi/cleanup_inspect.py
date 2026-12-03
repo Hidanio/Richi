@@ -170,12 +170,13 @@ def reflog_issue(common, admin):
     return None
 
 
-def private_state_issue(admin):
+def private_state_issue(admin, *, linked=True):
     pending = ("index.lock", "HEAD.lock", "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD",
                "rebase-merge", "rebase-apply", "sequencer", "BISECT_START", "refs/worktree",
-               "refs/rewritten", "refs/bisect", "logs/refs", "NOTES_MERGE_WORKTREE",
+               "refs/rewritten", "refs/bisect", "NOTES_MERGE_WORKTREE",
                "NOTES_MERGE_PARTIAL", "NOTES_MERGE_REF", "MERGE_AUTOSTASH", "AUTO_MERGE")
-    if any(_exists(admin / name) for name in pending):
+    # In a standalone repository logs/refs holds normal shared branch reflogs.
+    if (linked and _exists(admin / "logs/refs")) or any(_exists(admin / name) for name in pending):
         return "Worktree has an unfinished Git operation or private refs"
     return None
 
@@ -211,6 +212,11 @@ def _worktree(path, result):
     reason = reflog_issue(common, admin)
     if reason:
         return reason
+    return checkout_files_issue(path)
+
+
+def checkout_files_issue(path):
+    """Check local edits without running external clean filters or hiding ignored work."""
     # Repository-configured clean filters can execute arbitrary programs during 'git status'.
     filters, _ = git_evidence._git(path, ["config", "--get-regexp", r"^filter\..*\.(process|clean)$"],
                                    allowed=(0, 1))
