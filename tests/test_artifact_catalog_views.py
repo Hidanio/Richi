@@ -76,19 +76,19 @@ class ArtifactCatalogViews(unittest.TestCase):
         observed = ("--expected-generation", tasks["generation"])
 
         def check(flags, versions):
-            with self.subTest(flags=flags, versions=versions):
-                rows = store.art("list", *flags, "--all-versions")["rows"]
-                self.assertEqual([r["version"] for r in rows], versions)
-                self.assertEqual(store.art("list", *flags, "--all-versions", "--count")["count"], len(versions))
-                self.assertEqual(store.art("list", *flags, "--count")["count"], int(bool(versions)))
-                latest = store.art("list", *flags)["rows"]
-                self.assertEqual([r["version"] for r in latest], versions[-1:])
-                hits = store.art("suggest", "metrics", *flags)["suggestions"]
-                self.assertEqual([r["version"] for r in hits], versions[-1:])
-                if hits:
-                    self.assertEqual(hits[0]["matched_version_uri"], latest[0]["matched_version_uri"])
-                    self.assertEqual(hits[0]["project_id"], latest[0]["project_id"])
-                return latest
+            context = f"flags={flags}, expected versions={versions}"
+            rows = store.art("list", *flags, "--all-versions")["rows"]
+            self.assertEqual([r["version"] for r in rows], versions, context)
+            self.assertEqual(store.art("list", *flags, "--all-versions", "--count")["count"], len(versions), context)
+            self.assertEqual(store.art("list", *flags, "--count")["count"], int(bool(versions)), context)
+            latest = store.art("list", *flags)["rows"]
+            self.assertEqual([r["version"] for r in latest], versions[-1:], context)
+            hits = store.art("suggest", "metrics", *flags)["suggestions"]
+            self.assertEqual([r["version"] for r in hits], versions[-1:], context)
+            if hits:
+                self.assertEqual(hits[0]["matched_version_uri"], latest[0]["matched_version_uri"], context)
+                self.assertEqual(hits[0]["project_id"], latest[0]["project_id"], context)
+            return latest
 
         check((*used, *local), [1, 2])
         store.art("unlink", second["version_uri"], *local, *used, *observed,
