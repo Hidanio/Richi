@@ -539,6 +539,7 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
               <p id="disk-check-help">Кэши приложений и рабочие папки Codex, Claude и других агентов.</p></div>
             <button type="button" class="primary" id="sanitizer-check" aria-describedby="disk-check-help" disabled>Проверить сейчас</button>
           </div>
+          <p id="disk-refresh-hint" class="disk-access" hidden>Этот отчёт создан предыдущей версией. Нажмите «Проверить сейчас», чтобы Richi заново сверил каталоги и показал доступные действия удаления.</p>
           <section class="disk-report" aria-labelledby="disk-heading">
             <div class="disk-report-title"><h4 id="disk-heading">Найденные файлы</h4><span id="disk-date"></span></div>
             <p id="disk-empty" role="status">Загружаем последний отчёт…</p>
@@ -574,8 +575,8 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
           <section class="disk-report" id="disk-view-scope" hidden aria-labelledby="disk-method">
             <h4 id="disk-method">Откуда взялись пути</h4>
             <dl class="disk-methods">
-              <div><dt>Папки агентов</dt><dd>Richi знает расположение кэшей приложений и рабочих каталогов. Имя агента в строке указывает на такую папку. Конкретную задачу можно установить, если её связали с экспериментом.</dd></div>
-              <div><dt>Локальные диски</dt><dd>Расширенный поиск добавляет временные репозитории и общие кэши. У них может быть другой владелец. Содержимое крупных временных файлов сравнивается при поиске копий.</dd></div>
+              <div><dt>Папки агентов</dt><dd>Например, <code>~/.codex/worktrees</code> содержит рабочие копии Codex, а <code>~/.cursor/cache</code> — кэш Cursor. Имя агента в строке взято из расположения папки. Связь с конкретной задачей видна в «Задачах», если к ней привязали эксперимент.</dd></div>
+              <div><dt>Локальные диски</dt><dd>Расширенный поиск добавляет временные репозитории, например в <code>/private/tmp</code> на macOS, и общие кэши сборки. У них может быть другой владелец. Содержимое крупных временных файлов сравнивается при поиске копий.</dd></div>
               <div><dt>Границы доступа</dt><dd>Проверка идёт с правами вашего пользователя. Чужие профили, сетевые тома и папки с ключами исключаются из обхода. Недоступные пути и ограничения последнего прохода указаны ниже.</dd></div>
             </dl>
             <p id="disk-coverage">Ручную проверку ещё не запускали.</p>
@@ -1554,7 +1555,7 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
     const body=make('div','disk-row-body'),details=make('details');
     details.append(make('summary','','Полный путь'),make('code','disk-path',item.path));
     body.append(make('span','disk-explanation',item.reason),details);
-    if(item.recommendation==='candidate'&&!item.can_delete)
+    if(item.recommendation==='candidate'&&item.directory_id&&!item.can_delete)
       body.append(make('span','disk-note','Для этого пути доступен разбор с агентом.'));
     const actions=make('div','disk-row-actions'),feedback=make('span','disk-note');
     feedback.setAttribute('role','status');
@@ -1633,6 +1634,7 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
     $('disk-empty').hidden=Boolean(scan);
     if(!scan)$('disk-empty').textContent='Ручную проверку ещё не запускали.';
     $('disk-data').hidden=!scan;
+    $('disk-refresh-hint').hidden=!list(scan?.items).some(row=>row.recommendation==='candidate'&&!row.directory_id);
     // Keep focus and draft selections across the minute-by-minute status refresh.
     const version=JSON.stringify([scan?.checked_at,scan?.removed_paths,canChangeSanitizer()]);
     if(version===diskVersion)return;
@@ -1698,7 +1700,7 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
       const selector=store.length?store:(sanitizerData.workspace?['-w',sanitizerData.workspace]:[]);
       const command=['richi',...selector,'map'].map(shellQuote).join(' ');
       const note=sanitizerData.editing===undefined?'Для изменения настроек обновите сервер карты. ':ruleSecret&&sanitizerEditVersion!==ruleKeyVersion?'Проверяем права этой вкладки. ':'Карта открыта для просмотра. ';
-      $('sanitizer-access').textContent=note+'Для запуска проверки и изменения порогов откройте карту из терминала: ';
+      $('sanitizer-access').textContent=note+'Для проверки, удаления и настройки порогов откройте карту командой ';
       $('sanitizer-access').append(make('code','',command));
     }
   }

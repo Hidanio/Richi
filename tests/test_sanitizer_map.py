@@ -169,6 +169,7 @@ function runPunisher(){calls.push('punisher')}function loadIndexes(){calls.push(
   renderSanitizer({...data,alert:null});assert.equal($('sanitizer-handoff').hidden,true);
   assert.equal($('sanitizer-prompt').value,'');
   renderSanitizer({...data,last_check:null,alert:null,disk_scan:diskScan});
+  assert.equal($('disk-refresh-hint').hidden,false);
   assert.equal($('disk-data').hidden,false);assert.equal($('disk-empty').hidden,true);
   assert.equal($('disk-duplicates').hidden,false);
   assert.equal($('disk-duplicate-groups').children[0].children[1].children[1].textContent,'/tmp/sample/b');
@@ -187,7 +188,7 @@ function runPunisher(){calls.push('punisher')}function loadIndexes(){calls.push(
   renderSanitizer({...data,disk_scan:{...diskScan,checked_at:'2026-01-01T11:00:00Z'}});
   assert.equal($('disk-selection').textContent,'Выбрано путей: 0');
   renderSanitizer({...data,disk_scan:{...diskScan,items:[],checked_at:'2026-01-01T12:00:00Z'}});
-  assert.equal($('disk-duplicates').hidden,false);assert.match($('disk-items').children[0].textContent,/нет путей/);
+  assert.equal($('disk-duplicates').hidden,false);assert.match($('disk-items').children[0].textContent,/нет путей/);assert.equal($('disk-refresh-hint').hidden,true);
   const many=Array.from({length:12},(_,i)=>({...diskScan.items[0],path:'/cache/'+i}));
   renderSanitizer({...data,disk_scan:{...diskScan,items:many,checked_at:'later'}});
   assert.equal($('disk-range').textContent,'1–5 из 12');
