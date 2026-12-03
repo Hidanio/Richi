@@ -174,6 +174,25 @@ class _Discovery:
             self.limit("Сравнены не все крупные временные файлы")
         return result
 
+    def check_repositories(self, cutoff):
+        # Sizing unrelated caches must not consume the time needed to identify unsaved work.
+        paths = (path for path, row in self.rows.items() if row["kind"] == "temporary_repo")
+        temp = self.scope.temp[-1]
+        for path in sorted(paths, key=lambda p: (not _under(p, (temp,)), -self.git_activity.get(p, 0), str(p))):
+            row = self.rows[path]
+            remaining = cutoff - self.clock()
+            try:
+                if remaining <= 0:
+                    raise git_evidence.GitTimeoutError("Git inventory time limit")
+                with git_evidence.operation_deadline(time.monotonic() + min(3.0, remaining)):
+                    verdict = _temporary_repository(path, row)
+            except git_evidence.GitTimeoutError:
+                self.limit("Не все временные репозитории проверены в Git за отведённое время")
+                verdict = "review", "Истекло время проверки Git. Сохранность работы требует проверки."
+            except (ValueError, OSError, RuntimeError):
+                verdict = "review", "Не удалось полностью проверить Git. Сохранность работы требует проверки."
+            row["recommendation"], row["reason"] = verdict
+
     def agent(self, path):
         for root, agent in self.agent_roots:
             if _under(path, (root,)):
@@ -313,6 +332,7 @@ class _Discovery:
                                     head = os.stat("HEAD", dir_fd=admin, follow_symlinks=False)
                                     if stat.S_ISREG(head.st_mode):
                                         self.add(path, "temporary_repo")
+                                        self.git_activity[path] = max(info.st_mtime, head.st_mtime)
                                 except FileNotFoundError:
                                     pass
                     if path.name.endswith(".git"):
@@ -472,11 +492,7 @@ def _recommend(row, path, now, modified, deadline):
     if row["kind"] == "temporary_repo":
         if path == _path(os.getcwd()) or path in _path(os.getcwd()).parents:
             return "keep", "В этом каталоге запущен текущий процесс."
-        try:
-            with git_evidence.operation_deadline(deadline):
-                return _temporary_repository(path, row)
-        except (ValueError, OSError, RuntimeError):
-            return "review", "Не удалось полностью проверить Git. Сохранность работы требует проверки."
+        return row["recommendation"], row["reason"]
     if path.name.endswith(".ShipIt") or path.name in ("com.openai.codex", "com.anthropic.claudefordesktop"):
         return "review", "Каталог может содержать подготовленное обновление приложения. Проверьте, завершилась ли установка."
     if not row["size_complete"]:
@@ -562,6 +578,7 @@ def discover(registered_paths=(), *, roots=None, home=None, timeout=120, clock=t
     if not scan.explore(wide, start + timeout * 0.48, 12, scan_sources=True):
         scan.limit("Широкий поиск остановлен по лимиту времени или числа каталогов")
 
+    scan.check_repositories(min(deadline, clock() + timeout * 0.18))
     duplicates = scan.compare_files(min(deadline, clock() + timeout * 0.15))
     paths = sorted(scan.rows, key=lambda p: (len(p.parts), str(p)))
     measured = set()

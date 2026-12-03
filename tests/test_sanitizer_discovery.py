@@ -59,6 +59,16 @@ class DiscoveryTests(unittest.TestCase):
         self.assertEqual((clean["kind"], clean["recommendation"]), ("temporary_repo", "review"))
         (repo / "report.md").write_text("unfinished")
         self.assertEqual(result()["recommendation"], "keep")
+        # A slow size pass must not hide an already detectable local change.
+        with patch.object(discovery, "_temporary_repository", wraps=discovery._temporary_repository) as inspect:
+            def partial_measure(*args):
+                self.assertTrue(inspect.called)
+                return 0, 0, 0, False
+
+            with patch.object(discovery, "_measure", side_effect=partial_measure):
+                partial = result()
+        self.assertFalse(partial["size_complete"])
+        self.assertEqual(partial["recommendation"], "keep")
         self.git(repo, "add", "report.md")
         self.assertIn("файлы", result()["reason"])
         self.git(repo, *author, "stash", "push", "-qm", "local report")
