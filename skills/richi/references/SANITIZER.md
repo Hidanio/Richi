@@ -70,7 +70,7 @@ On macOS, if a launchd job cannot read a development checkout in Documents or De
 
 Launch the map with `richi map` and open **Settings → Maintenance → Sanitizer** (`#settings/sanitizer`). Choose **Check now** to look for caches, Git checkouts and agent scratch directories on local volumes. The report shows when the scan ran, which directories it covered, and the size and recommendation for each path. Select paths to copy a prompt about those items, or leave all paths unchecked to copy the prompt for the whole report. The space shown for candidates is an estimate based on allocated blocks. Shared blocks and links affect how much space removal would free.
 
-Open **Background checks and thresholds** to change the hourly schedule and its two thresholds.
+Open **Background checks and thresholds** to change the schedule, minimum free space, leftover file threshold and directory growth threshold.
 
 When you open the map after a background alert, its banner links to this report. Choose **Copy prompt for alert** and paste the prompt into your chosen chat. Opening the alert does not start an agent. To inspect an experiment from the CLI, run
 
