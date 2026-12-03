@@ -1,0 +1,20 @@
+Please replace the placeholder docstring with a short English one for callers. They need to know what is yielded, how the size cap works, and what happens with an invalid cap or an unusually long line. Return the docstring.
+
+```python
+def split_batches(lines, max_bytes):
+    """Split lines into chunks."""
+    if max_bytes <= 0:
+        raise ValueError("max_bytes must be positive")
+    batch = []
+    size = 0
+    for line in lines:
+        length = len(line.encode("utf-8"))
+        if batch and size + length > max_bytes:
+            yield batch
+            batch = []
+            size = 0
+        batch.append(line)
+        size += length
+    if batch:
+        yield batch
+```

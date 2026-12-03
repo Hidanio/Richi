@@ -4,7 +4,7 @@ English | [Русский](README.ru.md)
 
 ## Engineering writing
 
-The [eight editing tasks](writing_cases.md) cover report conclusions, a plan and a Python docstring. Give the editor one numbered case in its original language and the skill under test. Keep the [scoring key](writing_rubric.json) with the reviewer. To compare revisions, use the same model and first-attempt budget, start fresh sessions and let each editor choose its own references.
+The [eight editing tasks](writing_cases/) cover report conclusions, a plan and a Python docstring. Give the editor one numbered input file and the skill under test. Keep the input in its original language. Keep the [scoring key](writing_rubric.json) with the reviewer. To compare revisions, use the same model and first-attempt budget, start fresh sessions and let each editor choose its own references.
 
 Hide the revision names and vary the order of the drafts. For each case, score the four facts independently and record any critical error, with the phrase that caused it. Check the requested language and format. Ask which version makes the reader’s decision easier and allow a tie. Report results by task so a more precise report does not mask a broken caller contract. Use fresh material for assessing changes tuned on these cases.
 

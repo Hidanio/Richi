@@ -1,0 +1,14 @@
+Ticket for the thumbnail service. We are considering a progressive decoder for scanned TIFF images. Two drafts for the release note are circulating.
+
+A. “The progressive decoder cuts memory use for scanned TIFFs, so turn it on.”
+B. “Peak memory fell to 79 MiB in the June run. The two decoders produced the same images.”
+
+The source is a replay of archived customer files on the staging worker. Both implementations ran on exactly the same files. In both formats, the content of all successfully returned images matched. The release condition for TIFF is lower peak memory with no new decode failures. An owner is available to investigate rejected inputs.
+
+| File type | Decoder | Peak worker memory | Decode failures |
+|---|---|---:|---:|
+| Scanned TIFF | Current | 188 MiB | 0 / 640 |
+| Scanned TIFF | Progressive | 132 MiB | 3 / 640 |
+| PNG | Progressive | 79 MiB | 0 / 510 |
+
+Write the paragraph the release manager should use to decide what to do about TIFF.
