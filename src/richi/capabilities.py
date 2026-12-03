@@ -42,6 +42,8 @@ COMMANDS = (
     ('query exists', 'analysis', 'read', 'Answer whether a matching current record exists; stop at first hit.', 'QUERY_TOOLS.md'),
     ('query facets', 'analysis', 'read', 'Compute exact grouped counts; bounded top groups, NULL preserved.', 'QUERY_TOOLS.md'),
     ('query select', 'analysis', 'read', 'Return selected scalar metadata with stable ref pagination; fetch for evidence.', 'QUERY_TOOLS.md'),
+    ('notifications list', 'maintenance', 'read', 'View active workspace notifications, unread count and resolved history.', 'DIAGNOSTICS.md'),
+    ('notifications read', 'maintenance', 'write', 'Mark a workspace notification or the active set as read in the map and CLI.', 'DIAGNOSTICS.md'),
     ('punisher', 'analysis', 'read', 'Inspect stale, conflicting or oversized knowledge; report review candidates.', 'DIAGNOSTICS.md'),
     ('graph neighbors', 'graph', 'read', 'Read explicit neighbors; compact/full views and bounded graph context.', 'NEIGHBORS.md'),
     ('graph export', 'graph', 'read', 'Export the explicit knowledge graph.', 'GRAPH.md'),

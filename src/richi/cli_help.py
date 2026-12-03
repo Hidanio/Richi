@@ -30,7 +30,7 @@ GROUPS = (
     ("getting started", ("setup", "agents", "init", "status")),
     ("find knowledge", ("recall", "brief", "discover", "fetch", "search", "context")),
     ("read and write records", ("entry", "entity", "edge", "relation", "tracker")),
-    ("explore and analyze", ("map", "graph", "tools", "query", "punisher")),
+    ("explore and analyze", ("map", "graph", "tools", "query", "punisher", "notifications")),
     ("files and code evidence", ("artifact", "sources")),
     ("projects, workspaces and chats", ("project", "workspace", "use", "chat", "rules", "skill-sources")),
     ("configuration and updates", ("config", "update")),
@@ -525,6 +525,11 @@ DETAILS = {
         ref of a page as --after to continue; each page reads a new snapshot.""",
         examples=(("", "richi query select --project service-example --fields ref,title,verified_at --limit 50"),
                   ("Next page", "richi query select --project service-example --after entry:task:ABC-123"))),
+    "notifications": dict(guide="DIAGNOSTICS.md", see=("notifications list", "notifications read")),
+    "notifications list": dict(about="Read this workspace's active conditions, read receipts and resolved history, shared with the map.",
+        examples=(("", "richi notifications list"), ("Check Punisher now", "richi notifications list --check-punisher")), guide="DIAGNOSTICS.md"),
+    "notifications read": dict(about="Use an ID from the list or --all for the current active set. Reading a notice leaves the underlying condition active.",
+        examples=(("Mark the active set", "richi notifications read --all"),), guide="DIAGNOSTICS.md"),
     "punisher": dict(about="""
         A read-only report: database health plus candidates for manual review, such
         as old verification dates (--stale-days), missing sources, duplicate-looking

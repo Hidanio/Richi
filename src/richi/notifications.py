@@ -1,0 +1,344 @@
+"""Workspace notifications. Only observed source transitions change the private sidecar."""
+
+from contextlib import closing
+from datetime import datetime, timezone
+import hashlib
+import importlib
+import json
+import shlex
+import sqlite3
+import uuid
+
+from richi_launcher.config import ConfigError
+from . import artifact_workspace as workspace
+from . import private_files
+from .errors import ArtifactError, MemoryError
+
+
+HISTORY_LIMIT = 100
+SOURCE_PRIORITY = {'storage': 0, 'schema': 1, 'punisher': 2, 'sanitizer': 3}
+
+
+def _now():
+    return datetime.now(timezone.utc).isoformat()
+
+
+def store_key(settings):
+    scope = [settings.workspace, str(settings.database.resolve()), str(settings.data_dir.resolve())]
+    return hashlib.sha256(json.dumps(scope).encode("ascii")).hexdigest()
+
+
+def _command(settings, *words):
+    if settings.workspace not in (None, "default"):
+        args = ["richi", "--workspace", settings.workspace]
+    else:
+        args = ["env", "RICHI_DATA_DIR=" + str(settings.data_dir), "richi"]
+        if settings.workspace == "default":
+            args.extend(["--workspace", "default"])
+        elif settings.config_file.is_file():
+            args.extend(["--config", str(settings.config_file)])
+        args.extend(["--db", str(settings.database)])
+    return shlex.join(args + list(words))
+
+
+def _storage(required, state, version=None, **extra):
+    return dict(state=state, schema_version=version, required_schema=required,
+                catalog_available=False, can_publish=False, **extra)
+
+
+def _identity(path):
+    stat = path.stat()
+    return [stat.st_dev, stat.st_ino]
+
+
+def _probe(settings, api):
+    """Match the independent registration before advertising either catalog capability."""
+    settings = workspace.canonical_settings(settings)
+    _, record = workspace.entry(settings, workspace.registry())
+    try:
+        inode = _identity(settings.database)
+    except FileNotFoundError:
+        if record:
+            raise ArtifactError("not_found", "Registered workspace database is missing")
+        return _storage(api.SCHEMA, "uninitialized"), None
+    workspace.check_pending(settings)
+    with closing(api.connect(settings.database, readonly=True, timeout=1)) as conn:
+        with api.transaction(conn, write=False):
+            version = conn.execute("PRAGMA user_version").fetchone()[0]
+            workspace.check_registered_database(settings.database, conn)
+            # Recognize Richi even when user_version is newer than our runtime.
+            # Prepare cheap probes against the core layout shared since schema 1.
+            conn.execute("SELECT id, knowledge_state FROM entries LIMIT 0")
+            conn.execute("SELECT id, repo_path FROM projects LIMIT 0")
+            if version > api.SCHEMA:
+                storage = _storage(api.SCHEMA, "update_required", version)
+            else:
+                api.backend(conn)
+                storage = _storage(api.SCHEMA, "ready" if version == api.SCHEMA else "migration_required", version)
+                if version >= 6:
+                    workspace.registration(settings, conn)
+                    conn.execute("SELECT entity_id,version FROM artifact_versions LIMIT 0")
+                    conn.execute("SELECT entity_id FROM artifact_catalog LIMIT 0")
+                    if version == api.SCHEMA and not workspace.has_task_generations(conn):
+                        raise ArtifactError("invalid_schema", "Expected artifact task generations in the current schema")
+                    # These are schema capabilities. Publishing checks file permissions,
+                    # disk capacity and the supplied artifact at the time of the write.
+                    storage.update(catalog_available=True, can_publish=version == api.SCHEMA)
+            if record and record["state"] != "active":
+                raise ArtifactError("registration_required", "Workspace registration is pending")
+    if _identity(settings.database) != inode:
+        raise ArtifactError("busy", "Workspace database changed during inspection")
+    return storage, {"inode": inode, "uuid": record["uuid"] if record else None}
+
+
+def _observe(state, source, signature=None, *, kind=None, title=None, message=None, action=None, details=None):
+    """A signature names the condition; a new occurrence gets its own receipt ID."""
+    previous = state["active"].get(source)
+    if previous and previous["signature"] != signature:
+        resolved = state["active"].pop(source)
+        resolved["resolved_at"] = _now()
+        state["history"].insert(0, resolved)
+        if len(state["history"]) > HISTORY_LIMIT:
+            state["history"].pop()
+            state["history_omitted"] += 1
+        previous = None
+    if signature is None:
+        return
+    if previous is None:
+        previous = {"id": uuid.uuid4().hex, "source": source, "signature": signature,
+                    "created_at": _now(), "resolved_at": None, "read_at": None}
+        state["active"][source] = previous
+    previous.update(kind=kind, title=title, message=message, action=action, details=details or {})
+
+
+def _schema(state, storage, settings):
+    version, required = storage["schema_version"], storage["required_schema"]
+    kind = storage["state"]
+    if kind == "migration_required":
+        message = ("Каталог доступен для просмотра. Для сохранения файлов нужна схема {}."
+                   if storage["catalog_available"] else "Чтобы открыть каталог и сохранить первый файл, нужна схема {}.")
+        details = dict(storage, command=_command(settings, "migrate"))
+        _observe(state, "schema", "migration:" + str(required), kind=kind, title="Обновите базу workspace",
+                 message="Текущая схема — {}. ".format(version) + message.format(required),
+                 action="migration", details=details)
+    elif kind == "update_required":
+        _observe(state, "schema", "runtime:" + str(version), kind=kind, title="Обновите Richi",
+                 message="Схема базы — {}. Эта сборка поддерживает схемы до {}.".format(version, required),
+                 action="update", details=dict(storage, dev=settings.dev))
+    elif kind == "ready":
+        _observe(state, "schema")
+
+
+def _punisher(state, report):
+    # A worker may finish after another worker or a cached map response may be replayed.
+    stamp = report["checked_at"]
+    checked = datetime.fromisoformat(stamp)
+    last = state["punisher_at"]
+    if checked.utcoffset() is None:
+        raise ValueError("Punisher checked_at requires a timezone")
+    if last and checked <= datetime.fromisoformat(last):
+        return
+    count, signature, complete = report["actionable"], report["signature"], report["coverage"]["complete"]
+    if type(count) is not int or count < 0 or not isinstance(signature, str) or not signature or type(complete) is not bool:
+        raise ValueError("Invalid Punisher report")
+    if count:
+        _observe(state, "punisher", signature, kind="punisher_findings", title="Punisher нашёл замечания",
+                 message="Требуют проверки: {}.".format(count), action="punisher",
+                 details=dict(signature=signature, actionable_count=count, checked_at=stamp, coverage={"complete": complete}))
+    elif complete:
+        _observe(state, "punisher")
+    state.update(punisher_at=stamp, punisher_complete=complete)
+
+
+def _sanitizer(state, settings):
+    try:
+        provider = importlib.import_module(".sanitizer", __package__)
+    except ModuleNotFoundError as exc:
+        if exc.name != __package__ + ".sanitizer":
+            raise
+        return "absent"
+    result = provider.status(settings)
+    measured = result["last_check"]
+    if measured is None:
+        return "unknown"
+    alert = result["alert"]
+    if alert:
+        reasons = alert["reasons"]
+        if not isinstance(alert["id"], str) or not alert["id"] or not isinstance(reasons, list):
+            raise ValueError("Invalid sanitizer alert")
+        messages = []
+        if "low_disk" in reasons:
+            messages.append("На диске мало свободного места.")
+        if "large_leftovers" in reasons:
+            messages.append("Временные файлы превысили заданный порог.")
+        details = dict(alert_id=alert["id"], reasons=reasons, checked_at=measured["checked_at"],
+                       command=_command(settings, "sanitizer", "status"))
+        for key in ("free_bytes", "known_bytes"):
+            details[key] = measured[key]
+        for key in ("min_free_bytes", "leftover_bytes"):
+            details[key] = result[key]
+        _observe(state, "sanitizer", alert["id"], kind="disk_alert", title="Санитайзер просит проверить диск",
+                 message=" ".join(messages) or "Откройте последний отчёт.", action="sanitizer", details=details)
+    elif not measured.get("partial"):
+        _observe(state, "sanitizer")
+    return "partial" if measured.get("partial") else "ok"
+
+
+def _fresh(key):
+    return dict(version=1, store_key=key, identity=None, active={}, history=[], history_omitted=0,
+                punisher_at=None, punisher_complete=None)
+
+
+def _load(path, key):
+    try:
+        state = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return _fresh(key)
+    except (ValueError, UnicodeError) as exc:
+        raise ArtifactError("invalid_state", "Cannot read notification history") from exc
+    if (not isinstance(state, dict) or state.get("version") != 1 or state.get("store_key") != key
+            or not isinstance(state.get("active"), dict) or not isinstance(state.get("history"), list)
+            or not {"identity", "punisher_at", "punisher_complete"} <= state.keys()):
+        raise ArtifactError("invalid_state", "Unknown or invalid notification history")
+    try:
+        # Keep malformed files intact. Even one malformed active item would
+        # otherwise turn a poll into a destructive rewrite or an HTTP 500.
+        identity = state["identity"]
+        if identity is not None:
+            if (not isinstance(identity["inode"], list) or len(identity["inode"]) != 2
+                    or any(type(n) is not int for n in identity["inode"])
+                    or identity["uuid"] is not None and not isinstance(identity["uuid"], str)):
+                raise ValueError
+        if type(state["history_omitted"]) is not int or state["history_omitted"] < 0:
+            raise ValueError
+        if state["punisher_at"] is not None:
+            if datetime.fromisoformat(state["punisher_at"]).utcoffset() is None:
+                raise ValueError
+        ids = set()
+        for source, card in list(state["active"].items()) + [(None, item) for item in state["history"]]:
+            if (card["source"] not in SOURCE_PRIORITY or source is not None and source != card["source"]
+                    or (source is None) != (card["resolved_at"] is not None)
+                    or not isinstance(card["details"], dict)
+                    or not all(isinstance(card[name], str) for name in (
+                        "id", "kind", "signature", "title", "message", "action", "created_at"))
+                    or card["read_at"] is not None and not isinstance(card["read_at"], str)
+                    or card["id"] in ids):
+                raise ValueError
+            ids.add(card["id"])
+    except (ValueError, KeyError, TypeError) as exc:
+        raise ArtifactError("invalid_state", "Invalid notification occurrence data") from exc
+    return state
+
+
+def _replaced(previous, current):
+    if previous["uuid"] and current["uuid"]:
+        return previous["uuid"] != current["uuid"]
+    return previous["inode"] != current["inode"]
+
+
+def _acknowledge(state, ids, all_active):
+    active = list(state["active"].values())
+    if all_active:
+        selected = active
+    else:
+        selected = [item for item in active + state["history"] if item["id"] in ids]
+        if len(selected) != len(set(ids)):
+            raise ArtifactError("not_found", "Notification occurrence not found")
+    stamp = _now()
+    for item in selected:
+        if item["read_at"] is None:
+            item["read_at"] = stamp
+
+
+def _snapshot(settings, state, api, report, ids, all_active):
+    key = state["store_key"]
+    errors = {}
+    try:
+        storage, identity = _probe(settings, api)
+    except (OSError, sqlite3.Error, MemoryError, ConfigError, ValueError, KeyError) as exc:
+        code = getattr(exc, "code", None) or "io_error"
+        errors["storage"] = str(exc)
+        storage, identity = _storage(api.SCHEMA, "unavailable", code=code, error=str(exc)), None
+
+    if identity and state["identity"] and _replaced(state["identity"], identity):
+        state.update(_fresh(key))
+    if identity:
+        state["identity"] = identity
+    writable = identity is not None
+    if storage["state"] == "unavailable":
+        _observe(state, "storage", storage["code"], kind="storage_error", title="Не удалось проверить базу workspace",
+                 message=storage["error"], action="retry", details=storage.copy())
+    elif identity:
+        _observe(state, "storage")
+    _schema(state, storage, settings)
+    status = dict(schema="ok" if writable else "unknown", sanitizer="unknown", punisher="unknown")
+    if writable and storage["state"] != "update_required":
+        if report is not None:
+            try:
+                _punisher(state, report)
+            except (KeyError, TypeError, ValueError, OverflowError) as exc:
+                errors["punisher"] = str(exc)
+        if state["punisher_at"]:
+            status["punisher"] = "ok" if state["punisher_complete"] else "partial"
+        try:
+            status["sanitizer"] = _sanitizer(state, settings)
+        except (MemoryError, OSError, ValueError, TypeError, KeyError, ImportError) as exc:
+            errors["sanitizer"] = str(exc)
+    if ids is not None or all_active:
+        if not writable:
+            raise ArtifactError(storage.get("code", "not_found"), "Cannot verify the selected workspace database")
+        _acknowledge(state, ids, all_active)
+    # A missing/different database cannot expose the previous store's reports.
+    active = list(state["active"].values())
+    history = state["history"]
+    if not writable:
+        active = [item for item in active if item["source"] == "storage" and errors]
+        history = []
+    elif status["sanitizer"] == "absent":
+        active = [item for item in active if item["source"] != "sanitizer"]
+    return dict(workspace=settings.workspace, store_key=key, storage=storage,
+                active=sorted(active, key=lambda item: SOURCE_PRIORITY[item["source"]]),
+                history=history, history_limit=HISTORY_LIMIT, history_omitted=state["history_omitted"] if writable else 0,
+                unread_count=sum(item["read_at"] is None for item in active),
+                source_errors=errors, source_status=status)
+
+
+def _run(settings, api, report, ids=None, all_active=False, expected_store_key=None):
+    key = store_key(settings)
+    if expected_store_key is not None and expected_store_key != key:
+        raise ArtifactError("store_changed", "The selected notification workspace has changed")
+    path = settings.data_dir / "notifications" / (key + ".json")
+    try:
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with private_files.locked(path, timeout=3):
+            state = _load(path, key)
+            before = json.dumps(state, sort_keys=True)
+            result = _snapshot(settings, state, api, report, ids, all_active)
+            after = json.dumps(state, sort_keys=True)
+            if before != after:
+                private_files.replace(path, after)
+            return result
+    except TimeoutError as exc:
+        raise ArtifactError("busy", "Another process is updating notification history") from exc
+    except OSError as exc:
+        raise ArtifactError("io_error", "Cannot access notification history: " + str(exc)) from exc
+
+
+def list_notifications(settings, *, api, punisher_report=None):
+    return _run(settings, api, punisher_report)
+
+
+def record_punisher(settings, report, *, api):
+    """Record the summary of a completed, workspace-wide check from the map or CLI."""
+    return list_notifications(settings, api=api, punisher_report=report)
+
+
+def mark_read(settings, notification_id=None, *, api, all_active=False, notification_ids=None,
+              expected_store_key=None, punisher_report=None):
+    if sum((notification_id is not None, notification_ids is not None, all_active)) != 1:
+        raise ArtifactError("invalid_request", "Select one notification, a list of IDs, or all active notifications")
+    ids = [notification_id] if notification_id is not None else notification_ids
+    if ids is not None and (not isinstance(ids, (list, tuple)) or not 1 <= len(ids) <= 100
+                            or any(not isinstance(value, str) or not value for value in ids)):
+        raise ArtifactError("invalid_request", "Expected one to 100 notification IDs")
+    return _run(settings, api, punisher_report, ids, all_active, expected_store_key)

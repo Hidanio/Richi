@@ -63,9 +63,11 @@ nav{border-bottom:1px solid var(--line);gap:4px;align-items:stretch}nav button{d
 @media(max-width:460px){#categories{grid-template-columns:repeat(2,minmax(0,1fr));width:100%}#categories button{min-height:36px}}
 @media(forced-colors:active){.choice-option.active,#categories button[aria-pressed=true]{outline:2px solid Highlight;outline-offset:-2px}.choice-option[aria-selected=true]:after,.choice-trigger:after{border-color:ButtonText}}
 </style>
+<link rel="stylesheet" href="/notification-panel.css">
+<script defer src="/notification-panel.js"></script>
 </head>
 <body>
-<header><div class="brand"><span id="brand-logo" aria-hidden="true"></span>Richi</div><a href="/" data-t="map">← Карта знаний</a><div class="actions"><small id="workspace"></small><button type="button" id="lang" aria-label="English">EN</button></div></header>
+<header><div class="brand"><span id="brand-logo" aria-hidden="true"></span>Richi</div><a href="/" data-t="map">← Карта знаний</a><div class="actions"><small id="workspace"></small><span class="notification-entry" data-notification-center></span><button type="button" id="lang" aria-label="English">EN</button></div></header>
 <main>
 <div class="project-bar"><div class="project-identity"><span id="project-symbol" hidden></span><div><small id="project-label"></small><h1 id="heading">Бэклог</h1></div></div><div class="actions"><a id="project-home" class="jump" hidden></a><a id="new-thought" class="jump" hidden></a></div></div>
 <p id="project-intro" class="project-intro" hidden></p>

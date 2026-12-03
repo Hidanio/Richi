@@ -990,6 +990,8 @@ def global_option_rules(path, apply=False):
         rules["--project-path"] = "Rule history belongs to the whole workspace; omit --project-path to clear it."
     elif command == "skill-sources":
         rules["--project-path"] = "Agents are described for this computer, not for a project; omit --project-path."
+    elif command == "notifications":
+        rules["--project-path"] = "Notifications belong to the entire workspace; omit --project-path."
     elif command == "semantic-index":
         rules["--project-path"] = "The semantic index covers the whole workspace; omit --project-path."
     return rules
@@ -1034,6 +1036,19 @@ def run(args, cli=None):
     from richi_launcher.config import resolve_settings
     settings = resolve_settings(db=args.db, config_file=getattr(args, "config", None),
                                 workspace=getattr(args, "workspace", None))
+    if args.command == "notifications":
+        from . import notifications
+        api = sys.modules[__name__]
+        if args.action == "read":
+            return notifications.mark_read(settings, args.id, all_active=args.all_active, api=api)
+        if args.check_punisher:
+            from . import punisher
+            with database_guard(settings.database) as database:
+                with closing(connect_workspace(database, readonly=True)) as conn, transaction(conn, write=False):
+                    backend(conn)
+                    report = punisher.map_report(conn, api)
+                return notifications.list_notifications(settings, punisher_report=report, api=api)
+        return notifications.list_notifications(settings, api=api)
     from . import artifact_workspace
 
     if args.command == "artifact":

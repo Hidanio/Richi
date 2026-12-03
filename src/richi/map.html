@@ -284,12 +284,15 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
 .composition-row:before{content:"";width:7px;height:7px;border-radius:2px;background:var(--category-color)}.composition-row:after{content:"";grid-column:4;width:5px;height:5px;border:solid var(--muted);border-width:1.5px 1.5px 0 0;transform:rotate(45deg)}.composition-row .project-count{grid-column:3;font-size:13px;font-variant-numeric:tabular-nums}
 .composition-row:hover,.panel-work-item:hover{background:var(--accent-soft)}.panel-work-item:hover{border-color:var(--project)}.project-section a:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 </style>
+<link rel="stylesheet" href="/notification-panel.css">
+<script defer src="/notification-panel.js"></script>
 </head>
 <body>
 <header>
   <div class="brand"><div class="brand-mark" aria-hidden="true"><svg width="25" height="25" viewBox="0 0 25 25" fill="none"><path d="M6 6L19 9L10 20L6 6M6 6L10 20" stroke="currentColor" stroke-width="1.4"/><circle cx="6" cy="6" r="3.5" fill="currentColor"/><circle cx="19" cy="9" r="3" fill="currentColor"/><circle cx="10" cy="20" r="3" fill="currentColor"/></svg></div><div><h1>Карта знаний</h1><p class="subtitle">Проекты, решения и связи с источниками</p><p class="subtitle" id="workspace-name" aria-live="polite">Workspace: …</p></div></div>
   <div class="header-actions">
     <div class="timestamp" id="updated-at">Данные ещё не загружены</div>
+    <span class="notification-entry" data-notification-center></span>
     <button type="button" id="refresh">↻ Обновить</button>
     <a class="settings-link" href="/tracker">Бэклог</a>
     <a class="settings-link" href="/board">Доска</a>
@@ -1351,6 +1354,9 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
   function acknowledgeVisibleReport(){
     if(audit&&!document.hidden&&inPunisher()){
       rememberPunisher();
+      if(audit.report)globalThis.dispatchEvent?.(new CustomEvent('richi-punisher-viewed',{detail:{
+        workspace:audit.workspace,signature:audit.report.signature,checkedAt:audit.report.checked_at
+      }}));
       if(audit.error)audit.errorSeen=true;
     }
   }
@@ -1358,12 +1364,14 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
     const report=audit?.report;
     const seen=audit?.seen;
     const unread=report?.actionable>0&&report.signature!==seen?.signature&&!(seen?.at>report.checked_at);
-    const show=audit?.enabled&&!inPunisher()&&(unread||(audit.error&&!audit.errorSeen));
+    const covered=report?.signature&&document.documentElement?.getAttribute('data-notification-punisher')===report.signature&&report.coverage?.complete!==false;
+    const show=audit?.enabled&&!inPunisher()&&((unread&&!covered)||(audit.error&&!audit.errorSeen));
     $('punisher-notice').hidden=!show;
     if(show){
       const message=unread?'Punisher · требуют разбора: '+report.actionable:'Punisher';
       const previous=report?' Последняя проверка: '+new Date(report.checked_at).toLocaleString('ru-RU')+'.':'';
-      $('punisher-notice-text').textContent=audit.error?message+'. Проверка недоступна.'+previous:message;
+      $('punisher-notice-text').textContent=audit.notificationError?message+'. '+audit.notificationError+previous:
+        audit.error?message+'. Проверка недоступна.'+previous:message;
     }
   }
   function reconnectPunisher(){
@@ -1419,9 +1427,15 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
       if(current!==audit)return;
       if(data.database!==current.database||data.workspace!==current.workspace)return reconnectPunisher();
       // The server can restart on the same store between checks and lose its cache.
+      const freshReport=data.report&&current.report?.checked_at!==data.report.checked_at;
       if(data.report)current.report=data.report;
+      current.notificationError=data.notification_error||'';
+      if(freshReport)globalThis.dispatchEvent?.(new CustomEvent('richi-notifications-source-update'));
       if(data.error)current.error='Последняя попытка проверки не удалась. Можно повторить проверку.';
-      else if(data.report){current.error='';current.errorSeen=false;}
+      else if(current.notificationError){
+        if(current.error!==current.notificationError)current.errorSeen=false;
+        current.error=current.notificationError;
+      }else if(data.report){current.error='';current.errorSeen=false;}
       const due=Date.now()+data.check_after_seconds*1000;
       current.retryAt=data.error?due:0;
       current.serverNext=data.report&&!data.error&&interval===current.interval?due:0;
@@ -2749,6 +2763,9 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
   for(const mode of viewModes){const tab=$(mode+'-tab');tab.addEventListener('click',()=>setMode(mode));tab.addEventListener('keydown',event=>{
     if(!['ArrowLeft','ArrowRight','Home','End'].includes(event.key))return;event.preventDefault();const index=viewModes.indexOf(mode),next=event.key==='Home'?0:event.key==='End'?viewModes.length-1:(index+(event.key==='ArrowLeft'?-1:1)+viewModes.length)%viewModes.length;setMode(viewModes[next]);$(viewModes[next]+'-tab').focus();
   });}
+  window.addEventListener('richi-notifications-updated',()=>{
+    updatePunisherNotice();acknowledgeVisibleReport();
+  });
   window.addEventListener('popstate',applyToolsLocation);
   window.addEventListener('hashchange',applyToolsLocation);
   window.addEventListener('hashchange',redeemRuleTicket);
