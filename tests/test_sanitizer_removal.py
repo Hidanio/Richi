@@ -1,4 +1,5 @@
 """A saved finding only authorizes the exact directory the user confirmed."""
+from datetime import datetime, timezone
 import os
 from pathlib import Path
 import tempfile
@@ -99,7 +100,24 @@ class RemovalTests(unittest.TestCase):
         for path in (target / ".git", target, admin / "HEAD"):
             os.utime(path, (old, old))
         info = target.stat()
-        self.record(kind="worktree", path=str(target), directory_id=[info.st_dev, info.st_ino])
+        stamp = datetime.fromtimestamp(old, timezone.utc).isoformat()
+
+        def record_worktree(verdict, modified):
+            self.record(kind="worktree", path=str(target), directory_id=[info.st_dev, info.st_ino],
+                        recommendation=verdict, last_modified=modified)
+
+        for verdict, modified in (("keep", stamp), ("review", datetime.now(timezone.utc).isoformat())):
+            record_worktree(verdict, modified)
+            self.assertFalse(sanitizer.status(self.settings)["disk_scan"]["items"][0].get("can_delete"))
+        record_worktree("review", stamp)
+        self.assertTrue(sanitizer.status(self.settings)["disk_scan"]["items"][0]["can_delete"])
+        output = target / "untracked.txt"
+        output.write_text("unpublished")
+        with self.assertRaises(MemoryError):
+            sanitizer.removal(self.settings, str(target), "one")
+        self.assertTrue(output.exists())
+        output.unlink()
+        os.utime(target, (old, old))
         proposal = sanitizer.removal(self.settings, str(target), "one")
         self.assertIsNone(cleanup_claims.register(target, "a" * 32))
         with self.assertRaises(MemoryError):

@@ -1,5 +1,6 @@
 """Remove one confirmed finding using the same inventories as experiment cleanup."""
 from contextlib import nullcontext
+from datetime import datetime
 import os
 from pathlib import Path
 import time
@@ -19,7 +20,17 @@ def profile_caches():
 
 
 def eligible(row, caches):
-    if row.get("recommendation") != "candidate" or not row.get("size_complete") or not row.get("directory_id"):
+    if not row.get("size_complete") or not row.get("directory_id"):
+        return False
+    if row.get("recommendation") == "review" and row.get("kind") == "worktree":
+        # A disk-wide scan may run out of time for Git. The removal path checks
+        # this one checkout under its registration lock before accepting it.
+        try:
+            modified = datetime.fromisoformat(row["last_modified"].replace("Z", "+00:00"))
+        except (KeyError, AttributeError, ValueError):
+            return False
+        return modified.tzinfo is not None and modified.timestamp() <= time.time() - 7 * discovery.DAY
+    if row.get("recommendation") != "candidate":
         return False
     if row["kind"] == "worktree":
         return True
