@@ -255,9 +255,14 @@ DETAILS = {
     "artifact suggest": dict(examples=(("", "richi artifact suggest metr --project service-example --task task:compare"),), guide="ARTIFACTS.md"),
     "artifact tag": dict(examples=(("", "richi artifact tag demo --project service-example --add latency --expected-updated-at 2026-01-02T03:04:05Z"),), guide="ARTIFACTS.md"),
     "artifact show": dict(examples=(("", "richi artifact show richi://artifact/a22c0000-0000-4000-8000-000000000001/demo/versions/47b83ce9-b808-4b31-adce-a88e299da2e2 --section files"),), guide="ARTIFACTS.md"),
+    "artifact diff": dict(about="Compares the published manifests and outgoing uses in the given order. "
+                                "Follow next_after with --after to read the remaining changes.",
+                          examples=(("", "richi artifact diff richi://artifact/a22c0000-0000-4000-8000-000000000001/demo/versions/47b83ce9-b808-4b31-adce-a88e299da2e2 richi://artifact/a22c0000-0000-4000-8000-000000000001/demo/versions/586022ee-aa64-4370-8544-d5bb292fb661 --project service-example"),),
+                          guide="ARTIFACTS.md", see=("artifact show", "artifact cat")),
     "artifact cat": dict(examples=(("", "richi artifact cat richi://artifact/a22c0000-0000-4000-8000-000000000001/demo/versions/47b83ce9-b808-4b31-adce-a88e299da2e2/report.md"),), guide="ARTIFACTS.md"),
     "artifact verify": dict(examples=(("", "richi artifact verify richi://artifact/a22c0000-0000-4000-8000-000000000001/demo/versions/47b83ce9-b808-4b31-adce-a88e299da2e2"),), guide="ARTIFACTS.md"),
     "artifact export": dict(examples=(("", "richi artifact export richi://artifact/a22c0000-0000-4000-8000-000000000001/demo/versions/47b83ce9-b808-4b31-adce-a88e299da2e2/report.md ./report-copy.md"),), guide="ARTIFACTS.md"),
+    "artifact repack": dict(examples=(("", "richi artifact repack"),), guide="ARTIFACTS.md"),
     "artifact backup": dict(examples=(("", "richi artifact backup --output ./richi-bundle"),), guide="ARTIFACTS.md"),
     "artifact restore": dict(examples=(("", "richi artifact restore ./richi-bundle"),), guide="ARTIFACTS.md"),
     "init": dict(about="""

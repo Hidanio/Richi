@@ -6,10 +6,11 @@ from itertools import islice
 import json
 import os
 from pathlib import Path
+import re
 import sqlite3
 
 from . import artifact_objects as objects, artifact_workspace as workspace, artifacts, output
-from .errors import ArtifactError, require_json1, store_busy
+from .errors import ArtifactCodecUnavailable, ArtifactError, require_json1, store_busy
 from .artifact_paths import intersects_managed
 from .artifact_format import destination_receipt
 from . import compact
@@ -24,9 +25,11 @@ ACTIONS = {
     "suggest": "Find catalog titles, file names and tags by word prefix",
     "tag": "Add or remove tags on an artifact card",
     "show": "Read a manifest, history or exact file dependencies",
+    "diff": "Compare files and outgoing uses between two exact versions of one artifact",
     "cat": "Verify the whole file and show a bounded UTF-8 preview",
     "export": "Write a verified file or tree to a new local path",
     "verify": "Check the bytes and inventory of the selected scope",
+    "repack": "Verify and compress existing reachable workspace objects, or expand them for older readers",
     "backup": "Save a consistent workspace database and its reachable objects",
     "restore": "Restore a complete verified bundle to its registered workspace",
 }
@@ -58,7 +61,7 @@ def add_commands(commands, limit, bounded):
     put.add_argument("--commit", help="Full commit ID of the measured code")
     p["receipt"].add_argument("key", help="Publication request ID")
     p["link"].add_argument("target", help="Artifact ID for project membership or version URI for a task")
-    for name in ("put", "link", "unlink", "reinstate", "list", "suggest", "tag", "show"):
+    for name in ("put", "link", "unlink", "reinstate", "list", "suggest", "tag", "show", "diff"):
         p[name].add_argument("--project", required=name == "link", help="Workspace project ID")
     for name in ("put", "link", "list", "suggest"):
         p[name].add_argument("--task", help="Task entry ID")
@@ -89,17 +92,20 @@ def add_commands(commands, limit, bounded):
                           help="Card updated_at from artifact list or entity get")
     for name in ("show", "export", "cat"):
         p[name].add_argument("uri", help="Exact workspace version or file URI")
+    p["diff"].add_argument("before", metavar="BEFORE_URI", help="Exact version URI to compare from")
+    p["diff"].add_argument("after_version", metavar="AFTER_URI", help="Exact version URI to compare to")
     p["verify"].add_argument("uri", nargs="?", help="Optional exact version or file URI")
+    p["repack"].add_argument("--raw", action="store_true", help="Expand all digest-addressed objects, including orphans")
     p["show"].add_argument(
         "--section",
         metavar="SECTION",
         choices=["files", "versions", "tasks", "task-history", "outgoing", "incoming"],
         help="Version sections: files, versions, tasks, task-history. File sections: outgoing, incoming",
     )
-    for name in ("list", "show"):
+    for name in ("list", "show", "diff"):
         p[name].add_argument("--after", help="Opaque continuation from the previous matching page")
         p[name].add_argument("--limit", type=limit, default=50, help="Maximum rows per page (1-200)")
-    for name in ("list", "suggest", "tag", "show", "put", "cat", "verify", "receipt", "export", "backup"):
+    for name in ("list", "suggest", "tag", "show", "diff", "put", "cat", "verify", "receipt", "export", "backup"):
         p[name].add_argument(
             "--max-chars",
             type=compact.max_chars,
@@ -266,11 +272,37 @@ def inventory_entries(directory):
                 yield entries
 
 
+def raw_repack_objects(db, root):
+    yield from workspace_objects(db)
+    base = root / "blobs" / "sha256"
+    with inventory_entries(base) as shards:
+        for shard in shards:
+            if not re.fullmatch(r"[a-f0-9]{2}", shard.name):
+                continue
+            # Finish scanning this directory before replacing any entries in it.
+            orphans = []
+            with inventory_entries(base / shard.name) as entries:
+                names = (file.name for file in entries
+                         if file.name.startswith(shard.name) and re.fullmatch(r"[a-f0-9]{64}", file.name))
+                while batch := list(islice(names, 256)):
+                    values = ",".join(["(?)"] * len(batch))
+                    rows = db.execute(f"""WITH names(sha) AS (VALUES {values})
+                        SELECT sha FROM names WHERE NOT EXISTS (
+                          SELECT 1 FROM artifact_files WHERE sha256=names.sha)""", batch)
+                    orphans.extend(row[0] for row in rows)
+            for sha in orphans:
+                yield sha, None
+
+
 def verify(catalog, args, rows, version=None):
     db = catalog.conn
     summary = dict(
         status="ok",
         checked=0,
+        unique_bytes=0,
+        stored_bytes=0,
+        compressed_objects=0,
+        codec_unavailable=0,
         missing=0,
         corrupt=0,
         orphan_count=0 if version is None else None,
@@ -300,10 +332,16 @@ def verify(catalog, args, rows, version=None):
     def check_reachable():
         for sha, size in rows:
             try:
-                objects.verified(objects.blob_path(catalog.root, sha), sha, size)
+                stored = objects.verified(objects.blob_path(catalog.root, sha), sha, size)
                 summary["checked"] += 1
+                summary["unique_bytes"] += size
+                summary["stored_bytes"] += stored
+                summary["compressed_objects"] += int(stored < size)
             except FileNotFoundError:
                 report("missing", sha)
+            except ArtifactCodecUnavailable:
+                summary["complete"] = False
+                report("codec_unavailable", sha)
             except ArtifactError:
                 report("corrupt", sha)
             except OSError as exc:
@@ -345,6 +383,9 @@ def verify(catalog, args, rows, version=None):
     message = "Verification found unreadable or damaged objects"
     if summary["missing"] or summary["corrupt"]:
         code = "integrity_error"
+    elif summary["codec_unavailable"]:
+        code = "codec_unavailable"
+        message = ArtifactCodecUnavailable.message
     elif summary["io_errors"]:
         code = "io_error"
         message = "Could not finish reading the workspace during verification"
@@ -372,7 +413,7 @@ def verify(catalog, args, rows, version=None):
 def scoped_catalog(conn, record, args, api):
     project = None
     requested = getattr(args, "project", None)
-    scoped_action = args.action in ("show", "unlink", "reinstate")
+    scoped_action = args.action in ("show", "diff", "unlink", "reinstate")
     if requested is not None and (args.project_path or scoped_action):
         api.identifier(requested, "project")
     if args.project_path:
@@ -386,7 +427,7 @@ def scoped_catalog(conn, record, args, api):
 
 def run(settings, args, api):
     if args.project_path and (
-        args.action in ("backup", "restore") or args.action == "verify" and args.uri is None
+        args.action in ("backup", "restore", "repack") or args.action == "verify" and args.uri is None
     ):
         raise ArtifactError("project_mismatch", "This operation requires the whole workspace")
     if args.action == "restore":
@@ -402,7 +443,8 @@ def run(settings, args, api):
     try:
         with closing(api.connect(settings.database, readonly=not writing)) as conn:
             schema = conn.execute("PRAGMA user_version").fetchone()[0]
-            legacy_read = schema == 6 and not writing and getattr(args, "section", None) != "task-history"
+            legacy_read = (schema == 6 and not writing and args.action != "repack"
+                           and getattr(args, "section", None) != "task-history")
             if schema != api.SCHEMA and not legacy_read:
                 raise ArtifactError("migration_required", "Run explicit richi migrate for artifact storage")
             record = workspace.registration(settings, conn)
@@ -419,6 +461,13 @@ def run(settings, args, api):
             if args.action == "verify" and args.uri is None:
                 with workspace.operation_lock(settings, inventory=True, exclusive=True):
                     return verify(scoped_catalog(conn, record, args, api), args, workspace_objects(conn))
+            if args.action == "repack":
+                if not args.raw and objects.bz2 is None:
+                    raise ArtifactCodecUnavailable()
+                with workspace.operation_lock(settings, inventory=True, exclusive=True):
+                    root = workspace.store_root(record)
+                    rows = raw_repack_objects(conn, root) if args.raw else workspace_objects(conn)
+                    return objects.repack(root, Path(record["data_dir"]), rows, raw=args.raw)
             if args.action in ("cat", "export", "verify"):
                 # Capture visibility and the immutable manifest together, then release the
                 # WAL snapshot before reading or syncing potentially large files.
@@ -454,6 +503,10 @@ def run(settings, args, api):
                     return artifact_tags.update(catalog, args)
                 if args.action == "show":
                     return catalog.show(args)
+                if args.action == "diff":
+                    from . import artifact_diff
+
+                    return artifact_diff.compare(catalog, args)
                 if args.action == "link":
                     return catalog.link(args)
                 if args.action in ("unlink", "reinstate"):

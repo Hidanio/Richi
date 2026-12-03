@@ -101,7 +101,9 @@ class Catalog:
         return version, file
 
     def visible(self, entity):
-        return not self.project or self.project in projects(self.conn, entity)
+        return not self.project or self.conn.execute(
+            "SELECT 1 FROM artifact_projects WHERE entity_id=? AND project_id=?", (entity, self.project)
+        ).fetchone() is not None
 
     def publication(self, key):
         return self.conn.execute(
@@ -327,13 +329,16 @@ class Catalog:
             sql += " AND EXISTS(SELECT 1 FROM artifact_projects p WHERE p.entity_id=l.src_id AND p.project_id=?)"
             params += (self.project,)
         for row in self.conn.execute(sql + " ORDER BY " + far_key, params):
-            field = "source_uri" if direction == "incoming" else "target_uri"
-            link = {"relation": "uses", field: self.uri(row, row["path"])}
-            if direction == "incoming" or self.visible(row["entity_id"]):
-                link["sha256"] = row["sha256"]
-            else:
-                link["external_project"] = True
-            yield row["file_id"], link
+            yield row["file_id"], self.relation_descriptor(row, direction)
+
+    def relation_descriptor(self, row, direction):
+        field = "source_uri" if direction == "incoming" else "target_uri"
+        link = {"relation": "uses", field: self.uri(row, row["path"])}
+        if direction == "incoming" or self.visible(row["entity_id"]):
+            link["sha256"] = row["sha256"]
+        else:
+            link["external_project"] = True
+        return link
 
     def listing(self, args):
         filters = artifact_catalog.filters_for(args, self.project or args.project)

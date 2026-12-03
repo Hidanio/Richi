@@ -25,6 +25,7 @@ In `files.areas`, the paths for backups, Git snapshots, evaluations and runtime 
 start beside SQLite. For a registered artifact store, `artifact_objects` counts the
 files under `<data_dir>/artifacts/stores/<uuid>/blobs/sha256/` using the registered
 data directory and store UUID.
+For artifacts, compare `artifact_objects.logical_bytes` (all references), `artifact_objects.unique_bytes` (unique original bytes) and `files.areas.artifact_objects.bytes` (stored lengths, including orphans). Use `richi artifact verify` for verified reachable sizes.
 
 `optimize` defaults to a read-only plan. Explicit `--apply` rejects
 `--project-path`, creates a verified SQLite backup, then performs supported

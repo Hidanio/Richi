@@ -27,6 +27,7 @@ eval-файлы нельзя смешивать с текущими знания
 runtime-файлам отсчитываются от каталога SQLite. Для зарегистрированного хранилища
 артефактов `artifact_objects` учитывает файлы в `<data_dir>/artifacts/stores/<uuid>/blobs/sha256/`.
 Richi берёт каталог данных и UUID из регистрации workspace.
+Для артефактов сравните `artifact_objects.logical_bytes` (все ссылки), `artifact_objects.unique_bytes` (уникальные исходные байты) и `files.areas.artifact_objects.bytes` (размер файлов после сжатия, включая недостижимые объекты). Проверенные размеры достижимых объектов показывает `richi artifact verify`.
 
 `optimize` по умолчанию возвращает план без записи. Явный `--apply` отклоняет
 `--project-path`, создаёт проверенный SQLite backup, затем выполняет поддерживаемое

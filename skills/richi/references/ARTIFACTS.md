@@ -15,6 +15,7 @@ richi artifact list --project service-example --task task:compare --tag latency
 richi artifact suggest metr --project service-example --task task:compare
 richi artifact tag demo --project service-example --add latency --expected-updated-at 2026-01-02T03:04:05Z
 richi artifact show richi://artifact/a22c0000-0000-4000-8000-000000000001/demo/versions/47b83ce9-b808-4b31-adce-a88e299da2e2 --section files
+richi artifact diff richi://artifact/a22c0000-0000-4000-8000-000000000001/demo/versions/47b83ce9-b808-4b31-adce-a88e299da2e2 richi://artifact/a22c0000-0000-4000-8000-000000000001/demo/versions/586022ee-aa64-4370-8544-d5bb292fb661 --project service-example
 richi artifact cat richi://artifact/a22c0000-0000-4000-8000-000000000001/demo/versions/47b83ce9-b808-4b31-adce-a88e299da2e2/report.md
 richi artifact export richi://artifact/a22c0000-0000-4000-8000-000000000001/demo/versions/47b83ce9-b808-4b31-adce-a88e299da2e2/report.md ./report-copy.md
 richi artifact verify richi://artifact/a22c0000-0000-4000-8000-000000000001/demo/versions/47b83ce9-b808-4b31-adce-a88e299da2e2
@@ -31,6 +32,12 @@ On Linux, choose a new destination name that is distinct from Richi's managed pa
 A directory publication reads files in sequence. Finish writing the report, benchmark JSON and other files for one run before calling `artifact put`. Keep that directory stable until the command returns.
 
 Publishing files and restoring SQLite require an atomic operation that refuses an existing destination. Richi uses a hard link where possible and can use exclusive rename on local volumes that support it. If the volume supports neither, choose another destination. After an interrupted restore, use the attempt UUID to resume or, before SQLite is installed, to cancel.
+
+## Compare two published versions
+
+Pass the earlier and later version URIs of one card to `artifact diff`. The `files` array lists added, removed and changed paths with their SHA-256 and size in bytes on each available side. A rename appears as a removal and an addition. The `uses` array lists added and removed dependencies by source path and exact target file URI. A report can have an empty `files` array and two `uses` changes when it cites a new benchmark version. If both targets are visible in your project, open their URIs with `artifact cat` to compare the measured values. To inspect corrections to a task's use of the version, open the `task-history` section of `artifact show`.
+
+The comparison reads published metadata. Pass `--project PROJECT` or a checked `--project-path` to use the same visibility as `artifact show`. An outgoing target outside that project carries its URI and `external_project: true`. Files come first, then dependencies. Both arrays share `--limit` and `--max-chars`. While `has_more` is true, pass `next_after` to `--after` with the same ordered version pair and project scope.
 
 ## Browse the catalog
 
@@ -61,6 +68,23 @@ richi artifact reinstate richi://artifact/a22c0000-0000-4000-8000-000000000001/d
 After withdrawal the task catalog, its suggestions and the graph reflect the remaining active roles. The report still opens the exact JSON it cited. A producing task, another version or the same task in a second project keeps its own association. Read `task-history` in the selected project for the initial link, subsequent revisions, reasons and times. Use its own `next_after` value to continue.
 
 If the response was lost, retry the same command with its original generation, revision and reason. When the latest event is that correction, Richi returns its original receipt, including after a restore that retained the event. Before making a new correction after restore, read `show --section task-history` and use the generation from that response and the latest revision for the task. On `revision_conflict`, review the intervening history before deciding whether to proceed. An ordinary `link` to a withdrawn use returns `link_revoked`. Use `reinstate` to record why the task should use the version again.
+
+## Object compression
+
+A file URI, SHA-256 digest and manifest size always describe the original file. Each distinct file is stored once per workspace across paths and versions. On publication or fresh restore, Richi tries bzip2 level 9 on objects of at least 1 KiB within the publication size limit. It keeps one compressed stream only if it saves at least 64 bytes and 2% of the original size. Other objects remain raw. Every stored object can be read independently. Preview, export and verification check the original digest and length.
+
+On a Python installation without the optional `bz2` module, catalog reads and raw objects remain available. Richi writes new objects in raw form and can restore a clean workspace from a format 1 bundle. If an operation needs compression or encounters an existing compressed object, retry with a Python installation that includes `bz2`. The error code is `codec_unavailable`. Verification counts the objects it could not decode and returns `complete: false`.
+
+Existing objects keep their representation until explicit maintenance. Run the following in the workspace to compress existing reachable files. To switch to a runtime that only reads raw objects, stop new publications and run the second command with the newer runtime before switching. Each command verifies the reachable objects and reports stored lengths before and after. An interruption can leave a mix of raw and compressed objects; rerun the same command to finish. Reserve temporary space for the largest object being processed, particularly when expanding to raw.
+
+```sh
+richi artifact repack
+richi artifact repack --raw
+```
+
+An interrupted publication can leave an object on disk before its catalog entry commits. The raw option also verifies these objects and expands compressed ones so an older writer can reuse them. The totals include them, and `orphans_checked` and `orphans_rewritten` give their counts. A damaged object stops the operation and keeps its original bytes.
+
+A full `artifact backup` contains the verified original bytes, so compatible readers of that bundle format can restore it independently of the live codec. Git evidence snapshots always contain original bytes. In `artifact verify`, `unique_bytes` sums original lengths once per checked digest, `stored_bytes` sums their actual file lengths and `compressed_objects` counts those stored compressed. Filesystem allocation and SQLite are separate.
 
 ## Recovery
 

@@ -11,17 +11,24 @@ from pathlib import Path
 import re
 import stat
 import sys
+import tempfile
 import unicodedata
 import uuid
 from urllib.parse import quote, unquote_to_bytes
 
-from .errors import ArtifactError
+try:
+    import bz2
+except ImportError:
+    bz2 = None
+
+from .errors import ArtifactCodecUnavailable, ArtifactError
 from .artifact_format import valid_uuid
 
 BUFFER = 1 << 20
 MAX_FILE = 256 << 20
 MAX_TOTAL = 1 << 30
 MAX_FILES = 10000
+MIN_COMPRESS_BYTES = 1024
 MIME = {
     "json": "application/json",
     "md": "text/markdown",
@@ -230,19 +237,83 @@ def regular(path):
             os.close(fd)
 
 
+def storage_candidate(path, size, *, directory=None):
+    """Choose one representation in a private staging directory before atomic installation."""
+    if bz2 is None or not MIN_COMPRESS_BYTES <= size <= MAX_FILE:
+        return path
+    limit = size - max(64, (size + 49) // 50)
+    candidate = (directory or path.parent) / (path.name + ".bz2")
+    encoder = bz2.BZ2Compressor(9)
+    with regular(path) as source, candidate.open("xb") as out:
+        os.fchmod(out.fileno(), 0o600)
+        for block in iter(lambda: source.read(BUFFER), b""):
+            out.write(encoder.compress(block))
+            if out.tell() > limit:
+                break
+        else:
+            out.write(encoder.flush())
+            if out.tell() <= limit:
+                out.flush()
+                os.fsync(out.fileno())
+                return candidate
+    candidate.unlink()
+    return path
+
+
+def _decoded_blocks(stream, size, sha):
+    if bz2 is None:
+        if not re.fullmatch(b"BZh[1-9]", stream.read(4)):
+            raise ArtifactError("integrity_error", "Invalid compressed object: " + sha)
+        raise ArtifactCodecUnavailable()
+    decoder = bz2.BZ2Decompressor()
+    remaining = size
+    while not decoder.eof:
+        data = b""
+        if decoder.needs_input:
+            data = stream.read(BUFFER)
+            if not data:
+                raise ArtifactError("integrity_error", "Incomplete compressed object: " + sha)
+        try:
+            block = decoder.decompress(data, max_length=min(BUFFER, remaining + 1))
+        except (OSError, EOFError) as exc:
+            raise ArtifactError("integrity_error", "Invalid compressed object: " + sha) from exc
+        remaining -= len(block)
+        if remaining < 0:
+            raise ArtifactError("integrity_error", "Compressed object exceeds its recorded size: " + sha)
+        yield block
+    if decoder.unused_data or stream.read(1):
+        raise ArtifactError("integrity_error", "Unexpected bytes after compressed object: " + sha)
+
+
+def verified_raw(path, sha, size, *, sink=None, preview=None):
+    """Bundle payloads and Git snapshots always contain logical bytes."""
+    return _verified(path, sha, size, sink, preview, allow_compression=False)
+
+
 def verified(path, sha, size, *, sink=None, preview=None):
+    """Return a verified preview, or the stored length from the same open file."""
+    return _verified(path, sha, size, sink, preview, allow_compression=True)
+
+
+def _verified(path, sha, size, sink, preview, *, allow_compression):
     digest = hashlib.sha256()
     count = 0
     prefix = bytearray()
     decoder = codecs.getincrementaldecoder("utf-8")() if preview is not None else None
     binary = False
     with regular(path) as stream:
-        while True:
-            block = stream.read(BUFFER)
-            if not block:
-                break
+        stored = os.fstat(stream.fileno()).st_size
+        if stored == size:
+            blocks = iter(lambda: stream.read(BUFFER), b"")
+        elif allow_compression and stored < size <= MAX_FILE:
+            blocks = _decoded_blocks(stream, size, sha)
+        else:
+            raise ArtifactError("integrity_error", "Object has an unexpected stored length: " + sha)
+        for block in blocks:
             digest.update(block)
             count += len(block)
+            if count > size:
+                raise ArtifactError("integrity_error", "Object exceeds its recorded size: " + sha)
             if sink is not None:
                 sink.write(block)
             if decoder is not None and not binary:
@@ -261,6 +332,76 @@ def verified(path, sha, size, *, sink=None, preview=None):
         raise ArtifactError("integrity_error", "Object does not match its recorded bytes: " + sha)
     if preview is not None:
         return None if binary else bytes(prefix).decode("utf-8", errors="ignore")
+    return stored
+
+
+def _raw_candidate(target, sha, size, directory):
+    """Return a raw candidate, stored length and logical length. Orphans have no recorded size."""
+    with regular(target) as source:
+        stored = os.fstat(source.fileno()).st_size
+        if size is None or size == stored:
+            digest = hashlib.sha256()
+            for block in iter(lambda: source.read(BUFFER), b""):
+                digest.update(block)
+            if digest.hexdigest() == sha and source.tell() == stored:
+                return target, stored, stored
+            if size is not None:
+                raise ArtifactError("integrity_error", "Object does not match its recorded bytes: " + sha)
+            # A user can publish an actual bzip2 file. Only decode after the raw digest fails.
+            source.seek(0)
+        limit = MAX_FILE if size is None else size
+        if not stored < limit <= MAX_FILE:
+            raise ArtifactError("integrity_error", "Object has an unexpected stored length: " + sha)
+        candidate = directory / sha
+        with candidate.open("xb") as out:
+            os.fchmod(out.fileno(), 0o600)
+            for block in _decoded_blocks(source, limit, sha):
+                out.write(block)
+            logical = out.tell()
+            if logical <= stored or (size is not None and logical != size):
+                raise ArtifactError("integrity_error", "Invalid logical object length: " + sha)
+            out.flush()
+            os.fsync(out.fileno())
+        return candidate, stored, logical
+
+
+def repack(root, data_dir, rows, *, raw):
+    """Rewrite one verified object at a time under the inventory lock."""
+    tmp = root / "tmp"
+    with directory_fd(tmp, create=True, creation_base=data_dir):
+        pass
+    result = dict(status="ok", checked=0, rewritten=0, before_bytes=0, after_bytes=0,
+                  orphans_checked=0, orphans_rewritten=0)
+    with tempfile.TemporaryDirectory(dir=tmp) as staging:
+        directory = Path(staging)
+        with directory_fd(directory) as staged:
+            for sha, size in rows:
+                target = blob_path(root, sha)
+                try:
+                    if raw:
+                        candidate, before, logical = _raw_candidate(target, sha, size, directory)
+                    else:
+                        before = verified(target, sha, size)
+                        logical = size
+                        candidate = storage_candidate(target, size, directory=directory) if before == size else target
+                except FileNotFoundError as exc:
+                    raise ArtifactError("integrity_error", "Missing object: " + sha) from exc
+                after = before
+                with directory_fd(target.parent) as parent:
+                    if candidate != target:
+                        after = verified(candidate, sha, logical)
+                        os.replace(candidate.name, sha, src_dir_fd=staged, dst_dir_fd=parent)
+                        result["rewritten"] += 1
+                        if size is None:
+                            result["orphans_rewritten"] += 1
+                    # A retry can see a replacement whose directory sync failed.
+                    os.fsync(parent)
+                result["checked"] += 1
+                if size is None:
+                    result["orphans_checked"] += 1
+                result["before_bytes"] += before
+                result["after_bytes"] += after
+    return result
 
 
 @dataclass(frozen=True)
@@ -389,9 +530,13 @@ class Staging:
                 target = blob_path(root, sha)
                 with directory_fd(target.parent, create=True) as parent:
                     try:
-                        install_new_file(staged, file.temporary_path.name, parent, sha)
-                    except FileExistsError:
                         verified(target, sha, file.size)
+                    except FileNotFoundError:
+                        candidate = storage_candidate(file.temporary_path, file.size)
+                        try:
+                            install_new_file(staged, candidate.name, parent, sha)
+                        except FileExistsError:
+                            verified(target, sha, file.size)
                 parents.add(target.parent)
                 installed.add(sha)
         sync_object_directories(self.data_dir, parents)

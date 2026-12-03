@@ -273,6 +273,12 @@ See the [2026-10-23 measured results](../docs/RETRIEVAL_STORAGE_EVAL.md), includ
 the deliberately incomplete graph view and the absence of disk shrink after
 index maintenance.
 
+## Artifact compression
+
+Run `python3 evals/benchmark_artifact_compression.py` to compare lossless codecs on twelve synthetic report revisions with shared JSON, logs, images, archives and small files. The JSON reports original bytes, bytes after SHA-256 deduplication, stored lengths for each candidate and allocated file blocks on the local filesystem. Each compressed object is decoded and compared byte for byte. Timings cover in-memory codec work.
+
+On the reference macOS run, 372 file references occupied 7,227,025 logical bytes. There were 42 distinct objects totaling 1,539,310 bytes. The adaptive bzip2-9 policy stored 546,119 bytes, compared with 620,831 for zlib-6 and 556,031 for XZ-6. The installed CLI gave the same 546,119 bytes after publishing all twelve revisions. These numbers exclude SQLite, directories and full backup bundles. Compression ratios depend on the files and the changes between versions.
+
 ## Other experiments
 
 | Measurement | Runner | Protocol and recorded results |
