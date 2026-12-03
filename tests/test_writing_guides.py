@@ -1,10 +1,12 @@
 """Check the comment action and its runnable examples in the installed EN/RU guides."""
 import ast
 from contextlib import closing
+from io import StringIO
 from itertools import takewhile
 from pathlib import Path
 import re
 import sqlite3
+import tokenize
 import unittest
 from urllib.parse import unquote, urlsplit
 
@@ -195,7 +197,11 @@ class WritingGuideTests(unittest.TestCase):
                     query = queries[0]
                     parameter = re.search(r":(\w+)", query)
                     self.assertIsNotNone(parameter, "The example must take a cursor parameter")
-                    docstrings = [doc for code in examples(section, "python") for doc in public_docstrings(code)]
+                    python = examples(section, "python")
+                    self.assertTrue(any(token.type == tokenize.COMMENT
+                                        for code in python for token in tokenize.generate_tokens(StringIO(code).readline)),
+                                    "Show a Python code comment in the dedicated section")
+                    docstrings = [doc for code in python for doc in public_docstrings(code)]
                     self.assertTrue(any(parameter[1] in re.findall(r"\w+", doc or "") for doc in docstrings),
                                     "Show the caller-facing docstring with the exact parameter name")
                     for after_id, expected in ((5, [6, 8, 9]), (8, [9])):

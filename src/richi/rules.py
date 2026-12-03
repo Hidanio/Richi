@@ -256,21 +256,28 @@ def _readable(value):
     return value.encode("utf-8", "backslashreplace").decode("utf-8")
 
 
-def _text_of(raw, encoding="utf-8"):
-    """Decode a column read as bytes, or return None for malformed text.
-
-    Richi writes only text, but another program may store other bytes, and one
-    such row must not stop a command that reads all of them.
-    """
-    try:
-        return bytes(raw).decode(encoding)
-    except (UnicodeDecodeError, TypeError):
-        return None
+def _database_encoding(conn):
+    # A TEXT-to-BLOB cast returns SQLite's native bytes, even on a UTF-16 database.
+    return conn.execute("PRAGMA main.encoding").fetchone()[0]
 
 
-def _shown(raw):
-    """Bytes as a person may read them: what is not UTF-8 is written as escapes."""
-    return bytes(raw).decode("utf-8", "backslashreplace")
+class _StoredText(NamedTuple):
+    raw: bytes
+    encoding: str
+
+    def text(self):
+        try:
+            return self.raw.decode(self.encoding)
+        except UnicodeDecodeError:
+            return None
+
+    def shown(self):
+        return self.raw.decode(self.encoding, "backslashreplace")
+
+
+def _column(raw, storage_type, encoding):
+    # Older rules readers also accept JSON supplied as a UTF-8 BLOB.
+    return _StoredText(raw, encoding if storage_type == "text" else "UTF-8")
 
 
 def normalize_line_ends(value):
@@ -366,9 +373,7 @@ def writing_selection(conn):
         return BUILTIN_WRITING
     storage_type, raw = row
     if storage_type == "text":
-        # SQLite's TEXT-to-BLOB cast preserves the database encoding.
-        encoding = conn.execute("PRAGMA main.encoding").fetchone()[0]
-        selected = _text_of(raw, encoding)
+        selected = _StoredText(raw, _database_encoding(conn)).text()
         if selected in (BUILTIN_WRITING, NO_WRITING_SKILL) or valid_skill(selected):
             return selected
     # A repair must match the damaged value the settings page actually read.
@@ -510,9 +515,9 @@ def _valid_version(version):
     return isinstance(version, str) and 0 < len(version) <= MAX_VERSION and version.isprintable()
 
 
-def _stored_version(raw):
+def _stored_version(column):
     """Use a stored version if readable, otherwise tie removal to these exact bytes."""
-    value = _text_of(raw)
+    value = column.text()
     # A row larger than Richi writes is not parsed at all.
     if value is not None and len(value) <= MAX_STORED:
         try:
@@ -521,7 +526,7 @@ def _stored_version(raw):
                 return version
         except (ValueError, TypeError, KeyError, RecursionError):
             pass
-    return recovery_version(raw)
+    return recovery_version(column.raw)
 
 
 def _removal(identifier, version):
@@ -558,38 +563,36 @@ def _unsupported(identifier, exc, version, text):
 
 
 def _row(conn, identifier, removing, api):
-    """(rowid, key or None, the stored value as bytes) of the rule with this ID, or None.
-
-    A key that is not UTF-8 text is found only for removal, by the spelling
-    invalid_rules gives it: such a row can be removed, never changed.
-    """
-    found = conn.execute("SELECT rowid, CAST(value AS BLOB) FROM metadata WHERE 1=1 AND key = ?",
+    """Find a rule by ID or, for removal, by the escaped spelling of its malformed key."""
+    encoding = _database_encoding(conn)
+    found = conn.execute("SELECT rowid, CAST(value AS BLOB), typeof(value) FROM metadata WHERE 1=1 AND key = ?",
                          (PREFIX + identifier,)).fetchone()
-    exact = (found[0], PREFIX + identifier, found[1]) if found is not None else None
+    exact = (found[0], PREFIX + identifier, _column(found[1], found[2], encoding)) if found else None
     if not removing or "\\x" not in identifier:
         return exact
-    # Invalid UTF-8 is displayed as `\xNN`, which can also occur literally in a text key.
-    # Refuse an ambiguous spelling even if it became ambiguous after the user read rules list.
+    # Malformed bytes and a literal backslash escape can have the same displayed spelling.
     matches = conn.execute("SELECT rowid, CAST(key AS BLOB) FROM metadata WHERE key >= 'rule:' AND key < 'rule;'")
     raw_row = None
     for rowid, raw_key in matches:
-        if _text_of(raw_key) is None and _shown(raw_key) == PREFIX + identifier:
+        key = _StoredText(raw_key, encoding)
+        if key.text() is None and key.shown() == PREFIX + identifier:
             if exact is not None or raw_row is not None:
                 raise api.MemoryError("More than one stored rule has this spelling; remove it with an SQLite tool")
             raw_row = rowid
     if raw_row is None:
         return exact
-    value = conn.execute("SELECT CAST(value AS BLOB) FROM metadata WHERE rowid = ?", (raw_row,)).fetchone()[0]
-    return raw_row, None, value
+    raw, kind = conn.execute("SELECT CAST(value AS BLOB), typeof(value) FROM metadata WHERE rowid = ?",
+                             (raw_row,)).fetchone()
+    return raw_row, None, _column(raw, kind, encoding)
 
 
-def _readable_row(key, raw_value):
-    """The stored rule of a row read as bytes, or ValueError (Unsupported for a newer format)."""
+def _readable_row(key, column):
+    """Read the stored rule, or raise ValueError (Unsupported for a newer format)."""
     if key is None:
-        raise ValueError("the key is not UTF-8 text")
-    value = _text_of(raw_value)
+        raise ValueError("the key is malformed text")
+    value = column.text()
     if value is None:
-        raise ValueError("the stored value is not UTF-8 text")
+        raise ValueError("the stored value is not %s text" % column.encoding)
     return _decode(key, value)
 
 
@@ -598,27 +601,30 @@ def scan(conn, fields=None):
     # A key range, not LIKE: LIKE would also match other spellings such as RULE:. ";" follows ":".
     # SQLite orders every BLOB after every text, so a key another program stored as bytes needs
     # a range of its own: x'72756c653a' is "rule:".
-    rows = conn.execute("SELECT typeof(key), CAST(key AS BLOB), CAST(value AS BLOB) FROM metadata "
+    encoding = _database_encoding(conn)
+    rows = conn.execute("SELECT typeof(key), CAST(key AS BLOB), typeof(value), CAST(value AS BLOB) FROM metadata "
                         "WHERE 1=1 AND ((key >= 'rule:' AND key < 'rule;') "
                         "OR (key >= x'72756c653a' AND key < x'72756c653b')) ORDER BY key")
     rules, invalid, unsupported = [], [], []
     escaped_names = {}
-    for kind, raw_key, raw_value in rows:
-        key = _text_of(raw_key) if kind == "text" else None
-        identifier = (key if key is not None else _shown(raw_key))[len(PREFIX):]
+    for kind, raw_key, value_type, raw_value in rows:
+        key_column = _column(raw_key, kind, encoding)
+        column = _column(raw_value, value_type, encoding)
+        key = key_column.text() if kind == "text" else None
+        identifier = (key if key is not None else key_column.shown())[len(PREFIX):]
         if kind == "text" and "\\x" in identifier:
             escaped_names[identifier] = escaped_names.get(identifier, 0) + 1
         try:
             if kind != "text":
                 raise ValueError("the key is stored as bytes, not as text")
-            rule = _readable_row(key, raw_value)
+            rule = _readable_row(key, column)
             rules.append(rule if fields is None else {field: rule[field] for field in fields})
         except Unsupported as exc:
             # updated_at: what removing the rule takes, for a user who will not update.
-            unsupported.append(_unsupported(identifier, exc, _stored_version(raw_value),
+            unsupported.append(_unsupported(identifier, exc, _stored_version(column),
                                             exc.record.get("text")))
         except (ValueError, TypeError, KeyError, RecursionError) as exc:
-            invalid.append(_invalid(identifier, str(exc) or type(exc).__name__, _stored_version(raw_value),
+            invalid.append(_invalid(identifier, str(exc) or type(exc).__name__, _stored_version(column),
                                     named=kind == "text" and "\x00" not in identifier))
     for item in invalid:
         if "next" in item and escaped_names.get(item["id"], 0) > 1:
@@ -686,13 +692,15 @@ def _store(conn, rule, api):
 
 def _change_time(conn, api, previous=None):
     """Assign a version in the rule's write transaction, even after a clock adjustment or log clear."""
-    row = conn.execute("SELECT CAST(value AS BLOB) FROM metadata WHERE key = 'rule_clock'").fetchone()
+    encoding = _database_encoding(conn)
+    row = conn.execute("SELECT CAST(value AS BLOB), typeof(value) FROM metadata WHERE key = 'rule_clock'").fetchone()
     # A previous runtime sharing this store writes log entries without advancing rule_clock.
     # A malformed key can sort ahead of every timestamp. Read just the fixed-width stamps of
     # this bounded log, so its valid versions still count when two runtimes share the store.
     log_times = conn.execute("SELECT CAST(substr(key, 10, 27) AS BLOB) FROM metadata "
                              "WHERE key >= 'rule-log:' AND key < 'rule-log;'")
-    at = api.next_updated_at(_text_of(row[0]) if row else None, previous, *(_text_of(raw) for raw, in log_times))
+    clock = _column(*row, encoding).text() if row else None
+    at = api.next_updated_at(clock, previous, *(_StoredText(raw, encoding).text() for raw, in log_times))
     conn.execute("INSERT INTO metadata(key, value) VALUES ('rule_clock', ?) "
                  "ON CONFLICT(key) DO UPDATE SET value = excluded.value", (at,))
     return at
@@ -710,20 +718,21 @@ def _record(conn, at, action, identifier, before, after, author):
                  "ORDER BY key DESC LIMIT ?)", (MAX_LOG,))
 
 
-def _log_text(raw):
+def _log_text(column):
     """A log row as text, or None when it is not text or larger than any entry Richi writes (two rules and more)."""
-    value = _text_of(raw)
+    value = column.text()
     return value if value is not None and len(value) <= 2 * MAX_STORED + 4 * MAX_SOURCE + 4000 else None
 
 
 def log(conn, identifier=None, entries=20):
     """The latest changes, newest first; more says whether older ones are kept beyond them."""
-    rows = conn.execute("SELECT CAST(value AS BLOB) FROM metadata "
+    encoding = _database_encoding(conn)
+    rows = conn.execute("SELECT CAST(value AS BLOB), typeof(value) FROM metadata "
                         "WHERE 1=1 AND key >= 'rule-log:' AND key < 'rule-log;' ORDER BY key DESC")
     found, more = [], False
-    for (raw,) in rows:
+    for raw, kind in rows:
         try:
-            entry = _parsed(_log_text(raw))
+            entry = _parsed(_log_text(_column(raw, kind, encoding)))
         except (ValueError, TypeError, RecursionError):
             continue
         if isinstance(entry, dict) and (identifier is None or entry.get("id") == identifier):
@@ -741,9 +750,10 @@ def clear_log(conn, api, identifier=None):
         doomed = conn.execute("SELECT rowid FROM metadata" + where).fetchall()
     else:
         doomed = []
-        for rowid, raw in conn.execute("SELECT rowid, CAST(value AS BLOB) FROM metadata" + where):
+        encoding = _database_encoding(conn)
+        for rowid, raw, kind in conn.execute("SELECT rowid, CAST(value AS BLOB), typeof(value) FROM metadata" + where):
             try:
-                entry = _parsed(_log_text(raw))
+                entry = _parsed(_log_text(_column(raw, kind, encoding)))
             except (ValueError, TypeError, RecursionError):
                 continue
             if isinstance(entry, dict) and entry.get("id") == identifier:
@@ -984,12 +994,12 @@ def change(conn, request, api, checked_project=None, author=Author(), settings=N
         return _settings_problem({"results": [{"id": identifier, "status": "created"}], "rule": rule}, settings)
     if row is None:
         raise api.NotFoundError("Unknown rule: " + identifier + "; see rules list")
-    rowid, key, raw = row
+    rowid, key, column = row
     try:
-        rule = _readable_row(key, raw)
+        rule = _readable_row(key, column)
     except (ValueError, TypeError, KeyError, RecursionError) as exc:
         # A row this version cannot read or may not serve can still be removed, but not changed.
-        version = _stored_version(raw)
+        version = _stored_version(column)
         if action != "remove":
             problem = ("Rule " + identifier + " " + str(exc) + "; update Richi to change it"
                        if isinstance(exc, Unsupported) else "Invalid stored rule " + identifier + ": " + str(exc))
@@ -1001,7 +1011,7 @@ def change(conn, request, api, checked_project=None, author=Author(), settings=N
         conn.execute("DELETE FROM metadata WHERE 1=1 AND rowid = ?", (rowid,))
         # A newer format still has a bounded, readable JSON record. Preserve it for restoration
         # without interpreting it. Only actual damage needs a diagnostic excerpt.
-        before = exc.record if isinstance(exc, Unsupported) else {"id": identifier, "unreadable": _shown(raw)[:MAX_TEXT * 2]}
+        before = exc.record if isinstance(exc, Unsupported) else {"id": identifier, "unreadable": column.shown()[:MAX_TEXT * 2]}
         _record(conn, _change_time(conn, api, version), "removed", identifier, before, None, author)
         return {"results": [{"id": identifier, "status": "removed"}], "rule": None}
     if checked_project is not None and rule["scope"] == "project" and rule["project_id"] != checked_project:

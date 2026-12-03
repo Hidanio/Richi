@@ -20,6 +20,8 @@ Restricting the count to accounts that opened the form changes the denominator. 
 
 In the first paragraph, give the answer, size of the difference, and conditions under which it was observed. If the report covers several builds or stages, name both variants and the measured operation at the first number. “With a warm cache, searches took 44 ms with the new index and 50 ms with the existing index” can be checked against a table.
 
+Keep each percentage with the group it describes. If 20% of accounts entered an experiment, report that coverage. To say how many received the new feature, you also need the split between groups.
+
 Keep the underlying values in comparisons. Use percentage points for differences between proportions and percent for relative change. When an uncertainty interval is available, compare the quantity the protocol specified with the agreed threshold.
 
 > Within 24 hours, 45 of 250 accounts assigned the sample published a first listing (18%), compared with 36 of 240 assigned the existing form (15%). The observed share was 3 percentage points higher in the sample group.
