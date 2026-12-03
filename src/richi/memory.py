@@ -554,7 +554,7 @@ def entry_put(conn, obj, settings=None, *, checked_project=None):
             if event["entry_id"] == record["id"] and event["payload_hash"] != digest:
                 if any(artifact_source(source) for source in record["sources"]):
                     validate_sources(conn, record["sources"], _event_revision(conn, event), settings,
-                                     checked_project=checked_project)
+                                     checked_project=checked_project, replaying=True)
                     digest = payload_digest(record)
             if event["entry_id"] != record["id"] or event["payload_hash"] != digest:
                 raise MemoryError("event_id already used with a different payload: " + event_id)

@@ -262,8 +262,9 @@ class ArtifactTests(unittest.TestCase):
 
     @unittest.skipUnless(artifact_objects.bz2, "requires Python bz2")
     def test_compression_requires_both_savings_thresholds(self):
-        # Fixed bzip2 savings on each side of the byte minimum and rounded percentage.
-        cases = ((2048, 438, 48, False), (2048, 451, 64, True), (8192, 565, 69, False),
+        # Input size, minimum byte savings, and the rounded percentage each gate compression.
+        cases = ((1023, 1023, 981, False), (1024, 1024, 982, True), (1025, 1025, 982, True),
+                 (2048, 438, 48, False), (2048, 451, 64, True), (8192, 565, 69, False),
                  (3201, 549, 64, False), (3201, 558, 65, True))
         for size, padding, savings, compress in cases:
             with self.subTest(size=size, savings=savings):
@@ -275,8 +276,12 @@ class ArtifactTests(unittest.TestCase):
                                    "--project", "search", "--base", "0", "--request-id", path.name)
                 uri = version["files"][0]["uri"]
                 result = self.art("verify", uri)
+                self.assertEqual((result["checked"], result["unique_bytes"]), (1, size))
                 self.assertEqual(result["compressed_objects"], int(compress))
                 self.assertEqual(result["stored_bytes"], size - savings if compress else size)
+                dest = self.root / (path.name + "-export")
+                self.art("export", uri, dest)
+                self.assertEqual(dest.read_bytes(), body)
 
     @unittest.skipUnless(artifact_objects.bz2, "requires Python bz2")
     def test_crashed_repack_reclaims_only_its_candidate_before_retry(self):
@@ -345,16 +350,20 @@ with patch.object(os, 'replace', side_effect=lambda *a, **k: os._exit(72)):
         self.assertCode("project_mismatch", self.run_cli, "--project-path", self.root / "repo",
                         "artifact", "repack")
         packed = blob.read_bytes()
-        replace = os.replace
+        parent = blob.parent.stat()
+        original_fsync = os.fsync
 
-        def interrupted(*args, **kwargs):
-            replace(*args, **kwargs)
-            raise OSError(errno.EIO, "interrupted after object replacement")
+        def fail_object_directory(fd):
+            if os.path.samestat(parent, os.fstat(fd)) and blob.read_bytes() == body:
+                raise OSError(errno.EIO, "cannot persist the replaced object name")
+            return original_fsync(fd)
 
-        with blob.open("rb") as reader, patch.object(os, "replace", interrupted):
+        with blob.open("rb") as reader, patch.object(os, "fsync", fail_object_directory):
             self.assertCode("io_error", self.art, "repack", "--raw")
             self.assertEqual(reader.read(), packed)
-        self.assertEqual(blob.read_bytes(), body)
+            self.assertEqual(blob.read_bytes(), body)
+            # The replacement is visible, but a retry must still persist its directory entry.
+            self.assertCode("io_error", self.art, "repack", "--raw")
         self.assertEqual(self.art("repack", "--raw")["rewritten"], 0)
         self.assertTrue(self.art("cat", uri)["binary"])
         receipt = self.art("repack")

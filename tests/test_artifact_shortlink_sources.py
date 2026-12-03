@@ -10,6 +10,13 @@ import test_artifact_storage
 from richi import memory
 
 
+SOURCE_RECORDS = (
+    ("entry", dict(kind="note", title="Run", summary="Results")),
+    ("entity", dict(kind="document", title="Run", summary="Results")),
+    ("edge", dict(kind="compares", from_ref="project:search", to_ref="project:other")),
+)
+
+
 class ArtifactShortLinkSources(unittest.TestCase):
     def setUp(self):
         self.store = test_artifact_storage.ArtifactTests()
@@ -80,7 +87,7 @@ class ArtifactShortLinkSources(unittest.TestCase):
                 self.store.sqlwrite("entry", dict(event, title="Different"))
             self.assertEqual(self.store.run_cli("entry", "get", event_id, "--history"), latest)
 
-    def test_equivalent_percent_escapes_in_new_and_historical_sources(self):
+    def encoded_file_sources(self):
         path = self.store.root / "данные.txt"
         path.write_text("measured")
         version = self.store.art("put", path, "--id", "sample-file", "--type", "report", "--title", "Report",
@@ -89,12 +96,12 @@ class ArtifactShortLinkSources(unittest.TestCase):
         full = dict(type="artifact", reference=file["uri"], sha256=file["sha256"])
         lower = dict(full, reference=file["uri"].replace("%D0", "%d0"))
         self.assertNotEqual(lower, full)
+        return full, lower
+
+    def test_equivalent_percent_escapes_in_new_and_historical_sources(self):
+        full, lower = self.encoded_file_sources()
         short = dict(full, reference=self.shorten(lower["reference"]))
-        for family, fields in (
-            ("entry", dict(kind="note", title="Run", summary="Results")),
-            ("entity", dict(kind="document", title="Run", summary="Results")),
-            ("edge", dict(kind="compares", from_ref="project:search", to_ref="project:other")),
-        ):
+        for family, fields in SOURCE_RECORDS:
             for first in ("lower", "short", "legacy"):
                 with self.subTest(family=family, first=first):
                     payload = dict(fields, id=family + "-" + first)
@@ -122,6 +129,103 @@ class ArtifactShortLinkSources(unittest.TestCase):
         saved = self.store.run_cli("entry", "get", pair["id"], "--history")
         self.assertEqual(saved["sources"], [lower, full])
         self.assertEqual(len(saved["history"]), 1)
+
+    def test_historical_spelling_belongs_to_one_matching_citation(self):
+        canonical, historic = self.encoded_file_sources()
+        uri = canonical["reference"]
+        alias = self.shorten(uri)
+        point = dict(metric="latency", value="5", unit="ms", sample="trial")
+        a = dict(canonical, label="sample", measurements=[point])
+        b = dict(historic, label="sample", measurements=[dict(point, value="7")])
+        c = dict(a, label="new run")
+        for family, fields in SOURCE_RECORDS:
+            with self.subTest(family=family):
+                payload = dict(fields, id="citations")
+
+                def save(sources, **delivery):
+                    self.store.sqlwrite(family, dict(payload, sources=sources, **delivery))
+                    return self.store.run_cli(family, "get", payload["id"])["sources"]
+
+                with patch("richi.artifacts.validate_sources"):
+                    save([a, b])  # Accepted spellings from an older writer.
+                reordered = [dict(b, reference=alias), dict(a, reference=alias)]
+                delivery = {"event_id": "reordered"} if family == "entry" else {}
+                self.assertEqual(save(reordered, **delivery), [b, a])
+                self.assertEqual(save([b]), [b])
+                if delivery:
+                    before = self.store.run_cli("entry", "get", payload["id"], "--history")
+                    result = self.store.sqlwrite("entry", dict(payload, sources=[b, a], **delivery))
+                    self.assertEqual(result["results"][0]["status"], "replayed")
+                    self.assertEqual(self.store.run_cli("entry", "get", payload["id"], "--history"), before)
+                self.assertEqual(save([dict(c, reference=alias), dict(b, reference=alias)]), [c, b])
+                self.assertEqual(save([b, dict(b, reference=alias)]), [b, dict(b, reference=uri)])
+                self.assertEqual(save([dict(b, reference=uri)]), [dict(b, reference=uri)])
+                # A new canonical occurrence and the historical spelling must be stable on retry.
+                with patch("richi.artifacts.validate_sources"):
+                    save([b])
+                expanded = dict(b, reference=uri)
+                requested = [expanded, dict(b, reference=alias)]
+                self.assertEqual(save(requested), [expanded, b])
+                before = self.store.run_cli(family, "get", payload["id"], "--history")
+                self.assertEqual(save(requested), [expanded, b])
+                self.assertEqual(self.store.run_cli(family, "get", payload["id"], "--history"), before)
+
+    def test_historical_short_reference_exempts_only_its_original_occurrences(self):
+        version_uri = self.version["version_uri"]
+        known = dict(type="artifact", reference=self.shorten(version_uri))
+        unknown = dict(type="artifact", reference="ra:" + "Z" * 16)
+        for family, fields in SOURCE_RECORDS:
+            with self.subTest(family=family):
+                payload = dict(fields, id="old-short")
+                with patch("richi.artifacts.validate_sources"):
+                    self.store.sqlwrite(family, dict(payload, sources=[known, unknown]))
+                added = dict(payload, sources=[known, unknown, known])
+                self.store.sqlwrite(family, added)
+                saved = self.store.run_cli(family, "get", payload["id"], "--history")
+                self.assertEqual(saved["sources"], [known, unknown, dict(known, reference=version_uri)])
+                self.store.assertCode("not_found", self.store.sqlwrite, family,
+                                      dict(added, sources=added["sources"] + [unknown]))
+                self.assertEqual(self.store.run_cli(family, "get", payload["id"], "--history"), saved)
+
+    def test_equivalent_retry_keeps_the_position_of_a_historical_opaque_token(self):
+        uri = self.version["version_uri"]
+        full = dict(type="artifact", reference=uri)
+        short = dict(type="artifact", reference=self.shorten(uri))
+        for suffix, pair in (("first", [short, full]), ("last", [full, short])):
+            note = dict(id="mixed-" + suffix, kind="note", title="Run", summary="Saved")
+            recorded = dict(note, sources=pair, event_id="original-" + suffix)
+            noop = dict(recorded, event_id="unchanged-" + suffix)
+            with patch("richi.artifacts.validate_sources"):
+                self.store.sqlwrite("entry", recorded)
+            self.store.sqlwrite("entry", noop)
+            with closing(memory.connect(self.store.db)) as db, memory.transaction(db):
+                db.execute("DELETE FROM metadata WHERE key=?", ("entry_event_revision:" + noop["event_id"],))
+            self.store.sqlwrite("entry", dict(note, sources=[]))
+            current = self.store.run_cli("entry", "get", note["id"], "--history")
+            for delivery in (recorded, noop):
+                result = self.store.sqlwrite("entry", dict(delivery, sources=[short, short]))
+                self.assertEqual(result["results"][0]["status"], "replayed")
+            self.assertEqual(self.store.run_cli("entry", "get", note["id"], "--history"), current)
+
+    def test_explicit_reorder_of_equivalent_spellings_and_positional_event_retry(self):
+        upper, lower = self.encoded_file_sources()
+        note = {"type": "external", "reference": "protocol"}
+        before, after = [lower, note, upper], [upper, note, lower]
+        for family, fields in SOURCE_RECORDS:
+            with self.subTest(family=family):
+                payload = dict(fields, id="ordered-citations")
+                delivery = {"event_id": "before-order"} if family == "entry" else {}
+                with patch("richi.artifacts.validate_sources"):
+                    self.store.sqlwrite(family, dict(payload, sources=before, **delivery))
+                result = self.store.sqlwrite(family, dict(payload, sources=after))
+                self.assertEqual(result["results"][0]["status"], "updated")
+                saved = self.store.run_cli(family, "get", payload["id"], "--history")
+                self.assertEqual(saved["sources"], after)
+                self.assertEqual(len(saved["history"]), 2)
+                if delivery:
+                    result = self.store.sqlwrite(family, dict(payload, sources=after, **delivery))
+                    self.assertEqual(result["results"][0]["status"], "replayed")
+                    self.assertEqual(self.store.run_cli(family, "get", payload["id"], "--history"), saved)
 
     def test_type_file_hash_and_workspace_are_checked(self):
         file = self.version["files"][0]

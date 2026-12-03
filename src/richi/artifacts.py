@@ -677,25 +677,61 @@ def _validated_source_uri(conn, source, settings, checked_project):
     return objects.address(store, entity, uid, path)
 
 
-def validate_sources(conn, sources, old, settings=None, *, checked_project=None):
+def _matching_occurrences(previous, requested):
+    """Assign each literal match once, reserving unchanged positions before moves."""
+    matches = {i: i for i, (old, new) in enumerate(zip(previous, requested)) if old == new}
+    available = [i for i in range(len(previous)) if i not in matches]
+    for i, item in enumerate(requested):
+        if i not in matches:
+            for j in available:
+                if previous[j] == item:
+                    matches[i] = j
+                    available.remove(j)
+                    break
+    return matches
+
+
+def _retain_spellings(references, requests, replaying):
+    # During replay the receipt fixes the order. An ordinary edit can explicitly
+    # move two distinguishable historical spellings of the same citation.
+    # Assign new canonical occurrences at the same time as old ones so retrying the
+    # same edit cannot discover a new exact match and reorder the stored list.
+    references = references + [requests[0][0]["reference"]] * max(0, len(requests) - len(references))
+    matches = {} if replaying else _matching_occurrences(references, [original for _, original in requests])
+    used = set(matches.values())
+    remaining = iter(ref for i, ref in enumerate(references) if i not in used)
+    for i, (source, _) in enumerate(requests):
+        source["reference"] = references[matches[i]] if i in matches else next(remaining, source["reference"])
+
+
+def validate_sources(conn, sources, old, settings=None, *, checked_project=None, replaying=False):
     """New citations use canonical addresses. Older receipts keep their accepted spelling."""
     previous = old["sources"] if old else []
+    sources = list(sources)
+    # A retained opaque token and a newly expanded alias can have identical input text.
+    retained = _matching_occurrences(previous, sources)
+    spellings = {}
+    for prior in previous:
+        ref = prior["reference"]
+        if prior.get("type") == "artifact" and ref.startswith("richi://artifact/") and "%" in ref:
+            identity = digest(dict(prior, reference=objects.uppercase_escapes(ref)))
+            spellings.setdefault(identity, []).append(ref)
+
+    requests = {}
     for index, source in enumerate(sources):
         if not artifact_source(source):
             continue
-        if source in previous:
-            uri = source["reference"]
-            if source.get("type") != "artifact" or not uri.startswith("richi://artifact/") or "%" not in uri:
+        original = source["reference"]
+        if index in retained:
+            if source.get("type") != "artifact" or not original.startswith("richi://artifact/") or "%" not in original:
                 continue  # Historical opaque references retain their original meaning.
-            canonical = objects.uppercase_escapes(uri)
+            canonical = objects.uppercase_escapes(original)
         else:
             canonical = _validated_source_uri(conn, source, settings, checked_project)
-        if "%" in canonical:
-            # Earlier receipts and tracker anchors can use lowercase percent escapes.
-            # Preserve the spelling at this position when equivalent citations occur twice.
-            for prior in previous[index:index + 1] + previous:
-                ref = prior["reference"]
-                if prior.get("type") == "artifact" and objects.uppercase_escapes(ref) == canonical:
-                    canonical = ref
-                    break
         source["reference"] = canonical
+        if spellings and "%" in canonical:
+            identity = digest(source)
+            if identity in spellings:
+                requests.setdefault(identity, []).append((source, original))
+    for identity, group in requests.items():
+        _retain_spellings(spellings[identity], group, replaying)
