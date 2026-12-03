@@ -2,12 +2,13 @@
 
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
+import os
 from pathlib import Path
 import unittest
 from unittest.mock import patch
 
 import test_artifact_storage
-from richi import artifact_shortlinks, memory
+from richi import artifact_objects, artifact_shortlinks, memory
 
 
 class ArtifactShortLinkTests(unittest.TestCase):
@@ -20,14 +21,20 @@ class ArtifactShortLinkTests(unittest.TestCase):
     def shorten(self, uri, *options):
         return self.art("shorten", uri, *options)["short_uri"]
 
+    def write_long_file(self, path, data):
+        # A long TMPDIR can put the full fixture path beyond macOS PATH_MAX.
+        with artifact_objects.directory_fd(path.parent, create=True) as parent:
+            fd = os.open(path.name, os.O_CREAT | os.O_TRUNC | os.O_WRONLY, 0o600, dir_fd=parent)
+            with os.fdopen(fd, "wb") as stream:
+                stream.write(data)
+
     def test_exact_versions_and_long_unicode_paths(self):
         # The quoted URI exceeds the smallest JSON budget, the short link fits.
         path = self.store.source
         for i in range(3):
             path = path / ("измерение" * 13 + str(i))
-            path.mkdir()
         sample = path / ("результат" * 12 + " #?.txt")
-        sample.write_text("before")
+        self.write_long_file(sample, b"before")
         first = self.store.publish()
         first_file = next(file for file in first["files"] if file["path"].endswith(sample.name))
         uri = first_file["uri"]
@@ -41,7 +48,7 @@ class ArtifactShortLinkTests(unittest.TestCase):
         self.assertEqual(self.art("expand", short)["uri"], uri)
         self.assertEqual(self.art("expand", uri)["uri"], uri)
 
-        sample.write_text("after")
+        self.write_long_file(sample, b"after")
         second = self.art("put", self.store.source, "--id", "bench", "--base", first["version_uid"],
                           "--request-id", "second", "--project", "search")
         second_file = next(file for file in second["files"] if file["path"] == first_file["path"])
@@ -63,9 +70,9 @@ class ArtifactShortLinkTests(unittest.TestCase):
         directory = self.store.source
         for i in range(4):
             directory = directory / ("ж" * 100 + str(i))
-            directory.mkdir()
         binary = directory / "run.bin"
-        binary.write_bytes(b"\0\xff")
+        payload = b"\0\xff"
+        self.write_long_file(binary, payload)
         version = self.store.publish()
         uri = next(file["uri"] for file in version["files"] if file["path"].endswith("run.bin"))
         self.assertGreater(len(uri), 2000)
@@ -76,7 +83,7 @@ class ArtifactShortLinkTests(unittest.TestCase):
         self.assertEqual(command, ["artifact", "export", link, "NEW_PATH"])
         dest = self.store.root / "download.bin"
         self.store.run_cli(*command[:-1], dest)
-        self.assertEqual(dest.read_bytes(), binary.read_bytes())
+        self.assertEqual(dest.read_bytes(), payload)
 
     def test_visibility_independent_of_link_creation(self):
         version = self.store.publish()

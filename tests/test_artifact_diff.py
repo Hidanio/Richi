@@ -172,6 +172,8 @@ class ArtifactDiffTests(unittest.TestCase):
                 self.assertEqual(last["uses"], whole["uses"][2:])
                 self.assertFalse(last["has_more"])
                 self.assertIsNone(last["next_after"])
+                for page in (first, second, last):
+                    self.assertEqual((page["before_uri"], page["after_uri"]), args[1:])
         with closing(memory.connect(self.store.db)) as conn, memory.transaction(conn):
             conn.execute("UPDATE metadata SET value=? WHERE key='artifact_generation'", (str(uuid.uuid4()),))
         self.reject("invalid_cursor", self.art, *args, "--after", cursor)

@@ -1473,6 +1473,8 @@ with patch.object(target,method,stop):
         self.assertEqual((receipt["orphans_checked"], receipt["orphans_rewritten"]), (257, 257))
         for path, body in originals.items():
             self.assertEqual(path.read_bytes(), body, path.name)
+        replay = self.art("repack", "--raw")
+        self.assertEqual((replay["orphans_checked"], replay["orphans_rewritten"]), (257, 0))
 
     @unittest.skipUnless(artifact_objects.bz2, "requires Python bz2")
     def test_raw_repack_leaves_invalid_or_oversized_orphans_untouched(self):
