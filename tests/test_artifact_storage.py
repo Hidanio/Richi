@@ -239,9 +239,7 @@ class ArtifactTests(unittest.TestCase):
         body = '{"отчёт":"замер"}\n'.encode() * 3000
         self.metrics.write_bytes(body)
         (self.source / "copy.json").write_bytes(body)
-        # Exercise the inclusive publication limit with a small fixture.
-        with patch.object(artifact_objects, "MAX_FILE", len(body)):
-            version = self.publish()
+        version = self.publish()
         root = artifact_workspace.store_root(next(iter(artifact_workspace.registry().values())))
         sha = hashlib.sha256(body).hexdigest()
         blob = artifact_objects.blob_path(root, sha)
@@ -263,6 +261,29 @@ class ArtifactTests(unittest.TestCase):
         target = self.root / "download"
         self.art("export", uri, target)
         self.assertEqual(target.read_bytes(), body)
+
+    @unittest.skipUnless(artifact_objects.bz2, "requires Python bz2")
+    def test_compressed_file_at_limit_survives_repack_and_restore(self):
+        body = b"measurement\n" * 1024
+        self.metrics.write_bytes(body)
+        # Exercise both writers and readers at their inclusive limit with a small fixture.
+        with patch.object(artifact_objects, "MAX_FILE", len(body)):
+            file = self.publish()["files"][0]
+            uri = file["uri"]
+            self.assertEqual(self.art("verify", uri)["compressed_objects"], 1)
+            self.assertEqual(self.art("repack", "--raw")["rewritten"], 1)
+            self.assertEqual(self.art("verify", uri)["stored_bytes"], len(body))
+            self.assertEqual(self.art("repack")["rewritten"], 1)
+            bundle = self.root / "bundle"
+            self.art("backup", "--output", bundle)
+            self.lose_db()
+            root = artifact_workspace.store_root(next(iter(artifact_workspace.registry().values())))
+            artifact_objects.blob_path(root, file["sha256"]).unlink()
+            self.assertEqual(self.art("restore", bundle)["status"], "restored")
+            self.assertEqual(self.art("verify", uri)["compressed_objects"], 1)
+            dest = self.root / "exported"
+            self.art("export", uri, dest)
+            self.assertEqual(dest.read_bytes(), body)
 
     @unittest.skipUnless(artifact_objects.bz2, "requires Python bz2")
     def test_compression_requires_both_savings_thresholds(self):
