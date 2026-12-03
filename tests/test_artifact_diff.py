@@ -174,6 +174,25 @@ class ArtifactDiffTests(unittest.TestCase):
             conn.execute("UPDATE metadata SET value=? WHERE key='artifact_generation'", (str(uuid.uuid4()),))
         self.reject("invalid_cursor", self.art, *args, "--after", cursor)
 
+    def test_cursor_is_bound_to_each_version_even_if_its_boundary_row_is_shared(self):
+        first = self.run1["version_uri"]
+        self.store.metrics.rename(self.store.source / "a-new.json")
+        tail = self.store.source / "z.txt"
+        tail.write_text("second")
+        second = self.update_run()
+        pair = ("diff", first, second["version_uri"])
+        added = self.art(*pair, "--limit", 1)
+        removed = self.art(*pair, "--limit", 1, "--after", added["next_after"])
+        self.assertEqual([(page["files"][0]["path"], page["files"][0]["change"]) for page in (added, removed)],
+                         [("a-new.json", "added"), ("metrics.json", "removed")])
+        tail.write_text("third")
+        third = self.art("put", self.store.source, "--id", "bench", "--base", second["version_uid"],
+                         "--request-id", "run3", "--project", "search")["version_uri"]
+        # The added row belongs to the unchanged right endpoint. The removed row belongs to the left.
+        self.reject("invalid_cursor", self.art, "diff", third, second["version_uri"], "--after", added["next_after"])
+        self.reject("invalid_cursor", self.art, "diff", first, third, "--after", removed["next_after"])
+        self.assertEqual(self.art(*pair, "--after", removed["next_after"])["files"][0]["path"], "z.txt")
+
     def test_late_pages_seek_within_manifests_and_within_one_sources_many_targets(self):
         source = self.report("report1", "0")
         # All synthetic files share one blob, and one report file references every target.
