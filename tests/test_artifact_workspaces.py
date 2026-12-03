@@ -89,8 +89,9 @@ class InstalledArtifactTests(unittest.TestCase):
                     child["CODEX_THREAD_ID"] = chat
                 cmd = [sys.executable, "-I", "-m", "richi", *map(str, args)]
                 proc = subprocess.run(cmd, input=data, capture_output=True, env=child, cwd=root, timeout=30)
-                self.assertEqual(proc.returncode == 0, ok, proc.stderr.decode() + proc.stdout.decode())
-                return json.loads(proc.stdout if ok else proc.stderr)
+                if ok is not None:
+                    self.assertEqual(proc.returncode == 0, ok, proc.stderr.decode() + proc.stdout.decode())
+                return json.loads(proc.stdout if proc.returncode == 0 else proc.stderr)
 
             repo = root / "repo"
             repo.mkdir()
@@ -277,6 +278,35 @@ class InstalledArtifactTests(unittest.TestCase):
             self.assertEqual(
                 command(*scope, "cat", source, chat="agent-c", ok=False)["code"], "workspace_mismatch"
             )
+            # Two independent chats correct the same use of v2. The report still cites v1.
+            target = latest["version_uri"]
+            use = ("--task", "task:compare", "--role", "used")
+            command(*scope, "link", target, "--project", "search", *use, chat="agent-a")
+            def revoke(pair):
+                chat, reason = pair
+                return command(*scope, "unlink", target, *use, "--expected-revision", "0",
+                               "--reason", reason, chat=chat, ok=None)
+
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                receipts = list(pool.map(revoke, (("agent-a", "Wrong trial"), ("agent-b", "Wrong input"))))
+            winner, = [r for r in receipts if r.get("state") == "revoked"]
+            conflict, = [r for r in receipts if r.get("code") == "revision_conflict"]
+            self.assertEqual(conflict["current_revision"], winner["revision"])
+            self.assertEqual(revoke(("agent-b", winner["reason"])), winner)
+            self.assertEqual(command(*scope, "list", *use, "--count", chat="agent-a")["count"], 0)
+            self.assertEqual(command(*scope, *task_files, "--role", "used", chat="agent-b")["suggestions"], [])
+            self.assertEqual(command(*scope, "cat", linked["outgoing"][0]["target_uri"], chat="agent-b")["text"],
+                             '{"p95_ms":8.4}')
+            self.assertEqual(command(*scope, "reinstate", target, *use, "--expected-revision", "1",
+                                     "--reason", "Checked", chat="agent-c", ok=False)["code"], "workspace_mismatch")
+            command(*scope, "reinstate", target, *use, "--expected-revision", "1", "--reason", "Checked", chat="agent-a")
+            self.assertEqual(revoke(("agent-b", winner["reason"]))["code"], "revision_conflict")
+            history = command(*scope, "show", target, "--section", "task-history", chat="agent-b")["task-history"]
+            self.assertEqual([(r["revision"], r["state"]) for r in history],
+                             [(0, "active"), (1, "revoked"), (2, "reinstated")])
+            match, = command(*scope, *task_files, "--role", "used", chat="agent-b")["suggestions"]
+            self.assertEqual(match["file_uri"], latest["files"][0]["uri"])
+
             bundle = root / "backup"
             command("-w", "alpha", "artifact", "backup", "--output", bundle)
             started = command("map", "--port", free_port(), "--no-open", chat="agent-b")

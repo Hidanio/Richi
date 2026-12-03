@@ -18,6 +18,7 @@ from richi import punisher
 from richi import graph
 from richi import memory
 
+from artifact_legacy_fixture import previous_artifact_layout
 from cli_environment import cli_environment
 
 
@@ -535,6 +536,8 @@ WHERE 1=1
                         self.conn.execute("PRAGMA user_version = %d" % version)
                     else:
                         memory.initialize(self.conn, self.db)
+                        if version == 6:
+                            previous_artifact_layout(self.conn, version)
                     memory.project_put(self.conn, {"id": "alpha", "name": "alpha", "source": "fixture"})
                     self.entity("concept:detail", summary="Long entity context")
                     self.edge("scope", "entity:concept:detail", "project:alpha", kind="used_in")

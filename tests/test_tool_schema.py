@@ -14,6 +14,7 @@ from unittest import mock
 import ast
 from cli_environment import cli_environment
 import richi_bootstrap
+from artifact_legacy_fixture import previous_artifact_layout
 from richi import graph, memory, search_index
 from richi_launcher import installation
 
@@ -309,9 +310,7 @@ class ToolSchemaTests(unittest.TestCase):
 
     def test_artifact_draft_requires_ordered_graph_views_and_keeps_its_public_project_id(self):
         memory.initialize(self.conn, self.db)
-        for table in ("tracker_board", "tracker_receipts", "tracker_links", "tracker_items"):
-            self.conn.execute("DROP TABLE " + table)
-        self.conn.execute("PRAGMA user_version=4")
+        previous_artifact_layout(self.conn, 4)
         self.conn.execute("DROP VIEW graph_links")
         self.conn.execute("""CREATE VIEW graph_links AS
             SELECT id,native_id,to_ref,from_ref,kind,knowledge_state,origin FROM artifact_legacy_links""")

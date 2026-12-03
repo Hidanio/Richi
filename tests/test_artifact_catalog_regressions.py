@@ -10,6 +10,7 @@ from unittest.mock import patch
 from uuid import UUID
 
 import test_artifact_storage
+from artifact_legacy_fixture import previous_artifact_layout
 from richi import artifact_commands, artifact_objects, artifact_workspace, artifacts, git_evidence, memory
 
 
@@ -281,9 +282,7 @@ class CatalogRegressionTests(unittest.TestCase):
                            "--project", "search", "--request-id", "second")
         # Schema 4 on the artifact branch had the published catalog and neither tracker generation.
         with closing(memory.connect(store.db)) as conn, memory.transaction(conn):
-            for table in ("tracker_board", "tracker_receipts", "tracker_links", "tracker_items"):
-                conn.execute("DROP TABLE " + table)
-            conn.execute("PRAGMA user_version=4")
+            previous_artifact_layout(conn, 4)
             self.assertTrue(memory.graph.is_artifact_draft(conn))
             before = list(map(tuple, conn.execute("SELECT * FROM metadata ORDER BY key")))
         stats = store.run_cli("storage", "stats")
@@ -328,7 +327,7 @@ class CatalogRegressionTests(unittest.TestCase):
                 self.assertNotIn("artifact_objects", stats)
                 store.assertCode("migration_required", lambda: store.run_cli("artifact", "list", db=db))
                 migrated = store.run_cli("migrate", db=db)
-                self.assertEqual((migrated["from_version"], migrated["schema_version"]), (version, 6))
+                self.assertEqual((migrated["from_version"], migrated["schema_version"]), (version, memory.SCHEMA))
                 with closing(memory.connect(db)) as conn, memory.transaction(conn):
                     self.assertEqual(tracker.command(conn, "add", add), task)
                 receipt = store.run_cli("artifact", *self.create_args("first"), "--task", task["task_id"], db=db)

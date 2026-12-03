@@ -106,7 +106,7 @@ def snapshot(path):
         yield conn
 
 
-@lru_cache(maxsize=4)
+@lru_cache(maxsize=6)
 def _required_layout(api, version, backend):
     """Derive application tables, columns and trigger owners from the shipped SQL."""
     scripts = ["schema.sql", "graph_schema.sql", "artifact_schema.sql"]
@@ -116,6 +116,13 @@ def _required_layout(api, version, backend):
         for script in scripts:
             reference.executescript((api.BASE / script).read_text(encoding="utf-8"))
         reference.execute(api.graph.artifact_close_sql())
+        journal_layout = []
+        if version >= 7:
+            ws.install_task_events(reference, api)
+            # Schema 7 defines these semantics. Column names alone would accept a
+            # journal without constraints or a projection that includes revoked facts.
+            journal_layout = reference.execute("""SELECT type,name,sql FROM sqlite_master
+                WHERE tbl_name='artifact_task_events' OR name IN ('artifact_active_tasks','artifact_projected_links')""").fetchall()
         tables = [row[0] for row in reference.execute(
             "SELECT name FROM sqlite_master WHERE type='table' AND name NOT GLOB 'sqlite_*'")]
         if backend == "fts5":
@@ -125,7 +132,7 @@ def _required_layout(api, version, backend):
         columns = {table: tuple(row[1] for row in reference.execute("PRAGMA table_info(" + table + ")"))
                    for table in tables}
         triggers = set(reference.execute("SELECT name,tbl_name FROM sqlite_master WHERE type='trigger'"))
-    return columns, triggers
+    return columns, triggers, journal_layout
 
 
 def validate_db(conn, store, api, *, expected_schema=None, layout_error="invalid_bundle", check_contents=True):
@@ -135,7 +142,7 @@ def validate_db(conn, store, api, *, expected_schema=None, layout_error="invalid
     if not api.graph.has_artifact_layout(conn, version):
         raise ArtifactError(layout_error, "Snapshot is missing required schema objects or artifact identities")
     try:
-        columns, triggers = _required_layout(api, version, api.backend(conn))
+        columns, triggers, journal_layout = _required_layout(api, version, api.backend(conn))
         # Prepare the actual tables and views without scanning rows. Older
         # projections and triggers can use different SQL for the same interface.
         api.graph.require_artifact_views(conn, api)
@@ -149,6 +156,10 @@ def validate_db(conn, store, api, *, expected_schema=None, layout_error="invalid
                 matches = set(expected).issubset(actual)
             if not matches:
                 raise api.MemoryError("Unexpected application columns in " + name)
+        for kind, name, definition in journal_layout:
+            row = conn.execute("SELECT sql FROM sqlite_master WHERE type=? AND name=?", (kind, name)).fetchone()
+            if row is None or row[0] != definition:
+                raise api.MemoryError("Unexpected definition of " + name)
         installed = {tuple(row) for row in conn.execute(
             "SELECT name,tbl_name FROM sqlite_master WHERE type='trigger'")}
         missing = triggers - installed
@@ -169,6 +180,9 @@ def validate_db(conn, store, api, *, expected_schema=None, layout_error="invalid
         "PRAGMA foreign_key_check"
     ).fetchone():
         raise ArtifactError("integrity_error", "Snapshot failed SQLite integrity checks")
+    if version >= 7 and conn.execute("""SELECT 1 FROM artifact_task_events
+            GROUP BY entity_id,version_uid,project_id,task_id,role HAVING count(*) != max(revision) LIMIT 1""").fetchone():
+        raise ArtifactError("integrity_error", "Artifact task history contains a revision gap")
     if conn.execute("SELECT 1 FROM artifact_versions WHERE closed!=1").fetchone():
         raise ArtifactError("integrity_error", "Snapshot contains an unpublished manifest")
 
@@ -195,6 +209,7 @@ def backup(settings, conn, record, destination, api, max_chars):
         # Darwin can retain an unused SHM file after switching a private snapshot to DELETE.
         Path(str(database) + "-shm").unlink(missing_ok=True)
         with snapshot(database) as saved:
+            version = saved.execute("PRAGMA user_version").fetchone()[0]
             validate_db(saved, record["uuid"], api, layout_error="integrity_error")
             blobs, git, external = inventory(saved)
         files = []
@@ -208,7 +223,7 @@ def backup(settings, conn, record, destination, api, max_chars):
         size, sha = size_digest(database)
         manifest = dict(
             bundle_format=1,
-            database_schema=api.SCHEMA,
+            database_schema=version,
             store_uuid=record["uuid"],
             database=dict(path="database.sqlite3", size_bytes=size, sha256=sha),
             files=files,
@@ -248,7 +263,7 @@ def validate_manifest(manifest, record, api):
         raise ArtifactError("invalid_bundle", "Unexpected manifest fields")
     if manifest["store_uuid"] != record["uuid"]:
         raise ArtifactError("workspace_mismatch", "Bundle belongs to a different registered workspace")
-    if type(manifest["database_schema"]) is not int or manifest["database_schema"] not in (4, api.SCHEMA):
+    if type(manifest["database_schema"]) is not int or manifest["database_schema"] not in (4, 6, api.SCHEMA):
         raise ArtifactError("invalid_bundle", "Unsupported database schema")
     db = manifest["database"]
     if (
@@ -323,12 +338,12 @@ def marker(conn, entry):
     )
 
 
-def restored_receipt(status, entry, needs_migration):
+def restored_receipt(status, entry, installed_schema, api):
     receipt = dict(status=status, bundle_id=entry["bundle_id"], attempt_uuid=entry["attempt_uuid"])
-    if needs_migration:
-        # An older runtime may have installed its draft snapshot before stopping.
+    if installed_schema in (4, 6) and installed_schema < api.SCHEMA:
+        # An older runtime may have installed its snapshot before stopping.
         # Finish that exact attempt before offering a separate live migration.
-        receipt.update(schema_version=4, next_command="richi migrate")
+        receipt.update(schema_version=installed_schema, next_command="richi migrate")
     return receipt
 
 
@@ -351,10 +366,10 @@ def finish(settings, entry, record, api, *, installation_synced=False):
         with contextlib.closing(api.connect(settings.database, readonly=True)) as conn:
             if not marker(conn, entry) or ws.metadata(conn, "artifact_store_uuid") != record["uuid"]:
                 raise ArtifactError("restore_conflict", "Existing database differs from completed restore")
-            needs_migration = api.graph.is_artifact_draft(conn)
+            installed_schema = conn.execute("PRAGMA user_version").fetchone()[0]
         if not confirmed:
             persist(settings, dict(entry, completion_synced=True))
-        return restored_receipt("replayed", entry, needs_migration)
+        return restored_receipt("replayed", entry, installed_schema, api)
     if sidecars(settings.database) or size_digest(settings.database)[1] != entry.get("prepared_sha256"):
         raise ArtifactError("restore_conflict", "Installed database differs from the prepared snapshot")
     raw = base64.b64decode(entry["manifest_b64"], validate=True)
@@ -367,7 +382,7 @@ def finish(settings, entry, record, api, *, installation_synced=False):
             raise ArtifactError("restore_conflict", "Database has a different restore marker")
         validate_db(conn, record["uuid"], api)
         closure(conn, manifest)
-        needs_migration = api.graph.is_artifact_draft(conn)
+        installed_schema = conn.execute("PRAGMA user_version").fetchone()[0]
     for item in manifest["files"]:
         try:
             objects.verified(target(settings, record, item), item["sha256"], item["size_bytes"])
@@ -388,7 +403,7 @@ def finish(settings, entry, record, api, *, installation_synced=False):
     # Only the preceding directory sync makes it safe to admit ordinary
     # writers. Losing this second replacement can now lead only to another done.
     persist(settings, dict(entry, completion_synced=True))
-    return restored_receipt("restored", entry, needs_migration)
+    return restored_receipt("restored", entry, installed_schema, api)
 
 
 def install_file(src, dst, item, base):
@@ -558,7 +573,7 @@ def _restore(settings, args, api):
             conn.row_factory = sqlite3.Row
             with api.transaction(conn):
                 if manifest["database_schema"] != api.SCHEMA:
-                    api.graph.upgrade_artifact_draft(conn, api)
+                    api.graph.upgrade_artifact_schema(conn, api, manifest["database_schema"])
                 else:
                     api.graph.upgrade_artifact_close_trigger(conn, api)
                 conn.executemany(

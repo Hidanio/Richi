@@ -8,7 +8,7 @@ import tempfile
 import time
 import uuid
 
-from . import artifact_catalog, artifact_objects as objects, output
+from . import artifact_catalog, artifact_objects as objects, artifact_task_uses, output
 from .artifact_format import digest
 from .errors import ArtifactError
 from .artifact_paths import intersects_managed
@@ -27,15 +27,6 @@ def projects(conn, entity):
             "SELECT project_id FROM artifact_projects WHERE entity_id=? ORDER BY project_id", (entity,)
         )
     ]
-
-
-def require_task(conn, task, project):
-    if not conn.execute(
-        """SELECT 1 FROM entry_projects p JOIN entries e ON e.id=p.entry_id
-        WHERE e.id=? AND e.kind='task' AND p.project_id=?""",
-        (task, project),
-    ).fetchone():
-        raise ArtifactError("project_mismatch", "Task does not belong to the selected project")
 
 
 def inferred_project(conn, entity, task):
@@ -85,9 +76,14 @@ class Catalog:
         self.project = project
         self.api = api
         self.generation = metadata(conn, "artifact_generation")
+        self.use_corrections = conn.execute("PRAGMA user_version").fetchone()[0] >= 7
 
-    def lookup(self, uri, *, unrestricted=False):
+    def lookup(self, uri, *, unrestricted=False, version_only=False):
+        if version_only and objects.ID.fullmatch(uri):
+            raise ArtifactError("invalid_reference", "Expected an exact artifact version URI")
         entity, uid, path = objects.parse(uri, self.uid)
+        if version_only and path is not None:
+            raise ArtifactError("invalid_reference", "Expected a version URI without a file path")
         version = self.conn.execute(
             "SELECT * FROM artifact_versions WHERE entity_id=? AND version_uid=? AND closed=1", (entity, uid)
         ).fetchone()
@@ -156,11 +152,14 @@ class Catalog:
             raise ArtifactError("budget_too_small", "Increase --max-chars", required_chars=required)
         return result
 
-    def cursor(self, args, scope, *, section, version_uid=None):
+    def cursor(self, args, scope, *, section, version=None):
         scope_key = digest([self.uid, self.generation, self.project, scope])
         after = getattr(args, "after", None)
         if after is None:
             return scope_key, None
+        if section == "task-history":
+            history_scope = (version["entity_id"], version["version_uid"], self.project)
+            return scope_key, artifact_task_uses.history_after(self.conn, scope_key, after, history_scope)
         key, _, checksum = after.partition(".")
         if section != "tasks" and key == scope_key and re.fullmatch(r"[0-9a-f]{64}", checksum):
             # Older runtimes issued scope + a one-way hash of the sort key.
@@ -174,7 +173,7 @@ class Catalog:
         if section == "tasks":
             row = self.conn.execute(
                 """SELECT project_id,task_id,role FROM artifact_tasks WHERE rowid=? AND version_uid=?
-                   AND (? IS NULL OR project_id=?)""", (key, version_uid, self.project, self.project)
+                   AND (? IS NULL OR project_id=?)""", (key, version["version_uid"], self.project, self.project)
             ).fetchone()
         elif not version_key:
             row = self.conn.execute(
@@ -258,17 +257,22 @@ class Catalog:
                 return self.bounded(result, args)
             if section not in {"incoming", "outgoing"}:
                 raise ArtifactError("invalid_reference", "File sections are incoming and outgoing")
-        elif section not in {"files", "versions", "tasks"}:
-            raise ArtifactError("invalid_reference", "Version sections are files, versions and tasks")
+        elif section not in {"files", "versions", "tasks", "task-history"}:
+            raise ArtifactError("invalid_reference", "Version sections are files, versions, tasks and task-history")
+        if section == "task-history" and self.project is None:
+            raise ArtifactError("project_mismatch", "Task history requires --project or --project-path")
 
         scope = [self.uri(version, file["path"] if file else None), section]
-        scope_key, after = self.cursor(args, scope, section=section, version_uid=version["version_uid"])
+        scope_key, after = self.cursor(args, scope, section=section, version=version)
         if file:
             rows = self.relations(version, file["path"], section, after)
         elif section == "files":
             rows = self.file_rows(version, after)
         elif section == "tasks":
             rows = self.task_rows(version, after)
+        elif section == "task-history":
+            history_scope = (version["entity_id"], version["version_uid"], self.project)
+            rows = artifact_task_uses.history_rows(self.conn, history_scope, after)
         else:
             rows = (
                 (r["version_uid"], dict(
@@ -287,7 +291,11 @@ class Catalog:
         return self.page(result, section, rows, args, scope_key)
 
     def task_rows(self, version, after):
-        sql = "SELECT rowid,project_id,task_id,role FROM artifact_tasks WHERE entity_id=? AND version_uid=?"
+        if self.use_corrections:
+            sql = "SELECT membership_id,project_id,task_id,role,revision FROM artifact_active_tasks"
+        else:
+            sql = "SELECT rowid AS membership_id,project_id,task_id,role FROM artifact_tasks"
+        sql += " WHERE entity_id=? AND version_uid=?"
         lower = tuple(after) if after is not None else ("", "", "")
         params = (version["entity_id"], version["version_uid"])
         if self.project is not None:
@@ -297,7 +305,11 @@ class Catalog:
             sql += " AND (project_id,task_id,role)>(?,?,?)"
             params += lower
         for row in self.conn.execute(sql + " ORDER BY project_id,task_id,role", params):
-            yield row["rowid"], dict(project_id=row["project_id"], task_id=row["task_id"], role=row["role"])
+            membership = dict(row)
+            membership_id = membership.pop("membership_id")
+            if membership["role"] == "produced":
+                membership.pop("revision", None)
+            yield membership_id, membership
 
     def relations(self, version, path, direction, after):
         near, far = ("src", "dst") if direction == "outgoing" else ("dst", "src")
@@ -323,17 +335,18 @@ class Catalog:
 
     def listing(self, args):
         filters = artifact_catalog.filters_for(args, self.project or args.project)
+        tasks = artifact_catalog.task_table(self.use_corrections)
         if args.count:
             if args.after is not None:
                 raise ArtifactError("invalid_reference", "--count cannot be combined with --after")
-            sql, params = artifact_catalog.selection_sql(filters, count=True)
+            sql, params = artifact_catalog.selection_sql(filters, count=True, tasks=tasks)
             count = self.conn.execute(sql, params).fetchone()[0]
             unit = "versions" if filters["all"] else "cards"
             return self.bounded({"status": "ok", "count": count, "unit": unit}, args)
         scope_key, after = self.cursor(args, ["list", filters], section="rows")
 
         def rows():
-            for r in artifact_catalog.listing_rows(self.conn, filters, after, tag_budget=args.max_chars):
+            for r in artifact_catalog.listing_rows(self.conn, filters, after, tag_budget=args.max_chars, tasks=tasks):
                 card = dict(
                     artifact_id=r["entity_id"][9:],
                     title=r["title"],
@@ -370,10 +383,15 @@ class Catalog:
                 raise ArtifactError(
                     "project_mismatch", "Expected a version belonging to the selected project"
                 )
-            require_task(self.conn, args.task, args.project)
+            artifact_task_uses.require_task(self.conn, args.task, args.project)
+            key = (version["entity_id"], version["version_uid"], args.project, args.task)
+            last = artifact_task_uses.latest(self.conn, key)
+            if last is not None and last["state"] == "revoked":
+                raise ArtifactError("link_revoked", "This use was revoked. Read its history before reinstating it.",
+                                    read_more={"args": ["artifact", "show", self.uri(version), "--section",
+                                                        "task-history", "--project=" + args.project]})
             result = self.conn.execute(
-                "INSERT OR IGNORE INTO artifact_tasks VALUES (?,?,?,?, 'used')",
-                (version["entity_id"], version["version_uid"], args.project, args.task),
+                "INSERT OR IGNORE INTO artifact_tasks VALUES (?,?,?,?, 'used')", key,
             )
         else:
             entity = "artifact:" + args.target
@@ -497,7 +515,7 @@ class Catalog:
                 if selected_project is None and inferred_project(self.conn, entity, args.task) != project:
                     raise ArtifactError("project_mismatch", "The inferred publication project has changed")
                 if args.task:
-                    require_task(self.conn, args.task, project)
+                    artifact_task_uses.require_task(self.conn, args.task, project)
                 head = self.conn.execute(
                     """SELECT v.version_uid,e.title,c.artifact_type FROM artifact_versions v
                     JOIN entities e ON e.id=v.entity_id JOIN artifact_catalog c USING(entity_id)

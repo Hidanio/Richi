@@ -9,6 +9,7 @@ import uuid
 from unittest.mock import patch
 
 import test_artifact_storage
+from artifact_legacy_fixture import previous_artifact_layout
 from richi import artifact_objects, memory
 
 
@@ -36,14 +37,11 @@ class ArtifactQueryPlans(unittest.TestCase):
         with closing(memory.connect(self.store.db)) as conn, memory.transaction(conn):
             conn.execute("DROP TRIGGER artifact_version_close")
             conn.execute(OLD_CLOSE)
-            if version == 4:
-                for table in ("tracker_board", "tracker_receipts", "tracker_links", "tracker_items"):
-                    conn.execute("DROP TABLE " + table)
-                conn.execute("PRAGMA user_version=4")
+            previous_artifact_layout(conn, version)
 
     def assert_current_trigger(self):
         with closing(memory.connect(self.store.db, readonly=True)) as conn:
-            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 6)
+            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], memory.SCHEMA)
             self.assertEqual(close_definition(conn), memory.graph.artifact_close_sql())
         self.assertEqual(self.store.art("receipt", "run1")["version_uid"], self.first["version_uid"])
         self.assertEqual(self.store.run_cli("migrate")["status"], "existing")
@@ -478,3 +476,52 @@ class ArtifactQueryPlans(unittest.TestCase):
                     self.assertEqual(page["rows"][0]["latest_version_uri"], latest["version_uri"])
                     cursor = page["next_after"]
                     self.assertEqual(bool(cursor), has_more)
+
+    def test_rare_task_and_small_project_reads_seek_past_long_correction_histories(self):
+        store = self.store
+        store.sqlwrite("entry", dict(id="task:reader", kind="task", project_ids=["other"],
+                                     title="Review", summary="Review runs"))
+        store.art("link", "bench", "--project", "other")
+        flags = ("--task", "task:reader", "--role", "used")
+        store.art("link", self.first["version_uri"], "--project", "other", *flags)
+        sibling = store.art("put", store.metrics, "--id", "sibling", "--project", "search",
+                            "--type", "note", "--title", "Other runs", "--base", 0, "--request-id", "sibling")
+        commands = [("list", *flags), ("list", *flags, "--project", "other", "--all-versions"),
+                    ("list", *flags, "--all-versions", "--count"), ("suggest", "metrics", *flags),
+                    ("list", "--project", "other", "--all-versions", "--count"), ("suggest", "metrics", "--project", "other")]
+        baseline = {}
+        for start, stop in ((1, 2), (3, 1024)):
+            self.extend_history(sibling, stop, produced=True)
+            with closing(memory.connect(store.db)) as conn, memory.transaction(conn):
+                conn.executemany("""INSERT INTO artifact_task_events
+                    VALUES ('artifact:bench',?,'other','task:reader','used',?,?,?,'2026-01-01T10:00:00Z')""",
+                    ((self.first["version_uid"], n, "revoked" if n % 2 else "reinstated", "Verified trial")
+                     for n in range(start, stop + 1)))
+            for fresh in (False, True):
+                if fresh:
+                    with closing(memory.connect(store.db)) as conn:
+                        conn.execute("ANALYZE")
+                with closing(memory.connect(store.db, readonly=True)) as conn:
+                    source = memory.graph.artifact_task_source(conn)
+                    conn.execute("SELECT id FROM projects LIMIT 1").fetchone()
+                    # Both incident-link lookups must seek the selected scope,
+                    # including when the corrected fact has a thousand revisions.
+                    conn.set_progress_handler(lambda: 1, 1500)
+                    for ref, origin, kind in (("entry:task:reader", "artifact_task", "used_artifact"),
+                                              ("project:other", None, "belongs_to_project")):
+                        links = memory.graph.links_at(conn, source, ref, "other", origin)
+                        self.assertEqual([r["kind"] for r in links if r["origin"].startswith("artifact_")], [kind])
+                for command in commands:
+                    with self.subTest(revisions=stop, fresh=fresh, command=command):
+                        result, steps = self.measured(*command)
+                        if "--count" in command:
+                            self.assertEqual(result["count"], 1)
+                        else:
+                            rows = result["suggestions"] if command[0] == "suggest" else result["rows"]
+                            self.assertEqual([r["matched_version_uri"] for r in rows], [self.first["version_uri"]])
+                        if stop == 2:
+                            baseline[command] = max(baseline.get(command, 0), steps)
+                        else:
+                            # A new plan may do extra index probes, but never scan all
+                            # sibling versions or all revisions of the selected fact.
+                            self.assertLess(steps, baseline[command] + 1500)

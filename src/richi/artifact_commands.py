@@ -18,6 +18,8 @@ ACTIONS = {
     "put": "Publish immutable files as a version of an artifact",
     "receipt": "Read the committed result of a publication by its request key",
     "link": "Associate a card with a project or a version with a task",
+    "unlink": "Revoke a task's use of one exact artifact version",
+    "reinstate": "Restore a revoked use of one exact artifact version",
     "list": "Browse all, general or task materials in the artifact catalog",
     "suggest": "Find catalog titles, file names and tags by word prefix",
     "tag": "Add or remove tags on an artifact card",
@@ -56,11 +58,18 @@ def add_commands(commands, limit, bounded):
     put.add_argument("--commit", help="Full commit ID of the measured code")
     p["receipt"].add_argument("key", help="Publication request ID")
     p["link"].add_argument("target", help="Artifact ID for project membership or version URI for a task")
-    for name in ("put", "link", "list", "suggest", "tag", "show"):
+    for name in ("put", "link", "unlink", "reinstate", "list", "suggest", "tag", "show"):
         p[name].add_argument("--project", required=name == "link", help="Workspace project ID")
     for name in ("put", "link", "list", "suggest"):
         p[name].add_argument("--task", help="Task entry ID")
     p["link"].add_argument("--role", choices=["used"], help="Record that the task used the exact version")
+    for name in ("unlink", "reinstate"):
+        p[name].add_argument("uri", help="Exact workspace version URI")
+        p[name].add_argument("--task", required=True, help="Task entry ID")
+        p[name].add_argument("--role", choices=["used"], required=True, help="Correct the used role")
+        p[name].add_argument("--expected-revision", type=bounded(0, 2**63 - 1, "expected-revision"),
+                             required=True, metavar="N", help=f"Last observed use revision (0-{2**63 - 1})")
+        p[name].add_argument("--reason", required=True, help="Reason for the correction (1–300 characters)")
     for name in ("list", "suggest"):
         p[name].add_argument("--role", choices=["produced", "used"], help="Filter task participation by role")
         p[name].add_argument("--type", help="Filter by artifact type")
@@ -82,8 +91,8 @@ def add_commands(commands, limit, bounded):
     p["show"].add_argument(
         "--section",
         metavar="SECTION",
-        choices=["files", "versions", "tasks", "outgoing", "incoming"],
-        help="Version sections: files, versions, tasks. File sections: outgoing, incoming",
+        choices=["files", "versions", "tasks", "task-history", "outgoing", "incoming"],
+        help="Version sections: files, versions, tasks, task-history. File sections: outgoing, incoming",
     )
     for name in ("list", "show"):
         p[name].add_argument("--after", help="Opaque continuation from the previous matching page")
@@ -361,13 +370,14 @@ def verify(catalog, args, rows, version=None):
 def scoped_catalog(conn, record, args, api):
     project = None
     requested = getattr(args, "project", None)
-    if requested is not None and (args.project_path or args.action == "show"):
+    scoped_action = args.action in ("show", "unlink", "reinstate")
+    if requested is not None and (args.project_path or scoped_action):
         api.identifier(requested, "project")
     if args.project_path:
         project = api.projects.ensure_project_context(conn, args.project_path)["id"]
         if requested not in (None, project):
             raise ArtifactError("project_mismatch", "Explicit project differs from repository context")
-    elif args.action == "show":
+    elif scoped_action:
         project = requested
     return artifacts.Catalog(conn, record, project, api)
 
@@ -386,10 +396,12 @@ def run(settings, args, api):
         except OSError as exc:
             raise ArtifactError("io_error", str(exc)) from exc
     workspace.check_pending(settings)
-    writing = args.action in ("put", "link", "tag")
+    writing = args.action in ("put", "link", "unlink", "reinstate", "tag")
     try:
         with closing(api.connect(settings.database, readonly=not writing)) as conn:
-            if conn.execute("PRAGMA user_version").fetchone()[0] != api.SCHEMA:
+            schema = conn.execute("PRAGMA user_version").fetchone()[0]
+            legacy_read = schema == 6 and not writing and getattr(args, "section", None) != "task-history"
+            if schema != api.SCHEMA and not legacy_read:
                 raise ArtifactError("migration_required", "Run explicit richi migrate for artifact storage")
             record = workspace.registration(settings, conn)
             blocked = protected(settings, record)
@@ -442,6 +454,10 @@ def run(settings, args, api):
                     return catalog.show(args)
                 if args.action == "link":
                     return catalog.link(args)
+                if args.action in ("unlink", "reinstate"):
+                    from . import artifact_task_uses
+
+                    return artifact_task_uses.correct(catalog, args)
                 return catalog.bounded(catalog.receipt(catalog.publication(args.key), "found"), args)
     except api.MemoryError as exc:
         if exc.code:

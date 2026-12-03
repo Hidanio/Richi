@@ -249,6 +249,8 @@ DETAILS = {
     "artifact put": dict(examples=(("", "richi artifact put ./report.md --id demo --base 0 --type report --title Report --project service-example --request-id trial1"),), guide="ARTIFACTS.md"),
     "artifact receipt": dict(examples=(("", "richi artifact receipt trial1"),), guide="ARTIFACTS.md"),
     "artifact link": dict(examples=(("", "richi artifact link demo --project service-example"),), guide="ARTIFACTS.md"),
+    "artifact unlink": dict(examples=(("", 'richi artifact unlink richi://artifact/a22c0000-0000-4000-8000-000000000001/demo/versions/47b83ce9-b808-4b31-adce-a88e299da2e2 --project service-example --task task:compare --role used --expected-revision 0 --reason "Wrong benchmark run"'),), guide="ARTIFACTS.md"),
+    "artifact reinstate": dict(examples=(("", 'richi artifact reinstate richi://artifact/a22c0000-0000-4000-8000-000000000001/demo/versions/47b83ce9-b808-4b31-adce-a88e299da2e2 --project service-example --task task:compare --role used --expected-revision 1 --reason "Source verified"'),), guide="ARTIFACTS.md"),
     "artifact list": dict(examples=(("", "richi artifact list --project service-example"),), guide="ARTIFACTS.md"),
     "artifact suggest": dict(examples=(("", "richi artifact suggest metr --project service-example --task task:compare"),), guide="ARTIFACTS.md"),
     "artifact tag": dict(examples=(("", "richi artifact tag demo --project service-example --add latency --expected-updated-at 2026-01-02T03:04:05Z"),), guide="ARTIFACTS.md"),
@@ -371,7 +373,7 @@ DETAILS = {
 
         Fields: id, kind, title, summary, sources, knowledge_state, verified_at,
         tags, aliases. Confirmed entities need at least one source; tool entities
-        need schema 3 or later. Artifact entities are created by artifact put in schema 6.
+        need schema 3 or later. Artifact entities are created by artifact put on the current schema.
         Their title and tags can be edited with expected_updated_at.""",
         examples=(("", "richi entity put --json entity.json"),)),
     "entity get": dict(examples=(("", "richi entity get concept:connection-pool --history"),)),

@@ -209,9 +209,9 @@ class ArtifactTests(unittest.TestCase):
         self.art("link", uri, "--project", "other", "--task", "task:audit", "--role", "used")
         v2 = self.art("put", self.metrics, "--id", "bench", "--base", v1["version_uid"],
                       "--request-id", "again", "--project", "search")
-        tasks = [dict(project_id="other", task_id="task:audit", role="used"),
+        tasks = [dict(project_id="other", task_id="task:audit", role="used", revision=0),
                  dict(project_id="search", task_id="task:compare", role="produced"),
-                 dict(project_id="search", task_id="task:compare", role="used")]
+                 dict(project_id="search", task_id="task:compare", role="used", revision=0)]
         show = ["artifact", "show", uri, "--section", "tasks"]
         self.assertEqual(self.run_cli(*show)["tasks"], tasks)
         scoped = ["--project-path", self.root / "repo", *show]

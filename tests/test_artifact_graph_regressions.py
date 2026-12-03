@@ -6,8 +6,9 @@ import sqlite3
 import unittest
 from unittest.mock import patch
 
+from artifact_legacy_fixture import previous_artifact_layout
 import test_artifact_storage
-from richi import graph, memory, source_watch
+from richi import graph, memory, serve, source_watch
 
 
 class ArtifactGraphRegressions(unittest.TestCase):
@@ -81,6 +82,96 @@ class ArtifactGraphRegressions(unittest.TestCase):
         self.assertEqual(set(actions), {"artifact_project", "artifact_task"})
         for argv in actions.values():
             self.assertEqual(store.run_cli(*argv)["rows"][0]["matched_version_uri"], version["version_uri"])
+
+    def test_projection_and_scoped_map_edges_follow_all_versions_of_a_task_use(self):
+        store = self.store
+        first = store.publish()
+        second = store.art("put", store.metrics, "--id", "bench", "--project", "search",
+                           "--base", first["version_uid"], "--request-id", "second")
+        store.sqlwrite("entry", dict(id="task:compare", kind="task", project_ids=["search", "other"],
+                                     title="Compare", summary="Compare runs", knowledge_state="confirmed"))
+        store.art("link", "bench", "--project", "other")
+        used = ("--task", "task:compare", "--role", "used")
+        for version, project in ((first, "search"), (second, "search"), (first, "other")):
+            store.art("link", version["version_uri"], "--project", project, *used)
+
+        def check(search_used):
+            expected = ["other", "search"] if search_used else ["other"]
+            with closing(memory.connect(store.db, readonly=True)) as conn:
+                rows = conn.execute("""SELECT project_id FROM artifact_projected_links
+                                       WHERE kind='used_artifact' ORDER BY project_id""")
+                self.assertEqual([r[0] for r in rows], expected)
+            for view in ("compact", "full"):
+                result = store.run_cli("--project-path", store.root / "repo", "graph", "neighbors",
+                                       "entry:task:compare", "--view", view)
+                edges = [e for e in result["edges"] if e["origin"] == "artifact_task"]
+                kinds = ["produced_artifact"] + (["used_artifact"] if search_used else [])
+                self.assertEqual(sorted(e["kind"] for e in edges), kinds)
+                self.assertTrue(all(e["project_id"] == "search" for e in edges))
+                self.assertTrue(all(e["provenance"]["table"] == "artifact_active_tasks" for e in edges))
+            for project in ("search", "other"):
+                status, raw = serve._run_graph_request(store.db, ["--project", project], serve.current_runtime())
+                self.assertEqual(status, 200, raw)
+                edges = [e for e in json.loads(raw)["edges"] if e["kind"] == "used_artifact"]
+                self.assertEqual([e["project_id"] for e in edges], [project] if project in expected else [])
+
+        check(True)
+        for version, remaining in ((first, True), (second, False)):
+            store.art("unlink", version["version_uri"], "--project", "search", *used, "--expected-revision", 0,
+                      "--reason", "Unrelated run")
+            check(remaining)
+        store.art("reinstate", first["version_uri"], "--project", "search", *used, "--expected-revision", 1,
+                  "--reason", "Verified use")
+        check(True)
+
+    def test_live_template_supports_an_already_loaded_schema_six_renderer(self):
+        store = self.store
+        uri = store.publish()["version_uri"]
+        flags = ("--project", "search", "--task", "task:compare", "--role", "used")
+        store.art("link", uri, *flags)
+        store.art("unlink", uri, *flags, "--expected-revision", 0, "--reason", "Unrelated run")
+
+        task = "f.task_id='task:compare'"
+        # A dev process retains the old Python method but reads the updated file.
+        template = (memory.BASE / "artifact_projection.sql").read_text(encoding="utf-8")
+        old_renderer = template.format(memberships="0", tasks=task)
+        self.assertEqual(graph.artifact_projection_sql("0", task, active=False), old_renderer)
+        with closing(memory.connect(store.db, readonly=True)) as conn:
+            def roles(sql):
+                return sorted(row["kind"] for row in conn.execute(sql))
+
+            self.assertEqual(roles(old_renderer), ["produced_artifact", "used_artifact"])
+            self.assertEqual(roles(graph.artifact_projection_sql("0", task)), ["produced_artifact"])
+
+    def test_pre_migration_graph_and_map_use_the_original_project_scoped_roles(self):
+        store = self.store
+        receipt = store.publish()
+        store.sqlwrite("entry", dict(id="task:reader", kind="task", project_ids=["other"],
+                                     title="Review", summary="Review runs", knowledge_state="confirmed"))
+        store.art("link", "bench", "--project", "other")
+        store.art("link", receipt["version_uri"], "--project", "other", "--task", "task:reader", "--role", "used")
+        store.art("put", store.metrics, "--id", "foreign", "--project", "other",
+                  "--type", "note", "--title", "Foreign", "--base", 0, "--request-id", "foreign")
+        for version in (4, 6):
+            with self.subTest(version=version):
+                database = store.root / ("pre-corrections-" + str(version) + ".sqlite3")
+                with closing(memory.connect(store.db, readonly=True)) as source, \
+                        closing(memory.connect(database, create=True)) as conn:
+                    source.backup(conn)
+                    previous_artifact_layout(conn, version)
+                guarded = store.run_cli("--project-path", store.root / "repo", "graph", "export", db=database)
+                self.assertNotIn("entity:artifact:foreign", {n["id"] for n in guarded["nodes"]})
+                for project, kind in (("search", "produced_artifact"), ("other", "used_artifact")):
+                    view = store.run_cli("--project-path", store.root / ("repo" if project == "search" else "other"),
+                                         "graph", "neighbors", "entity:artifact:bench", db=database)
+                    status, raw = serve._run_graph_request(database, ["--project", project], serve.current_runtime())
+                    self.assertEqual(status, 200, raw)
+                    for result in (view, json.loads(raw)):
+                        roles = [e for e in result["edges"] if e["origin"] == "artifact_task"]
+                        self.assertEqual([(e["project_id"], e["kind"], e["provenance"]["table"]) for e in roles],
+                                         [(project, kind, "artifact_tasks")])
+                with closing(memory.connect(database, readonly=True)) as conn:
+                    self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], version)
 
     def test_legacy_reads_preserve_a_user_table_named_artifact_catalog(self):
         store = self.store
@@ -236,7 +327,7 @@ class ArtifactGraphRegressions(unittest.TestCase):
                     LEFT JOIN artifact_projected_links p ON g.id=p.id
                     WHERE g.from_ref=? OR g.to_ref=? ORDER BY g.id""",
                                         (ref, ref))
-                actual = graph.links_at(conn, graph.legacy_link_view(conn), ref, None)
+                actual = graph.links_at(conn, graph.artifact_task_source(conn), ref, None)
                 self.assertEqual(list(map(dict, actual)), list(map(dict, expected)))
 
             def query_steps():
@@ -248,7 +339,7 @@ class ArtifactGraphRegressions(unittest.TestCase):
 
                 conn.set_progress_handler(count_step, 10)
                 try:
-                    rows = list(graph.links_at(conn, graph.legacy_link_view(conn), "entity:artifact:bench", None,
+                    rows = list(graph.links_at(conn, graph.artifact_task_source(conn), "entity:artifact:bench", None,
                                                "artifact_project"))
                 finally:
                     conn.set_progress_handler(None, 0)
