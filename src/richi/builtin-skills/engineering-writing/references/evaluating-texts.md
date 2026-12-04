@@ -12,6 +12,22 @@ For an editorial check, first open only the named section. Count an answer as co
 
 For a reader study, give intended readers the same tasks. Ask them to answer, point to the evidence, and explain the conclusion in their own words. Report correct answers out of all attempts. Report median time for correct answers alongside errors and incomplete attempts. Give each reader only one version of each document for the comprehension task. Rotate versions and order across readers and documents to reduce recall and order effects.
 
+### Which draft belongs in the report?
+
+A team is testing a new build of its suggestion service. The reader wants to know how response times changed across all requests in the benchmark.
+
+| Build | Requests | p95 (ms) | p99 (ms) |
+|---|---|---:|---:|
+| Previous | All | 90 | 150 |
+| New | All | 84 | 142 |
+| New | Warm cache only | 48 | 66 |
+
+**First draft.** “The new build responded faster in the benchmark.” It reads easily, but the reader has to go back to the table to find the size of the change.
+
+**Second draft.** “Across all requests, the new build had a p95 of 48 ms and a p99 of 66 ms.” Both figures exist in the table. They come from the warm-cache row. A reader who remembers both numbers exactly will still give the wrong answer.
+
+**For the report.** “Across all benchmark requests, p95 response time fell from 90 to 84 ms in the new build, and p99 fell from 150 to 142 ms.” The reader can check both pairs against the two “All” rows. Save the warm-cache row for a question about cache performance.
+
 ## Where does the prose sound formulaic?
 
 Pair passages that do the same work, hide their origin, and vary their order. Ask which paragraph was easier or more pleasant to read. Allow ties and different preferences for different paragraphs. Ask readers to mark the phrase where they stumbled and explain why. Report wins, ties, losses, and the number of readers and passages.

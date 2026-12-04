@@ -1,6 +1,6 @@
 ---
 name: engineering-writing
-description: Draft and edit engineering and analytical prose in English or Russian, including plans, briefs, specifications, experiment designs and results, code comments and docstrings. Use when turning rough notes into precise technical prose.
+description: Write and edit technical documentation in English or Russian, including API specifications, system descriptions, runbooks, requirements, code comments and docstrings. Also use for engineering plans, briefs and experiment reports. Turn source notes into a draft, check technical wording or revise an existing document.
 ---
 
 # Engineering and analytical writing
@@ -9,7 +9,7 @@ English | [Русский](SKILL.ru.md)
 
 Use the language requested for the deliverable, even if the request or the notes use another language. When editing, keep the document's language unless the author asks for a translation. Для документа на русском открой [русскую версию](SKILL.ru.md).
 
-Find the claim the document exists to make. A personal plan might need a sequence of steps, a reference page the exact behavior of a parameter, and a research note an observation that still needs explaining. Keep the author's format, voice, and degree of formality.
+Start with the engineer's question. A developer reading a reference page needs to predict what a call will return under the stated conditions. An operator reading a procedure needs to choose an action and recognize its result. For these tasks, open the [technical documentation guide](references/technical-docs.md). For a plan, explain the sequence of work. For an experiment report, state the observation and how far the evidence supports it. Keep the author's format, voice, and degree of formality.
 
 For a comment or docstring, follow the language and conventions of the surrounding codebase unless the author specifies otherwise. Go directly to [Code comments and docstrings](references/technical-docs.md#code-comments-and-docstrings).
 

@@ -1,11 +1,15 @@
-"""Check the comment action and its runnable examples in the installed EN/RU guides."""
+"""Check the installed writing guides, examples and table comparison."""
 import ast
 from contextlib import closing
 from io import StringIO
 from itertools import takewhile
 from pathlib import Path
 import re
+import shlex
 import sqlite3
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
 import tokenize
 import unittest
 from urllib.parse import unquote, urlsplit
@@ -207,3 +211,83 @@ class WritingGuideTests(unittest.TestCase):
                     for after_id, expected in ((5, [6, 8, 9]), (8, [9])):
                         ids = [row[0] for row in example.execute(query, {parameter[1]: after_id})]
                         self.assertEqual(ids, expected, "The boundary is exclusive and IDs are in ascending order")
+
+
+TABLE_SOURCE = """| Group | Window | p99 (ms) | Failures |
+|---|---|---:|---:|
+| All | AM | 91 | 3 / 640 |
+| All | PM | 74 | 0 / 640 |
+| No attachments | AM | 39 | 0 / 510 |
+"""
+
+
+class WritingTableComparisonTests(unittest.TestCase):
+    def compare(self, edited, *columns, source=TABLE_SOURCE):
+        skill = Path(rules.writing_context(rules.BUILTIN_WRITING)["path"]).parent
+        with TemporaryDirectory() as directory:
+            original = Path(directory) / "before.md"
+            revised = Path(directory) / "after.md"
+            original.write_text(source, encoding="utf-8")
+            revised.write_text(edited, encoding="utf-8")
+            return subprocess.run(
+                [sys.executable, str(skill / "scripts" / "compare_tables.py"), str(original), str(revised),
+                 *(columns or ("--key", "Group", "--key", "Window", "--value", "p99 (ms)", "--value", "Failures"))],
+                capture_output=True, text=True, check=False,
+            )
+
+    def test_swapped_values_and_changed_denominator_name_the_affected_rows(self):
+        revised = TABLE_SOURCE.replace("91 | 3 / 640", "39 | 3 / 510").replace("39 | 0 / 510", "91 | 0 / 510")
+        result = self.compare(revised)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertEqual(result.stdout.splitlines(), [
+            "Group='All', Window='AM', p99 (ms): '91' -> '39'",
+            "Group='All', Window='AM', Failures: '3 / 640' -> '3 / 510'",
+            "Group='No attachments', Window='AM', p99 (ms): '39' -> '91'",
+        ])
+
+    def test_reordered_rows_and_columns_match(self):
+        revised = ("Failures | Window | p99 (ms) | Group\n:---: | --- | ---: | :---\n"
+                   "0 / 510 | AM | 39 | No attachments\n0 / 640 | PM | 74 | All\n3 / 640 | AM | 91 | All\n")
+        result = self.compare(revised)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Matched 3 rows", result.stdout)
+
+    def test_both_guides_link_to_the_packaged_script_and_give_a_working_command(self):
+        skill = Path(rules.writing_context(rules.BUILTIN_WRITING)["path"]).parent
+        for guide, group, window, unit in [
+            ("long-documents.md", "Group", "Window", " (ms)"),
+            ("long-documents.ru.md", "Группа", "Окно", ", мс"),
+        ]:
+            with self.subTest(guide=guide):
+                page = skill / "references" / guide
+                blocks = MARKDOWN.parse(page.read_text(encoding="utf-8"))
+                script, = [href for _, href in markdown_links(blocks) if href.endswith("compare_tables.py")]
+                command, = [shlex.split(code) for code in examples(blocks, "sh") if "compare_tables.py" in code]
+                self.assertEqual((page.parent / script).resolve(), (skill / command[1]).resolve())
+                self.assertEqual(command[:4], ["python3", "scripts/compare_tables.py", "before.md", "after.md"])
+                header = f"| {group} | {window} | p95{unit} | p99{unit} |"
+                table = header + "\n|---|---|---|---|\n| X | AM | 21 | 45 |\n"
+                result = self.compare(table, *command[4:], source=table)
+                self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_removed_and_added_populations_are_visible(self):
+        result = self.compare(TABLE_SOURCE.replace("No attachments", "With attachments"))
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("Group='No attachments', Window='AM': row removed", result.stdout)
+        self.assertIn("Group='With attachments', Window='AM': row added", result.stdout)
+
+    def test_ambiguous_keys_changed_units_and_unsupported_input_cannot_pass(self):
+        for revised, reason in [
+            (TABLE_SOURCE.replace("All | PM", "All | AM"), "repeated row key"),
+            (TABLE_SOURCE.replace("p99 (ms)", "p99 (s)"), "missing column"),
+            (TABLE_SOURCE.replace(" | Window ", " | Group "), "unique"),
+            (TABLE_SOURCE.replace(" | PM ", " |  "), "empty"),
+            (TABLE_SOURCE.replace("91 | 3 / 640", "91"), "expected 4 cells"),
+            (TABLE_SOURCE.replace("No attachments", r"No\|attachments"), "escaped pipes"),
+            (TABLE_SOURCE + TABLE_SOURCE, "one table per file"),
+        ]:
+            with self.subTest(reason=reason):
+                result = self.compare(revised)
+                self.assertEqual(result.returncode, 2, result.stdout)
+                self.assertIn(reason, result.stderr)
+                self.assertEqual(result.stdout, "")
