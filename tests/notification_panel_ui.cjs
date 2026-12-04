@@ -40,6 +40,7 @@ async function openPage(snapshot) {
     addEventListener() {}
   };
   const writes = [], clipboard = [], updates = [];
+  const listeners = {};
   const fetch = async (url, opts) => {
     if (url === '/api/notifications/read') {
       writes.push(JSON.parse(opts.body));
@@ -49,7 +50,7 @@ async function openPage(snapshot) {
     return {ok:true, json:async () => snapshot};
   };
   const context = {
-    document, window:{addEventListener() {}, dispatchEvent(event) { if (event.type === "richi-notifications-updated") updates.push(event.detail); }}, AbortController, fetch,
+    document, window:{addEventListener(type, fn) { listeners[type] = fn; }, dispatchEvent(event) { if (event.type === "richi-notifications-updated") updates.push(event.detail); }}, AbortController, fetch,
     CustomEvent:class {constructor(type, options) {this.type=type; this.detail=options?.detail;}}, MutationObserver:class {observe() {}}, setTimeout() {}, clearTimeout() {},
     navigator:{clipboard:{writeText:async text => clipboard.push(text)}}
   };
@@ -63,7 +64,12 @@ async function openPage(snapshot) {
     await node.handlers.click();
     await settle();
   }
-  return {body, control, click, writes, clipboard, updates};
+  async function refresh(nextSnapshot) {
+    snapshot = nextSnapshot;
+    await listeners.focus();
+    await settle();
+  }
+  return {body, control, click, writes, clipboard, updates, refresh};
 }
 
 async function checkMigration(snapshot, scope) {
@@ -118,6 +124,10 @@ async function checkHistory() {
   await page.click('read:current');
   assert.equal(page.updates.at(-1).readSanitizerAlert, 'current-alert');
   const reopened = await openPage({...oldSchema, active:[current], history:[archived], unread_count:0});
+  assert.equal(reopened.updates.at(-1).readSanitizerAlert, 'current-alert');
+  await reopened.refresh({...oldSchema, receipts_available:false, active:[], history:[]});
+  assert.equal(reopened.updates.at(-1), null);
+  await reopened.refresh({...oldSchema, active:[current], history:[archived], unread_count:0});
   assert.equal(reopened.updates.at(-1).readSanitizerAlert, 'current-alert');
 }
 

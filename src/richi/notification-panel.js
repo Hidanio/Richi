@@ -475,7 +475,8 @@
     document.documentElement.setAttribute('data-notification-punisher', report?.details?.signature || '');
     if (changed) {
       const read = data.active.find(n => n.source === 'sanitizer' && n.read_at);
-      window.dispatchEvent(new CustomEvent('richi-notifications-updated', {detail:{readSanitizerAlert:read?.details?.alert_id || ''}}));
+      const detail = receiptsAvailable() ? {readSanitizerAlert:read?.details?.alert_id || ''} : null;
+      window.dispatchEvent(new CustomEvent('richi-notifications-updated', {detail}));
     }
     if (changed) render();
   }
