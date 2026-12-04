@@ -40,6 +40,7 @@ from urllib.parse import parse_qs, urlsplit
 from richi_launcher.config import resolve_settings, ConfigError
 from richi_launcher.runtime import (LAUNCHER_ROOT, bootstrap_command, current_runtime,
                                     resolve_runtime, runtime_command, lease_fds)
+from .sanitizer import ScanProgress
 from .map_preflight import check_database, preflight
 from .memory import Parser, MemoryError, SUPPORTED_VERSIONS
 from . import agent_commands, map_access, rules, skill_catalog
@@ -722,20 +723,6 @@ def compatible_health(health, database, runtime=None, config_file=None):
             and health.get("config_file") == (str(config_file) if config_file is not None else None))
 
 
-def map_view_query(query):
-    """Recognize the read-only navigation parameters emitted by the map."""
-    if not query:
-        return True
-    patterns = {"section": r"files|tasks|growth|scope", "task_files": r"[1-9][0-9]{0,17}",
-                "disk_group": r"candidate|review|keep", "disk_page": r"[1-9][0-9]{0,2}"}
-    try:
-        fields = parse_qs(query, keep_blank_values=True, strict_parsing=True, max_num_fields=len(patterns))
-    except ValueError:
-        return False
-    return all(key in patterns and len(values) == 1 and re.fullmatch(patterns[key], values[0])
-               for key, values in fields.items())
-
-
 def handler_for(database, config_file=None, runtime=None, config_required=False, workspace=None,
                 capabilities=None, store=None, *, settings=None):
     database = Path(database).expanduser().resolve()
@@ -750,6 +737,7 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
     capabilities = list(CAPABILITIES) if capabilities is None else capabilities
     export_lock = threading.Lock()
     sanitizer_lock = threading.Lock()
+    scan_progress = ScanProgress()
     punisher_lock = threading.Lock()
     store_identity = json.dumps([workspace, str(database)], ensure_ascii=True, separators=(",", ":"))
     punisher_store_key = hashlib.sha256(store_identity.encode("ascii")).hexdigest()
@@ -848,11 +836,14 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
         def sanitizer_request(self, action, body=None, receipt=None):
             from . import artifact_workspace, memory, sanitizer, sanitizer_tasks
 
-            if settings is None or settings.database != database or settings.workspace != workspace:
+            if (settings is None or settings.database != database or settings.workspace != workspace
+                    or action == "progress" and not self.notification_database_matches()):
                 return self.send_data(409, {"error": "Reopen the map in the selected workspace", "code": "store_changed"})
             expected = self.headers.get("X-Richi-Sanitizer-Store")
             if expected != punisher_store_key and (expected is not None or action != "status"):
                 return self.send_data(409, {"error": "The map now serves a different store", "code": "store_changed"})
+            if action == "progress":
+                return self.send_data(200, scan_progress.snapshot())
             if isinstance(body, dict) and "task_files" in body:
                 target = body.pop("task_files")
                 if not isinstance(target, str) or not re.fullmatch(r"[1-9][0-9]{0,17}", target):
@@ -878,6 +869,9 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
                 return
             if changing and not sanitizer_lock.acquire(blocking=False):
                 return self.send_data(503, {"error": "A sanitizer request is in progress", "code": "busy"})
+            partial = None
+            if action == "check":
+                scan_progress.start(body.get("scope", "local"))
             try:
                 with artifact_workspace.operation_lock(settings):
                     artifact_workspace.check_pending(settings)
@@ -899,18 +893,22 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
                     else:
                         from . import notifications
                         options = {"agent_only": True} if body.get("scope") == "agents" else {}
-                        payload = sanitizer.check(settings, discover=True, record=notifications.record_sanitizer, **options)
+                        payload = sanitizer.check(settings, discover=True, record=notifications.record_sanitizer,
+                                                  progress=scan_progress.update, **options)
                     with closing(memory.connect_workspace(database, readonly=True)) as conn:
                         payload["task_files"] = sanitizer_tasks.recent(conn, receipt)
-                return self.send_data(200, dict(payload, editing=editing))
+                partial = bool((payload.get("disk_scan") or {}).get("partial"))
             except MemoryError as exc:
                 return self.send_data(CHANGE_ERROR_STATUS.get(exc.code, 409),
                                       {"error": str(exc), "code": exc.code or "sanitizer"})
             except OSError as exc:
                 return self.send_data(503, {"error": str(exc), "code": "unavailable"})
             finally:
+                if action == "check":
+                    scan_progress.finish(partial)
                 if changing:
                     sanitizer_lock.release()
+            return self.send_data(200, dict(payload, editing=editing))
 
         def notification_database_matches(self):
             try:
@@ -1055,7 +1053,15 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
                 if url.query:
                     return self.send_data(400, {"error": "Неизвестный параметр уведомлений", "code": "invalid_request"})
                 return self.notification_snapshot()
-            if url.path in {"/", "/map.html"} and map_view_query(url.query):
+            if url.path in {"/", "/map.html"}:
+                query = map_access.view_query(url.query)
+                if query is None:
+                    return self.send_data(404, {"error": "Not found"})
+                if query != url.query:
+                    self.send_response(303)
+                    self.send_header("Location", url.path + "?" + query)
+                    self.send_header("Content-Length", "0")
+                    return self.end_headers()
                 try:
                     return self.send_data(200, (BASE / "map.html").read_bytes(), "text/html; charset=utf-8")
                 except OSError:
@@ -1085,6 +1091,8 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
                     return self.send_data(200, {"experiments": cleanup.experiment_choices(settings, query["project"][0])})
                 except (MemoryError, OSError) as exc:
                     return self.send_data(503, {"error": str(exc)})
+            if url.path == "/api/sanitizer/progress" and not url.query:
+                return self.sanitizer_request("progress")
             if url.path == "/api/sanitizer" and (not url.query or re.fullmatch(r"task_files=[1-9][0-9]{0,17}", url.query)):
                 receipt = int(url.query.split("=")[1]) if url.query else None
                 return self.sanitizer_request("status", receipt=receipt)

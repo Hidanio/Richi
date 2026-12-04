@@ -155,11 +155,13 @@ def cache_locations(home, cache_base, codex, claude):
 
 
 class _Discovery:
-    def __init__(self, scope, registered, deadline, clock, now, max_dirs, environ, *, agent_only=False):
+    def __init__(self, scope, registered, deadline, clock, now, max_dirs, environ, *, agent_only=False, progress=None):
         self.scope, self.registered = scope, registered
         self.deadline, self.clock, self.now, self.max_dirs = deadline, clock, now, max_dirs
         self.start = clock()
         self.agent_only = agent_only
+        self.progress = progress
+        self.next_update = 0
         self.errors, self.rows = [], {}
         self.limits, self.identities, self.git_activity = [], set(), {}
         self.partial = False
@@ -173,6 +175,16 @@ class _Discovery:
         self.codex = agents._codex_profile(environ, scope.home)
         self.claude = agents._home_variable(environ, scope.home, "CLAUDE_CONFIG_DIR", ".claude")
         self.agent_roots.extend([(self.codex / "worktrees", "Codex"), (self.claude / "worktrees", "Claude")])
+
+    def report(self, phase, *, done=None, total=None, periodic=False):
+        if self.progress is None:
+            return
+        if periodic:
+            now = time.monotonic()
+            if now < self.next_update:
+                return
+            self.next_update = now + 0.2
+        self.progress(phase, directories=len(self.visited), found=len(self.rows), done=done, total=total)
 
     def error(self, detail):
         self.partial = True
@@ -193,7 +205,9 @@ class _Discovery:
         # Sizing unrelated caches must not consume the time needed to identify unsaved work.
         paths = (path for path, row in self.rows.items() if row["kind"] == "temporary_repo")
         temp = self.scope.temp[-1]
-        for path in sorted(paths, key=lambda p: (not _under(p, (temp,)), -self.git_activity.get(p, 0), str(p))):
+        ordered = sorted(paths, key=lambda p: (not _under(p, (temp,)), -self.git_activity.get(p, 0), str(p)))
+        self.report("git", done=0, total=len(ordered))
+        for index, path in enumerate(ordered, 1):
             row = self.rows[path]
             remaining = cutoff - self.clock()
             try:
@@ -207,6 +221,7 @@ class _Discovery:
             except (ValueError, OSError, RuntimeError):
                 verdict = "review", "Не удалось полностью проверить Git. Сохранность работы требует проверки."
             row["recommendation"], row["reason"] = verdict
+            self.report("git", done=index, total=len(ordered))
 
     def agent(self, path):
         for root, agent in self.agent_roots:
@@ -293,6 +308,8 @@ class _Discovery:
 
     def explore(self, roots, cutoff, depth_limit, *, scan_sources=False):
         self.cutoff = cutoff
+        phase = "local" if scan_sources else "priority"
+        self.report(phase)
         queue = deque((root, 0) for root in roots)
         while queue:
             if self.clock() >= cutoff or len(self.visited) >= self.max_dirs:
@@ -309,6 +326,7 @@ class _Discovery:
                     if info.st_uid not in (0, os.getuid()) or self.visited.get(key, -1) >= remaining:
                         continue
                     self.visited[key] = remaining
+                    self.report(phase, periodic=True)
                     if not depth and len(self.active_roots) < 100:
                         self.active_roots.append(str(path))
                     temporary = self.scope.is_temporary(path) and not _under(path, self.registered)
@@ -543,7 +561,7 @@ def _volume_roots(mounts, scope):
 
 
 def discover(registered_paths=(), *, roots=None, home=None, timeout=120, clock=time.monotonic,
-             now=None, mounts=None, max_dirs=250000, environ=None, hardlinks=None, agent_only=False):
+             now=None, mounts=None, max_dirs=250000, environ=None, hardlinks=None, agent_only=False, progress=None):
     """Inspect local metadata within a shared time budget; explicit roots support scoped scans."""
     start = clock()
     deadline = start + max(0, timeout)
@@ -566,7 +584,7 @@ def discover(registered_paths=(), *, roots=None, home=None, timeout=120, clock=t
         if candidate not in (home, *home.parents, Path("/private")) and str(candidate) not in SYSTEM:
             temp.append(candidate)
     scope = _Scope(home, mounts, explicit, temp)
-    scan = _Discovery(scope, registered, deadline, clock, now if now is not None else time.time(), max_dirs, environ, agent_only=agent_only)
+    scan = _Discovery(scope, registered, deadline, clock, now if now is not None else time.time(), max_dirs, environ, agent_only=agent_only, progress=progress)
     scan.caches()
     quick = [p for p, _ in scan.agent_roots]
     if agent_only:
@@ -582,14 +600,16 @@ def discover(registered_paths=(), *, roots=None, home=None, timeout=120, clock=t
     scanned = scan.explore(quick, start + timeout * 0.25, 8)
     if not scanned:
         scan.limit("Не все приоритетные каталоги пройдены в отведённое время")
-    if not scan.explore(wide, start + timeout * 0.48, 12, scan_sources=True):
+    if wide and not scan.explore(wide, start + timeout * 0.48, 12, scan_sources=True):
         scan.limit("Широкий поиск остановлен по лимиту времени или числа каталогов")
 
     scan.check_repositories(min(deadline, clock() + timeout * 0.18))
+    scan.report("duplicates")
     duplicates = scan.compare_files(min(deadline, clock() + timeout * 0.15))
     paths = sorted(scan.rows, key=lambda p: (len(p.parts), str(p)))
     measured = set()
     counted_links = set()
+    scan.report("measure", done=0, total=len(paths))
     for index, path in enumerate(paths):
         row = scan.rows[path]
         parent = next((p for p in path.parents if p in measured), None)
@@ -612,6 +632,7 @@ def discover(registered_paths=(), *, roots=None, home=None, timeout=120, clock=t
         if hardlinks is not None and links and row["recommendation"] == "candidate":
             hardlinks[str(path)] = links
         measured.add(path)
+        scan.report("measure", done=index + 1, total=len(paths))
     if scan.depth_skips:
         scan.limit(f"На заданной глубине остались вложенные каталоги: {scan.depth_skips}")
     partial = bool(scan.limits) or scan.partial or any(not row["size_complete"] for row in scan.rows.values())

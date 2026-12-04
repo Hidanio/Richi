@@ -224,7 +224,7 @@ def _report(settings, receipt, claims=None, cache=None, deadline=None):
     return result
 
 
-def workspace_inventory(settings, growth_roots=None):
+def workspace_inventory(settings, growth_roots=None, progress=None):
     """Read each registered experiment once for a workspace-wide background check."""
     registry = _registry(settings)
     receipts, errors = [], []
@@ -240,6 +240,8 @@ def workspace_inventory(settings, growth_roots=None):
     reports = []
     claims = list(_live_claims(receipts, errors))
     cache = {}
+    if progress:
+        progress("experiments", done=0, total=len(receipts))
     for number, receipt in enumerate(receipts):
         if time.monotonic() >= deadline:
             errors.append(f"Scan time limit reached; remaining experiments: {len(receipts) - number}")
@@ -260,6 +262,8 @@ def workspace_inventory(settings, growth_roots=None):
                     reports.append(dict(item, experiment=receipt["experiment"]))
         except (MemoryError, OSError, ValueError, KeyError) as exc:
             errors.append(f"{receipt['experiment']}: {exc}")
+        if progress:
+            progress("experiments", done=number + 1, total=len(receipts))
     return reports, errors
 
 

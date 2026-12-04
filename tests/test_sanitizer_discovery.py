@@ -56,6 +56,19 @@ class DiscoveryTests(unittest.TestCase):
         self.assertNotIn(str(self.base), focused["roots"])
         self.assertTrue({str(shared), str(sibling)}.issubset({row["path"] for row in self.scan()["items"]}))
 
+    def test_progress_uses_discovery_counts_and_measured_paths(self):
+        for name in (".codex/cache", ".claude/cache"):
+            (self.home / name).mkdir(parents=True)
+        snapshots = []
+        result = self.scan(progress=lambda phase, **counts: snapshots.append((phase, counts)))
+        phases = [phase for phase, _ in snapshots]
+        self.assertIn("priority", phases)
+        self.assertIn("local", phases)
+        sizes = [counts for phase, counts in snapshots if phase == "measure"]
+        self.assertEqual([row["done"] for row in sizes], list(range(len(result["items"]) + 1)))
+        self.assertEqual(sizes[-1]["total"], len(result["items"]))
+        self.assertEqual(sizes[-1]["directories"], result["directories_checked"])
+
     def test_temporary_clones_expose_work_without_treating_a_cached_upstream_as_a_backup(self):
         source = self.home / "service"
         source.mkdir()

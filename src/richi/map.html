@@ -349,6 +349,15 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
  .disk-filters{gap:6px}.disk-filters strong{font-size:14px}.disk-filters small{font-size:12px}
  .disk-view-tools #disk-bulk{flex-basis:100%}.disk-file-heading{flex-wrap:wrap}
 }
+#disk-progress{padding:14px 16px;margin:10px 0;border-radius:10px;border:1px solid var(--line);background:var(--panel)}
+#disk-progress-bar[value]{appearance:none;border:0;border-radius:4px;overflow:hidden;background:var(--line)}
+#disk-progress-bar[value]::-webkit-progress-bar{background:var(--line)}
+#disk-progress-bar[value]::-webkit-progress-value{background:var(--accent);border-radius:4px}
+#disk-progress-bar[value]::-moz-progress-bar{background:var(--accent);border-radius:4px}
+.disk-progress-line{display:flex;align-items:baseline;justify-content:space-between;gap:12px}
+#disk-elapsed,#disk-progress-counts{font-size:13px;font-variant-numeric:tabular-nums;color:var(--muted)}
+#disk-progress-bar{display:block;width:100%;height:8px;accent-color:var(--accent);margin:10px 0}
+#disk-progress-connection{margin:6px 0 0;color:var(--ink)}
 .map-notifications{position:fixed;z-index:12;right:16px;bottom:16px;max-width:min(440px,calc(100vw - 32px));max-height:70vh;overflow:auto;display:grid;gap:8px}
 .settings-sections a{padding:7px 12px;border-radius:7px;color:var(--muted);text-decoration:none}
 .settings-sections a[aria-current=page]{background:var(--accent-soft);color:var(--accent);font-weight:600}
@@ -543,6 +552,11 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
               <p id="disk-check-help">Кэши приложений и рабочие папки Codex, Claude и других агентов.</p></div>
             <button type="button" class="primary" id="sanitizer-check" aria-describedby="disk-check-help" disabled>Проверить сейчас</button>
           </div>
+          <section id="disk-progress" aria-labelledby="disk-progress-title" hidden>
+            <div class="disk-progress-line"><strong id="disk-progress-title" role="status"></strong><span id="disk-elapsed"></span></div>
+            <progress id="disk-progress-bar" aria-labelledby="disk-progress-title" aria-describedby="disk-progress-counts"></progress>
+            <div id="disk-progress-counts"></div><p id="disk-progress-connection" role="status" hidden></p>
+          </section>
           <p id="disk-refresh-hint" class="disk-access" hidden>В старом отчёте нет данных для удаления. <button id="disk-refresh" type="button">Повторить поиск в тех же каталогах</button></p>
           <section class="disk-report" aria-labelledby="disk-heading">
             <div class="disk-report-title"><h4 id="disk-heading">Найденные файлы</h4><span id="disk-date"></span></div>
@@ -1535,11 +1549,13 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
   }
   for(const name of diskViews)$('disk-nav-'+name).addEventListener('click',()=>navigateDisk(name));
   $('disk-refresh').addEventListener('click',()=>changeSanitizer('check',{scope:sanitizerData?.disk_scan?.scope||'local'}));
-  $('disk-mode').addEventListener('change',()=>{
+  let diskModeChosen=false;
+  function describeDiskMode(){
     $('disk-check-help').textContent=$('disk-mode').value==='local'?
       'Добавим временные каталоги, общие кэши и копии Git. Проверка может занять несколько минут.':
       'Кэши приложений и рабочие папки Codex, Claude и других агентов.';
-  });
+  }
+  $('disk-mode').addEventListener('change',()=>{diskModeChosen=true;describeDiskMode();});
   function availableDiskRows(scan){
     const removed=list(scan?.removed_paths);
     return list(scan?.items).filter(row=>!removed.some(path=>row.path===path||row.path.startsWith(path+'/')));
@@ -1679,6 +1695,9 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
       const paths=new Set(rows.map(item=>item.path));
       for(const path of diskSelection)if(!paths.has(path))diskSelection.delete(path);
     }
+    if(scan&&!scanRunning&&!localScanRequest&&!diskModeChosen&&displayedDiskScan!==scan.checked_at){
+      $('disk-mode').value=scan.scope==='agents'?'agents':'local';describeDiskMode();
+    }
     displayedDiskScan=scan?.checked_at||null;
     $('disk-items').replaceChildren();$('disk-roots').replaceChildren();$('disk-errors').replaceChildren();
     $('disk-scope').hidden=!scan;
@@ -1690,7 +1709,8 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
     $('disk-candidates').textContent=sanitizerSize(scan.candidate_bytes);
     $('disk-count').textContent=scan.item_count;
     const scope=scan.scope==='agents'?'Папки агентов':'Расширенный поиск по локальным дискам';
-    $('disk-report-scope').textContent=scope+(scan.partial?' · Часть путей недоступна или проверена не полностью':'');
+    const visited=Number.isInteger(scan.directories_checked)?' · Просмотрено каталогов: '+scan.directories_checked.toLocaleString('ru-RU'):'';
+    $('disk-report-scope').textContent=scope+visited+(scan.partial?' · Неполный обход. Причины в разделе «Как проверяли».':'');
     const notes=[scope+'. Показан объём выделенных блоков. Общие блоки и ссылки могут уменьшить освобождённое место.'];
     if(scan.partial)notes.push('Проверка частичная.');
     if(scan.items_omitted)notes.push('Строк за пределами списка: '+scan.items_omitted+'.');
@@ -1723,9 +1743,10 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
     return Boolean(ruleSecret&&sanitizerData?.editing&&sanitizerEditVersion===ruleKeyVersion&&!mapStoreChanged);
   }
   function sanitizerControls(){
-    const canEdit=canChangeSanitizer(),disabled=!canEdit||sanitizerSaving;
+    const canEdit=canChangeSanitizer(),disabled=!canEdit||sanitizerSaving||scanRunning;
     $('sanitizer-controls').disabled=disabled;
     $('sanitizer-check').disabled=disabled;
+    $('disk-mode').disabled=scanRunning||localScanRequest;
     $('disk-refresh').disabled=disabled;
     $('sanitizer-access').hidden=!sanitizerData||canEdit;
     if(!$('sanitizer-access').hidden){
@@ -1855,6 +1876,61 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
     const notice=show?'Санитайзер: '+reasons+'.':'';
     if($('sanitizer-notice-text').textContent!==notice)$('sanitizer-notice-text').textContent=notice;
   }
+  let progressTimer,progressReading=false,scanRunning=false,localScanRequest=false;
+  const scanPhases={experiments:'Проверяем зарегистрированные эксперименты',priority:'Обходим приоритетные папки',
+    local:'Ищем каталоги на локальных дисках',git:'Проверяем временные репозитории Git',
+    duplicates:'Сравниваем крупные временные файлы',measure:'Измеряем найденные каталоги',saving:'Сохраняем отчёт'};
+  function displayProgress(job){
+    const panel=$('disk-progress'),bar=$('disk-progress-bar');
+    const title=(job.scope==='agents'?'Папки агентов':'Локальные диски')+' · '+(scanPhases[job.phase]||'Запускаем проверку');
+    if($('disk-progress-title').textContent!==title)$('disk-progress-title').textContent=title;
+    panel.hidden=false;$('disk-progress-connection').hidden=true;
+    const counts=[],format=n=>n.toLocaleString('ru-RU');
+    if(Number.isFinite(job.directories)&&job.phase!=='experiments')counts.push('Просмотрено каталогов: '+format(job.directories));
+    if(Number.isFinite(job.found)&&job.phase!=='experiments')counts.push('Найдено путей: '+format(job.found));
+    if(job.total>0&&Number.isFinite(job.done)){
+      bar.max=job.total;bar.value=job.done;
+      const units={git:'Проверено репозиториев: ',experiments:'Проверено экспериментов: ',measure:'Обработано путей: '};
+      counts.push((units[job.phase]||'Обработано: ')+format(job.done)+' из '+format(job.total));
+    }else bar.removeAttribute('value');
+    $('disk-progress-counts').textContent=counts.join(' · ');
+    const secs=Math.max(0,Math.floor(Date.now()/1000-job.started_at));
+    $('disk-elapsed').textContent=Number.isFinite(secs)?Math.floor(secs/60)+':'+String(secs%60).padStart(2,'0'):'';
+  }
+  async function pollDiskProgress(){
+    clearTimeout(progressTimer);
+    if(progressReading||!sanitizerStore||mapStoreChanged||document.hidden||location.hash!=='#settings/sanitizer')return;
+    progressReading=true;
+    try{
+      const job=await readMapData('/api/sanitizer/progress',{'X-Richi-Sanitizer-Store':sanitizerStore});
+      const wasRunning=scanRunning;
+      scanRunning=job.state==='running';
+      if(scanRunning){
+        if($('disk-mode').value!==job.scope){$('disk-mode').value=job.scope;describeDiskMode();}
+        displayProgress(job);
+      }
+      else if(!localScanRequest){
+        $('disk-progress').hidden=true;
+        if(wasRunning){
+          const feedback=$('sanitizer-feedback');
+          if(job.state==='complete')feedback.textContent=job.partial?'Проверка завершена. Отчёт частичный.':'Проверка завершена.';
+          else if(!feedback.textContent)feedback.textContent='Проверка прервана. Можно запустить её снова.';
+          loadSanitizer();
+        }
+      }
+      sanitizerControls();
+    }catch(error){
+      if(error.code==='store_changed')return reconnectPunisher();
+      if(scanRunning||localScanRequest){
+        $('disk-progress-connection').hidden=false;
+        $('disk-progress-connection').textContent='Нет свежих данных о ходе проверки. Восстанавливаем соединение…';
+      }
+    }finally{
+      progressReading=false;
+      if(!mapStoreChanged&&!document.hidden&&location.hash==='#settings/sanitizer')
+        progressTimer=setTimeout(pollDiskProgress,(scanRunning||localScanRequest)?750:5000);
+    }
+  }
   function connectSanitizer(health){
     if(!list(health.capabilities).includes('sanitizer')){
       $('disk-empty').textContent='Для Санитайзера требуется обновить сервер карты.';
@@ -1869,6 +1945,7 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
     if(!document.hidden&&!mapStoreChanged)sanitizerTimer=setTimeout(loadSanitizer,60000);
   }
   async function loadSanitizer(){
+    if(sanitizerStore&&!$('sanitizer-section').hidden)pollDiskProgress();
     if(!sanitizerStore||sanitizerReading||sanitizerSaving||mapStoreChanged)return;
     const generation=sanitizerVersion,keyVersion=ruleKeyVersion;
     const headers={'X-Richi-Sanitizer-Store':sanitizerStore};
@@ -1901,7 +1978,11 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
     sanitizerSaving=true;sanitizerControls();
     const feedback=$('sanitizer-feedback');
     const checking=action==='check';
-    feedback.textContent=checking?'Идёт локальная проверка. Обход больших каталогов может занять несколько минут.':'Сохраняем настройки…';
+    feedback.textContent=checking?'':'Сохраняем настройки…';
+    if(checking){
+      localScanRequest=true;sanitizerControls();displayProgress({scope:change.scope,started_at:Date.now()/1000});
+      clearTimeout(progressTimer);progressTimer=setTimeout(pollDiskProgress,150);
+    }
     if(checking)$('sanitizer-check').textContent='Проверяем диск…';
     $('disk-data').setAttribute('aria-busy','true');
     try{
@@ -1912,12 +1993,13 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
       if(mapStoreChanged)return;
       if(action==='configure')sanitizerDirty=false;
       if(keyVersion===ruleKeyVersion)renderSanitizer(data);
-      feedback.textContent=action==='check'?'Проверка завершена.':'Настройки сохранены.';
+      feedback.textContent=checking?(data.disk_scan?.partial?'Проверка завершена. Отчёт частичный.':'Проверка завершена.'):'Настройки сохранены.';
     }catch(error){
       if(error.code==='store_changed')return reconnectPunisher();
       feedback.textContent=editKeyProblem(error)||(error.code==='busy'?'Идёт другая проверка. Повторите позже.':'Запрос не выполнен. '+error.message);
     }finally{
       sanitizerSaving=false;
+      if(checking){localScanRequest=false;pollDiskProgress();}
       $('sanitizer-check').textContent='Проверить сейчас';
       $('disk-data').setAttribute('aria-busy','false');
       sanitizerControls();

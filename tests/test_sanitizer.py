@@ -140,7 +140,7 @@ class SanitizerTests(unittest.TestCase):
             self.assertTrue(scan["prompt"])
             self.assertEqual(scan, sanitizer.configure(self.settings, leftover_bytes=1)["disk_scan"])
             self.assertEqual(scan, sanitizer.check(self.settings, notify=True)["disk_scan"])
-            discover.assert_called_once_with(registered_paths=set(), hardlinks={})
+            discover.assert_called_once_with(registered_paths=set(), hardlinks={}, agent_only=False, progress=None)
             self.notify.assert_not_called()
 
     def test_discovery_receives_registered_paths_beyond_preview_and_protects_active_checkout(self):
@@ -158,7 +158,7 @@ class SanitizerTests(unittest.TestCase):
                       return_value=dict(items=items, partial=True, roots=[], errors=["unavailable"])) as scan:
             state = sanitizer.check(self.settings, discover=True)
         self.assertEqual(state["last_check"]["items_omitted"], 2)
-        scan.assert_called_once_with(registered_paths={r["path"] for r in rows}, hardlinks={})
+        scan.assert_called_once_with(registered_paths={r["path"] for r in rows}, hardlinks={}, agent_only=False, progress=None)
         manual = state["disk_scan"]
         self.assertTrue(manual["partial"])
         self.assertEqual((manual["item_count"], manual["bytes_allocated"], manual["candidate_bytes"]), (4, 55, 30))

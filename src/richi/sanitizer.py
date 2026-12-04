@@ -4,6 +4,8 @@ import json
 from pathlib import Path
 import secrets
 import shutil
+import threading
+import time
 
 from . import cleanup, private_files, sanitizer_growth, sanitizer_schedule
 from .errors import MemoryError
@@ -12,6 +14,34 @@ from .errors import MemoryError
 GB = 1_000_000_000
 MAX_ROWS = 100
 MAX_DISK_ROWS = 1000
+
+
+class ScanProgress:
+    """One map's in-flight scan, readable without acquiring the workspace lock."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._job = {"state": "idle"}
+
+    def start(self, scope):
+        with self._lock:
+            self._job = {"state": "running", "run_id": secrets.token_hex(8), "started_at": time.time(),
+                         "scope": scope, "phase": "experiments", "directories": 0, "found": 0}
+
+    def update(self, phase, *, done=None, total=None, **counts):
+        with self._lock:
+            self._job.update(phase=phase, done=done, total=total, **counts)
+
+    def finish(self, partial):
+        with self._lock:
+            if partial is None:
+                self._job["state"] = "failed"
+            else:
+                self._job.update(state="complete", partial=partial)
+
+    def snapshot(self):
+        with self._lock:
+            return dict(self._job)
 
 
 def _path(settings):
@@ -125,10 +155,10 @@ def _allocated(items, hardlinks=None):
     return total
 
 
-def _measure(settings, registered_paths=None, growth_rows=None):
+def _measure(settings, registered_paths=None, growth_rows=None, progress=None):
     usage = shutil.disk_usage(settings.database.parent)
     try:
-        observed, errors = cleanup.workspace_inventory(settings, growth_roots=growth_rows)
+        observed, errors = cleanup.workspace_inventory(settings, growth_roots=growth_rows, progress=progress)
     except (MemoryError, OSError, ValueError) as exc:
         # A denied folder must not suppress a low-space alert for the entire volume.
         observed, errors = [], [str(exc)]
@@ -151,12 +181,13 @@ def _measure(settings, registered_paths=None, growth_rows=None):
             "errors": errors[:MAX_ROWS], "errors_omitted": max(0, len(errors) - MAX_ROWS)}
 
 
-def _disk_report(settings, registered_paths, *, agent_only=False):
+def _disk_report(settings, registered_paths, *, agent_only=False, progress=None):
     from . import sanitizer_discovery
 
     hardlinks = {}
     try:
-        found = sanitizer_discovery.discover(registered_paths=registered_paths, hardlinks=hardlinks, **({"agent_only": True} if agent_only else {}))
+        found = sanitizer_discovery.discover(registered_paths=registered_paths, hardlinks=hardlinks,
+                                            agent_only=agent_only, progress=progress)
     except OSError as exc:
         found = {"items": [], "roots": [], "errors": [str(exc)], "partial": True}
     items = found["items"]
@@ -237,17 +268,19 @@ def _alert(state, measured):
     return dict(alert, prompt=prompt)
 
 
-def check(settings, *, notify=False, discover=False, record=None, agent_only=False):
+def check(settings, *, notify=False, discover=False, record=None, agent_only=False, progress=None):
     state_file = _path(settings)
     scan_guard = state_file.with_name(state_file.name + ".scan")
     try:
         with private_files.locked(scan_guard, timeout=1):
             registered = set() if discover else None
             growth_rows = []
-            measured = _measure(settings, registered, growth_rows)
+            measured = _measure(settings, registered, growth_rows, progress=progress)
             disk_scan = None
             if discover:
-                disk_scan = _disk_report(settings, registered, agent_only=True) if agent_only else _disk_report(settings, registered)
+                disk_scan = _disk_report(settings, registered, agent_only=agent_only, progress=progress)
+                if progress:
+                    progress("saving")
             # Users can change thresholds or disable the timer while a large tree is scanned.
             with private_files.locked(state_file):
                 result = _publish(settings, measured, notify, disk_scan, growth_rows)

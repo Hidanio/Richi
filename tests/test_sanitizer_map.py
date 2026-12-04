@@ -7,9 +7,10 @@ from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+import threading
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import ANY, patch
 
 from richi import map_access, notifications, serve
 
@@ -41,6 +42,10 @@ class SanitizerHTTPTests(unittest.TestCase):
         page.headers["Content-Length"] = str(len(raw))
         page.rfile = io.BytesIO(raw)
         answer = []
+        location = {}
+        page.send_response = lambda code: answer.append((code, location))
+        page.send_header = lambda name, value: location.update({name: value})
+        page.end_headers = lambda: None
         page.send_data = lambda code, data, *args: answer.append((code, data))
         (page.get if method == "GET" else page.post)()
         return answer[0]
@@ -51,8 +56,61 @@ class SanitizerHTTPTests(unittest.TestCase):
             status, html = self.request("GET", "/?" + query)
             self.assertEqual(status, 200, query)
             self.assertIn(b'id="disk-items"', html)
+        for separator in ("%5C&", "\\&"):
+            status, headers = self.request("GET", "/?disk_group=review" + separator + "disk_page=6")
+            self.assertEqual(status, 303)
+            self.assertEqual(headers["Location"], "/?disk_group=review&disk_page=6")
         for query in ("disk_group=other", "disk_page=-1", "disk_group=keep&disk_group=review", "unknown=0"):
             self.assertNotEqual(self.request("GET", "/?" + query)[0], 200, query)
+
+    def test_running_scan_exposes_live_counts_without_waiting_for_the_scan_lock(self):
+        entered, finish = threading.Event(), threading.Event()
+
+        def run(settings, **opts):
+            opts["progress"]("local", directories=37, found=5)
+            entered.set()
+            if not finish.wait(5):
+                raise AssertionError("Progress read waited behind the scan")
+            opts["progress"]("measure", directories=41, found=6, done=6, total=6)
+            return {"disk_scan": {"partial": True}}
+
+        def progress():
+            return self.request("GET", "/api/sanitizer/progress", store=self.store)[1]
+
+        self.assertEqual(progress()["state"], "idle")
+        response = []
+        with patch("richi.sanitizer.check", side_effect=run), \
+                patch("richi.artifact_workspace.operation_lock", return_value=threading.Lock()), \
+                patch("richi.artifact_workspace.check_pending"):
+            worker = threading.Thread(target=lambda: response.append(self.request(
+                "POST", "/api/sanitizer/check", {"scope": "local"}, self.secret, store=self.store)))
+            worker.start()
+            try:
+                self.assertTrue(entered.wait(3))
+                current = progress()
+                self.assertEqual((current["state"], current["phase"], current["directories"], current["found"]),
+                                 ("running", "local", 37, 5))
+                self.assertEqual(self.request("GET", "/api/sanitizer/progress", store="other")[0], 409)
+                self.assertEqual(self.request("POST", "/api/sanitizer/check", {}, self.secret, store=self.store)[0], 503)
+            finally:
+                finish.set()
+                worker.join(5)
+        self.assertEqual(response[0][0], 200)
+        result = progress()
+        self.assertEqual((result["run_id"], result["state"], result["done"], result["partial"]),
+                         (current["run_id"], "complete", 6, True))
+
+    def test_scan_failure_releases_progress_for_the_next_request(self):
+        with patch("richi.sanitizer.check", side_effect=[OSError("disk unavailable"), {"disk_scan": {}}]), \
+                patch("richi.artifact_workspace.operation_lock", return_value=threading.Lock()), \
+                patch("richi.artifact_workspace.check_pending"):
+            first = self.request("POST", "/api/sanitizer/check", {}, self.secret, store=self.store)
+            failed = self.request("GET", "/api/sanitizer/progress", store=self.store)[1]
+            self.assertEqual((first[0], failed["state"]), (503, "failed"))
+            second = self.request("POST", "/api/sanitizer/check", {"scope": "agents"}, self.secret, store=self.store)
+            complete = self.request("GET", "/api/sanitizer/progress", store=self.store)[1]
+            self.assertEqual((second[0], complete["state"], complete["scope"]), (200, "complete", "agents"))
+            self.assertNotEqual(complete["run_id"], failed["run_id"])
 
     def test_removal_requires_edit_key_same_origin_store_and_an_explicit_confirmation(self):
         item = {"path": "/synthetic/cache", "checked_at": "one"}
@@ -96,7 +154,7 @@ class SanitizerHTTPTests(unittest.TestCase):
                                           store=self.store), (200, dict(status, task_files=[], editing=True)))
             configure.assert_called_once_with(self.settings, **thresholds)
             self.assertEqual(self.request("POST", "/api/sanitizer/check", {}, self.secret, store=self.store), (200, dict(status, task_files=[], editing=True)))
-            check.assert_called_once_with(self.settings, discover=True, record=notifications.record_sanitizer)
+            check.assert_called_once_with(self.settings, discover=True, record=notifications.record_sanitizer, progress=ANY)
             with patch("richi.sanitizer_tasks.recent", return_value=[{"receipt": 7}]) as cards:
                 for action, body in (("configure", thresholds), ("check", {})):
                     response = self.request("POST", "/api/sanitizer/" + action, dict(body, task_files="7"),
@@ -144,11 +202,15 @@ const data={enabled:true,editing:true,min_free_bytes:2e9,leftover_bytes:9e8,
   last_check:{checked_at:'2026-01-01T10:00:00Z',free_bytes:2,known_bytes:500,item_count:1,
     items:[{path:'/tmp/<fixture>',status:'review',bytes_allocated:500,reason:'external path'}],
     errors:[],items_omitted:0}};
-let nextStatus=null;async function readMapData(path,headers){calls.push([path,headers]);return nextStatus||data}
+let nextStatus=null;async function readMapData(path,headers){if(path.endsWith("/progress"))return {state:"idle"};calls.push([path,headers]);return nextStatus||data}
 async function sendMapChange(path,change,headers){calls.push([path,change,headers]);return data}
 function runPunisher(){calls.push('punisher')}function loadIndexes(){calls.push('indexes')}
 """ + functions + """
 (async()=>{
+  displayProgress({scope:'local',phase:'local',directories:22,found:3});
+  assert.match($('disk-progress-title').textContent,/Локальные диски/);assert.match($('disk-progress-counts').textContent,/22.*3/);
+  displayProgress({scope:'local',phase:'measure',done:4,total:12});
+  assert.equal($('disk-progress-bar').max,12);assert.equal($('disk-progress-bar').value,4);
   showSettingsSection();
   connectSanitizer({maintenance_store_key:'store',capabilities:['sanitizer']});
   await Promise.resolve();

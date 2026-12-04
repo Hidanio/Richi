@@ -72,6 +72,8 @@ On macOS, if a launchd job cannot read a development checkout in Documents or De
 
 Launch the map with `richi map` and open **Settings → Maintenance → Sanitizer** (`#settings/sanitizer`). Choose the scan scope, then select **Check now**. The report shows when the scan ran, which directories it covered, and the size and recommendation for each path. Select paths to copy a prompt about those items, or leave all paths unchecked to copy the prompt for the whole report. The space shown for candidates is an estimate based on allocated blocks. Shared blocks and links affect how much space removal would free.
 
+While the map scans, it shows the current phase, elapsed time, directories visited and paths found. During discovery the total number of directories is unknown. When Richi starts sizing the results, the bar shows how many paths it has processed out of the known total. Refreshing the page reconnects to the running check. A partial report lists the limits the scan reached.
+
 Open **Background checks and thresholds** to change the schedule, minimum free space, leftover file threshold and directory growth threshold.
 
 When you open the map after a background alert, its banner links to this report. Choose **Copy prompt for alert** and paste the prompt into your chosen chat. Opening the alert does not start an agent. To inspect an experiment from the CLI, run
