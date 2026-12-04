@@ -24,7 +24,9 @@ write_batch(records)
 save_cursor(next_cursor)
 ```
 
-In a public docstring, give callers the behavior they need to use the API. Include a boundary, unit, side effect or failure mode when it changes how they should call it. Check each promise against the implementation or tests. Suppose a function returns the rows from this query.
+In a public docstring, give callers the behavior they need to use the API. Include a boundary, unit, side effect or failure mode when it changes how they should call it. Check each promise against the implementation or tests.
+
+**Request.** “Edit the docstring `Return records after after_id`. The function returns the rows from this query.”
 
 ```sql
 SELECT id, created_at FROM records WHERE id > :after_id ORDER BY id ASC;

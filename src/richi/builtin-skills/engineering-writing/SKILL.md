@@ -1,6 +1,6 @@
 ---
 name: engineering-writing
-description: Write and edit technical documentation in English or Russian, including API specifications, system descriptions, runbooks, requirements, code comments and docstrings. Also use for engineering plans, briefs and experiment reports. Turn source notes into a draft, check technical wording or revise an existing document.
+description: Draft, edit or compare technical prose in English or Russian. Use for plans and briefs from notes, experiment reports from measurements, requirements, API specifications and runbooks. For code, edit comments and docstrings against the implementation or contract. Compare two drafts and use the original material when checking factual accuracy.
 ---
 
 # Engineering and analytical writing
@@ -15,11 +15,15 @@ For a comment or docstring, follow the language and conventions of the surroundi
 
 ## Start with the work the author asked for
 
+Use the notes or task description for a draft, the passage for an edit, and both versions for a comparison. You can compare readability from the drafts alone. To verify figures or resolve factual differences, use the original material. If a missing fact determines the conclusion, ask for that fact or leave the conclusion open.
+
+Open the linked guide for the task at hand. If only this page is visible or the relevant file cannot be opened, use the procedure here. Connect a proposal to its evidence in a brief, give the next step and its completion condition in a plan, and tie a report finding to its measurement row and limits. Check a docstring's promise against what the code does at the boundary.
+
 **Drafting from scratch.** Find the subject and the most important thing the sources establish about it. Try writing the first substantive sentence and identifying its evidence. If the team made a decision, use the agreed version. If two options are still under discussion, keep the choice open. For a transcript or mixed sources, use [From notes to a document](references/from-notes.md).
 
 **Editing.** Read the passage with its neighboring paragraphs. Fix the obstacle at the scale where it occurs. Name the actor if the reader cannot tell who starts the job. Move a precondition next to the action it governs. A request to polish one sentence can often be satisfied without touching its neighbors. In a long draft, start where a clearer result, a labeled comparison, or an untangled condition would change what readers understand.
 
-**Comparing drafts.** Read each as the intended audience. Mark where you had to look up a condition, return to a table, or reread a sentence. Then check each version against the source. If the clearer draft lost an exception, show the sentence worth restoring.
+**Comparing drafts.** Read each as the intended audience. Mark where you had to look up a condition, return to a table, or reread a sentence. If the source is available, check each version against it. For a table, see the [worked comparison](references/evaluating-texts.md#which-draft-belongs-in-the-report). If the clearer draft lost an exception, show the sentence worth restoring.
 
 ## Write the first draft
 
@@ -48,5 +52,7 @@ Try crossing out the opening or closing phrase. “It is worth noting that” ra
 Read the most consequential edit backwards against its source. Which object existed before the action? What changed? Does the evidence describe the object's behavior, a single observation, or the procedure used to check it? If the new wording allows a different action, decision, or calculation, restore the distinction.
 
 Check numbers against units and populations, comparison signs, commands, state names, quotations, and links. Keep material exceptions next to the rule. For a count, identify the noun being counted and the property that qualified it. “Eight IDs had no match” counts unmatched IDs. “Eight orders were lost” assigns them an object type, a cause, and an outcome. Keep the source's terms when those details are unknown.
+
+Before sending, check the language of the finished text. For a full edit, account for every source measurement, including values moved from tables into prose. For a summary, check the selected figures and any condition that changes the conclusion. Correct discrepancies in the draft.
 
 Deliver the format requested. For a clean draft, give the text. For a comparison, align corresponding passages and explain material differences separately. To measure readability, formulaic wording, or the skill's effect, use [Comparing two drafts](references/evaluating-texts.md).

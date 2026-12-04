@@ -14,7 +14,7 @@ For a reader study, give intended readers the same tasks. Ask them to answer, po
 
 ### Which draft belongs in the report?
 
-A team is testing a new build of its suggestion service. The reader wants to know how response times changed across all requests in the benchmark.
+**Request.** “Compare these drafts with the benchmark table and give me one sentence for the report. What changed across all requests?”
 
 | Build | Requests | p95 (ms) | p99 (ms) |
 |---|---|---:|---:|
