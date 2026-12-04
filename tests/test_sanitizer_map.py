@@ -184,7 +184,7 @@ function make(tag,cls,text=''){return {textContent:text,hidden:false,children:[]
   querySelectorAll(){return []},addEventListener(name,fn){this.listeners[name]=fn},setAttribute(){},removeAttribute(){},focus(){},select(){},
   append(...children){this.children.push(...children)},replaceChildren(){this.children=[]}}}
 const $=id=>{if(!elems.has(id))elems.set(id,make('div'));return elems.get(id)};
-const document=make('document');document.createTextNode=text=>text;
+const window=make('window'), document=make('document');document.createTextNode=text=>text;
 const sessionStorage={getItem:k=>storage.get(k),setItem:(k,v)=>storage.set(k,v)};
 const clip={writeText:async prompt=>{calls.push(prompt)}};
 Object.defineProperty(globalThis,'navigator',{value:{clipboard:clip},configurable:true});
@@ -212,9 +212,18 @@ function runPunisher(){calls.push('punisher')}function loadIndexes(){calls.push(
   displayProgress({scope:'local',phase:'measure',done:4,total:12});
   assert.equal($('disk-progress-bar').max,12);assert.equal($('disk-progress-bar').value,4);
   showSettingsSection();
-  connectSanitizer({maintenance_store_key:'store',capabilities:['sanitizer']});
+  connectSanitizer({maintenance_store_key:'store',capabilities:['sanitizer','notifications']});
   await Promise.resolve();
   assert.equal($('sanitizer-section').hidden,false);assert.equal($('punisher-section').hidden,true);
+  assert.equal($('sanitizer-notice').hidden,true); // Wait for this workspace's read receipts on first load.
+  const receipt=detail=>window.listeners['richi-notifications-updated']({detail});
+  receipt({readSanitizerAlert:data.alert.id});
+  assert.equal($('sanitizer-notice').hidden,true);
+  receipt(); // A refresh failure keeps the last confirmed receipt.
+  assert.equal($('sanitizer-notice').hidden,true);
+  renderSanitizer({...data,alert:{...data.alert,id:'another-episode'}});
+  assert.equal($('sanitizer-notice').hidden,false);
+  receipt({readSanitizerAlert:''});renderSanitizer(data);
   assert.equal($('sanitizer-notice').hidden,false);assert.match($('sanitizer-notice-text').textContent,/Свободного места/);
   assert.deepEqual(calls,[['/api/sanitizer',{'X-Richi-Sanitizer-Store':'store',[RULE_HEADER]:'synthetic-key'}]]);
   assert.equal($('sanitizer-results').children[0].children[0].textContent,'/tmp/<fixture>');
@@ -309,6 +318,11 @@ function runPunisher(){calls.push('punisher')}function loadIndexes(){calls.push(
   await reviewActions[0].listeners.click({detail:1});
   assert.deepEqual(staged,[['/api/sanitizer/trash',{path:target.path,checked_at:'review-trash'}]]);
   assert.match($('disk-result').textContent,/Перемещено в корзину/);assert.equal($('disk-count-review').textContent,0);
+  const recovery={path:'/example/worktree',restore_hint:'Check the matching lock before using git worktree unlock'};
+  renderSanitizer({...data,disk_scan:{...scan,checked_at:'next-check',items:[]},worktree_recovery:[recovery]});
+  assert.equal($('disk-trash-log').hidden,false);assert.equal($('disk-trash-git-help').hidden,false);
+  const saved=$('disk-trash-paths').children[0].children;
+  assert.deepEqual(saved.map(item=>item.textContent),[recovery.path,recovery.restore_hint]);
   renderSanitizer({...data,disk_scan:null});assert.equal($('disk-data').hidden,true);
   location.hash='#settings/punisher';showSettingsSection();assert.equal(calls.pop(),'punisher');
   location.hash='#settings';showSettingsSection();assert.equal(calls.pop(),'indexes');

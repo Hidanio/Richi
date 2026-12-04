@@ -138,9 +138,12 @@ def move(target, kind, parent_fd, directory_id, *, before_change=None):
         reason = "Richi: рабочая копия перемещена в корзину (" + secrets.token_hex(6) + ")"
         unlock = ["worktree", "unlock", "--", str(target)]
         command = shlex.join(["git", "-C", str(common), *unlock])
-        guidance = "Верните папку из корзины в " + str(target) + ", затем выполните " + command
+        listing = shlex.join(["git", "-c", "core.quotePath=false", "-C", str(common), "worktree", "list", "--porcelain"])
+        guidance = (f"Проверьте {listing}. Для пути {target} должна быть указана блокировка «{reason}». "
+                    f"Если папка попала в корзину, верните её в {target}. Если исходная копия на месте "
+                    "и блокировка совпадает, выполните " + command)
         if before_change:
-            before_change()
+            before_change(guidance)
         git_evidence._git(common, ["worktree", "lock", "--reason", reason, "--", str(target)])
     try:
         _mounts(target)

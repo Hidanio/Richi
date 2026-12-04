@@ -43,7 +43,16 @@ class RemovalTests(unittest.TestCase):
         row = dict(path=str(self.cache), kind="cache", agent="Codex", directory_id=[info.st_dev, info.st_ino],
                    recommendation="candidate", size_complete=True)
         row.update(overrides)
-        sanitizer._save(self.settings, {"disk_scan": {"checked_at": "one", "items": [row]}})
+        database = self.settings.database.stat()
+        sanitizer._save(self.settings, dict(
+            enabled=False, min_free_bytes=0, leftover_bytes=0, alert=None, last_check=None,
+            growth_history={"store": [database.st_dev, database.st_ino]},
+            disk_scan={"checked_at": "one", "items": [row]}))
+
+    def rescan(self):
+        scan = {"items": [], "checked_at": datetime.now(timezone.utc).isoformat()}
+        with patch.object(sanitizer, "_disk_report", return_value=scan):
+            return sanitizer.check(self.settings, discover=True)
 
     def remove(self, fingerprint=None):
         return sanitizer.removal(self.settings, str(self.cache), "one", fingerprint)
@@ -82,7 +91,7 @@ class RemovalTests(unittest.TestCase):
                 sanitizer.removal(self.settings, str(path), "one", agreed["fingerprint"])
         self.assertEqual(self.file.read_bytes(), b"new contents")
 
-    def test_trash_records_only_completed_moves_and_returns_restore_guidance(self):
+    def reviewed_worktree(self):
         from richi import git_evidence
 
         primary = self.settings.database.parent / "main"
@@ -95,6 +104,10 @@ class RemovalTests(unittest.TestCase):
         admin = git_evidence.git_path(target, "--absolute-git-dir")
         info = target.stat()
         self.record(path=str(target), kind="worktree", recommendation="review", directory_id=[info.st_dev, info.st_ino])
+        return target, admin
+
+    def test_trash_records_only_completed_moves_and_returns_restore_guidance(self):
+        target, admin = self.reviewed_worktree()
         output = target / "result.md"
         output.write_bytes(b"synthetic result")
         destination = self.settings.database.parent / "fixture-trash"
@@ -127,6 +140,45 @@ class RemovalTests(unittest.TestCase):
         self.assertEqual(saved["items"][0]["restore_hint"], hint)
         self.assertNotIn("removed_paths", saved)
         self.assertNotIn("pending_removals", saved)
+        recovery = [{"path": str(target), "restore_hint": hint}]
+        self.assertIn((admin / "locked").read_text().strip(), hint)
+        self.assertEqual(self.rescan()["worktree_recovery"], recovery)
+        self.assertEqual(sanitizer.status(self.settings)["worktree_recovery"], recovery)
+        self.assertTrue((admin / "locked").exists())
+
+    def test_linked_trash_recovery_survives_failed_final_write_then_rescan(self):
+        target, admin = self.reviewed_worktree()
+        destination = self.settings.database.parent / "temporary-trash"
+        def reserve_only(settings, state):
+            if not state["disk_scan"].get("pending_removals"):
+                raise OSError(errno.ENOSPC, "disk full")
+            return save(settings, state)
+
+        save = sanitizer._save
+        with patch.object(sanitizer, "_save", side_effect=reserve_only), \
+                patch("richi.sanitizer_trash._system_trash", side_effect=lambda command: target.rename(destination)):
+            result = sanitizer.removal(self.settings, str(target), "one", trash=True)
+        self.assertIn("removal_warning", result)
+        self.assertEqual(sanitizer.status(self.settings)["disk_scan"]["pending_removals"], {str(target): "trash"})
+        recovery, = self.rescan()["worktree_recovery"]
+        self.assertEqual(recovery["path"], str(target))
+        self.assertIn((admin / "locked").read_text().strip(), recovery["restore_hint"])
+        self.assertTrue(destination.is_dir())
+
+    def test_old_trash_hints_follow_the_same_database_across_scans(self):
+        import json
+        state = json.loads(sanitizer._path(self.settings).read_text())
+        hint = "synthetic restore command"
+        path = "/saved/worktree"
+        state["disk_scan"]["trash_restore_hints"] = {path: hint}
+        sanitizer._save(self.settings, state)
+        result = self.rescan()
+        self.assertEqual(result["worktree_recovery"], [{"path": path, "restore_hint": hint}])
+        self.assertNotIn("trash_restore_hints", result["disk_scan"])
+        other = self.settings.database.with_name("replacement.sqlite")
+        other.touch()
+        other.replace(self.settings.database)
+        self.assertEqual(sanitizer.status(self.settings)["worktree_recovery"], [])
 
     def test_refused_trash_preflight_can_retry_the_same_report(self):
         self.record(recommendation="review")

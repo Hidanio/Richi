@@ -473,7 +473,10 @@
     document.documentElement.setAttribute('data-notifications-ready', '');
     const report = data.active.find(n => n.source === 'punisher');
     document.documentElement.setAttribute('data-notification-punisher', report?.details?.signature || '');
-    if (changed) window.dispatchEvent(new CustomEvent('richi-notifications-updated'));
+    if (changed) {
+      const read = data.active.find(n => n.source === 'sanitizer' && n.read_at);
+      window.dispatchEvent(new CustomEvent('richi-notifications-updated', {detail:{readSanitizerAlert:read?.details?.alert_id || ''}}));
+    }
     if (changed) render();
   }
   async function request(url, options, ctrl) {
@@ -510,7 +513,7 @@
       if (problem.status === 409) lastChecked = null;
       document.documentElement.removeAttribute('data-notifications-ready');
       document.documentElement.removeAttribute('data-notification-punisher');
-      if (hadSnapshot) window.dispatchEvent(new CustomEvent('richi-notifications-updated'));
+      if (hadSnapshot || !error) window.dispatchEvent(new CustomEvent('richi-notifications-updated'));
       error = problem.status === 409 ? text('База workspace изменилась. Откройте карту этого workspace снова.', 'The workspace database changed. Reopen its map.')
         : problem.name === 'AbortError' ? text('Сервер не ответил вовремя.', 'The server did not respond in time.')
         : text('Не удалось обновить уведомления.', 'Could not refresh notifications.');

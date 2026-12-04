@@ -59,6 +59,14 @@ def _state(settings):
         raise MemoryError("Cannot read sanitizer settings: " + str(exc)) from exc
     if not isinstance(state, dict):
         raise MemoryError("Cannot read sanitizer settings: expected a JSON object")
+    recovery = state.get("worktree_recovery", [])
+    if not isinstance(recovery, list) or not all(
+        isinstance(item, dict) and isinstance(item.get("path"), str) and isinstance(item.get("restore_hint"), str)
+        for item in recovery
+    ):
+        raise MemoryError("Cannot read sanitizer settings: invalid worktree_recovery")
+    # Older reports kept the Git unlock instructions only in the most recent scan.
+    instructions = {(item["path"], item["restore_hint"]) for item in recovery}
     for field in ("growth_history", "growth"):
         if field in state and not isinstance(state[field], dict):
             raise MemoryError("Cannot read sanitizer settings: expected an object in " + field)
@@ -79,6 +87,8 @@ def _state(settings):
         hints = scan.get("trash_restore_hints", {})
         if not isinstance(hints, dict) or not all(isinstance(hint, str) for hint in hints.values()):
             raise MemoryError("Cannot read sanitizer settings: invalid trash_restore_hints")
+        instructions.update(hints.items())
+    state["worktree_recovery"] = [dict(path=path, restore_hint=hint) for path, hint in sorted(instructions)]
     previous_store = state.get("growth_history", {}).get("store")
     if previous_store is not None:
         info = settings.database.stat()
@@ -86,6 +96,7 @@ def _state(settings):
             for field in ("growth_history", "growth", "disk_scan", "last_check", "alert"):
                 state.pop(field, None)
             state.update(last_check=None, alert=None)
+            state["worktree_recovery"] = []
     state.setdefault("growth_bytes", GB)
     state.setdefault("disk_scan", None)
     return dict(state, workspace=settings.workspace)
@@ -169,9 +180,12 @@ def removal(settings, path, checked_at, fingerprint=None, *, trash=False):
             raise MemoryError("Исход предыдущего действия не подтверждён в отчёте. Запустите новую проверку.")
         reserved = False
 
-        def reserve_path():
+        def reserve_path(restore_hint=None):
             nonlocal reserved
             scan.setdefault("pending_removals", {})[path] = "trash" if trash else "delete"
+            if restore_hint:
+                # The process can stop after locking Git or moving the directory but before recording success.
+                state["worktree_recovery"].append(dict(path=path, restore_hint=restore_hint))
             _save(settings, state)
             reserved = True
 

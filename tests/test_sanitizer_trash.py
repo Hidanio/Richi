@@ -101,7 +101,7 @@ class TrashTests(unittest.TestCase):
         git_evidence._git(primary, ["worktree", "prune", "--expire=now"])
         self.assertTrue(admin.exists())
         self.trash_item.rename(self.target)
-        command = shlex.split(guidance.split(", затем выполните ", 1)[1])
+        command = shlex.split(guidance.rsplit("выполните ", 1)[1])
         self.assertEqual(command[-1], str(self.target))
         subprocess.run(command, cwd=self.root, check=True, capture_output=True)
         self.assertFalse((admin / "locked").exists())

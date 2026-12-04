@@ -39,7 +39,7 @@ async function openPage(snapshot) {
     createTextNode(value) { const n = new Element('#text'); n.textContent = value; return n; },
     addEventListener() {}
   };
-  const writes = [], clipboard = [];
+  const writes = [], clipboard = [], updates = [];
   const fetch = async (url, opts) => {
     if (url === '/api/notifications/read') {
       writes.push(JSON.parse(opts.body));
@@ -49,8 +49,8 @@ async function openPage(snapshot) {
     return {ok:true, json:async () => snapshot};
   };
   const context = {
-    document, window:{addEventListener() {}, dispatchEvent() {}}, AbortController, fetch,
-    CustomEvent:class {}, MutationObserver:class {observe() {}}, setTimeout() {}, clearTimeout() {},
+    document, window:{addEventListener() {}, dispatchEvent(event) { if (event.type === "richi-notifications-updated") updates.push(event.detail); }}, AbortController, fetch,
+    CustomEvent:class {constructor(type, options) {this.type=type; this.detail=options?.detail;}}, MutationObserver:class {observe() {}}, setTimeout() {}, clearTimeout() {},
     navigator:{clipboard:{writeText:async text => clipboard.push(text)}}
   };
   vm.runInNewContext(panel, context);
@@ -63,7 +63,7 @@ async function openPage(snapshot) {
     await node.handlers.click();
     await settle();
   }
-  return {body, control, click, writes, clipboard};
+  return {body, control, click, writes, clipboard, updates};
 }
 
 async function checkMigration(snapshot, scope) {
@@ -96,7 +96,7 @@ async function checkHistory() {
     message:'Первый каталог вырос', details:{growth:[growth('/saved/one', 100, 300), growth('/saved/two', 200, 400)]},
     read_at:null, created_at:stamp, resolved_at:stamp
   };
-  const current = {...archived, id:'current', resolved_at:null, details:{growth:[growth('/current', 10, 30)]}};
+  const current = {...archived, id:'current', resolved_at:null, details:{alert_id:'current-alert',growth:[growth('/current', 10, 30)]}};
   const page = await openPage({...oldSchema, active:[current], history:[archived], unread_count:1});
   await page.click('bell');
   await page.click('tab:history');
@@ -113,6 +113,12 @@ async function checkHistory() {
   assert.deepEqual(page.writes, []);
   await page.click('back');
   assert.ok(page.control('open:resolved'));
+  assert.equal(page.updates.at(-1).readSanitizerAlert, '');
+  await page.click('tab:active');
+  await page.click('read:current');
+  assert.equal(page.updates.at(-1).readSanitizerAlert, 'current-alert');
+  const reopened = await openPage({...oldSchema, active:[current], history:[archived], unread_count:0});
+  assert.equal(reopened.updates.at(-1).readSanitizerAlert, 'current-alert');
 }
 
 (async () => {

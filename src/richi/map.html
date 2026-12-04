@@ -585,7 +585,10 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
                 <div class="disk-pager" aria-label="Страницы списка"><span id="disk-range" role="status"></span><button type="button" id="disk-prev">Назад</button><button type="button" id="disk-next">Дальше</button></div>
               </div>
               <p id="disk-result" role="status" tabindex="-1"></p>
-              <details id="disk-trash-log" hidden><summary id="disk-trash-summary"></summary><ul id="disk-trash-paths"></ul></details>
+              <details id="disk-trash-log" hidden><summary id="disk-trash-summary"></summary>
+                <p id="disk-trash-git-help" hidden>Перед разблокировкой сверьте исходный путь и причину блокировки Richi в выводе <code>git worktree list --porcelain</code> в основном репозитории. Если вы окончательно очистили корзину, убедитесь, что путь ещё свободен, а нужная история Git сохранена. Затем снимите эту блокировку и выполните в основном репозитории <code>git worktree remove -- "/исходный/путь"</code>, подставив фактический путь.</p>
+                <ul id="disk-trash-paths"></ul>
+              </details>
               <div id="disk-items"></div>
               <details id="disk-duplicates" hidden><summary>Одинаковые крупные файлы во временных каталогах</summary>
                 <p>Совпадение содержимого подтверждено. Размер файла указан для одной копии. Проверьте владельца каждой копии перед очисткой.</p>
@@ -1492,6 +1495,7 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
     await loadWritingSkill(message,savedSelection);
   });
   let sanitizerStore='',sanitizerData=null,sanitizerTimer,sanitizerReading=false,sanitizerSaving=false,sanitizerDirty=false;
+  let sanitizerHasNotifications=false,readSanitizerAlert;
   const sanitizerGB=1000000000;
   function sanitizerSize(bytes){
     if(!Number.isFinite(bytes))return 'размер неизвестен';
@@ -1694,21 +1698,25 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
       if(version!==ruleKeyVersion)loadSanitizer();else scheduleSanitizer();
     }
   }
-  function renderDiskScan(scan){
+  function renderDiskScan(scan,worktreeRecovery){
     $('disk-empty').hidden=Boolean(scan);
     if(!scan)$('disk-empty').textContent='Ручную проверку ещё не запускали.';
     $('disk-data').hidden=!scan;
     $('disk-refresh-hint').hidden=!list(scan?.items).some(row=>row.recommendation!=='keep'&&!row.directory_id);
     // Keep focus and draft selections across the minute-by-minute status refresh.
-    const version=JSON.stringify([scan?.checked_at,scan?.removed_paths,scan?.trashed_paths,scan?.pending_removals,canChangeSanitizer()]);
+    const version=JSON.stringify([scan?.checked_at,scan?.removed_paths,scan?.trashed_paths,worktreeRecovery,scan?.pending_removals,canChangeSanitizer()]);
     if(version===diskVersion)return;
     diskVersion=version;
-    const trashed=list(scan?.trashed_paths),log=$('disk-trash-paths');
-    $('disk-trash-log').hidden=!trashed.length;log.replaceChildren();
-    $('disk-trash-summary').textContent='Перемещено в корзину по этому отчёту · '+trashed.length;
-    for(const path of trashed){
+    const moves=worktreeRecovery??Object.entries(scan?.trash_restore_hints||{}).map(([path,restore_hint])=>({path,restore_hint}));
+    const linkedPaths=new Set(moves.map(move=>move.path));
+    const entries=[...moves,...list(scan?.trashed_paths).filter(path=>!linkedPaths.has(path)).map(path=>({path}))];
+    const log=$('disk-trash-paths');
+    $('disk-trash-git-help').hidden=!moves.length;
+    $('disk-trash-log').hidden=!entries.length;log.replaceChildren();
+    $('disk-trash-summary').textContent='Корзина и инструкции по восстановлению · '+entries.length;
+    for(const {path,restore_hint} of entries){
       const entry=make('li');entry.append(make('code','disk-file-path',path));
-      if(scan.trash_restore_hints?.[path])entry.append(make('p','disk-note',scan.trash_restore_hints[path]));
+      if(restore_hint)entry.append(make('p','disk-note',restore_hint));
       log.append(entry);
     }
     const rows=availableDiskRows(scan);
@@ -1865,7 +1873,7 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
       $('sanitizer-growth').value=(data.growth_bytes??sanitizerGB)/sanitizerGB;
     }
     sanitizerControls();
-    renderDiskScan(data.disk_scan);
+    renderDiskScan(data.disk_scan,data.worktree_recovery);
     renderTaskFiles(data.task_files);
     renderGrowth(data);
     $('monitor-state').textContent=data.enabled?'· включена':'· выключена';
@@ -1898,13 +1906,26 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
       $('sanitizer-prompt').value=alert?.prompt||'';
       $('sanitizer-copied').textContent='';
     }
+    updateSanitizerNotice();
+  }
+  function updateSanitizerNotice(){
+    const alert=sanitizerData?.alert;
     let dismissed='';
     try{dismissed=sessionStorage.getItem('richi.sanitizer.dismissed.'+sanitizerStore);}catch{}
-    const show=data.enabled&&alert&&dismissed!==alert.id;
+    const waiting=sanitizerHasNotifications&&readSanitizerAlert===undefined;
+    const show=sanitizerData?.enabled&&alert&&!waiting&&alert.id!==readSanitizerAlert&&alert.id!==dismissed;
     $('sanitizer-notice').hidden=!show;
-    const notice=show?'Санитайзер: '+reasons+'.':'';
+    const notice=show?'Санитайзер: '+sanitizerReasons(alert)+'.':'';
     if($('sanitizer-notice-text').textContent!==notice)$('sanitizer-notice-text').textContent=notice;
   }
+  window.addEventListener('richi-notifications-updated',({detail})=>{
+    // A failed refresh gives us no new receipt. Keep the last confirmed one.
+    readSanitizerAlert=detail?.readSanitizerAlert??readSanitizerAlert??'';
+    updateSanitizerNotice();
+  });
+  window.addEventListener('load',()=>{
+    if(!document.getElementById('notification-bell')){readSanitizerAlert='';updateSanitizerNotice();}
+  });
   let progressTimer,progressReading=false,scanRunning=false,localScanRequest=false;
   const scanPhases={experiments:'Проверяем зарегистрированные эксперименты',priority:'Обходим приоритетные папки',
     local:'Ищем каталоги на локальных дисках',git:'Проверяем временные репозитории Git',
@@ -1966,6 +1987,7 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
       return;
     }
     if(sanitizerStore&&sanitizerStore!==health.maintenance_store_key)return reconnectPunisher();
+    sanitizerHasNotifications=list(health.capabilities).includes('notifications');
     sanitizerStore=health.maintenance_store_key;
     loadSanitizer();
   }
