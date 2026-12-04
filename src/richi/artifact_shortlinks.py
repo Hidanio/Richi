@@ -39,6 +39,38 @@ def _registered(conn, token):
     return uri
 
 
+def _parse_stored_target(target, store):
+    try:
+        entity, uid, path = objects.parse(target, store)
+    except ArtifactError as exc:
+        raise ArtifactError("integrity_error", "Stored short link target is invalid") from exc
+    if objects.address(store, entity, uid, path) != target:
+        raise ArtifactError("integrity_error", "Stored short link target is not a canonical URI")
+    return entity, uid, path
+
+
+def _require_catalog_target(conn, entity, uid, path):
+    if not conn.execute(
+        "SELECT 1 FROM artifact_versions WHERE entity_id=? AND version_uid=? AND closed=1",
+        (entity, uid),
+    ).fetchone() or (path is not None and not conn.execute(
+        "SELECT 1 FROM artifact_files WHERE entity_id=? AND version_uid=? AND path=?",
+        (entity, uid, path),
+    ).fetchone()):
+        raise ArtifactError("integrity_error", "Stored short link points to a missing target")
+
+
+def validate_links(conn, store):
+    for key, value in conn.execute("SELECT key, value FROM metadata WHERE key GLOB ?", (KEY_PREFIX + "*",)):
+        token = key[len(KEY_PREFIX):]
+        if (not is_token(PREFIX + token) or not isinstance(value, str)
+                or not value.startswith("richi://artifact/")
+                or not _fingerprint(value).startswith(token)):
+            raise ArtifactError("integrity_error", "Stored short link metadata is invalid")
+        entity, uid, path = _parse_stored_target(value, store)
+        _require_catalog_target(conn, entity, uid, path)
+
+
 def expand(conn, uri, *, project=None):
     if not is_short(uri):
         return uri
@@ -47,18 +79,15 @@ def expand(conn, uri, *, project=None):
         raise ArtifactError("invalid_reference", "Malformed artifact short link")
     target = _registered(conn, token)
     if target is None:
-        raise ArtifactError("not_found", "Short link not found in this workspace")
+        message = "Artifact version not found" if project is not None else "Short link not found in this workspace"
+        raise ArtifactError("not_found", message)
     store = metadata(conn, "artifact_store_uuid")
-    try:
-        entity, uid, path = objects.parse(target, store)
-    except ArtifactError as exc:
-        raise ArtifactError("integrity_error", "Stored short link target is invalid") from exc
-    if objects.address(store, entity, uid, path) != target:
-        raise ArtifactError("integrity_error", "Stored short link target is not a canonical URI")
+    entity, uid, path = _parse_stored_target(target, store)
     if project is not None and not conn.execute(
         "SELECT 1 FROM artifact_projects WHERE entity_id=? AND project_id=?", (entity, project)
     ).fetchone():
         raise ArtifactError("not_found", "Artifact version not found")
+    _require_catalog_target(conn, entity, uid, path)
     return target
 
 

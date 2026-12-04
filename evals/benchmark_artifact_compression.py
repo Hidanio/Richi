@@ -5,13 +5,11 @@ Run python3 evals/benchmark_artifact_compression.py from the checkout.
 The script needs only Python 3.9+ and writes disposable files to measure
 allocation. CPython 3.14+ also compares Zstandard when the module is present.
 """
-import bz2
 from collections import Counter
 import gzip
 import hashlib
 from io import BytesIO
 import json
-import lzma
 from pathlib import Path
 import platform
 import random
@@ -22,6 +20,14 @@ import time
 import zipfile
 import zlib
 
+try:
+    import bz2
+except ImportError:
+    bz2 = None
+try:
+    import lzma
+except ImportError:
+    lzma = None
 try:
     from compression import zstd
 except ImportError:
@@ -135,9 +141,11 @@ def main():
         ('raw', None, None),
         ('zlib-6', lambda data: zlib.compress(data, 6), zlib.decompress),
         ('zlib-9', lambda data: zlib.compress(data, 9), zlib.decompress),
-        ('bzip2-9', lambda data: bz2.compress(data, compresslevel=9), bz2.decompress),
-        ('xz-6', lambda data: lzma.compress(data, preset=6), lzma.decompress),
     ]
+    if bz2 is not None:
+        codecs.append(('bzip2-9', lambda data: bz2.compress(data, compresslevel=9), bz2.decompress))
+    if lzma is not None:
+        codecs.append(('xz-6', lambda data: lzma.compress(data, preset=6), lzma.decompress))
     if zstd is not None:
         codecs.extend([
             ('zstd-3', lambda data: zstd.compress(data, level=3), zstd.decompress),

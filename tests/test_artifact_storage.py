@@ -289,7 +289,7 @@ class ArtifactTests(unittest.TestCase):
     def test_compression_requires_both_savings_thresholds(self):
         # Input size, minimum byte savings, and the rounded percentage each gate compression.
         cases = ((1023, 1023, 981, False), (1024, 1024, 982, True), (1025, 1025, 982, True),
-                 (2048, 438, 48, False), (2048, 451, 64, True), (8192, 565, 69, False),
+                 (2048, 438, 48, False), (2048, 457, 63, False), (2048, 451, 64, True), (8192, 565, 69, False),
                  (3201, 549, 64, False), (3201, 558, 65, True))
         for size, padding, savings, compress in cases:
             with self.subTest(size=size, savings=savings):
@@ -427,6 +427,9 @@ with patch.object(os, 'replace', side_effect=lambda *a, **k: os._exit(72)):
             target.write_bytes(damaged)
             with self.subTest(length=len(damaged)):
                 self.assertCode("integrity_error", artifact_objects.verified, target, sha, len(body))
+        target.write_bytes(packed + b"!")
+        with patch.object(artifact_objects, "BUFFER", len(packed)):
+            self.assertCode("integrity_error", artifact_objects.verified, target, sha, len(body))
         target.write_bytes(packed)
         output = io.BytesIO()
         with self.assertRaises(artifact_workspace.ArtifactError) as caught:
@@ -487,7 +490,9 @@ sys.exit(memory.main(sys.argv[1:]))
             self.assertEqual(listing.returncode, 0, listing.stderr)
             self.assertEqual(json.loads(listing.stdout)["count"], 1)
             for command in (("cat", file["uri"]), ("export", file["uri"], self.root / "unavailable"),
-                            ("backup", "--output", self.root / "unavailable"), ("repack", "--raw")):
+                            ("backup", "--output", self.root / "unavailable"), ("repack", "--raw"),
+                            ("put", self.source, "--id", "bench2", "--type", "benchmark", "--title", "Second",
+                             "--base", "0", "--request-id", "run2", "--project", "search")):
                 with self.subTest(command=command), self.assertRaisesRegex(memory.MemoryError, "Python.*bz2") as exc:
                     self.art(*command)
                 self.assertEqual(exc.exception.code, "codec_unavailable")

@@ -165,18 +165,10 @@ def destination(value, blocked, *, directory=False):
 
 
 def read_published(catalog, file, **options):
-    try:
+    with objects.object_integrity(file["sha256"]):
         return objects.verified(
             objects.blob_path(catalog.root, file["sha256"]), file["sha256"], file["size_bytes"], **options
         )
-    except ArtifactError as exc:
-        if exc.code != "invalid_path":
-            raise
-        raise ArtifactError("integrity_error", "Published object has an invalid file type") from exc
-    except OSError as exc:
-        if exc.errno not in (errno.ENOENT, errno.ELOOP, errno.ENOTDIR):
-            raise
-        raise ArtifactError("integrity_error", "Published object is missing or has an invalid path") from exc
 
 
 def cat(catalog, args, version, file):

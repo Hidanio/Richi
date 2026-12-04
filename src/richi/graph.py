@@ -407,7 +407,9 @@ def put(conn, obj, kind, api, *, publishing=False, settings=None, checked_projec
         from .artifacts import projects, short_source, validate_sources, validate_title
 
         # A caller editing a card can cite its existing managed source by either spelling.
-        validate_sources(conn, filter(short_source, record["sources"]), old, settings, checked_project=checked_project)
+        if old:
+            validate_sources(conn, filter(short_source, record["sources"]), old, settings,
+                             checked_project=checked_project)
         if not old or any(record[k] != old[k] for k in record if k not in {"title", "tags"}):
             raise api.MemoryError("Artifact fields are managed by artifact put")
         if checked_project is not None and checked_project not in projects(conn, record["id"]):

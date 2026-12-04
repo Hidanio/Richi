@@ -383,6 +383,25 @@ def _repack_staging(root, data_dir):
                 os.unlink(scratch.name, dir_fd=parent)
 
 
+@contextlib.contextmanager
+def object_integrity(sha, *, missing_ok=False):
+    """Classify corrupted or missing entries inside the managed object store."""
+    try:
+        yield
+    except FileNotFoundError as exc:
+        if missing_ok:
+            raise
+        raise ArtifactError("integrity_error", "Missing object: " + sha) from exc
+    except ArtifactError as exc:
+        if exc.code != "invalid_path":
+            raise
+        raise ArtifactError("integrity_error", "Invalid object file type: " + sha) from exc
+    except OSError as exc:
+        if exc.errno not in (errno.ELOOP, errno.ENOTDIR):
+            raise
+        raise ArtifactError("integrity_error", "Invalid object path: " + sha) from exc
+
+
 def repack(root, data_dir, rows, *, raw):
     """Rewrite one verified object at a time under the inventory lock."""
     result = dict(status="ok", checked=0, rewritten=0, before_bytes=0, after_bytes=0,
@@ -390,23 +409,13 @@ def repack(root, data_dir, rows, *, raw):
     with _repack_staging(root, data_dir) as (staged, scratch):
         for sha, size in rows:
             target = blob_path(root, sha)
-            try:
+            with object_integrity(sha):
                 if raw:
                     candidate, before, logical = _raw_candidate(target, sha, size, scratch)
                 else:
                     before = verified(target, sha, size)
                     logical = size
                     candidate = storage_candidate(target, size, candidate=scratch) if before == size else target
-            except FileNotFoundError as exc:
-                raise ArtifactError("integrity_error", "Missing object: " + sha) from exc
-            except ArtifactError as exc:
-                if exc.code != "invalid_path":
-                    raise
-                raise ArtifactError("integrity_error", "Invalid object file type: " + sha) from exc
-            except OSError as exc:
-                if exc.errno not in (errno.ELOOP, errno.ENOTDIR):
-                    raise
-                raise ArtifactError("integrity_error", "Invalid object path: " + sha) from exc
             after = before
             with directory_fd(target.parent) as parent:
                 if candidate != target:
@@ -549,15 +558,19 @@ class Staging:
                 if sha in installed:
                     continue
                 target = blob_path(root, sha)
-                with directory_fd(target.parent, create=True) as parent:
-                    try:
-                        verified(target, sha, file.size)
-                    except FileNotFoundError:
-                        candidate = storage_candidate(file.temporary_path, file.size)
+                with object_integrity(sha):
+                    with directory_fd(target.parent, create=True) as parent:
                         try:
-                            install_new_file(staged, candidate.name, parent, sha)
-                        except FileExistsError:
-                            verified(target, sha, file.size)
+                            with object_integrity(sha, missing_ok=True):
+                                verified(target, sha, file.size)
+                        except FileNotFoundError:
+                            candidate = storage_candidate(file.temporary_path, file.size)
+                            if candidate != file.temporary_path:
+                                verified(candidate, sha, file.size)
+                            try:
+                                install_new_file(staged, candidate.name, parent, sha)
+                            except FileExistsError:
+                                verified(target, sha, file.size)
                 parents.add(target.parent)
                 installed.add(sha)
         sync_object_directories(self.data_dir, parents)

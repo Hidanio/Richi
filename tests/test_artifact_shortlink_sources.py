@@ -76,7 +76,8 @@ class ArtifactShortLinkSources(unittest.TestCase):
             if event_id == "legacy-noop":
                 # The previous runtime recorded the hash of unchanged deliveries without a revision pointer.
                 with closing(sqlite3.connect(self.store.db)) as db, db:
-                    db.execute("DELETE FROM metadata WHERE key=?", ("entry_event_revision:" + event_id,))
+                    self.assertEqual(db.execute("DELETE FROM metadata WHERE key=?",
+                                                ("entry_event_revision:" + event_id,)).rowcount, 1)
             self.store.sqlwrite("entry", dict(note, title="Later", sources=[]))
             latest = self.store.run_cli("entry", "get", event_id, "--history")
             if status == "unchanged":
@@ -199,7 +200,8 @@ class ArtifactShortLinkSources(unittest.TestCase):
                 self.store.sqlwrite("entry", recorded)
             self.store.sqlwrite("entry", noop)
             with closing(memory.connect(self.store.db)) as db, memory.transaction(db):
-                db.execute("DELETE FROM metadata WHERE key=?", ("entry_event_revision:" + noop["event_id"],))
+                self.assertEqual(db.execute("DELETE FROM metadata WHERE key=?",
+                                            ("entry_event_revision:" + noop["event_id"],)).rowcount, 1)
             self.store.sqlwrite("entry", dict(note, sources=[]))
             current = self.store.run_cli("entry", "get", note["id"], "--history")
             for delivery in (recorded, noop):
@@ -236,10 +238,19 @@ class ArtifactShortLinkSources(unittest.TestCase):
                        dict(type="artifact", reference=short_file, sha256="0" * 64),
                        dict(type="artifact", reference=short_version, sha256=file["sha256"]),
                        dict(type="external", reference=short_version),
+                       dict(type="external", reference="ra:" + "Z" * 16),
                        dict(reference=short_file, sha256=file["sha256"]),
                        dict(type="artifact", reference="ra:broken")):
             with self.subTest(source=source):
                 self.store.assertCode("invalid_reference", self.store.sqlwrite, "entry", dict(note, sources=[source]))
+        with self.assertRaisesRegex(memory.MemoryError, "managed by artifact put"):
+            self.store.sqlwrite("entity", dict(id="artifact:ghost", kind="artifact", title="Ghost",
+                                               summary="None", sources=[dict(type="artifact", reference="ra:broken")]))
+        scoped_bad = self.store.root / "scoped_bad.json"
+        scoped_bad.write_text(json.dumps(dict(note, project_ids=["other"],
+                                              sources=[dict(type="external", reference=short_version)])))
+        self.store.assertCode("invalid_reference", self.store.run_cli, "--project-path", self.store.root / "other",
+                              "entry", "put", "--json", scoped_bad)
         foreign = self.store.root / "foreign.sqlite3"
         self.store.run_cli("init", db=foreign)
         record = self.store.root / "foreign.json"
@@ -298,6 +309,9 @@ class ArtifactShortLinkSources(unittest.TestCase):
         self.store.sqlwrite("entry", dict(note, title="Cleared", sources=[]))
         saved = self.store.run_cli("entry", "get", note["id"], "--history")
         self.assertEqual(len(saved["history"]), 3)
+        with closing(memory.connect(self.store.db, readonly=True)) as db:
+            ptr = db.execute("SELECT value FROM metadata WHERE key='entry_event_revision:multi-rev-noop'").fetchone()
+            self.assertEqual(int(ptr[0]), saved["history"][1]["id"])
         self.assertEqual(self.store.sqlwrite("entry", noop)["results"][0]["status"], "replayed")
         self.assertEqual(self.store.run_cli("entry", "get", note["id"], "--history"), saved)
 
@@ -305,13 +319,27 @@ class ArtifactShortLinkSources(unittest.TestCase):
         note = dict(id="legacy", kind="note", title="Legacy", summary="Saved before artifact short links")
         opaque = dict(type="external", reference="ra:legacy-text")
         token = dict(type="external", reference=self.shorten(self.version["version_uri"]))
-        historical = dict(note, event_id="saved", sources=[opaque, token])
-        # Earlier releases accepted both of these external source strings unchanged.
+        escaped_legacy = dict(type="artifact", reference="richi://artifact/legacy-pre-v6/%d0%b4")
+        historical = dict(note, event_id="saved", sources=[opaque, token, escaped_legacy])
+        # Earlier releases accepted these source strings unchanged.
         with patch("richi.artifacts.validate_sources"):
             self.store.sqlwrite("entry", historical)
-        self.store.sqlwrite("entry", dict(note, summary="Edited", sources=[opaque, token]))
-        self.assertEqual(self.store.run_cli("entry", "get", "legacy")["sources"], [opaque, token])
+        self.store.sqlwrite("entry", dict(note, summary="Edited", sources=[opaque, token, escaped_legacy]))
+        self.assertEqual(self.store.run_cli("entry", "get", "legacy")["sources"], [opaque, token, escaped_legacy])
         self.store.sqlwrite("entry", dict(note, sources=[]))
         self.assertEqual(self.store.sqlwrite("entry", historical)["results"][0]["status"], "replayed")
         self.store.sqlwrite("entry", dict(note, sources=[opaque]))
         self.store.assertCode("invalid_reference", self.store.sqlwrite, "entry", dict(note, sources=[token]))
+
+        legacy_db = self.store.root / "schema3.sqlite3"
+        with closing(memory.connect(legacy_db, create=True)) as conn:
+            memory.execute_script(conn, (memory.BASE / "schema.sql").read_text())
+            memory.execute_script(conn, (memory.BASE / "graph_schema.sql").read_text().replace(", 'artifact'", ""))
+            conn.execute("INSERT INTO metadata VALUES('search_backend','scan')")
+            conn.execute("PRAGMA user_version=3")
+            memory.project_put(conn, dict(id="p", name="P"))
+        bad_schema3 = self.store.root / "bad_schema3.json"
+        bad_schema3.write_text(json.dumps(dict(note, project_ids=["p"],
+                                               sources=[dict(type="external", reference="ra:" + "Z" * 16)])))
+        self.store.assertCode("invalid_reference",
+                              lambda: self.store.run_cli("entry", "put", "--json", bad_schema3, db=legacy_db))

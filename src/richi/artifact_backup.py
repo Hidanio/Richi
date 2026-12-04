@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import re
 import sqlite3
+import stat
 import tempfile
 import uuid
 
@@ -202,6 +203,10 @@ def validate_db(conn, store, api, *, expected_schema=None, layout_error="invalid
         raise ArtifactError("integrity_error", "Artifact task history contains a revision gap")
     if conn.execute("SELECT 1 FROM artifact_versions WHERE closed!=1").fetchone():
         raise ArtifactError("integrity_error", "Snapshot contains an unpublished manifest")
+    if version >= 7:
+        from . import artifact_shortlinks
+
+        artifact_shortlinks.validate_links(conn, store)
 
 
 def backup(settings, conn, record, destination, api, max_chars):
@@ -234,8 +239,15 @@ def backup(settings, conn, record, destination, api, max_chars):
             for sha in sorted(shas):
                 item = dict(kind=kind, sha256=sha, path=relpath(kind, sha))
                 src = target(settings, record, item)
-                item["size_bytes"] = blobs[sha] if kind == "artifact" else src.stat().st_size
-                copy(src, bundle / item["path"], item, from_store=True)
+                with objects.object_integrity(sha):
+                    if kind == "artifact":
+                        item["size_bytes"] = blobs[sha]
+                    else:
+                        info = src.lstat()
+                        if not stat.S_ISREG(info.st_mode):
+                            raise ArtifactError("invalid_path", "Expected a regular file")
+                        item["size_bytes"] = info.st_size
+                    copy(src, bundle / item["path"], item, from_store=True)
                 files.append(item)
         size, sha = size_digest(database)
         manifest = dict(
@@ -403,7 +415,8 @@ def finish(settings, entry, record, api, *, installation_synced=False):
         receipt = restored_receipt("restored", entry, conn, api)
     for item in manifest["files"]:
         try:
-            verify_file(target(settings, record, item), item, in_store=True)
+            with objects.object_integrity(item["sha256"], missing_ok=True):
+                verify_file(target(settings, record, item), item, in_store=True)
         except FileNotFoundError as exc:
             raise ArtifactError(
                 "integrity_error",
@@ -411,6 +424,15 @@ def finish(settings, entry, record, api, *, installation_synced=False):
                 attempt_uuid=entry["attempt_uuid"],
                 phase="pending",
             ) from exc
+        except ArtifactError as exc:
+            if exc.code == "integrity_error":
+                raise ArtifactError(
+                    "integrity_error",
+                    str(exc),
+                    attempt_uuid=entry["attempt_uuid"],
+                    phase="pending",
+                ) from exc
+            raise
     if not installation_synced:
         # An earlier runtime could install SQLite without syncing reused object names.
         # This barrier also syncs the directory containing the installed database.
@@ -431,7 +453,10 @@ def install_file(src, dst, item, base):
                 path = Path(stage) / "object"
                 copy(src, path, item)
                 if item["kind"] == "artifact":
-                    path = objects.storage_candidate(path, item["size_bytes"])
+                    candidate = objects.storage_candidate(path, item["size_bytes"])
+                    if candidate != path:
+                        objects.verified(candidate, item["sha256"], item["size_bytes"])
+                    path = candidate
                 # If another installer wins, verify its bytes below.
                 with objects.directory_fd(path.parent) as staged, contextlib.suppress(FileExistsError):
                     objects.install_new_file(staged, path.name, fd, dst.name)

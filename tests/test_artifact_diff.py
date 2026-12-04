@@ -115,6 +115,7 @@ class ArtifactDiffTests(unittest.TestCase):
         complete = self.art(*pair)
         expected = [(path, kind, uri) for path in ("a.md", "c.md") for kind, uri in (("added", new), ("removed", old))]
         self.assertCountEqual([(r["source_path"], r["change"], r["target_uri"]) for r in complete["uses"]], expected)
+        self.assertEqual([r["source_path"] for r in complete["uses"]], ["a.md", "a.md", "c.md", "c.md"])
         first = self.art(*pair, "--project", "other", "--limit", 1)
         self.assertTrue(first["uses"][0]["external_project"])
         self.assertNotIn("sha256", first["uses"][0])
@@ -241,3 +242,46 @@ class ArtifactDiffTests(unittest.TestCase):
                     page = self.art(*args, "--limit", 1, *cursor)
                 row, = page[section]
                 self.assertEqual(row.get("path") or row["target_uri"].rsplit("/", 1)[1], "file0800")
+
+    def test_multi_entity_uses_and_foreign_rowid_cursors(self):
+        from richi import artifact_diff
+        from richi.artifact_format import digest
+
+        # Ensure alpha_uid > beta_uid while "artifact:alpha" < "artifact:beta" so paired() relies on entity_id order.
+        with patch("richi.artifacts.uuid.uuid4", side_effect=[
+            uuid.UUID("ffffffff-0000-4000-8000-000000000001"),
+            uuid.UUID("00000000-0000-4000-8000-000000000002"),
+        ]):
+            alpha = self.art("put", self.store.metrics, "--id", "alpha", "--type", "benchmark",
+                             "--title", "Alpha", "--project", "search", "--base", "0", "--request-id", "alpha-1")
+            beta = self.art("put", self.store.metrics, "--id", "beta", "--type", "benchmark",
+                            "--title", "Beta", "--project", "search", "--base", "0", "--request-id", "beta-1")
+        self.assertGreater(alpha["version_uid"], beta["version_uid"])
+
+        rpt = self.store.root / "multi.md"
+        rpt.write_text("v1")
+        v1 = self.art("put", rpt, "--id", "multi", "--type", "report", "--title", "Multi", "--project", "search",
+                      "--base", "0", "--request-id", "m1", "--uses", "multi.md", alpha["files"][0]["uri"],
+                      "--uses", "multi.md", beta["files"][0]["uri"])
+        v2 = self.art("put", rpt, "--id", "multi", "--project", "search", "--base", v1["version_uid"],
+                      "--request-id", "m2", "--uses", "multi.md", beta["files"][0]["uri"])
+        diff = self.art("diff", v1["version_uri"], v2["version_uri"])
+        self.assertEqual([(u["change"], u["target_uri"]) for u in diff["uses"]],
+                         [("removed", alpha["files"][0]["uri"])])
+
+        secret = self.store.root / "secret-roadmap.md"
+        secret.write_text("confidential")
+        foreign = self.art("put", secret, "--id", "secret", "--type", "report", "--title", "Secret",
+                           "--project", "other", "--base", "0", "--request-id", "sec-1")
+        with closing(memory.connect(self.store.db, readonly=True)) as conn:
+            foreign_rowid = conn.execute(
+                "SELECT rowid FROM artifact_files WHERE entity_id='artifact:secret' AND version_uid=?",
+                (foreign["version_uid"],),
+            ).fetchone()[0]
+            generation = conn.execute("SELECT value FROM metadata WHERE key='artifact_generation'").fetchone()[0]
+        store_uuid = v1["version_uri"].split("/")[3]
+        scope = digest(["diff", store_uuid, generation, "search", "artifact:multi",
+                        v1["version_uid"], v2["version_uid"]])
+        forged = artifact_diff.continuation(scope, "files", foreign_rowid, "secret-roadmap.md")
+        self.reject("invalid_cursor", self.art, "diff", v1["version_uri"], v2["version_uri"],
+                    "--project", "search", "--after", forged)

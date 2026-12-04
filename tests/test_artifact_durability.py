@@ -80,6 +80,72 @@ class DirectoryDurabilityTests(unittest.TestCase):
                 self.assertEqual(self.store.art("verify", file["uri"])["compressed_objects"], int(not options))
 
     @unittest.skipUnless(artifact_objects.bz2, "requires Python bz2")
+    def test_put_and_restore_verify_compressed_candidates_and_abort_early_on_noise(self):
+        import random
+
+        noise = random.Random(91).randbytes(918_000)
+        noise_path = self.store.root / "noise.bin"
+        noise_path.write_bytes(noise)
+        reads = 0
+        real_regular = artifact_objects.regular
+
+        class CountingReader:
+            def __init__(self, wrapped):
+                self._wrapped = wrapped
+
+            def read(self, size=-1):
+                nonlocal reads
+                data = self._wrapped.read(size)
+                if data:
+                    reads += 1
+                return data
+
+            def __getattr__(self, name):
+                return getattr(self._wrapped, name)
+
+        from contextlib import contextmanager
+
+        @contextmanager
+        def counting_regular(path):
+            with real_regular(path) as stream:
+                yield CountingReader(stream) if path == noise_path else stream
+
+        with patch.object(artifact_objects, "BUFFER", 65536), patch.object(artifact_objects, "regular", counting_regular):
+            candidate = artifact_objects.storage_candidate(noise_path, len(noise))
+        self.assertEqual(candidate, noise_path)
+        self.assertFalse(noise_path.with_name("noise.bin.bz2").exists())
+        self.assertLess(reads, (len(noise) + 65535) // 65536)
+
+        compressible = b"compressible measurement row\n" * 1024
+        self.store.metrics.write_bytes(compressible)
+        sha = hashlib.sha256(compressible).hexdigest()
+        blob = artifact_objects.blob_path(self.root, sha)
+        real_candidate = artifact_objects.storage_candidate
+
+        def corrupt_bz2_candidate(path, size, candidate=None):
+            result = real_candidate(path, size, candidate=candidate)
+            if result != path:
+                with result.open("r+b") as stream:
+                    stream.write(b"\x00")
+            return result
+
+        with patch.object(artifact_objects, "storage_candidate", corrupt_bz2_candidate):
+            self.store.assertCode("integrity_error", self.put)
+        self.assertFalse(blob.exists())
+        self.assertEqual(self.put()["status"], "created")
+
+        bundle = self.store.root / "verified-bundle"
+        self.store.art("backup", "--output", bundle)
+        blob.unlink()
+        self.store.lose_db()
+        with patch.object(artifact_objects, "storage_candidate", corrupt_bz2_candidate):
+            self.store.assertCode("integrity_error", self.store.art, "restore", bundle)
+        self.assertFalse(blob.exists())
+        self.store.art("restore", "--abort-pending", artifact_backup.journal(resolve_settings(db=str(self.store.db)))["attempt_uuid"])
+        self.assertEqual(self.store.art("restore", bundle)["status"], "restored")
+        self.assertLess(blob.stat().st_size, len(compressible))
+
+    @unittest.skipUnless(artifact_objects.bz2, "requires Python bz2")
     def test_raw_repack_leaves_invalid_or_oversized_orphans_untouched(self):
         import bz2
 
@@ -131,6 +197,32 @@ class DirectoryDurabilityTests(unittest.TestCase):
         orphan.symlink_to(self.store.metrics)
         self.store.assertCode("integrity_error", self.store.art, "repack", "--raw")
         orphan.unlink()
+
+        # A 64-hex file placed in the wrong shard is reported by verify without crashing raw repack.
+        misplaced_dir = self.root / "blobs" / "sha256" / "aa"
+        misplaced_dir.mkdir(parents=True, exist_ok=True)
+        misplaced = misplaced_dir / ("b" * 64)
+        misplaced.write_bytes(b"misplaced")
+        self.assertEqual(self.store.art("verify")["status"], "warnings")
+        self.assertEqual(self.store.art("repack", "--raw")["status"], "ok")
+        misplaced.unlink()
+
+        # Backup and put also classify corrupted store entries as integrity_error.
+        blob.unlink()
+        self.store.assertCode("integrity_error", self.store.art, "backup", "--output", self.store.root / "b-missing")
+        blob.mkdir()
+        self.store.assertCode("integrity_error", self.store.art, "backup", "--output", self.store.root / "b-dir")
+        self.store.assertCode("integrity_error", self.store.art, "put", self.store.metrics, "--id", "again",
+                              "--base", "0", "--type", "report", "--title", "Again", "--project", "search",
+                              "--request-id", "again-1")
+        blob.rmdir()
+        blob.symlink_to(self.store.metrics)
+        self.store.assertCode("integrity_error", self.store.art, "backup", "--output", self.store.root / "b-link")
+        self.store.assertCode("integrity_error", self.store.art, "put", self.store.metrics, "--id", "again",
+                              "--base", "0", "--type", "report", "--title", "Again", "--project", "search",
+                              "--request-id", "again-2")
+        blob.unlink()
+        blob.write_bytes(original)
 
     def restore_after_failure(self, visible, directory):
         self.put()

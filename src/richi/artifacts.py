@@ -669,6 +669,8 @@ def artifact_source(source):
 
 def _validated_source_uri(conn, source, settings, checked_project):
     uri = source["reference"]
+    if source.get("type") != "artifact":
+        raise ArtifactError("invalid_reference", "Expected source type artifact")
     if conn.execute("PRAGMA user_version").fetchone()[0] < 6:
         raise ArtifactError("migration_required", "Adding an artifact source requires schema 6; run richi migrate")
     if settings:
@@ -679,8 +681,6 @@ def _validated_source_uri(conn, source, settings, checked_project):
         uri = artifact_shortlinks.expand(conn, uri, project=checked_project)
     store = metadata(conn, "artifact_store_uuid")
     entity, uid, path = objects.parse(uri, store)
-    if source.get("type") != "artifact":
-        raise ArtifactError("invalid_reference", "Expected source type artifact")
     if path is None:
         exists = conn.execute(
             "SELECT 1 FROM artifact_versions WHERE entity_id=? AND version_uid=? AND closed=1",

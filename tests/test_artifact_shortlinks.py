@@ -93,6 +93,12 @@ class ArtifactShortLinkTests(unittest.TestCase):
         scoped = ("--project-path", self.store.root / "other", "artifact")
         for action in ("shorten", "expand", "cat"):
             self.store.assertCode("not_found", self.store.run_cli, *scoped, action, short)
+        with self.assertRaises(memory.MemoryError) as foreign_err:
+            self.store.run_cli(*scoped, "expand", short)
+        with self.assertRaises(memory.MemoryError) as absent_err:
+            self.store.run_cli(*scoped, "expand", "ra:" + "0" * 16)
+        self.assertEqual((foreign_err.exception.code, str(foreign_err.exception)),
+                         (absent_err.exception.code, str(absent_err.exception)))
         self.store.assertCode("project_mismatch", self.store.run_cli, *scoped, "expand", short, "--project", "search")
         self.art("link", "bench", "--project", "other")
         self.assertEqual(self.store.run_cli(*scoped, "expand", short)["uri"], uri)
@@ -145,6 +151,24 @@ class ArtifactShortLinkTests(unittest.TestCase):
                              (artifact_shortlinks.KEY_PREFIX + token, corrupt_target))
                 conn.commit()
             self.store.assertCode("integrity_error", self.art, "expand", "ra:" + token)
+            self.store.assertCode("integrity_error", self.art, "backup", "--output", self.store.root / "bad-bundle")
+
+        store_uuid = first.split("/")[3]
+        dangling = f"richi://artifact/{store_uuid}/bench/versions/00000000-0000-4000-8000-000000000077"
+        dangling_token = artifact_shortlinks._fingerprint(dangling)[:16]
+        with closing(memory.connect(self.store.db)) as conn:
+            conn.execute("DELETE FROM metadata WHERE key GLOB ?", (artifact_shortlinks.KEY_PREFIX + "*",))
+            conn.execute("INSERT INTO metadata(key, value) VALUES (?, ?)",
+                         (artifact_shortlinks.KEY_PREFIX + dangling_token, dangling))
+            conn.commit()
+        self.store.assertCode("not_found", self.art, "expand", "ra:" + dangling_token, "--project", "other")
+        self.store.assertCode("integrity_error", self.art, "expand", "ra:" + dangling_token)
+        self.store.assertCode("integrity_error", self.art, "backup", "--output", self.store.root / "dangling-bundle")
+        with closing(memory.connect(self.store.db)) as conn:
+            conn.execute("UPDATE metadata SET key=? WHERE key=?",
+                         (artifact_shortlinks.KEY_PREFIX + "bad!", artifact_shortlinks.KEY_PREFIX + dangling_token))
+            conn.commit()
+        self.store.assertCode("integrity_error", self.art, "backup", "--output", self.store.root / "bad-key-bundle")
 
     def test_task_use_and_publication_retries_share_the_canonical_reference(self):
         benchmark = self.store.publish()
@@ -213,6 +237,7 @@ class ArtifactShortLinkTests(unittest.TestCase):
                               "--uses", "other-report.md", other_file_link)
 
         # Foreign file/version short links in diff, link, unlink, reinstate return not_found without leaking target shape.
+        self.store.assertCode("invalid_reference", self.art, "link", version_link, "--project", "other")
         self.store.assertCode("not_found", self.art, "diff", file_link, other_v1["version_uri"], "--project", "other")
         self.store.assertCode("not_found", self.art, "link", version_link, "--project", "other",
                               "--task", "task:other-work", "--role", "used")
