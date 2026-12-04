@@ -6,6 +6,7 @@ application to a task. No title, Jira-key or arbitrary graph-path inference.
 """
 
 from collections import deque
+from datetime import datetime, timezone
 
 from . import graph, measurements
 
@@ -46,10 +47,58 @@ def project_scope_sql(reference, entry_states="'confirmed'"):
     """
 
 
-def project_ids(conn, node_ref, states=("confirmed",)):
+def _ts_utc(value):
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        return value.astimezone(timezone.utc) if value.tzinfo is not None else value.replace(tzinfo=timezone.utc)
+    try:
+        dt = datetime.fromisoformat(str(value).strip().replace("Z", "+00:00"))
+    except (ValueError, TypeError):
+        return None
+    return dt.astimezone(timezone.utc) if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
+
+
+def _row_within_as_of(created_at, updated_at, max_edge_dt):
+    if max_edge_dt is None:
+        return True
+    cdt = _ts_utc(created_at)
+    udt = _ts_utc(updated_at)
+    return cdt is not None and udt is not None and cdt <= max_edge_dt and udt <= max_edge_dt
+
+
+def project_ids(conn, node_ref, states=("confirmed",), max_edge_dt=None):
     states = list(states)
-    sql = project_scope_sql("?", ",".join("?" for _ in states))
-    return sorted(row[0] for row in conn.execute(sql, [node_ref, node_ref, *states]))
+    if max_edge_dt is None:
+        sql = project_scope_sql("?", ",".join("?" for _ in states))
+        return sorted(row[0] for row in conn.execute(sql, [node_ref, node_ref, *states]))
+    found = set()
+    for pid, c_at, u_at in conn.execute("""
+        SELECT substr(t_scope.to_ref, 9) AS id, t_scope.created_at, t_scope.updated_at
+        FROM graph_edges t_scope JOIN projects t_project
+            ON t_project.id = substr(t_scope.to_ref, 9) AND substr(t_scope.to_ref, 1, 8) = 'project:'
+        WHERE t_scope.from_ref = ?
+            AND t_scope.kind = 'used_in' AND t_scope.knowledge_state = 'confirmed'
+            AND json_array_length(t_scope.sources) > 0
+    """, (node_ref,)):
+        if _row_within_as_of(c_at, u_at, max_edge_dt):
+            found.add(pid)
+    marks = ",".join("?" for _ in states)
+    for pid, ec_at, eu_at, nc_at, nu_at in conn.execute("""
+        SELECT t_membership.project_id AS id, t_usage.created_at, t_usage.updated_at,
+               t_entry.created_at, t_entry.updated_at
+        FROM graph_edges t_usage
+            JOIN entries t_entry ON t_entry.id = substr(t_usage.from_ref, 7)
+                AND substr(t_usage.from_ref, 1, 6) = 'entry:'
+            JOIN entry_projects t_membership ON t_membership.entry_id = t_entry.id
+        WHERE t_usage.to_ref = ?
+            AND t_usage.kind = 'uses_tool' AND t_usage.knowledge_state = 'confirmed'
+            AND json_array_length(t_usage.sources) > 0
+            AND t_entry.knowledge_state IN (""" + marks + """)
+    """, [node_ref, *states]):
+        if _row_within_as_of(ec_at, eu_at, max_edge_dt) and _row_within_as_of(nc_at, nu_at, max_edge_dt):
+            found.add(pid)
+    return sorted(found)
 
 
 def _records(conn, rows):

@@ -204,6 +204,27 @@ class NewCommandTests(unittest.TestCase):
                 checkout.write(ru(page), "Пусто.\n")
                 self.assertEqual({rule for rule, _ in about(checkout.problems(), page)}, {"docs"})
 
+    def test_historical_filter_never_skips_skills_or_active_eval_guides(self):
+        # Skills references with _EVAL names must always be checked, never treated as historical.
+        checkout = Checkout(self)
+        skill_eval = REFERENCES + "SAMPLE_EVAL.md"
+        checkout.write(skill_eval, "```sh\nrichi recal cache\n```\n")
+        checkout.write(ru(skill_eval), "Пусто.\n")
+        self.assertEqual({rule for rule, _ in about(checkout.problems(), skill_eval)}, {"docs"})
+
+        # A docs/*_EVAL.md page linked as an active guide is checked, while an unlinked one stays historical.
+        linked = "docs/LIVE_EVAL.md"
+        checkout2 = Checkout(self)
+        checkout2.add_command("frobnicate", guide=linked)
+        checkout2.append(linked, "```sh\nrichi recal cache\n```\n")
+        self.assertEqual({rule for rule, _ in about(checkout2.problems(), linked)}, {"docs"})
+
+        unlinked = "docs/ARCHIVE_EVAL.md"
+        checkout3 = Checkout(self)
+        checkout3.write(unlinked, "```sh\nrichi recal cache\n```\n")
+        checkout3.write(ru(unlinked), "Пусто.\n")
+        self.assertEqual(about(checkout3.problems(), unlinked), set())
+
 
 class PageTests(unittest.TestCase):
     def test_examples_must_parse_and_run_the_command(self):

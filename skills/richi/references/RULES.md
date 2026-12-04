@@ -21,8 +21,12 @@ richi --compact-json --project-path /work/example rules show
 Run it after the chat is bound (and after `project check` for repository work),
 again after context compaction or restore, and when work moves to another
 project. `rules` holds every applicable rule in full: global ones first, then
-the project's, each with its `id`, optional `title`, scope, `text`, skills and `updated_at`. Where
-a rule came from and who changed it are in `rules list`. Without a project, `project_rules_not_shown` names projects whose
+the project's, each with its `id`, optional `title`, scope, `text`, skills,
+optional recommended `scenario`, and `updated_at`. When the chat has active or terminal-started scenario
+runs on schema 8, `rules show` also includes `active_scenarios` to remind the
+chat of its own runs (`active_scenarios.unclaimed_runs` lists unowned
+terminal-started runs — claim one only if the user asks or confirms working on
+it in this chat). Where a rule came from and who changed it are in `rules list`. Without a project, `project_rules_not_shown` names projects whose
 rules were left out. If `--project-path` names a repository this workspace does
 not know, the global rules still come back and `project_path_problem` says why
 the project's rules do not: follow the global rules and tell the user.
@@ -118,6 +122,9 @@ the skill for every agent, so agents added later get it too. An agent the rule
 names beyond the known ones keeps its own skill beside it, or no skill
 (`--skill AGENT=`). Nothing is merged while `agent_settings_problem` is
 reported. An empty `--skill` removes a rule's skills and is given alone.
+When the user also asks to associate a workflow, pass `--scenario ID` to
+recommend that scenario whenever the rule applies; the agent still proposes the
+scenario and asks the user before starting a run.
 
 The ID is 1–100 letters, digits, `.`, `_`, `:` or `-`, starting with a letter or
 digit; an existing ID is rejected. `--project` must name a project registered in
@@ -147,10 +154,10 @@ the command fails without writing: read it again and reconcile with the user's
 request. Find the rule the user means by title or wording. If several fit,
 show their titles, scopes and excerpts and ask which to edit. Use its stable ID
 for the change. `--title` accepts one printable line of up to 120 characters.
-An empty title clears it. An update can also change the text, branch check, skills
-and source. The supplied `--skill` options replace all skills, and an empty
-`--skill` or `--source` clears the corresponding field. To change a rule's scope,
-add the new rule and remove the old one.
+An empty title clears it. An update can also change the text, branch check, skills,
+recommended scenario and source. The supplied `--skill` options replace all skills,
+and an empty `--skill`, `--scenario` or `--source` clears the corresponding field.
+To change a rule's scope, add the new rule and remove the old one.
 
 ## See what changed
 
@@ -195,8 +202,8 @@ richi --compact-json rules apply --json rule-change.json
 
 `rules apply` takes the same change as `add`, `update` and `remove` as one
 object: `action`, `id` and that action's fields. `add` has `scope` (`global`, or
-`project` with `project`), `text`, and optionally `title`, `check`, `skill`, `skills` and
-`source`; `update` has `expected_updated_at` and what changes; `remove` has
+`project` with `project`), `text`, and optionally `title`, `check`, `skill`, `skills`,
+`scenario` and `source`; `update` has `expected_updated_at` and what changes; `remove` has
 `expected_updated_at`. `skill` is the skill for every agent and `skills` maps an
 agent ID to its own; an update that names either replaces both. `--json -` reads
 the object from stdin, which suits text with quotes or line breaks. The same
@@ -219,9 +226,9 @@ skills built into it and its plugins, for Claude Code also the claude.ai plugins
 the Claude app installed; a plugin skill is named as the agent names it (such as
 `plugin:skill` in Claude Code, or unprefixed in Antigravity), and
 skills an agent only runs when the user invokes them are left out. The map
-accepts changes of rules and of agent settings
-([AGENT_SKILLS.md](AGENT_SKILLS.md)), and only from such a page; knowledge stays
-read-only. Any other page, such as a bookmark, composes the `richi rules`
+accepts changes of rules, agent settings ([AGENT_SKILLS.md](AGENT_SKILLS.md)),
+scenario definitions and review-finding verdicts ([SCENARIOS.md](SCENARIOS.md)),
+and only from such a page; knowledge stays read-only. Any other page, such as a bookmark, composes the `richi rules`
 command instead, naming the workspace or store the map shows. For the default
 workspace or a custom database, run the generated command with its explicit
 database path in a terminal. Rules added in

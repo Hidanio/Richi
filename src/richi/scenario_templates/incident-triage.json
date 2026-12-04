@@ -1,0 +1,90 @@
+{
+  "format": "richi-scenario",
+  "format_version": 1,
+  "id": "incident-triage",
+  "title": "Incident and defect triage",
+  "description": "Check prior incidents in memory, reproduce and isolate the root cause, agree on mitigation and record the investigation.",
+  "when_to_use": "When investigating an incident, alert or defect where proven root cause must stay separate from hypotheses.",
+  "run_title": "Incident: {{inputs.symptom}}",
+  "tags": ["incident", "debug", "daily"],
+  "inputs": {
+    "symptom": {
+      "type": "string",
+      "title": "Symptom or error",
+      "description": "Short description of the failure, error code or ticket",
+      "required": true
+    }
+  },
+  "steps": [
+    {
+      "id": "prior",
+      "type": "memory.brief",
+      "title": "Check similar incidents in memory",
+      "params": {
+        "question": "{{inputs.symptom}}",
+        "limit": 12,
+        "include_past_runs": true
+      }
+    },
+    {
+      "id": "rca",
+      "type": "instruction",
+      "title": "Reproduce and isolate root cause",
+      "needs": ["prior"],
+      "params": {
+        "text": "Investigate '{{inputs.symptom}}' using prior records ({{steps.prior.summary}}). Keep proven root cause separate from hypotheses. Return data.root_cause (string) and data.reproduced (boolean)."
+      },
+      "outputs": {
+        "data": {
+          "root_cause": {
+            "type": "string",
+            "required": true
+          },
+          "reproduced": {
+            "type": "boolean",
+            "required": true
+          }
+        }
+      }
+    },
+    {
+      "id": "mitigate_gate",
+      "type": "gate",
+      "title": "Choose mitigation strategy",
+      "needs": ["rca"],
+      "if": "steps.rca.status == 'done'",
+      "params": {
+        "question": "Root cause: {{steps.rca.summary}}. Apply a targeted fix, roll back, or document only?",
+        "options": ["hotfix", "rollback", "document_only"],
+        "allow_comment": true
+      }
+    },
+    {
+      "id": "apply_fix",
+      "type": "instruction",
+      "title": "Apply agreed mitigation",
+      "needs": ["mitigate_gate"],
+      "if": "steps.rca.status == 'done' and steps.mitigate_gate.status == 'done' and steps.mitigate_gate.answer != 'document_only'",
+      "params": {
+        "text": "Execute the agreed strategy '{{steps.mitigate_gate.answer}}' (comment: {{steps.mitigate_gate.comment}}) for root cause '{{steps.rca.data.root_cause}}', verify with tests and report the outcome."
+      }
+    },
+    {
+      "id": "record_rca",
+      "type": "memory.record",
+      "title": "Record investigation in memory",
+      "needs": ["apply_fix"],
+      "if": "steps.rca.status == 'done' and steps.mitigate_gate.status == 'done'",
+      "params": {
+        "kind": "investigation",
+        "title": "RCA: {{inputs.symptom}}",
+        "summary": "Root cause: {{steps.rca.data.root_cause}}\nDetails: {{steps.rca.summary}}\nMitigation: {{steps.mitigate_gate.answer}} ({{steps.mitigate_gate.comment}})",
+        "tags": ["incident", "rca"],
+        "knowledge_state": "hypothesis"
+      }
+    }
+  ],
+  "layout": {
+    "mode": "list"
+  }
+}

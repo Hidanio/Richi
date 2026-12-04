@@ -1,5 +1,7 @@
 """Read-only, bounded composition of question and code-associated knowledge."""
 import copy
+from datetime import datetime, timezone
+import functools
 from types import SimpleNamespace
 
 from . import compact
@@ -41,7 +43,7 @@ def _annotation_payloads(conn, states, terms):
             yield family + ":" + identity, raw
 
 
-def _annotation_matches(conn, query, terms, keys, states, project, api, *, decision_terms=None, measured=None):
+def _annotation_matches(conn, query, terms, keys, states, project, api, *, decision_terms=None, measured=None, max_edge_dt=None):
     """Search the current structured evidence before ranking and graph expansion."""
     if decision_terms is None:
         decision_terms = [recall.normalize(term) for term in terms if len(term) > 1]
@@ -61,7 +63,7 @@ def _annotation_matches(conn, query, terms, keys, states, project, api, *, decis
         if not any(term in folded for term in probes):
             continue
         checked.add(ref)
-        record = recall.load_record(conn, ref, states, api)
+        record = recall.load_record(conn, ref, states, api, max_edge_dt=max_edge_dt)
         if record is None or not recall.matches_key(record, keys):
             continue
         decision = record.get("decision_card")
@@ -97,7 +99,7 @@ def _annotation_matches(conn, query, terms, keys, states, project, api, *, decis
         score = 2 * len(matched) + 30 * len(matched) / max(len(terms), len(decision_terms), len(matched))
         if exact_units:
             score += 0.5 * len(exact_units) / len(terms)
-        reason = recall.project_match_reason(conn, ref, record, states, project)
+        reason = recall.project_match_reason(conn, ref, record, states, project, max_edge_dt=max_edge_dt)
         if reason:
             score += 18
             reasons.append(reason)
@@ -321,19 +323,44 @@ def brief(conn, args, api, database):
         states.append("hypothesis")
     if getattr(args, "include_superseded", False):
         states.append("superseded")
+    max_edge_updated_at = getattr(args, "max_edge_updated_at", None)
+    if max_edge_updated_at is not None:
+        max_edge_dt = recall._parse_utc_ts(max_edge_updated_at) or datetime(1, 1, 1, tzinfo=timezone.utc)
+    else:
+        max_edge_dt = None
+    from . import query_filters
+    brief_filter = query_filters.parse(getattr(args, "where", None), api)
+    if brief_filter:
+        brief_filter.prepare(conn)
     # Structured matches share recall's ranking, exact-key guards and graph pass.
     stage_limit = min(100, max(12, args.limit * 2)) if base else args.limit
     stage_args = SimpleNamespace(**vars(args))
     stage_args.limit, stage_args.max_chars = stage_limit, 100000
+    annotation_matcher = (
+        functools.partial(_annotation_matches, max_edge_dt=max_edge_dt)
+        if max_edge_dt is not None else _annotation_matches
+    )
     query, observation_query = recall.recall_with_terms(conn, stage_args, api, bounded=False,
-                                                 additional_matches=_annotation_matches)
-    diff = git_impact.impact(conn, stage_args, api, database, bounded=False, states=states) if base else None
+                                                 additional_matches=annotation_matcher)
+    precomputed_diff = getattr(args, "precomputed_diff", None)
+    allow_git_io = getattr(args, "allow_git_io", True)
+    if base:
+        if precomputed_diff is not None:
+            diff = precomputed_diff
+        elif allow_git_io:
+            diff = git_impact.impact(conn, stage_args, api, database, bounded=False, states=states)
+        else:
+            diff = None
+    else:
+        diff = None
     cards, query_order, code_order, related_order = {}, [], [], []
 
-    def ensure(ref):
+    def ensure(ref, *, enforce_as_of=False):
         if ref not in cards:
-            record = recall.load_record(conn, ref, states, api)
+            record = recall.load_record(conn, ref, states, api, max_edge_dt=max_edge_dt)
             if record is None:
+                return None
+            if enforce_as_of and max_edge_dt is not None and not recall._edge_within_as_of(record, max_edge_dt):
                 return None
             cards[ref] = compact.card(record, ref, summary_chars=900)
             if ref.startswith("edge:"):
@@ -352,7 +379,9 @@ def brief(conn, args, api, database):
         return cards[ref]
 
     for item in query["results"]:
-        card = ensure(item["ref"])
+        card = ensure(item["ref"], enforce_as_of=(max_edge_dt is not None))
+        if card is None:
+            continue
         reasons = item["match_reasons"]
         direct = any(not r.startswith("graph:") for r in reasons)
         card.update(query_match_reasons=reasons, needs_recheck=item["needs_recheck"],
@@ -360,25 +389,52 @@ def brief(conn, args, api, database):
         card["selected_by"].append("query" if direct else "explicit_relation")
         card["connections"] = _connections(item["ref"], query["edges"])
         (query_order if direct else related_order).append(item["ref"])
+    diff_matching_records = 0
+    diff_limit_omitted = 0
     if diff:
+        filtered_out = 0
         for item in diff["results"]:
-            card = ensure(item["ref"])
+            ref = item["ref"]
+            if brief_filter is not None or max_edge_dt is not None:
+                if ref.startswith("edge:"):
+                    if not recall._edge_matches_filter(conn, ref[5:], brief_filter, max_edge_dt):
+                        filtered_out += 1
+                        continue
+                elif ref.startswith(("entry:", "entity:")):
+                    if brief_filter is not None and not brief_filter.matches_ref(conn, ref):
+                        filtered_out += 1
+                        continue
+                elif brief_filter is not None:
+                    filtered_out += 1
+                    continue
+            card = ensure(ref, enforce_as_of=(max_edge_dt is not None))
             if card is None:
+                filtered_out += 1
                 continue
             if "code_change" not in card["selected_by"]:
                 card["selected_by"].append("code_change")
             card.update(matches=item["matches"], matches_omitted=item["matches_omitted"],
                         code_match_reasons=item["match_reasons"])
-            code_order.append(item["ref"])
+            code_order.append(ref)
+        if filtered_out and not diff["limit_omitted"]:
+            diff_matching_records = len(code_order)
+            diff_limit_omitted = 0
+        else:
+            diff_matching_records = max(len(code_order), diff["matching_records"] - filtered_out)
+            diff_limit_omitted = max(0, diff_matching_records - len(code_order))
     seeds = []
     for ref in code_order:
         if ref.startswith(("entry:", "entity:")):
             seeds.append({"ref": ref, "score": 100})
         if len(seeds) == 3:
             break
-    neighbors, edges, graph_truncated = recall.graph_candidates(conn, seeds, states, api)
+    neighbors, edges, graph_truncated = recall.graph_candidates(
+        conn, seeds, states, api,
+        selection_filter=brief_filter or None,
+        max_edge_updated_at=max_edge_updated_at,
+    )
     for item in recall.rank(neighbors.values()):
-        card = ensure(item["ref"])
+        card = ensure(item["ref"], enforce_as_of=(max_edge_dt is not None))
         if card is None:
             continue
         known = {e["ref"] for e in card["connections"]}
@@ -423,17 +479,17 @@ def brief(conn, args, api, database):
                 "relations": {"code_seed_count": len(seeds), "depth": 1,
                               "code_candidates_truncated": graph_truncated}}
     if diff:
-        coverage["changes"].update(matching_records=diff["matching_records"],
-                                    shortlist_omitted=diff["limit_omitted"], **diff["coverage"])
+        coverage["changes"].update(matching_records=diff_matching_records,
+                                    shortlist_omitted=diff_limit_omitted, **diff["coverage"])
     complete = query_complete and not graph_truncated and (diff is None or diff["coverage"]["complete"])
-    matched = query["candidate_count"] > 0 or bool(diff and diff["matching_records"])
+    matched = query["candidate_count"] > 0 or bool(diff and diff_matching_records)
     response = {"action": "brief", "schema_version": 1, "query": query["query"],
                 "query_is_excerpt": query["query_is_excerpt"], "project": getattr(args, "project", None),
                 "knowledge_states": states, "results": [cards[ref] for ref in chosen],
                 "candidate_count": len(cards), "selection_omitted": len(cards) - len(chosen),
                 "coverage": coverage, "coverage_complete": complete, "no_match": complete and not matched,
                 "truncated": not complete or len(cards) > len(chosen) or
-                             query["candidate_count"] > len(query["results"]) or bool(diff and diff["limit_omitted"]),
+                             query["candidate_count"] > len(query["results"]) or bool(diff and diff_limit_omitted),
                 "notice": NOTICE}
     if diff:
         response["comparison"] = {key: diff["comparison"][key] for key in ("base_commit", "target_commit", "mode", "semantics")}

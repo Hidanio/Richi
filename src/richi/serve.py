@@ -2,7 +2,8 @@
 """Loopback viewer for project memory. Python standard library only.
 
 A page opened by `richi map` (map_access) can update the project tracker,
-build derived indexes and change standing rules, agent settings and the workspace writing skill.
+build derived indexes, and change standing rules, scenario definitions,
+scenario finding triage feedback, agent settings and the workspace writing skill.
 
 Like the knowledge itself, the rules, the agents with their skill folders (as
 the user wrote them, under the home directory as ~/...) and the names and
@@ -40,10 +41,17 @@ from richi_launcher.runtime import (LAUNCHER_ROOT, bootstrap_command, current_ru
                                     resolve_runtime, runtime_command, lease_fds)
 from .map_preflight import check_database, preflight
 from .memory import Parser, MemoryError, SUPPORTED_VERSIONS
-from . import agent_commands, map_access, rules, skill_catalog
+from . import agent_commands, map_access, memory, rules, scenario_commands, scenario_format, scenario_review, scenarios, skill_catalog
 
 
 BASE = Path(__file__).resolve().parent
+MAP_ASSETS = {
+    "map.css": "text/css; charset=utf-8",
+    "core.js": "application/javascript; charset=utf-8",
+    "rules.js": "application/javascript; charset=utf-8",
+    "scenarios.js": "application/javascript; charset=utf-8",
+    "boot.js": "application/javascript; charset=utf-8",
+}
 API_VERSION = 4
 # The richi_launcher.maps protocol this runtime speaks (maps.API_VERSION).
 MAPS_API = 3
@@ -94,8 +102,8 @@ def handoff_supported():
 # default action of that signal would terminate it.
 CAPABILITIES = (["git_source_viewer", "legacy_git_source_viewer", "standalone_runtime",
                  "runtime_selection", "runtime_reload", "workspace_selection", "tool_catalog", "rules_editor",
-                 "agents_editor", "search_index_status", "search_index_build", "project_tracker", "tracker_board",
-                 "project_page", "punisher_report", "writing_skill"]
+                 "agents_editor", "scenarios_editor", "search_index_status", "search_index_build",
+                 "project_tracker", "tracker_board", "project_page", "punisher_report", "writing_skill"]
                 + ([maps.HANDOFF_CAPABILITY] if handoff_supported() else []))
 
 
@@ -153,20 +161,26 @@ PUNISHER_MAX_INTERVAL = 365 * 24 * 3600
 PUNISHER_RETRY_INTERVAL = 300
 GRAPH_WORKER_OUTPUT_LIMIT = 32 * 1024 * 1024
 RULES_BODY_LIMIT = 64 * 1024
+SCENARIOS_BODY_LIMIT = scenarios.MAX_CHANGE + 16 * 1024
 RULES_WORKER_TIMEOUT = 20
 RULES_WORKER_OUTPUT_LIMIT = 1024 * 1024
+SCENARIOS_LIST_OUTPUT_LIMIT = 8 * 1024 * 1024
 # Reading the whole workspace can legitimately be much larger than applying one change.
 RULES_LIST_OUTPUT_LIMIT = GRAPH_WORKER_OUTPUT_LIMIT
 # Error codes of a refused change and the HTTP status the map answers with; any other code is 400.
-CHANGE_ERROR_STATUS = {"not_found": 404, "conflict": 409, "exists": 409, "settings": 409, "busy": 503}
+CHANGE_ERROR_STATUS = {
+    "not_found": 404, "conflict": 409, "exists": 409, "settings": 409, "busy": 503,
+    "invalid_state": 409, "migration_required": 409, "schema_upgrade_required": 409, "forbidden": 403,
+}
 # How long a request waits for its turn: reading for another reading, a change for another change.
 TURN_TIMEOUT = RULES_WORKER_TIMEOUT + 5
 RULES_SOURCE = "richi map"
-CHANGES_ONLY = "The map changes only tracker items, standing rules, agent settings, the writing skill and search indexes"
+CHANGES_ONLY = "The map changes only tracker items, standing rules, scenarios, finding triage feedback, agent settings, the writing skill and search indexes"
 # What a page that may not edit is told about agent settings that cannot be used: the full text names the file.
 SETTINGS_PROBLEM = "The agent settings cannot be used now"
 # No change the page sends nests deeper; a deeper body is refused before anything else reads it.
 BODY_DEPTH = 16
+SCENARIOS_BODY_DEPTH = scenario_format.MAX_DEPTH + 4
 # parse_change's answer for a body it refused, apart from any JSON value (null included).
 INVALID = object()
 
@@ -698,6 +712,73 @@ def _run_rules_request(database, operation, runtime, config_file=None, workspace
     return 200, payload
 
 
+def scenarios_change(body):
+    """The change object `scenario apply` receives from the map UI (stripped source, UTF-8 JSON)."""
+    if isinstance(body, dict):
+        body = {key: value for key, value in body.items() if key != "source"}
+        if body.get("action") == "add":
+            body["source"] = RULES_SOURCE
+    return json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+
+
+def _run_scenarios_request(database, mode, runtime, config_file=None, workspace=None, config_required=False,
+                           *, run_id=None, project_id=None, stdin=None):
+    """Run a scenario list/run-detail/review/feedback/apply worker for the map."""
+    environment = worker_environment(config_file, workspace, config_required)
+    if stdin is not None:
+        environment["RICHI_RULES_ACTOR"] = RULES_SOURCE
+    if mode == "list":
+        arguments = ["_scenarios_list", str(database), workspace or ""]
+        action = "serve"
+        maximum = SCENARIOS_LIST_OUTPUT_LIMIT
+    elif mode == "run":
+        arguments = ["_scenario_run", str(database), run_id]
+        action = "serve"
+        maximum = SCENARIOS_LIST_OUTPUT_LIMIT
+    elif mode == "review":
+        arguments = ["_scenario_review", str(database), project_id or ""]
+        action = "serve"
+        maximum = SCENARIOS_LIST_OUTPUT_LIMIT
+    elif mode == "feedback":
+        arguments = ["_scenario_feedback", str(database)]
+        action = "serve"
+        maximum = RULES_WORKER_OUTPUT_LIMIT
+    else:
+        arguments = ["--compact-json", *config_arguments(config_file, config_required), "--db", str(database),
+                     "scenario", "apply", "--json", "-"]
+        action = "cli"
+        maximum = RULES_WORKER_OUTPUT_LIMIT
+    try:
+        process = subprocess.Popen(
+            runtime_command(runtime, arguments, action=action),
+            stdin=subprocess.PIPE if stdin is not None else subprocess.DEVNULL,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            pass_fds=lease_fds(), env=environment)
+        status, output, error = _read_worker_output(
+            process, label="Scenarios command", timeout=RULES_WORKER_TIMEOUT, maximum=maximum, request=stdin)
+    except (TimeoutError, subprocess.TimeoutExpired):
+        return 503, {"error": "The scenarios command timed out", "code": "timeout"}
+    except WorkerOutputLimit as exc:
+        return 503, {"error": str(exc), "code": "output_limit"}
+    except (OSError, ValueError) as exc:
+        return 503, {"error": str(exc)[:1000], "code": "unavailable"}
+    try:
+        payload = json.loads((error if status else output).decode("utf-8"))
+    except (ValueError, UnicodeError):
+        payload = None
+    if not isinstance(payload, dict):
+        return 503, {"error": "The scenarios command failed; run richi check", "code": "unavailable"}
+    if status:
+        if payload.get("code") == "busy":
+            return 503, {"error": "The store is busy", "code": "busy"}
+        if payload.get("code") == "unavailable" or mode == "list":
+            return 503, {"error": "Scenarios could not be read; run richi check", "code": "unavailable"}
+        if "error" not in payload:
+            return 503, {"error": "The scenarios command failed; run richi check", "code": "unavailable"}
+        return CHANGE_ERROR_STATUS.get(payload.get("code"), 400), payload
+    return 200, payload
+
+
 def compatible_health(health, database, runtime=None, config_file=None):
     return (isinstance(health, dict) and health.get("application") == "project-memory-map"
             and health.get("database") == str(database) and health.get("api_version") == API_VERSION
@@ -736,6 +817,7 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
     # Readings take turns among themselves and changes among themselves. Any client of the port
     # may read, so a change, which only the user's page makes, never waits behind readings.
     rules_read_lock, rules_lock = threading.Lock(), threading.Lock()
+    scenarios_read_lock, scenarios_lock = threading.Lock(), threading.Lock()
     agents_read_lock, agents_lock = threading.Lock(), threading.Lock()
 
     class Handler(BaseHTTPRequestHandler):
@@ -787,11 +869,12 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
                                      "code": "not_editing"})
             return editing is True
 
-        def send_data(self, status, data, content_type="application/json; charset=utf-8"):
+        def send_data(self, status, data, content_type="application/json; charset=utf-8", *, allow_inline_script=False):
             if not isinstance(data, bytes):
                 # backslashreplace: half of a surrogate pair, which a request may carry and a message
                 # may quote, is not UTF-8; as \udXXX it is still the same JSON string.
                 data = json.dumps(data, ensure_ascii=False).encode("utf-8", "backslashreplace")
+            script_src = "script-src 'self' 'unsafe-inline'" if allow_inline_script else "script-src 'self'"
             self.answered = True
             self.send_response(status)
             self.send_header("Content-Type", content_type)
@@ -800,7 +883,7 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
             self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header("X-Frame-Options", "DENY")
             self.send_header("Referrer-Policy", "no-referrer")
-            self.send_header("Content-Security-Policy", "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'")
+            self.send_header("Content-Security-Policy", f"default-src 'self'; {script_src}; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'")
             self.end_headers()
             if self.command != "HEAD":
                 self.wfile.write(data)
@@ -875,7 +958,16 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
                     page = (BASE / "tracker.html").read_bytes()
                 except OSError:
                     return self.send_data(503, {"error": "Tracker page is unavailable"})
-                return self.send_data(200, page, "text/html; charset=utf-8")
+                return self.send_data(200, page, "text/html; charset=utf-8", allow_inline_script=True)
+            if url.path.startswith("/assets/") and not url.query:
+                asset = url.path[len("/assets/"):]
+                ctype = MAP_ASSETS.get(asset)
+                if ctype is None:
+                    return self.send_data(404, {"error": "Unknown map asset"})
+                try:
+                    return self.send_data(200, (BASE / "map_assets" / asset).read_bytes(), ctype)
+                except OSError:
+                    return self.send_data(503, {"error": "map asset is unavailable"})
             if url.path == "/api/project":
                 return self.tracker_request(query=url.query, project_page=True)
             if url.path == "/api/tracker":
@@ -961,6 +1053,66 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
                     if not editing and isinstance(payload.get("agent_settings_problem"), dict):
                         payload["agent_settings_problem"]["error"] = SETTINGS_PROBLEM
                 return self.send_data(status, payload)
+            if url.path == "/api/scenarios" and not url.query:
+                editing = self.edit_key()
+                if editing is None:
+                    return None
+                if not scenarios_read_lock.acquire(timeout=TURN_TIMEOUT):
+                    return self.send_data(503, {"error": "Scenarios are being read; try again", "code": "busy"})
+                try:
+                    status, payload = _run_scenarios_request(database, "list", runtime, config_file, workspace,
+                                                             config_required)
+                finally:
+                    scenarios_read_lock.release()
+                if status == 200:
+                    payload["editing"] = editing
+                return self.send_data(status, payload)
+            if url.path in {"/api/scenarios/run", "/api/scenario-run"}:
+                try:
+                    if len(url.query) > 256:
+                        return self.send_data(414, {"error": "Query exceeds the size limit"})
+                    params = parse_qs(url.query, keep_blank_values=True, strict_parsing=True, max_num_fields=1) if url.query else {}
+                except ValueError:
+                    return self.send_data(400, {"error": "Invalid query"})
+                run_id = params.get("id", [None])[0]
+                if (set(params) != {"id"} or len(params["id"]) != 1 or not run_id
+                        or len(run_id) > 120 or any(ord(c) < 32 or ord(c) == 127 for c in run_id)):
+                    return self.send_data(400, {"error": "Pass a valid run id"})
+                if not scenarios_read_lock.acquire(timeout=TURN_TIMEOUT):
+                    return self.send_data(503, {"error": "Scenarios are being read; try again", "code": "busy"})
+                try:
+                    status, payload = _run_scenarios_request(database, "run", runtime, config_file, workspace,
+                                                             config_required, run_id=run_id)
+                finally:
+                    scenarios_read_lock.release()
+                return self.send_data(status, payload)
+            if url.path in {"/api/scenarios/review", "/api/scenario-review"}:
+                editing = self.edit_key()
+                if editing is None:
+                    return None
+                project_filter = None
+                if url.query:
+                    try:
+                        if len(url.query) > 256:
+                            return self.send_data(414, {"error": "Query exceeds the size limit"})
+                        params = parse_qs(url.query, keep_blank_values=True, strict_parsing=True, max_num_fields=1)
+                    except ValueError:
+                        return self.send_data(400, {"error": "Invalid query"})
+                    if set(params) != {"project"} or len(params["project"]) != 1:
+                        return self.send_data(400, {"error": "Pass at most one project filter"})
+                    project_filter = params["project"][0] or None
+                    if project_filter and (len(project_filter) > 120 or any(ord(c) < 32 or ord(c) == 127 for c in project_filter)):
+                        return self.send_data(400, {"error": "Invalid project filter"})
+                if not scenarios_read_lock.acquire(timeout=TURN_TIMEOUT):
+                    return self.send_data(503, {"error": "Scenarios are being read; try again", "code": "busy"})
+                try:
+                    status, payload = _run_scenarios_request(database, "review", runtime, config_file, workspace,
+                                                             config_required, project_id=project_filter)
+                finally:
+                    scenarios_read_lock.release()
+                if status == 200:
+                    payload["editing"] = editing
+                return self.send_data(status, payload)
             if url.path in {"/api/agents", "/api/skills", "/api/tracker/agents"} and not url.query:
                 editing = self.edit_key() if url.path == "/api/agents" else False
                 if editing is None:
@@ -1020,7 +1172,7 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
         def do_HEAD(self):
             return self.answer(self.get)
 
-        def read_change(self):
+        def read_change(self, max_bytes=RULES_BODY_LIMIT):
             """The body of a same-origin change request as bytes, or None after answering it."""
             port = self.server.server_address[1]
             if (not self.allowed_origin()
@@ -1035,12 +1187,12 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
                 length = int(self.headers.get("Content-Length", ""))
             except ValueError:
                 length = -1
-            if not 0 <= length <= RULES_BODY_LIMIT:
-                self.send_data(413, {"error": "The request body must have a length of at most %d bytes" % RULES_BODY_LIMIT})
+            if not 0 <= length <= max_bytes:
+                self.send_data(413, {"error": "The request body must have a length of at most %d bytes" % max_bytes})
                 return None
             return self.rfile.read(length)
 
-        def parse_change(self, raw):
+        def parse_change(self, raw, max_depth=BODY_DEPTH):
             """The JSON value of a request body, or INVALID after answering 400; reached only by an entitled request."""
             try:
                 value = json.loads(raw.decode("utf-8"))
@@ -1048,7 +1200,7 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
                 # RecursionError: brackets nested deeper than the parser goes.
                 value = INVALID
             # Some Pythons parse brackets far deeper than they can write back; no change nests that deep.
-            if value is INVALID or not _shallow(value, BODY_DEPTH):
+            if value is INVALID or not _shallow(value, max_depth):
                 self.send_data(400, {"error": "Invalid JSON", "code": "invalid_request"})
                 return INVALID
             return value
@@ -1058,9 +1210,15 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
 
         def post(self):
             path = urlsplit(self.path)
-            if path.path not in {"/api/session", "/api/rules", "/api/agents", "/api/search-indexes/build", "/api/tracker", "/api/writing-skill"} or path.query:
+            if path.path not in {"/api/session", "/api/rules", "/api/agents", "/api/scenarios", "/api/scenarios/feedback", "/api/scenario-feedback", "/api/search-indexes/build", "/api/tracker", "/api/writing-skill"} or path.query:
                 return self.send_data(405, {"error": CHANGES_ONLY})
-            raw = self.read_change()
+            scenario_request = path.path == "/api/scenarios"
+            feedback_request = path.path in {"/api/scenarios/feedback", "/api/scenario-feedback"}
+            body_limit = (
+                SCENARIOS_BODY_LIMIT if scenario_request
+                else (scenario_review.MAX_FEEDBACK_BYTES + 16 * 1024 if feedback_request else RULES_BODY_LIMIT)
+            )
+            raw = self.read_change(max_bytes=body_limit)
             if raw is None:
                 return None
             if path.path == "/api/session":
@@ -1080,7 +1238,7 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
                 return self.send_data(200, {"secret": value})
             if not self.require_edit_key():
                 return None
-            body = self.parse_change(raw)
+            body = self.parse_change(raw, max_depth=SCENARIOS_BODY_DEPTH if scenario_request else BODY_DEPTH)
             if body is INVALID:
                 return None
             if path.path == "/api/writing-skill":
@@ -1090,14 +1248,28 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
             if path.path == "/api/search-indexes/build":
                 return self.build_index(body)
             agent_request = path.path == "/api/agents"
-            if not agent_request:
+            if feedback_request:
+                try:
+                    change = json.dumps(body, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8")
+                except (TypeError, ValueError, UnicodeEncodeError):
+                    return self.send_data(400, {"error": "Invalid feedback payload", "code": "invalid_request"})
+                if len(change) > scenario_review.MAX_FEEDBACK_BYTES:
+                    return self.send_data(413, {"error": "The feedback change is too large", "code": "limit"})
+            elif scenario_request:
+                try:
+                    change = scenarios_change(body)
+                except UnicodeEncodeError:
+                    return self.send_data(400, {"error": "The scenario change contains invalid UTF-8 characters", "code": "invalid_request"})
+                if len(change) > scenarios.MAX_CHANGE:
+                    return self.send_data(413, {"error": "The scenario change is too large", "code": "limit"})
+            elif not agent_request:
                 change = rules_change(body)
                 if len(change) > rules.MAX_CHANGE:
                     # Escaping non-ASCII text can exceed what the rules command reads.
                     return self.send_data(413, {"error": "The rule change is too large", "code": "limit"})
-            lock = agents_lock if agent_request else rules_lock
+            lock = agents_lock if agent_request else (scenarios_lock if (scenario_request or feedback_request) else rules_lock)
             if not lock.acquire(timeout=TURN_TIMEOUT):
-                subject = "change of the agents" if agent_request else "rule change"
+                subject = "change of the agents" if agent_request else ("scenario change" if (scenario_request or feedback_request) else "rule change")
                 return self.send_data(503, {"error": "Another " + subject + " is in progress; try again", "code": "busy"})
             try:
                 # The page may have lost its editing session while waiting behind another save.
@@ -1105,6 +1277,12 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
                     return None
                 if agent_request:
                     status, payload = agent_change(body)
+                elif feedback_request:
+                    status, payload = _run_scenarios_request(database, "feedback", runtime,
+                                                             config_file, workspace, config_required, stdin=change)
+                elif scenario_request:
+                    status, payload = _run_scenarios_request(database, "apply", runtime,
+                                                             config_file, workspace, config_required, stdin=change)
                 else:
                     status, payload = _run_rules_request(database, ["rules", "apply", "--json", "-"], runtime,
                                                          config_file, workspace, config_required, stdin=change)
@@ -1364,7 +1542,7 @@ def source_fingerprint(package=None):
     package = Path(package) if package is not None else BASE
     digest = hashlib.sha256()
     for path in sorted(package.rglob("*")):
-        if path.suffix in {".py", ".sql"} and path.is_file():
+        if path.suffix in {".py", ".sql", ".json"} and path.is_file():
             digest.update(str(path.relative_to(package)).encode("utf-8"))
             digest.update(b"\0")
             digest.update(path.read_bytes())
@@ -1674,8 +1852,8 @@ def _serve_selected(settings, args, parser):
     print("Project memory map: " + address, flush=True)
     if listener is not None:
         print("Took over the listening socket of the previous map process.", flush=True)
-    print("Open a page with richi map to edit tracker items, rules and agent settings or build search indexes. "
-          "Press Ctrl+C to stop.", flush=True)
+    print("Open a page with richi map to edit tracker items, rules, scenarios, finding triage feedback and agent "
+          "settings or build search indexes. Press Ctrl+C to stop.", flush=True)
     if args.open:
         # In a thread: the page can redeem its edit ticket only once the server below answers.
         threading.Thread(target=map_access.open_browser, args=(address, database), daemon=True).start()
@@ -1755,6 +1933,14 @@ def main(argv=None):
             return _report_worker(argv[0], argv[1])
         if argv and argv[0] == "_rules_list" and len(argv) == 3:
             return _rules_list_worker(argv[1], argv[2] or None)
+        if argv and argv[0] == "_scenarios_list" and len(argv) == 3:
+            return scenario_commands.map_list_worker(argv[1], argv[2] or None, memory)
+        if argv and argv[0] == "_scenario_run" and len(argv) == 3:
+            return scenario_commands.map_run_worker(argv[1], argv[2], memory)
+        if argv and argv[0] == "_scenario_review" and len(argv) == 3:
+            return scenario_commands.map_review_worker(argv[1], argv[2] or None, memory)
+        if argv and argv[0] == "_scenario_feedback" and len(argv) == 2:
+            return scenario_commands.map_feedback_worker(argv[1], memory)
         return _main(argv) or 0
     except (MemoryError, OSError, ValueError, RuntimeError) as exc:
         print(json.dumps({"error": str(exc)}, ensure_ascii=False), file=sys.stderr)

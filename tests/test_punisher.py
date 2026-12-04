@@ -529,14 +529,14 @@ WHERE 1=1
                         memory.execute_script(self.conn, graph_schema.replace(", 'tool'", "") if version == 2 else graph_schema)
                         if version >= 4:
                             memory.execute_script(self.conn, (memory.BASE / "tracker_schema.sql").read_text())
-                        if version == 5:
+                        if version >= 5:
                             memory.execute_script(self.conn, (memory.BASE / "board_schema.sql").read_text())
                         memory.execute_script(self.conn, memory.FTS_SQL)
                         self.conn.execute("INSERT INTO metadata VALUES ('search_backend', 'fts5')")
                         self.conn.execute("PRAGMA user_version = %d" % version)
                     else:
                         memory.initialize(self.conn, self.db)
-                        if version == 6:
+                        if version in (6, 7):
                             previous_artifact_layout(self.conn, version)
                     memory.project_put(self.conn, {"id": "alpha", "name": "alpha", "source": "fixture"})
                     self.entity("concept:detail", summary="Long entity context")
@@ -662,7 +662,7 @@ class PunisherWorkspaceTests(unittest.TestCase):
 @unittest.skipUnless(shutil.which("node"), "Node.js is needed for map notification checks")
 class PunisherNotificationTests(unittest.TestCase):
     def test_returning_to_settings_reads_latest_and_failed_restart_retains_findings(self):
-        page = (Path(punisher.__file__).parent / "map.html").read_text(encoding="utf-8")
+        page = (Path(punisher.__file__).parent / "map_assets" / "rules.js").read_text(encoding="utf-8")
         behavior = page[page.index("  function reconnectPunisher("):page.index("  const reportGroup=")]
         script = """
           const assert = require('node:assert/strict');
@@ -713,7 +713,7 @@ class PunisherNotificationTests(unittest.TestCase):
         subprocess.run([shutil.which("node"), "-e", script], check=True, timeout=10)
 
     def test_schedule_and_legacy_opt_out_follow_the_store_across_ports(self):
-        page = (Path(punisher.__file__).parent / "map.html").read_text(encoding="utf-8")
+        page = (Path(punisher.__file__).parent / "map_assets" / "rules.js").read_text(encoding="utf-8")
         behavior = page[page.index("  const maxPunisherInterval="):page.index("  function connectPunisher(")]
         script = """
           const assert = require('node:assert/strict');
@@ -760,7 +760,7 @@ class PunisherNotificationTests(unittest.TestCase):
         subprocess.run([shutil.which("node"), "-e", script], check=True, timeout=10)
 
     def test_viewed_reports_and_late_tabs_do_not_repeat_notifications(self):
-        page = (Path(punisher.__file__).parent / "map.html").read_text(encoding="utf-8")
+        page = (Path(punisher.__file__).parent / "map_assets" / "rules.js").read_text(encoding="utf-8")
         start = page.index("  function rememberPunisher()")
         behavior = page[start:page.index("  async function runPunisher(", start)]
         script = """
