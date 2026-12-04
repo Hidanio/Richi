@@ -215,8 +215,8 @@ def _inspect(receipt, path, kind, shared, cache=None, deadline=None, hardlinks=N
         reason = "The registered external path was replaced"
     elif str(path) in shared:
         reason = "Another experiment in this workspace also tracks this path"
-    elif entry and kind == "worktree" and item["status"] == "ready":
-        reason = cleanup_claims.ownership(path, receipt["experiment"])
+    elif kind == "worktree" and item["status"] == "ready":
+        reason = cleanup_claims.ownership(path, receipt["experiment"] if entry else None)
     elif entry and kind == "temp":
         reason = "External temporary data requires separate manual review"
     if path == cwd or path in cwd.parents:
@@ -339,10 +339,9 @@ def _remove_one(receipt, item):
     if item["kind"] == "temp":
         cleanup_temp.remove_temp(scratch, receipt["scratch_identity"], item)
         return
-    if str(path) in receipt["tracked"]:
-        with cleanup_claims.exclusive(path, receipt["experiment"]):
-            cleanup_worktree.remove_worktree(item)
-    else:
+    claim = (cleanup_claims.exclusive(path, receipt["experiment"]) if str(path) in receipt["tracked"]
+             else cleanup_claims.unclaimed(path))
+    with claim:
         cleanup_worktree.remove_worktree(item)
 
 

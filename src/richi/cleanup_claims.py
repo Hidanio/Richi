@@ -99,8 +99,8 @@ def _experiment_admin(path, experiment, *, write):
 
 
 @contextmanager
-def unclaimed(path):
-    with _admin(path, write=True) as (fd, _):
+def unclaimed(path, *, write=True):
+    with _admin(path, write=write) as (fd, _):
         if any(name.casefold().startswith(_PREFIX) for name in os.listdir(fd)):
             raise MemoryError("Копия закреплена за экспериментом. Откройте его отчёт для очистки.")
         yield
@@ -135,11 +135,16 @@ def register(path, experiment):
         return "Cannot record exclusive worktree ownership: " + str(exc)
 
 
-def ownership(path, experiment):
-    """A read-only check for the report. An unavailable registration always needs review."""
+def ownership(path, experiment=None):
+    """A tracked worktree needs its sole claim; an automatic scratch item must be unclaimed."""
     try:
+        if experiment is None:
+            with unclaimed(path, write=False):
+                return None
         with _experiment_admin(path, experiment, write=False) as context:
             return _issue(*context)
+    except MemoryError as exc:
+        return str(exc)
     except _FAILURES as exc:
         return "Cannot verify exclusive worktree ownership: " + str(exc)
 
