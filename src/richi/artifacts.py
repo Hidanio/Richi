@@ -388,8 +388,8 @@ class Catalog:
             if not (args.task and args.role == "used"):
                 raise ArtifactError("invalid_reference", "Link an exact version with --task and --role used")
             target = artifact_shortlinks.expand(self.conn, args.target, project=self.project or args.project)
-            version, file = self.lookup(target)
-            if file or args.project not in projects(self.conn, version["entity_id"]):
+            version, _ = self.lookup(target, version_only=True)
+            if args.project not in projects(self.conn, version["entity_id"]):
                 raise ArtifactError(
                     "project_mismatch", "Expected a version belonging to the selected project"
                 )

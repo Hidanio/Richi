@@ -243,6 +243,15 @@ class ArtifactShortLinkTests(unittest.TestCase):
                               "--task", "task:other-work", "--role", "used")
         self.store.assertCode("not_found", self.art, "link", file_link, "--project", "other",
                               "--task", "task:other-work", "--role", "used")
+        self.store.assertCode("invalid_reference", self.art, "link", other_file_link, "--project", "other",
+                              "--task", "task:other-work", "--role", "used")
+        self.store.assertCode("invalid_reference", self.art, "link", target, "--project", "search",
+                              "--task", "task:compare", "--role", "used")
+        self.store.assertCode("project_mismatch", self.art, "link", benchmark["version_uri"], "--project", "other",
+                              "--task", "task:other-work", "--role", "used")
+        self.store.assertCode("not_found", self.store.run_cli, "--project-path", self.store.root / "other",
+                              "artifact", "link", benchmark["version_uri"], "--project", "other",
+                              "--task", "task:other-work", "--role", "used")
         for action, rev in (("unlink", 0), ("reinstate", 1)):
             self.store.assertCode("not_found", self.art, action, file_link, "--project", "other",
                                   "--task", "task:other-work", "--role", "used",
