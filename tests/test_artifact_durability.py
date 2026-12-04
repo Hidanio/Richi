@@ -79,6 +79,59 @@ class DirectoryDurabilityTests(unittest.TestCase):
                 self.assertEqual(self.store.art("repack", *options)["rewritten"], 1)
                 self.assertEqual(self.store.art("verify", file["uri"])["compressed_objects"], int(not options))
 
+    @unittest.skipUnless(artifact_objects.bz2, "requires Python bz2")
+    def test_raw_repack_leaves_invalid_or_oversized_orphans_untouched(self):
+        import bz2
+
+        payload = b"row 42\n" * 4096
+        path = artifact_objects.blob_path(self.root, hashlib.sha256(payload).hexdigest())
+        path.parent.mkdir(parents=True, exist_ok=True)
+        packed = bz2.compress(payload)
+        for damaged in (packed[:-1], packed + b"extra", bz2.compress(b"different\n" * 4096), b"unreadable"):
+            with self.subTest(damaged_size=len(damaged)):
+                path.write_bytes(damaged)
+                self.store.assertCode("integrity_error", self.store.art, "repack", "--raw")
+                self.assertEqual(path.read_bytes(), damaged)
+        path.write_bytes(packed)
+        with patch.object(artifact_objects, "MAX_FILE", len(payload) - 1):
+            self.store.assertCode("integrity_error", self.store.art, "repack", "--raw")
+        self.assertEqual(path.read_bytes(), packed)
+
+        tiny = b"x"
+        tiny_packed = bz2.compress(tiny)
+        tiny_path = artifact_objects.blob_path(self.root, hashlib.sha256(tiny).hexdigest())
+        tiny_path.parent.mkdir(parents=True, exist_ok=True)
+        tiny_path.write_bytes(tiny_packed)
+        self.store.assertCode("integrity_error", self.store.art, "repack", "--raw")
+        self.assertEqual(tiny_path.read_bytes(), tiny_packed)
+
+    def test_repack_reports_integrity_error_for_non_regular_object_entries(self):
+        published = self.store.publish()
+        sha = published["files"][0]["sha256"]
+        blob = artifact_objects.blob_path(self.root, sha)
+        original = blob.read_bytes()
+        modes = ([], ["--raw"]) if artifact_objects.bz2 is not None else (["--raw"],)
+
+        blob.unlink()
+        blob.mkdir()
+        for mode in modes:
+            self.store.assertCode("integrity_error", self.store.art, "repack", *mode)
+        blob.rmdir()
+        blob.symlink_to(self.store.metrics)
+        for mode in modes:
+            self.store.assertCode("integrity_error", self.store.art, "repack", *mode)
+        blob.unlink()
+        blob.write_bytes(original)
+
+        orphan = artifact_objects.blob_path(self.root, "b" * 64)
+        orphan.parent.mkdir(parents=True, exist_ok=True)
+        orphan.mkdir()
+        self.store.assertCode("integrity_error", self.store.art, "repack", "--raw")
+        orphan.rmdir()
+        orphan.symlink_to(self.store.metrics)
+        self.store.assertCode("integrity_error", self.store.art, "repack", "--raw")
+        orphan.unlink()
+
     def restore_after_failure(self, visible, directory):
         self.put()
         bundle = self.store.root / "bundle"

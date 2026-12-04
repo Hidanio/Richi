@@ -499,11 +499,22 @@ sys.exit(memory.main(sys.argv[1:]))
             self.assertEqual((summary["checked"], summary["corrupt"], summary["codec_unavailable"], summary["complete"]),
                              (1, 0, 1, False))
             self.assertEqual(summary["examples"][0]["kind"], "codec_unavailable")
+            path.write_bytes(payload[:-1])
+            self.assertCode("integrity_error", self.art, "cat", file["uri"])
+            with self.assertRaises(memory.MemoryError) as exc:
+                self.art("verify")
+            self.assertEqual(exc.exception.code, "integrity_error")
+            self.assertEqual((exc.exception.details["corrupt"], exc.exception.details["codec_unavailable"],
+                              exc.exception.details["complete"]), (1, 0, True))
+            path.write_bytes(packed)
             self.lose_db()
             self.assertCode("codec_unavailable", self.art, "restore", bundle)
             self.assertFalse(self.db.exists())
             self.assertFalse(artifact_workspace.journal_path(resolve_settings(db=str(self.db))).exists())
             self.assertEqual(path.read_bytes(), packed)
+            path.write_bytes(payload[:-1])
+            self.assertCode("restore_conflict", self.art, "restore", bundle)
+            self.assertFalse(self.db.exists())
             path.unlink()
             self.assertEqual(self.art("restore", bundle)["status"], "restored")
             self.assertEqual(path.read_bytes(), payload)
@@ -1030,13 +1041,18 @@ with patch.object(target,method,stop):
         blob.unlink()
         path.unlink()
         self.lose_db()
-        # A local encoded representation is not a canonical format 1 member.
+        # A local encoded representation is not a canonical format 1 member or raw Git snapshot.
         if artifact_objects.bz2 is not None:
             member = bundle / files["artifact"]["path"]
             member.write_bytes(encoded)
             self.assertCode("integrity_error", self.art, "restore", bundle)
             self.assertFalse(self.db.exists())
             member.write_text(observed)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(encoded)
+            self.assertCode("restore_conflict", self.art, "restore", bundle)
+            self.assertFalse(self.db.exists())
+            path.unlink()
         self.art("restore", bundle)
         self.assertEqual(path.read_text(), observed)
         self.assertEqual(blob.stat().st_size < len(observed), artifact_objects.bz2 is not None)
@@ -1475,27 +1491,6 @@ with patch.object(target,method,stop):
             self.assertEqual(path.read_bytes(), body, path.name)
         replay = self.art("repack", "--raw")
         self.assertEqual((replay["orphans_checked"], replay["orphans_rewritten"]), (257, 0))
-
-    @unittest.skipUnless(artifact_objects.bz2, "requires Python bz2")
-    def test_raw_repack_leaves_invalid_or_oversized_orphans_untouched(self):
-        import bz2
-        import hashlib
-
-        record, = artifact_workspace.registry().values()
-        payload = b"row 42\n" * 4096
-        root = artifact_workspace.store_root(record)
-        path = artifact_objects.blob_path(root, hashlib.sha256(payload).hexdigest())
-        path.parent.mkdir(parents=True, exist_ok=True)
-        packed = bz2.compress(payload)
-        for damaged in (packed[:-1], packed + b"extra", bz2.compress(b"different\n" * 4096), b"unreadable"):
-            with self.subTest(damaged_size=len(damaged)):
-                path.write_bytes(damaged)
-                self.assertCode("integrity_error", self.art, "repack", "--raw")
-                self.assertEqual(path.read_bytes(), damaged)
-        path.write_bytes(packed)
-        with patch.object(artifact_objects, "MAX_FILE", len(payload) - 1):
-            self.assertCode("integrity_error", self.art, "repack", "--raw")
-        self.assertEqual(path.read_bytes(), packed)
 
     def test_verify_distinguishes_unavailable_missing_and_orphaned_objects(self):
         from richi_launcher.config import resolve_settings

@@ -61,7 +61,7 @@ richi --compact-json --project-path /work/example entry get task:EXAMPLE-42
 Массивы проектов, источников, tags и aliases допускают по 100 элементов. Неизвестные поля и типы
 отклоняются. Подтверждённые факты и решения требуют хотя бы один источник; его наличие
 не доказывает истинность. Создавай структурированный `source.git` через
-[GIT_CAPTURE.ru.md](GIT_CAPTURE.ru.md); точные ручные привязки: [DIAGNOSTICS.ru.md](DIAGNOSTICS.ru.md#точные-источники-в-записях).
+[GIT_CAPTURE.ru.md](GIT_CAPTURE.ru.md), ссылайся на артефакты workspace (`"type": "artifact"`) по правилам [ARTIFACTS.ru.md](ARTIFACTS.ru.md#short-links), точные ручные привязки см. в [DIAGNOSTICS.ru.md](DIAGNOSTICS.ru.md#точные-источники-в-записях).
 
 Одинаковое нормализованное содержимое возвращает `unchanged` без новой ревизии истории,
 даже с устаревшим CAS. Повторное использование `event_id` с тем же нормализованным payload возвращает

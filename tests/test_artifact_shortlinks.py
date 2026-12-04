@@ -132,6 +132,20 @@ class ArtifactShortLinkTests(unittest.TestCase):
         self.store.assertCode("integrity_error", self.art, "expand", short)
         self.store.assertCode("integrity_error", self.art, "shorten", second)
 
+        sample = self.store.root / "данные.txt"
+        sample.write_text("encoded")
+        unicode_uri = self.art("put", sample, "--id", "unicode", "--type", "report", "--title", "Unicode",
+                               "--project", "search", "--base", "0", "--request-id", "unicode")["files"][0]["uri"]
+        lower = unicode_uri.replace("%D0", "%d0")
+        alien = first.replace(first.split("/")[3], "00000000-0000-4000-8000-000000000099")
+        for corrupt_target in (lower, "richi://artifact/not-a-valid-uri", alien):
+            token = artifact_shortlinks._fingerprint(corrupt_target)[:16]
+            with closing(memory.connect(self.store.db)) as conn:
+                conn.execute("INSERT OR REPLACE INTO metadata(key, value) VALUES (?, ?)",
+                             (artifact_shortlinks.KEY_PREFIX + token, corrupt_target))
+                conn.commit()
+            self.store.assertCode("integrity_error", self.art, "expand", "ra:" + token)
+
     def test_task_use_and_publication_retries_share_the_canonical_reference(self):
         benchmark = self.store.publish()
         target = benchmark["files"][0]["uri"]
@@ -154,6 +168,61 @@ class ArtifactShortLinkTests(unittest.TestCase):
         self.assertEqual(published["version_uri"], replay["version_uri"])
         rows = self.art("show", published["files"][0]["uri"], "--section", "outgoing")
         self.assertEqual(rows["outgoing"][0]["target_uri"], target)
+
+    def test_foreign_short_links_return_not_found_across_project_scoped_commands(self):
+        benchmark = self.store.publish()
+        target = benchmark["files"][0]["uri"]
+        file_link = self.shorten(target)
+        version_link = self.shorten(benchmark["version_uri"])
+
+        self.store.sqlwrite("entry", dict(id="task:other-work", kind="task", project_ids=["other"],
+                                          title="Other project task", summary="Scoped work"))
+        other_input = self.store.root / "other-bench.json"
+        other_input.write_text('{"p95_ms":9.1}')
+        other_v1 = self.art("put", other_input, "--id", "other-bench", "--type", "benchmark", "--title", "Other",
+                            "--project", "other", "--base", "0", "--request-id", "other-b1")
+        other_file_link = self.shorten(other_v1["files"][0]["uri"], "--project", "other")
+        other_generation = self.art("show", other_v1["version_uri"], "--section", "tasks",
+                                    "--project", "other")["generation"]
+
+        report = self.store.root / "other-report.md"
+        report.write_text("Other summary")
+        # Unscoped put inferring project "other" from --task or existing card --id must reject "search" short links.
+        self.store.assertCode("not_found", self.art, "put", report, "--id", "other-report", "--type", "report",
+                              "--title", "Other report", "--base", "0", "--task", "task:other-work",
+                              "--request-id", "other-r0", "--uses", "other-report.md", file_link)
+        self.store.assertCode("not_found", self.art, "put", report, "--id", "other-bench",
+                              "--base", other_v1["version_uid"], "--request-id", "other-b2",
+                              "--uses", "other-report.md", file_link)
+
+        # Valid publication in "other" via inferred project, scoped/unscoped replays, and cross-project request_conflict.
+        unscoped_put = ("put", report, "--id", "other-report", "--type", "report", "--title", "Other report",
+                        "--base", "0", "--task", "task:other-work", "--request-id", "other-r1",
+                        "--uses", "other-report.md", other_file_link)
+        created = self.art(*unscoped_put)
+        self.assertEqual(created["status"], "created")
+        self.assertEqual(self.store.run_cli("--project-path", self.store.root / "other", "artifact",
+                                            *unscoped_put)["status"], "replayed")
+        self.store.assertCode("not_found", self.store.run_cli, "--project-path", self.store.root / "repo",
+                              "artifact", *unscoped_put)
+        self.art("link", "other-report", "--project", "search")
+        self.assertEqual(self.art(*unscoped_put)["status"], "replayed")
+        self.store.assertCode("request_conflict", self.art, "put", report, "--id", "other-conflict",
+                              "--type", "report", "--title", "Conflict", "--base", "0",
+                              "--task", "task:other-work", "--request-id", "run1",
+                              "--uses", "other-report.md", other_file_link)
+
+        # Foreign file/version short links in diff, link, unlink, reinstate return not_found without leaking target shape.
+        self.store.assertCode("not_found", self.art, "diff", file_link, other_v1["version_uri"], "--project", "other")
+        self.store.assertCode("not_found", self.art, "link", version_link, "--project", "other",
+                              "--task", "task:other-work", "--role", "used")
+        self.store.assertCode("not_found", self.art, "link", file_link, "--project", "other",
+                              "--task", "task:other-work", "--role", "used")
+        for action, rev in (("unlink", 0), ("reinstate", 1)):
+            self.store.assertCode("not_found", self.art, action, file_link, "--project", "other",
+                                  "--task", "task:other-work", "--role", "used",
+                                  "--expected-revision", rev, "--expected-generation", other_generation,
+                                  "--reason", "foreign check")
 
     def test_restore_keeps_registered_links_and_can_recreate_later_ones(self):
         version = self.store.publish()

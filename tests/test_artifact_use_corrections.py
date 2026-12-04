@@ -278,7 +278,8 @@ with patch.object(artifact_task_uses, 'correct', interrupt):
         self.assertEqual(self.art("list", "--tag", "baseline")["rows"][0]["matched_version_uri"], self.uri)
         tag = ("tag", "bench", "--add", "new", "--expected-updated-at", card["updated_at"])
         for command in (self.history, self.link, tag, self.correction("unlink", 0, "Reviewed evidence"),
-                        self.correction("reinstate", 1, "Checked source")):
+                        self.correction("reinstate", 1, "Checked source"),
+                        ("repack",), ("repack", "--raw"), ("shorten", self.uri)):
             self.reject("migration_required", self.art, *command)
         self.store.run_cli("migrate")
         self.assertEqual(self.art(*self.history)["task-history"][0]["revision"], 0)

@@ -399,6 +399,14 @@ def repack(root, data_dir, rows, *, raw):
                     candidate = storage_candidate(target, size, candidate=scratch) if before == size else target
             except FileNotFoundError as exc:
                 raise ArtifactError("integrity_error", "Missing object: " + sha) from exc
+            except ArtifactError as exc:
+                if exc.code != "invalid_path":
+                    raise
+                raise ArtifactError("integrity_error", "Invalid object file type: " + sha) from exc
+            except OSError as exc:
+                if exc.errno not in (errno.ELOOP, errno.ENOTDIR):
+                    raise
+                raise ArtifactError("integrity_error", "Invalid object path: " + sha) from exc
             after = before
             with directory_fd(target.parent) as parent:
                 if candidate != target:

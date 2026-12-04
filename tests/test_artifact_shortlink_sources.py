@@ -270,6 +270,37 @@ class ArtifactShortLinkSources(unittest.TestCase):
         for family, payload in payloads:
             self.assertEqual(put(family, payload, short)["status"], "replayed" if family == "entry" else "unchanged")
 
+        # Managed artifact:* cards also enforce the caller's selected project when expanding short links.
+        search_only = self.store.art("put", self.store.metrics, "--id", "search-only", "--type", "benchmark",
+                                     "--title", "Search only", "--project", "search", "--base", "0",
+                                     "--request-id", "search-only")
+        foreign_short = self.shorten(search_only["version_uri"])
+        other_pub = self.store.art("put", self.store.metrics, "--id", "other-card", "--type", "benchmark",
+                                   "--title", "Other card", "--project", "other", "--base", "0",
+                                   "--request-id", "other-card")
+        other_card = self.store.run_cli("entity", "get", "artifact:other-card")
+        other_card["expected_updated_at"] = other_card.pop("updated_at")
+        del other_card["created_at"]
+        self.store.assertCode("not_found", put, "entity", other_card,
+                              dict(type="artifact", reference=foreign_short))
+        self.assertEqual(put("entity", other_card,
+                             dict(type="artifact", reference=other_pub["version_uri"]))["status"], "unchanged")
+
+    def test_unchanged_delivery_records_latest_history_revision_across_multiple_edits(self):
+        upper, lower = self.encoded_file_sources()
+        short = dict(upper, reference=self.shorten(upper["reference"]))
+        note = dict(id="multi-rev", kind="note", title="Run", summary="Compare")
+        self.store.sqlwrite("entry", dict(note, sources=[]))
+        with patch("richi.artifacts.validate_sources"):
+            self.store.sqlwrite("entry", dict(note, sources=[lower]))
+        noop = dict(note, event_id="multi-rev-noop", sources=[short])
+        self.assertEqual(self.store.sqlwrite("entry", noop)["results"][0]["status"], "unchanged")
+        self.store.sqlwrite("entry", dict(note, title="Cleared", sources=[]))
+        saved = self.store.run_cli("entry", "get", note["id"], "--history")
+        self.assertEqual(len(saved["history"]), 3)
+        self.assertEqual(self.store.sqlwrite("entry", noop)["results"][0]["status"], "replayed")
+        self.assertEqual(self.store.run_cli("entry", "get", note["id"], "--history"), saved)
+
     def test_legacy_references_keep_their_meaning_when_retained_or_replayed(self):
         note = dict(id="legacy", kind="note", title="Legacy", summary="Saved before artifact short links")
         opaque = dict(type="external", reference="ra:legacy-text")

@@ -56,20 +56,20 @@ def add_commands(commands, limit, bounded):
         default=[],
         nargs=2,
         metavar=("SOURCE_PATH", "TARGET_URI"),
-        help="Link a manifest file to an exact file URI (use ./-name for a leading hyphen)",
+        help="Link a manifest file to an exact file URI or short link (use ./-name for a leading hyphen)",
     )
     put.add_argument("--entry-path", help="Default file to open in this version")
     put.add_argument("--repo-project", help="Repository project for the measured commit")
     put.add_argument("--commit", help="Full commit ID of the measured code")
     p["receipt"].add_argument("key", help="Publication request ID")
-    p["link"].add_argument("target", help="Artifact ID for project membership or version URI for a task")
+    p["link"].add_argument("target", help="Artifact ID for project membership, or version URI or short link for a task")
     for name in ("put", "link", "unlink", "reinstate", "list", "suggest", "tag", "show", "diff", "shorten", "expand"):
         p[name].add_argument("--project", required=name == "link", help="Workspace project ID")
     for name in ("put", "link", "list", "suggest"):
         p[name].add_argument("--task", help="Task entry ID")
     p["link"].add_argument("--role", choices=["used"], help="Record that the task used the exact version")
     for name in ("unlink", "reinstate"):
-        p[name].add_argument("uri", help="Exact workspace version URI")
+        p[name].add_argument("uri", help="Exact workspace version URI or short link")
         p[name].add_argument("--task", required=True, help="Task entry ID")
         p[name].add_argument("--role", choices=["used"], required=True, help="Correct the used role")
         p[name].add_argument("--expected-revision", type=bounded(0, 2**63 - 1, "expected-revision"),
@@ -92,13 +92,14 @@ def add_commands(commands, limit, bounded):
     p["tag"].add_argument("--remove", action="append", default=[], metavar="TAG", help="Remove a tag (repeatable)")
     p["tag"].add_argument("--expected-updated-at", required=True, metavar="TIMESTAMP",
                           help="Card updated_at from artifact list or entity get")
-    for name in ("show", "export", "cat"):
-        p[name].add_argument("uri", help="Exact workspace version or file URI")
-    p["diff"].add_argument("before", metavar="BEFORE_URI", help="Exact version URI to compare from")
-    p["diff"].add_argument("after_version", metavar="AFTER_URI", help="Exact version URI to compare to")
+    for name in ("show", "export"):
+        p[name].add_argument("uri", help="Exact workspace version or file URI, or short link")
+    p["cat"].add_argument("uri", help="Exact workspace file URI or short link")
+    p["diff"].add_argument("before", metavar="BEFORE_URI", help="Exact version URI or short link to compare from")
+    p["diff"].add_argument("after_version", metavar="AFTER_URI", help="Exact version URI or short link to compare to")
     for name in ("shorten", "expand"):
         p[name].add_argument("uri", metavar="REF", help="Exact artifact version or file URI, or its short link")
-    p["verify"].add_argument("uri", nargs="?", help="Optional exact version or file URI")
+    p["verify"].add_argument("uri", nargs="?", help="Optional exact version or file URI, or short link")
     p["repack"].add_argument("--raw", action="store_true", help="Expand all digest-addressed objects, including orphans")
     p["show"].add_argument(
         "--section",

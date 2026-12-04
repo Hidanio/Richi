@@ -81,7 +81,8 @@ class Catalog:
     def lookup(self, uri, *, unrestricted=False, version_only=False):
         if version_only and objects.ID.fullmatch(uri):
             raise ArtifactError("invalid_reference", "Expected an exact artifact version URI")
-        entity, uid, path = objects.parse(artifact_shortlinks.expand(self.conn, uri), self.uid)
+        project = None if unrestricted else self.project
+        entity, uid, path = objects.parse(artifact_shortlinks.expand(self.conn, uri, project=project), self.uid)
         if version_only and path is not None:
             raise ArtifactError("invalid_reference", "Expected a version URI without a file path")
         version = self.conn.execute(
@@ -386,7 +387,8 @@ class Catalog:
                 or args.target.startswith("richi:") or artifact_shortlinks.is_short(args.target)):
             if not (args.task and args.role == "used"):
                 raise ArtifactError("invalid_reference", "Link an exact version with --task and --role used")
-            version, file = self.lookup(args.target)
+            target = artifact_shortlinks.expand(self.conn, args.target, project=self.project or args.project)
+            version, file = self.lookup(target)
             if file or args.project not in projects(self.conn, version["entity_id"]):
                 raise ArtifactError(
                     "project_mismatch", "Expected a version belonging to the selected project"
@@ -451,15 +453,25 @@ class Catalog:
             memberships = projects(self.conn, entity)
             if saved is None and memberships and project not in memberships:
                 raise ArtifactError("project_mismatch", "First link this artifact to the publication project")
-        uses = set()
-        for source, uri in args.uses:
-            expanded = artifact_shortlinks.expand(self.conn, uri, project=selected_project)
-            target, uid, path = objects.parse(expanded, self.uid)
-            if path is None:
-                raise ArtifactError("invalid_reference", "A uses dependency needs a file URI")
-            if source.startswith("./-"):
-                source = source[2:]
-            uses.add((objects.relative(source), objects.address(self.uid, target, uid, path)))
+            allowed_projects = [project]
+            if saved and selected_project is None:
+                # An unscoped request with a colliding request_id still checks its own
+                # target project so check() can report request_conflict instead of not_found.
+                try:
+                    inferred = inferred_project(self.conn, entity, args.task)
+                except ArtifactError:
+                    inferred = None
+                if inferred and inferred not in allowed_projects:
+                    allowed_projects.append(inferred)
+            uses = set()
+            for source, uri in args.uses:
+                expanded = _expand_use_uri(self.conn, uri, allowed_projects)
+                target, uid, path = objects.parse(expanded, self.uid)
+                if path is None:
+                    raise ArtifactError("invalid_reference", "A uses dependency needs a file URI")
+                if source.startswith("./-"):
+                    source = source[2:]
+                uses.add((objects.relative(source), objects.address(self.uid, target, uid, path)))
         if len(uses) > 1000:
             raise ArtifactError("limit_exceeded", "Too many file dependencies")
         if args.path == "-":
@@ -635,6 +647,15 @@ class Catalog:
             )
         self.conn.execute("UPDATE artifact_versions SET closed=1 WHERE version_uid=?", (uid,))
         self.lookup(objects.address(self.uid, entity, uid))
+
+
+def _expand_use_uri(conn, uri, allowed_projects):
+    for index, project in enumerate(allowed_projects):
+        try:
+            return artifact_shortlinks.expand(conn, uri, project=project)
+        except ArtifactError as exc:
+            if exc.code != "not_found" or index + 1 == len(allowed_projects):
+                raise
 
 
 def short_source(source):

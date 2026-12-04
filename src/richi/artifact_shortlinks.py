@@ -49,7 +49,10 @@ def expand(conn, uri, *, project=None):
     if target is None:
         raise ArtifactError("not_found", "Short link not found in this workspace")
     store = metadata(conn, "artifact_store_uuid")
-    entity, uid, path = objects.parse(target, store)
+    try:
+        entity, uid, path = objects.parse(target, store)
+    except ArtifactError as exc:
+        raise ArtifactError("integrity_error", "Stored short link target is invalid") from exc
     if objects.address(store, entity, uid, path) != target:
         raise ArtifactError("integrity_error", "Stored short link target is not a canonical URI")
     if project is not None and not conn.execute(
