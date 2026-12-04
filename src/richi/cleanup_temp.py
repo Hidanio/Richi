@@ -88,7 +88,7 @@ def remove_temp(scratch, scratch_identity, item):
         remove_from_parent(root_fd, path, item)
 
 
-def remove_from_parent(root_fd, path, item):
+def remove_from_parent(root_fd, path, item, *, before_change=None):
     """Claim the inventoried entry under a parent pinned and authorized by the caller."""
     scratch = path.parent
     root = os.fstat(root_fd)
@@ -96,6 +96,8 @@ def remove_from_parent(root_fd, path, item):
     if before.st_dev != root.st_dev or not (stat.S_ISDIR(before.st_mode) or stat.S_ISREG(before.st_mode)):
         raise MemoryError("Selected scratch item was replaced")
     hold = HOLD_PREFIX + secrets.token_hex(16)
+    if before_change:
+        before_change()
     os.mkdir(hold, mode=0o700, dir_fd=root_fd)
     with _directory(hold, root_fd) as hold_fd:
         try:

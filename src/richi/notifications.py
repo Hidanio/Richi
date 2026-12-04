@@ -10,7 +10,7 @@ import sqlite3
 import uuid
 
 from richi_launcher.config import ConfigError
-from . import artifact_workspace as workspace
+from . import artifact_backup, artifact_workspace as workspace
 from . import private_files
 from .errors import ArtifactError, MemoryError, store_busy
 
@@ -84,14 +84,18 @@ def _probe(settings, api):
                 api.backend(conn)
                 storage = _storage(api.SCHEMA, "ready" if version == api.SCHEMA else "migration_required", version)
                 if version >= 6:
-                    workspace.registration(settings, conn)
+                    registration = workspace.registration(settings, conn)
                     if not api.graph.has_artifact_layout(conn, version):
                         raise ArtifactError("invalid_schema", "The artifact catalog is missing required tables or metadata")
                     published = conn.execute("""SELECT 1 FROM artifact_versions v
                         JOIN artifact_catalog c ON c.entity_id=v.entity_id
                         JOIN entities e ON e.id=c.entity_id WHERE v.closed=1 LIMIT 1""").fetchone()
                     if version == api.SCHEMA and not workspace.has_task_generations(conn):
-                        raise ArtifactError("invalid_schema", "Missing artifact task generations in this schema")
+                        # The earlier schema 7 journal supports publication. Confirm its
+                        # layout before offering the migration for task-link corrections.
+                        artifact_backup.validate_db(conn, registration["uuid"], api, expected_schema=version,
+                                                    layout_error="invalid_schema", check_contents=False)
+                        storage["migration_scope"] = "task_corrections"
                     # These are schema capabilities. Publishing checks file permissions,
                     # disk capacity and the supplied artifact at the time of the write.
                     storage.update(catalog_available=True, can_publish=version == api.SCHEMA,
@@ -127,7 +131,13 @@ def _observe(state, source, signature=None, *, kind=None, title=None, message=No
 def _schema(state, storage, settings):
     version, required = storage["schema_version"], storage["required_schema"]
     kind = storage["state"]
-    if kind == "migration_required":
+    if storage.get("migration_scope") == "task_corrections":
+        _observe(state, "schema", "task_corrections:" + str(version), kind="migration_required",
+                 title="Обновите базу workspace",
+                 message=("Просмотр и сохранение файлов доступны. Чтобы исправлять связи файлов с задачами, "
+                          "обновите базу workspace. Номер схемы останется {}.".format(version)),
+                 action="migration", details=dict(storage, command=workspace_command(settings, "migrate")))
+    elif kind == "migration_required":
         message = ("Каталог доступен для просмотра. Для сохранения файлов нужна схема {}."
                    if storage["catalog_available"] else "Чтобы открыть каталог и сохранить первый файл, нужна схема {}.")
         details = dict(storage, command=workspace_command(settings, "migrate"))
@@ -211,6 +221,9 @@ def _sanitizer(state, settings):
             details[key] = measured[key]
         for key in ("min_free_bytes", "leftover_bytes"):
             details[key] = result[key]
+        confirmed = alert.get("confirmed_leftover_bytes")
+        if measured.get("partial") and type(confirmed) is int and confirmed > measured["known_bytes"]:
+            details["confirmed_leftover_bytes"] = confirmed
         if growth:
             details["growth"] = growth
         _observe(state, "sanitizer", alert["id"], kind="directory_growth" if growth else "disk_alert",

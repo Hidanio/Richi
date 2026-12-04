@@ -855,7 +855,7 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
                         or any(type(body[key]) is not int or body[key] < 0 for key in body if key != "enabled")):
                     return self.send_data(400, {"error": "Supply enabled and nonnegative integer byte thresholds",
                                                 "code": "invalid_request"})
-            elif action in ("prepare-delete", "delete"):
+            elif action in ("prepare-delete", "delete", "trash"):
                 keys = {"path", "checked_at"} | ({"fingerprint"} if action == "delete" else set())
                 if (not isinstance(body, dict) or set(body) != keys or
                         not all(isinstance(value, str) and value and "\0" not in value for value in body.values())
@@ -881,11 +881,11 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
                         payload = sanitizer.status(settings)
                     elif action == "configure":
                         payload = sanitizer.configure(settings, **body)
-                    elif action in ("prepare-delete", "delete"):
+                    elif action in ("prepare-delete", "delete", "trash"):
                         if not self.require_edit_key():
                             return
                         try:
-                            payload = sanitizer.removal(settings, **body)
+                            payload = sanitizer.removal(settings, trash=action == "trash", **body)
                         except (OSError, ValueError, RuntimeError) as exc:
                             raise MemoryError("Не удалось подтвердить путь. " + str(exc)) from exc
                         if action == "prepare-delete":
@@ -1271,7 +1271,7 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
         def post(self):
             path = urlsplit(self.path)
             if path.path not in {"/api/session", "/api/notifications/read", "/api/rules", "/api/agents", "/api/search-indexes/build", "/api/tracker", "/api/writing-skill",
-                                 "/api/sanitizer/configure", "/api/sanitizer/check", "/api/sanitizer/prepare-delete", "/api/sanitizer/delete"} or path.query:
+                                 "/api/sanitizer/configure", "/api/sanitizer/check", "/api/sanitizer/prepare-delete", "/api/sanitizer/delete", "/api/sanitizer/trash"} or path.query:
                 return self.send_data(405, {"error": CHANGES_ONLY})
             raw = self.read_change()
             if raw is None:
@@ -1298,7 +1298,7 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
             body = self.parse_change(raw)
             if body is INVALID:
                 return None
-            if path.path in {"/api/sanitizer/configure", "/api/sanitizer/check", "/api/sanitizer/prepare-delete", "/api/sanitizer/delete"}:
+            if path.path in {"/api/sanitizer/configure", "/api/sanitizer/check", "/api/sanitizer/prepare-delete", "/api/sanitizer/delete", "/api/sanitizer/trash"}:
                 return self.sanitizer_request(path.path.rsplit("/", 1)[1], body)
 
             if path.path == "/api/writing-skill":

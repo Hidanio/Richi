@@ -6,7 +6,9 @@ import io
 import json
 from pathlib import Path
 import shlex
+import shutil
 import sqlite3
+import subprocess
 import tempfile
 from types import SimpleNamespace
 import unittest
@@ -134,6 +136,81 @@ class MapNotificationTests(unittest.TestCase):
         self.assertEqual(resolved["id"], migration["id"])
         self.assertIsNotNone(resolved["resolved_at"])
         self.assertNotEqual(before["read_token"], after["read_token"])
+
+    def use_schema_seven_draft(self):
+        self.cli("migrate")
+        fixture = Path(__file__).parent / "fixtures" / "artifact_task_schema_7_draft.sql"
+        with closing(memory.connect(self.db)) as conn, memory.transaction(conn):
+            conn.execute("DROP VIEW artifact_projected_links")
+            conn.execute("DROP VIEW artifact_active_tasks")
+            conn.execute("DROP TABLE artifact_task_events")
+            memory.execute_script(conn, fixture.read_text(encoding="utf-8"))
+
+    def test_early_schema_seven_can_publish_before_task_link_migration(self):
+        self.use_schema_seven_draft()
+        before = self.snapshot()
+        storage = before["storage"]
+        self.assertEqual((storage["state"], storage["schema_version"], storage["migration_scope"]),
+                         ("ready", 7, "task_corrections"))
+        self.assertTrue(storage["catalog_available"])
+        self.assertTrue(storage["can_publish"])
+        warning, = before["active"]
+        self.assertEqual(warning["action"], "migration")
+        self.assertEqual(shlex.split(warning["details"]["commands"][1])[-1], "migrate")
+        self.assertIn("связи файлов с задачами", warning["message"])
+        self.assertEqual(self.cli("artifact", "list")["rows"], [])
+        self.cli("project", "add", str(self.root), "--id", "sample")
+        source = self.root / "report.txt"
+        source.write_text("Trial report")
+        self.cli("artifact", "put", str(source), "--id", "result", "--type", "report",
+                 "--project", "sample", "--base", "0", "--title", "Trial", "--request-id", "trial")
+        self.assertTrue(self.snapshot()["storage"]["has_artifacts"])
+
+        result = self.cli("migrate")
+        self.assertEqual((result["status"], result["from_version"], result["schema_version"]), ("migrated", 7, 7))
+        after = self.snapshot()
+        self.assertEqual(after["active"], [])
+        self.assertEqual(after["history"][0]["id"], warning["id"])
+        self.assertNotIn("migration_scope", after["storage"])
+        self.assertTrue(after["storage"]["can_publish"])
+        self.assertEqual(self.cli("artifact", "list")["rows"][0]["artifact_id"], "result")
+
+    def test_incomplete_early_schema_seven_reports_a_storage_error(self):
+        self.use_schema_seven_draft()
+        with closing(memory.connect(self.db)) as conn:
+            conn.execute("DROP TRIGGER artifact_task_events_update")
+        snapshot = self.snapshot()
+        self.assertEqual(snapshot["storage"]["code"], "invalid_schema")
+        self.assertFalse(snapshot["storage"]["can_publish"])
+        self.assertFalse(snapshot["receipts_available"])
+
+    def test_unreadable_sanitizer_state_preserves_other_sources_and_read_receipts(self):
+        from richi import sanitizer
+
+        before = self.snapshot()
+        warning, = before["active"]
+        path = sanitizer._path(self.settings)
+        for malformed in ([], {"growth_history": None}):
+            with self.subTest(state=malformed):
+                path.write_text(json.dumps(malformed))
+                snapshot = self.snapshot()
+                self.assertEqual(snapshot["source_status"]["sanitizer"], "error")
+                self.assertIn("sanitizer", snapshot["source_errors"])
+                self.assertTrue(snapshot["receipts_available"])
+                self.assertEqual(snapshot["active"][0]["id"], warning["id"])
+                status, _, receipt = self.read(snapshot, [warning["id"]])
+                self.assertEqual((status, receipt["unread_count"]), (200, 0))
+                self.assertEqual(json.loads(path.read_text()), malformed)
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js is needed to exercise the notification panel")
+    def test_panel_shows_copyable_migration_steps_and_saved_growth_measurements(self):
+        older = self.snapshot()
+        self.use_schema_seven_draft()
+        early_seven = self.snapshot()
+        runner = Path(__file__).with_name("notification_panel_ui.cjs")
+        result = subprocess.run([shutil.which("node"), str(runner), str(serve.BASE / "notification-panel.js")],
+                                input=json.dumps([older, early_seven]), text=True, capture_output=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_cached_punisher_clears_notification_error_after_sidecar_recovers(self):
         with closing(memory.connect(self.db, readonly=True)) as conn, memory.transaction(conn, write=False):

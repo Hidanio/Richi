@@ -73,6 +73,7 @@
     const d = row.details || {};
     switch (row.kind) {
       case 'migration_required':
+        if (d.migration_scope === 'task_corrections') return 'Catalog reads and publishing are available. Update the workspace database to correct file links to tasks. The schema number will stay at ' + d.schema_version + '.';
         return 'Current schema: ' + d.schema_version + '. ' + (d.catalog_available ? 'The catalog can be read. To publish files, ' :
           'To open the catalog and publish files, ') + 'update to schema ' + d.required_schema + '.';
       case 'update_required': return 'This workspace uses schema ' + d.schema_version + '. This build supports schemas up to ' + d.required_schema + '.';
@@ -158,11 +159,12 @@
     const date = dateLabel(archived ? row.resolved_at : row.created_at);
     if (date) meta.append(document.createTextNode(' · ' + date));
     content.append(meta, element('h3', titleFor(row)), element('p', messageFor(row)));
-    if (!archived) {
+    if (!archived || row.kind === 'directory_growth') {
       const actions = element('div', undefined, 'notice-actions');
-      const open = button(labelFor(row.action), 'open:' + row.id, () => openItem(row), 'notice-primary');
+      const label = archived ? text('Посмотреть замеры', 'View measurements') : labelFor(row.action);
+      const open = button(label, 'open:' + row.id, () => openItem(row), 'notice-primary');
       actions.append(open);
-      if (receiptsAvailable() && !row.read_at) {
+      if (!archived && receiptsAvailable() && !row.read_at) {
         const read = button(text('Отметить прочитанным', 'Mark as read'), 'read:' + row.id, () => mark([row.id]));
         read.disabled = writing || Boolean(error);
         actions.append(read);
@@ -259,17 +261,21 @@
       host.append(element('p', text('До миграции Richi создаст и проверит резервную копию этой базы. Скопируйте шаги до остановки сервера карты и выполняйте их по очереди.',
         'Richi creates and verifies a database backup before migration. Copy these steps before stopping the map server and run them one at a time.')));
       if (Array.isArray(details.commands) && details.commands.length) commandBlock(host, details.commands);
-      host.append(element('p', text('После запуска карты вернитесь к этой странице и проверьте доступность файлов.',
-        'After restarting the map, return here and check file access again.')));
+      host.append(element('p', details.migration_scope === 'task_corrections'
+        ? text('После запуска карты проверьте, что уведомление о связях с задачами перешло в историю.',
+          'After restarting the map, check that the task link notification has moved to history.')
+        : text('После запуска карты вернитесь к этой странице и проверьте доступность файлов.',
+          'After restarting the map, return here and check file access again.')));
     } else if (row?.action === 'update' || access.state === 'update_required') {
       updateGuidance(host, details.development_source, access.config_command);
-    } else if (access.catalog_available && access.can_publish) {
+    }
+    if (access.catalog_available && access.can_publish) {
       host.append(element('h3', text('Хранилище готово к публикации', 'File storage is ready to publish')),
         element('p', text('Чтение каталога и публикация доступны. Файл появится после отдельной команды публикации в этом workspace.',
           'Catalog reads and publishing are available. Files appear after you publish them in this workspace.')));
       host.append(element('p', text('Для публикации укажите файл и его зарегистрированный проект. Параметры команды:',
         'To publish, choose a file and its registered project. Command options:')));
-      commandBlock(host, ['richi help artifact put']);
+      commandBlock(host, ['richi help artifact put'], '-publish');
     } else if (access.state === 'uninitialized') {
       host.append(element('p', text('База этого workspace ещё не инициализирована. Проверьте конфигурацию workspace в терминале.',
         'This workspace database has not been initialized. Check the workspace configuration in your terminal.')));
@@ -308,7 +314,8 @@
         if (item.checked_at) group.append(element('p', dateLabel(item.checked_at), 'notice-meta'));
         host.append(group);
       }
-      const link = element('a', text('Посмотреть, что выросло', 'Review directory growth'), 'notice-link notice-primary');
+      const link = element('a', row.resolved_at ? text('Открыть текущие замеры', 'View current measurements')
+        : text('Посмотреть, что выросло', 'Review directory growth'), 'notice-link notice-primary');
       link.dataset.noticeKey = 'sanitizer-growth';
       link.href = '/?section=growth#settings/sanitizer';
       link.addEventListener('click', event => {
@@ -323,6 +330,7 @@
       ['low_disk','free_bytes',text('Свободное место', 'Free space')],
       ['low_disk','min_free_bytes',text('Минимум свободного места', 'Minimum free space')],
       ['large_leftovers','known_bytes',text('Размер найденных файлов', 'Size of known files')],
+      ['large_leftovers','confirmed_leftover_bytes',text('Последний подтверждённый объём', 'Last confirmed size')],
       ['large_leftovers','leftover_bytes',text('Порог временных файлов', 'Temporary file threshold')]
     ]) {
       if (hasGrowth && !d.reasons?.includes(reason)) continue;
@@ -365,7 +373,7 @@
     if (view === 'storage' || (row && ['schema','storage'].includes(row.source))) storageDetails(detail, row);
     else if (!row) {
       const archived = data.history.find(n => n.id === itemId);
-      if(archived?.kind==='directory_growth')sanitizerDetails(detail,archived);
+      if (archived?.kind === 'directory_growth') sanitizerDetails(detail, archived);
       else detail.append(element('h3', (archived && titleFor(archived)) || text('Событие больше не активно', 'This event is no longer active')));
       if (archived?.resolved_at) detail.append(element('p', text('Завершено: ', 'Resolved: ') + dateLabel(archived.resolved_at)));
     } else if (row.action === 'sanitizer') sanitizerDetails(detail, row);
@@ -413,7 +421,10 @@
       }
       if (view === 'active' || view === 'history') foot.append(button(text('Файлы workspace', 'Workspace files'), 'storage', () => openStorage()));
       else foot.append(button(text('К уведомлениям', 'Back to notifications'), 'back', () => {
-        const prior = itemId;switchView('active');(findControl('open:' + prior) || findControl('tab:active'))?.focus();
+        const prior = itemId;
+        const tab = data.history.some(row => row.id === prior) ? 'history' : 'active';
+        switchView(tab);
+        (findControl('open:' + prior) || findControl('tab:' + tab))?.focus();
       }));
     } else if (!error) body.append(element('p', text('Загрузка уведомлений…', 'Loading notifications…')));
     const retry = button(text('Проверить снова', 'Check again'), 'retry', () => refresh(true));
@@ -448,7 +459,7 @@
   function openItem(row) {
     view = ['schema','storage'].includes(row.source) ? 'storage' : 'item';
     itemId = row.id;notify('');render();body.scrollTop = 0;close.focus();
-    if (receiptsAvailable() && !row.read_at && !error) mark([row.id]);
+    if (!row.resolved_at && receiptsAvailable() && !row.read_at && !error) mark([row.id]);
   }
   function accept(snapshot) {
     if (!snapshot || typeof snapshot.store_key !== 'string' || typeof snapshot.read_token !== 'string' ||

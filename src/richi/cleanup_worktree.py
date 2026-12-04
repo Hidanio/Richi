@@ -58,7 +58,7 @@ def _manifest(slot_fd, checkout, item, root, marker):
     return manifest
 
 
-def remove_worktree(item):
+def remove_worktree(item, *, before_change=None):
     """Consume only a ready report's exact checkout. Its branch and shared repository survive."""
     if item["kind"] != "worktree" or item["status"] != "ready" or not item.get("fingerprint"):
         raise MemoryError("Expected an approved linked worktree")
@@ -78,6 +78,8 @@ def remove_worktree(item):
             raise MemoryError("Worktree parent cannot hold a private recovery directory")
         directory = cleanup_temp.HOLD_PREFIX + secrets.token_hex(16)
         hold = path.parent / directory
+        if before_change:
+            before_change()
         os.mkdir(directory, mode=0o700, dir_fd=parent_fd)
         checkout = hold / "slot" / "item"
         try:

@@ -37,7 +37,7 @@ def _signature(info):
 
 
 class _Inventory:
-    def __init__(self, kind, device, deadline=None):
+    def __init__(self, kind, device, deadline=None, *, file_links=None):
         self.kind = kind
         self.device = device
         self.deadline = deadline
@@ -47,6 +47,7 @@ class _Inventory:
         self.digest = hashlib.sha256()
         self.bytes_allocated = 0
         self.hardlinks = set()
+        self.file_links = file_links
         self.reason = None
 
     def fingerprint(self, git_identity):
@@ -69,6 +70,9 @@ class _Inventory:
         if manifest is not None:
             manifest[relative] = info
         inode = (info.st_dev, info.st_ino)
+        if self.file_links is not None and info.st_nlink > 1 and not stat.S_ISDIR(info.st_mode):
+            previous = self.file_links.get(inode)
+            self.file_links[inode] = (info.st_blocks * 512, info.st_nlink, 1 + (previous[2] if previous else 0))
         if info.st_nlink <= 1 or inode not in self.hardlinks:
             self.bytes_allocated += info.st_blocks * 512
         if info.st_nlink > 1:
@@ -240,7 +244,7 @@ def checkout_files_issue(path):
     return None
 
 
-def inspect_path(path, kind, *, deadline=None):
+def inspect_path(path, kind, *, deadline=None, file_links=None):
     """Return a metadata fingerprint and allocated size; partial measurements always require review."""
     if kind not in ("temp", "worktree"):
         raise ValueError("kind must be temp or worktree")
@@ -272,7 +276,7 @@ def inspect_path(path, kind, *, deadline=None):
             raise ValueError("Path is not a linked Git worktree")
         if kind == "worktree" and not stat.S_ISREG((path / ".git").lstat().st_mode):
             raise ValueError("Path is not a linked Git worktree")
-        inventory = _Inventory(kind, root.st_dev, deadline)
+        inventory = _Inventory(kind, root.st_dev, deadline, file_links=file_links)
         inventory.visit(None, path, "")
         result["size_complete"] = True
         if boundary or inventory.reason:

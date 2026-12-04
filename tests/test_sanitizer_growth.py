@@ -35,3 +35,13 @@ class DirectoryGrowthTests(unittest.TestCase):
         self.assertTrue(self.scan(second, 20, 0, complete=False, partial=True)[1])
         self.assertFalse(self.scan(second, 20, 0, identity=(1, 3), complete=False, partial=True)[1])
         self.assertFalse(self.scan(second, 200, 0, complete=False, partial=True)[1])
+
+    def test_complete_agent_scan_resolves_previously_observed_agent_paths(self):
+        row = dict(path="/sample/cache", directory_id=[1, 2], bytes_allocated=1, size_complete=True)
+        history, _, _ = observe({}, [row], self.start.isoformat(), 100, scope="agents")
+        row["bytes_allocated"] = 200
+        history, changes, _ = observe(history, [row], (self.start + timedelta(minutes=3)).isoformat(), 100, scope="local")
+        self.assertEqual(len(changes), 1)
+        history, changes, _ = observe(history, [], (self.start + timedelta(minutes=5)).isoformat(), 100, scope="agents")
+        self.assertFalse(history)
+        self.assertFalse(changes)

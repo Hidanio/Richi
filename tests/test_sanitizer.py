@@ -1,12 +1,13 @@
 """Threshold transitions and delivery use local, disposable workspace data."""
 import argparse
+import os
 from pathlib import Path
 import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from richi import cleanup, sanitizer
+from richi import cleanup, sanitizer, sanitizer_discovery
 from richi.errors import MemoryError
 
 
@@ -58,6 +59,65 @@ class SanitizerTests(unittest.TestCase):
         self.assertIn("согласие", state["alert"]["prompt"])
         self.assertEqual(state, sanitizer.status(self.settings))
         self.notify.assert_not_called()
+
+    def test_agent_scan_preserves_growth_from_a_shared_cache_outside_its_scope(self):
+        home = self.root / "home"
+        cache = home / ".cache/go-build"
+        cache.mkdir(parents=True)
+        original = sanitizer_discovery.discover
+
+        def discovery(**options):
+            return original(roots=(home,), home=home, mounts={"/": True}, environ={}, **options)
+
+        self.enter(patch.object(sanitizer_discovery, "discover", side_effect=discovery))
+        sanitizer.configure(self.settings, min_free_bytes=0, leftover_bytes=0, growth_bytes=4096)
+        self.assertFalse(sanitizer.check(self.settings, discover=True)["growth"]["items"])
+        self.assertFalse(sanitizer.check(self.settings, discover=True, agent_only=True)["disk_scan"]["items"])
+        data = cache / "output"
+        data.write_bytes(os.urandom(16384))
+        grown = sanitizer.check(self.settings, discover=True)
+        change, = grown["growth"]["items"]
+        self.assertEqual(change["path"], str(cache))
+        self.assertGreaterEqual(change["delta_bytes"], 4096)
+        narrow = sanitizer.check(self.settings, discover=True, agent_only=True)
+        self.assertEqual(narrow["alert"]["id"], grown["alert"]["id"])
+        data.unlink()
+        self.assertIsNone(sanitizer.check(self.settings, discover=True)["alert"])
+
+    def test_known_bytes_count_one_inode_across_experiment_roots(self):
+        run = cleanup.run(self.settings, argparse.Namespace(action="start"))
+        scratch = Path(run["scratch_dir"])
+        first = scratch / "first"
+        first.write_bytes(os.urandom(16384))
+        size = first.stat().st_blocks * 512
+        os.link(first, scratch / "second")
+        os.link(first, self.root / "outside")
+        sanitizer.configure(self.settings, min_free_bytes=0, leftover_bytes=size + 1)
+        result = sanitizer.check(self.settings)
+        self.assertEqual(result["last_check"]["known_bytes"], size)
+        self.assertIsNone(result["alert"])
+        (scratch / "independent").write_bytes(first.read_bytes())
+        result = sanitizer.check(self.settings)
+        self.assertEqual(result["last_check"]["known_bytes"], size + (scratch / "independent").stat().st_blocks * 512)
+        self.assertEqual(result["alert"]["reasons"], ["large_leftovers"])
+
+    def test_partial_inventory_keeps_the_same_leftover_episode_until_a_complete_check(self):
+        run = cleanup.run(self.settings, argparse.Namespace(action="start"))
+        data = Path(run["scratch_dir"]) / "results"
+        data.write_bytes(os.urandom(16384))
+        sanitizer.configure(self.settings, enabled=True, min_free_bytes=0, leftover_bytes=4096)
+        initial = sanitizer.check(self.settings, notify=True)["alert"]
+        with patch.object(cleanup, "workspace_inventory", side_effect=PermissionError("temporarily unavailable")):
+            for _ in range(2):
+                result = sanitizer.check(self.settings, notify=True)
+                self.assertTrue(result["last_check"]["partial"])
+                self.assertEqual(result["last_check"]["known_bytes"], 0)
+                self.assertEqual(result["alert"]["id"], initial["id"])
+                self.assertEqual(result["alert"]["confirmed_leftover_bytes"], data.stat().st_blocks * 512)
+        self.assertEqual(sanitizer.check(self.settings, notify=True)["alert"]["id"], initial["id"])
+        self.notify.assert_called_once()
+        data.unlink()
+        self.assertIsNone(sanitizer.check(self.settings, notify=True)["alert"])
 
     def test_one_notification_per_episode_and_retry_on_delivery_failure(self):
         sanitizer.configure(self.settings, enabled=True)

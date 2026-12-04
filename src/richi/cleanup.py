@@ -1,5 +1,6 @@
 """Per-experiment receipts and explicit, snapshot-bound cleanup of local scratch data."""
 
+from contextlib import contextmanager
 import hashlib
 from itertools import islice
 import json
@@ -86,7 +87,6 @@ def _save(settings, receipt):
 
 
 def _start(settings, checked_project):
-    _directory(_registry(settings), create=True)
     experiment = secrets.token_hex(16)
     scratch = Path(tempfile.gettempdir()).resolve() / ("richi-experiment-" + experiment)
     scratch.mkdir(mode=0o700)
@@ -143,10 +143,12 @@ def _scratch_present(receipt):
     return True
 
 
-def _live_claims(receipts, errors=None):
+def _live_claims(receipts, errors=None, *, intersecting=None):
     for receipt in receipts:
         for name, entry in receipt["tracked"].items():
             path = Path(name)
+            if intersecting is not None and not _intersects(intersecting, path):
+                continue
             try:
                 if _identity(path) == entry["identity"]:
                     yield receipt["experiment"], path
@@ -157,6 +159,26 @@ def _live_claims(receipts, errors=None):
                     raise
                 errors.append(f"{receipt['experiment']}: {exc}")
                 yield receipt["experiment"], path
+
+
+@contextmanager
+def outside_experiments(settings, target):
+    """Keep cleanup registration and manual removal in the same workspace lock order."""
+    # Scratch items are registered by containment, including ones from another workspace.
+    if any(re.fullmatch(r"richi-experiment-[a-f0-9]{32}", part) for part in target.parts):
+        raise MemoryError("Каталог входит в эксперимент. Откройте его отчёт для очистки.")
+    registry = _registry(settings)
+    _directory(registry, create=True)
+    with private_files.locked(registry / "changes"):
+        for file in registry.iterdir():
+            if file.suffix != ".json":
+                continue
+            receipt = _load(settings, file.stem, None)
+            scratch = Path(receipt["scratch_dir"])
+            if ((_intersects(target, scratch) and _scratch_present(receipt))
+                    or any(_live_claims((receipt,), intersecting=target))):
+                raise MemoryError("Каталог используется экспериментом. Откройте его отчёт для очистки.")
+        yield
 
 
 def _shared_paths(settings, receipt, claims):
@@ -171,13 +193,16 @@ def _shared_paths(settings, receipt, claims):
                    for owner, path in claims)}
 
 
-def _inspect(receipt, path, kind, shared, cache=None, deadline=None):
+def _inspect(receipt, path, kind, shared, cache=None, deadline=None, hardlinks=None):
     if cache is None:
         item = cleanup_inspect.inspect_path(path, kind)
     else:
         key = (path, kind)
         if key not in cache:
-            cache[key] = cleanup_inspect.inspect_path(path, kind, deadline=deadline)
+            file_links = {} if hardlinks is not None and str(path) not in hardlinks else None
+            cache[key] = cleanup_inspect.inspect_path(path, kind, deadline=deadline, file_links=file_links)
+            if file_links is not None:
+                hardlinks[str(path)] = file_links
         item = dict(cache[key])
     entry = receipt["tracked"].get(str(path))
     if item["status"] == "missing":
@@ -201,7 +226,7 @@ def _inspect(receipt, path, kind, shared, cache=None, deadline=None):
     return item
 
 
-def _report(settings, receipt, claims=None, cache=None, deadline=None):
+def _report(settings, receipt, claims=None, cache=None, deadline=None, hardlinks=None):
     scratch = Path(receipt["scratch_dir"])
     paths = {Path(p): v["kind"] for p, v in receipt["tracked"].items()}
     present = _scratch_present(receipt)
@@ -214,7 +239,7 @@ def _report(settings, receipt, claims=None, cache=None, deadline=None):
     for path in sorted(paths):
         if deadline is not None and time.monotonic() >= deadline:
             break
-        items.append(_inspect(receipt, path, paths[path], shared, cache, deadline))
+        items.append(_inspect(receipt, path, paths[path], shared, cache, deadline, hardlinks))
     result = {"experiment": receipt["experiment"], "scratch_dir": str(scratch), "scratch_present": present,
               "items": items, "total_bytes_allocated": sum(item["bytes_allocated"] for item in items),
               "ready_bytes_allocated": sum(item["bytes_allocated"] for item in items if item["status"] == "ready")}
@@ -224,7 +249,7 @@ def _report(settings, receipt, claims=None, cache=None, deadline=None):
     return result
 
 
-def workspace_inventory(settings, growth_roots=None, progress=None):
+def workspace_inventory(settings, growth_roots=None, progress=None, hardlinks=None):
     """Read each registered experiment once for a workspace-wide background check."""
     registry = _registry(settings)
     receipts, errors = [], []
@@ -247,7 +272,7 @@ def workspace_inventory(settings, growth_roots=None, progress=None):
             errors.append(f"Scan time limit reached; remaining experiments: {len(receipts) - number}")
             break
         try:
-            report = _report(settings, receipt, claims, cache, deadline)
+            report = _report(settings, receipt, claims, cache, deadline, hardlinks)
             if report.get("unmeasured_items"):
                 errors.append(f"{receipt['experiment']}: time limit; unmeasured items: {report['unmeasured_items']}")
             if growth_roots is not None and report["scratch_present"] and not report.get("unmeasured_items"):
@@ -357,13 +382,13 @@ def run(settings, args, *, checked_project=None):
     if args.action == "report":
         return finish_report(settings, args.experiment, checked_project=checked_project)
     try:
-        if args.action == "start":
-            return _start(settings, checked_project)
         registry = _registry(settings)
-        if not registry.exists():
+        if args.action != "start" and not registry.exists():
             raise MemoryError("Experiment not found in this workspace")
-        _directory(registry)
+        _directory(registry, create=args.action == "start")
         with private_files.locked(registry / "changes"):
+            if args.action == "start":
+                return _start(settings, checked_project)
             receipt = _load(settings, args.experiment, checked_project)
             if args.action == "track":
                 return _track(settings, receipt, _canonical(args.path), args.kind)

@@ -8,7 +8,7 @@ BUCKET = 300
 MAX_PATHS = 1500
 
 
-def observe(previous, rows, timestamp, threshold, *, partial=False):
+def observe(previous, rows, timestamp, threshold, *, partial=False, scope=None):
     now = datetime.fromisoformat(timestamp).timestamp()
     cutoff = now - WINDOW
     samples, findings = {}, []
@@ -45,11 +45,17 @@ def observe(previous, rows, timestamp, threshold, *, partial=False):
         else:
             points.append([now, size])
         sample = dict(identity=identity, points=points, at=now)
+        if scope == "agents" or last.get("agent_scope"):
+            sample["agent_scope"] = True
         if change:
             sample["change"] = change
         samples[path] = sample
-    if partial:
+    if partial or scope == "agents":
         for path, last in previous.items():
+            # A complete agent scan can resolve its own missing paths. Preserve
+            # measurements from the wider disk scan until that scope is checked.
+            if not partial and last.get("agent_scope"):
+                continue
             if path not in samples and path not in replaced and cutoff < last["at"] <= now and len(samples) < MAX_PATHS:
                 samples[path] = last
                 if last.get("change") and threshold and last["change"]["delta_bytes"] >= threshold:

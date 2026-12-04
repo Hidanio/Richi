@@ -189,6 +189,10 @@ class NotificationTests(unittest.TestCase):
         with patch.dict(sys.modules, {"richi.sanitizer": provider}):
             notice = next(x for x in self.snapshot(self.settings)["active"] if x["source"] == "sanitizer")
             self.assertEqual(notice["details"]["known_bytes"], 200)
+            measured.update(partial=True, known_bytes=0)
+            saved["alert"]["confirmed_leftover_bytes"] = 200
+            current = next(x for x in self.snapshot(self.settings)["active"] if x["source"] == "sanitizer")
+            self.assertEqual((current["details"]["known_bytes"], current["details"]["confirmed_leftover_bytes"]), (0, 200))
             with patch.dict(sys.modules, {"richi.sanitizer": None}):
                 hidden = self.read(self.settings, all_active=True)
                 self.assertEqual(hidden["source_status"]["sanitizer"], "absent")

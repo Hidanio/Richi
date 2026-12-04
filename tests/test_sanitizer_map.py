@@ -116,7 +116,7 @@ class SanitizerHTTPTests(unittest.TestCase):
         item = {"path": "/synthetic/cache", "checked_at": "one"}
         with patch("richi.sanitizer.removal", return_value={"fingerprint": "a" * 64}) as removal, \
                 patch("richi.artifact_workspace.operation_lock"), patch("richi.artifact_workspace.check_pending"):
-            for action, body in (("prepare-delete", item), ("delete", dict(item, fingerprint="a" * 64))):
+            for action, body in (("trash", item), ("prepare-delete", item), ("delete", dict(item, fingerprint="a" * 64))):
                 path = "/api/sanitizer/" + action
                 self.assertEqual(self.request("POST", path, body, store=self.store)[0], 403)
                 self.assertEqual(self.request("POST", path, body, self.secret, "https://example.test", self.store)[0], 403)
@@ -124,7 +124,7 @@ class SanitizerHTTPTests(unittest.TestCase):
             self.assertEqual(self.request("POST", "/api/sanitizer/delete", item, self.secret, store=self.store)[0], 400)
             removal.assert_not_called()
             self.assertEqual(self.request("POST", "/api/sanitizer/prepare-delete", item, self.secret, store=self.store)[0], 200)
-            removal.assert_called_once_with(self.settings, **item)
+            removal.assert_called_once_with(self.settings, trash=False, **item)
 
     def test_reads_persisted_alert_and_only_explicit_same_origin_actions_touch_scheduler_or_disk(self):
         status = {"enabled": True, "alert": {"id": "notice", "prompt": "Review the experiment"}}
@@ -300,6 +300,15 @@ function runPunisher(){calls.push('punisher')}function loadIndexes(){calls.push(
   await $('disk-items').children[0].children[0].children[1].children[0].listeners.click({detail:1});
   assert.deepEqual(staged,['/api/sanitizer/prepare-delete']);
   assert.equal($('disk-count-candidate').textContent,1);
+  const reviewTarget={...target,recommendation:'review',can_delete:false,can_trash:true};
+  const reviewScan={...scan,items:[reviewTarget],checked_at:'review-trash'};
+  renderSanitizer({...data,disk_scan:reviewScan});$('disk-filter-review').listeners.click();
+  const reviewActions=$('disk-items').children[0].children[0].children[1].children;
+  assert.equal(reviewActions[0].textContent,'В корзину');assert.equal(reviewActions[1].textContent,'Скопировать запрос агенту');
+  staged=[];sendMapChange=async(path,body)=>{staged.push([path,body]);return {...data,disk_scan:{...reviewScan,trashed_paths:[target.path]}};};
+  await reviewActions[0].listeners.click({detail:1});
+  assert.deepEqual(staged,[['/api/sanitizer/trash',{path:target.path,checked_at:'review-trash'}]]);
+  assert.match($('disk-result').textContent,/Перемещено в корзину/);assert.equal($('disk-count-review').textContent,0);
   renderSanitizer({...data,disk_scan:null});assert.equal($('disk-data').hidden,true);
   location.hash='#settings/punisher';showSettingsSection();assert.equal(calls.pop(),'punisher');
   location.hash='#settings';showSettingsSection();assert.equal(calls.pop(),'indexes');

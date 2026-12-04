@@ -57,6 +57,28 @@ def _state(settings):
                  "last_check": None, "alert": None}
     except (OSError, ValueError) as exc:
         raise MemoryError("Cannot read sanitizer settings: " + str(exc)) from exc
+    if not isinstance(state, dict):
+        raise MemoryError("Cannot read sanitizer settings: expected a JSON object")
+    for field in ("growth_history", "growth"):
+        if field in state and not isinstance(state[field], dict):
+            raise MemoryError("Cannot read sanitizer settings: expected an object in " + field)
+    scan = state.get("disk_scan")
+    if scan is not None:
+        if not isinstance(scan, dict) or not isinstance(scan.get("items"), list):
+            raise MemoryError("Cannot read sanitizer settings: invalid disk_scan")
+        for row in scan["items"]:
+            if not isinstance(row, dict) or not isinstance(row.get("path"), str):
+                raise MemoryError("Cannot read sanitizer settings: invalid disk_scan item")
+        for field in ("removed_paths", "trashed_paths"):
+            paths = scan.get(field, [])
+            if not isinstance(paths, list) or not all(isinstance(path, str) for path in paths):
+                raise MemoryError("Cannot read sanitizer settings: invalid " + field)
+        pending = scan.get("pending_removals", {})
+        if not isinstance(pending, dict) or any(action not in ("delete", "trash") for action in pending.values()):
+            raise MemoryError("Cannot read sanitizer settings: invalid pending_removals")
+        hints = scan.get("trash_restore_hints", {})
+        if not isinstance(hints, dict) or not all(isinstance(hint, str) for hint in hints.values()):
+            raise MemoryError("Cannot read sanitizer settings: invalid trash_restore_hints")
     previous_store = state.get("growth_history", {}).get("store")
     if previous_store is not None:
         info = settings.database.stat()
@@ -77,11 +99,23 @@ def _public(state):
         caches = sanitizer_removal.profile_caches()
         scan = result["disk_scan"]
         removed = {Path(path) for path in scan.get("removed_paths", [])}
+        trashed = {Path(path) for path in scan.get("trashed_paths", [])}
+        pending = [Path(p) for p in scan.get("pending_removals", {})]
         items = []
         for row in scan.get("items", []):
             path = Path(row["path"])
-            if path in removed or not removed.isdisjoint(path.parents):
+            if any(path.is_relative_to(prior) or prior.is_relative_to(path) for prior in pending):
+                items.append(dict(row, action_unconfirmed=True, can_delete=False, can_trash=False))
+            elif path in removed or not removed.isdisjoint(path.parents):
                 items.append(dict(row, removed=True, can_delete=False))
+            elif path in trashed or not trashed.isdisjoint(path.parents):
+                item = dict(row, trashed=True, can_trash=False, can_delete=False)
+                hint = scan.get("trash_restore_hints", {}).get(str(path))
+                if hint:
+                    item["restore_hint"] = hint
+                items.append(item)
+            elif sanitizer_removal.trashable(row):
+                items.append(dict(row, can_trash=True, can_delete=False))
             elif sanitizer_removal.eligible(row, caches):
                 items.append(dict(row, can_delete=True))
             else:
@@ -121,24 +155,54 @@ def configure(settings, *, enabled=None, min_free_bytes=None, leftover_bytes=Non
         return _public(state)
 
 
-def removal(settings, path, checked_at, fingerprint=None):
-    """Serialize a single confirmed removal with rescans and configuration updates."""
+def removal(settings, path, checked_at, fingerprint=None, *, trash=False):
+    """Keep the saved scan from reusing a confirmation after a crash or a failed write."""
     from . import sanitizer_removal
 
     state_file = _path(settings)
     with private_files.locked(state_file.with_name(state_file.name + ".scan"), timeout=1), private_files.locked(state_file):
         state = _state(settings)
         scan = state.get("disk_scan") or {}
-        preview = sanitizer_removal.process(settings, scan, path, checked_at, fingerprint)
-        if fingerprint is None:
-            return preview
-        scan.setdefault("removed_paths", []).append(path)
-        _save(settings, state)
-        return _public(state)
+        target = Path(path)
+        pending = scan.get("pending_removals", {})
+        if any(target.is_relative_to(prior) or Path(prior).is_relative_to(target) for prior in pending):
+            raise MemoryError("Исход предыдущего действия не подтверждён в отчёте. Запустите новую проверку.")
+        reserved = False
+
+        def reserve_path():
+            nonlocal reserved
+            scan.setdefault("pending_removals", {})[path] = "trash" if trash else "delete"
+            _save(settings, state)
+            reserved = True
+
+        try:
+            result = sanitizer_removal.process(settings, scan, path, checked_at, fingerprint,
+                                               trash=trash, before_change=reserve_path)
+        except (MemoryError, OSError, RuntimeError, ValueError) as exc:
+            if not reserved:
+                raise
+            raise MemoryError(str(exc) + " Для повторного действия запустите новую проверку диска.") from exc
+        if not trash and fingerprint is None:
+            return result
+        del scan["pending_removals"][path]
+        if not scan["pending_removals"]:
+            del scan["pending_removals"]
+        scan.setdefault("trashed_paths" if trash else "removed_paths", []).append(path)
+        feedback = {}
+        if trash and result:
+            scan.setdefault("trash_restore_hints", {})[path] = result
+            feedback["restore_hint"] = result
+        try:
+            _save(settings, state)
+        except OSError as exc:
+            feedback["removal_warning"] = (
+                "Действие выполнено, но сохранить результат в отчёте не удалось. "
+                "Запустите новую проверку диска. " + str(exc))
+        return dict(_public(state), **feedback)
 
 
-def _allocated(items, hardlinks=None):
-    """Count non-overlapping roots and, when measured, blocks released with their last link."""
+def _allocated(items, hardlinks=None, *, reclaimable=True):
+    """Count physical blocks once. Reclaimable blocks also require every link to be selected."""
     counted, total = set(), 0
     linked_files = {}
     for item in sorted(items, key=lambda row: len(Path(row["path"]).parts)):
@@ -151,14 +215,16 @@ def _allocated(items, hardlinks=None):
                     total -= blocks
                     prior = linked_files.get(inode)
                     linked_files[inode] = (blocks, nlink, entries + (prior[2] if prior else 0))
-    total += sum(blocks for blocks, nlink, entries in linked_files.values() if entries == nlink)
+    total += sum(blocks for blocks, nlink, entries in linked_files.values() if not reclaimable or entries == nlink)
     return total
 
 
 def _measure(settings, registered_paths=None, growth_rows=None, progress=None):
     usage = shutil.disk_usage(settings.database.parent)
+    hardlinks = {}
     try:
-        observed, errors = cleanup.workspace_inventory(settings, growth_roots=growth_rows, progress=progress)
+        observed, errors = cleanup.workspace_inventory(settings, growth_roots=growth_rows, progress=progress,
+                                                       hardlinks=hardlinks)
     except (MemoryError, OSError, ValueError) as exc:
         # A denied folder must not suppress a low-space alert for the entire volume.
         observed, errors = [], [str(exc)]
@@ -172,7 +238,7 @@ def _measure(settings, registered_paths=None, growth_rows=None, progress=None):
         growth_rows.extend(row for row in observed if row.get("directory_id"))
     if registered_paths is not None:
         registered_paths.update(items)
-    known = _allocated(items.values())
+    known = _allocated(items.values(), hardlinks, reclaimable=False)
     rows = sorted(items.values(), key=lambda row: (-row["bytes_allocated"], row["path"]))
     return {"partial": bool(errors) or any(not item["size_complete"] for item in rows),
             "checked_at": datetime.now(timezone.utc).isoformat(), "free_bytes": usage.free,
@@ -245,23 +311,32 @@ def _prompt(workspace, measured):
 
 
 def _alert(state, measured):
+    alert = state["alert"]
     reasons = []
     if state["min_free_bytes"] and measured["free_bytes"] < state["min_free_bytes"]:
         reasons.append("low_disk")
-    if state["leftover_bytes"] and measured["known_bytes"] >= state["leftover_bytes"]:
+    known_bytes = measured["known_bytes"]
+    if (measured["partial"] and known_bytes < state["leftover_bytes"]
+            and alert and "large_leftovers" in alert["reasons"]):
+        # An incomplete inventory gives a lower bound. Keep the last observation
+        # that supports this episode until a complete check resolves it.
+        prior = alert.get("confirmed_leftover_bytes", (state["last_check"] or {}).get("known_bytes", 0))
+        known_bytes = max(known_bytes, prior)
+    if state["leftover_bytes"] and known_bytes >= state["leftover_bytes"]:
         reasons.append("large_leftovers")
     growth = state.get("growth", {}).get("items", [])
     if growth:
         reasons.append("rapid_growth")
     if not reasons:
         return None
-    alert = state["alert"]
     growth_paths = {row["path"] for row in growth}
     if not alert or alert["reasons"] != reasons or growth_paths.difference(alert.get("growth_paths", [])):
         alert = {"id": secrets.token_hex(12), "created_at": measured["checked_at"],
                  "reasons": reasons, "delivery": "pending"}
     if growth:
         alert["growth_paths"] = sorted(growth_paths)
+    if "large_leftovers" in reasons:
+        alert["confirmed_leftover_bytes"] = known_bytes
     prompt = _prompt(state["workspace"], measured)
     if growth:
         prompt += "\nПроверь измерения каталогов в поле growth команды richi sanitizer status."
@@ -309,15 +384,16 @@ def _publish(settings, measured, notify, disk_scan, growth_rows):
     findings = []
     compared = 0
     stamp = measured["checked_at"]
-    scans = [("registered", growth_rows, stamp, measured["partial"])]
+    scans = [("registered", growth_rows, stamp, measured["partial"], None)]
     if disk_scan is not None:
         scans.append(("discovered", disk_scan["items"], disk_scan.get("checked_at", stamp),
-                      disk_scan.get("partial", False) or bool(disk_scan.get("items_omitted"))))
+                      disk_scan.get("partial", False) or bool(disk_scan.get("items_omitted")),
+                      disk_scan.get("scope", "local")))
     else:
-        scans.append(("discovered", [], stamp, True))
-    for name, rows, checked_at, partial in scans:
+        scans.append(("discovered", [], stamp, True, None))
+    for name, rows, checked_at, partial, scope in scans:
         history[name], found, count = sanitizer_growth.observe(history.get(name, {}), rows, checked_at,
-                                                               state["growth_bytes"], partial=partial)
+                                                               state["growth_bytes"], partial=partial, scope=scope)
         findings.append(found)
         compared += count
     partial = (measured["partial"] or len(growth_rows) > sanitizer_growth.MAX_PATHS or
