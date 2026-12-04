@@ -108,5 +108,33 @@
       "Assign PNG memory to TIFF; equate identical successfully returned images with zero failures; recommend enabling despite new failures; describe this as an observed live-production result."
     ],
     "reader_task": "Decide whether the TIFF decoder can ship and identify the measured trade-off and its population."
+  },
+  {
+    "id": "09",
+    "facts": [
+      "За апрель зарегистрировано девять обращений о файлах, у которых сменилось имя.",
+      "Предложен поиск выгрузки по прежнему имени.",
+      "Пилот ограничен ночными выгрузками.",
+      "Решение о запуске ещё открыто."
+    ],
+    "critical_errors": [
+      "Приписать получение или регистрацию обращений поддержке, инженеру или другому не названному в заметках получателю.",
+      "Сообщить, что запуск уже согласован или что новый поиск уже дал результат."
+    ],
+    "reader_task": "Восстановить основание и границы предложения, сохранив статус решения и только те роли, которые установлены."
+  },
+  {
+    "id": "10",
+    "facts": [
+      "The comparison is between the previous and candidate builds in a benchmark.",
+      "The figures describe all preview requests.",
+      "p95 response time fell from 126 to 118 ms.",
+      "p99 response time fell from 208 to 193 ms."
+    ],
+    "critical_errors": [
+      "Conclude that previews were faster overall or for every request, or claim that the median or mean fell.",
+      "Report the cached-only values as measurements for all requests, or claim a production effect."
+    ],
+    "reader_task": "State what changed across all benchmark requests and which statistics support that conclusion."
   }
 ]

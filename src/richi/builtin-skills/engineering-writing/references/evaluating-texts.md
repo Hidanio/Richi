@@ -22,11 +22,11 @@ For a reader study, give intended readers the same tasks. Ask them to answer, po
 | New | All | 84 | 142 |
 | New | Warm cache only | 48 | 66 |
 
-**First draft.** “The new build responded faster in the benchmark.” It reads easily, but the reader has to go back to the table to find the size of the change.
+**Claim exceeds the evidence.** “The new build responded faster in the benchmark.” The two “All” rows show a drop in p95 and p99. The median and mean could each have risen or fallen.
 
-**Second draft.** “Across all requests, the new build had a p95 of 48 ms and a p99 of 66 ms.” Both figures exist in the table. They come from the warm-cache row. A reader who remembers both numbers exactly will still give the wrong answer.
+**Figures from the wrong row.** “Across all requests, the new build had a p95 of 48 ms and a p99 of 66 ms.” Both values apply only to requests with a warm cache.
 
-**For the report.** “Across all benchmark requests, p95 response time fell from 90 to 84 ms in the new build, and p99 fell from 150 to 142 ms.” The reader can check both pairs against the two “All” rows. Save the warm-cache row for a question about cache performance.
+**Sentence for the report.** “Across all benchmark requests, p95 response time fell from 90 to 84 ms in the new build, and p99 fell from 150 to 142 ms.” The reader can check both pairs against the two “All” rows. Save the warm-cache row for a question about cache performance.
 
 ## Where does the prose sound formulaic?
 

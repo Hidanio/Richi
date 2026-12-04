@@ -17,7 +17,7 @@ For a comment or docstring, follow the language and conventions of the surroundi
 
 Use the notes or task description for a draft, the passage for an edit, and both versions for a comparison. You can compare readability from the drafts alone. To verify figures or resolve factual differences, use the original material. If a missing fact determines the conclusion, ask for that fact or leave the conclusion open.
 
-Open the linked guide for the task at hand. If only this page is visible or the relevant file cannot be opened, use the procedure here. Connect a proposal to its evidence in a brief, give the next step and its completion condition in a plan, and tie a report finding to its measurement row and limits. Check a docstring's promise against what the code does at the boundary.
+Open the linked guide for the task at hand. If only this page is visible or the relevant file cannot be opened, use the procedure here. Connect a proposal to its evidence in a brief, give the next step and its completion condition in a plan, and support a report finding with a measurement, log entry or other evidence and state how far it applies. Check a docstring's promise against what the code does at the boundary.
 
 **Drafting from scratch.** Find the subject and the most important thing the sources establish about it. Try writing the first substantive sentence and identifying its evidence. If the team made a decision, use the agreed version. If two options are still under discussion, keep the choice open. For a transcript or mixed sources, use [From notes to a document](references/from-notes.md).
 
@@ -53,6 +53,6 @@ Read the most consequential edit backwards against its source. Which object exis
 
 Check numbers against units and populations, comparison signs, commands, state names, quotations, and links. Keep material exceptions next to the rule. For a count, identify the noun being counted and the property that qualified it. “Eight IDs had no match” counts unmatched IDs. “Eight orders were lost” assigns them an object type, a cause, and an outcome. Keep the source's terms when those details are unknown.
 
-Before sending, check the language of the finished text. For a full edit, account for every source measurement, including values moved from tables into prose. For a summary, check the selected figures and any condition that changes the conclusion. Correct discrepancies in the draft.
+Before sending, check the language of the finished text. For a full edit, account for every source measurement, including values moved from tables into prose. For a summary, check the selected figures and any condition that changes the conclusion. If an edit changed a figure, restore the source value. If the source itself gives conflicting figures, show both and identify what needs checking.
 
 Deliver the format requested. For a clean draft, give the text. For a comparison, align corresponding passages and explain material differences separately. To measure readability, formulaic wording, or the skill's effect, use [Comparing two drafts](references/evaluating-texts.md).
