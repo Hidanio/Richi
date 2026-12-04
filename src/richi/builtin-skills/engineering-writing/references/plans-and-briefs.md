@@ -8,7 +8,9 @@ An introductory brief answers “What are we proposing, and why?” A decision b
 
 Find the concrete operation in the notes. “Improve search” names a topic. “Enter last year's part number to open the current product page” can anchor an opening paragraph. Use a role name when roles change the scenario. One request for a feature establishes that the need exists. More evidence is needed to describe how widespread it is.
 
-Suppose support received 12 inquiries about retired part numbers in one month. The team proposes searching by the former number, initially for items in the supplier's mapping table. A brief could start here:
+**Request.** “Write a short brief. Support had 12 inquiries about retired part numbers in one month. We propose letting people find products by their former number. The first release covers only pairs listed by the supplier.”
+
+**Brief**
 
 > We propose adding lookup by retired part number to the catalog. In one month, support received 12 inquiries about former numbers. The first release will find a product when the supplier lists both its old and current numbers.
 
