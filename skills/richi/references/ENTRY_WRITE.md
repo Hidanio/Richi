@@ -55,7 +55,7 @@ Required: `id`, `kind`, `title`, `summary`. Caller-chosen stable IDs are at most
 Project, source, tag and alias arrays each allow 100 items. Unknown fields/types
 are rejected. Confirmed facts and decisions require at least one source; presence
 of a source does not verify truth. Generate structured `source.git` with
-[GIT_CAPTURE.md](GIT_CAPTURE.md), cite workspace artifacts (`"type": "artifact"`) per [ARTIFACTS.md](ARTIFACTS.md#short-links), and see exact manual anchors in [DIAGNOSTICS.md](DIAGNOSTICS.md#точные-источники-в-записях).
+[GIT_CAPTURE.md](GIT_CAPTURE.md), cite workspace artifacts (`"type": "artifact"`, adding `"sha256"` for file URIs and omitting it for version URIs) per [ARTIFACTS.md](ARTIFACTS.md#short-links), and see exact manual anchors in [DIAGNOSTICS.md](DIAGNOSTICS.md#точные-источники-в-записях).
 
 Identical normalized content returns `unchanged` without a new history revision,
 even with stale CAS. Reusing `event_id` with the same normalized payload returns

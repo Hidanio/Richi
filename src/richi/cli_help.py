@@ -256,22 +256,31 @@ DETAILS = {
     "artifact tag": dict(examples=(("", "richi artifact tag demo --project service-example --add latency --expected-updated-at 2026-01-02T03:04:05Z"),), guide="ARTIFACTS.md"),
     "artifact show": dict(examples=(("", "richi artifact show richi://artifact/a22c0000-0000-4000-8000-000000000001/demo/versions/47b83ce9-b808-4b31-adce-a88e299da2e2 --section files"),), guide="ARTIFACTS.md"),
     "artifact shorten": dict(
-        about="Saves a short link in the workspace and returns it in short_uri. "
-              "The link keeps pointing to the same published version or file.",
+        about="Registers or reuses a workspace short link (ra:...) for an exact version or file URI "
+              "and returns it in short_uri. With --project or --project-path, the artifact must belong "
+              "to that project.",
         examples=(("", "richi artifact shorten richi://artifact/a22c0000-0000-4000-8000-000000000001/demo/versions/47b83ce9-b808-4b31-adce-a88e299da2e2/report.md --project service-example"),),
         guide="ARTIFACTS.md", see=("artifact expand", "artifact show")),
     "artifact expand": dict(
-        about="Returns the canonical artifact URI in uri. The artifact must be visible in the selected project.",
+        about="Returns the canonical artifact version or file URI in uri. "
+              "With --project or --project-path, the artifact must belong to that project.",
         examples=(("", "richi artifact expand ra:16PpOhEDADu0S3zb --project service-example"),),
         guide="ARTIFACTS.md", see=("artifact shorten", "artifact show")),
-    "artifact diff": dict(about="Compares the published manifests and outgoing uses in the given order. "
-                                "Follow next_after with --after to read the remaining changes.",
-                          examples=(("", "richi artifact diff richi://artifact/a22c0000-0000-4000-8000-000000000001/demo/versions/47b83ce9-b808-4b31-adce-a88e299da2e2 richi://artifact/a22c0000-0000-4000-8000-000000000001/demo/versions/586022ee-aa64-4370-8544-d5bb292fb661 --project service-example"),),
-                          guide="ARTIFACTS.md", see=("artifact show", "artifact cat")),
+    "artifact diff": dict(
+        about="Compares two published versions of the same artifact from catalog metadata, "
+              "listing changed files first and outgoing --uses dependencies second. "
+              "Pass next_after to --after with the same ordered pair and project scope for more.",
+        examples=(("", "richi artifact diff richi://artifact/a22c0000-0000-4000-8000-000000000001/demo/versions/47b83ce9-b808-4b31-adce-a88e299da2e2 richi://artifact/a22c0000-0000-4000-8000-000000000001/demo/versions/586022ee-aa64-4370-8544-d5bb292fb661 --project service-example"),),
+        guide="ARTIFACTS.md", see=("artifact show", "artifact cat")),
     "artifact cat": dict(examples=(("", "richi artifact cat richi://artifact/a22c0000-0000-4000-8000-000000000001/demo/versions/47b83ce9-b808-4b31-adce-a88e299da2e2/report.md"),), guide="ARTIFACTS.md"),
     "artifact verify": dict(examples=(("", "richi artifact verify richi://artifact/a22c0000-0000-4000-8000-000000000001/demo/versions/47b83ce9-b808-4b31-adce-a88e299da2e2"),), guide="ARTIFACTS.md"),
     "artifact export": dict(examples=(("", "richi artifact export richi://artifact/a22c0000-0000-4000-8000-000000000001/demo/versions/47b83ce9-b808-4b31-adce-a88e299da2e2/report.md ./report-copy.md"),), guide="ARTIFACTS.md"),
-    "artifact repack": dict(examples=(("", "richi artifact repack"),), guide="ARTIFACTS.md"),
+    "artifact repack": dict(
+        about="Verifies reachable workspace objects and compresses raw ones >= 1 KiB with bzip2 when "
+              "it saves at least 64 bytes and 2%. --raw expands compressed objects, including "
+              "digest-named orphans, for older runtimes. Workspace-wide; omit --project-path.",
+        examples=(("", "richi artifact repack"), ("Expand all stored objects to raw bytes", "richi artifact repack --raw")),
+        guide="ARTIFACTS.md", see=("artifact verify", "artifact backup")),
     "artifact backup": dict(examples=(("", "richi artifact backup --output ./richi-bundle"),), guide="ARTIFACTS.md"),
     "artifact restore": dict(examples=(("", "richi artifact restore ./richi-bundle"),), guide="ARTIFACTS.md"),
     "init": dict(about="""

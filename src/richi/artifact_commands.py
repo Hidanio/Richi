@@ -62,7 +62,9 @@ def add_commands(commands, limit, bounded):
     put.add_argument("--repo-project", help="Repository project for the measured commit")
     put.add_argument("--commit", help="Full commit ID of the measured code")
     p["receipt"].add_argument("key", help="Publication request ID")
-    p["link"].add_argument("target", help="Artifact ID for project membership, or version URI or short link for a task")
+    p["link"].add_argument(
+        "target", help="Artifact ID for project membership, or exact version URI or version short link for a task"
+    )
     for name in ("put", "link", "unlink", "reinstate", "list", "suggest", "tag", "show", "diff", "shorten", "expand"):
         p[name].add_argument("--project", required=name == "link", help="Workspace project ID")
     for name in ("put", "link", "list", "suggest"):
