@@ -130,7 +130,7 @@ COMMANDS = (
     ('scenario cancel', 'scenarios', 'write', 'Cancel an active scenario run.', 'SCENARIOS.md'),
     ('scenario status', 'scenarios', 'read', 'Inspect the full state and step results of one scenario run.', 'SCENARIOS.md'),
     ('scenario runs', 'scenarios', 'read', 'List scenario runs filtered by activity, chat, project or scenario.', 'SCENARIOS.md'),
-    ('scenario log', 'scenarios', 'read', 'Read the unified journal of scenario definition changes and run events.', 'SCENARIOS.md'),
+    ('scenario log', 'scenarios', 'conditional', 'Read the scenario journal, clear matching events, or set retention.', 'SCENARIOS.md'),
     ('scenario catalog', 'scenarios', 'read', 'Inspect active platform capabilities, available step blocks, checks and domain views.', 'SCENARIOS.md'),
     ('scenario baseline', 'scenario-eval', 'write', 'Pin or clear a completed prod run as the reference baseline for compare steps.', 'SCENARIOS_EVAL.md'),
     ('scenario stats', 'scenario-eval', 'read', 'Show execution statistics: completion rate, first-pass rate, p50 durations and top failure reasons.', 'SCENARIOS_EVAL.md'),

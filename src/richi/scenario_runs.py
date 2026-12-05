@@ -82,9 +82,7 @@ from .scenario_steps import (
     _step_by_id_map,
     _step_data_for_compare,
     _substituted_values,
-    _valid_artifact_item,
-    _valid_artifact_uri,
-    _validate_artifact_items,
+    normalize_report_artifacts,
     _validate_runtime_secrets,
     decode_run_meta,
     get_baseline_run_id,
@@ -398,7 +396,7 @@ def start_run(conn, api, database, scenario_id, *, project_id=None, project_path
         api.require_project(conn, project_id)
     if task_id is not None:
         task_id = scenario_tasks.validate_target_task(
-            conn, api, task_id, project_id=project_id, strict_workspace_run=True, flag_name="--task"
+            conn, api, task_id, project_id=project_id
         )["id"]
     try:
         record = scenarios.resolve(conn, scenario_id, project_id, scope=scope)
@@ -702,7 +700,7 @@ def _attach_artifact_task_hint(rendered, run_row, prefix):
     """Expose --task hint ONLY for project-scoped runs with a live task_entry_id (never global, eval, or fork)."""
     if run_row["project_id"] is not None and run_row["task_entry_id"] is not None:
         rendered["artifact_task_id"] = run_row["task_entry_id"]
-        rendered["artifact_put_hint"] = "%sartifact put PATH --base 0 --project %s --task %s --request-id REQ_ID" % (
+        rendered["artifact_put_hint"] = "%sartifact put PATH --id ARTIFACT_ID --title TITLE --type report --base 0 --project %s --task %s --request-id REQ_ID" % (
             prefix, shlex.quote(run_row["project_id"]), shlex.quote(run_row["task_entry_id"]),
         )
 
@@ -1288,13 +1286,11 @@ def _validate_report(report, step_row, step_spec, ctx, project_path, preflight_i
         files = []
     files = files or []
 
-    artifacts = report.get("artifacts")
-    if artifacts is not None:
-        artifacts_copy = list(artifacts) if isinstance(artifacts, list) else artifacts
-        art_reasons = _validate_artifact_items(conn, artifacts_copy, run_row=run_row)
-        reasons.extend(art_reasons)
-        if not art_reasons and isinstance(artifacts_copy, list):
-            report["artifacts"] = artifacts_copy
+    if report.get("artifacts") is not None:
+        artifacts, artifact_reasons = normalize_report_artifacts(conn, report, run_row)
+        reasons.extend(artifact_reasons)
+        if not artifact_reasons:
+            report["artifacts"] = artifacts
 
     evidence_overflow = False
     evidence = report.get("evidence")

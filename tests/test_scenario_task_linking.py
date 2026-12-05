@@ -179,6 +179,7 @@ class ScenarioTaskLinkingCLITests(unittest.TestCase):
                 "id": "task:other-proj", "kind": "task", "title": "Other Project Task", "summary": "Other",
                 "project_ids": ["other"], "knowledge_state": "hypothesis",
             },
+            {"id": "task:unscoped", "kind": "task", "title": "Workspace task", "summary": "Unscoped"},
         ]))
 
         # Validation on `scenario run --task`: rejects non-task and synthetic scenario-run entries
@@ -190,6 +191,7 @@ class ScenarioTaskLinkingCLITests(unittest.TestCase):
             ("note:not-a-task", "invalid_input"),
             (syn_id, "invalid_input"),
             ("task:other-proj", "project_mismatch"),
+            ("task:unscoped", "project_mismatch"),
             ("task:does-not-exist", "not_found"),
         ):
             bad_run = self.run_cli_raw(
@@ -366,6 +368,8 @@ class ScenarioTaskLinkingCLITests(unittest.TestCase):
         }
         self.cli("scenario", "apply", "--json", "-", stdin_text=json.dumps({"action": "add", "scope": "global", "definition": glob_def}))
         glob_run = self.cli("scenario", "run", "global-quick")["run_id"]
+        scoped_link = self.cli("scenario", "run", "global-quick", "--task", t)
+        self.assertEqual(self.cli("scenario", "status", scoped_link["run_id"])["user_task_id"], t)
         no_proj = self.run_cli_raw("scenario", "link-task", glob_run, "--new-task", "Needs project")
         self.assertNotEqual(no_proj.returncode, 0)
         self.assertEqual(json.loads(no_proj.stderr)["code"], "invalid_input")
@@ -584,6 +588,12 @@ class ScenarioTaskMapHTTPTests(unittest.TestCase):
         st_syn_card, syn_card, _ = self.fetch("GET", "/api/tracker/card?" + urlencode({"ref": f"entry:task:scenario-{r_alpha}"}))
         self.assertEqual(st_syn_card, 200)
         self.assertNotIn("scenario_runs", syn_card)
+        with closing(memory.connect(self.database)) as conn, memory.transaction(conn):
+            synthetic = "task:scenario-" + r_alpha
+            conn.execute("INSERT INTO tracker_items(project_id, entry_id, role, state) VALUES ('alpha', ?, 'task', 'backlog')",
+                         (synthetic,))
+            with self.assertRaises(memory.NotFoundError):
+                tracker.command(conn, "plan", {"project": "alpha", "task_id": synthetic, "request_id": "synthetic-plan"})
 
         # `/api/scenarios` snapshot exposes linkable tasks (without `task:scenario-*`) and enriched run fields
         st_map, snap, _ = self.fetch("GET", "/api/scenarios")
@@ -618,10 +628,21 @@ class ScenarioTaskMapHTTPTests(unittest.TestCase):
         shared_in_alpha = next(item for item in tr_alpha["items"] if item["id"] == "task:shared")
         self.assertEqual([r["run_id"] for r in shared_in_alpha["scenario_runs"]], [r_alpha])
 
-        _, brd_alpha, _ = self.fetch("GET", "/api/tracker/board?" + urlencode({"project": "alpha"}))
+        board_path = "/api/tracker/board?" + urlencode({"project": "alpha", "query": "Shared Epic"})
+        _, brd_alpha, _ = self.fetch("GET", board_path)
         queued_ids = {item["id"]: item for item in brd_alpha["queue"]["items"]}
-        if "task:shared" in queued_ids:
-            self.assertEqual([r["run_id"] for r in queued_ids["task:shared"]["scenario_runs"]], [r_alpha])
+        self.assertEqual([r["run_id"] for r in queued_ids["task:shared"]["scenario_runs"]], [r_alpha])
+        values = {"project": "alpha", "task_id": "task:shared"}
+        for action, stage in (("plan", "planned"), ("claim", "in_progress"), ("finish", "done")):
+            with closing(memory.connect(self.database)) as conn, memory.transaction(conn):
+                change = tracker.command(conn, action, dict(values, request_id="move-" + action))
+            st, board, _ = self.fetch("GET", board_path)
+            self.assertEqual(st, 200)
+            [card] = board["columns"][stage]["items"]
+            self.assertEqual([r["run_id"] for r in card["scenario_runs"]], [r_alpha])
+            values.update(actor="chat:owner", revision=change["revision"])
+            if action == "claim":
+                values.update(claim_id=change["claim_id"], result="Completed")
 
         _, card_beta, _ = self.fetch("GET", "/api/tracker/card?" + urlencode({"project": "beta", "ref": "entry:task:shared"}))
         self.assertEqual([r["run_id"] for r in card_beta["scenario_runs"]], [r_beta])
@@ -666,11 +687,11 @@ assert.equal(runCmd, "richi --workspace richi --project-path /repo scenario run 
 // 2. scenarioLinkTaskCommand modes & quoting
 assert.equal(
   scenarioLinkTaskCommand('run-1', {taskId: 'task:abc', project: 'alpha'}, ['--workspace', 'richi']),
-  "richi --workspace richi scenario link-task run-1 --task task:abc --project alpha"
+  "richi --workspace richi scenario link-task run-1 --task=task:abc --project=alpha"
 );
 assert.equal(
   scenarioLinkTaskCommand('run-1', {newTaskTitle: "Fix Bob's bug", newTaskOutcome: 'All green', project: 'alpha'}, []),
-  "richi scenario link-task run-1 --new-task 'Fix Bob'\"'\"'s bug' --outcome 'All green' --project alpha"
+  "richi scenario link-task run-1 --new-task='Fix Bob'\"'\"'s bug' --outcome='All green' --project=alpha"
 );
 assert.equal(
   scenarioLinkTaskCommand('run-1', {clear: true}, []),
@@ -686,6 +707,13 @@ const tasks = [
 assert.deepEqual(scenarioFilterLinkableTasks(tasks, 'alpha', '').map(t => t.id), ['task:a1', 'task:a2']);
 assert.deepEqual(scenarioFilterLinkableTasks(tasks, 'alpha', 'token retry').map(t => t.id), ['task:a1']);
 assert.deepEqual(scenarioFilterLinkableTasks(tasks, '', 'billing').map(t => t.id), ['task:b1']);
+
+const shared = {id:'task:shared', project:'alpha', project_ids:['alpha','beta']};
+const unscoped = {id:'task:global',project_ids:[]};
+assert.deepEqual(scenarioFilterLinkableTasks([shared,unscoped],'beta'), [shared]);
+assert.deepEqual(scenarioFilterLinkableTasks([shared,unscoped],''), [shared,unscoped]);
+assert.equal(scenarioLinkTaskCommand('r',{newTaskTitle:'--title',newTaskOutcome:'-done'}),
+  'richi scenario link-task r --new-task=--title --outcome=-done');
 
 // 4. scenarioRunIsBlockedOnly & scenarioGroupRunsByTask urgency ordering (MUT-15)
 const blockedOnlyRun = {run_id: 'r-blk', scenario_id: 's1', status: 'waiting', run_kind: 'prod', user_task_id: 'task:a2', step_counts: {total: 2, blocked: 1, waiting_human: 0}, updated_at: '2026-12-05T07:00:00Z'};
@@ -730,16 +758,20 @@ assert.equal(g3.evalRuns.length, 0);
         source = TRACKER_HTML.read_text(encoding="utf-8")
         words_block = source[source.index("const words={"):source.index("const $=id=>")]
         ver_fn = source[source.index("function verificationDate("):source.index("let agentsPayload=")]
+        card_fn = source[source.index("function cardUrl("):source.index("function sourceLink(")]
         scn_block = source[source.index("const expandedTaskRuns=new Set();"):source.index("function renderDetail(){")]
         script = (
             words_block
             + "\n"
             + ver_fn
+            + "\n" + card_fn
             + "\n"
             + scn_block
             + """
 const assert = require('node:assert/strict');
 let language = 'ru';
+const project='alpha',view='backlog',originTask=null,$=()=>({value:''});
+const location={href:''};
 const t = key => words[key]?.[language === 'en' ? 1 : 0] || key;
 // Every scn* localization entry must have non-empty RU and EN translations
 for (const [k, pair] of Object.entries(words)) {
@@ -798,7 +830,15 @@ const sampleRun = {
     {step_key: 'signoff', step_id: 'signoff', title: 'Approve PR', status: 'waiting_human'},
   ],
   findings: {total: 2, open: 1, high: 1},
+  reported_artifacts: [{uri: 'richi://artifact/example/art/versions/version', entity_id:'artifact:art', step_key:'scan'}],
 };
+location.href='http://localhost/tracker?project=alpha';
+const detail=renderTaskScenarioRuns('task:1','alpha',[sampleRun],1,true);
+const target=collectLinks(detail).map(h=>new URL(h,location.href)).find(u=>u.searchParams.get('ref')==='entity:artifact:art');
+assert.equal(target.pathname,'/tracker');
+assert.equal(target.searchParams.get('project'),'alpha');
+assert.ok(collectText(detail).includes('scan · '));
+location.href='';
 const listBox1 = renderTaskScenarioRuns('task:1', 'alpha', [sampleRun], 1, false);
 assert.equal(listBox1.open, false);
 listBox1.open = true;

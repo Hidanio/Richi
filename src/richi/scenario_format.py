@@ -889,6 +889,14 @@ def ancestors(definition):
     return _graph(definition["steps"])
 
 
+def reads_step_result(step, target):
+    """Whether a normalized step consumes the target's result beyond a dependency edge."""
+    if step["type"] == "compare" and step["params"]["step"] == target:
+        return True
+    return any(path.parts[:2] == ("steps", target)
+               for _, _, parsed in _step(step, 0, set()) for path in parsed.paths())
+
+
 def _step_result_fields(step):
     """Top-level fields exposed under steps.<id>.* for this step."""
     kind_results = STEP_KINDS[step["type"]]["results"]

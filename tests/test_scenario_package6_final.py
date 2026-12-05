@@ -142,6 +142,20 @@ class ScenarioPackage6FinalTests(unittest.TestCase):
         self.assertIn("Rotate HMAC keys every 90 days.", canon_after_ok["summary"])
         self.assertEqual(canon_after_ok["verified_at"], human_vdate)
 
+        # A completed gate supplies the verification time when promoting an existing hypothesis.
+        original = self.cli("entry", "get", "decision:human-canon")
+        draft = {key: value for key, value in original.items() if key not in ("created_at", "updated_at", "history")}
+        draft.update(knowledge_state="hypothesis", verified_at=None, expected_updated_at=original["updated_at"])
+        self.cli("entry", "put", "--json", "-", stdin_text=json.dumps(draft))
+        promoted_run = self.cli("--project-path", str(self.repo), "scenario", "run", "gated-canon", chat="claude:c1")["run_id"]
+        self.cli("scenario", "next", promoted_run, "--claim", chat="claude:c1")
+        self.cli("scenario", "report", promoted_run, "draft", "--json", "-", chat="claude:c1",
+                 stdin_text=json.dumps({"status": "done", "summary": "Reviewed again"}))
+        self.cli("scenario", "answer", promoted_run, "approve", "yes", chat="claude:c1")
+        approved = next(step for step in self.cli("scenario", "status", promoted_run)["steps"] if step["id"] == "approve")
+        promoted = self.cli("entry", "get", "decision:human-canon")
+        self.assertEqual((promoted["knowledge_state"], promoted["verified_at"]), ("confirmed", approved["finished_at"]))
+
     def test_p6_crit_02_launcher_scenario_hook_unbound_chat_and_uninitialized_workspace_subprocess(self):
         richi_bin = Path(sys.executable).parent / "richi"
         repo_root = Path(__file__).resolve().parents[1]

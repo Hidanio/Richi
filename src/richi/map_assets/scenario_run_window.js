@@ -85,7 +85,7 @@
     }
     parts.push('scenario','answer',rwShellQuote(runId),rwShellQuote(stepKey));
     if(typeof commentVal==='string'&&commentVal.trim()){
-      parts.push('--comment',rwShellQuote(commentVal.trim()));
+      parts.push('--comment='+rwShellQuote(commentVal.trim()));
     }
     const valStr=String(chosenVal??'');
     if(valStr.startsWith('-'))parts.push('--');
@@ -757,7 +757,7 @@
     const errBox=el('div','rw-alert rw-alert-err');errBox.hidden=true;
 
     const scopedTasks=r.project_id
-      ?tasksList.filter(t=>!Array.isArray(t.project_ids)||!t.project_ids.length||t.project_ids.includes(r.project_id))
+      ?tasksList.filter(t=>(t.project_ids||[t.project]).includes(r.project_id))
       :tasksList;
     let mode=scopedTasks.length?'existing':'new';
     let chosenTaskId=r.user_task_id||'';
@@ -824,11 +824,11 @@
 
     const buildCli=()=>{
       const base=['richi',...(rwState.storeArgs||[]).map(rwShellQuote),'scenario','link-task',rwShellQuote(r.run_id)];
-      if(mode==='existing')base.push('--task',rwShellQuote(chosenTaskId||'<task_id>'));
+      if(mode==='existing')base.push('--task='+rwShellQuote(chosenTaskId||'<task_id>'));
       else{
-        base.push('--new-task',rwShellQuote(newTitle.trim()||'<title>'));
-        if(newOutcome.trim())base.push('--outcome',rwShellQuote(newOutcome.trim()));
-        if(!r.project_id&&selectedProj)base.push('--project',rwShellQuote(selectedProj));
+        base.push('--new-task='+rwShellQuote(newTitle.trim()||'<title>'));
+        if(newOutcome.trim())base.push('--outcome='+rwShellQuote(newOutcome.trim()));
+        if(!r.project_id&&selectedProj)base.push('--project='+rwShellQuote(selectedProj));
       }
       return base.join(' ');
     };
@@ -1439,7 +1439,7 @@
       if(r.user_task_id){
         const ut=r.user_task||{};
         const tTitle=ut.title||r.user_task_id;
-        const tProj=ut.project||r.project_id||'';
+        const tProj=ut.project||'';
         const tStage=ut.board_stage||ut.work_state||ut.tracker_state||'';
         taskCard.append(el('strong','rw-task-title',tTitle));
         const tMeta=el('div','rw-meta-inline');

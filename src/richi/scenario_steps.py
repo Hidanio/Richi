@@ -162,27 +162,13 @@ def _parse_artifact_uri_syntax(uri, store_uuid=None):
     return artifact_objects.parse(uri, eff_store)
 
 
-def _valid_artifact_uri(uri, store_uuid=None):
-    try:
-        _parse_artifact_uri_syntax(uri, store_uuid=store_uuid)
-        return True
-    except ArtifactError:
-        return False
-
-
-def _valid_artifact_item(item, store_uuid=None):
-    if isinstance(item, str):
-        return _valid_artifact_uri(item, store_uuid=store_uuid)
-    if not isinstance(item, dict):
-        return False
-    if not set(item).issubset({"uri", "kind", "title"}) or not _valid_artifact_uri(item.get("uri"), store_uuid=store_uuid):
-        return False
-    for opt in ("kind", "title"):
-        if opt in item:
-            val = item[opt]
-            if not isinstance(val, str) or len(val) > 200 or any(ord(ch) < 32 or ord(ch) == 127 for ch in val):
-                return False
-    return True
+def normalize_report_artifacts(conn, report, run_row):
+    """Resolve and validate artifact references in a copy shared by preflight and report acceptance."""
+    items = report.get("artifacts")
+    if items is None:
+        return [], []
+    items = list(items) if isinstance(items, list) else items
+    return items, _validate_artifact_items(conn, items, run_row=run_row)
 
 
 def _validate_artifact_items(conn, artifacts, *, run_row=None):
@@ -1489,6 +1475,10 @@ def _run_richi_step(conn, api, database, run_row, step_spec, ctx, *,
             updated["sources"] = merged_sources[-100:]
             merged_tags = list(dict.fromkeys(list(updated.get("tags") or []) + ["scenario:" + run_row["scenario_id"]] + extra_tags))
             updated["tags"] = merged_tags[:20]
+            if ks == "confirmed" and current.get("knowledge_state") in ("hypothesis", "confirmed"):
+                updated["knowledge_state"] = "confirmed"
+                if verified_at is not None and (current["knowledge_state"] == "hypothesis" or not current.get("verified_at")):
+                    updated["verified_at"] = verified_at
             updated["expected_updated_at"] = current["updated_at"]
             put_res = api.entry_put(conn, updated)
         else:

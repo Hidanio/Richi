@@ -163,7 +163,7 @@ def _make_expanded_step_id(prefix, inner_id, used_ids):
         seq += 1
 
 
-def _bind_subscenario_inputs(block_step, child_def, parent_inputs):
+def _bind_subscenario_inputs(block_step, child_def, parent_inputs, *, secrets_only=False):
     """Validate and classify `block_step.params.inputs` against `child_def.inputs`."""
     block_id = block_step["id"]
     where_base = f"steps.{block_id}.params"
@@ -171,7 +171,7 @@ def _bind_subscenario_inputs(block_step, child_def, parent_inputs):
     child_specs = child_def.get("inputs") or {}
 
     for key in passed:
-        if key not in child_specs:
+        if not secrets_only and key not in child_specs:
             raise scenario_format.FormatError(
                 f"sub-scenario '{child_def['id']}' does not declare input '{key}'",
                 f"{where_base}.inputs.{key}",
@@ -181,6 +181,17 @@ def _bind_subscenario_inputs(block_step, child_def, parent_inputs):
     for name, spec in child_specs.items():
         spot = f"{where_base}.inputs.{name}"
         ctype = spec["type"]
+        if secrets_only:
+            if name not in passed:
+                continue
+            if ctype != "secret":
+                raw = passed[name]
+                if not isinstance(raw, str) or not any(
+                    ex.path.root == "inputs" and len(ex.path.parts) > 1
+                    and parent_inputs.get(ex.path.parts[1], {}).get("type") == "secret"
+                    for ex in templating.parse_template(raw).expressions()
+                ):
+                    continue
         if name in passed:
             raw = passed[name]
             if isinstance(raw, str):
@@ -739,7 +750,7 @@ def expand_definition(definition, resolve_scenario, *, parent_scope=None, projec
     return scenario_format.normalize(compiled, _allow_compiled=True)
 
 
-def inline_step(definition, step_id, resolve_scenario, *, project_id=None):
+def inline_step(definition, step_id, resolve_scenario, *, project_id=None, hoist_unbound=False):
     """Unpack one `type: "scenario"` step directly into editable steps on `definition`."""
     norm = scenario_format.normalize(definition)
     target_idx = next((i for i, s in enumerate(norm["steps"]) if s["id"] == step_id), None)
@@ -762,6 +773,24 @@ def inline_step(definition, step_id, resolve_scenario, *, project_id=None):
     child_def = scenario_format.normalize(child_rec["definition"])
 
     parent_inputs = norm.get("inputs") or {}
+    if hoist_unbound:
+        # The editor can expose an unbound required input before saving the draft.
+        passed = params.setdefault("inputs", {})
+        for name, spec in child_def.get("inputs", {}).items():
+            if not spec.get("required") or "default" in spec or (name in passed and passed[name] != ""):
+                continue
+            key = name
+            if key in parent_inputs and parent_inputs[key] != spec:
+                prefix = (step_id + "_" + name).replace("-", "_")[:42]
+                key = prefix
+                suffix = 2
+                while key in parent_inputs:
+                    key = f"{prefix}_{suffix}"
+                    suffix += 1
+            parent_inputs.setdefault(key, spec)
+            passed[name] = "{{inputs." + key + "}}"
+        if parent_inputs:
+            norm["inputs"] = parent_inputs
     bindings = _bind_subscenario_inputs(block_step, child_def, parent_inputs)
     used_ids = {s["id"] for s in norm["steps"] if s["id"] != step_id}
     id_map = {
@@ -777,42 +806,52 @@ def inline_step(definition, step_id, resolve_scenario, *, project_id=None):
         for cs in child_def["steps"]
     ]
     sink_ids = [id_map[sid] for sid in _child_sink_ids(child_def["steps"])]
-    primary_sink = sink_ids[-1]
-
     new_steps = []
     for idx, st in enumerate(norm["steps"]):
         if idx == target_idx:
             new_steps.extend(inlined)
             continue
-        cp = json.loads(json.dumps(st))
-        if step_id in (cp.get("needs") or ()):
-            rebuilt_needs = []
-            for n in cp["needs"]:
-                if n == step_id:
-                    for sk in sink_ids:
-                        if sk not in rebuilt_needs:
-                            rebuilt_needs.append(sk)
-                elif n not in rebuilt_needs:
-                    rebuilt_needs.append(n)
-            cp["needs"] = rebuilt_needs
-        cp = _rewrite_child_step(
-            cp, cp["id"], {step_id: primary_sink}, None,
-            cp.get("needs") or [], None,
-            block_id=cp["id"], child_id=norm["id"],
-        )
-        new_steps.append(cp)
+        if scenario_format.reads_step_result(st, step_id):
+            raise scenario_format.FormatError(
+                f"cannot unpack '{step_id}': '{st['id']}' reads the block's aggregated result; "
+                "keep the block or edit the consumer first", f"steps.{st['id']}",
+            )
+        # The normalized draft is a private copy. Preserve the consumer's other fields verbatim.
+        if step_id in st["needs"]:
+            st["needs"] = list(dict.fromkeys(
+                dependency for need in st["needs"] for dependency in (sink_ids if need == step_id else [need])
+            ))
+        new_steps.append(st)
 
     updated = json.loads(json.dumps(norm))
     updated["steps"] = new_steps
     if isinstance(updated.get("layout"), dict) and isinstance(updated["layout"].get("positions"), dict):
         pos_map = dict(updated["layout"]["positions"])
         anchor = pos_map.pop(step_id, {"x": 36, "y": 36})
-        ax = int(anchor.get("x", 36))
-        ay = int(anchor.get("y", 36))
+        def coordinate(axis):
+            value = anchor.get(axis) if isinstance(anchor, dict) else None
+            return int(value) if type(value) in (float, int) and abs(value) <= 2**53 else 36
+
+        ax, ay = coordinate("x"), coordinate("y")
         for offset, ins in enumerate(inlined):
             pos_map[ins["id"]] = {"x": ax + offset * 280, "y": ay}
         updated["layout"]["positions"] = pos_map
     return scenario_format.normalize(updated)
+
+
+def inline_preview(body):
+    """Expand a pair of unsaved editor definitions without opening the workspace."""
+    if not isinstance(body, dict) or not isinstance(body.get("target"), dict):
+        raise scenario_format.FormatError("expected a draft, step ID and target definition")
+    target = body["target"]
+
+    def resolve(scenario_id, *, scope):
+        if scenario_id == target.get("id"):
+            return {"definition": target}
+        raise scenario_format.FormatError("the supplied block does not match the selected step")
+
+    return inline_step(body.get("draft"), body.get("step"), resolve, project_id=body.get("project"),
+                       hoist_unbound=True)
 
 
 def inspect_references(definition, resolve_scenario):
@@ -833,13 +872,18 @@ def inspect_references(definition, resolve_scenario):
         if rec is None:
             missing.append({"step": step["id"], "scenario": target_id, "scope": req_scope})
         else:
-            resolved.append({
+            reference = {
                 "step": step["id"],
                 "scenario": rec["id"],
                 "scope": rec["scope"],
                 "version": rec.get("version", 1),
-                "steps": len((rec.get("definition") or {}).get("steps") or ()),
-            })
+                "steps": len(rec["definition"]["steps"]),
+            }
+            try:
+                _bind_subscenario_inputs(step, rec["definition"], definition.get("inputs", {}))
+            except (scenario_format.FormatError, templating.TemplateError) as exc:
+                reference["binding_error"] = str(exc)
+            resolved.append(reference)
     return resolved, missing
 
 

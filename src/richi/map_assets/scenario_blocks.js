@@ -5,353 +5,10 @@
     return listFallback(def?.tags).some(t=>String(t||'').trim().toLowerCase()==='block');
   }
   function listFallback(v){return Array.isArray(v)?v:[];}
-  function scenarioMakeBlockId(prefix,innerId,usedIds){
-    const pClean=String(prefix||'block').toLowerCase().replace(/[^a-z0-9_-]+/g,'_').replace(/^[^a-z]+/,'')||'b';
-    const iClean=String(innerId||'step').toLowerCase().replace(/[^a-z0-9_-]+/g,'_').replace(/^[^a-z]+/,'')||'s';
-    const direct=(pClean+'__'+iClean).slice(0,48).replace(/[_-]+$/,'');
-    if(SCN_STEP_ID_RE.test(direct)&&!usedIds.has(direct)){
-      usedIds.add(direct);
-      return direct;
-    }
-    let hash=2166136261;
-    const seed=pClean+'/'+iClean;
-    for(let i=0;i<seed.length;i++){
-      hash^=seed.charCodeAt(i);
-      hash=Math.imul(hash,16777619)>>>0;
-    }
-    const h6=hash.toString(16).padStart(6,'0').slice(0,6);
-    const base=(pClean.slice(0,18).replace(/[_-]+$/,'')||'b')+'_'+h6+'__'+(iClean.slice(0,20).replace(/[_-]+$/,'')||'s');
-    const trimmed=base.slice(0,48).replace(/[_-]+$/,'');
-    if(SCN_STEP_ID_RE.test(trimmed)&&!usedIds.has(trimmed)){
-      usedIds.add(trimmed);
-      return trimmed;
-    }
-    for(let n=2;n<1000;n++){
-      const sfx='_'+n;
-      const cand=trimmed.slice(0,48-sfx.length).replace(/[_-]+$/,'')+sfx;
-      if(SCN_STEP_ID_RE.test(cand)&&!usedIds.has(cand)){
-        usedIds.add(cand);
-        return cand;
-      }
-    }
-    return 'b_'+h6;
-  }
-  function scenarioEscapeLiteralBraces(str){
-    return String(str??'').replace(/(\\*)(\{\{|\}\})/g,(_,slashes,braces)=>{
-      const k=slashes.length;
-      if(braces==='{{')return '\\'.repeat(2*k+1)+'{{';
-      return k>0?('\\'.repeat(2*k)+'}}'):'}}';
-    });
-  }
-  function scenarioExtractDefaultFilter(filterStr){
-    const raw=String(filterStr||'').trim();
-    if(!raw)return {found:false,value:''};
-    const m=raw.match(/(?:^|\|\s*)default\s*\(\s*("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|-?\d+(?:\.\d+)?|true|false|null)\s*\)/);
-    if(!m)return {found:false,value:''};
-    const arg=m[1];
-    if((arg.startsWith('"')&&arg.endsWith('"'))||(arg.startsWith("'")&&arg.endsWith("'"))){
-      const inner=arg.slice(1,-1).replace(/\\(["'\\nt])/g,(_,c)=>c==='n'?'\n':c==='t'?'\t':c);
-      return {found:true,value:inner};
-    }
-    if(arg==='true')return {found:true,value:'true'};
-    if(arg==='false')return {found:true,value:'false'};
-    if(arg==='null')return {found:true,value:''};
-    return {found:true,value:arg};
-  }
-  function scenarioFormatCondNumber(v){
-    if(!Number.isFinite(v))return '0';
-    if(v===0)return '0';
-    const sign=v<0?'-':'';
-    const av=Math.abs(v);
-    if(Number.isInteger(v)&&String(av).length<=16)return String(v);
-    if(av>=1e16)return sign+'9999999999999999';
-    const wholeLen=av>=1?String(Math.trunc(av)).length:1;
-    const places=Math.max(1,Math.min(16,16-Math.max(0,wholeLen-1)));
-    const fixed=av.toFixed(places).replace(/\.?0+$/,'');
-    return (fixed&&fixed!=='0')?(sign+fixed):'0';
-  }
-  function scenarioRewriteTextForUnpack(text,bindings,idMap,requireShell=false){
-    const parts=scenarioParseTokens(String(text??''));
-    if(!parts.some(p=>p.type==='token'))return String(text??'');
-    let out='';
-    for(const pt of parts){
-      if(pt.type!=='token'){out+=pt.value;continue;}
-      if(pt.root==='steps'&&idMap&&idMap.has(pt.target)){
-        const rest=pt.field?('.'+pt.field):'';
-        const flt=pt.filter?(' | '+pt.filter):'';
-        out+='{{steps.'+idMap.get(pt.target)+rest+flt+'}}';
-        continue;
-      }
-      if(pt.root==='inputs'&&bindings&&bindings.has(pt.target)){
-        const b=bindings.get(pt.target);
-        if(b.kind==='expr'){
-          const extra=pt.field?('.'+pt.field):'';
-          let flt=[b.filter,pt.filter].filter(Boolean).join(' | ');
-          if(requireShell&&!/(^|\|\s*)shell\s*$/.test(flt))flt=flt?(flt+' | shell'):'shell';
-          out+='{{'+b.path+extra+(flt?' | '+flt:'')+'}}';
-          continue;
-        }
-        if(b.kind==='composite'){
-          if(requireShell||/(^|\|\s*)shell\s*$/.test(pt.filter)){
-            for(const sub of scenarioParseTokens(b.raw)){
-              if(sub.type==='text'){
-                if(sub.value)out+=scenarioEscapeLiteralBraces(scnShellQuote(sub.value));
-              }else{
-                const hasSh=/(^|\|\s*)shell\s*$/.test(sub.filter);
-                out+=hasSh?sub.raw:('{{'+sub.expr+' | shell}}');
-              }
-            }
-          }else{
-            out+=b.raw;
-          }
-          continue;
-        }
-        if(b.kind==='literal'){
-          const valStr=Array.isArray(b.value)?b.value.join(', '):String(b.value??'');
-          const quoted=(requireShell||/(^|\|\s*)shell\s*$/.test(pt.filter))?scnShellQuote(valStr):valStr;
-          out+=scenarioEscapeLiteralBraces(quoted);
-          continue;
-        }
-        if(b.kind==='unbound'){
-          const defFlt=scenarioExtractDefaultFilter(pt.filter);
-          if(defFlt.found){
-            const valStr=String(defFlt.value??'');
-            const quoted=(requireShell||/(^|\|\s*)shell\s*$/.test(pt.filter))?scnShellQuote(valStr):valStr;
-            out+=scenarioEscapeLiteralBraces(quoted);
-          }else if(b.hoistedName){
-            const extra=pt.field?('.'+pt.field):'';
-            let flt=pt.filter||'';
-            if(requireShell&&!/(^|\|\s*)shell\s*$/.test(flt))flt=flt?(flt+' | shell'):'shell';
-            out+='{{inputs.'+b.hoistedName+extra+(flt?' | '+flt:'')+'}}';
-          }else{
-            const quoted=(requireShell||/(^|\|\s*)shell\s*$/.test(pt.filter))?scnShellQuote(''):'';
-            out+=scenarioEscapeLiteralBraces(quoted);
-          }
-          continue;
-        }
-      }
-      out+=pt.raw;
-    }
-    return out;
-  }
-  function scenarioRewriteCondForUnpack(cond,bindings,idMap){
-    let src=String(cond||'').trim();
-    if(!src)return '';
-    if(idMap){
-      src=src.replace(/\bsteps\.([a-z][a-z0-9_-]*)\b/g,(m,sid)=>idMap.has(sid)?('steps.'+idMap.get(sid)):m);
-    }
-    if(bindings){
-      src=src.replace(/\binputs\.([a-z][a-z0-9_]*)\b/g,(m,iname)=>{
-        if(!bindings.has(iname))return 'null';
-        const b=bindings.get(iname);
-        if(b.kind==='unbound')return b.hoistedName?('inputs.'+b.hoistedName):'null';
-        if(b.kind==='expr'&&!b.filter)return b.path;
-        if(b.kind==='literal'){
-          const v=b.value;
-          if(v===null||v===undefined)return 'null';
-          if(typeof v==='boolean')return v?'true':'false';
-          if(typeof v==='number'&&Number.isFinite(v))return scenarioFormatCondNumber(v);
-          if(Array.isArray(v))return '['+v.map(x=>JSON.stringify(String(x))).join(', ')+']';
-          return JSON.stringify(String(v));
-        }
-        return m;
-      });
-    }
-    return src;
-  }
-  function scenarioRewriteOuterStepRefs(st,redirectMap){
-    const tmp=JSON.parse(JSON.stringify(st));
-    if(tmp.title)tmp.title=scenarioRewriteTextForUnpack(tmp.title,null,redirectMap,false);
-    if(tmp.if)tmp.if=scenarioRewriteCondForUnpack(tmp.if,null,redirectMap);
-    const p=tmp.params||{};
-    for(const k of ['text','instruction','command','cwd','question','query','title','summary','entry_id','baseline_run']){
-      if(typeof p[k]==='string')p[k]=scenarioRewriteTextForUnpack(p[k],null,redirectMap,k==='command');
-    }
-    if(Array.isArray(p.items))p.items=p.items.map(it=>Object.assign({},it,{text:scenarioRewriteTextForUnpack(it.text||'',null,redirectMap,false)}));
-    if(tmp.type==='compare'&&p.step&&redirectMap.has(p.step))p.step=redirectMap.get(p.step);
-    if(tmp.type==='condition'&&typeof p.expr==='string')p.expr=scenarioRewriteCondForUnpack(p.expr,null,redirectMap);
-    if(tmp.type==='scenario'&&p.inputs&&typeof p.inputs==='object'){
-      for(const [ik,iv] of Object.entries(p.inputs)){
-        if(typeof iv==='string')p.inputs[ik]=scenarioRewriteTextForUnpack(iv,null,redirectMap,false);
-      }
-    }
-    if(tmp.matrix&&typeof tmp.matrix==='object'){
-      for(const [mk,mv] of Object.entries(tmp.matrix)){
-        if(typeof mv==='string')tmp.matrix[mk]=scenarioRewriteTextForUnpack(mv,null,redirectMap,false);
-      }
-    }
-    if(Array.isArray(tmp.checks)){
-      tmp.checks=tmp.checks.map(chk=>chk&&chk.kind==='file_exists'&&typeof chk.path==='string'
-        ?Object.assign({},chk,{path:scenarioRewriteTextForUnpack(chk.path,null,redirectMap,false)})
-        :chk);
-    }
-    return tmp;
-  }
-  function scenarioChildSinkIds(steps){
-    const items=listFallback(steps);
-    const depended=new Set();
-    for(const st of items)for(const n of listFallback(st.needs))depended.add(n);
-    const sinks=items.filter(st=>!depended.has(st.id)).map(st=>st.id);
-    return sinks.length?sinks:(items.length?[items[items.length-1].id]:[]);
-  }
-  function scenarioUnpackBlockStep(rawDraft,stepId,rawTargetDef){
-    const draft=scenarioNormalizeDraft(rawDraft);
-    const idx=draft.steps.findIndex(s=>s.id===stepId);
-    if(idx<0)throw new Error('Шаг «'+stepId+'» не найден.');
-    const blockStep=draft.steps[idx];
-    if(blockStep.type!=='scenario')throw new Error('Шаг «'+stepId+'» не является кубиком (scenario).');
-    const targetDef=scenarioNormalizeDraft(rawTargetDef);
-    if(!targetDef.steps.length)throw new Error('В выбранном кубике нет шагов для разворачивания.');
-
-    if(!draft.inputs||typeof draft.inputs!=='object')draft.inputs={};
-    const passed=(blockStep.params&&typeof blockStep.params.inputs==='object'&&!Array.isArray(blockStep.params.inputs))?blockStep.params.inputs:{};
-    const bindings=new Map();
-    for(const [k,spec] of Object.entries(targetDef.inputs||{})){
-      if(Object.prototype.hasOwnProperty.call(passed,k)&&!(spec?.type==='secret'&&passed[k]==='')){
-        const rv=passed[k];
-        if(typeof rv==='string'){
-          const toks=scenarioParseTokens(rv);
-          const onlyTok=toks.length===1&&toks[0].type==='token'?toks[0]:null;
-          if(!toks.some(t=>t.type==='token'))bindings.set(k,{kind:'literal',value:rv});
-          else if(onlyTok)bindings.set(k,{kind:'expr',path:onlyTok.path,filter:onlyTok.filter,raw:rv});
-          else bindings.set(k,{kind:'composite',raw:rv});
-        }else{
-          bindings.set(k,{kind:'literal',value:rv});
-        }
-      }else if(spec&&spec.default!==undefined){
-        bindings.set(k,{kind:'literal',value:spec.default});
-      }else if(spec&&spec.required){
-        let hoisted=k;
-        if(draft.inputs[hoisted]&&draft.inputs[hoisted].type!==spec.type){
-          const base=(stepId+'_'+k).toLowerCase().replace(/[^a-z0-9_]+/g,'_').replace(/^[^a-z]+/,'').slice(0,42)||'blk_input';
-          hoisted=base;let seq=2;
-          while(draft.inputs[hoisted])hoisted=base.slice(0,38)+'_'+seq++;
-        }
-        if(!draft.inputs[hoisted])draft.inputs[hoisted]=JSON.parse(JSON.stringify(spec));
-        bindings.set(k,{kind:'unbound',spec,hoistedName:hoisted});
-      }else{
-        bindings.set(k,{kind:'unbound',spec:spec||{},hoistedName:''});
-      }
-    }
-
-    const usedIds=new Set(draft.steps.filter(s=>s.id!==stepId).map(s=>s.id));
-    const idMap=new Map();
-    for(const cs of targetDef.steps){
-      idMap.set(cs.id,scenarioMakeBlockId(stepId,cs.id,usedIds));
-    }
-
-    const rewriteStepFields=(st,useBindings)=>{
-      const cp=JSON.parse(JSON.stringify(st));
-      const bMap=useBindings?bindings:null;
-      if(cp.title)cp.title=scenarioRewriteTextForUnpack(cp.title,bMap,idMap,false);
-      if(cp.if)cp.if=scenarioRewriteCondForUnpack(cp.if,bMap,idMap);
-      const p=cp.params||{};
-      if(cp.type==='instruction'&&p.text!==undefined)p.text=scenarioRewriteTextForUnpack(p.text,bMap,idMap,false);
-      else if(cp.type==='skill'&&p.instruction!==undefined)p.instruction=scenarioRewriteTextForUnpack(p.instruction,bMap,idMap,false);
-      else if(cp.type==='command'){
-        if(p.command!==undefined)p.command=scenarioRewriteTextForUnpack(p.command,bMap,idMap,true);
-        if(p.cwd!==undefined)p.cwd=scenarioRewriteTextForUnpack(p.cwd,bMap,idMap,false);
-      }else if(cp.type==='gate'&&p.question!==undefined)p.question=scenarioRewriteTextForUnpack(p.question,bMap,idMap,false);
-      else if(cp.type==='checklist'&&Array.isArray(p.items)){
-        p.items=p.items.map(it=>Object.assign({},it,{text:scenarioRewriteTextForUnpack(it.text||'',bMap,idMap,false)}));
-      }else if(cp.type==='memory.recall'&&p.query!==undefined)p.query=scenarioRewriteTextForUnpack(p.query,bMap,idMap,false);
-      else if(cp.type==='memory.brief'&&p.question!==undefined)p.question=scenarioRewriteTextForUnpack(p.question,bMap,idMap,false);
-      else if(cp.type==='memory.record'){
-        if(p.title!==undefined)p.title=scenarioRewriteTextForUnpack(p.title,bMap,idMap,false);
-        if(p.summary!==undefined)p.summary=scenarioRewriteTextForUnpack(p.summary,bMap,idMap,false);
-        if(p.entry_id!==undefined)p.entry_id=scenarioRewriteTextForUnpack(p.entry_id,bMap,idMap,false);
-        if(p.verified_by&&idMap.has(p.verified_by))p.verified_by=idMap.get(p.verified_by);
-      }else if(cp.type==='compare'){
-        if(p.step&&idMap.has(p.step))p.step=idMap.get(p.step);
-        if(p.baseline_run!==undefined)p.baseline_run=scenarioRewriteTextForUnpack(p.baseline_run,bMap,idMap,false);
-      }else if(cp.type==='condition'&&p.expr!==undefined){
-        p.expr=scenarioRewriteCondForUnpack(p.expr,bMap,idMap);
-      }else if(cp.type==='scenario'&&p.inputs&&typeof p.inputs==='object'){
-        const nextIn={};
-        for(const [ik,iv] of Object.entries(p.inputs)){
-          nextIn[ik]=typeof iv==='string'?scenarioRewriteTextForUnpack(iv,bMap,idMap,false):iv;
-        }
-        p.inputs=nextIn;
-      }
-      if(cp.matrix&&typeof cp.matrix==='object'){
-        const nextMat={};
-        for(const [mk,mv] of Object.entries(cp.matrix)){
-          if(typeof mv==='string'){
-            const mToks=scenarioParseTokens(mv);
-            if(mToks.length===1&&mToks[0].type==='token'&&mToks[0].root==='inputs'&&bMap&&bMap.has(mToks[0].target)){
-              const mb=bMap.get(mToks[0].target);
-              if(mb.kind==='literal'&&Array.isArray(mb.value))nextMat[mk]=[...mb.value];
-              else if(mb.kind==='expr')nextMat[mk]='{{'+mb.path+'}}';
-              else nextMat[mk]=mv;
-            }else{
-              nextMat[mk]=scenarioRewriteTextForUnpack(mv,bMap,idMap,false);
-            }
-          }else{
-            nextMat[mk]=mv;
-          }
-        }
-        cp.matrix=nextMat;
-      }
-      if(Array.isArray(cp.checks)){
-        cp.checks=cp.checks.map(chk=>chk&&chk.kind==='file_exists'&&typeof chk.path==='string'
-          ?Object.assign({},chk,{path:scenarioRewriteTextForUnpack(chk.path,bMap,idMap,false)})
-          :chk);
-      }
-      cp.params=p;
-      return cp;
-    };
-
-    const parentNeeds=listFallback(blockStep.needs);
-    const parentIf=String(blockStep.if||'').trim();
-    const unpacked=targetDef.steps.map(cs=>{
-      const rw=rewriteStepFields(cs,true);
-      rw.id=idMap.get(cs.id);
-      const cNeeds=listFallback(cs.needs);
-      rw.needs=cNeeds.length?cNeeds.map(n=>idMap.get(n)):[...parentNeeds];
-      if(parentIf){
-        rw.if=rw.if?('('+parentIf+') and ('+rw.if+')'):parentIf;
-      }
-      return rw;
-    });
-
-    const sinkIds=scenarioChildSinkIds(targetDef.steps).map(sid=>idMap.get(sid));
-    const primarySinkId=sinkIds[sinkIds.length-1];
-    const outerMap=new Map([[stepId,primarySinkId]]);
-
-    const nextSteps=[];
-    draft.steps.forEach((st,i)=>{
-      if(i===idx){nextSteps.push(...unpacked);return;}
-      let cp=JSON.parse(JSON.stringify(st));
-      if(listFallback(cp.needs).includes(stepId)){
-        const merged=[];
-        for(const n of cp.needs){
-          if(n===stepId){for(const sk of sinkIds)if(!merged.includes(sk))merged.push(sk);}
-          else if(!merged.includes(n))merged.push(n);
-        }
-        cp.needs=merged;
-      }
-      cp=scenarioRewriteOuterStepRefs(cp,outerMap);
-      nextSteps.push(cp);
-    });
-
-    draft.steps=nextSteps;
-    if(!draft.layout||typeof draft.layout!=='object')draft.layout={};
-    if(!draft.layout.positions||typeof draft.layout.positions!=='object')draft.layout.positions={};
-    const anchor=draft.layout.positions[stepId]||{x:SCN_PAD,y:SCN_PAD};
-    delete draft.layout.positions[stepId];
-    const subAuto=scenarioAutoLayout(unpacked);
-    let minSubX=Infinity,minSubY=Infinity;
-    for(const u of unpacked){
-      const sp=subAuto[u.id]||{x:SCN_PAD,y:SCN_PAD};
-      if(sp.x<minSubX)minSubX=sp.x;
-      if(sp.y<minSubY)minSubY=sp.y;
-    }
-    if(!Number.isFinite(minSubX)){minSubX=0;minSubY=0;}
-    for(const u of unpacked){
-      const sp=subAuto[u.id]||{x:SCN_PAD,y:SCN_PAD};
-      draft.layout.positions[u.id]={x:Math.round(anchor.x+(sp.x-minSubX)),y:Math.round(anchor.y+(sp.y-minSubY))};
-    }
-    return {draft:scenarioNormalizeDraft(draft),insertedIds:unpacked.map(u=>u.id),primarySinkId};
+  function scenarioRewriteOuterStepRefs(step,redirects){
+    const copy=JSON.parse(JSON.stringify(step));
+    scenarioRewriteStepRefs(copy,'steps',redirects);
+    return copy;
   }
   function scenarioCanReplaceSubgraph(steps,selectedIds){
     const sel=new Set(listFallback(selectedIds));
@@ -612,9 +269,9 @@
       }else if(st.type==='memory.brief'){
         memoryReads.push({stepId:st.id,kind:'memory.brief',query:String(p.question||'')});
       }else if(st.type==='memory.record'){
-        memoryRecords.push({stepId:st.id,kind:p.kind||'decision',state:p.knowledge_state||'hypothesis',verifiedBy:p.verified_by||''});
+        memoryRecords.push({stepId:st.id,kind:p.kind||'decision',state:p.knowledge_state||'hypothesis',verifiedBy:p.verified_by||'',entryId:p.entry_id||'',title:p.title||'',summary:p.summary||''});
       }else if(st.type==='scenario'){
-        subScenarios.push({stepId:st.id,scenario:p.scenario||'?',scope:p.scope||''});
+        subScenarios.push({stepId:st.id,scenario:p.scenario||'?',scope:p.scope||'',inputs:p.inputs||{}});
       }else if(st.type==='condition'){
         conditions.push({stepId:st.id,kind:'condition',expr:String(p.expr||'')});
       }
@@ -679,6 +336,27 @@
     return {definition:def,surface:scenarioSummarizeImportSurface(def)};
   }
   // scenario-blocks-pure: end.
+  async function unpackEditorBlock(ed,draft,stepId,target,isOpen){
+    const original=JSON.stringify(ed.draft);
+    const response=await fetch('/api/scenarios/inline',{
+      method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({draft:scenarioNormalizeDraft(draft),step:stepId,target,project:ed.project_id||null}),
+    });
+    const data=await response.json();
+    if(!response.ok)throw new Error(data.error||('HTTP '+response.status));
+    if(scenariosState.editing!==ed||!isOpen())return [];
+    if(JSON.stringify(ed.draft)!==original)throw new Error('Черновик изменился. Повторите разворачивание кубика.');
+    const known=new Set(draft.steps.filter(s=>s.id!==stepId).map(s=>s.id));
+    const inserted=data.draft.steps.filter(s=>!known.has(s.id)).map(s=>s.id);
+    pushScenarioUndo(ed);
+    ed.draft=data.draft;
+    ensureDraftPositions(ed.draft);
+    scenariosState.selectedStepId=inserted[0];
+    scenariosState.lintResult=null;
+    markScenarioDirty(ed);
+    return inserted;
+  }
+
 
   function allScenarioCatalogEntries(){
     const stored=list(scenariosState.data?.scenarios);
@@ -859,7 +537,7 @@
         if(surf.checks.length)previewBox.append(make('div','tools-inline-note','Проверки отчётов: '+surf.checks.join(', ')));
         if(surf.subScenarios.length){
           appendSurfaceDetail(previewBox,'Вложенные кубики / сценарии ('+surf.subScenarios.length+'):',
-            surf.subScenarios.map(s=>'['+s.stepId+'] '+s.scenario+(s.scope?' (scope: '+s.scope+')':'')));
+            surf.subScenarios.map(s=>'['+s.stepId+'] '+s.scenario+(s.scope?' (scope: '+s.scope+')':'')+'\n'+JSON.stringify(s.inputs,null,2)));
         }
         if(surf.commands.length){
           appendSurfaceDetail(previewBox,'Консольные команды ('+surf.commands.length+', без сокращений):',
@@ -879,7 +557,7 @@
         }
         if(surf.memoryRecords.length){
           appendSurfaceDetail(previewBox,'Запись в память знаний ('+surf.memoryRecords.length+'):',
-            surf.memoryRecords.map(m=>'['+m.stepId+'] '+m.kind+' · state='+m.state+(m.verifiedBy?' (verified_by: '+m.verifiedBy+')':'')));
+            surf.memoryRecords.map(m=>'['+m.stepId+'] '+m.kind+' · state='+m.state+(m.verifiedBy?' (verified_by: '+m.verifiedBy+')':'')+'\n'+[m.entryId,m.title,m.summary].filter(Boolean).join('\n')));
         }
         if(surf.memoryReads.length){
           appendSurfaceDetail(previewBox,'Чтение памяти ('+surf.memoryReads.length+'):',
@@ -1095,25 +773,28 @@
       announce('Добавлен кубик «'+(targetDef.title||item.id)+'»');
       renderScenarios();
     };
-    const insertUnpacked=item=>{
-      const targetDef=item.definition||{};
-      pushScenarioUndo(ed);
-      const tempId=uniqueStepId(def.steps,item.id.replace(/[^a-zA-Z0-9]+/g,'_'));
+    const insertUnpacked=async item=>{
+      const target=item.definition||{};
+      const draft=JSON.parse(JSON.stringify(def));
+      const id=uniqueStepId(draft.steps,item.id.replace(/[^a-zA-Z0-9]+/g,'_'));
       const params={scenario:item.id};
-      def.steps.push({id:tempId,type:'scenario',title:targetDef.title||item.id,needs:anchorId?[anchorId]:[],params});
-      const posMap=ensureDraftPositions(def);
-      const anchorPos=anchorId&&posMap[anchorId]?posMap[anchorId]:{x:SCN_PAD,y:SCN_PAD};
-      posMap[tempId]={x:anchorPos.x+(anchorId?SCN_NODE_W+SCN_COL_GAP:0),y:anchorPos.y};
-      const res=scenarioUnpackBlockStep(def,tempId,targetDef);
-      ed.draft=res.draft;
-      ensureDraftPositions(ed.draft);
-      scenariosState.selectedStepId=res.insertedIds[0]||scenariosState.selectedStepId;
-      scenariosState.lintResult=null;
-      markScenarioDirty(ed);
-      dialog.close();
-      announce('Развёрнуто '+plural(res.insertedIds.length,['шаг','шага','шагов'])+' из «'+(targetDef.title||item.id)+'»');
-      renderScenarios();
+      draft.steps.push({id,type:'scenario',title:target.title||item.id,needs:anchorId?[anchorId]:[],params});
+      const positions=ensureDraftPositions(draft);
+      const anchor=positions[anchorId]||{x:SCN_PAD,y:SCN_PAD};
+      positions[id]={x:anchor.x+(anchorId?SCN_NODE_W+SCN_COL_GAP:0),y:anchor.y};
+      try{
+        const inserted=await unpackEditorBlock(ed,draft,id,target,()=>dialog.open);
+        if(!inserted.length)return;
+        dialog.close();
+        announce('Развёрнуто '+plural(inserted.length,['шаг','шага','шагов'])+' из «'+(target.title||item.id)+'»');
+        renderScenarios();
+      }catch(err){
+        problem.textContent=err.message;
+      }
     };
+    const problem=make('div','tools-error');
+    problem.setAttribute('role','alert');
+    body.append(problem);
 
     const renderList=()=>{
       listWrap.replaceChildren();
@@ -1451,16 +1132,11 @@
     previewCard.append(pSteps);
 
     const pActs=make('div','rule-actions');
-    pActs.append(toolButton('Развернуть в шаги на холсте',()=>{
+    pActs.append(toolButton('Развернуть в шаги на холсте',async ()=>{
       try{
-        pushScenarioUndo(ed);
-        const res=scenarioUnpackBlockStep(ed.draft,step.id,tDef);
-        ed.draft=res.draft;
-        ensureDraftPositions(ed.draft);
-        scenariosState.selectedStepId=res.insertedIds[0]||ed.draft.steps[0]?.id||'';
-        scenariosState.lintResult=null;
-        markScenarioDirty(ed);
-        announce('Кубик развёрнут в '+plural(res.insertedIds.length,['шаг','шага','шагов']));
+        const inserted=await unpackEditorBlock(ed,ed.draft,step.id,tDef,()=>true);
+        if(!inserted.length)return;
+        announce('Кубик развёрнут в '+plural(inserted.length,['шаг','шага','шагов']));
         renderScenarios();
       }catch(err){
         scenariosState.saveError=err.message;renderScenarios();

@@ -24,19 +24,19 @@
       return parts.join(' ');
     }
     if(opts&&typeof opts.newTaskTitle==='string'&&opts.newTaskTitle.trim()){
-      parts.push('--new-task',scenarioTaskShellQuote(opts.newTaskTitle.trim()));
+      parts.push('--new-task='+scenarioTaskShellQuote(opts.newTaskTitle.trim()));
       if(typeof opts.newTaskOutcome==='string'&&opts.newTaskOutcome.trim()){
-        parts.push('--outcome',scenarioTaskShellQuote(opts.newTaskOutcome.trim()));
+        parts.push('--outcome='+scenarioTaskShellQuote(opts.newTaskOutcome.trim()));
       }
       if(typeof opts.project==='string'&&opts.project.trim()){
-        parts.push('--project',scenarioTaskShellQuote(opts.project.trim()));
+        parts.push('--project='+scenarioTaskShellQuote(opts.project.trim()));
       }
       return parts.join(' ');
     }
     const taskId=String(opts?.taskId||'').trim();
-    parts.push('--task',scenarioTaskShellQuote(taskId));
+    parts.push('--task='+scenarioTaskShellQuote(taskId));
     if(typeof opts?.project==='string'&&opts.project.trim()){
-      parts.push('--project',scenarioTaskShellQuote(opts.project.trim()));
+      parts.push('--project='+scenarioTaskShellQuote(opts.project.trim()));
     }
     return parts.join(' ');
   }
@@ -53,7 +53,7 @@
     return items.filter(task=>{
       if(!task||typeof task.id!=='string'||!task.id)return false;
       const projs=Array.isArray(task.project_ids)?task.project_ids:(task.project?[task.project]:[]);
-      if(proj&&projs.length&&!projs.includes(proj))return false;
+      if(proj&&!projs.includes(proj))return false;
       if(!words.length)return true;
       const hay=[task.id,task.title,task.summary,...projs,task.board_stage,task.work_state].map(v=>String(v||'').normalize('NFKC').toLowerCase()).join(' ');
       return words.every(w=>hay.includes(w));
@@ -752,7 +752,7 @@
       const ut=r.user_task||resolveKnownTask(r.user_task_id);
       const title=ut?.title||r.user_task_id;
       const stg=ut?.board_stage||ut?.work_state||ut?.tracker_state||'';
-      const proj=ut?.project||r.project_id||'';
+      const proj=ut?.project||'';
       info.append(
         make('span','tools-eyebrow','Задача Бэклога'),
         make('strong','',title)

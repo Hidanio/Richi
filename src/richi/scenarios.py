@@ -19,7 +19,7 @@ then built-in templates, so a fresh workspace can run or preview `review` right
 away and shadow it later with `scenario copy`.
 
 Every definition change is recorded in `scenario_events` on schema 8+ so the
-unified journal shows definition edits alongside run events; on pre-v7 stores
+unified journal shows definition edits alongside run events; on pre-v8 stores
 it falls back to `scenario-log:` metadata rows (latest 200), which
 `richi migrate` backfills into `scenario_events`.
 """
@@ -244,29 +244,27 @@ def scan(conn):
     return valid, invalid, unsupported
 
 
+def _resolution_order(project_id, scope):
+    if scope == "project" and not project_id:
+        raise ValueError("project scope requires a project ID")
+    if scope in ("project", "global", "builtin"):
+        return [(scope, project_id if scope == "project" else None)]
+    return ([("project", project_id)] if project_id else []) + [("global", None), ("builtin", None)]
+
+
 def resolve(conn, scenario_id, project_id=None, *, scope=None, include_builtin=True):
     """Resolve one scenario by ID: project -> global -> built-in (or exact scope when requested)."""
     if not isinstance(scenario_id, str) or not scenario_format.SCENARIO_ID.fullmatch(scenario_id):
         raise ValueError(scenario_format.SCENARIO_ID_HELP)
-    candidates = []
-    if scope == "global":
-        candidates.append(storage_key("global", scenario_id))
-    elif scope == "project":
-        if not project_id:
-            raise ValueError("project scope requires a project ID")
-        candidates.append(storage_key("project", scenario_id, project_id))
-    elif scope == "builtin":
-        return builtin_templates().get(scenario_id)
-    else:
-        if project_id:
-            candidates.append(storage_key("project", scenario_id, project_id))
-        candidates.append(storage_key("global", scenario_id))
-    for key in candidates:
+    for candidate_scope, candidate_project in _resolution_order(project_id, scope):
+        if candidate_scope == "builtin":
+            if include_builtin or scope == "builtin":
+                return builtin_templates().get(scenario_id)
+            continue
+        key = storage_key(candidate_scope, scenario_id, candidate_project)
         row = conn.execute("SELECT CAST(value AS BLOB) FROM metadata WHERE 1=1 AND key = ?", (key,)).fetchone()
         if row is not None:
             return _decode(key, row[0])
-    if scope is None and include_builtin:
-        return builtin_templates().get(scenario_id)
     return None
 
 
@@ -1095,6 +1093,64 @@ def _source(value, api):
     return value.strip()
 
 
+def _binding_targets(variants, caller_project, scope):
+    """Return all child definitions a call can resolve to, including project shadows."""
+    if caller_project:
+        order = _resolution_order(caller_project, scope)
+        for key in order:
+            if key in variants:
+                return {key: variants[key]}
+        return {}
+    # Global and built-in callers may be launched in any project.
+    targets = {key: value for key, value in variants.items()
+               if key[0] == "project" and scope in (None, "project")}
+    if scope != "project":
+        for key in _resolution_order(None, scope):
+            if key in variants:
+                targets[key] = variants[key]
+                break
+    return targets
+
+
+def _validate_block_change(conn, api, scope, project_id, scenario_id, definition):
+    """Check outgoing contracts and newly visible secret bindings before committing a change."""
+    stored, _, _ = scan(conn)
+    catalog = {}
+    for rec in [*builtin_templates().values(), *stored]:
+        catalog.setdefault(rec["id"], {})[(rec["scope"], rec["project_id"])] = rec["definition"]
+
+    location = (scope, project_id)
+    variants = catalog.setdefault(scenario_id, {})
+    before = variants.copy()
+    if definition is None:
+        variants.pop(location, None)
+    else:
+        variants[location] = definition
+
+    for caller_id, callers in catalog.items():
+        for caller_location, caller in callers.items():
+            outgoing = caller_id == scenario_id and caller_location == location
+            for step in caller["steps"]:
+                if step["type"] != "scenario":
+                    continue
+                params = step["params"]
+                target_id = params["scenario"]
+                if not outgoing and target_id != scenario_id:
+                    continue
+                visibility = caller_location[1], params.get("scope")
+                previous = {} if outgoing else _binding_targets(before, *visibility)
+                targets = _binding_targets(catalog.get(target_id, {}), *visibility)
+                for key, target in targets.items():
+                    if previous.get(key) is target:
+                        continue
+                    try:
+                        scenario_compose._bind_subscenario_inputs(
+                            step, target, caller.get("inputs", {}), secrets_only=not outgoing,
+                        )
+                    except (scenario_format.FormatError, templating.TemplateError) as exc:
+                        raise _failure(api, f"Scenario '{caller_id}': {exc}", "invalid_scenario") from exc
+
+
 def change(conn, request, api, *, checked_project=None, author=None):
     """Apply an add, update or remove change object atomically inside the caller's transaction."""
     if not isinstance(request, dict):
@@ -1138,6 +1194,7 @@ def change(conn, request, api, *, checked_project=None, author=None):
         existing = conn.execute("SELECT 1 FROM metadata WHERE 1=1 AND key = ?", (key,)).fetchone()
         if existing is not None:
             raise _failure(api, "Scenario %s already exists in %s scope" % (scenario_id, scope), "conflict")
+        _validate_block_change(conn, api, scope, project_id, scenario_id, definition)
         at = _change_time(conn, api)
         record = {
             "id": scenario_id,
@@ -1188,6 +1245,7 @@ def change(conn, request, api, *, checked_project=None, author=None):
         new_source = current["source"] if "source" not in request else _source(request.get("source"), api)
         if definition == current["definition"] and new_source == current["source"]:
             return {"status": "unchanged", "scenario": current}
+        _validate_block_change(conn, api, scope, project_id, scenario_id, definition)
         at = _change_time(conn, api, previous=current["updated_at"])
         updated = {
             "id": scenario_id,
@@ -1226,6 +1284,7 @@ def change(conn, request, api, *, checked_project=None, author=None):
         before = _decode(key, row[0])
     except ValueError:
         before = None
+    _validate_block_change(conn, api, scope, project_id, scenario_id, None)
     at = _change_time(conn, api, previous=stored_version if _valid_version(stored_version) else None)
     conn.execute("DELETE FROM metadata WHERE 1=1 AND key = ?", (key,))
     _record_log(conn, at, "removed", scope, project_id, scenario_id, before, None, author)

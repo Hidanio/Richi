@@ -197,6 +197,40 @@ class MapNotificationTests(unittest.TestCase):
         self.assertEqual((result["status"], result["from_version"], result["schema_version"]), ("migrated", 7, memory.SCHEMA))
         self.assertEqual(self.snapshot()["active"], [])
 
+    def test_schema_eight_probe_and_backup_validate_the_same_columns_with_trust_disabled(self):
+        from richi import artifact_backup, artifact_workspace
+        from richi.errors import ArtifactError
+
+        self.cli("migrate")
+        with closing(memory.connect(self.db)) as conn:
+            store = artifact_workspace.metadata(conn, "artifact_store_uuid")
+            original = graph.require_artifact_views
+
+            def check_trust(connection, api):
+                self.assertEqual(connection.execute("PRAGMA trusted_schema").fetchone()[0], 0)
+                return original(connection, api)
+
+            with patch.object(graph, "require_artifact_views", side_effect=check_trust) as check_views:
+                conn.execute("PRAGMA trusted_schema=ON")
+                artifact_backup.validate_db(conn, store, memory)
+                self.assertEqual(conn.execute("PRAGMA trusted_schema").fetchone()[0], 1)
+                self.assertTrue(self.snapshot()["storage"]["can_publish"])
+                self.assertGreaterEqual(check_views.call_count, 2)
+                conn.execute("ALTER TABLE scenario_runs RENAME COLUMN origin_unowned TO missing_origin")
+                with self.assertRaises(ArtifactError):
+                    artifact_backup.validate_db(conn, store, memory)
+                self.assertEqual(conn.execute("PRAGMA trusted_schema").fetchone()[0], 1)
+        self.assertEqual(self.snapshot()["storage"]["code"], "invalid_schema")
+
+    def test_tracker_refuses_a_direct_write_before_opening_the_store(self):
+        from richi import project_page
+
+        with patch.object(memory, "connect_workspace") as connect:
+            response = project_page.handle_tracker_http(self.db, [], "default", self.settings,
+                                                        body={"action": "add"}, require_edit_key=lambda: False)
+        self.assertIsNone(response)
+        connect.assert_not_called()
+
     def test_incomplete_early_schema_seven_reports_a_storage_error(self):
         self.use_schema_seven_draft()
         with closing(memory.connect(self.db)) as conn:

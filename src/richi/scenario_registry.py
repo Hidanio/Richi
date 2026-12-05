@@ -157,7 +157,7 @@ STEP_BLOCK_CATALOG = (
     },
     {
         "type": "compare", "category": "analytics", "role": "richi",
-        "label": "Compare baseline", "requires_capability": "process_memory", "authorable_without_tables": False,
+        "label": "Compare baseline", "requires_capability": "process_memory", "authorable_without_tables": True,
         "description": "Compare numeric/list metrics of an ancestor step against a pinned baseline or latest done run.",
         "exposes": ["summary", "status", "data"],
     },
@@ -255,5 +255,7 @@ def platform_catalog(conn):
         "step_blocks": blocks,
         "checks": checks,
         "domain_views": views,
+        "report_artifacts": {"references": ["canonical URI", "ra:<token>"],
+                             "items": ["reference", {"uri": "reference", "kind": "optional", "title": "optional"}]},
         "artifact_uri_contract": "richi://artifact/<store_uuid>/<id>/versions/<version_uid>[/<path>]",
     }

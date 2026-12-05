@@ -130,6 +130,21 @@ class ScenarioCliTests(unittest.TestCase):
         journal = self.cli("scenario", "log", "--run", run_id, "--entries", "50")
         self.assertTrue(len(journal["entries"]) >= 8)
 
+    def test_log_management_preserves_active_runs_and_scopes_clear(self):
+        self.cli("scenario", "copy", "review", "--global", "--id", "first")
+        self.cli("scenario", "copy", "review", "--global", "--id", "second")
+        self.assertEqual(self.cli("scenario", "log", "--ttl-hours", "0")["ttl_hours"], 0)
+        self.assertEqual(self.cli("scenario", "log", "--clear", "--id", "first",
+                                  "--older-than-hours", "2")["deleted"], 0)
+        self.assertEqual(self.cli("scenario", "log", "--clear", "--id", "first")["deleted"], 1)
+        self.assertTrue(self.cli("scenario", "log", "--id", "second")["entries"])
+        run_id = self.cli("--project-path", str(self.repo), "scenario", "run", "second",
+                          "--input", "branch=HEAD")["run_id"]
+        self.assertEqual(self.cli("scenario", "log", "--clear", "--run", run_id, ok=False)["code"], "conflict")
+        self.assertTrue(self.cli("scenario", "log", "--run", run_id)["entries"])
+        for args in (["--ttl-hours", "0", "--run", "unknown"], ["--older-than-hours", "5"]):
+            self.assertEqual(self.cli("scenario", "log", *args, ok=False)["code"], "usage_error")
+
     def test_apply_and_control_commands_via_cli(self):
         definition = {
             "format": "richi-scenario", "format_version": 1, "id": "mini", "title": "Mini",

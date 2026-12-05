@@ -146,6 +146,8 @@ def handle_tracker_http(database, store, workspace, settings, *, query=None, bod
         if editing is None:
             return None
     else:
+        if not require_edit_key():
+            return None
         if not isinstance(body, dict) or not isinstance(body.get("action"), str):
             return 400, {"error": "Expected a tracker command", "code": "invalid_request"}
         params = dict(body)

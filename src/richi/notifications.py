@@ -70,6 +70,7 @@ def _probe(settings, api):
         return _storage(api.SCHEMA, "uninitialized"), None
     workspace.check_pending(settings)
     with closing(api.connect(settings.database, readonly=True, timeout=1)) as conn:
+        conn.execute("PRAGMA trusted_schema=OFF")
         with api.transaction(conn, write=False):
             version = conn.execute("PRAGMA user_version").fetchone()[0]
             workspace.check_registered_database(settings.database, conn)

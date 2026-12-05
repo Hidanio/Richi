@@ -9,6 +9,7 @@ import io
 import json
 import os
 from pathlib import Path
+import shlex
 import shutil
 import sqlite3
 import subprocess
@@ -17,7 +18,7 @@ import unittest
 from unittest.mock import patch
 
 from cli_environment import cli_environment
-from richi import memory, scenario_registry
+from richi import memory, project_page, rules, scenario_registry, scenario_runs, scenario_tasks
 
 
 def _git(cwd: Path, *args: str) -> str:
@@ -105,7 +106,7 @@ class Package2AcceptanceTests(unittest.TestCase):
             self.assertFalse(unmig_blocks["instruction"]["available"])
             self.assertTrue(unmig_blocks["instruction"]["authorable"])
             self.assertEqual(unmig_blocks["instruction"]["status"], "requires_migration")
-            self.assertFalse(unmig_blocks["compare"]["authorable"])
+            self.assertTrue(unmig_blocks["compare"]["authorable"])
             self.assertEqual(unmig_blocks["artifact.fetch"]["status"], "planned")
 
         repo_b = self.root / "repo-b"
@@ -134,11 +135,10 @@ class Package2AcceptanceTests(unittest.TestCase):
         # Publish real artifact linked to run's task_id in project svc, and a second artifact in foreign project `other`
         f1 = self.root / "audit.md"
         f1.write_text("# Audit\nPass\n", encoding="utf-8")
-        art_svc = self.cli(
-            "artifact", "put", str(f1), "--base", "0", "--id", "audit-doc",
-            "--title", "Audit", "--type", "report", "--request-id", "req-svc-1",
-            "--project", "svc", "--task", task_id, chat=None,
-        )
+        command = shlex.split(claimed["step"]["artifact_put_hint"])
+        self.assertEqual(command[0], "richi")
+        replacements = {"PATH": str(f1), "ARTIFACT_ID": "audit-doc", "TITLE": "Audit", "REQ_ID": "req-svc-1"}
+        art_svc = self.cli(*(replacements.get(arg, arg) for arg in command[1:]), chat=None)
         ver_uri = art_svc["version_uri"]
         file_uri = art_svc["files"][0]["uri"]
 
@@ -148,6 +148,20 @@ class Package2AcceptanceTests(unittest.TestCase):
             "--project", "other", chat=None,
         )
         other_uri = art_other["version_uri"]
+        other_short = self.cli("artifact", "shorten", other_uri, chat=None)["short_uri"]
+        svc_short = self.cli("artifact", "shorten", ver_uri, chat=None)["short_uri"]
+        with closing(memory.connect(self.db)) as conn, memory.transaction(conn):
+            for bad_ref in (other_short, {"uri": other_short}):
+                report = {"status": "done", "summary": "Mixed scope", "artifacts": [svc_short, bad_ref]}
+                rejected = scenario_runs.report_step(conn, memory, self.db, r_proj, "produce", report,
+                                                     author=rules.Author("claude:pkg2-chat", "claude"))
+                self.assertEqual(rejected["status"], "rejected")
+                reasons = " ".join(rejected["reasons"])
+                self.assertIn("not_found", reasons)
+                self.assertNotIn("other-doc", reasons)
+                self.assertEqual(report["artifacts"], [svc_short, bad_ref])
+                self.assertIsNone(conn.execute("SELECT result_json FROM scenario_steps WHERE run_id=? AND step_key='produce'",
+                                               (r_proj,)).fetchone()[0])
 
         # Reject legacy @ syntax, wrong workspace UUID, missing file inside version, and foreign project artifact
         for bad_uri, substr in (
@@ -203,6 +217,43 @@ class Package2AcceptanceTests(unittest.TestCase):
         cl_glob = self.cli("scenario", "next", r_glob, "--claim")
         self.assertNotIn("artifact_task_id", cl_glob["step"])
         self.assertNotIn("artifact_put_hint", cl_glob["step"])
+
+        # A task card follows the current run link; each project sees its own reported artifacts.
+        self.cli("entry", "put", "--json", "-", stdin_text=json.dumps([
+            {"id": task, "kind": "task", "title": task, "summary": task, "project_ids": ["other", "svc"]}
+            for task in ("task:first", "task:second")
+        ]))
+        self.cli("scenario", "link-task", r_glob, "--task", "task:first")
+        self.cli("scenario", "report", r_glob, "produce", "--json", "-", stdin_text=json.dumps({
+            "status": "done", "summary": "Recorded", "artifacts": [file_uri, {"uri": file_uri}, unlinked_uri],
+        }))
+        with closing(memory.connect(self.db)) as conn:
+            for project, expected in (("svc", [file_uri]), ("other", [unlinked_uri]), (None, [file_uri, unlinked_uri])):
+                [run] = scenario_tasks.runs_for_task(conn, "task:first", project_id=project)["runs"]
+                self.assertEqual([(a["step_key"], a["uri"]) for a in run["reported_artifacts"]],
+                                 [("produce", uri) for uri in expected])
+                self.assertFalse(run["reported_artifacts_truncated"])
+            facts = list(map(tuple, conn.execute("SELECT * FROM artifact_tasks ORDER BY rowid")))
+            with patch.object(scenario_tasks, "PREVIEW_ARTIFACTS_LIMIT", 1):
+                status, card = project_page.handle_tracker_http(
+                    self.db, None, "sandbox", None, card=True, query="ref=entry:task:first", edit_key=lambda: False)
+                self.assertEqual(status, 200, card)
+                [preview] = card["scenario_runs"]
+                self.assertEqual(len(preview["reported_artifacts"]), 1)
+                self.assertTrue(preview["reported_artifacts_truncated"])
+                ref = preview["reported_artifacts"][0]["entity_id"]
+                status, artifact_card = project_page.handle_tracker_http(
+                    self.db, None, "sandbox", None, card=True, query="ref=entity:" + ref + "&project=svc",
+                    edit_key=lambda: False)
+                self.assertEqual(status, 200, artifact_card)
+                self.assertEqual(artifact_card["card"]["native_id"], ref)
+            self.cli("scenario", "link-task", r_glob, "--task", "task:second")
+            self.assertEqual(scenario_tasks.runs_for_task(conn, "task:first")["runs"], [])
+            [run] = scenario_tasks.runs_for_task(conn, "task:second", project_id="svc")["runs"]
+            self.assertEqual(run["reported_artifacts"], [{"step_key": "produce", "entity_id": "artifact:audit-doc", "uri": file_uri}])
+            self.cli("scenario", "link-task", r_glob, "--clear")
+            self.assertEqual(scenario_tasks.runs_for_task(conn, "task:second")["runs"], [])
+            self.assertEqual(list(map(tuple, conn.execute("SELECT * FROM artifact_tasks ORDER BY rowid"))), facts)
 
         r_fork = self.cli("--project-path", str(self.repo), "scenario", "fork", r_proj, "--from", "produce")["run_id"]
         cl_fork = self.cli("--project-path", str(self.repo), "scenario", "next", r_fork, "--claim")

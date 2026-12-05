@@ -231,6 +231,8 @@ const words={
   scnDoneShort:['готово','done'],scnErrShort:['ош./блок','failed/blocked'],scnFindingsOpen:['Находки: откр.','Findings: open'],
   scnFindingsClean:['Находки разобраны','Findings triaged'],scnShowingLatest:['Показаны последние','Showing latest'],
   scnOf:['из','of'],scnMoreSteps:['ещё шагов','more steps'],
+  scnReportedArtifacts:['Артефакты из отчётов шагов','Artifacts in step reports'],
+  scnMoreArtifacts:['Все ссылки доступны в окне запуска','Open the run to see all references'],
   scn_running:['Выполняется','Running'],scn_waiting:['Ждёт ответа','Waiting'],scn_paused:['На паузе','Paused'],
   scn_done:['Завершён','Done'],scn_failed:['Ошибка','Failed'],scn_cancelled:['Отменён','Cancelled'],
   scn_blocked:['Заблокирован','Blocked']
@@ -690,6 +692,17 @@ function renderTaskScenarioRuns(taskId,taskProject,runs,totalRuns,detailMode=fal
         strip.append(node('small','+'+(Math.max(rTot,steps.length)-maxChips)+' '+t('scnMoreSteps')));
       }
       rc.append(strip);
+    }
+    if(detailMode&&r.reported_artifacts?.length){
+      const artifacts=node('div');
+      artifacts.append(node('strong',t('scnReportedArtifacts')));
+      for(const item of r.reported_artifacts){
+        const row=node('div');
+        row.append(node('code',item.step_key+' · '),cardLink('entity:'+item.entity_id,item.uri));
+        artifacts.append(row);
+      }
+      if(r.reported_artifacts_truncated)artifacts.append(node('small',t('scnMoreArtifacts')));
+      rc.append(artifacts);
     }
     const meta=node('div',undefined,'task-run-meta');
     meta.append(node('code',r.run_id),node('span',rDone+'/'+rTot+' '+t('scnStepsCount')));

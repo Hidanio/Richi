@@ -4,16 +4,13 @@ Technical `task:scenario-<run_id>` entries remain in `entries` for artifact task
 graph provenance and hypothesis recall, while `tracker.list_items` excludes `scenario-run`
 technical records so human/agent backlogs stay clean and show attached runs inside real tasks.
 """
-import hashlib
 import json
 import re
-import subprocess
-from urllib.parse import parse_qs
 import uuid
 
-from richi_launcher.runtime import lease_fds, runtime_command
-from . import rules, scenario_findings, scenario_format, scenario_registry, scenario_steps, scenarios
+from . import rules, scenario_registry, scenario_steps
 from .scenario_findings import _extract_run_findings, parse_feedback_json
+from .errors import ArtifactError
 from .scenario_steps import (
     _check_run_project,
     _failure,
@@ -28,11 +25,11 @@ from .scenario_steps import (
     require_scenario_schema,
 )
 
-MAX_LINK_TASK_BYTES = 16 * 1024
 MAX_TASK_TITLE = 2000
 MAX_TASK_OUTCOME = 8000
 PER_TASK_RUNS_LIMIT = 10
 PREVIEW_STEPS_LIMIT = 14
+PREVIEW_ARTIFACTS_LIMIT = 5
 
 
 def is_scenario_run_tags(raw_tags):
@@ -132,7 +129,7 @@ def _task_summary_dict(conn, task_id):
     }
 
 
-def validate_target_task(conn, api, task_id, *, project_id=None, strict_workspace_run=False, flag_name="--task"):
+def validate_target_task(conn, api, task_id, *, project_id=None, flag_name="--task"):
     """Validate that `task_id` is an existing real `task` entry compatible with `project_id`."""
     if not isinstance(task_id, str) or not task_id.strip():
         raise _failure(api, "%s requires a non-empty task entry ID" % flag_name, "invalid_input")
@@ -159,18 +156,10 @@ def validate_target_task(conn, api, task_id, *, project_id=None, strict_workspac
             (clean_id,),
         )
     ]
-    if project_id is not None:
-        if task_projs and project_id not in task_projs:
-            raise _failure(
-                api,
-                "Task %s belongs to project(s) %s, not %s" % (clean_id, ", ".join(task_projs), project_id),
-                "project_mismatch",
-            )
-    elif strict_workspace_run and task_projs:
+    if project_id is not None and project_id not in task_projs:
         raise _failure(
             api,
-            "Workspace-wide scenario run cannot link project-scoped %s %s (%s)"
-            % (flag_name, clean_id, ", ".join(task_projs)),
+            "Task %s is outside project %s" % (clean_id, project_id),
             "project_mismatch",
         )
     return _task_summary_dict(conn, clean_id)
@@ -203,55 +192,11 @@ def _create_or_replay_backlog_task(conn, api, project_id, title, outcome=None, *
 
     req_id = _clean_identifier(api, request_id, "request_id") if request_id is not None else ("scn-add-" + uuid.uuid4().hex)
     values = {"project": project, "request_id": req_id, "text": clean_title, "outcome": clean_outcome}
-    if run_id is not None:
-        values["run_id"] = run_id
-    digest = hashlib.sha256(api.dumps(["add", values]).encode("utf-8")).hexdigest()
-    saved = conn.execute(
-        "SELECT payload_hash, result_json FROM tracker_receipts WHERE request_id = ?",
-        (req_id,),
-    ).fetchone()
-    if saved is not None:
-        if saved["payload_hash"] != digest:
-            raise _failure(api, "Tracker request_id already used for different arguments: " + req_id, "conflict")
-        prev = json.loads(saved["result_json"])
-        prev_tid = prev["task_id"]
-        if _task_summary_dict(conn, prev_tid) is None:
-            raise api.NotFoundError("Task from prior request_id no longer exists: " + prev_tid)
-        return prev_tid, False
-
-    entry_id = "task:" + uuid.uuid4().hex
-    api.entry_put(
-        conn,
-        {
-            "id": entry_id,
-            "kind": "task",
-            "title": clean_title,
-            "summary": clean_outcome,
-            "project_ids": [project],
-            "knowledge_state": "hypothesis",
-            "expected_updated_at": None,
-            "sources": [],
-        },
-    )
-    conn.execute(
-        "INSERT INTO tracker_items(project_id, entry_id, role, state, source_ref) VALUES (?, ?, 'task', 'backlog', NULL)",
-        (project, entry_id),
-    )
-    recorded_at = api.now()
-    receipt = {
-        "id": entry_id,
-        "task_id": entry_id,
-        "status": "added",
-        "action": "add",
-        "project": project,
-        "recorded_at": recorded_at,
-    }
-    conn.execute(
-        "INSERT INTO tracker_receipts(request_id, project_id, todo_id, task_id, recorded_at, changed, payload_hash, result_json) "
-        "VALUES (?, ?, NULL, ?, ?, 1, ?, ?)",
-        (req_id, project, entry_id, recorded_at, digest, api.dumps(receipt)),
-    )
-    return entry_id, True
+    result, replayed = api.add_backlog_task(conn, values, run_id=run_id)
+    entry_id = result["task_id"]
+    if replayed and _task_summary_dict(conn, entry_id) is None:
+        raise api.NotFoundError("Task from prior request_id no longer exists: " + entry_id)
+    return entry_id, not replayed
 
 
 def create_backlog_task(conn, api, project_id, title, outcome=None, *, request_id=None):
@@ -444,7 +389,6 @@ def link_run_task(
             api,
             task_id,
             project_id=effective_project,
-            strict_workspace_run=False,
             flag_name="--task",
         )
         resolved_task_id = task_info["id"]
@@ -587,7 +531,38 @@ def _summarize_run_findings(defn, run_row, step_rows):
     return {"total": len(findings), "open": open_count, "high": high_open}
 
 
-def runs_for_tasks(conn, task_ids, *, project_id=None, per_task_limit=PER_TASK_RUNS_LIMIT):
+def _reported_artifacts(conn, step_rows, project_id):
+    """Show exact references from reported steps in this run, within the card's project."""
+    preview = []
+    seen = set()
+    visibility = {}
+    for step in step_rows:
+        if not step["result_json"] or step["executor_role"] == "richi":
+            continue
+        result = json.loads(step["result_json"])
+        for item in result.get("artifacts") or ():
+            uri = item.get("uri") if isinstance(item, dict) else item
+            try:
+                entity_id, _, _ = scenario_steps._parse_artifact_uri_syntax(uri)
+            except ArtifactError:
+                continue
+            if uri in seen:
+                continue
+            if project_id is not None:
+                if entity_id not in visibility:
+                    visibility[entity_id] = conn.execute(
+                        "SELECT 1 FROM artifact_projects WHERE entity_id=? AND project_id=?", (entity_id, project_id)
+                    ).fetchone() is not None
+                if not visibility[entity_id]:
+                    continue
+            if len(preview) == PREVIEW_ARTIFACTS_LIMIT:
+                return {"reported_artifacts": preview, "reported_artifacts_truncated": True}
+            seen.add(uri)
+            preview.append({"uri": uri, "entity_id": entity_id, "step_key": step["step_key"]})
+    return {"reported_artifacts": preview, "reported_artifacts_truncated": False}
+
+
+def runs_for_tasks(conn, task_ids, *, project_id=None, per_task_limit=PER_TASK_RUNS_LIMIT, include_artifacts=False):
     """Batch-load compact scenario run summaries grouped by `user_task_id` (excludes `eval` runs)."""
     clean_ids = sorted({tid for tid in task_ids if isinstance(tid, str) and tid})
     if not clean_ids or not scenario_registry.has_scenario_tables(conn):
@@ -711,6 +686,7 @@ def runs_for_tasks(conn, task_ids, *, project_id=None, per_task_limit=PER_TASK_R
                     "steps_preview": steps_preview,
                     "steps_truncated": len(srows) > len(steps_preview),
                     "findings": _summarize_run_findings(defn, r, srows),
+                    **(_reported_artifacts(conn, srows, project_id) if include_artifacts else {}),
                 }
             )
         result[utid] = {"total": totals_by_task.get(utid, len(formatted)), "runs": formatted}
@@ -719,7 +695,7 @@ def runs_for_tasks(conn, task_ids, *, project_id=None, per_task_limit=PER_TASK_R
 
 def runs_for_task(conn, task_id, *, project_id=None, limit=PER_TASK_RUNS_LIMIT):
     """Return `{"total": N, "runs": [...]}` for a single task entry."""
-    bundle = runs_for_tasks(conn, [task_id], project_id=project_id, per_task_limit=limit)
+    bundle = runs_for_tasks(conn, [task_id], project_id=project_id, per_task_limit=limit, include_artifacts=True)
     return bundle.get(task_id, {"total": 0, "runs": []})
 
 
@@ -800,120 +776,3 @@ def annotate_tracker_tasks(conn, items, project=None):
         else:
             item["scenario_runs"] = []
             item["scenario_runs_total"] = 0
-
-
-def map_scenarios_change(body, rules_source="richi map"):
-    """The change object `scenario apply` receives from the map UI (sanitized provenance on add/update, UTF-8 JSON)."""
-    if isinstance(body, dict):
-        client_source = body.get("source")
-        body = {key: value for key, value in body.items() if key != "source"}
-        if body.get("action") in ("add", "update"):
-            body["source"] = rules_source + ":import" if client_source == "map-import" else rules_source
-    return json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-
-
-def parse_scenario_run_query(query):
-    """Validate `/api/scenarios/run?id=...` query string; return `(err_tuple, None)` or `(None, run_id)`."""
-    try:
-        if len(query) > 256:
-            return (414, {"error": "Query exceeds the size limit"}), None
-        params = parse_qs(query, keep_blank_values=True, strict_parsing=True, max_num_fields=1) if query else {}
-    except ValueError:
-        return (400, {"error": "Invalid query"}), None
-    run_id = params.get("id", [None])[0]
-    if (set(params) != {"id"} or len(params["id"]) != 1 or not run_id
-            or len(run_id) > 120 or any(ord(c) < 32 or ord(c) == 127 for c in run_id)):
-        return (400, {"error": "Pass a valid run id"}), None
-    return None, run_id
-
-
-def parse_scenario_review_query(query):
-    """Validate `/api/scenarios/review[?project=...]` query string; return `(err_tuple, None)` or `(None, project_filter)`."""
-    if not query:
-        return None, None
-    try:
-        if len(query) > 256:
-            return (414, {"error": "Query exceeds the size limit"}), None
-        params = parse_qs(query, keep_blank_values=True, strict_parsing=True, max_num_fields=1)
-    except ValueError:
-        return (400, {"error": "Invalid query"}), None
-    if set(params) != {"project"} or len(params["project"]) != 1:
-        return (400, {"error": "Pass at most one project filter"}), None
-    project_filter = params["project"][0] or None
-    if project_filter and (len(project_filter) > 120 or any(ord(c) < 32 or ord(c) == 127 for c in project_filter)):
-        return (400, {"error": "Invalid project filter"}), None
-    return None, project_filter
-
-
-def prepare_scenario_post(body, *, feedback_request, rules_source="richi map", feedback_limit=64 * 1024):
-    """Encode a `/api/scenarios*` POST body; return `(mode, change_bytes, None)` or `(None, None, (status, err))`."""
-    link_task_request = (
-        not feedback_request
-        and isinstance(body, dict)
-        and body.get("action") in ("link_task", "clear_log", "set_log_ttl")
-    )
-    if feedback_request or link_task_request:
-        max_change = feedback_limit if feedback_request else MAX_LINK_TASK_BYTES
-        try:
-            change = json.dumps(body, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8")
-        except (TypeError, ValueError, UnicodeEncodeError):
-            return None, None, (400, {"error": "Invalid request payload", "code": "invalid_request"})
-        if len(change) > max_change:
-            return None, None, (413, {"error": "The scenario change is too large", "code": "limit"})
-        return ("feedback" if feedback_request else "link_task"), change, None
-    try:
-        change = map_scenarios_change(body, rules_source=rules_source)
-    except UnicodeEncodeError:
-        return None, None, (400, {"error": "The scenario change contains invalid UTF-8 characters", "code": "invalid_request"})
-    if len(change) > scenarios.MAX_CHANGE:
-        return None, None, (413, {"error": "The scenario change is too large", "code": "limit"})
-    return "apply", change, None
-
-
-def run_map_scenarios_request(database, mode, runtime, config_file=None, workspace=None, config_required=False,
-                              *, run_id=None, project_id=None, stdin=None, environment=None, config_args=(),
-                              read_worker_output=None, limit_exc_type=ValueError, change_error_status=None,
-                              list_limit=8 * 1024 * 1024, worker_limit=1024 * 1024, timeout=20):
-    """Run a scenario list/run-detail/review/feedback/link_task/apply worker subprocess for the map."""
-    if mode == "list":
-        arguments, action, maximum = ["_scenarios_list", str(database), workspace or ""], "serve", list_limit
-    elif mode == "run":
-        arguments, action, maximum = ["_scenario_run", str(database), run_id], "serve", list_limit
-    elif mode == "review":
-        arguments, action, maximum = ["_scenario_review", str(database), project_id or ""], "serve", list_limit
-    elif mode == "feedback":
-        arguments, action, maximum = ["_scenario_feedback", str(database)], "serve", worker_limit
-    elif mode == "link_task":
-        arguments, action, maximum = ["_scenario_link_task", str(database)], "serve", worker_limit
-    else:
-        arguments = ["--compact-json", *config_args, "--db", str(database), "scenario", "apply", "--json", "-"]
-        action, maximum = "cli", worker_limit
-    try:
-        process = subprocess.Popen(
-            runtime_command(runtime, arguments, action=action),
-            stdin=subprocess.PIPE if stdin is not None else subprocess.DEVNULL,
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            pass_fds=lease_fds(), env=environment)
-        status, output, error = read_worker_output(
-            process, label="Scenarios command", timeout=timeout, maximum=maximum, request=stdin)
-    except (TimeoutError, subprocess.TimeoutExpired):
-        return 503, {"error": "The scenarios command timed out", "code": "timeout"}
-    except limit_exc_type as exc:
-        return 503, {"error": str(exc), "code": "output_limit"}
-    except (OSError, ValueError) as exc:
-        return 503, {"error": str(exc)[:1000], "code": "unavailable"}
-    try:
-        payload = json.loads((error if status else output).decode("utf-8"))
-    except (ValueError, UnicodeError):
-        payload = None
-    if not isinstance(payload, dict):
-        return 503, {"error": "The scenarios command failed; run richi check", "code": "unavailable"}
-    if status:
-        if payload.get("code") == "busy":
-            return 503, {"error": "The store is busy", "code": "busy"}
-        if payload.get("code") == "unavailable" or mode == "list":
-            return 503, {"error": "Scenarios could not be read; run richi check", "code": "unavailable"}
-        if "error" not in payload:
-            return 503, {"error": "The scenarios command failed; run richi check", "code": "unavailable"}
-        return (change_error_status or {}).get(payload.get("code"), 400), payload
-    return 200, payload

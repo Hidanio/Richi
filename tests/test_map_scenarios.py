@@ -282,6 +282,53 @@ class MapScenariosAPITests(unittest.TestCase):
         self.assertEqual(status, 200, removed)
         self.assertEqual(removed["status"], "removed")
 
+    def test_inline_preview_shares_runtime_template_and_condition_semantics(self):
+        target = sample_definition("child", "Child")
+        target["inputs"].update({
+            "paths": {"type": "multiselect", "options": ["one", "two"], "default": ["one", "two"]},
+            "word": {"type": "string"},
+        })
+        target["steps"][0]["params"]["query"] = '{{inputs.paths | join(";")}} {{inputs.paths[1]}} {{inputs.word | default("anon")}}'
+        target["steps"][0]["if"] = 'inputs.paths[1] == "two" and "inputs.word" == "inputs.word"'
+        target["steps"][1]["params"]["question"] = "OK {{inputs.branch}}?"
+        caller = sample_definition("parent", "Parent")
+        caller["inputs"] = {"branch": {"type": "secret", "required": True}}
+        caller["steps"] = [
+            {"id": "blk", "type": "scenario", "params": {"scenario": "child"}, "if": "true"},
+            {"id": "end", "type": "instruction", "params": {"text": "Continue"}},
+        ]
+        caller["layout"]["positions"]["blk"] = "unstructured layout metadata"
+        preview = {"draft": caller, "step": "blk", "target": target}
+        status, res = self.request("POST", "/api/scenarios/inline", preview)
+        self.assertEqual(status, 200, res)
+        draft = res["draft"]
+        first, gate, end = draft["steps"]
+        self.assertEqual(first["params"]["query"], "one;two two anon")
+        self.assertEqual(gate["params"]["question"], "OK {{inputs.blk_branch}}?")
+        self.assertEqual(draft["inputs"]["blk_branch"], target["inputs"]["branch"])
+        self.assertEqual(end["needs"], ["blk__approve"])
+        self.assertEqual(end["params"]["text"], "Continue")
+        self.assertEqual(draft["layout"]["positions"][first["id"]], {"x": 36, "y": 36})
+        from richi import templating
+        self.assertTrue(templating.evaluate(templating.parse_condition(first["if"]), {}))
+        self.assertIn('"inputs.word"', first["if"])
+
+        # Even with one terminal step, the block may return data from an earlier step.
+        caller["steps"][1]["params"]["text"] = "{{steps.blk.data.path}}"
+        status, res = self.request("POST", "/api/scenarios/inline", preview)
+        self.assertEqual(status, 400, res)
+        self.assertIn("aggregated result", res["error"])
+        target["steps"][1]["needs"] = []
+        status, res = self.request("POST", "/api/scenarios/inline", preview)
+        self.assertEqual(status, 400, res)
+        self.assertIn("aggregated result", res["error"])
+        caller["steps"][1]["params"]["text"] = "Continue"
+        status, res = self.request("POST", "/api/scenarios/inline", preview)
+        self.assertEqual(status, 200, res)
+        self.assertEqual(res["draft"]["steps"][-1]["needs"], ["blk__recall", "blk__approve"])
+        status, _ = self.request("POST", "/api/scenarios/inline", preview, headers={"Origin": "http://example.test"})
+        self.assertEqual(status, 403)
+
     def test_runs_and_run_detail_endpoint(self):
         secret = self.redeem_secret()
         auth = {map_access.HEADER: secret}
@@ -555,7 +602,7 @@ assert.equal(unknownLint.ok, false);
 assert.equal(unknownLint.byStep.f1.severity, 'err');
 
 const ansCmd = scenarioAnswerCommand('run-1', 'd', 'approve', "looks $good", ['--workspace', 'w']);
-const ansCmdDash = scenarioAnswerCommand('run-1', 'd', '-reject', '', ['--workspace', 'w']);
+const ansCmdDash = scenarioAnswerCommand('run-1', 'd', '-reject', '--quiet', ['--workspace', 'w']);
 assert.ok(!ansCmd.includes('--value'));
 
 console.log(JSON.stringify({applyReq, applyCmd, runCmdProj, runCmdGlobal, ansCmd, ansCmdDash}));
@@ -585,7 +632,7 @@ const catV3 = {json.dumps(cat_v3)};
 const v4Types = scenarioAvailableStepTypes(catV4).map(t => t.id);
 const v3Types = scenarioAvailableStepTypes(catV3).map(t => t.id);
 assert.ok(v4Types.includes('compare'));
-assert.ok(!v3Types.includes('compare'));
+assert.ok(v3Types.includes('compare'));
 assert.ok(v3Types.includes('instruction'));
 const projChecks = scenarioProjectBoundChecks(catV4);
 assert.ok(projChecks.has('no_dirty_git'));
@@ -609,13 +656,46 @@ console.log(JSON.stringify({{ok: true}}));
             self.assertEqual(parsed.inputs, expected["input"])
         for cmd, exp_val, exp_comment in (
             (out["ansCmd"], "approve", "looks $good"),
-            (out["ansCmdDash"], "-reject", None),
+            (out["ansCmdDash"], "-reject", "--quiet"),
         ):
             words = shlex.split(cmd)
             self.assertEqual(words[0], "richi")
             parsed = parser.parse_args(words[1:])
             self.assertEqual(parsed.value, exp_val)
             self.assertEqual(parsed.comment, exp_comment)
+
+    def test_deferred_map_scripts_boot_in_document_order(self):
+        sources = re.findall(r'<script defer src="([^"]+)"></script>', MAP.read_text(encoding="utf-8"))
+        self.assertIn("/notification-panel.js", sources)
+        self.assertEqual(sources[-1], "/assets/boot.js")
+        paths = [serve.BASE / source.lstrip("/").replace("assets/", "map_assets/", 1) for source in sources]
+        result = subprocess.run([shutil.which("node"), str(Path(__file__).with_name("map_boot.cjs")),
+                                 *map(str, paths)], capture_output=True, text=True, timeout=15)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_renaming_inputs_and_steps_preserves_literals_filters_and_child_keys(self):
+        self.evaluate(r"""
+const draft={run_title:'{{inputs.old}}', inputs:{old:{type:'string'}}, steps:[
+  {id:'build',type:'instruction',title:'Build',needs:[],params:{text:'Task'}},
+  {id:'block',type:'scenario',title:'{{inputs.old}}',needs:['build'],
+    if:'steps["build"].status == "steps.build" and inputs.old != "inputs.old"',
+    params:{scenario:'child',inputs:{old:'Read {{ steps.build.data["x.y"][0] | default("steps.build") }} {{inputs.old}}'}}},
+]};
+scenarioRenameInput(draft,'old','new_name');
+scenarioRewriteStepRefs(draft.steps[1],'steps',new Map([['build','verify']]));
+assert.equal(draft.run_title,'{{inputs.new_name}}');
+assert.deepEqual(draft.steps[1].params.inputs,{old:'Read {{ steps.verify.data["x.y"][0] | default("steps.build") }} {{inputs.new_name}}'});
+assert.equal(draft.steps[1].if,'steps.verify.status == "steps.build" and inputs.new_name != "inputs.old"');
+const condition={id:'when',type:'condition',title:'When',needs:[],params:{expr:'steps.build.status == "done"'}};
+const bad=scenarioNormalizeDraft({id:'s',title:'S',inputs:{key:{type:'secret'}},steps:[draft.steps[0],condition]});
+bad.steps[1].if = 'inputs.key == "unexpected" and inputs.missing';
+const errors=scenarioLintDraft(bad).issues.map(i=>i.message).join(' ');
+assert.match(errors,/Секрет/); assert.match(errors,/missing/); assert.match(errors,/предком/);
+bad.steps[1].if='inputs.key != null and "inputs.missing" == "inputs.missing"';
+bad.steps[1].needs=['build'];
+assert.ok(scenarioLintDraft(bad).ok);
+console.log('{}');
+""")
 
     def test_token_parser_and_pipeline_linter(self):
         self.evaluate(r"""

@@ -40,7 +40,15 @@ scope, then workspace scope, then built-in templates, reporting
 `resolved_skills`, `missing_skills`, `referenced_scenarios` and
 `missing_scenarios`. `scenario plan` dry-runs inputs, nested `scenario` block
 expansion (up to depth 5 and 100 compiled steps), matrix expansion and skills
-without writing.
+without writing. When a saved caller and its target have incompatible input
+definitions, `scenario show` includes `binding_error` in the affected
+`referenced_scenarios` item.
+
+When saving a scenario, Richi checks the inputs of each block it can resolve.
+A caller can be saved before its target exists. Adding or changing the target,
+or removing a project override, fails if the newly visible definition would
+treat a saved literal as a secret. Bind the child input to
+`{{inputs.<parent_secret>}}` before making that change.
 
 `scenario apply --json FILE` (`-` for stdin) accepts one JSON object per action:
 
@@ -133,8 +141,9 @@ Rules inside the loop:
    positive `line` (`>= 1`, optional `end_line`), `severity`
    (`P0|P1|P2|nit`), `title` (3–300 chars) and `evidence` (10–4000 chars), up
    to 100 items (an empty `[]` passes when no bugs exist).
-4. Optional `artifacts` in `scenario report` must be canonical workspace artifact
-   URIs (`richi://artifact/<store_uuid>/<id>/versions/<version_uid>[/<path>]`).
+4. Optional `artifacts` in `scenario report` accepts a canonical workspace artifact URI or a short link
+   (`ra:<token>`). Each item can also be an object with `uri` and optional
+   `kind` and `title`. Canonical URIs have the form (`richi://artifact/<store_uuid>/<id>/versions/<version_uid>[/<path>]`).
    On `prod` and `fork` runs, each URI must resolve to a `closed` version visible
    in the run's project scope (`eval` runs verify canonical URI syntax and
    matching workspace `<store_uuid>`, skipping catalog lookup). On
@@ -161,6 +170,11 @@ Pass `--findings` to `scenario status` to include canonical finding IDs
 `prod` or `fork` run from a backlog task after start without bumping `revision`;
 synthetic `scenario-run` technical entries stay out of `tracker list` / `/tracker`
 backlog views while linked runs appear inside their canonical task cards.
+Open a task card to see up to five distinct artifact references per run.
+Each reference shows its reporting step and links to the artifact card.
+For every exact version or file URI, use `scenario runs --task TASK_ID`
+and then `scenario status RUN_ID`. Relinking moves this preview to the new task.
+The artifact catalog records production and use separately through `artifact put --task` and `artifact link --role used`.
 `scenario runs` returns each summary with `run_id` and `user_task_id` (filterable
 by `--task` or `--unlinked`); a `prod` run started from a terminal without
 a chat ID starts unowned, appears in `unclaimed_runs`
@@ -181,6 +195,8 @@ richi --compact-json scenario pause run-review-20261127-0001
 richi --compact-json scenario resume run-review-20261127-0001
 richi --compact-json scenario cancel run-review-20261127-0001
 richi --compact-json scenario log --run run-review-20261127-0001 --entries 50
+richi --compact-json scenario log --clear --id review --older-than-hours 48
+richi --compact-json scenario log --ttl-hours 72
 ```
 
 Skipping requires `--reason` and still satisfies downstream `needs` ordering
@@ -199,7 +215,7 @@ as `run_started`, `claimed`, `report_accepted`, `report_rejected`, `answered`,
 | `report` returns `status: "rejected"` | Fix the listed `reasons` and resubmit `scenario report` (step stays claimed; pass `--fail-on-reject` in shell pipelines to exit `1` with `code: "report_rejected"` after logging the rejection) |
 | `conflict` on `claim`, `report` or `--expected-revision` | Check lease owner and current `revision` via `scenario status`; wait for lease expiry or `scenario release` from owner chat |
 | `invalid_input` / `project_path_warning` at claim time | Steps with `no_dirty_git` (`unchanged`) require `--project-path` at `claim` / `next --claim` time (and transition to `blocked` on dirty `release --project-path`, recoverable via `scenario retry`). For `project_path_warning`: pass `--project-path` on `scenario report` |
-| `migration_required` (`schema_version < 7`) | Ask the user to run `richi migrate` (backs up SQLite first) before retrying |
+| `migration_required` (`schema_version < 8`) | Ask the user to run `richi migrate` (backs up SQLite first) before retrying |
 
 ## Scenarios in the map
 

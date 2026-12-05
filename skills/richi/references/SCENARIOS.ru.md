@@ -40,7 +40,15 @@ richi --compact-json scenario apply --json change.json
 `resolved_skills`, `missing_skills`, `referenced_scenarios` и
 `missing_scenarios`. `scenario plan` проверяет входы, развёртку вложенных блоков
 `scenario` (глубиной до 5 уровней и до 100 шагов), развёртку матриц и скиллы без
-записи в базу.
+записи в базу. Если у сохранённого сценария и вызываемого блока несовместимы
+входы, `scenario show` указывает `binding_error` в соответствующем элементе
+`referenced_scenarios`.
+
+При сохранении сценария Richi проверяет входы каждого доступного блока.
+Сценарий можно сохранить до создания дочернего блока. Richi отклонит создание
+или изменение блока, а также удаление его проектной версии, если после этого
+сохранённое значение попадёт в секретный вход. Сначала передай в этот вход
+`{{inputs.<parent_secret>}}`.
 
 `scenario apply --json FILE` (`-` для stdin) принимает один JSON-объект на действие:
 
@@ -138,8 +146,9 @@ EOF
    `end_line`), `severity` (`P0|P1|P2|nit`), `title` (3–300 символов) и
    `evidence` (10–4000 символов), до 100 штук (пустой `[]` допустим, если
    багов нет).
-4. Поле `artifacts` в `scenario report` принимает только канонические URI
-   артефактов workspace
+4. Поле `artifacts` в `scenario report` принимает короткие ссылки (`ra:<token>`) и
+   канонические URI артефактов workspace. Элементом может быть объект с
+   полем `uri` и необязательными `kind` и `title`. Формат полного URI
    (`richi://artifact/<store_uuid>/<id>/versions/<version_uid>[/<path>]`). В
    запусках `prod` и `fork` каждый URI обязан указывать на опубликованную
    (`closed`) версию, видимую в проекте запуска (в `eval` проверяются
@@ -167,6 +176,11 @@ richi --compact-json scenario status run-review-20261127-0001 --findings
 отвязывает запуск `prod`/`fork` от задачи Бэклога уже после старта без увеличения
 `revision`; технические записи `scenario-run` не попадают в списки `tracker list`
 и `/tracker`, а привязанные прогоны разворачиваются внутри карточек задач.
+В карточке задачи для каждого запуска видны до пяти разных ссылок на артефакты.
+У каждой ссылки указан шаг, который её вернул. Ссылка открывает карточку артефакта.
+Чтобы получить URI всех версий и файлов, найдите запуск через `scenario runs --task TASK_ID`,
+затем выполните `scenario status RUN_ID`. При перепривязке ссылки появятся в новой задаче.
+Каталог учитывает создание и использование артефактов отдельно через `artifact put --task` и `artifact link --role used`.
 Команда `scenario runs` возвращает сводки с полями `run_id` и `user_task_id`
 (поддерживаются фильтры `--task` и `--unlinked`); рабочий запуск `prod`,
 стартованный из терминала без ID чата, создаётся без владельца, попадает в
@@ -187,6 +201,8 @@ richi --compact-json scenario pause run-review-20261127-0001
 richi --compact-json scenario resume run-review-20261127-0001
 richi --compact-json scenario cancel run-review-20261127-0001
 richi --compact-json scenario log --run run-review-20261127-0001 --entries 50
+richi --compact-json scenario log --clear --id review --older-than-hours 48
+richi --compact-json scenario log --ttl-hours 72
 ```
 
 Пропуск требует `--reason` и не блокирует порядок `needs`, если `if` следующего
@@ -206,7 +222,7 @@ richi --compact-json scenario log --run run-review-20261127-0001 --entries 50
 | `report` вернул `status: "rejected"` | Исправь указанные `reasons` и отправь `scenario report` снова (аренда сохраняется; в shell-скриптах передавай `--fail-on-reject`, чтобы получить код выхода `1` и `code: "report_rejected"` после записи отклонения) |
 | `conflict` на `claim`, `report` или `--expected-revision` | Проверь владельца аренды и текущую `revision` в `scenario status`; дождись истечения или вызови `scenario release` из чата-владельца |
 | `invalid_input` / `project_path_warning` при взятии шага | Шаги с `no_dirty_git` (`unchanged`) требуют `--project-path` при `claim` / `next --claim` (а при грязном `release --project-path` переходят в `blocked` и сбрасываются через `scenario retry`). Для `project_path_warning`: передай `--project-path` в `scenario report` |
-| `migration_required` (`schema_version < 7`) | Попроси пользователя выполнить `richi migrate` (сначала делает резервную копию SQLite) |
+| `migration_required` (`schema_version < 8`) | Попроси пользователя выполнить `richi migrate` (сначала делает резервную копию SQLite) |
 
 ## Сценарии в карте
 

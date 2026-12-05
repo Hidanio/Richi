@@ -46,7 +46,7 @@ from .map_preflight import check_database, preflight
 from .memory import Parser, MemoryError, SUPPORTED_VERSIONS
 from . import (
     agent_commands, map_access, memory, rules, scenario_commands,
-    scenario_format, scenario_review, scenario_tasks, scenarios, skill_catalog,
+    scenario_compose, scenario_format, scenario_http, scenario_review, scenarios, skill_catalog,
 )
 
 
@@ -732,7 +732,7 @@ def _run_rules_request(database, operation, runtime, config_file=None, workspace
 
 def scenarios_change(body):
     """The change object `scenario apply` receives from the map UI (sanitized provenance on add/update, UTF-8 JSON)."""
-    return scenario_tasks.map_scenarios_change(body, rules_source=RULES_SOURCE)
+    return scenario_http.map_scenarios_change(body, rules_source=RULES_SOURCE)
 
 
 def _run_scenarios_request(database, mode, runtime, config_file=None, workspace=None, config_required=False,
@@ -741,7 +741,7 @@ def _run_scenarios_request(database, mode, runtime, config_file=None, workspace=
     environment = worker_environment(config_file, workspace, config_required)
     if stdin is not None:
         environment["RICHI_RULES_ACTOR"] = RULES_SOURCE
-    return scenario_tasks.run_map_scenarios_request(
+    return scenario_http.run_map_scenarios_request(
         database, mode, runtime, config_file, workspace, config_required,
         run_id=run_id, project_id=project_id, stdin=stdin, environment=environment,
         config_args=config_arguments(config_file, config_required), read_worker_output=_read_worker_output,
@@ -1227,13 +1227,13 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
             if url.path == "/api/scenarios" and not url.query:
                 return self.scenario_read("list", with_editing=True)
             if url.path in {"/api/scenarios/run", "/api/scenario-run"}:
-                err, run_id = scenario_tasks.parse_scenario_run_query(url.query)
+                err, run_id = scenario_http.parse_scenario_run_query(url.query)
                 return self.send_data(*err) if err else self.scenario_read("run", run_id=run_id)
             if url.path in {"/api/scenarios/review", "/api/scenario-review"}:
                 editing = self.edit_key()
                 if editing is None:
                     return None
-                err, project_filter = scenario_tasks.parse_scenario_review_query(url.query)
+                err, project_filter = scenario_http.parse_scenario_review_query(url.query)
                 if err:
                     return self.send_data(*err)
                 return self.scenario_read("review", editing=editing, project_id=project_filter)
@@ -1335,7 +1335,7 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
         def post(self):
             path = urlsplit(self.path)
             if path.path not in {"/api/session", "/api/notifications/read", "/api/rules", "/api/agents",
-                                 "/api/scenarios", "/api/scenarios/feedback", "/api/scenario-feedback",
+                                 "/api/scenarios", "/api/scenarios/inline", "/api/scenarios/feedback", "/api/scenario-feedback",
                                  "/api/search-indexes/build", "/api/tracker", "/api/writing-skill",
                                  "/api/sanitizer/configure", "/api/sanitizer/check",
                                  "/api/sanitizer/prepare-delete", "/api/sanitizer/delete", "/api/sanitizer/trash"} or path.query:
@@ -1346,6 +1346,18 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
                 SCENARIOS_BODY_LIMIT if scenario_request
                 else (scenario_review.MAX_FEEDBACK_BYTES + 16 * 1024 if feedback_request else RULES_BODY_LIMIT)
             )
+            if path.path == "/api/scenarios/inline":
+                raw = self.read_change(max_bytes=2 * SCENARIOS_BODY_LIMIT)
+                if raw is None:
+                    return None
+                body = self.parse_change(raw, max_depth=SCENARIOS_BODY_DEPTH)
+                if body is INVALID:
+                    return None
+                try:
+                    draft = scenario_compose.inline_preview(body)
+                except (ValueError, LookupError) as exc:
+                    return self.send_data(400, {"error": str(exc), "code": "invalid_definition"})
+                return self.send_data(200, {"draft": draft})
             raw = self.read_change(max_bytes=body_limit)
             if raw is None:
                 return None
@@ -1383,7 +1395,7 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
             agent_request = path.path == "/api/agents"
             scenario_mode = None
             if scenario_request or feedback_request:
-                scenario_mode, change, err = scenario_tasks.prepare_scenario_post(
+                scenario_mode, change, err = scenario_http.prepare_scenario_post(
                     body, feedback_request=feedback_request, rules_source=RULES_SOURCE,
                     feedback_limit=scenario_review.MAX_FEEDBACK_BYTES)
                 if err:
@@ -1433,8 +1445,8 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
             from . import memory
 
             writing = self.command == "POST"
-            editing = self.edit_key()
-            if editing is None:
+            editing = self.require_edit_key() if writing else self.edit_key()
+            if editing is None or (writing and not editing):
                 return
             try:
                 with closing(memory.connect_workspace(database, readonly=not writing)) as conn, memory.transaction(conn, write=writing):

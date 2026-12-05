@@ -79,14 +79,14 @@ class ScenarioBlocksBackendTests(unittest.TestCase):
             self.assertNotEqual(rc, 0, f"Expected CLI failure, got 0: {out.getvalue()!r}")
         return json.loads(raw) if raw.strip() else {}
 
-    def _add_scenario(self, definition, scope="global", project=None):
+    def _add_scenario(self, definition, scope="global", project=None, ok=True):
         payload = {"action": "add", "scope": scope, "definition": definition}
         if scope == "project":
             payload["project"] = project or "svc"
         args = ["scenario", "apply", "--json", "-"]
         if scope == "project":
             args = ["--project-path", str(self.repo)] + args
-        return self.cli(*args, stdin_text=json.dumps(payload))
+        return self.cli(*args, stdin_text=json.dumps(payload), ok=ok)
 
     def test_builtin_blocks_catalog_and_internal_field_rejection(self):
         cat = self.cli("scenario", "catalog")
@@ -289,26 +289,24 @@ class ScenarioBlocksBackendTests(unittest.TestCase):
         })
 
         # Reject hardcoded literal passed to child secret input
-        self._add_scenario({
+        err_lit_sec = self._add_scenario({
             "format": "richi-scenario", "format_version": 1, "id": "bad-hardcoded-secret", "title": "Bad 1",
             "steps": [{
                 "id": "call", "type": "scenario", "title": "Call", "needs": [],
                 "params": {"scenario": "cmd-secret-block", "inputs": {"msg": "hi", "api_key": "plaintext-secret"}},
             }],
-        })
-        err_lit_sec = self.cli("scenario", "plan", "bad-hardcoded-secret", ok=False)
+        }, ok=False)
         self.assertIn("cannot be hardcoded", err_lit_sec["error"])
 
         # Reject parent secret passed to child non-secret input
-        self._add_scenario({
+        err_leak = self._add_scenario({
             "format": "richi-scenario", "format_version": 1, "id": "bad-leaked-secret", "title": "Bad 2",
             "inputs": {"tok": {"type": "secret", "title": "Token", "required": True}},
             "steps": [{
                 "id": "call", "type": "scenario", "title": "Call", "needs": [],
                 "params": {"scenario": "cmd-secret-block", "inputs": {"msg": "{{inputs.tok}}", "api_key": "{{inputs.tok}}"}},
             }],
-        })
-        err_leak = self.cli("scenario", "plan", "bad-leaked-secret", ok=False)
+        }, ok=False)
         self.assertIn("cannot be passed to non-secret input", err_leak["error"])
 
         # Valid parent passing composite string with shell metacharacters + secret forwarding
@@ -773,6 +771,9 @@ class ScenarioBlocksBackendTests(unittest.TestCase):
 
         # 3. Programmatic `inline_step` unpacks `blk` into `blk__a` and `blk__b` and rewires `tail`
         with memory.connect(self.db) as conn:
+            with self.assertRaisesRegex(scenario_format.FormatError, "aggregated result"):
+                scenario_compose.inline_step(parent_def, "blk", lambda sid, scope=None: scenarios.resolve(conn, sid, scope=scope))
+            parent_def["steps"][1]["params"]["text"] = "Continue"
             unpacked = scenario_compose.inline_step(
                 parent_def, "blk",
                 lambda sid, scope=None: scenarios.resolve(conn, sid, scope=scope),
@@ -780,7 +781,7 @@ class ScenarioBlocksBackendTests(unittest.TestCase):
         self.assertEqual([s["id"] for s in unpacked["steps"]], ["blk__a", "blk__b", "tail"])
         tail_step = unpacked["steps"][2]
         self.assertEqual(tail_step["needs"], ["blk__b"])
-        self.assertIn("{{steps.blk__b.status}}", tail_step["params"]["text"])
+        self.assertEqual(tail_step["params"]["text"], "Continue")
 
         # 4. Export & 2-step `--inspect` / `--trust-sha256` import surfaces `sub_scenarios`
         bundle_path = self.root / "exported-parent.json"
@@ -1267,40 +1268,6 @@ const d6Lint = scenarioLintDraft(d6Def, null, depthRecords);
 assert.strictEqual(d6Lint.ok, false);
 assert.ok(d6Lint.issues.some(w => w.severity === 'err' && w.message.includes('глубина вложенности')));
 
-// 3. scenarioUnpackBlockStep rewires needs, templates, compare.step, shell quoting, and layout
-const parentWithBlock = scenarioNormalizeDraft({
-  id: 'parent-flow',
-  title: 'Parent Flow',
-  inputs: { env: { type: 'string', title: 'Env', default: 'staging' } },
-  steps: [
-    { id: 'prep', type: 'instruction', title: 'Prep', needs: [], params: { text: 'Prep' } },
-    {
-      id: 'pre',
-      type: 'scenario',
-      title: 'Preflight',
-      needs: ['prep'],
-      if: 'inputs.env != "skip"',
-      params: {
-        scenario: 'preflight-block',
-        inputs: { topic: "deploy ; echo 'x' {{inputs.env}}" },
-      },
-    },
-    { id: 'cmp', type: 'compare', title: 'Cmp', needs: ['pre'], params: { step: 'pre' } },
-    { id: 'finish', type: 'instruction', title: 'Finish', needs: ['cmp'], params: { text: 'Got: {{steps.pre.summary}}' } },
-  ],
-  layout: { positions: { prep: { x: 36, y: 36 }, pre: { x: 320, y: 36 }, cmp: { x: 620, y: 36 }, finish: { x: 900, y: 36 } } },
-});
-const unpackedRes = scenarioUnpackBlockStep(parentWithBlock, 'pre', blockA);
-assert.deepStrictEqual(unpackedRes.insertedIds, ['pre__brief', 'pre__cmd']);
-assert.strictEqual(unpackedRes.primarySinkId, 'pre__cmd');
-const uDraft = unpackedRes.draft;
-assert.strictEqual(scenarioValidateDraft(uDraft), '', 'unpacked draft must validate: ' + scenarioValidateDraft(uDraft));
-assert.strictEqual(scenarioLintDraft(uDraft).ok, true, 'unpacked draft must have 0 lint errors');
-const uCmd = uDraft.steps.find(s => s.id === 'pre__cmd');
-assert.ok(uCmd.params.command.includes('{{inputs.env | shell}}'), 'shell filter preserved on composite unpack: ' + uCmd.params.command);
-assert.strictEqual(uDraft.steps.find(s => s.id === 'cmp').params.step, 'pre__cmd');
-assert.ok(uDraft.steps.find(s => s.id === 'finish').params.text.includes('{{steps.pre__cmd.summary}}'));
-
 // 4. scenarioCanReplaceSubgraph + scenarioExtractBlockFromSteps + scenarioReplaceStepsWithBlock
 const fourStep = scenarioNormalizeDraft({
   id: 'four-step',
@@ -1351,6 +1318,11 @@ const surf = scenarioSummarizeImportSurface(replaced.draft);
 assert.strictEqual(surf.subScenarios.length, 1);
 assert.strictEqual(surf.subScenarios[0].scenario, 'mid-verify-block');
 assert.strictEqual(surf.requiresTrust, true);
+assert.deepEqual(surf.subScenarios[0].inputs,extracted.callBindings);
+const recordSurface=scenarioSummarizeImportSurface({steps:[{id:'rec',type:'memory.record',
+  params:{entry_id:'fact:foo',title:'New title',summary:'Full text'}}]});
+const rec=recordSurface.memoryRecords[0];
+assert.deepEqual([rec.entryId,rec.title,rec.summary],['fact:foo','New title','Full text']);
 
 // 6. DB-01: scenarioImportCommands emits 2-step `scenario import --inspect` + `--trust-sha256` (never `scenario apply`)
 const impCli = scenarioImportCommands(extracted.blockDef, {
@@ -1405,53 +1377,6 @@ assert.strictEqual(badTypeLint.ok, false);
 assert.ok(badTypeLint.issues.some(w => w.severity === 'err' && w.message.includes('number')));
 
 // 8. DB-03 (`B-02` + `GA-04` + `B-04`):
-// 8a. Unpacking unbound optional child inputs NEVER captures same-named parent `secret` input and resolves `| default(...)`!
-const thirdPartyBlk = scenarioNormalizeDraft({
-  id: 'thirdparty-blk',
-  title: 'Thirdparty',
-  tags: ['block'],
-  inputs: {
-    token: { type: 'string', title: 'Optional public token', required: false },
-    opt_flag: { type: 'string', title: 'Optional flag', required: false },
-  },
-  steps: [{
-    id: 'run',
-    type: 'command',
-    title: 'Run',
-    needs: [],
-    params: { command: 'echo {{inputs.token | default("anon") | shell}} {{inputs.opt_flag | default("std") | shell}} \\{{literal_brace}}' },
-  }],
-});
-const parentWithSecretToken = scenarioNormalizeDraft({
-  id: 'parent-sec',
-  title: 'Parent With Secret',
-  inputs: { token: { type: 'secret', title: 'Parent Secret Token', required: true } },
-  steps: [{
-    id: 'tp',
-    type: 'scenario',
-    title: 'Thirdparty call',
-    needs: [],
-    params: { scenario: 'thirdparty-blk', inputs: {} },
-  }],
-});
-const safeUnpack = scenarioUnpackBlockStep(parentWithSecretToken, 'tp', thirdPartyBlk);
-const safeCmd = safeUnpack.draft.steps[0].params.command;
-assert.ok(!safeCmd.includes('inputs.token'), 'MUST NOT capture parent secret inputs.token: ' + safeCmd);
-assert.ok(safeCmd.includes('anon') && safeCmd.includes('std'), 'default(...) filter evaluated cleanly: ' + safeCmd);
-assert.ok(safeCmd.includes('\\{{literal_brace}}') && !safeCmd.includes('\\\\\\{{'), 'escaped brace preserved without double-escaping: ' + safeCmd);
-
-// 8b. Unpacking required unbound input when parent already has same-named `secret` hoists under non-colliding key!
-const reqSubjectBlk = scenarioNormalizeDraft({
-  id: 'req-blk',
-  title: 'Req Block',
-  inputs: { token: { type: 'string', title: 'Public label', required: true } },
-  steps: [{ id: 'g', type: 'gate', title: 'Gate', needs: [], params: { question: 'Confirm {{inputs.token}}?' } }],
-});
-const hoistedUnpack = scenarioUnpackBlockStep(parentWithSecretToken, 'tp', reqSubjectBlk);
-assert.strictEqual(scenarioValidateDraft(hoistedUnpack.draft), '');
-assert.strictEqual(scenarioLintDraft(hoistedUnpack.draft).ok, true, 'gate must not reference parent secret');
-assert.ok(!hoistedUnpack.draft.steps[0].params.question.includes('{{inputs.token}}'));
-
 // 8c. `verified_by` guard in `scenarioCanReplaceSubgraph`, plus `matrix`, `checks[].path`, and `| join` in Extract/Replace/Unpack!
 const gateAndRecord = scenarioNormalizeDraft({
   id: 'gate-rec',
@@ -1494,8 +1419,6 @@ assert.ok(Object.values(extScan.callBindings).some(v => v.includes('join(", ")')
 const repScan = scenarioReplaceStepsWithBlock(gateAndRecord, ['scan'], 'scan_node', extScan.blockDef, extScan.callBindings, 'global');
 assert.ok(repScan.draft.steps.find(s => s.id === 'verify_out').checks[0].path.includes('{{steps.scan_node.summary}}'), 'outer checks[].path rewritten on replace');
 
-// 8d. Scientific-notation float formatted without exponent in JS condition unpack
-assert.strictEqual(scenarioRewriteCondForUnpack('inputs.eps > 0', new Map([['eps', { kind: 'literal', value: 1e-5 }]]), null), '0.00001 > 0');
 """;
         proc = subprocess.run([node, "-e", script], capture_output=True, text=True)
         self.assertEqual(proc.returncode, 0, f"Node pure JS tests failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}")

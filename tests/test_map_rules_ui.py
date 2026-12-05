@@ -609,6 +609,20 @@ console.log(JSON.stringify({picks,update:ruleUpdate(rule,rule,rule.text,skillReq
         self.assertEqual(unchanged, {"picks": {**dict.fromkeys(agents.builtin_ids(), "review"), "gemini-cli": None},
                                      "update": None, "announced": False})
 
+    def test_scenario_only_rule_updates_reach_cli_preview(self):
+        self.evaluate(r"""
+const rule={id:'review',text:'Review changes',skill:null,skills:null,scope:'global',
+  created_at:'v1',updated_at:'v2',scenario:'fast'};
+const setting={skill:null,skills:null};
+for(const name of ['deep-review',null]){
+  const update=ruleUpdate(rule,rule,rule.text,setting,null,null,'',name);
+  assert.deepEqual(update,{action:'update',id:'review',expected_updated_at:'v2',scenario:name});
+  const cli=ruleCommand(update,['--workspace','test']);
+  assert.ok(cli.includes(name?'--scenario=deep-review':"--scenario=''"),cli);
+}
+console.log('{}');
+""")
+
     def test_a_retry_after_a_conflict_sends_only_what_the_form_changed(self):
         self.evaluate(r"""
 setMapAgents([{id:'claude',name:'Claude Code'},{id:'codex',name:'Codex'}],++agentSequence);

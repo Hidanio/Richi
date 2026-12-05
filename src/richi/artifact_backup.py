@@ -155,6 +155,16 @@ def _required_layout(api, version, backend, task_draft):
 
 def validate_db(conn, store, api, *, expected_schema=None, layout_error="invalid_bundle", check_contents=True,
                 allow_task_draft=True):
+    trust = conn.execute("PRAGMA trusted_schema").fetchone()
+    try:
+        conn.execute("PRAGMA trusted_schema=OFF")
+        _validate_db(conn, store, api, expected_schema, layout_error, check_contents, allow_task_draft)
+    finally:
+        if trust and trust[0]:
+            conn.execute("PRAGMA trusted_schema=ON")
+
+
+def _validate_db(conn, store, api, expected_schema, layout_error, check_contents, allow_task_draft):
     version = conn.execute("PRAGMA user_version").fetchone()[0]
     if expected_schema is not None and version != expected_schema:
         raise ArtifactError("invalid_bundle", "Snapshot schema differs from its manifest")

@@ -261,11 +261,11 @@ assert.equal(segBlocked.waiting, 0);
 assert.equal(rwShellQuote('a=b'), "'a=b'");
 assert.equal(
   buildRunWindowAnswerCmd('run-1', 'signoff', 'ship', "Looks good 'now'", ['--workspace', 'richi'], '/repo/alpha'),
-  "richi --workspace richi --project-path /repo/alpha scenario answer run-1 signoff --comment 'Looks good '\"'\"'now'\"'\"'' ship"
+  "richi --workspace richi --project-path /repo/alpha scenario answer run-1 signoff --comment='Looks good '\"'\"'now'\"'\"'' ship"
 );
 assert.equal(
   buildRunWindowAnswerCmd('run-1', 'signoff', '-1', 'Negative choice', []),
-  "richi scenario answer run-1 signoff --comment 'Negative choice' -- -1"
+  "richi scenario answer run-1 signoff --comment='Negative choice' -- -1"
 );
 assert.equal(
   buildRunWindowAnswerCmd('run-1', 'signoff', 'ship', '   ', []),
@@ -487,7 +487,7 @@ const payloads = {
 };
 
 const feedbackCalls = [];
-let forceFeedback403 = false;
+let feedbackFailure = 0;
 let mutateCount = 0;
 let intervalCount = 0;
 let clearedIntervals = 0;
@@ -543,7 +543,8 @@ const sandbox = {
     }
     if (u.startsWith('/api/scenarios/feedback')) {
       feedbackCalls.push({ headers: opts.headers, body: JSON.parse(opts.body) });
-      if (forceFeedback403) {
+      if(feedbackFailure===500)return {ok:false,status:500,json:async()=>({error:'Save failed'})};
+      if (feedbackFailure===403) {
         return { ok: false, status: 403, json: async () => ({ error: 'Not editing', code: 'not_editing' }) };
       }
       return { ok: true, status: 200, json: async () => ({ ok: true }) };
@@ -625,7 +626,7 @@ function allText(el) {
   commentInp.dispatch('input');
   assert.ok(runDlg.querySelector('.rw-chat-preview').textContent.includes('reject (Needs tests)'));
   assert.ok(runDlg.querySelector('.rw-cli-pre').textContent.includes('--project-path /repo/alpha'));
-  assert.ok(runDlg.querySelector('.rw-cli-pre').textContent.includes("--comment 'Needs tests' reject"));
+  assert.ok(runDlg.querySelector('.rw-cli-pre').textContent.includes("--comment='Needs tests' reject"));
 
   // Switch to Findings tab and triage inline -> sends POST /api/scenarios/feedback with edit secret
   const segBtns = runDlg.querySelector('.rw-stage-toolbar').querySelectorAll('.scn-seg-btn');
@@ -694,13 +695,26 @@ function allText(el) {
   sandbox.window.closeScenarioRunWindow({ replaceUrl: true });
 
   // GB-03: Expired edit secret (HTTP 403 code: not_editing) clears sessionStorage secret and shows read-only CLI preview
-  forceFeedback403 = true;
+  feedbackFailure = 500;
   sandbox.window.openScenarioRunWindow('run-1', { lang: 'en', initialTab: 'findings' });
   await new Promise(r => setImmediate(r));
   await new Promise(r => setImmediate(r));
-  runDlg.querySelectorAll('.scn-triage-btn')[0].dispatch('click');
+  // False-positive changes both verdict and resolution. A failed save must restore both.
+  const fp = () => runDlg.querySelectorAll('.scn-triage-btn')[2];
+  const checkRestored = () => {
+    assert.equal(fp().getAttribute('aria-pressed'),'false');
+    assert.ok(!runDlg.querySelector('.scn-finding-card').className.includes('is-resolved'));
+  };
+  checkRestored();
+  fp().dispatch('click');
+  await new Promise(r => setImmediate(r));
+  checkRestored();
+  assert.equal(secretStore,'sec-123');
+  feedbackFailure = 403;
+  fp().dispatch('click');
   await new Promise(r => setImmediate(r));
   await new Promise(r => setImmediate(r));
+  checkRestored();
   assert.equal(secretStore, null, 'Expired edit secret must be purged on 403 not_editing');
   assert.ok(runDlg.querySelector('.rw-main-stage').querySelector('.rw-cli-pre').textContent.includes('richi --workspace richi scenario feedback run-1'));
   sandbox.window.closeScenarioRunWindow({ replaceUrl: true });

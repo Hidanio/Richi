@@ -73,7 +73,9 @@ richi --compact-json scenario fork run-review-20261127-0001 --from merge --use-l
   `needs` and recomputes `--from`, all its descendants, and any non-terminal,
   missing or shape-changed sibling branches (plus their descendants), returning
   `run_id` (when committed), `parent_run_id`, `fork_from`, `frozen_steps` and
-  `recompute_steps`. Preview the split with `--dry-run` before writing.
+  `recompute_steps`. Selecting a block reruns every step inside it, including
+  nested blocks. Completed steps before the block stay frozen. Preview the
+  split with `--dry-run` before writing.
 - Pass `--use-latest` to apply the newest saved scenario definition instead of
   the source run's frozen snapshot.
 - Forking a `prod` run creates an isolated `run_kind='fork'` run with

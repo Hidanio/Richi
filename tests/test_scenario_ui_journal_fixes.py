@@ -592,7 +592,7 @@ function renderScenarios() {{ root.replaceChildren(); renderScenarioLog(root); }
             now_anchor = datetime(2026, 12, 5, 12, 0, 0, 100000, tzinfo=timezone.utc)
             old_iso = (now_anchor - timedelta(hours=48)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
             tz3 = timezone(timedelta(hours=3))
-            old_plus3_iso = (now_anchor.astimezone(tz3) - timedelta(hours=30)).isoformat()
+            old_plus3_iso = (now_anchor.astimezone(tz3) - timedelta(hours=25)).isoformat()
             # Cutoff for 24h before 12:00:00.100000Z is 2026-12-04T12:00:00.100000Z;
             # 12:00:00.900000Z is 0.8s NEWER than cutoff and MUST NOT be prematurely deleted!
             subsec_keep_iso = "2026-12-04T12:00:00.900000Z"
@@ -1005,7 +1005,9 @@ global.fetch = async (url, opts) => {{
 
     def test_v140_artifact_shortlinks_expand_to_canonical_uri_in_step_reports(self):
         """Post-v1.4.0 integration: `ra:<token>` short links expand to canonical `richi://artifact/...` in step reports."""
-        from richi import artifact_shortlinks, artifact_workspace
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from richi import artifact_shortlinks, scenario_commands
         from richi_launcher.config import resolve_settings
 
         settings = resolve_settings(db=self.db, environ={"RICHI_DATA_DIR": str(self.root / "data")})
@@ -1047,7 +1049,11 @@ global.fetch = async (url, opts) => {{
                         "action": "add", "scope": "global",
                         "definition": {
                             "format": "richi-scenario", "format_version": 1, "id": "shortlink-flow", "title": "Shortlink Flow",
-                            "steps": [{"id": "s1", "type": "instruction", "title": "Publish", "needs": [], "params": {"text": "Publish"}}],
+                            "steps": [
+                                {"id": "s1", "type": "instruction", "title": "Publish", "needs": [], "params": {"text": "Publish"}},
+                                {"id": "lookup", "type": "memory.recall", "needs": ["s1"],
+                                 "params": {"query": "{{steps.s1.artifacts[0]}} {{steps.s1.artifacts[1].uri}}"}},
+                            ],
                         },
                     },
                     memory,
@@ -1056,7 +1062,14 @@ global.fetch = async (url, opts) => {{
                 author = rules.Author("user:a", "antigravity")
                 run_id = scenario_runs.start_run(conn, memory, self.db, "shortlink-flow", project_id="app", author=author)["run_id"]
                 scenario_runs.next_step(conn, memory, self.db, run_id, claim=True, author=author)
-                caller_report = {"status": "done", "summary": "Published", "artifacts": [short_uri, {"uri": short_uri, "title": "Spec"}]}
+            caller_report = {"status": "done", "summary": "Published", "artifacts": [short_uri, {"uri": short_uri, "title": "Spec"}]}
+            args = SimpleNamespace(action="report", run_id=run_id, step_key="s1")
+            with patch.object(memory, "semantic_settings", return_value={"enabled": True}), \
+                    patch.object(memory, "embed_semantic_queries", return_value={}) as embed:
+                scenario_commands._preflight_runtime_io(conn, args, memory, request=caller_report, database=self.db, author=author)
+                [query] = embed.call_args.args[1]
+                self.assertEqual(query, canonical + " " + canonical)
+            with memory.transaction(conn):
                 res = scenario_runs.report_step(conn, memory, self.db, run_id, "s1", caller_report, author=author)
                 self.assertEqual(res["status"], "accepted")
                 # Caller's dict is not mutated in-place, while stored step result holds canonical URIs!

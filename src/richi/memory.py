@@ -321,6 +321,12 @@ def _created_wal_files(conn, path, timeout):
     return True
 
 
+def add_backlog_task(conn, values, *, run_id=None):
+    """Create or replay the tracker receipt for a scenario's backlog task."""
+    from . import tracker
+    return tracker.command_receipt(conn, "add", values, run_id=run_id)
+
+
 def require_tracker_v4(conn):
     # Preparing the public tracker layout probe reads no application rows.
     try:

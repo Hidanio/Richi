@@ -10,7 +10,7 @@ import tempfile
 
 from . import (
     agents, rules, scenario_eval, scenario_format, scenario_hooks,
-    scenario_registry, scenario_review, scenario_runs, scenario_tasks, scenarios,
+    scenario_http, scenario_registry, scenario_review, scenario_runs, scenario_tasks, scenarios,
 )
 
 
@@ -243,6 +243,12 @@ def add_commands(commands, api):
     log_cmd.add_argument("--run", dest="run_id", metavar="RUN", help="Only events for this run ID")
     log_cmd.add_argument("--entries", metavar="N", type=_argument_entries, default=20,
                          help="How many latest events to show, 1-%d (default: %%(default)s)" % scenarios.MAX_LOG)
+    log_changes = log_cmd.add_mutually_exclusive_group()
+    log_changes.add_argument("--clear", action="store_true", help="Clear matching journal events, preserving active runs")
+    log_changes.add_argument("--ttl-hours", type=int, metavar="HOURS",
+                             help="Set workspace journal retention in hours (0 disables expiry, maximum 8760)")
+    log_cmd.add_argument("--older-than-hours", type=int, metavar="HOURS",
+                         help="With --clear, remove events older than this many hours")
 
     hook_cmd = actions.add_parser("hook", help="Handle an agent lifecycle hook (session-start, stop, pre-compact)")
     hook_cmd.add_argument("hook_event", choices=("session-start", "stop", "pre-compact"), metavar="EVENT",
@@ -370,6 +376,8 @@ def add_commands(commands, api):
 def writes(args):
     if args.command != "scenario":
         return False
+    if args.action == "log":
+        return args.clear or args.ttl_hours is not None
     if args.action == "hook":
         return getattr(args, "hook_event", None) == "stop"
     if args.action == "fork":
@@ -690,27 +698,9 @@ def _preflight_runtime_io(conn, args, api, *, request=None, project_path=None, d
                 else:
                     definition = src_def
                     redacted_inputs = json.loads(src_row["inputs_json"] or "{}")
-                by_def_fk = {s["id"]: s for s in definition["steps"]}
-                if args.from_step not in by_def_fk:
-                    return runtime_io
-                ancestry = scenario_format.ancestors(definition)
-                src_by_sid = {}
-                for r in src_steps:
-                    src_by_sid.setdefault(r["step_id"], []).append(r)
-                src_by_def = {s["id"]: s for s in (src_def.get("steps") or ()) if isinstance(s, dict) and "id" in s}
-                base_recompute = {args.from_step}
-                for s in definition["steps"]:
-                    sid = s["id"]
-                    rlist = src_by_sid.get(sid) or []
-                    if (not rlist
-                            or not scenario_eval._step_shape_compatible(s, rlist)
-                            or not scenario_eval._step_rows_terminal(s, rlist)
-                            or scenario_eval._block_finalizer_changed(s, src_by_def.get(sid))):
-                        base_recompute.add(sid)
-                recompute_ids = set(base_recompute)
-                for sid, anc in ancestry.items():
-                    if anc & base_recompute:
-                        recompute_ids.add(sid)
+                src_by_sid, recompute_ids = scenario_eval.fork_partition(
+                    definition, src_def, src_steps, args.run_id, args.from_step, api,
+                )
                 src_is_eval = (src_row["run_kind"] == "eval") or src_meta.get("kind") == "eval" or src_meta.get("case_id") is not None
                 run_meta = {"kind": "eval" if src_is_eval else "fork", "parent_run_id": args.run_id, "fork_from": args.from_step}
                 for k in ("memory_mode", "case_id", "commit_time", "base_rev", "head_rev", "current_fp"):
@@ -777,13 +767,16 @@ def _preflight_runtime_io(conn, args, api, *, request=None, project_path=None, d
                 if action == "report" and isinstance(request, dict) and request.get("status") in ("done", "failed"):
                     trow = next((r for r in base_sim_steps if r["step_key"] == args.step_key), None)
                     if trow is not None and trow["status"] == "claimed":
+                        artifacts, reasons = scenario_runs.normalize_report_artifacts(conn, request, sim_run_row)
+                        if reasons:
+                            return runtime_io
                         trow["status"] = request["status"]
                         trow["result_json"] = json.dumps({
                             "status": request["status"],
                             "summary": request.get("summary") if isinstance(request.get("summary"), str) else "",
                             "data": request.get("data") if isinstance(request.get("data"), dict) else {},
                             "files": request.get("files") if isinstance(request.get("files"), list) else [],
-                            "artifacts": request.get("artifacts") if isinstance(request.get("artifacts"), list) else [],
+                            "artifacts": artifacts,
                         }, ensure_ascii=False, separators=(",", ":"))
                         trow["finished_at"] = at_iso
                 elif action == "answer":
@@ -1180,6 +1173,15 @@ def run(conn, args, api, database, *, workspace=None, checked_project=None, proj
                               agent=args.agent, raw_inputs=args.inputs, inputs_json=request,
                               secrets_runtime=secrets_runtime, settings=settings)
     if action == "log":
+        if args.older_than_hours is not None and not args.clear:
+            raise scenarios._failure(api, "--older-than-hours requires --clear", "usage_error")
+        if args.ttl_hours is not None:
+            if args.scenario_id or args.run_id:
+                raise scenarios._failure(api, "--ttl-hours applies to the whole workspace", "usage_error")
+            return scenarios.set_journal_ttl(conn, api, args.ttl_hours)
+        if args.clear:
+            return scenarios.prune_log(conn, api, run_id=args.run_id, scenario_id=args.scenario_id,
+                                       older_than_hours=args.older_than_hours)
         return scenarios.log(conn, scenario_id=args.scenario_id, run_id=args.run_id, entries=args.entries)
     if action == "hook":
         try:
@@ -1586,6 +1588,20 @@ def map_snapshot(conn, api, workspace=None, *, run_limit=50, log_limit=100):
     }
 
 
+def _map_worker_error(exc, api, *, expose=False):
+    code = getattr(exc, "code", None)
+    if api._store_busy(exc):
+        payload = {"code": "busy"}
+    elif code == "workspace_mismatch":
+        payload = {"code": "workspace_mismatch"}
+    elif expose and code and code not in {"unavailable", "io_error"}:
+        payload = {"error": str(exc), "code": code}
+    else:
+        payload = {"code": "unavailable"}
+    print(json.dumps(payload), file=sys.stderr)
+    return 1
+
+
 def map_list_worker(database, workspace, api):
     """Private map read of scenario definitions, templates, runs and unified journal."""
     try:
@@ -1593,8 +1609,7 @@ def map_list_worker(database, workspace, api):
             api.backend(conn)
             payload = map_snapshot(conn, api, workspace=workspace)
     except (OSError, sqlite3.Error, api.MemoryError) as exc:
-        print(json.dumps({"code": "busy" if api._store_busy(exc) else "unavailable"}), file=sys.stderr)
-        return 1
+        return _map_worker_error(exc, api)
     sys.stdout.buffer.write(json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
     return 0
 
@@ -1716,18 +1731,9 @@ def map_run_worker(database, run_id, api):
         print(json.dumps({"error": str(exc), "code": "not_found"}), file=sys.stderr)
         return 1
     except api.MemoryError as exc:
-        if api._store_busy(exc):
-            print(json.dumps({"code": "busy"}), file=sys.stderr)
-            return 1
-        code = getattr(exc, "code", None)
-        if code is None or code in ("busy", "unavailable", "workspace_mismatch", "io_error"):
-            print(json.dumps({"code": "busy" if code == "busy" else "unavailable"}), file=sys.stderr)
-        else:
-            print(json.dumps({"error": str(exc), "code": code}), file=sys.stderr)
-        return 1
+        return _map_worker_error(exc, api, expose=True)
     except (OSError, sqlite3.Error) as exc:
-        print(json.dumps({"code": "busy" if api._store_busy(exc) else "unavailable"}), file=sys.stderr)
-        return 1
+        return _map_worker_error(exc, api)
     sys.stdout.buffer.write(json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
     return 0
 
@@ -1743,18 +1749,9 @@ def map_review_worker(database, project_id, api):
         print(json.dumps({"error": str(exc), "code": "not_found"}), file=sys.stderr)
         return 1
     except api.MemoryError as exc:
-        if api._store_busy(exc):
-            print(json.dumps({"code": "busy"}), file=sys.stderr)
-            return 1
-        code = getattr(exc, "code", None)
-        if code is None or code in ("busy", "unavailable", "workspace_mismatch", "io_error"):
-            print(json.dumps({"code": "busy" if code == "busy" else "unavailable"}), file=sys.stderr)
-        else:
-            print(json.dumps({"error": str(exc), "code": code}), file=sys.stderr)
-        return 1
+        return _map_worker_error(exc, api, expose=True)
     except (OSError, sqlite3.Error) as exc:
-        print(json.dumps({"code": "busy" if api._store_busy(exc) else "unavailable"}), file=sys.stderr)
-        return 1
+        return _map_worker_error(exc, api)
     sys.stdout.buffer.write(json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
     return 0
 
@@ -1785,26 +1782,17 @@ def map_feedback_worker(database, api):
         print(json.dumps({"error": str(exc), "code": "not_found"}), file=sys.stderr)
         return 1
     except api.MemoryError as exc:
-        if api._store_busy(exc):
-            print(json.dumps({"code": "busy"}), file=sys.stderr)
-            return 1
-        code = getattr(exc, "code", None)
-        if code is None or code in ("busy", "unavailable", "workspace_mismatch", "io_error"):
-            print(json.dumps({"code": "busy" if code == "busy" else "unavailable"}), file=sys.stderr)
-        else:
-            print(json.dumps({"error": str(exc), "code": code}), file=sys.stderr)
-        return 1
+        return _map_worker_error(exc, api, expose=True)
     except (OSError, sqlite3.Error) as exc:
-        print(json.dumps({"code": "busy" if api._store_busy(exc) else "unavailable"}), file=sys.stderr)
-        return 1
+        return _map_worker_error(exc, api)
     sys.stdout.buffer.write(json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
     return 0
 
 
 def map_link_task_worker(database, api):
     """Scoped map write for linking backlog tasks or managing scenario journal retention/cleanup."""
-    raw = sys.stdin.buffer.read(scenario_tasks.MAX_LINK_TASK_BYTES + 1)
-    if len(raw) > scenario_tasks.MAX_LINK_TASK_BYTES:
+    raw = sys.stdin.buffer.read(scenario_http.MAX_LINK_TASK_BYTES + 1)
+    if len(raw) > scenario_http.MAX_LINK_TASK_BYTES:
         print(json.dumps({"error": "Request body is too large", "code": "limit"}), file=sys.stderr)
         return 1
     try:
@@ -1878,17 +1866,8 @@ def map_link_task_worker(database, api):
         print(json.dumps({"error": str(exc), "code": "not_found"}), file=sys.stderr)
         return 1
     except api.MemoryError as exc:
-        if api._store_busy(exc):
-            print(json.dumps({"code": "busy"}), file=sys.stderr)
-            return 1
-        code = getattr(exc, "code", None)
-        if code is None or code in ("busy", "unavailable", "workspace_mismatch", "io_error"):
-            print(json.dumps({"code": "busy" if code == "busy" else "unavailable"}), file=sys.stderr)
-        else:
-            print(json.dumps({"error": str(exc), "code": code}), file=sys.stderr)
-        return 1
+        return _map_worker_error(exc, api, expose=True)
     except (OSError, sqlite3.Error) as exc:
-        print(json.dumps({"code": "busy" if api._store_busy(exc) else "unavailable"}), file=sys.stderr)
-        return 1
+        return _map_worker_error(exc, api)
     sys.stdout.buffer.write(json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
     return 0

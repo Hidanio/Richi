@@ -78,7 +78,9 @@ workflow:
   gates (gates are answered in chat, not in the browser).
 - **Scenarios**: catalog of global, project and built-in definitions plus a
   visual DAG and list editor (including extracting selected steps into reusable
-  blocks and unpacking a `scenario` block node into editable steps). A page
+  blocks and unpacking a `scenario` block node into editable steps). If another
+  step reads the combined result of a block, edit that reference before unpacking.
+  Dependencies expressed in `needs` carry over to the unpacked steps. A page
   opened by `richi map` saves definitions directly; a bookmarked page composes a
   `richi scenario apply` command instead.
 - **Blocks**: library of reusable step sequences (`tags: ["block"]`, including
@@ -92,7 +94,8 @@ workflow:
 ## Operator controls and safety
 
 - **Lifecycle hooks.** Richi's Claude Code and Cursor `SessionStart` hooks
-  report active scenario runs for the current chat (`active_scenarios`) and
+  report active scenario runs after the chat has bound a workspace. Before binding,
+  choose a workspace to receive run reminders. Bound chats see their active runs (`active_scenarios`) and
   terminal-started runs awaiting adoption (`unclaimed_runs`) automatically. You can also
   wire optional client hooks (`Stop`, which reminds the agent to finish claimed
   steps up to `--max-continuations`, default 5, and `PreCompact` handoff) with

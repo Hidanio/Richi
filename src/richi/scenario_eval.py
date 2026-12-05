@@ -86,6 +86,67 @@ def _block_finalizer_changed(step_spec, src_spec):
     )
 
 
+def fork_partition(definition, src_def, src_steps, source_run_id, from_step_id, api):
+    """Select frozen source rows and the steps to rerun for both preflight and execution."""
+    by_def = {s["id"]: s for s in definition["steps"]}
+    if from_step_id not in by_def:
+        raise api.NotFoundError(f"Unknown step '{from_step_id}' in scenario {definition['id']}")
+    ancestry = scenario_format.ancestors(definition)
+    src_by_step_id = {}
+    for row in src_steps:
+        src_by_step_id.setdefault(row["step_id"], []).append(row)
+
+    # A compiled block finalizes after its children. The children belong to the fork
+    # even though they are DAG ancestors of the finalizer, including nested blocks.
+    owned = set()
+    pending = [from_step_id]
+    while pending:
+        sid = pending.pop()
+        if sid not in owned:
+            owned.add(sid)
+            pending.extend(by_def[sid].get("_block_steps", ()))
+    for anc_id in sorted(ancestry[from_step_id] - owned):
+        anc_rows = src_by_step_id.get(anc_id) or []
+        anc_spec = by_def[anc_id]
+        if not anc_rows:
+            raise scenario_runs._failure(
+                api, f"Cannot fork from {from_step_id}: prerequisite step '{anc_id}' is missing in source run {source_run_id}",
+                "invalid_state",
+            )
+        if not _step_shape_compatible(anc_spec, anc_rows):
+            raise scenario_runs._failure(
+                api, f"Cannot fork from {from_step_id}: prerequisite step '{anc_id}' changed type/matrix shape in latest definition",
+                "invalid_state",
+            )
+        if not _step_rows_terminal(anc_spec, anc_rows):
+            raise scenario_runs._failure(
+                api, f"Cannot fork from {from_step_id}: prerequisite step '{anc_id}' is not terminal in source run",
+                "invalid_state",
+            )
+
+    # Determine recompute set: from_step, its descendants, plus any non-terminal / missing / shape-changed siblings
+    # and their descendants — so --dry-run and actual execution agree 100% and never create zombie claimed steps!
+    src_by_def = {s["id"]: s for s in (src_def.get("steps") or ()) if isinstance(s, dict) and "id" in s}
+    base_recompute = owned
+    for s in definition["steps"]:
+        sid = s["id"]
+        rows = src_by_step_id.get(sid) or []
+        if (
+            not rows
+            or not _step_shape_compatible(s, rows)
+            or not _step_rows_terminal(s, rows)
+            or _block_finalizer_changed(s, src_by_def.get(sid))
+        ):
+            base_recompute.add(sid)
+
+    recompute_ids = set(base_recompute)
+    for sid, anc in ancestry.items():
+        if anc & base_recompute:
+            recompute_ids.add(sid)
+
+    return src_by_step_id, recompute_ids
+
+
 def fork_run(conn, api, database, source_run_id, from_step_id, *, use_latest=False, dry_run=False,
              checked_project=None, project_path=None, author=None, now_override=None, runtime_io=None):
     """Fork a scenario run from `from_step_id`, freezing compatible terminal non-descendant steps by DAG `needs`."""
@@ -122,10 +183,6 @@ def fork_run(conn, api, database, source_run_id, from_step_id, *, use_latest=Fal
         scn_version = int(src_row["scenario_version"])
         target_scope = src_row["scope"]
         scn_sha256 = src_row["scenario_sha256"] or scenario_format.digest(definition)
-
-    by_def = {s["id"]: s for s in definition["steps"]}
-    if from_step_id not in by_def:
-        raise api.NotFoundError(f"Unknown step '{from_step_id}' in scenario {src_row['scenario_id']}")
 
     if src_row["project_id"] is None and any(
         c["kind"] in scenario_registry.PROJECT_BOUND_CHECKS
@@ -166,51 +223,9 @@ def fork_run(conn, api, database, source_run_id, from_step_id, *, use_latest=Fal
     else:
         inputs_json_str = src_row["inputs_json"]
 
-    ancestry = scenario_format.ancestors(definition)
-    src_by_step_id = {}
-    for row in src_steps:
-        src_by_step_id.setdefault(row["step_id"], []).append(row)
-
-    # Verify every prerequisite ancestor of from_step_id is terminal and compatible in source run
-    for anc_id in sorted(ancestry[from_step_id]):
-        anc_rows = src_by_step_id.get(anc_id) or []
-        anc_spec = by_def[anc_id]
-        if not anc_rows:
-            raise scenario_runs._failure(
-                api, f"Cannot fork from {from_step_id}: prerequisite step '{anc_id}' is missing in source run {source_run_id}",
-                "invalid_state",
-            )
-        if not _step_shape_compatible(anc_spec, anc_rows):
-            raise scenario_runs._failure(
-                api, f"Cannot fork from {from_step_id}: prerequisite step '{anc_id}' changed type/matrix shape in latest definition",
-                "invalid_state",
-            )
-        if not _step_rows_terminal(anc_spec, anc_rows):
-            raise scenario_runs._failure(
-                api, f"Cannot fork from {from_step_id}: prerequisite step '{anc_id}' is not terminal in source run",
-                "invalid_state",
-            )
-
-    # Determine recompute set: from_step, its descendants, plus any non-terminal / missing / shape-changed siblings
-    # and their descendants — so --dry-run and actual execution agree 100% and never create zombie claimed steps!
-    src_by_def = {s["id"]: s for s in (src_def.get("steps") or ()) if isinstance(s, dict) and "id" in s}
-    base_recompute = {from_step_id}
-    for s in definition["steps"]:
-        sid = s["id"]
-        rows = src_by_step_id.get(sid) or []
-        if (
-            not rows
-            or not _step_shape_compatible(s, rows)
-            or not _step_rows_terminal(s, rows)
-            or _block_finalizer_changed(s, src_by_def.get(sid))
-        ):
-            base_recompute.add(sid)
-
-    recompute_ids = set(base_recompute)
-    for sid, anc in ancestry.items():
-        if anc & base_recompute:
-            recompute_ids.add(sid)
-
+    src_by_step_id, recompute_ids = fork_partition(
+        definition, src_def, src_steps, source_run_id, from_step_id, api,
+    )
     frozen_ids = [s["id"] for s in definition["steps"] if s["id"] not in recompute_ids]
     recompute_ordered = [s["id"] for s in definition["steps"] if s["id"] in recompute_ids]
 

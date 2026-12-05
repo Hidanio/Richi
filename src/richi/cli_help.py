@@ -967,7 +967,9 @@ DETAILS = {
         (scenario_created, scenario_updated, scenario_removed) and run
         lifecycle, lease, report, gate, hook, fork, baseline and feedback events
         (such as run_started, claimed, report_accepted, report_rejected,
-        answered, stop_enforced, finding_feedback).""",
+        answered, stop_enforced, finding_feedback). Use --clear with optional
+        --id, --run or --older-than-hours filters. Active runs keep their events.
+        --ttl-hours sets workspace retention (0 disables time expiry).""",
         examples=(("", "richi scenario log"),
                   ("For one run", "richi scenario log --run run-review-20261127-0001 --entries 50"))),
     "scenario hook": dict(about="""

@@ -424,7 +424,7 @@
   }
   function scenarioAnswerCommand(runId,stepKey,value,comment='',storeArgs=[]){
     const parts=['richi',...((Array.isArray(storeArgs)?storeArgs:[]).map(scnShellQuote)),'scenario','answer',scnShellQuote(runId),scnShellQuote(stepKey)];
-    if(String(comment||'').trim())parts.push('--comment',scnShellQuote(String(comment).trim()));
+    if(String(comment||'').trim())parts.push('--comment='+scnShellQuote(String(comment).trim()));
     const valStr=String(value??'');
     if(valStr.startsWith('-'))parts.push('--');
     parts.push(scnShellQuote(valStr));
@@ -533,6 +533,50 @@
     if(last<raw.length)parts.push({type:'text',value:raw.slice(last)});
     return parts;
   }
+  // Match a whole path before moving to the next token, so quoted keys and
+  // literals in conditions never become independent names to rename or lint.
+  function scenarioConditionTokens(text){
+    const tokens=String(text||'').match(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[A-Za-z_][A-Za-z0-9_-]*(?:\s*(?:\.\s*(?:[A-Za-z_][A-Za-z0-9_-]*|\d+)|\[\s*(?:\d+|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')\s*\]))*|\s+|!=|==|<=|>=|./g);
+    return tokens||[];
+  }
+  function scenarioRenamePath(path,root,ids){
+    return path.replace(/^(inputs|steps)\s*(?:\.\s*([a-z][a-z0-9_-]*)|\[\s*["']([a-z][a-z0-9_-]*)["']\s*\])/, (whole,found,dotted,quoted)=>{
+      const name=dotted||quoted;
+      return found===root&&ids.has(name)?root+'.'+ids.get(name):whole;
+    });
+  }
+  function scenarioRenameTemplate(text,root,ids){
+    return scenarioParseTokens(text).map(part=>{
+      if(part.type==='text')return part.value;
+      if(part.root!==root||!ids.has(part.target))return part.raw;
+      return part.raw.replace(part.path,()=>scenarioRenamePath(part.path,root,ids));
+    }).join('');
+  }
+  function scenarioRewriteStepRefs(step,root,ids){
+    const p=step.params||{};
+    const template=(obj,key)=>{
+      if(typeof obj?.[key]==='string')obj[key]=scenarioRenameTemplate(obj[key],root,ids);
+    };
+    const condition=text=>scenarioConditionTokens(text).map(word=>scenarioRenamePath(word,root,ids)).join('');
+    template(step,'title');
+    if(step.if)step.if=condition(step.if);
+    if(step.type==='condition'&&p.expr)p.expr=condition(p.expr);
+    for(const key of ['text','instruction','command','cwd','question','query','title','summary','entry_id','baseline_run'])template(p,key);
+    for(const item of p.items||[])template(item,'text');
+    for(const key of Object.keys(p.inputs||{}))template(p.inputs,key);
+    for(const key of Object.keys(step.matrix||{}))template(step.matrix,key);
+    for(const check of step.checks||[])if(check.kind==='file_exists')template(check,'path');
+    if(root==='steps'){
+      if(step.type==='compare'&&ids.has(p.step))p.step=ids.get(p.step);
+      if(step.type==='memory.record'&&ids.has(p.verified_by))p.verified_by=ids.get(p.verified_by);
+    }
+  }
+  function scenarioRenameInput(draft,name,next){
+    const ids=new Map([[name,next]]);
+    draft.inputs=Object.fromEntries(Object.entries(draft.inputs).map(([k,v])=>[k===name?next:k,v]));
+    if(draft.run_title)draft.run_title=scenarioRenameTemplate(draft.run_title,'inputs',ids);
+    for(const step of draft.steps)scenarioRewriteStepRefs(step,'inputs',ids);
+  }
   function scenarioLintDraft(rawDef,installedSkillNames=null,knownScenarios=null,contextOpts=null){
     const rawSteps=Array.isArray(rawDef?.steps)?rawDef.steps:[];
     const rawIds=new Set(rawSteps.map(s=>String(s?.id||'').trim()).filter(Boolean));
@@ -593,8 +637,28 @@
         }
       }
     };
+    const checkCondition=(step,text)=>{
+      // Parentheses can wrap either side of a comparison without changing
+      // the presence/null checks permitted for secret inputs.
+      const tokens=scenarioConditionTokens(text).filter(v=>v.trim()&&v!=='('&&v!==')');
+      const comparator=v=>['==','!=','<','>','<=','>=','in'].includes(v);
+      tokens.forEach((v,i)=>{
+        if(!/^(?:inputs|steps)\s*(?:\.|\[)/.test(v))return;
+        const expression='{{'+v+'}}';
+        checkTemplates(step,expression);
+        const part=scenarioParseTokens(expression)[0];
+        if(part?.root!=='inputs'||!secrets.has(part.target))return;
+        const invalid=(op,other)=>comparator(op)&&(!['==','!='].includes(op)||other!=='null');
+        const rightOp=tokens[i+1]==='not'&&tokens[i+2]==='in'?'in':tokens[i+1];
+        if(part.field||invalid(rightOp,tokens[i+2])||invalid(tokens[i-1],tokens[i-2])){
+          push(step.id,'err','Секрет «'+part.target+'» в условии можно проверить только на наличие или равенство null.');
+        }
+      });
+    };
     for(const step of def.steps){
       const p=step.params||{};
+      if(step.if)checkCondition(step,step.if);
+      if(step.type==='condition'&&p.expr)checkCondition(step,p.expr);
       for(const need of Array.isArray(step.needs)?step.needs:[]){
         if(!stepById.has(need))push(step.id,'err','Ссылка на несуществующий шаг «'+need+'».');
         else if(scenarioWouldCycle(def.steps,need,step.id))push(step.id,'err','Обнаружен цикл зависимостей через «'+need+'».');
@@ -1837,11 +1901,11 @@
   function renameStepId(draft,oldId,newId){
     if(!newId||oldId===newId||!SCN_STEP_ID_RE.test(newId))return false;
     if(list(draft.steps).some(s=>s.id===newId))return false;
+    const ids=new Map([[oldId,newId]]);
     for(const step of list(draft.steps)){
       if(step.id===oldId)step.id=newId;
       if(Array.isArray(step.needs))step.needs=step.needs.map(n=>n===oldId?newId:n);
-      if(step.type==='compare'&&step.params&&step.params.step===oldId)step.params.step=newId;
-      if(step.type==='memory.record'&&step.params&&step.params.verified_by===oldId)step.params.verified_by=newId;
+      scenarioRewriteStepRefs(step,'steps',ids);
     }
     if(draft.layout?.positions&&draft.layout.positions[oldId]){
       draft.layout.positions[newId]=draft.layout.positions[oldId];
@@ -3529,7 +3593,7 @@
       nameIn.addEventListener('change',()=>{
         const next=nameIn.value.trim();if(!next||next===name||!SCN_INPUT_NAME_RE.test(next)||def.inputs[next]){nameIn.value=name;return;}
         pushScenarioUndo(ed);
-        const rebuilt={};for(const [k,v] of Object.entries(def.inputs))rebuilt[k===name?next:k]=v;def.inputs=rebuilt;markScenarioDirty(ed);renderScenarios();
+        scenarioRenameInput(def,name,next);markScenarioDirty(ed);renderScenarios();
       });
       const typeIn=make('select');SCN_INPUT_TYPES.forEach(t=>typeIn.add(new Option(t,t)));typeIn.value=spec.type||'string';
       typeIn.addEventListener('change',()=>{
