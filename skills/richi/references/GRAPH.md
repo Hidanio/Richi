@@ -122,7 +122,7 @@ are `sources`, `knowledge_state` (default `hypothesis`), `verified_at`, `tags`,
 An `artifact` entity is created when files are published. To edit its title or tags, preserve the full entity payload and supply its `expected_updated_at`. For a tag-only change, `artifact tag` accepts additions and removals directly. [Workspace artifacts](ARTIFACTS.md)
 
 Sources use the same format as entries: an array of objects with required
-`reference` and optional `label`, `type`, `observed_at`. Every new `confirmed`
+`reference` and optional `label`, `type`, `observed_at`, `sha256` (for `"type": "artifact"` versions, files and short links, see [ARTIFACTS.md](ARTIFACTS.md#short-links)). Every new `confirmed`
 entity requires at least one source. This checks that a reference exists;
 it does not automatically verify claims.
 

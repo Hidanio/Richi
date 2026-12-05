@@ -17,6 +17,13 @@ class ArtifactError(MemoryError):
         self.details = details
 
 
+class ArtifactCodecUnavailable(ArtifactError):
+    message = "Use a Python installation with bz2 support to compress or read compressed artifact objects."
+
+    def __init__(self):
+        super().__init__("codec_unavailable", self.message)
+
+
 def require_json1(conn, error_type=MemoryError):
     """Report a missing SQLite collection capability before querying stored JSON."""
     try:

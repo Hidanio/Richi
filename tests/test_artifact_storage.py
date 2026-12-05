@@ -3,9 +3,12 @@
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
 import errno
+import hashlib
+import io
 import json
 import os
 from pathlib import Path
+import random
 import sqlite3
 import tempfile
 import unittest
@@ -228,6 +231,299 @@ class ArtifactTests(unittest.TestCase):
             generation = artifact_workspace.metadata(conn, "artifact_generation")
         scope = digest([uri.split("/")[3], generation, None, [uri, "tasks"]])
         self.assertCode("invalid_cursor", self.run_cli, *show, "--after", scope + "." + digest("unknown"))
+
+    @unittest.skipUnless(artifact_objects.bz2, "requires Python bz2")
+    def test_compressed_revisions_share_one_digest_and_export_original_bytes(self):
+        import bz2
+
+        body = '{"отчёт":"замер"}\n'.encode() * 3000
+        self.metrics.write_bytes(body)
+        (self.source / "copy.json").write_bytes(body)
+        version = self.publish()
+        root = artifact_workspace.store_root(next(iter(artifact_workspace.registry().values())))
+        sha = hashlib.sha256(body).hexdigest()
+        blob = artifact_objects.blob_path(root, sha)
+        size = blob.stat().st_size
+        self.assertLess(size, len(body) // 10)
+        encoded = blob.read_bytes()
+        self.assertEqual(encoded[:4], b"BZh9")
+        self.assertEqual(bz2.decompress(encoded), body)
+        uri = version["files"][0]["uri"]
+        self.assertEqual(version["files"][0]["sha256"], sha)
+        self.assertTrue(body.startswith(self.art("cat", uri, "--max-bytes", "10")["text"].encode()))
+        with patch.object(artifact_objects, "storage_candidate", side_effect=AssertionError("re-encoded")):
+            later = self.art("put", self.source, "--id", "bench", "--base", version["version_uid"],
+                             "--request-id", "second-version", "--project", "search")
+        self.assertEqual(self.art("diff", version["version_uri"], later["version_uri"])["files"], [])
+        verified = self.art("verify")
+        self.assertEqual((verified["checked"], verified["unique_bytes"], verified["stored_bytes"],
+                          verified["compressed_objects"]), (2, len(body) + 5, size + 5, 1))
+        target = self.root / "download"
+        self.art("export", uri, target)
+        self.assertEqual(target.read_bytes(), body)
+
+    @unittest.skipUnless(artifact_objects.bz2, "requires Python bz2")
+    def test_compressed_file_at_limit_survives_repack_and_restore(self):
+        body = b"measurement\n" * 1024
+        self.metrics.write_bytes(body)
+        # Exercise both writers and readers at their inclusive limit with a small fixture.
+        with patch.object(artifact_objects, "MAX_FILE", len(body)):
+            file = self.publish()["files"][0]
+            uri = file["uri"]
+            self.assertEqual(self.art("verify", uri)["compressed_objects"], 1)
+            self.assertEqual(self.art("repack", "--raw")["rewritten"], 1)
+            self.assertEqual(self.art("verify", uri)["stored_bytes"], len(body))
+            self.assertEqual(self.art("repack")["rewritten"], 1)
+            bundle = self.root / "bundle"
+            self.art("backup", "--output", bundle)
+            self.lose_db()
+            root = artifact_workspace.store_root(next(iter(artifact_workspace.registry().values())))
+            artifact_objects.blob_path(root, file["sha256"]).unlink()
+            self.assertEqual(self.art("restore", bundle)["status"], "restored")
+            self.assertEqual(self.art("verify", uri)["compressed_objects"], 1)
+            dest = self.root / "exported"
+            self.art("export", uri, dest)
+            self.assertEqual(dest.read_bytes(), body)
+
+    @unittest.skipUnless(artifact_objects.bz2, "requires Python bz2")
+    def test_compression_requires_both_savings_thresholds(self):
+        # Input size, minimum byte savings, and the rounded percentage each gate compression.
+        cases = ((1023, 1023, 981, False), (1024, 1024, 982, True), (1025, 1025, 982, True),
+                 (2048, 438, 48, False), (2048, 457, 63, False), (2048, 451, 64, True), (8192, 565, 69, False),
+                 (3201, 549, 64, False), (3201, 558, 65, True))
+        for size, padding, savings, compress in cases:
+            with self.subTest(size=size, savings=savings):
+                body = random.Random(53).randbytes(size)[:size - padding] + bytes(padding)
+                self.assertEqual(size - len(artifact_objects.bz2.compress(body)), savings)
+                path = self.root / ("input-" + str(size) + "-" + str(savings))
+                path.write_bytes(body)
+                version = self.art("put", path, "--id", path.name, "--type", "benchmark", "--title", "Trial",
+                                   "--project", "search", "--base", "0", "--request-id", path.name)
+                uri = version["files"][0]["uri"]
+                result = self.art("verify", uri)
+                self.assertEqual((result["checked"], result["unique_bytes"]), (1, size))
+                self.assertEqual(result["compressed_objects"], int(compress))
+                self.assertEqual(result["stored_bytes"], size - savings if compress else size)
+                dest = self.root / (path.name + "-export")
+                self.art("export", uri, dest)
+                self.assertEqual(dest.read_bytes(), body)
+
+    @unittest.skipUnless(artifact_objects.bz2, "requires Python bz2")
+    def test_crashed_repack_reclaims_only_its_candidate_before_retry(self):
+        import subprocess
+        import sys
+
+        body = b"run42\n" * 20000
+        self.metrics.write_bytes(body)
+        version = self.publish()
+        file = version["files"][0]
+        root = artifact_workspace.store_root(next(iter(artifact_workspace.registry().values())))
+        tmp = root / "tmp"
+        foreign = tmp / "unfinished-publication"
+        foreign.mkdir()
+        (foreign / "0").write_bytes(b"sole copy from stdin")
+        blob = artifact_objects.blob_path(root, file["sha256"])
+        stop = """
+import os, sys
+from unittest.mock import patch
+from richi import memory
+with patch.object(os, 'replace', side_effect=lambda *a, **k: os._exit(72)):
+    sys.exit(memory.main(sys.argv[1:]))
+"""
+        for options in (("--raw",), ()):
+            before = blob.read_bytes()
+            def crash_before_replace():
+                process = subprocess.run([sys.executable, "-c", stop, "--db", str(self.db), "artifact", "repack",
+                                          *options], capture_output=True, timeout=30)
+                self.assertEqual(process.returncode, 72, process.stderr)
+            for _ in range(2):
+                crash_before_replace()
+                staged = [p for p in tmp.rglob("*") if p.is_file() and p.parent != foreign]
+                self.assertEqual(len(staged), 1)
+                self.assertGreater(staged[0].stat().st_size, 0)
+                self.assertEqual(blob.read_bytes(), before)
+            blob.write_bytes(b"damaged")
+            self.assertCode("integrity_error", self.art, "repack", *options)
+            self.assertEqual(blob.read_bytes(), b"damaged")
+            blob.write_bytes(before)
+            crash_before_replace()
+            open_path = Path.open
+
+            def space_for_one(path, mode="r", *args, **kwargs):
+                if mode == "xb" and tmp in path.parents:
+                    if any(p.is_file() and p.parent != foreign for p in tmp.rglob("*")):
+                        raise OSError(errno.ENOSPC, "Space for one repack candidate")
+                return open_path(path, mode, *args, **kwargs)
+
+            with patch.object(Path, "open", space_for_one):
+                self.assertEqual(self.art("repack", *options)["rewritten"], 1)
+            self.assertEqual(self.art("repack", *options)["rewritten"], 0)
+            self.assertEqual(list(tmp.iterdir()), [foreign])
+            self.assertEqual((foreign / "0").read_bytes(), b"sole copy from stdin")
+            dest = self.root / ("unpacked" if options else "recompressed")
+            self.art("export", file["uri"], dest)
+            self.assertEqual(dest.read_bytes(), body)
+
+    @unittest.skipUnless(artifact_objects.bz2, "requires Python bz2")
+    def test_repack_retry_and_raw_downgrade_preserve_open_reader_and_version(self):
+        body = bytes(range(256)) * 300
+        self.metrics.write_bytes(body)
+        version = self.publish()
+        uri = version["files"][0]["uri"]
+        root = artifact_workspace.store_root(next(iter(artifact_workspace.registry().values())))
+        blob = artifact_objects.blob_path(root, hashlib.sha256(body).hexdigest())
+        self.assertCode("project_mismatch", self.run_cli, "--project-path", self.root / "repo",
+                        "artifact", "repack")
+        packed = blob.read_bytes()
+        parent = blob.parent.stat()
+        original_fsync = os.fsync
+
+        # Verify the receipt of an uninterrupted compression before exercising both retries.
+        self.assertEqual(self.art("repack", "--raw")["rewritten"], 1)
+        receipt = self.art("repack")
+        self.assertEqual((receipt["checked"], receipt["rewritten"], receipt["before_bytes"],
+                          receipt["after_bytes"]), (2, 1, len(body) + 5, len(packed) + 5))
+        for options, old, new in ((("--raw",), packed, body), ((), body, packed)):
+            with self.subTest(options=options):
+                def fail_object_directory(fd):
+                    if os.path.samestat(parent, os.fstat(fd)) and blob.read_bytes() == new:
+                        raise OSError(errno.EIO, "cannot persist the replaced object name")
+                    return original_fsync(fd)
+
+                with blob.open("rb") as reader, patch.object(os, "fsync", fail_object_directory):
+                    self.assertCode("io_error", self.art, "repack", *options)
+                    self.assertEqual(reader.read(), old)
+                    self.assertEqual(blob.read_bytes(), new)
+                    self.assertCode("io_error", self.art, "repack", *options)
+                self.assertEqual(self.art("repack", *options)["rewritten"], 0)
+                self.assertTrue(self.art("cat", uri)["binary"])
+                self.assertEqual(self.art("verify", uri)["compressed_objects"], int(not options))
+
+    @unittest.skipUnless(artifact_objects.bz2, "requires Python bz2")
+    def test_inventory_reader_excludes_both_repack_directions(self):
+        from richi_launcher.config import resolve_settings
+
+        self.metrics.write_bytes(b"sample\n" * 1024)
+        uri = self.publish()["files"][0]["uri"]
+        settings = resolve_settings(db=str(self.db))
+        with artifact_workspace.operation_lock(settings, inventory=True):
+            for options in ((), ("--raw",)):
+                self.assertCode("busy", self.art, "repack", *options)
+            self.assertEqual(self.art("verify", uri)["compressed_objects"], 1)
+        self.assertEqual(self.art("repack", "--raw")["rewritten"], 1)
+        self.assertEqual(self.art("verify", uri)["compressed_objects"], 0)
+
+    @unittest.skipUnless(artifact_objects.bz2, "requires Python bz2")
+    def test_storage_codec_rejects_trailing_truncated_and_overlong_streams(self):
+        import bz2
+
+        body = b"log row\n" * 800000
+        sha = hashlib.sha256(body).hexdigest()
+        packed = bz2.compress(body)
+        target = self.root / "object"
+        target.write_bytes(packed)
+        self.assertEqual(artifact_objects.verified(target, sha, len(body), preview=5), "log r")
+        for damaged in (packed[:-1], packed + b"!", packed + bz2.compress(b""), b"bad"):
+            target.write_bytes(damaged)
+            with self.subTest(length=len(damaged)):
+                self.assertCode("integrity_error", artifact_objects.verified, target, sha, len(body))
+        target.write_bytes(packed + b"!")
+        with patch.object(artifact_objects, "BUFFER", len(packed)):
+            self.assertCode("integrity_error", artifact_objects.verified, target, sha, len(body))
+        target.write_bytes(packed)
+        output = io.BytesIO()
+        with self.assertRaises(artifact_workspace.ArtifactError) as caught:
+            artifact_objects.verified(target, sha, len(packed) + 1, sink=output)
+        self.assertEqual(caught.exception.code, "integrity_error")
+        self.assertLessEqual(len(output.getvalue()), len(packed) + 1)
+
+    @unittest.skipUnless(artifact_objects.bz2, "requires Python bz2")
+    def test_precompressed_and_small_raw_files_keep_their_complete_byte_sequences(self):
+        import bz2
+
+        noise = random.Random(217).randbytes(16384)
+        for body in (b"", b"BZh9", b"x" * 1023, noise, bz2.compress(noise)):
+            path = self.root / "input"
+            path.write_bytes(body)
+            with self.subTest(size=len(body)):
+                candidate = artifact_objects.storage_candidate(path, len(body))
+                self.assertEqual(candidate, path)
+                out = io.BytesIO()
+                artifact_objects.verified(path, hashlib.sha256(body).hexdigest(), len(body), sink=out)
+                self.assertEqual(out.getvalue(), body)
+
+    def test_missing_bz2_keeps_raw_reads_writes_and_restores_available(self):
+        import subprocess
+        import sys
+        from richi_launcher.config import resolve_settings
+
+        payload = b"synthetic row\n" * 256
+        # A bzip2 stream of this payload, also usable on a Python built without the codec.
+        packed = bytes.fromhex(
+            "425a6839314159265359812b24090004ffd180001040000a619ca0200070403400155001912017"
+            "00d006802401e00900e007002002002403c01f177245385090812b2409"
+        )
+        self.metrics.write_bytes(payload)
+        bundle = self.root / "backup"
+        with patch.object(artifact_objects, "bz2", None):
+            version = self.publish()
+            file = version["files"][0]
+            record, = artifact_workspace.registry().values()
+            path = artifact_objects.blob_path(artifact_workspace.store_root(record), file["sha256"])
+            self.assertEqual(path.read_bytes(), payload)
+            self.assertEqual(self.art("cat", file["uri"])["text"], payload.decode())
+            self.assertEqual(self.art("repack", "--raw")["rewritten"], 0)
+            self.assertCode("codec_unavailable", self.art, "repack")
+            self.art("backup", "--output", bundle)
+
+            path.write_bytes(packed)
+            self.assertEqual(self.art("show", file["uri"])["file"]["size_bytes"], len(payload))
+            cold_runtime = """
+import sys
+sys.modules['_bz2'] = None
+sys.modules.pop('bz2', None)
+from richi import memory
+sys.exit(memory.main(sys.argv[1:]))
+"""
+            listing = subprocess.run([sys.executable, "-c", cold_runtime, "--db", str(self.db),
+                                      "artifact", "list", "--count"], capture_output=True, timeout=20)
+            self.assertEqual(listing.returncode, 0, listing.stderr)
+            self.assertEqual(json.loads(listing.stdout)["count"], 1)
+            for command in (("cat", file["uri"]), ("export", file["uri"], self.root / "unavailable"),
+                            ("backup", "--output", self.root / "unavailable"), ("repack", "--raw"),
+                            ("put", self.source, "--id", "bench2", "--type", "benchmark", "--title", "Second",
+                             "--base", "0", "--request-id", "run2", "--project", "search")):
+                with self.subTest(command=command), self.assertRaisesRegex(memory.MemoryError, "Python.*bz2") as exc:
+                    self.art(*command)
+                self.assertEqual(exc.exception.code, "codec_unavailable")
+            self.assertFalse((self.root / "unavailable").exists())
+            with self.assertRaises(memory.MemoryError) as exc:
+                self.art("verify")
+            self.assertEqual(exc.exception.code, "codec_unavailable")
+            summary = exc.exception.details
+            self.assertEqual((summary["checked"], summary["corrupt"], summary["codec_unavailable"], summary["complete"]),
+                             (1, 0, 1, False))
+            self.assertEqual(summary["examples"][0]["kind"], "codec_unavailable")
+            path.write_bytes(payload[:-1])
+            self.assertCode("integrity_error", self.art, "cat", file["uri"])
+            with self.assertRaises(memory.MemoryError) as exc:
+                self.art("verify")
+            self.assertEqual(exc.exception.code, "integrity_error")
+            self.assertEqual((exc.exception.details["corrupt"], exc.exception.details["codec_unavailable"],
+                              exc.exception.details["complete"]), (1, 0, True))
+            path.write_bytes(packed)
+            self.lose_db()
+            self.assertCode("codec_unavailable", self.art, "restore", bundle)
+            self.assertFalse(self.db.exists())
+            self.assertFalse(artifact_workspace.journal_path(resolve_settings(db=str(self.db))).exists())
+            self.assertEqual(path.read_bytes(), packed)
+            path.write_bytes(payload[:-1])
+            self.assertCode("restore_conflict", self.art, "restore", bundle)
+            self.assertFalse(self.db.exists())
+            path.unlink()
+            self.assertEqual(self.art("restore", bundle)["status"], "restored")
+            self.assertEqual(path.read_bytes(), payload)
+            self.assertEqual(self.art("verify")["checked"], 2)
 
     def test_workspace_and_project_isolation(self):
         v = self.publish()
@@ -516,9 +812,17 @@ with patch.object(target,method,stop):
         self.assertEqual(self.art("cat", uri)["text"], '{"p95_ms":8.4}')
 
     def test_resume_without_bundle_and_abort_before_installation(self):
-        uri = self.publish()["files"][0]["uri"]
+        self.metrics.write_text("measured\n" * 8192)
+        (self.source / "run.log").write_text("completed\n" * 8192)
+        metrics, log = self.publish()["files"]
         bundle = self.root / "backup"
         self.art("backup", "--output", bundle)
+        record, = artifact_workspace.registry().values()
+        store = artifact_workspace.store_root(record)
+        # A restore can reuse raw objects from a previous runtime and compressed objects together.
+        artifact_objects.blob_path(store, metrics["sha256"]).write_bytes(self.metrics.read_bytes())
+        if artifact_objects.bz2 is not None:
+            self.assertLess(artifact_objects.blob_path(store, log["sha256"]).stat().st_size, log["size_bytes"])
         self.lose_db()
         self.interrupted("before_database", "restore", bundle)
         with self.assertRaises(artifact_workspace.ArtifactError) as busy:
@@ -536,7 +840,25 @@ with patch.object(target,method,stop):
         self.assertCode("restore_conflict", self.art, "restore", "--abort-pending", second)
         self.assertEqual(self.art("restore", "--resume-pending", second)["status"], "restored")
         self.assert_wal_reader_and_writer()
-        self.assertEqual(self.art("cat", uri)["text"], '{"p95_ms":8.4}')
+        self.assertEqual(self.art("cat", metrics["uri"], "--max-bytes", 8)["text"], "measured")
+        self.assertEqual(self.art("verify")["checked"], 2)
+
+    def test_restore_keeps_large_legacy_bundle_member_readable(self):
+        payload = b"measured\n" * 8192
+        self.metrics.write_bytes(payload)
+        metrics = self.publish()["files"][0]
+        bundle = self.root / "backup"
+        self.art("backup", "--output", bundle)
+        record, = artifact_workspace.registry().values()
+        blob = artifact_objects.blob_path(artifact_workspace.store_root(record), metrics["sha256"])
+        self.assertEqual(blob.stat().st_size < len(payload), artifact_objects.bz2 is not None)
+        blob.unlink()
+        self.lose_db()
+        # A format 1 snapshot may contain raw data larger than the current decompression bound.
+        with patch.object(artifact_objects, "MAX_FILE", len(payload) - 1):
+            self.assertEqual(self.art("restore", bundle)["status"], "restored")
+            self.assertEqual(blob.read_bytes(), payload)
+            self.assertEqual(self.art("verify")["checked"], 2)
 
     def test_portable_digest_and_external_project_link(self):
         empty = self.root / "a.log"
@@ -663,7 +985,9 @@ with patch.object(target,method,stop):
         git("add", "result.txt")
         git("commit", "-qm", "fixture")
         oid = git("rev-parse", "HEAD").strip()
-        tracked.write_text("observed")
+        observed = "observed\n" * 8192
+        tracked.write_text(observed)
+        self.metrics.write_text(observed)
         captured = self.run_cli(
             "sources", "capture", "--project", "search", "--repo", repo, "--worktree", "--path", "result.txt"
         )["source"]
@@ -698,21 +1022,46 @@ with patch.object(target,method,stop):
             "--commit",
             oid,
         ]
-        self.art(*args)
+        receipt = self.art(*args)
         repo.rename(self.root / "offline-repo")
         self.assertEqual(self.art(*args)["status"], "replayed")
         bundle = self.root / "archived"
         self.art("backup", "--output", bundle)
         manifest = json.loads((bundle / "manifest.json").read_text())
         self.assertIn({"repo_id": "search", "commit": oid, "path": "result.txt"}, manifest["external_git"])
-        local = [item for item in manifest["files"] if item["kind"] == "git_snapshot"]
-        self.assertEqual(len(local), 1)
-        self.assertEqual((bundle / local[0]["path"]).read_text(), "observed")
+        self.assertEqual(manifest["bundle_format"], 1)
+        self.assertEqual(len(manifest["files"]), 2)
+        files = {item["kind"]: item for item in manifest["files"]}
+        self.assertEqual(set(files), {"git_snapshot", "artifact"})
+        sha = receipt["files"][0]["sha256"]
+        for item in files.values():
+            self.assertEqual((item["sha256"], item["size_bytes"]), (sha, len(observed)))
+            self.assertEqual((bundle / item["path"]).read_text(), observed)
+        record, = artifact_workspace.registry().values()
+        blob = artifact_objects.blob_path(artifact_workspace.store_root(record), sha)
         path = self.db.parent / "artifacts" / "git" / captured["git"]["snapshot"]
+        self.assertEqual(blob.stat().st_size < len(observed), artifact_objects.bz2 is not None)
+        self.assertEqual(path.read_text(), observed)
+        encoded = blob.read_bytes()
+        blob.unlink()
         path.unlink()
         self.lose_db()
+        # A local encoded representation is not a canonical format 1 member or raw Git snapshot.
+        if artifact_objects.bz2 is not None:
+            member = bundle / files["artifact"]["path"]
+            member.write_bytes(encoded)
+            self.assertCode("integrity_error", self.art, "restore", bundle)
+            self.assertFalse(self.db.exists())
+            member.write_text(observed)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(encoded)
+            self.assertCode("restore_conflict", self.art, "restore", bundle)
+            self.assertFalse(self.db.exists())
+            path.unlink()
         self.art("restore", bundle)
-        self.assertEqual(path.read_text(), "observed")
+        self.assertEqual(path.read_text(), observed)
+        self.assertEqual(blob.stat().st_size < len(observed), artifact_objects.bz2 is not None)
+        self.assertEqual(self.art("verify")["checked"], 1)
 
     def test_new_schema_and_v3_upgrade_preserve_the_existing_graph(self):
         db = self.root / "prior.sqlite3"
@@ -1090,6 +1439,63 @@ with patch.object(target,method,stop):
         keep = {k: v for k, v in card.items() if k not in ("created_at", "updated_at", "history")}
         self.sqlwrite("entity", dict(keep, expected_updated_at=card["updated_at"], title="Renamed benchmark"))
         self.assertEqual(self.art("list", "--id", "bench")["rows"][0]["title"], "Renamed benchmark")
+
+    @unittest.skipUnless(artifact_objects.bz2, "requires Python bz2")
+    def test_raw_repack_preserves_orphans_for_a_raw_only_writer(self):
+        import bz2
+        import hashlib
+
+        payload = b"observation\n" * 2048
+        self.metrics.write_bytes(payload)
+        logical_archive = bz2.compress(b"an actual archive" * 100)
+        (self.source / "run.log").write_bytes(logical_archive)
+        with patch("richi.artifacts.Catalog.publish", side_effect=RuntimeError("interrupted")):
+            with self.assertRaisesRegex(RuntimeError, "interrupted"):
+                self.publish()
+        self.assertEqual(self.art("verify")["orphan_count"], 2)
+        self.assertEqual(self.art("repack")["checked"], 0)
+        record, = artifact_workspace.registry().values()
+        root = artifact_workspace.store_root(record)
+        blob = artifact_objects.blob_path(root, hashlib.sha256(payload).hexdigest())
+        self.assertLess(blob.stat().st_size, len(payload))
+        foreign = blob.parent / "unrelated.txt"
+        foreign.write_bytes(b"untouched")
+        raw = self.art("repack", "--raw")
+        self.assertEqual((raw["checked"], raw["rewritten"], raw["orphans_checked"], raw["orphans_rewritten"]),
+                         (2, 1, 2, 1))
+        self.assertEqual(blob.read_bytes(), payload)
+        self.assertEqual(foreign.read_bytes(), b"untouched")
+        self.assertEqual(self.art("repack", "--raw")["rewritten"], 0)
+        # A previous runtime reuses an existing file only if its raw bytes match the SHA.
+        with patch.object(artifact_objects, "verified", artifact_objects.verified_raw):
+            self.assertEqual(self.publish()["status"], "created")
+
+    @unittest.skipUnless(artifact_objects.bz2, "requires Python bz2")
+    def test_raw_repack_expands_every_orphan_across_inventory_batches(self):
+        import bz2
+        from itertools import count
+
+        record, = artifact_workspace.registry().values()
+        root = artifact_workspace.store_root(record)
+        originals = {}
+        # One shard with 257 distinct objects requires a second inventory query.
+        for number in count():
+            body = b"sample" * 200 + str(number).encode("ascii")
+            sha = hashlib.sha256(body).hexdigest()
+            if sha.startswith("a5"):
+                path = artifact_objects.blob_path(root, sha)
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(bz2.compress(body))
+                originals[path] = body
+                if len(originals) == 257:
+                    break
+
+        receipt = self.art("repack", "--raw")
+        self.assertEqual((receipt["orphans_checked"], receipt["orphans_rewritten"]), (257, 257))
+        for path, body in originals.items():
+            self.assertEqual(path.read_bytes(), body, path.name)
+        replay = self.art("repack", "--raw")
+        self.assertEqual((replay["orphans_checked"], replay["orphans_rewritten"]), (257, 0))
 
     def test_verify_distinguishes_unavailable_missing_and_orphaned_objects(self):
         from richi_launcher.config import resolve_settings

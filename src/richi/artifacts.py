@@ -8,7 +8,7 @@ import tempfile
 import time
 import uuid
 
-from . import artifact_catalog, artifact_objects as objects, artifact_task_uses, output
+from . import artifact_catalog, artifact_objects as objects, artifact_shortlinks, artifact_task_uses, output
 from .artifact_format import digest
 from .errors import ArtifactError
 from .artifact_paths import intersects_managed
@@ -81,7 +81,8 @@ class Catalog:
     def lookup(self, uri, *, unrestricted=False, version_only=False):
         if version_only and objects.ID.fullmatch(uri):
             raise ArtifactError("invalid_reference", "Expected an exact artifact version URI")
-        entity, uid, path = objects.parse(uri, self.uid)
+        project = None if unrestricted else self.project
+        entity, uid, path = objects.parse(artifact_shortlinks.expand(self.conn, uri, project=project), self.uid)
         if version_only and path is not None:
             raise ArtifactError("invalid_reference", "Expected a version URI without a file path")
         version = self.conn.execute(
@@ -101,7 +102,9 @@ class Catalog:
         return version, file
 
     def visible(self, entity):
-        return not self.project or self.project in projects(self.conn, entity)
+        return not self.project or self.conn.execute(
+            "SELECT 1 FROM artifact_projects WHERE entity_id=? AND project_id=?", (entity, self.project)
+        ).fetchone() is not None
 
     def publication(self, key):
         return self.conn.execute(
@@ -327,13 +330,16 @@ class Catalog:
             sql += " AND EXISTS(SELECT 1 FROM artifact_projects p WHERE p.entity_id=l.src_id AND p.project_id=?)"
             params += (self.project,)
         for row in self.conn.execute(sql + " ORDER BY " + far_key, params):
-            field = "source_uri" if direction == "incoming" else "target_uri"
-            link = {"relation": "uses", field: self.uri(row, row["path"])}
-            if direction == "incoming" or self.visible(row["entity_id"]):
-                link["sha256"] = row["sha256"]
-            else:
-                link["external_project"] = True
-            yield row["file_id"], link
+            yield row["file_id"], self.relation_descriptor(row, direction)
+
+    def relation_descriptor(self, row, direction):
+        field = "source_uri" if direction == "incoming" else "target_uri"
+        link = {"relation": "uses", field: self.uri(row, row["path"])}
+        if direction == "incoming" or self.visible(row["entity_id"]):
+            link["sha256"] = row["sha256"]
+        else:
+            link["external_project"] = True
+        return link
 
     def listing(self, args):
         filters = artifact_catalog.filters_for(args, self.project or args.project)
@@ -377,11 +383,13 @@ class Catalog:
         if args.task is not None:
             self.api.identifier(args.task, "task")
         self.api.require_project(self.conn, args.project)
-        if args.task is not None or args.role is not None or args.target.startswith("richi:"):
+        if (args.task is not None or args.role is not None
+                or args.target.startswith("richi:") or artifact_shortlinks.is_short(args.target)):
             if not (args.task and args.role == "used"):
                 raise ArtifactError("invalid_reference", "Link an exact version with --task and --role used")
-            version, file = self.lookup(args.target)
-            if file or args.project not in projects(self.conn, version["entity_id"]):
+            target = artifact_shortlinks.expand(self.conn, args.target, project=self.project or args.project)
+            version, _ = self.lookup(target, version_only=True)
+            if args.project not in projects(self.conn, version["entity_id"]):
                 raise ArtifactError(
                     "project_mismatch", "Expected a version belonging to the selected project"
                 )
@@ -445,14 +453,25 @@ class Catalog:
             memberships = projects(self.conn, entity)
             if saved is None and memberships and project not in memberships:
                 raise ArtifactError("project_mismatch", "First link this artifact to the publication project")
-        uses = set()
-        for source, uri in args.uses:
-            target, uid, path = objects.parse(uri, self.uid)
-            if path is None:
-                raise ArtifactError("invalid_reference", "A uses dependency needs a file URI")
-            if source.startswith("./-"):
-                source = source[2:]
-            uses.add((objects.relative(source), objects.address(self.uid, target, uid, path)))
+            allowed_projects = [project]
+            if saved and selected_project is None:
+                # An unscoped request with a colliding request_id still checks its own
+                # target project so check() can report request_conflict instead of not_found.
+                try:
+                    inferred = inferred_project(self.conn, entity, args.task)
+                except ArtifactError:
+                    inferred = None
+                if inferred and inferred not in allowed_projects:
+                    allowed_projects.append(inferred)
+            uses = set()
+            for source, uri in args.uses:
+                expanded = _expand_use_uri(self.conn, uri, allowed_projects)
+                target, uid, path = objects.parse(expanded, self.uid)
+                if path is None:
+                    raise ArtifactError("invalid_reference", "A uses dependency needs a file URI")
+                if source.startswith("./-"):
+                    source = source[2:]
+                uses.add((objects.relative(source), objects.address(self.uid, target, uid, path)))
         if len(uses) > 1000:
             raise ArtifactError("limit_exceeded", "Too many file dependencies")
         if args.path == "-":
@@ -630,34 +649,110 @@ class Catalog:
         self.lookup(objects.address(self.uid, entity, uid))
 
 
-def validate_sources(conn, sources, old, settings=None):
-    """Unchanged historical source payloads retain their original interpretation."""
-    for source in sources:
-        uri = source["reference"]
-        if not uri.startswith("richi://artifact/"):
-            continue
-        if old and source in old["sources"]:
-            continue
-        if conn.execute("PRAGMA user_version").fetchone()[0] < 6:
-            raise ArtifactError("migration_required", "Adding an artifact source requires schema 6; run richi migrate")
-        if settings:
-            from .artifact_workspace import registration
+def _expand_use_uri(conn, uri, allowed_projects):
+    for index, project in enumerate(allowed_projects):
+        try:
+            return artifact_shortlinks.expand(conn, uri, project=project)
+        except ArtifactError as exc:
+            if exc.code != "not_found" or index + 1 == len(allowed_projects):
+                raise
 
-            registration(settings, conn)
-        entity, uid, path = objects.parse(uri, metadata(conn, "artifact_store_uuid"))
-        if source.get("type") != "artifact":
-            raise ArtifactError("invalid_reference", "Expected source type artifact")
-        if path is None:
-            exists = conn.execute(
-                "SELECT 1 FROM artifact_versions WHERE entity_id=? AND version_uid=? AND closed=1",
-                (entity, uid),
-            ).fetchone()
-            if not exists or "sha256" in source:
-                raise ArtifactError("invalid_reference", "Expected an existing version without a file hash")
+
+def short_source(source):
+    uri = source["reference"]
+    return artifact_shortlinks.is_short(uri) and (source.get("type") == "artifact" or artifact_shortlinks.is_token(uri))
+
+
+def artifact_source(source):
+    return source["reference"].startswith("richi://artifact/") or short_source(source)
+
+
+def _validated_source_uri(conn, source, settings, checked_project):
+    uri = source["reference"]
+    if source.get("type") != "artifact":
+        raise ArtifactError("invalid_reference", "Expected source type artifact")
+    if conn.execute("PRAGMA user_version").fetchone()[0] < 6:
+        raise ArtifactError("migration_required", "Adding an artifact source requires schema 6; run richi migrate")
+    if settings:
+        from .artifact_workspace import registration
+
+        registration(settings, conn)
+    if short_source(source):
+        uri = artifact_shortlinks.expand(conn, uri, project=checked_project)
+    store = metadata(conn, "artifact_store_uuid")
+    entity, uid, path = objects.parse(uri, store)
+    if path is None:
+        exists = conn.execute(
+            "SELECT 1 FROM artifact_versions WHERE entity_id=? AND version_uid=? AND closed=1",
+            (entity, uid),
+        ).fetchone()
+        if not exists or "sha256" in source:
+            raise ArtifactError("invalid_reference", "Expected an existing version without a file hash")
+    else:
+        row = conn.execute(
+            "SELECT sha256 FROM artifact_files WHERE entity_id=? AND version_uid=? AND path=?",
+            (entity, uid, path),
+        ).fetchone()
+        if not row or source.get("sha256") != row[0]:
+            raise ArtifactError("invalid_reference", "File source needs its matching catalog SHA-256")
+    return objects.address(store, entity, uid, path)
+
+
+def _matching_occurrences(previous, requested):
+    """Assign each literal match once, reserving unchanged positions before moves."""
+    matches = {i: i for i, (old, new) in enumerate(zip(previous, requested)) if old == new}
+    available = [i for i in range(len(previous)) if i not in matches]
+    for i, item in enumerate(requested):
+        if i not in matches:
+            for j in available:
+                if previous[j] == item:
+                    matches[i] = j
+                    available.remove(j)
+                    break
+    return matches
+
+
+def _retain_spellings(references, requests, replaying):
+    # During replay the receipt fixes the order. An ordinary edit can explicitly
+    # move two distinguishable historical spellings of the same citation.
+    # Assign new canonical occurrences at the same time as old ones so retrying the
+    # same edit cannot discover a new exact match and reorder the stored list.
+    references = references + [requests[0][0]["reference"]] * max(0, len(requests) - len(references))
+    matches = {} if replaying else _matching_occurrences(references, [original for _, original in requests])
+    used = set(matches.values())
+    remaining = iter(ref for i, ref in enumerate(references) if i not in used)
+    for i, (source, _) in enumerate(requests):
+        source["reference"] = references[matches[i]] if i in matches else next(remaining, source["reference"])
+
+
+def validate_sources(conn, sources, old, settings=None, *, checked_project=None, replaying=False):
+    """New citations use canonical addresses. Older receipts keep their accepted spelling."""
+    previous = old["sources"] if old else []
+    sources = list(sources)
+    # A retained opaque token and a newly expanded alias can have identical input text.
+    retained = _matching_occurrences(previous, sources)
+    spellings = {}
+    for prior in previous:
+        ref = prior["reference"]
+        if prior.get("type") == "artifact" and ref.startswith("richi://artifact/") and "%" in ref:
+            identity = digest(dict(prior, reference=objects.uppercase_escapes(ref)))
+            spellings.setdefault(identity, []).append(ref)
+
+    requests = {}
+    for index, source in enumerate(sources):
+        if not artifact_source(source):
+            continue
+        original = source["reference"]
+        if index in retained:
+            if source.get("type") != "artifact" or not original.startswith("richi://artifact/") or "%" not in original:
+                continue  # Historical opaque references retain their original meaning.
+            canonical = objects.uppercase_escapes(original)
         else:
-            row = conn.execute(
-                "SELECT sha256 FROM artifact_files WHERE entity_id=? AND version_uid=? AND path=?",
-                (entity, uid, path),
-            ).fetchone()
-            if not row or source.get("sha256") != row[0]:
-                raise ArtifactError("invalid_reference", "File source needs its matching catalog SHA-256")
+            canonical = _validated_source_uri(conn, source, settings, checked_project)
+        source["reference"] = canonical
+        if spellings and "%" in canonical:
+            identity = digest(source)
+            if identity in spellings:
+                requests.setdefault(identity, []).append((source, original))
+    for identity, group in requests.items():
+        _retain_spellings(spellings[identity], group, replaying)

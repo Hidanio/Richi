@@ -22,9 +22,14 @@ observations are not one atomic snapshot. WAL, free pages, history, backups and
 evaluation files must not be conflated with current searchable knowledge.
 
 In `files.areas`, the paths for backups, Git snapshots, evaluations and runtime files
-start beside SQLite. For a registered artifact store, `artifact_objects` counts the
-files under `<data_dir>/artifacts/stores/<uuid>/blobs/sha256/` using the registered
-data directory and store UUID.
+start beside SQLite. For a registered artifact store, `artifact_objects` under `files.areas`
+(`files.areas.artifact_objects.bytes`) sums on-disk file lengths under
+`<data_dir>/artifacts/stores/<uuid>/blobs/sha256/` using the registered data directory and
+store UUID, after compression and including unreachable orphan files. Compare it with the
+top-level catalog section `artifact_objects`, where `logical_bytes` sums original bytes
+across all file references and `unique_bytes` (with `unique_objects`) counts each distinct
+SHA-256 once before compression. Run `richi artifact verify` for verified reachable
+`unique_bytes` and `stored_bytes`.
 
 `optimize` defaults to a read-only plan. Explicit `--apply` rejects
 `--project-path`, creates a verified SQLite backup, then performs supported

@@ -5,7 +5,6 @@ import argparse
 from contextlib import closing, contextmanager
 from datetime import date, datetime, timezone
 import errno
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -14,6 +13,7 @@ import sqlite3
 import sys
 import tempfile
 from . import graph
+from .artifact_format import digest as payload_digest
 from . import compact
 from . import measurements
 from .compact import bounded
@@ -500,7 +500,27 @@ def _retain_tracker_context(conn, old, record):
             raise MemoryError("A tracker item must retain its original source: " + item["source_ref"])
 
 
-def entry_put(conn, obj, settings=None):
+def _event_revision(conn, event):
+    """Find the immutable source spellings accepted by this delivery."""
+    row = conn.execute("""SELECT after_json FROM entry_history WHERE event_id=?
+        UNION ALL SELECT after_json FROM entry_history WHERE entry_id=? AND id=(
+            SELECT value FROM metadata WHERE key=?) LIMIT 1""",
+        (event["event_id"], event["entry_id"], "entry_event_revision:" + event["event_id"])).fetchone()
+    if row:
+        return json.loads(row[0])
+    # Older unchanged deliveries only have a hash. The matching revision still
+    # belongs to this entry, even after later edits replaced all its sources.
+    for row in conn.execute("SELECT after_json FROM entry_history WHERE entry_id=? ORDER BY id DESC",
+                            (event["entry_id"],)):
+        saved = json.loads(row[0])
+        saved.pop("created_at", None)
+        saved.pop("updated_at", None)
+        if payload_digest(saved) == event["payload_hash"]:
+            return saved
+    return None
+
+
+def entry_put(conn, obj, settings=None, *, checked_project=None):
     allowed = set(ENTRY_FIELDS) - {"created_at", "updated_at"} | {"project_ids", "event_id", "expected_updated_at", "decision_card"}
     fields(obj, allowed)
     record = {"id": identifier(obj.get("id")), "kind": enum(obj.get("kind"), "kind", KINDS),
@@ -524,18 +544,27 @@ def entry_put(conn, obj, settings=None):
         raise MemoryError("Confirmed facts and decisions require at least one source")
     event_id = identifier(obj["event_id"], "event_id") if "event_id" in obj else None
     expected_updated_at = timestamp(obj.get("expected_updated_at"), "expected_updated_at")
-    digest = hashlib.sha256(dumps(record).encode("utf-8")).hexdigest()
+    from .artifacts import artifact_source, validate_sources
+
     if event_id:
         event = conn.execute("SELECT * FROM entry_events WHERE 1=1 AND event_id = ?", (event_id,)).fetchone()
         if event:
+            # Older events can contain opaque ra: references. Replay their original payload as it was written.
+            digest = payload_digest(record)
+            if event["entry_id"] == record["id"] and event["payload_hash"] != digest:
+                if any(artifact_source(source) for source in record["sources"]):
+                    validate_sources(conn, record["sources"], _event_revision(conn, event), settings,
+                                     checked_project=checked_project, replaying=True)
+                    digest = payload_digest(record)
             if event["entry_id"] != record["id"] or event["payload_hash"] != digest:
                 raise MemoryError("event_id already used with a different payload: " + event_id)
             return {"id": record["id"], "status": "replayed"}
     for project_id in record["project_ids"]:
         require_project(conn, project_id)
     old = entry_record(conn, record["id"])
-    from .artifacts import validate_sources
-    validate_sources(conn, record["sources"], old, settings)
+    validate_sources(conn, record["sources"], old, settings, checked_project=checked_project)
+    if event_id:
+        digest = payload_digest(record)
     comparable = {k: v for k, v in old.items() if k not in {"created_at", "updated_at"}} if old else None
     status = "created" if old is None else "unchanged" if comparable == record else "updated"
     if status != "unchanged" and "expected_updated_at" in obj:
@@ -570,6 +599,9 @@ def entry_put(conn, obj, settings=None):
     if event_id:
         conn.execute("INSERT INTO entry_events(event_id, entry_id, payload_hash) VALUES (?, ?, ?)",
                      (event_id, record["id"], digest))
+        if status == "unchanged" and any(artifact_source(source) for source in record["sources"]):
+            conn.execute("""INSERT OR REPLACE INTO metadata(key,value) SELECT ?,id FROM entry_history
+                WHERE entry_id=? ORDER BY id DESC LIMIT 1""", ("entry_event_revision:" + event_id, record["id"]))
     return {"id": record["id"], "status": status}
 
 
@@ -1195,7 +1227,8 @@ def _run_store(args, cli, settings, held_guards):
                 return graph.get(conn, args.command, args.id, sys.modules[__name__], history=getattr(args, "history", False))
             if writing:
                 if args.command == "entry":
-                    return {"results": [entry_put(conn, item, settings) for item in items]}
+                    return {"results": [entry_put(conn, item, settings, checked_project=checked_project)
+                                        for item in items]}
                 put = {"project": project_put, "relation": relation_put}[args.command]
                 return {"results": [put(conn, item) for item in items]}
             if args.command == "project":

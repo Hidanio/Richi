@@ -2,7 +2,7 @@
 
 English | [Русский](ARTIFACTS.ru.md)
 
-Use the installed CLI in the bound workspace. Read `richi help artifact` for the command tree. A source directory is a set of ordinary files. A report can refer to a particular JSON from an earlier benchmark with `--uses report.md FILE_URI`. A directory with multiple files may declare its default file with `--entry-path`. A versioned URI includes the workspace UUID and the immutable publication UUID. Take these values from the JSON response. The addresses below are synthetic examples.
+Use the installed CLI in the bound workspace. Run `richi help artifact` for the command tree. You can publish a single file, `-` (stdin with `--name`), or a directory of ordinary files. A report can record an exact input file from an earlier benchmark with `--uses report.md FILE_URI`, and a multi-file version can set its default file with `--entry-path`. Each version URI contains the workspace UUID and an immutable version UUID; copy exact URIs from the command's JSON output. All URIs and UUIDs below are synthetic examples.
 
 ```sh
 richi artifact put ./report.md --id demo --base 0 --type report --title Report --project service-example --request-id trial1
@@ -15,6 +15,7 @@ richi artifact list --project service-example --task task:compare --tag latency
 richi artifact suggest metr --project service-example --task task:compare
 richi artifact tag demo --project service-example --add latency --expected-updated-at 2026-01-02T03:04:05Z
 richi artifact show richi://artifact/a22c0000-0000-4000-8000-000000000001/demo/versions/47b83ce9-b808-4b31-adce-a88e299da2e2 --section files
+richi artifact diff richi://artifact/a22c0000-0000-4000-8000-000000000001/demo/versions/47b83ce9-b808-4b31-adce-a88e299da2e2 richi://artifact/a22c0000-0000-4000-8000-000000000001/demo/versions/586022ee-aa64-4370-8544-d5bb292fb661 --project service-example
 richi artifact cat richi://artifact/a22c0000-0000-4000-8000-000000000001/demo/versions/47b83ce9-b808-4b31-adce-a88e299da2e2/report.md
 richi artifact export richi://artifact/a22c0000-0000-4000-8000-000000000001/demo/versions/47b83ce9-b808-4b31-adce-a88e299da2e2/report.md ./report-copy.md
 richi artifact verify richi://artifact/a22c0000-0000-4000-8000-000000000001/demo/versions/47b83ce9-b808-4b31-adce-a88e299da2e2
@@ -22,15 +23,48 @@ richi artifact backup --output ./richi-bundle
 richi artifact restore ./richi-bundle
 ```
 
-Create with `--base 0`. For an update use the previous receipt's version_uid, retain the artifact ID, and choose a fresh request ID. Reuse the original request key and identical input when retrying. If the files are gone, use the receipt. Task-scoped publication records which version the task produced. A task can separately use an existing version. Project scoping also applies to receipt and file reads. A version URI exports the entire directory to a new destination. A file URI exports exact bytes.
+Create the first version with `--base 0`, `--title`, and `--type`. To publish the next version, pass the previous version's `version_uid` in `--base`, keep the same `--id`, and choose a new `--request-id`. If a response is lost, retry with the original `--request-id` and identical inputs, or read `artifact receipt REQUEST_ID` if the local files are already gone. Directory publication reads files sequentially: finish writing all files for the run before calling `artifact put`, and leave the directory unchanged until the command returns. For a manifest path starting with a hyphen, pass `--uses ./-report.md FILE_URI` (stored as `-report.md`). When `--repo-project` and `--commit` record a measured Git commit, `artifact show` and `--section versions` return `repo_project` and the full `commit_oid`.
 
-For a manifest path starting with a hyphen, pass `--uses ./-report.md FILE_URI`. The stored name is `-report.md`. When a publication records a measured Git commit, `artifact show` and its `--section versions` rows expose `repo_project` and the full `commit_oid`.
+Publishing with `--task` records `produced` on the new version. A task can also record that it used an existing version via `artifact link` (see [Correct a task's use of a version](#correct-a-tasks-use-of-a-version)), while `artifact link ID --project PROJECT` makes the card visible in another project. Global `--project-path` also scopes `receipt`, `cat`, `export`, and single-target `verify`. Passing a version URI to `artifact export` writes the version's directory tree to a new path; passing a file URI writes that single file.
 
-On Linux, choose a new destination name that is distinct from Richi's managed paths. If both names are still absent and Richi cannot determine how the directory compares names, it also reserves case and Unicode-equivalent spellings of a managed name.
+On Linux, choose a destination name distinct from Richi's managed paths. When a directory's name-comparison rules cannot be probed while both names are absent, Richi also reserves case-folded and Unicode-equivalent spellings of managed names. Publishing objects and installing a restored SQLite database require atomic non-overwriting placement (hard link or local exclusive rename); if the target volume supports neither, use another local volume.
 
-A directory publication reads files in sequence. Finish writing the report, benchmark JSON and other files for one run before calling `artifact put`. Keep that directory stable until the command returns.
+<a id="short-links"></a>
+## Short links to versions and files
 
-Publishing files and restoring SQLite require an atomic operation that refuses an existing destination. Richi uses a hard link where possible and can use exclusive rename on local volumes that support it. If the volume supports neither, choose another destination. After an interrupted restore, use the attempt UUID to resume or, before SQLite is installed, to cancel.
+To share or pass a compact reference to an exact version or file, copy its URI from `artifact put` or `artifact show` and run `artifact shorten` in the same writable schema-7 workspace. It registers or reuses a workspace-local alias in `short_uri` (usually 19 characters, starting with `ra:`). `artifact expand` returns the canonical `uri`.
+
+```sh
+richi artifact shorten richi://artifact/a22c0000-0000-4000-8000-000000000001/demo/versions/47b83ce9-b808-4b31-adce-a88e299da2e2/report.md --project service-example
+richi artifact expand ra:16PpOhEDADu0S3zb --project service-example
+richi artifact cat ra:16PpOhEDADu0S3zb
+```
+
+Pass a version short link wherever an artifact command expects a version URI (`show`, `diff`, `verify`, `export`, `link --task`, `unlink`, `reinstate`), and pass a file short link wherever it expects a file URI (`cat`, `show`, `verify`, `export`, `put --uses`). For a binary file, the `read_more` export command from `artifact cat` preserves the short link you supplied.
+
+Shortening the same URI again returns the same `short_uri`. Publishing a new version yields distinct short links, even for files with identical bytes. When scoped with `--project-path` (or `--project` where supported), artifact commands resolve a short link only when its card belongs to that project. In `put --uses`, a short link must belong to the published version's project; pass the full file URI for an intentional cross-project dependency.
+
+Short links are stored in workspace SQLite and included in `artifact backup` snapshots. If you restore an older backup made before a link was created, run `artifact shorten` on the full URI again as long as that version or file exists in the restored snapshot.
+
+### Cite artifacts in records and graph nodes
+
+To cite an artifact in `sources` on an entry, entity, or edge (schema 6 or later), set `"type": "artifact"` and supply a full URI or short link in `"reference"`:
+
+- **File source**: include `"sha256"` with the file's original catalog digest, for example `{"type": "artifact", "reference": "ra:16PpOhEDADu0S3zb", "sha256": "<64-hex>"}`.
+- **Version source**: omit `"sha256"`.
+
+When `--project-path` is set, any short link in a newly added source must belong to that project; pass the full URI for an intentional cross-project citation. New citations are saved as canonical `richi://artifact/...` URIs, expanding short links and normalizing lowercase percent escapes.
+
+Unchanged existing citations keep their recorded spelling, including when retrying an earlier entry `event_id` after later edits. For multiple citations of the same path with unchanged non-`reference` fields (`label`, `measurements`, and the remaining source fields), Richi keeps each earlier occurrence's historical percent-escaped spelling at most once (even when `"reference"` is passed via a short link); changing any non-`reference` field on a citation normalizes its URI. To reorder distinct historical percent-escaped spellings, pass their full URIs in the desired order; replaying an `event_id` keeps the receipt's original order, and extra copies are normalized like new sources.
+
+## Compare two published versions
+
+Pass two version URIs (or version short links) of the same card to `artifact diff BEFORE_URI AFTER_URI`. It compares published catalog metadata in the given order without reading stored file bytes:
+
+- `files` lists paths added, removed, or modified between the two versions (`change`: `"added"`, `"removed"`, or `"changed"`), with `sha256` and `size_bytes` under `before` and `after` on each side where the path exists. Unchanged paths are omitted, and a rename appears as `"removed"` plus `"added"`.
+- `uses` lists added and removed `--uses` file dependencies by `source_path` and exact `target_uri`. When a report updates only its benchmark reference, `files` is empty and `uses` shows the removed and added target URIs; if both targets are visible in your project, read them with `artifact cat` to compare values. To inspect changes to task associations instead, read `artifact show --section task-history`.
+
+Pass `--project PROJECT` or a checked `--project-path` to apply the same card visibility as `artifact show`. In `uses`, targets visible in the selected scope include `"sha256"`, whereas targets outside that project carry `"external_project": true` instead. `files` rows appear before `uses` rows within one shared `--limit` and `--max-chars` budget. While `has_more` is `true`, pass `next_after` to `--after` with the same ordered version pair and project scope.
 
 ## Browse the catalog
 
@@ -46,9 +80,10 @@ Tags describe the card across its versions and projects. Before editing, read it
 
 To see which tasks produced or used a particular version, pass its version URI to `artifact show` with `--section tasks`. Pass `--project PROJECT` or a checked project path to see only that project's associations. With neither selector, the response covers the bound workspace. Follow `next_after` with `--after` for more.
 
+<a id="correct-a-tasks-use-of-a-version"></a>
 ## Correct a task’s use of a version
 
-If a task was linked to the wrong benchmark run, call `show --section tasks` on that version. Take `generation` from the top of the response and `revision` from the task’s `used` row. Pass both values from that same read to `unlink`. The original link starts at revision 0. Replace the sample generation UUID and revision below with your values. Use the exact version URI, task and project, or select the project through a checked `--project-path`. Give a reason of 1–300 characters.
+To record that a task used a version, pass that version's exact URI (or version short link) with `--project`, `--task`, and `--role used` to `artifact link` (a file URI or file short link is rejected). If a task was linked to the wrong benchmark run, call `artifact show VERSION_URI --section tasks` first. Read `generation` from the top of the response and `revision` from the task's `used` row (an initial link starts at revision `0`), then pass both values from that same read to `unlink` with a `--reason` of 1–300 characters. `unlink` and `reinstate` accept `--project PROJECT` or a checked `--project-path`. Replace the sample generation UUID and revision below with your values.
 
 ```sh
 richi artifact link richi://artifact/a22c0000-0000-4000-8000-000000000001/demo/versions/47b83ce9-b808-4b31-adce-a88e299da2e2 --project service-example --task task:compare --role used
@@ -58,9 +93,29 @@ richi artifact show richi://artifact/a22c0000-0000-4000-8000-000000000001/demo/v
 richi artifact reinstate richi://artifact/a22c0000-0000-4000-8000-000000000001/demo/versions/47b83ce9-b808-4b31-adce-a88e299da2e2 --project service-example --task task:compare --role used --expected-revision 1 --expected-generation 8207afe6-b895-4fa8-b7c1-253c9d826482 --reason "Source verified"
 ```
 
-After withdrawal the task catalog, its suggestions and the graph reflect the remaining active roles. The report still opens the exact JSON it cited. A producing task, another version or the same task in a second project keeps its own association. Read `task-history` in the selected project for the initial link, subsequent revisions, reasons and times. Use its own `next_after` value to continue.
+After withdrawal, the task catalog, suggestions, and graph reflect only active roles, while any report that cited the file via `--uses` still opens that exact file. A producing task, another version, or the same task in another project keeps its own association. Open `--section task-history` in the selected project to inspect the initial link and each correction's revision, reason, and timestamp; continue with its own `next_after` cursor.
 
-If the response was lost, retry the same command with its original generation, revision and reason. When the latest event is that correction, Richi returns its original receipt, including after a restore that retained the event. Before making a new correction after restore, read `show --section task-history` and use the generation from that response and the latest revision for the task. On `revision_conflict`, review the intervening history before deciding whether to proceed. An ordinary `link` to a withdrawn use returns `link_revoked`. Use `reinstate` to record why the task should use the version again.
+If the response to `unlink` or `reinstate` was lost, retry the exact command with the original generation, revision, and reason: while that correction remains the latest event for the link, Richi replays its original receipt (including after a restore that preserved the event). Before making a new correction after a restore, read `show --section task-history` for the current `generation` and latest `revision`. On `revision_conflict`, inspect the intervening history before retrying. Calling `artifact link` on a withdrawn use returns `link_revoked`; use `reinstate` to record why the task uses the version again.
+
+## Object compression
+
+A file URI, `sha256` digest, and manifest `size_bytes` always describe the original uncompressed file. Each distinct SHA-256 is stored once per workspace across paths and versions. When `artifact put` or `artifact restore` writes a missing artifact object between 1 KiB and 256 MiB, Richi compresses it with `bzip2` level 9 and keeps the compressed stream only when it saves both at least 64 bytes and at least 2% of the original size; otherwise it stores raw bytes. Every stored object decodes independently, and `cat`, `export`, and `verify` check the original digest and byte length.
+
+If Python lacks the optional `bz2` module, catalog queries and raw objects remain available: Richi writes new objects raw and can restore a format-1 bundle into raw objects. Operations that must compress (`artifact repack` without `--raw`) or read an existing compressed object fail with `codec_unavailable`; rerun them with a Python build that includes `bz2`. `artifact verify` counts compressed objects it could not decode under `codec_unavailable` and sets `complete: false`.
+
+Already-stored objects keep their current format until you run `artifact repack` on a schema-7 workspace. Like `artifact backup`, `restore`, and whole-workspace `verify`, `repack` is workspace-wide (omit `--project-path`):
+
+```sh
+richi artifact repack
+richi artifact repack --raw
+```
+
+- `richi artifact repack` verifies reachable objects and compresses raw ones that meet the savings threshold.
+- `richi artifact repack --raw` verifies reachable objects and digest-addressed orphan files (left on disk if a publication stopped before committing to SQLite), expanding compressed ones to raw bytes so an older Richi release can read and reuse them. Stop new publications and run `--raw` on a `bz2`-capable runtime before switching to a raw-only runtime.
+
+Both commands return `checked`, `rewritten`, `before_bytes`, and `after_bytes`; `--raw` includes orphans in those totals and reports `orphans_checked` and `orphans_rewritten` separately. Keep free temporary space for at least the largest object being rewritten, especially during `--raw`. Repack uses a single scratch file, removes any leftover scratch candidate from an interrupted run without touching active publication staging, and can be rerun to finish after an interruption. Any corrupt object stops `repack` with `integrity_error` and leaves the stored file untouched.
+
+`artifact backup` writes verified raw bytes into the bundle (as do Git worktree snapshots), so any compatible reader of bundle format 1 can restore it regardless of how the source store encoded objects. In `artifact verify`, `unique_bytes` sums original sizes once per checked digest, `stored_bytes` sums on-disk file lengths of those reachable objects, and `compressed_objects` counts how many are stored compressed; SQLite files and filesystem block allocation are separate.
 
 ## Recovery
 
@@ -72,7 +127,11 @@ For a named workspace in a clean destination profile, run `richi workspace creat
 
 When moving to another home directory, edit the outer JSON key for the registration as well as its fields. For a configured workspace, replace `config:/old/profile/config.json` with `config:/new/profile/config.json` using the absolute path to the restored config. For a database selected directly, replace `database:/old/data/memory.sqlite3` with `database:/new/data/memory.sqlite3` using the absolute destination database path. Update `database` and `data_dir` inside the same record to match the new configuration. Preserve its `uuid`, its active state and all unrelated registrations. Remove the old key when renaming it. Perform the move with Richi stopped.
 
-Before migrating a registered schema 6 store to schema 7, create a full bundle with `artifact backup` and preserve the matching registration and configuration. Restore the bundle with the schema-6 runtime in an empty registered destination to return to schema 6. On a fresh restore the schema-7 runtime upgrades its staged copy to schema 7. To preserve subsequent corrections, take a new full backup on schema 7. A replay receipt for an already completed restore describes that earlier attempt. Use `check` and read a known URI to verify the current store. A flat database backup contains SQLite only. An artifact backup includes the workspace database, all reachable artifact versions, Git snapshots referenced by entries or their history, and a manifest. A standalone `sources capture --worktree` can produce a snapshot before an entry references it. Attach it to an entry before backup or save the returned snapshot bytes separately. Keep the independent registration and workspace config separately. The owner should preserve the private `artifact-stores.json` next to `workspaces.json`. In a clean offline profile restore the matching config and its registration entry, preserve its UUID, and map the database and data_dir fields to the empty destination. Keep registry and config owner-only (0600). Keep a single registration for each UUID. Restore checks the database path and all SQLite sidecars and refuses to replace a live store. Re-run the same bundle to finish an interrupted restore. Terminal maintenance supports `--resume-pending ATTEMPT_UUID` after installation and `--abort-pending ATTEMPT_UUID` before installation. After restoration, read a known historical file URI and a known entry.
+Before migrating a registered schema-6 store to schema 7, create a full bundle with `artifact backup` and save the matching configuration and `artifact-stores.json` registration alongside it. To return to schema 6 later, restore that bundle into an empty registered destination with the schema-6 runtime; a fresh restore under the schema-7 runtime upgrades its staged database copy to schema 7. After migrating, take a new `artifact backup` on schema 7 to capture subsequent task-use corrections and short links.
+
+Unlike a SQLite-only `backup`, an `artifact backup` bundle contains the workspace database, all reachable artifact objects, Git worktree snapshots referenced by entries or their history, and `manifest.json`. A standalone `sources capture --worktree` creates a snapshot before any entry references it—attach it to an entry before `artifact backup` or back up its snapshot bytes separately. Also save the workspace configuration and the private `artifact-stores.json` (kept next to `workspaces.json`, mode `0600`, one registration per UUID) separately.
+
+In a clean offline profile, restore the config and registration entry with its original `uuid` and map `database` and `data_dir` to the empty destination paths before running `artifact restore`. Restore refuses to overwrite an existing database or SQLite sidecars (`-wal`, `-shm`, `-journal`). Re-run `artifact restore` with the same bundle to finish an interrupted attempt, or from a terminal use `--resume-pending ATTEMPT_UUID` after database installation or `--abort-pending ATTEMPT_UUID` before database installation (replaying an already completed restore returns a receipt for that attempt). Afterward, run `richi check` and read a known file URI and entry to verify the recovered store.
 
 <a id="pending-legacy-copy"></a>
 ### Recovering an interrupted first migration from a replacement file

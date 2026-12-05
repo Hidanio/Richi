@@ -404,8 +404,12 @@ def put(conn, obj, kind, api, *, publishing=False, settings=None, checked_projec
     old = get(conn, kind, record["id"], api, history=False) if exists else None
     is_artifact = kind == "entity" and (record["kind"] == "artifact" or old and old["kind"] == "artifact")
     if is_artifact and not publishing:
-        from .artifacts import projects, validate_title
+        from .artifacts import projects, short_source, validate_sources, validate_title
 
+        # A caller editing a card can cite its existing managed source by either spelling.
+        if old:
+            validate_sources(conn, filter(short_source, record["sources"]), old, settings,
+                             checked_project=checked_project)
         if not old or any(record[k] != old[k] for k in record if k not in {"title", "tags"}):
             raise api.MemoryError("Artifact fields are managed by artifact put")
         if checked_project is not None and checked_project not in projects(conn, record["id"]):
@@ -414,10 +418,10 @@ def put(conn, obj, kind, api, *, publishing=False, settings=None, checked_projec
             raise api.MemoryError("Editing an artifact card requires expected_updated_at")
         if record["title"] != old["title"]:
             validate_title(record["title"])
-    if not publishing:
+    elif not publishing:
         from .artifacts import validate_sources
 
-        validate_sources(conn, record["sources"], old, settings)
+        validate_sources(conn, record["sources"], old, settings, checked_project=checked_project)
     comparable = {key: value for key, value in old.items() if key not in {"created_at", "updated_at"}} if old else None
     status = "created" if old is None else "unchanged" if comparable == record else "updated"
     if status == "unchanged":

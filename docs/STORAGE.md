@@ -69,10 +69,9 @@ start in the directory containing the selected SQLite database.
 | `evaluations/` | Local benchmark inputs and results |
 | `runtime/` | Workspace runtime files |
 
-For a registered artifact store, `artifact_objects` counts regular-file bytes under
-`<data_dir>/artifacts/stores/<uuid>/blobs/sha256/`. The workspace registration supplies
-`data_dir` and the store UUID. This directory can be on a different volume from SQLite.
-Multiple versions referencing the same stored object share its bytes.
+For a registered artifact store, `artifact_objects` under `files.areas` (`files.areas.artifact_objects.bytes`) sums the on-disk regular-file lengths under `<data_dir>/artifacts/stores/<uuid>/blobs/sha256/`, after bzip2 compression and including any unreachable orphan files. Richi reads `data_dir` and the store UUID from the workspace registration; this directory can sit on a different volume from SQLite. Multiple versions referencing the same digest share one stored object.
+
+Separately, the top-level `artifact_objects` section reports catalog totals before compression: `logical_bytes` sums original sizes across every file reference, while `unique_bytes` and `unique_objects` count each distinct SHA-256 once. To verify reachable objects and compare `unique_bytes` with on-disk `stored_bytes` (excluding orphans), run `richi artifact verify`.
 
 No file contents, card text, titles, source URLs or custom schema names are emitted.
 The workspace/database path is explicit. The inventory uses directory descriptors

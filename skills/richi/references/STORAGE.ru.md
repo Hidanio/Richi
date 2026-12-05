@@ -25,8 +25,14 @@ eval-файлы нельзя смешивать с текущими знания
 
 В `files.areas` пути к резервным копиям, Git-снимкам, результатам измерений и
 runtime-файлам отсчитываются от каталога SQLite. Для зарегистрированного хранилища
-артефактов `artifact_objects` учитывает файлы в `<data_dir>/artifacts/stores/<uuid>/blobs/sha256/`.
-Richi берёт каталог данных и UUID из регистрации workspace.
+артефактов поле `artifact_objects` в `files.areas` (`files.areas.artifact_objects.bytes`)
+суммирует длины файлов на диске в `<data_dir>/artifacts/stores/<uuid>/blobs/sha256/`
+по каталогу данных и UUID из регистрации workspace — после сжатия и включая
+недостижимые файлы-сироты. Сравните его с разделом верхнего уровня `artifact_objects`
+по каталогу, где `logical_bytes` суммирует исходные байты по всем ссылкам, а
+`unique_bytes` (вместе с `unique_objects`) считает каждый SHA-256 один раз до сжатия.
+Проверенные `unique_bytes` и `stored_bytes` по достижимым объектам возвращает
+`richi artifact verify`.
 
 `optimize` по умолчанию возвращает план без записи. Явный `--apply` отклоняет
 `--project-path`, создаёт проверенный SQLite backup, затем выполняет поддерживаемое

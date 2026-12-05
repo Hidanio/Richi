@@ -287,6 +287,18 @@ See the [2026-10-23 measured results](../docs/RETRIEVAL_STORAGE_EVAL.md), includ
 the deliberately incomplete graph view and the absence of disk shrink after
 index maintenance.
 
+## Artifact compression
+
+Compare lossless codecs under Richi's production threshold (encode objects of at least 1,024 bytes only when saving at least 64 bytes and at least 2%, rounded up) across twelve synthetic report versions containing shared JSON, logs, gzip and zip archives, PNG noise, random bytes, 24 tiny files, and 12 incrementally edited Markdown reports:
+
+```sh
+python3 evals/benchmark_artifact_compression.py
+```
+
+The JSON output reports total referenced bytes, deduplicated SHA-256 bytes, stored object lengths (`stored_bytes`), filesystem block usage (`allocated_file_bytes`, summed as `st_blocks * 512` over temporary files), cold and warm version-transfer byte totals, and median CPU time (`encode_cpu_ms`, `decode_cpu_ms`) over three in-memory runs excluding file I/O and SHA-256 verification. Every compressed stream is decoded and verified byte for byte against the original. CPython 3.14+ also benchmarks `zstd-3` and `zstd-9` when `compression.zstd` is available.
+
+On the reference macOS run, the 12 versions totaled 372 file references (7,227,025 logical bytes) and 42 unique SHA-256 objects (1,539,310 raw bytes, 1,658,880 allocated file bytes). Fourteen text objects met the savings threshold while 28 already-compressed, random, or sub-1 KiB objects remained raw. `bzip2-9` stored 546,119 bytes (688,128 allocated file bytes), compared with 620,831 stored bytes for `zlib-6`, 613,610 for `zlib-9`, and 556,031 for `xz-6`. Publishing all 12 versions through the installed CLI produced the same 546,119 stored bytes. These totals exclude SQLite metadata, directory entries, and `artifact backup` bundles; actual savings depend on file formats and how much content changes between versions.
+
 ## Other experiments
 
 | Measurement | Runner | Protocol and recorded results |

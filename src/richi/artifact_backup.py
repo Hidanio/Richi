@@ -9,11 +9,12 @@ import os
 from pathlib import Path
 import re
 import sqlite3
+import stat
 import tempfile
 import uuid
 
 from . import artifact_objects as objects, artifact_workspace as ws, git_evidence, private_files
-from .errors import ArtifactError, store_busy
+from .errors import ArtifactCodecUnavailable, ArtifactError, store_busy
 from .artifact_format import destination_receipt
 
 
@@ -86,11 +87,26 @@ def target(settings, record, item):
     return git_evidence.snapshot_directory(settings.database) / (item["sha256"] + ".blob")
 
 
-def copy(src, dst, sha, size):
+def verify_file(path, item, *, in_store=False, sink=None):
+    # Format 1 stores canonical bytes for every member, including artifact blobs.
+    reader = objects.verified if in_store and item["kind"] == "artifact" else objects.verified_raw
+    reader(path, item["sha256"], item["size_bytes"], sink=sink)
+
+
+def verify_existing(path, item):
+    try:
+        verify_file(path, item, in_store=True)
+    except ArtifactCodecUnavailable:
+        raise
+    except (OSError, ArtifactError) as exc:
+        raise ArtifactError("restore_conflict", "Existing object differs: " + item["path"]) from exc
+
+
+def copy(src, dst, item, *, from_store=False):
     with objects.directory_fd(dst.parent, create=True) as parent:
         fd = os.open(dst.name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=parent)
         with os.fdopen(fd, "wb") as out:
-            objects.verified(src, sha, size, sink=out)
+            verify_file(src, item, in_store=from_store, sink=out)
             out.flush()
             os.fsync(out.fileno())
         os.fsync(parent)
@@ -187,6 +203,10 @@ def validate_db(conn, store, api, *, expected_schema=None, layout_error="invalid
         raise ArtifactError("integrity_error", "Artifact task history contains a revision gap")
     if conn.execute("SELECT 1 FROM artifact_versions WHERE closed!=1").fetchone():
         raise ArtifactError("integrity_error", "Snapshot contains an unpublished manifest")
+    if version >= 7:
+        from . import artifact_shortlinks
+
+        artifact_shortlinks.validate_links(conn, store)
 
 
 def backup(settings, conn, record, destination, api, max_chars):
@@ -219,9 +239,16 @@ def backup(settings, conn, record, destination, api, max_chars):
             for sha in sorted(shas):
                 item = dict(kind=kind, sha256=sha, path=relpath(kind, sha))
                 src = target(settings, record, item)
-                size = blobs[sha] if kind == "artifact" else src.stat().st_size
-                copy(src, bundle / item["path"], sha, size)
-                files.append(dict(item, size_bytes=size))
+                with objects.object_integrity(sha):
+                    if kind == "artifact":
+                        item["size_bytes"] = blobs[sha]
+                    else:
+                        info = src.lstat()
+                        if not stat.S_ISREG(info.st_mode):
+                            raise ArtifactError("invalid_path", "Expected a regular file")
+                        item["size_bytes"] = info.st_size
+                    copy(src, bundle / item["path"], item, from_store=True)
+                files.append(item)
         size, sha = size_digest(database)
         manifest = dict(
             bundle_format=1,
@@ -388,7 +415,8 @@ def finish(settings, entry, record, api, *, installation_synced=False):
         receipt = restored_receipt("restored", entry, conn, api)
     for item in manifest["files"]:
         try:
-            objects.verified(target(settings, record, item), item["sha256"], item["size_bytes"])
+            with objects.object_integrity(item["sha256"], missing_ok=True):
+                verify_file(target(settings, record, item), item, in_store=True)
         except FileNotFoundError as exc:
             raise ArtifactError(
                 "integrity_error",
@@ -396,6 +424,15 @@ def finish(settings, entry, record, api, *, installation_synced=False):
                 attempt_uuid=entry["attempt_uuid"],
                 phase="pending",
             ) from exc
+        except ArtifactError as exc:
+            if exc.code == "integrity_error":
+                raise ArtifactError(
+                    "integrity_error",
+                    str(exc),
+                    attempt_uuid=entry["attempt_uuid"],
+                    phase="pending",
+                ) from exc
+            raise
     if not installation_synced:
         # An earlier runtime could install SQLite without syncing reused object names.
         # This barrier also syncs the directory containing the installed database.
@@ -414,15 +451,17 @@ def install_file(src, dst, item, base):
         if not os.path.lexists(dst):
             with tempfile.TemporaryDirectory(dir=dst.parent) as stage:
                 path = Path(stage) / "object"
-                copy(src, path, item["sha256"], item["size_bytes"])
+                copy(src, path, item)
+                if item["kind"] == "artifact":
+                    candidate = objects.storage_candidate(path, item["size_bytes"])
+                    if candidate != path:
+                        objects.verified(candidate, item["sha256"], item["size_bytes"])
+                    path = candidate
                 # If another installer wins, verify its bytes below.
                 with objects.directory_fd(path.parent) as staged, contextlib.suppress(FileExistsError):
                     objects.install_new_file(staged, path.name, fd, dst.name)
                     return
-        try:
-            objects.verified(dst, item["sha256"], item["size_bytes"])
-        except (OSError, ArtifactError) as exc:
-            raise ArtifactError("restore_conflict", "Existing object differs: " + item["path"]) from exc
+        verify_existing(dst, item)
 
 
 def restore_database_error(exc):
@@ -550,20 +589,15 @@ def _restore(settings, args, api):
     with tempfile.TemporaryDirectory(dir=db.parent, prefix=".richi-restore-") as temp:
         staged = Path(temp) / "database.sqlite3"
         desc = manifest["database"]
-        copy(bundle / desc["path"], staged, desc["sha256"], desc["size_bytes"])
+        copy(bundle / desc["path"], staged, desc)
         with snapshot(staged) as conn:
             validate_db(conn, record["uuid"], api, expected_schema=manifest["database_schema"])
             closure(conn, manifest)
         for item in manifest["files"]:
-            objects.verified(bundle / item["path"], item["sha256"], item["size_bytes"])
+            verify_file(bundle / item["path"], item)
             dst = target(settings, record, item)
             if os.path.lexists(dst):
-                try:
-                    objects.verified(dst, item["sha256"], item["size_bytes"])
-                except (OSError, ArtifactError) as exc:
-                    raise ArtifactError(
-                        "restore_conflict", "Existing object differs: " + item["path"]
-                    ) from exc
+                verify_existing(dst, item)
         if not entry or entry["phase"] != "pending":
             entry = dict(
                 phase="pending",
