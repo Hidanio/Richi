@@ -89,6 +89,9 @@ class ArtifactShortLinkTests(unittest.TestCase):
         version = self.store.publish()
         uri = version["files"][0]["uri"]
         self.store.assertCode("not_found", self.art, "shorten", uri, "--project", "other")
+        with closing(memory.connect(self.store.db, readonly=True)) as conn:
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM metadata WHERE key GLOB ?",
+                                          (artifact_shortlinks.KEY_PREFIX + "*",)).fetchone()[0], 0)
         short = self.shorten(uri, "--project", "search")
         scoped = ("--project-path", self.store.root / "other", "artifact")
         for action in ("shorten", "expand", "cat"):
@@ -147,28 +150,40 @@ class ArtifactShortLinkTests(unittest.TestCase):
         for corrupt_target in (lower, "richi://artifact/not-a-valid-uri", alien):
             token = artifact_shortlinks._fingerprint(corrupt_target)[:16]
             with closing(memory.connect(self.store.db)) as conn:
-                conn.execute("INSERT OR REPLACE INTO metadata(key, value) VALUES (?, ?)",
+                conn.execute("DELETE FROM metadata WHERE key GLOB ?", (artifact_shortlinks.KEY_PREFIX + "*",))
+                conn.execute("INSERT INTO metadata(key, value) VALUES (?, ?)",
                              (artifact_shortlinks.KEY_PREFIX + token, corrupt_target))
                 conn.commit()
+            bad_bundle = self.store.root / "bad-bundle"
             self.store.assertCode("integrity_error", self.art, "expand", "ra:" + token)
-            self.store.assertCode("integrity_error", self.art, "backup", "--output", self.store.root / "bad-bundle")
+            self.store.assertCode("integrity_error", self.art, "backup", "--output", bad_bundle)
+            self.assertFalse(bad_bundle.exists())
 
         store_uuid = first.split("/")[3]
-        dangling = f"richi://artifact/{store_uuid}/bench/versions/00000000-0000-4000-8000-000000000077"
-        dangling_token = artifact_shortlinks._fingerprint(dangling)[:16]
-        with closing(memory.connect(self.store.db)) as conn:
-            conn.execute("DELETE FROM metadata WHERE key GLOB ?", (artifact_shortlinks.KEY_PREFIX + "*",))
-            conn.execute("INSERT INTO metadata(key, value) VALUES (?, ?)",
-                         (artifact_shortlinks.KEY_PREFIX + dangling_token, dangling))
-            conn.commit()
-        self.store.assertCode("not_found", self.art, "expand", "ra:" + dangling_token, "--project", "other")
-        self.store.assertCode("integrity_error", self.art, "expand", "ra:" + dangling_token)
-        self.store.assertCode("integrity_error", self.art, "backup", "--output", self.store.root / "dangling-bundle")
-        with closing(memory.connect(self.store.db)) as conn:
-            conn.execute("UPDATE metadata SET key=? WHERE key=?",
-                         (artifact_shortlinks.KEY_PREFIX + "bad!", artifact_shortlinks.KEY_PREFIX + dangling_token))
-            conn.commit()
-        self.store.assertCode("integrity_error", self.art, "backup", "--output", self.store.root / "bad-key-bundle")
+        dangling_version = f"richi://artifact/{store_uuid}/bench/versions/00000000-0000-4000-8000-000000000077"
+        dangling_file = first.rsplit("/", 1)[0] + "/missing.txt"
+        for dangling in (dangling_version, dangling_file):
+            dangling_token = artifact_shortlinks._fingerprint(dangling)[:16]
+            with closing(memory.connect(self.store.db)) as conn:
+                conn.execute("DELETE FROM metadata WHERE key GLOB ?", (artifact_shortlinks.KEY_PREFIX + "*",))
+                conn.execute("INSERT INTO metadata(key, value) VALUES (?, ?)",
+                             (artifact_shortlinks.KEY_PREFIX + dangling_token, dangling))
+                conn.commit()
+            dangling_bundle = self.store.root / "dangling-bundle"
+            self.store.assertCode("not_found", self.art, "expand", "ra:" + dangling_token, "--project", "other")
+            self.store.assertCode("integrity_error", self.art, "expand", "ra:" + dangling_token)
+            self.store.assertCode("integrity_error", self.art, "backup", "--output", dangling_bundle)
+            self.assertFalse(dangling_bundle.exists())
+
+        for bad_token in ("bad!", artifact_shortlinks._fingerprint(first)[:15]):
+            with closing(memory.connect(self.store.db)) as conn:
+                conn.execute("DELETE FROM metadata WHERE key GLOB ?", (artifact_shortlinks.KEY_PREFIX + "*",))
+                conn.execute("INSERT INTO metadata(key, value) VALUES (?, ?)",
+                             (artifact_shortlinks.KEY_PREFIX + bad_token, first))
+                conn.commit()
+            bad_key_bundle = self.store.root / "bad-key-bundle"
+            self.store.assertCode("integrity_error", self.art, "backup", "--output", bad_key_bundle)
+            self.assertFalse(bad_key_bundle.exists())
 
     def test_task_use_and_publication_retries_share_the_canonical_reference(self):
         benchmark = self.store.publish()

@@ -324,3 +324,78 @@ class DirectoryDurabilityTests(unittest.TestCase):
             self.assertIn("recovered", {p["id"] for p in self.store.run_cli("project", "list")["projects"]})
             self.assertEqual(self.store.run_cli("check")["status"], "ok")
             self.assertEqual(self.store.art("restore", bundle)["status"], "replayed")
+
+    def test_pending_restore_and_git_backup_map_corrupt_store_entries_to_integrity_error(self):
+        file = self.put()["files"][0]
+        blob = artifact_objects.blob_path(self.root, file["sha256"])
+        bundle = self.store.root / "bundle"
+        self.store.art("backup", "--output", bundle)
+        self.store.lose_db()
+        self.store.interrupted("after_database", "restore", bundle)
+        attempt = artifact_backup.journal(resolve_settings(db=str(self.store.db)))["attempt_uuid"]
+        raw = blob.read_bytes()
+        for kind in ("missing", "dir", "symlink"):
+            blob.unlink(missing_ok=True)
+            if kind == "dir":
+                blob.mkdir()
+            elif kind == "symlink":
+                blob.symlink_to(self.store.metrics)
+            with self.assertRaises(artifact_workspace.ArtifactError) as caught:
+                self.store.art("restore", "--resume-pending", attempt)
+            self.assertEqual((caught.exception.code, caught.exception.details),
+                             ("integrity_error", {"phase": "pending", "attempt_uuid": attempt}))
+            if kind == "dir":
+                blob.rmdir()
+        blob.unlink(missing_ok=True)
+        blob.write_bytes(raw)
+        self.assertEqual(self.store.art("restore", "--resume-pending", attempt)["status"], "restored")
+
+        snap_sha = hashlib.sha256(b"snap").hexdigest()
+        snap = self.store.db.parent / "artifacts" / "git" / (snap_sha + ".blob")
+        snap.parent.mkdir(parents=True, exist_ok=True)
+        self.store.sqlwrite("entry", dict(
+            id="git-note", kind="note", title="Git", summary="Snap",
+            sources=[dict(type="code", reference="search:run.py", revision="git:" + "a" * 40,
+                          observed_at="2026-01-01T00:00:00Z", sha256=snap_sha,
+                          git=dict(version=1, repo_id="search", path="run.py", commit="a" * 40,
+                                   blob=None, mode="worktree", dirty=True, snapshot=snap_sha + ".blob"))]))
+        for kind in ("missing", "dir", "symlink"):
+            out = self.store.root / ("b-git-" + kind)
+            if kind == "dir":
+                snap.mkdir()
+            elif kind == "symlink":
+                snap.symlink_to(self.store.metrics)
+            self.store.assertCode("integrity_error", self.store.art, "backup", "--output", out)
+            self.assertFalse(out.exists())
+            if kind == "dir":
+                snap.rmdir()
+            elif kind == "symlink":
+                snap.unlink()
+
+    def test_corrupt_shards_and_equal_length_compressed_orphans_preserve_store_invariants(self):
+        sha = hashlib.sha256(self.store.metrics.read_bytes()).hexdigest()
+        shard = artifact_objects.blob_path(self.root, sha).parent
+        shard.parent.mkdir(parents=True, exist_ok=True)
+        for make_corrupt in (lambda: shard.write_bytes(b"not-a-dir"),
+                             lambda: shard.symlink_to(self.store.root)):
+            make_corrupt()
+            self.store.assertCode("integrity_error", self.store.art, "put", self.store.metrics, "--id", "p1",
+                                  "--base", "0", "--type", "report", "--title", "P1",
+                                  "--project", "search", "--request-id", "p1")
+            shard.unlink()
+
+        base = self.root / "blobs" / "sha256"
+        (base / "unrelated-file").write_bytes(b"ignore")
+        (base / "zz").mkdir()
+        self.assertEqual(self.store.art("repack", "--raw")["checked"], 0)
+        if artifact_objects.bz2 is not None:
+            import random
+
+            body = random.Random(7).randbytes(512)[:347] + bytes(165)
+            packed = artifact_objects.bz2.compress(body)
+            self.assertEqual(len(packed), len(body))
+            path = artifact_objects.blob_path(self.root, hashlib.sha256(body).hexdigest())
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(packed)
+            self.store.assertCode("integrity_error", self.store.art, "repack", "--raw")
+            self.assertEqual(path.read_bytes(), packed)

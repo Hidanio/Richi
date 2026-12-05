@@ -314,6 +314,19 @@ class ArtifactShortLinkSources(unittest.TestCase):
             self.assertEqual(int(ptr[0]), saved["history"][1]["id"])
         self.assertEqual(self.store.sqlwrite("entry", noop)["results"][0]["status"], "replayed")
         self.assertEqual(self.store.run_cli("entry", "get", note["id"], "--history"), saved)
+        with closing(memory.connect(self.store.db)) as db, db:
+            latest = db.execute("SELECT after_json FROM entry_history WHERE entry_id=? ORDER BY id DESC LIMIT 1",
+                                (note["id"],)).fetchone()[0]
+            db.executemany(
+                "INSERT INTO entry_history(entry_id, changed_at, before_json, after_json, event_id) "
+                "VALUES (?, '2026-01-01T00:00:00Z', NULL, ?, NULL)",
+                [(note["id"], latest)] * 1000,
+            )
+        conn = memory.connect_workspace(self.store.db, readonly=False)
+        conn.execute("SELECT id FROM projects LIMIT 1").fetchone()
+        conn.set_progress_handler(lambda: 1, 1500)
+        with patch.object(memory, "connect_workspace", return_value=conn):
+            self.assertEqual(self.store.sqlwrite("entry", noop)["results"][0]["status"], "replayed")
 
     def test_legacy_references_keep_their_meaning_when_retained_or_replayed(self):
         note = dict(id="legacy", kind="note", title="Legacy", summary="Saved before artifact short links")
@@ -343,3 +356,11 @@ class ArtifactShortLinkSources(unittest.TestCase):
                                                sources=[dict(type="external", reference="ra:" + "Z" * 16)])))
         self.store.assertCode("invalid_reference",
                               lambda: self.store.run_cli("entry", "put", "--json", bad_schema3, db=legacy_db))
+        with closing(memory.connect(legacy_db)) as conn, conn:
+            conn.execute("PRAGMA user_version=5")
+        for ref in ("ra:" + "Z" * 16,
+                    "richi://artifact/00000000-0000-4000-8000-000000000001/demo/versions/00000000-0000-4000-8000-000000000002"):
+            bad_schema3.write_text(json.dumps(dict(note, project_ids=["p"],
+                                                   sources=[dict(type="artifact", reference=ref)])))
+            self.store.assertCode("migration_required",
+                                  lambda: self.store.run_cli("entry", "put", "--json", bad_schema3, db=legacy_db))

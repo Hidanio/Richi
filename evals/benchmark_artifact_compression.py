@@ -99,7 +99,7 @@ def compare(objects, versions, encode, decode):
         for key, (_, raw) in objects.items():
             if encode and len(raw) >= 1024:
                 data = encode(raw)
-                minimum_gain = max(64, (2 * len(raw) + 99) // 100)
+                minimum_gain = max(64, (len(raw) + 49) // 50)
                 if len(raw) - len(data) >= minimum_gain:
                     packed[key] = data
         encode_times.append(time.process_time_ns() - start)

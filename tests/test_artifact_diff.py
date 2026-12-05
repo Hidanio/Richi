@@ -272,12 +272,18 @@ class ArtifactDiffTests(unittest.TestCase):
         secret = self.store.root / "secret-roadmap.md"
         secret.write_text("confidential")
         foreign = self.art("put", secret, "--id", "secret", "--type", "report", "--title", "Secret",
-                           "--project", "other", "--base", "0", "--request-id", "sec-1")
+                           "--project", "other", "--base", "0", "--request-id", "sec-1",
+                           "--uses", "secret-roadmap.md", alpha["files"][0]["uri"])
         with closing(memory.connect(self.store.db, readonly=True)) as conn:
             foreign_rowid = conn.execute(
                 "SELECT rowid FROM artifact_files WHERE entity_id='artifact:secret' AND version_uid=?",
                 (foreign["version_uid"],),
             ).fetchone()[0]
+            foreign_use = conn.execute(
+                "SELECT rowid, src_path, dst_id AS entity_id, dst_version_uid AS version_uid, dst_path AS path "
+                "FROM artifact_file_links WHERE src_id='artifact:secret' AND src_version_uid=?",
+                (foreign["version_uid"],),
+            ).fetchone()
             generation = conn.execute("SELECT value FROM metadata WHERE key='artifact_generation'").fetchone()[0]
         store_uuid = v1["version_uri"].split("/")[3]
         scope = digest(["diff", store_uuid, generation, "search", "artifact:multi",
@@ -285,3 +291,7 @@ class ArtifactDiffTests(unittest.TestCase):
         forged = artifact_diff.continuation(scope, "files", foreign_rowid, "secret-roadmap.md")
         self.reject("invalid_cursor", self.art, "diff", v1["version_uri"], v2["version_uri"],
                     "--project", "search", "--after", forged)
+        forged_use = artifact_diff.continuation(scope, "uses", foreign_use["rowid"],
+                                                artifact_diff.use_key(foreign_use))
+        self.reject("invalid_cursor", self.art, "diff", v1["version_uri"], v2["version_uri"],
+                    "--project", "search", "--after", forged_use)

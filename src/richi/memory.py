@@ -600,7 +600,7 @@ def entry_put(conn, obj, settings=None, *, checked_project=None):
         conn.execute("INSERT INTO entry_events(event_id, entry_id, payload_hash) VALUES (?, ?, ?)",
                      (event_id, record["id"], digest))
         if status == "unchanged" and any(artifact_source(source) for source in record["sources"]):
-            conn.execute("""INSERT INTO metadata(key,value) SELECT ?,id FROM entry_history
+            conn.execute("""INSERT OR REPLACE INTO metadata(key,value) SELECT ?,id FROM entry_history
                 WHERE entry_id=? ORDER BY id DESC LIMIT 1""", ("entry_event_revision:" + event_id, record["id"]))
     return {"id": record["id"], "status": status}
 

@@ -561,8 +561,7 @@ class Staging:
                 with object_integrity(sha):
                     with directory_fd(target.parent, create=True) as parent:
                         try:
-                            with object_integrity(sha, missing_ok=True):
-                                verified(target, sha, file.size)
+                            verified(target, sha, file.size)
                         except FileNotFoundError:
                             candidate = storage_candidate(file.temporary_path, file.size)
                             if candidate != file.temporary_path:

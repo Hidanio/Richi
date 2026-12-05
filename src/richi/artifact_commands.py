@@ -507,7 +507,7 @@ def run(settings, args, api):
                     version, file = catalog.lookup(args.uri)
                     uri = catalog.uri(version, file["path"] if file is not None else None)
                     if args.action == "shorten":
-                        return {"status": "ok", "short_uri": artifact_shortlinks.shorten(conn, uri)}
+                        return catalog.bounded({"status": "ok", "short_uri": artifact_shortlinks.shorten(conn, uri)}, args)
                     return catalog.bounded({"status": "ok", "uri": uri}, args)
                 if args.action == "diff":
                     from . import artifact_diff
