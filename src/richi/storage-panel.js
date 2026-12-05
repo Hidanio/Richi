@@ -1,0 +1,4410 @@
+/* Workspace Artifact Storage & Control Panel UI.
+ * Declarative keyed component tree; zero external dependencies; strict CSP safe.
+ */
+(() => {
+  'use strict';
+
+  // storage-pure: begin.
+  const SECRET_STORAGE_KEY = 'richi-map-edit-secret';
+  const SECRET_HEADER = 'X-Richi-Map-Secret';
+  const LAYOUT_STORAGE_KEY = 'richi-storage-layout-v1';
+
+  const SCOPE_MIN = 180;
+  const SCOPE_MAX = 360;
+  const SCOPE_SNAP_CLOSE = 110;
+  const TREE_MIN = 220;
+  const TREE_MAX = 680;
+  const TREE_SNAP_CLOSE = 130;
+  const COMPACT_BREAKPOINT = 1160;
+
+  function shellQuote(word) {
+    const str = String(word ?? '');
+    if (str === '') return "''";
+    if (/^[A-Za-z0-9_./:@%+=,-]+$/.test(str) && str[0] !== '=') return str;
+    return "'" + str.replace(/'/g, "'\"'\"'") + "'";
+  }
+
+  function shellJoin(words) {
+    return words.map(shellQuote).join(' ');
+  }
+
+  function splitWords(cliPrefix) {
+    const out = [];
+    const text = String(cliPrefix || 'richi').trim();
+    const re = /'([^']*)'|"([^"]*)"|(\S+)/g;
+    let match;
+    while ((match = re.exec(text)) !== null) {
+      out.push(match[1] ?? match[2] ?? match[3]);
+    }
+    return out.length ? out : ['richi'];
+  }
+
+  function buildBundleCommand(cliPrefix, scenario, extraUri) {
+    const base = splitWords(cliPrefix);
+    if (scenario === 'backup') {
+      return shellJoin([...base, 'artifact', 'backup', '--output', './richi-workspace-bundle']);
+    }
+    if (scenario === 'restore') {
+      return shellJoin([...base, 'artifact', 'restore', './richi-workspace-bundle']);
+    }
+    if (scenario === 'export' && extraUri) {
+      return shellJoin([...base, 'artifact', 'export', extraUri, './exported-artifact']);
+    }
+    if (scenario === 'migrate') {
+      return shellJoin([...base, 'migrate']);
+    }
+    if (scenario === 'init') {
+      return shellJoin([...base, 'init']);
+    }
+    return shellJoin([...base, 'artifact', 'verify']);
+  }
+
+  function buildAgentArtifactPrompt(workspaceName, cardTitle, versionNum, fileRef, filePath) {
+    const ws = workspaceName ? ` в workspace ${workspaceName}` : '';
+    const titlePart = cardTitle ? ` из артефакта «${cardTitle}» (v${versionNum})` : '';
+    const pathNote = filePath ? ` (файл ${filePath})` : '';
+    return `Прочитай проверенный артефакт${titlePart}${pathNote}${ws} командой: richi artifact cat ${fileRef}`;
+  }
+
+  function formatBytes(bytes) {
+    if (!Number.isFinite(bytes) || bytes < 0) return '—';
+    if (bytes < 1000) return `${bytes} Б`;
+    const units = [
+      ['ГБ', 1000000000],
+      ['МБ', 1000000],
+      ['КБ', 1000],
+    ];
+    for (const [unit, scale] of units) {
+      if (bytes >= scale) {
+        return (bytes / scale).toLocaleString('ru-RU', { maximumFractionDigits: 2 }) + ' ' + unit;
+      }
+    }
+    return `${bytes} Б`;
+  }
+
+  function formatDateRu(iso) {
+    if (!iso) return '';
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return String(iso);
+    return d.toLocaleString('ru-RU', {
+      day: '2-digit',
+      month: '2-digit',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+  }
+
+  function parseStorageHash(hash) {
+    const raw = String(hash || '');
+    if (raw !== '#storage' && !raw.startsWith('#storage?')) return null;
+    const qIndex = raw.indexOf('?');
+    const params = new URLSearchParams(qIndex >= 0 ? raw.slice(qIndex + 1) : '');
+    const tab = ['catalog', 'diff', 'admin'].includes(params.get('tab')) ? params.get('tab') : 'catalog';
+    return {
+      tab,
+      project: params.get('project') || '',
+      scope: params.get('scope') || 'all',
+      task: params.get('task') || '',
+      tag: params.get('tag') || '',
+      id: params.get('id') || '',
+      uri: params.get('uri') || '',
+      before: params.get('before') || '',
+      after: params.get('after') || '',
+    };
+  }
+
+  function buildStorageHash(route) {
+    const params = new URLSearchParams();
+    if (route.tab && route.tab !== 'catalog') params.set('tab', route.tab);
+    if (route.project) params.set('project', route.project);
+    if (route.task) params.set('task', route.task);
+    else if (route.scope && route.scope !== 'all') params.set('scope', route.scope);
+    if (route.tag) params.set('tag', route.tag);
+    if (route.uri) params.set('uri', route.uri);
+    if (route.tab === 'diff') {
+      if (route.before) params.set('before', route.before);
+      if (route.after) params.set('after', route.after);
+    }
+    const qs = params.toString();
+    return qs ? `#storage?${qs}` : '#storage';
+  }
+
+  function detectFileKind(path, isBinary) {
+    if (isBinary) return 'binary';
+    const lower = String(path || '').toLowerCase();
+    if (lower.endsWith('.md') || lower.endsWith('.markdown')) return 'markdown';
+    if (lower.endsWith('.html') || lower.endsWith('.htm')) return 'html';
+    if (lower.endsWith('.json') || lower.endsWith('.jsonl')) return 'json';
+    if (lower.endsWith('.csv')) return 'csv';
+    if (lower.endsWith('.tsv')) return 'tsv';
+    return 'text';
+  }
+
+  function fileIconGlyph(path) {
+    const kind = detectFileKind(path, false);
+    if (kind === 'json') return '{}';
+    if (kind === 'markdown') return 'M↓';
+    if (kind === 'html') return '⊞';
+    if (kind === 'csv' || kind === 'tsv') return '▦';
+    const lower = String(path || '').toLowerCase();
+    if (lower.endsWith('.log')) return '≣';
+    if (lower.endsWith('.py') || lower.endsWith('.js') || lower.endsWith('.ts') || lower.endsWith('.sql')) return '‹›';
+    return '▫';
+  }
+
+  function buildNestedFileTree(files) {
+    const root = { dirs: new Map(), files: [] };
+    for (const file of files || []) {
+      const parts = String(file.path || '').split('/').filter(Boolean);
+      if (!parts.length) continue;
+      let cur = root;
+      let prefix = '';
+      for (let i = 0; i < parts.length - 1; i++) {
+        const seg = parts[i];
+        prefix = prefix ? `${prefix}/${seg}` : seg;
+        if (!cur.dirs.has(seg)) {
+          cur.dirs.set(seg, { kind: 'dir', name: seg, path: prefix, dirs: new Map(), files: [], totalBytes: 0, fileCount: 0 });
+        }
+        const dirNode = cur.dirs.get(seg);
+        dirNode.totalBytes += Number(file.size_bytes) || 0;
+        dirNode.fileCount += 1;
+        cur = dirNode;
+      }
+      cur.files.push({ kind: 'file', name: parts[parts.length - 1], path: file.path, file });
+    }
+    const finalize = (node) => {
+      const dirs = [...node.dirs.values()]
+        .sort((a, b) => a.name.localeCompare(b.name, 'ru'))
+        .map((d) => ({ kind: 'dir', name: d.name, path: d.path, totalBytes: d.totalBytes, fileCount: d.fileCount, children: finalize(d) }));
+      const leafFiles = node.files.sort((a, b) => a.name.localeCompare(b.name, 'ru'));
+      return [...dirs, ...leafFiles];
+    };
+    return finalize(root);
+  }
+
+  function parseDelimitedTable(text, delimiter = ',') {
+    const rows = [];
+    let row = [];
+    let cell = '';
+    let inQuotes = false;
+    const src = String(text || '');
+    for (let i = 0; i < src.length; i++) {
+      const ch = src[i];
+      if (inQuotes) {
+        if (ch === '"' && src[i + 1] === '"') {
+          cell += '"';
+          i++;
+        } else if (ch === '"') {
+          inQuotes = false;
+        } else {
+          cell += ch;
+        }
+      } else if (ch === '"') {
+        inQuotes = true;
+      } else if (ch === delimiter) {
+        row.push(cell);
+        cell = '';
+      } else if (ch === '\n' || ch === '\r') {
+        if (ch === '\r' && src[i + 1] === '\n') i++;
+        row.push(cell);
+        cell = '';
+        if (row.length > 1 || row[0] !== '') rows.push(row);
+        row = [];
+        if (rows.length >= 301) break;
+      } else {
+        cell += ch;
+      }
+    }
+    if (cell !== '' || row.length > 0) {
+      row.push(cell);
+      if (rows.length < 301) rows.push(row);
+    }
+    if (!rows.length) return { headers: [], rows: [] };
+    return { headers: rows[0], rows: rows.slice(1) };
+  }
+
+  function detectNumericColumns(headers, rows) {
+    const sample = (rows || []).slice(0, 40);
+    const numRe = /^[-+]?\d+(?:[.,]\d+)?(?:e[-+]?\d+)?%?$/i;
+    return (headers || []).map((_, colIdx) => {
+      let nonEmpty = 0;
+      let numeric = 0;
+      for (const r of sample) {
+        const val = String(r[colIdx] ?? '').trim();
+        if (!val || val === '—' || val === '-') continue;
+        nonEmpty++;
+        if (numRe.test(val)) numeric++;
+      }
+      return nonEmpty > 0 && numeric === nonEmpty;
+    });
+  }
+
+  function clampSplitWidths({ containerWidth, prefScope, prefTree, filtersCollapsed, userPinnedFilters }) {
+    const w = Number.isFinite(containerWidth) && containerWidth > 0 ? containerWidth : 1280;
+    const autoCompact = w < COMPACT_BREAKPOINT && !userPinnedFilters;
+    const effectiveCollapsed = Boolean(filtersCollapsed || autoCompact);
+    const inspectorMin = w < COMPACT_BREAKPOINT ? 340 : 360;
+
+    if (effectiveCollapsed) {
+      const maxTree = Math.max(TREE_MIN, Math.min(TREE_MAX, w - inspectorMin - 1));
+      const treeWidth = Math.round(Math.min(Math.max(prefTree || 316, TREE_MIN), maxTree));
+      return { scopeWidth: Math.round(prefScope || 232), treeWidth, effectiveCollapsed: true, autoCompact };
+    }
+
+    const totalBudget = Math.max(SCOPE_MIN + TREE_MIN, w - inspectorMin - 2);
+    let treeWidth = Math.min(Math.max(prefTree || 316, TREE_MIN), TREE_MAX);
+    let scopeWidth = Math.min(Math.max(prefScope || 232, SCOPE_MIN), SCOPE_MAX);
+
+    if (scopeWidth + treeWidth > totalBudget) {
+      // Elastic push-back: shrink Scope down toward SCOPE_MIN first so Tree can expand smoothly
+      scopeWidth = Math.max(SCOPE_MIN, totalBudget - treeWidth);
+      if (scopeWidth + treeWidth > totalBudget) {
+        treeWidth = Math.max(TREE_MIN, totalBudget - scopeWidth);
+      }
+    }
+    return {
+      scopeWidth: Math.round(scopeWidth),
+      treeWidth: Math.round(treeWidth),
+      effectiveCollapsed: false,
+      autoCompact: false,
+    };
+  }
+
+  // --- Lightweight First-Party Keyed VDOM ---
+  function h(tag, props, ...children) {
+    const flat = [];
+    const push = (items) => {
+      for (const item of items) {
+        if (Array.isArray(item)) push(item);
+        else if (item !== null && item !== undefined && item !== false && item !== true) {
+          flat.push(typeof item === 'object' ? item : { tag: '#text', text: String(item), key: null });
+        }
+      }
+    };
+    push(children);
+    const p = props || {};
+    return { tag, props: p, children: flat, key: p.key !== undefined ? String(p.key) : null };
+  }
+
+  function applyProp(el, name, prevVal, nextVal) {
+    if (name === 'key') return;
+    if (name.startsWith('on') && typeof nextVal === 'function') {
+      const evt = name.slice(2).toLowerCase();
+      if (!el._richiHandlers) el._richiHandlers = {};
+      if (!el._richiHandlers[evt]) {
+        el.addEventListener(evt, (e) => {
+          const fn = el._richiHandlers[evt];
+          if (fn) return fn(e);
+          return undefined;
+        });
+      }
+      el._richiHandlers[evt] = nextVal;
+      return;
+    }
+    if (name.startsWith('on') && !nextVal && el._richiHandlers) {
+      el._richiHandlers[name.slice(2).toLowerCase()] = null;
+      return;
+    }
+    if (prevVal === nextVal && name !== 'value' && name !== 'checked' && name !== 'selected') return;
+    if (name === 'className') {
+      el.className = nextVal || '';
+    } else if (name === 'value') {
+      const str = nextVal === undefined || nextVal === null ? '' : String(nextVal);
+      if (el.tagName === 'OPTION' || el.tag === 'option') {
+        el.setAttribute('value', str);
+        el.value = str;
+      } else if (el.value !== str) {
+        el.value = str;
+      }
+    } else if (['checked', 'disabled', 'hidden', 'selected', 'readOnly', 'required'].includes(name)) {
+      const flag = Boolean(nextVal);
+      if (el[name] !== flag) el[name] = flag;
+    } else if (name === 'srcdoc') {
+      const doc = String(nextVal ?? '');
+      if (el.srcdoc !== doc) el.srcdoc = doc;
+    } else if (name === 'style' && typeof nextVal === 'object' && nextVal !== null) {
+      el.removeAttribute('style');
+      for (const [k, v] of Object.entries(nextVal)) {
+        if (v === null || v === undefined) continue;
+        if (k.startsWith('--') && typeof el.style?.setProperty === 'function') {
+          el.style.setProperty(k, String(v));
+        } else {
+          el.style[k] = String(v);
+        }
+      }
+    } else if (nextVal === null || nextVal === undefined || nextVal === false) {
+      el.removeAttribute(name);
+    } else {
+      el.setAttribute(name, nextVal === true ? '' : String(nextVal));
+    }
+  }
+
+  function createDom(vnode) {
+    if (vnode.tag === '#text') {
+      const node = document.createTextNode(vnode.text);
+      vnode.el = node;
+      return node;
+    }
+    const el = document.createElement(vnode.tag);
+    vnode.el = el;
+    const isSelect = vnode.tag === 'select';
+    for (const [k, v] of Object.entries(vnode.props)) {
+      if (isSelect && k === 'value') continue;
+      applyProp(el, k, undefined, v);
+    }
+    for (const child of vnode.children) {
+      el.appendChild(createDom(child));
+    }
+    if (isSelect && 'value' in vnode.props) {
+      applyProp(el, 'value', undefined, vnode.props.value);
+    }
+    return el;
+  }
+
+  function patchNode(parent, oldVNode, newVNode) {
+    if (!oldVNode && newVNode) {
+      parent.appendChild(createDom(newVNode));
+      return newVNode;
+    }
+    if (oldVNode && !newVNode) {
+      if (oldVNode.el && oldVNode.el.parentNode === parent) parent.removeChild(oldVNode.el);
+      return null;
+    }
+    if (oldVNode.tag !== newVNode.tag || oldVNode.key !== newVNode.key) {
+      const created = createDom(newVNode);
+      if (oldVNode.el && oldVNode.el.parentNode === parent) parent.replaceChild(created, oldVNode.el);
+      else parent.appendChild(created);
+      return newVNode;
+    }
+    const el = (newVNode.el = oldVNode.el);
+    if (newVNode.tag === '#text') {
+      if (oldVNode.text !== newVNode.text) el.nodeValue = newVNode.text;
+      return newVNode;
+    }
+    const oldProps = oldVNode.props;
+    const newProps = newVNode.props;
+    const isSelect = newVNode.tag === 'select';
+    for (const k of Object.keys(oldProps)) {
+      if (!(k in newProps)) applyProp(el, k, oldProps[k], undefined);
+    }
+    for (const [k, v] of Object.entries(newProps)) {
+      if (isSelect && k === 'value') continue;
+      applyProp(el, k, oldProps[k], v);
+    }
+    patchChildren(el, oldVNode.children, newVNode.children);
+    if (isSelect && 'value' in newProps) {
+      applyProp(el, 'value', oldProps.value, newProps.value);
+    }
+    return newVNode;
+  }
+
+  function patchChildren(parent, oldChildren, newChildren) {
+    const oldKeyed = new Map();
+    for (const c of oldChildren) {
+      if (c.key !== null) oldKeyed.set(c.key, c);
+    }
+    let unkeyedIdx = 0;
+    const nextEls = [];
+    for (let i = 0; i < newChildren.length; i++) {
+      const next = newChildren[i];
+      let match = null;
+      if (next.key !== null) {
+        match = oldKeyed.get(next.key) || null;
+        if (match) oldKeyed.delete(next.key);
+      } else {
+        while (unkeyedIdx < oldChildren.length && oldChildren[unkeyedIdx].key !== null) unkeyedIdx++;
+        if (unkeyedIdx < oldChildren.length) match = oldChildren[unkeyedIdx++];
+      }
+      if (match) patchNode(parent, match, next);
+      else createDom(next);
+      nextEls.push(next.el);
+    }
+    for (const leftover of oldKeyed.values()) {
+      if (leftover.el && leftover.el.parentNode === parent) parent.removeChild(leftover.el);
+    }
+    while (unkeyedIdx < oldChildren.length) {
+      const rem = oldChildren[unkeyedIdx++];
+      if (rem.key === null && rem.el && rem.el.parentNode === parent) parent.removeChild(rem.el);
+    }
+    for (let i = 0; i < nextEls.length; i++) {
+      const node = nextEls[i];
+      const currentAtPos = parent.childNodes[i] || null;
+      if (currentAtPos !== node) parent.insertBefore(node, currentAtPos);
+    }
+  }
+  // storage-pure: end.
+
+  const mountRoot = document.getElementById('storage-panel');
+  if (!mountRoot) return;
+
+  function loadLayoutPrefs() {
+    try {
+      const parsed = JSON.parse(localStorage.getItem(LAYOUT_STORAGE_KEY) || 'null');
+      if (parsed && typeof parsed === 'object') return parsed;
+    } catch {
+      // Ignore storage restrictions
+    }
+    return {};
+  }
+
+  function saveLayoutPrefs(prefs) {
+    try {
+      localStorage.setItem(LAYOUT_STORAGE_KEY, JSON.stringify(prefs));
+    } catch {
+      // Ignore storage restrictions
+    }
+  }
+
+  const savedPrefs = loadLayoutPrefs();
+
+  function renderSafeMarkdown(sourceText) {
+    const lines = String(sourceText || '').replace(/\r\n/g, '\n').split('\n');
+    const blocks = [];
+    let i = 0;
+    const inlineParts = (line) => {
+      const out = [];
+      const re = /(`[^`]+`|\*\*[^*]+\*\*)/g;
+      let last = 0;
+      let m;
+      while ((m = re.exec(line)) !== null) {
+        if (m.index > last) out.push(line.slice(last, m.index));
+        const tok = m[0];
+        if (tok.startsWith('`')) out.push(h('code', null, tok.slice(1, -1)));
+        else out.push(h('strong', null, tok.slice(2, -2)));
+        last = m.index + tok.length;
+      }
+      if (last < line.length) out.push(line.slice(last));
+      return out;
+    };
+    while (i < lines.length) {
+      const line = lines[i];
+      if (line.startsWith('```')) {
+        const codeLines = [];
+        i++;
+        while (i < lines.length && !lines[i].startsWith('```')) {
+          codeLines.push(lines[i]);
+          i++;
+        }
+        i++;
+        blocks.push(h('pre', null, h('code', null, codeLines.join('\n'))));
+        continue;
+      }
+      const hm = /^(#{1,4})\s+(.*)$/.exec(line);
+      if (hm) {
+        blocks.push(h('h' + hm[1].length, null, inlineParts(hm[2])));
+        i++;
+        continue;
+      }
+      if (/^\s*[-*]\s+/.test(line)) {
+        const items = [];
+        while (i < lines.length && /^\s*[-*]\s+/.test(lines[i])) {
+          items.push(h('li', null, inlineParts(lines[i].replace(/^\s*[-*]\s+/, ''))));
+          i++;
+        }
+        blocks.push(h('ul', null, items));
+        continue;
+      }
+      if (!line.trim()) {
+        i++;
+        continue;
+      }
+      const para = [];
+      while (i < lines.length && lines[i].trim() && !lines[i].startsWith('```') && !/^(#{1,4})\s+/.test(lines[i]) && !/^\s*[-*]\s+/.test(lines[i])) {
+        para.push(lines[i]);
+        i++;
+      }
+      blocks.push(h('p', null, inlineParts(para.join(' '))));
+    }
+    return h('div', { className: 'st-md-box' }, blocks);
+  }
+
+  function buildSandboxedSrcdoc(rawHtml) {
+    const innerCsp =
+      "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:;\">";
+    return `<!doctype html><html><head><meta charset="utf-8">${innerCsp}</head><body>${String(rawHtml || '')}</body></html>`;
+  }
+
+  // --- Reactive Store ---
+  const state = {
+    initialized: false,
+    mainTab: 'catalog', // 'catalog' | 'diff' | 'admin'
+    explorerMode: 'tree', // 'tree' | 'list'
+    treeGroupBy: 'sections', // 'sections' | 'cards'
+
+    // Spatial & Resizer State
+    containerWidth: 1280,
+    prefScopeWidth: Number(savedPrefs.scopeWidth) || 232,
+    prefTreeWidth: Number(savedPrefs.treeWidth) || 316,
+    filtersCollapsed: Boolean(savedPrefs.filtersCollapsed),
+    userPinnedFilters: false,
+    drawerOpen: false,
+    treeCollapsed: false,
+    diffLeftPct: Number(savedPrefs.diffLeftPct) || 50,
+    tableColWidths: {}, // tableKey -> number[]
+    tableCellWrap: false,
+
+    overview: null,
+    overviewLoading: false,
+
+    // Scope & Filters
+    project: '',
+    scope: 'all', // 'all' | 'general' | 'task'
+    task: '',
+    role: '', // '' | 'produced' | 'used'
+    typeFilter: '',
+    tag: '',
+
+    // Smart Task Search Combobox
+    taskSearchQuery: '',
+    taskDropdownOpen: false,
+    taskOnlyWithArtifacts: true,
+    taskSearchResults: [],
+    taskSearchLoading: false,
+
+    // Tree & Catalog data
+    query: '',
+    suggestions: [],
+    suggestOpen: false,
+    suggestIndex: -1,
+    treeCards: [],
+    cards: [],
+    cardsLoaded: false,
+    lastFilterKey: '',
+    listLoading: false,
+    listError: '',
+    hasMoreCards: false,
+    nextCardsAfter: null,
+    totalCount: null,
+    expandedTreeNodes: new Set(),
+    collapsedSections: new Set(),
+
+    // Workspace Inspector & File Viewer
+    mobileDetailOpen: false,
+    selectedVersionUri: '',
+    latestVersionUri: '',
+    selectedFilePath: '',
+    showData: null,
+    versionsList: [],
+    fileContent: null,
+    fileLoading: false,
+    fileError: '',
+    fileViewRaw: false,
+    fileWordWrap: false,
+    fileFindQuery: '',
+    outgoingLinks: [],
+    incomingLinks: [],
+    inspectorSubTab: 'files', // 'files' | 'forks' | 'tasks'
+    versionTasks: [],
+    taskHistory: [],
+    versionGeneration: null,
+
+    // Tag & Link Forms
+    newTagInput: '',
+    linkTaskInput: '',
+    reasonModal: null,
+
+    // Diff State
+    diffBeforeUri: '',
+    diffAfterUri: '',
+    diffData: null,
+    diffLoading: false,
+    diffError: '',
+    diffFilePreview: null,
+
+    // Control Panel State
+    verifyReport: null,
+    verifyRunning: false,
+    repackMode: 'compress',
+    repackReport: null,
+    repackRunning: false,
+    optimizeReport: null,
+    optimizeRunning: false,
+    bundleScenario: 'backup',
+
+    toast: '',
+    toastError: false,
+  };
+
+  let vdomRoot = null;
+  let listController = null;
+  let suggestController = null;
+  let detailController = null;
+  let fileController = null;
+  let tasksController = null;
+  let diffController = null;
+  let diffPreviewController = null;
+  let taskSearchController = null;
+  let suggestTimer = null;
+  let taskSearchTimer = null;
+
+  function persistLayout() {
+    saveLayoutPrefs({
+      scopeWidth: state.prefScopeWidth,
+      treeWidth: state.prefTreeWidth,
+      filtersCollapsed: state.filtersCollapsed,
+      diffLeftPct: state.diffLeftPct,
+    });
+  }
+
+  function readEditSecret() {
+    try {
+      return sessionStorage.getItem(SECRET_STORAGE_KEY) || '';
+    } catch {
+      return '';
+    }
+  }
+
+  function render() {
+    if (!mountRoot.hidden && mountRoot.clientWidth > 0) {
+      state.containerWidth = mountRoot.clientWidth;
+    }
+    vdomRoot = patchNode(mountRoot, vdomRoot, renderApp());
+  }
+
+  if (typeof ResizeObserver === 'function') {
+    const ro = new ResizeObserver((entries) => {
+      if (mountRoot.hidden) return;
+      const w = Math.round(entries[0]?.contentRect?.width || mountRoot.clientWidth || 0);
+      if (w > 0 && Math.abs(w - state.containerWidth) >= 2) {
+        state.containerWidth = w;
+        if (w >= COMPACT_BREAKPOINT && state.drawerOpen) state.drawerOpen = false;
+        render();
+      }
+    });
+    ro.observe(mountRoot);
+  }
+
+  function setToast(text, isError = false) {
+    state.toast = text;
+    state.toastError = isError;
+    render();
+  }
+
+  function normFold(val) {
+    return String(val || '').toLocaleLowerCase('ru').replace(/ё/g, 'е');
+  }
+
+  async function apiGet(path, params = {}, signal = undefined) {
+    const qs = new URLSearchParams();
+    for (const [k, v] of Object.entries(params)) {
+      if (v !== null && v !== undefined && v !== '') qs.set(k, String(v));
+    }
+    const url = qs.toString() ? `${path}?${qs.toString()}` : path;
+    const secret = readEditSecret();
+    const headers = secret ? { [SECRET_HEADER]: secret } : {};
+    const res = await fetch(url, { cache: 'no-store', headers, signal });
+    const data = await res.json().catch(() => null);
+    if (!res.ok) {
+      const err = new Error(data?.error || `HTTP ${res.status}`);
+      err.status = res.status;
+      err.code = data?.code || '';
+      err.details = data || {};
+      throw err;
+    }
+    return data;
+  }
+
+  async function apiPost(path, body) {
+    const secret = readEditSecret();
+    const headers = { 'Content-Type': 'application/json' };
+    if (secret) headers[SECRET_HEADER] = secret;
+    const res = await fetch(path, {
+      method: 'POST',
+      cache: 'no-store',
+      headers,
+      body: JSON.stringify(body),
+    });
+    const data = await res.json().catch(() => null);
+    if (!res.ok) {
+      const err = new Error(data?.error || `HTTP ${res.status}`);
+      err.status = res.status;
+      err.code = data?.code || '';
+      err.details = data || {};
+      throw err;
+    }
+    return data;
+  }
+
+  function syncUrlHash(push = false) {
+    if (mountRoot.hidden) return;
+    const targetHash = buildStorageHash({
+      tab: state.mainTab,
+      project: state.project,
+      scope: state.scope,
+      task: state.scope === 'task' ? state.task : '',
+      tag: state.tag,
+      uri: state.selectedVersionUri || '',
+      before: state.diffBeforeUri,
+      after: state.diffAfterUri,
+    });
+    if (location.hash === targetHash) return;
+    if (push) history.pushState({ richiStorage: true }, '', targetHash);
+    else history.replaceState(history.state, '', targetHash);
+  }
+
+  function currentFilterParams() {
+    const p = {};
+    if (state.project) p.project = state.project;
+    if (state.scope === 'general') p.general = 1;
+    else if (state.scope === 'task' && state.task) {
+      p.task = state.task;
+      if (state.role) p.role = state.role;
+    }
+    if (state.typeFilter) p.type = state.typeFilter;
+    if (state.tag) p.tag = state.tag;
+    return p;
+  }
+
+  // --- Data Loaders ---
+  async function loadOverview(deep = false) {
+    state.overviewLoading = true;
+    render();
+    try {
+      const data = await apiGet('/api/storage/overview', deep ? { deep: 1 } : {});
+      if (!deep && state.overview?.storage_stats && !data.storage_stats) {
+        data.storage_stats = state.overview.storage_stats;
+      }
+      state.overview = data;
+      const dn = document.getElementById('data-note');
+      if (dn && !mountRoot.hidden) {
+        dn.textContent = data.editing ? 'Хранилище · изменения сохраняются в workspace' : 'Хранилище · только чтение';
+      }
+      if (!state.project && data.projects?.length === 1) {
+        state.project = data.projects[0].id;
+      }
+    } catch (err) {
+      setToast(err.message, true);
+    } finally {
+      state.overviewLoading = false;
+      render();
+    }
+  }
+
+  function seedDefaultExpandedTree(treeCards) {
+    if (state.expandedTreeNodes.size > 0) return;
+    for (const card of treeCards.slice(0, 8)) {
+      state.expandedTreeNodes.add(`card:${card.artifact_id}`);
+      if (card.versions?.length) {
+        const latest = card.versions[card.versions.length - 1];
+        state.expandedTreeNodes.add(`ver:${latest.version_uri}`);
+        for (const v of card.versions) {
+          if (v.matched_in_scope && card.versions.length <= 3) {
+            state.expandedTreeNodes.add(`ver:${v.version_uri}`);
+          }
+          for (const f of v.files || []) {
+            const parts = f.path.split('/');
+            if (parts.length > 1) {
+              state.expandedTreeNodes.add(`dir:${v.version_uri}:${parts[0]}`);
+            }
+          }
+        }
+      }
+    }
+  }
+
+  async function loadCatalogList(append = false, { keepSelection = false } = {}) {
+    if (!state.overview || !['ready', 'legacy_schema_6'].includes(state.overview.store_status)) {
+      state.cards = [];
+      state.treeCards = [];
+      state.totalCount = 0;
+      render();
+      return;
+    }
+    if (state.scope === 'general' && !state.project) {
+      if (state.overview.projects?.length) state.project = state.overview.projects[0].id;
+      else state.scope = 'all';
+    }
+    if (listController) listController.abort();
+    const ctrl = new AbortController();
+    listController = ctrl;
+    state.listLoading = true;
+    state.listError = '';
+    render();
+    try {
+      const baseParams = currentFilterParams();
+      const listReq = apiGet(
+        '/api/artifacts/list',
+        { ...baseParams, limit: 50, after: append ? state.nextCardsAfter : '' },
+        ctrl.signal
+      );
+      const countReq = append
+        ? Promise.resolve(null)
+        : apiGet('/api/artifacts/list', { ...baseParams, count: 1 }, ctrl.signal).catch(() => null);
+      const treeReq = append
+        ? Promise.resolve(null)
+        : apiGet('/api/storage/tree', baseParams, ctrl.signal).catch(() => null);
+      const [page, countRes, treeRes] = await Promise.all([listReq, countReq, treeReq]);
+      if (ctrl !== listController) return;
+      const rows = Array.isArray(page.rows) ? page.rows : [];
+      state.cards = append ? [...state.cards, ...rows] : rows;
+      state.cardsLoaded = true;
+      state.lastFilterKey = JSON.stringify(baseParams);
+      state.hasMoreCards = Boolean(page.has_more);
+      state.nextCardsAfter = page.next_after || null;
+      if (treeRes && Array.isArray(treeRes.cards)) {
+        state.treeCards = treeRes.cards;
+        seedDefaultExpandedTree(state.treeCards);
+      }
+      if (countRes && typeof countRes.count === 'number') {
+        state.totalCount = countRes.count;
+      } else if (!append) {
+        state.totalCount = state.cards.length;
+      }
+      if (
+        !append &&
+        !keepSelection &&
+        state.cards.length > 0 &&
+        !state.cards.some((c) => c.matched_version_uri === state.selectedVersionUri)
+      ) {
+        const match = state.cards.find((c) => c.artifact_id === state.showData?.artifact_id) || state.cards[0];
+        state.latestVersionUri = match.latest_version_uri || match.matched_version_uri;
+        await openUriInternal(match.matched_version_uri, { pushHistory: false });
+      }
+    } catch (err) {
+      if (err.name === 'AbortError') return;
+      state.listError = err.message;
+    } finally {
+      if (ctrl === listController) {
+        state.listLoading = false;
+        render();
+      }
+    }
+  }
+
+  function runTaskSearch(queryText) {
+    state.taskSearchQuery = queryText;
+    state.taskDropdownOpen = true;
+    clearTimeout(taskSearchTimer);
+    if (taskSearchController) taskSearchController.abort();
+    taskSearchTimer = setTimeout(async () => {
+      const ctrl = new AbortController();
+      taskSearchController = ctrl;
+      state.taskSearchLoading = true;
+      render();
+      try {
+        const res = await apiGet(
+          '/api/storage/tasks',
+          {
+            project: state.project,
+            q: queryText.trim(),
+            with_artifacts: state.taskOnlyWithArtifacts ? 1 : '',
+            limit: 30,
+          },
+          ctrl.signal
+        );
+        if (ctrl !== taskSearchController) return;
+        state.taskSearchResults = Array.isArray(res.tasks) ? res.tasks : [];
+      } catch (err) {
+        if (err.name !== 'AbortError') state.taskSearchResults = [];
+      } finally {
+        if (ctrl === taskSearchController) {
+          state.taskSearchLoading = false;
+          render();
+        }
+      }
+    }, 80);
+  }
+
+  function triggerSuggest(value) {
+    state.query = value;
+    clearTimeout(suggestTimer);
+    if (suggestController) suggestController.abort();
+    const trimmed = value.trim();
+    if (!trimmed || !state.overview || !['ready', 'legacy_schema_6'].includes(state.overview.store_status)) {
+      state.suggestions = [];
+      state.suggestOpen = false;
+      state.suggestIndex = -1;
+      render();
+      return;
+    }
+    suggestTimer = setTimeout(async () => {
+      const ctrl = new AbortController();
+      suggestController = ctrl;
+      try {
+        const data = await apiGet(
+          '/api/artifacts/suggest',
+          { ...currentFilterParams(), prefix: trimmed, limit: 8 },
+          ctrl.signal
+        );
+        if (ctrl !== suggestController) return;
+        state.suggestions = Array.isArray(data.suggestions) ? data.suggestions : [];
+        state.suggestOpen = state.suggestions.length > 0;
+        state.suggestIndex = -1;
+        render();
+      } catch (err) {
+        if (err.name !== 'AbortError') {
+          state.suggestions = [];
+          state.suggestOpen = false;
+          render();
+        }
+      }
+    }, 90);
+  }
+
+  function taskMatchesProject(taskObj, proj) {
+    if (!proj) return true;
+    if (Array.isArray(taskObj?.projects)) return taskObj.projects.includes(proj);
+    return taskObj?.project_id === proj;
+  }
+
+  async function openUriInternal(uri, { pushHistory = true, explicitProject = null, preferredFilePath = null } = {}) {
+    if (!uri) return;
+    if (detailController) detailController.abort();
+    if (fileController) fileController.abort();
+    if (tasksController) tasksController.abort();
+    const ctrl = new AbortController();
+    detailController = ctrl;
+    const scopeProj = explicitProject !== null ? explicitProject : state.project;
+    state.fileError = '';
+    state.fileViewRaw = false;
+    render();
+    try {
+      const initial = await apiGet('/api/artifacts/show', { uri, project: scopeProj }, ctrl.signal);
+      if (ctrl !== detailController) return;
+
+      const versionUri = initial.version_uri;
+      let targetFile = preferredFilePath || initial.entry_path || '';
+      let manifestFiles = initial.files;
+
+      if (initial.file) {
+        targetFile = initial.file.path;
+        const filesRes = await apiGet('/api/artifacts/show', { uri: versionUri, section: 'files', project: scopeProj, limit: 200 }, ctrl.signal);
+        if (ctrl !== detailController) return;
+        manifestFiles = filesRes.files || [];
+        initial.files = manifestFiles;
+      }
+
+      const versionsRes = await apiGet(
+        '/api/artifacts/show',
+        { uri: versionUri, section: 'versions', project: scopeProj, limit: 200 },
+        ctrl.signal
+      ).catch(() => ({ versions: [] }));
+      if (ctrl !== detailController) return;
+
+      state.showData = initial;
+      state.selectedVersionUri = versionUri;
+      state.fileContent = null;
+      state.outgoingLinks = [];
+      state.incomingLinks = [];
+      state.versionTasks = [];
+      state.taskHistory = [];
+      state.expandedTreeNodes.add(`card:${initial.artifact_id}`);
+      state.expandedTreeNodes.add(`ver:${versionUri}`);
+
+      const rawVersions = Array.isArray(versionsRes.versions) ? [...versionsRes.versions] : [];
+      if (rawVersions.length > 0 && !rawVersions.some((v) => v.version_uri === versionUri)) {
+        rawVersions.push({ version: initial.version, version_uri: versionUri });
+        rawVersions.sort((a, b) => (a.version || 0) - (b.version || 0));
+      }
+      state.versionsList = rawVersions;
+      if (state.versionsList.length > 0 && !versionsRes.has_more) {
+        state.latestVersionUri = state.versionsList[state.versionsList.length - 1].version_uri;
+      } else if (!state.latestVersionUri) {
+        state.latestVersionUri = versionUri;
+      }
+
+      const availablePaths = (manifestFiles || []).map((f) => f.path);
+      if (!targetFile || !availablePaths.includes(targetFile)) {
+        targetFile = availablePaths[0] || '';
+      }
+      state.selectedFilePath = targetFile;
+
+      const cardProjects = initial.card?.projects || [];
+      const activeProj = scopeProj || cardProjects[0] || '';
+      const projTasks = (state.overview?.tasks || []).filter((t) => taskMatchesProject(t, activeProj));
+      if (projTasks.length && !projTasks.some((t) => t.id === state.linkTaskInput)) {
+        state.linkTaskInput = projTasks[0].id;
+      }
+
+      syncUrlHash(pushHistory);
+      render();
+
+      if (targetFile) {
+        await loadSelectedFileContent(versionUri, targetFile, scopeProj);
+      }
+      if (state.inspectorSubTab === 'tasks') {
+        await loadVersionTasks(versionUri, activeProj);
+      }
+    } catch (err) {
+      if (err.name === 'AbortError') return;
+      setToast(`Не удалось открыть артефакт: ${err.message}`, true);
+    }
+  }
+
+  async function loadSelectedFileContent(versionUri, filePath, scopeProj) {
+    if (fileController) fileController.abort();
+    const ctrl = new AbortController();
+    fileController = ctrl;
+    state.fileLoading = true;
+    state.fileError = '';
+    state.fileContent = null;
+    state.outgoingLinks = [];
+    state.incomingLinks = [];
+    render();
+
+    const encodedSegments = filePath.split('/').map((seg) => encodeURIComponent(seg)).join('/');
+    const fileUri = `${versionUri}/${encodedSegments}`;
+    try {
+      const [contentRes, outRes, inRes] = await Promise.all([
+        apiGet('/api/artifacts/content', { uri: fileUri, project: scopeProj, max_bytes: 65536 }, ctrl.signal),
+        apiGet('/api/artifacts/show', { uri: fileUri, section: 'outgoing', project: scopeProj }, ctrl.signal).catch(() => ({ outgoing: [] })),
+        apiGet('/api/artifacts/show', { uri: fileUri, section: 'incoming', project: scopeProj }, ctrl.signal).catch(() => ({ incoming: [] })),
+      ]);
+      if (ctrl !== fileController) return;
+      state.fileContent = { ...contentRes, fileUri };
+      state.outgoingLinks = Array.isArray(outRes.outgoing) ? outRes.outgoing : [];
+      state.incomingLinks = Array.isArray(inRes.incoming) ? inRes.incoming : [];
+    } catch (err) {
+      if (err.name === 'AbortError') return;
+      state.fileError = err.message;
+    } finally {
+      if (ctrl === fileController) {
+        state.fileLoading = false;
+        render();
+      }
+    }
+  }
+
+  async function loadVersionTasks(versionUri, projectForHistory) {
+    if (tasksController) tasksController.abort();
+    const ctrl = new AbortController();
+    tasksController = ctrl;
+    const cardProjects = state.showData?.card?.projects || [];
+    const effProject = projectForHistory || state.project || cardProjects[0] || '';
+    try {
+      const tasksRes = await apiGet('/api/artifacts/show', { uri: versionUri, section: 'tasks', project: state.project || '', limit: 200 }, ctrl.signal);
+      if (ctrl !== tasksController || state.selectedVersionUri !== versionUri) return;
+      state.versionTasks = Array.isArray(tasksRes.tasks) ? tasksRes.tasks : [];
+      state.versionGeneration = tasksRes.generation || state.overview?.generation || '';
+      if (effProject) {
+        const histRes = await apiGet(
+          '/api/artifacts/show',
+          { uri: versionUri, section: 'task-history', project: effProject, limit: 200 },
+          ctrl.signal
+        ).catch(() => ({ 'task-history': [] }));
+        if (ctrl !== tasksController || state.selectedVersionUri !== versionUri) return;
+        state.taskHistory = Array.isArray(histRes['task-history']) ? histRes['task-history'] : [];
+      } else {
+        state.taskHistory = [];
+      }
+      render();
+    } catch (err) {
+      if (err.name === 'AbortError') return;
+      setToast(err.message, true);
+    }
+  }
+
+  async function runDiffComparison() {
+    if (!state.diffBeforeUri || !state.diffAfterUri) return;
+    if (diffController) diffController.abort();
+    if (diffPreviewController) diffPreviewController.abort();
+    const ctrl = new AbortController();
+    diffController = ctrl;
+    state.diffLoading = true;
+    state.diffError = '';
+    state.diffFilePreview = null;
+    render();
+    try {
+      const res = await apiGet(
+        '/api/artifacts/diff',
+        {
+          before: state.diffBeforeUri,
+          after_version: state.diffAfterUri,
+          project: state.project,
+          limit: 200,
+        },
+        ctrl.signal
+      );
+      if (ctrl !== diffController) return;
+      state.diffData = res;
+      syncUrlHash(false);
+    } catch (err) {
+      if (err.name === 'AbortError') return;
+      state.diffError = err.message;
+    } finally {
+      if (ctrl === diffController) {
+        state.diffLoading = false;
+        render();
+      }
+    }
+  }
+
+  async function loadDiffFilePreview(fileRow) {
+    if (diffPreviewController) diffPreviewController.abort();
+    const ctrl = new AbortController();
+    diffPreviewController = ctrl;
+    const enc = fileRow.path.split('/').map((s) => encodeURIComponent(s)).join('/');
+    state.diffFilePreview = { path: fileRow.path, loading: true, beforeText: '', afterText: '' };
+    render();
+    try {
+      const [bRes, aRes] = await Promise.all([
+        fileRow.change === 'added'
+          ? Promise.resolve(null)
+          : apiGet('/api/artifacts/content', { uri: `${state.diffBeforeUri}/${enc}`, project: state.project }, ctrl.signal).catch((e) => {
+              if (e.name === 'AbortError') throw e;
+              return null;
+            }),
+        fileRow.change === 'removed'
+          ? Promise.resolve(null)
+          : apiGet('/api/artifacts/content', { uri: `${state.diffAfterUri}/${enc}`, project: state.project }, ctrl.signal).catch((e) => {
+              if (e.name === 'AbortError') throw e;
+              return null;
+            }),
+      ]);
+      if (ctrl !== diffPreviewController) return;
+      state.diffFilePreview = {
+        path: fileRow.path,
+        loading: false,
+        beforeText: bRes ? (bRes.binary ? '[Бинарный файл]' : bRes.text || '') : '— отсутствовал —',
+        afterText: aRes ? (aRes.binary ? '[Бинарный файл]' : aRes.text || '') : '— удалён —',
+      };
+    } catch (err) {
+      if (err.name === 'AbortError') return;
+      state.diffFilePreview = { path: fileRow.path, loading: false, error: err.message };
+    }
+    if (ctrl === diffPreviewController) render();
+  }
+
+  // --- Pointer-Captured Pane Sash & Table Column Resizing ---
+  function autoFitTreeColumnWidth() {
+    const scrollEl = mountRoot.querySelector('.st-tree-scroll');
+    if (!scrollEl) {
+      state.prefTreeWidth = 316;
+      persistLayout();
+      render();
+      return;
+    }
+    // If already widened past 350px, toggle back to default 316px
+    if (state.prefTreeWidth > 350) {
+      state.prefTreeWidth = 316;
+      persistLayout();
+      render();
+      return;
+    }
+    let maxNatural = 316;
+    for (const row of scrollEl.querySelectorAll('.st-tree-row')) {
+      const padLeft = parseFloat(getComputedStyle(row).paddingLeft) || 12;
+      const textEl = row.querySelector('.st-tree-text');
+      const hintEl = row.querySelector('.st-ver-hint');
+      const badgeEl = row.querySelector('.st-fork-pill, .st-ver-badge, .st-file-size');
+      const textW = textEl ? textEl.scrollWidth : 120;
+      const hintW = hintEl ? hintEl.scrollWidth + 10 : 0;
+      const badgeW = badgeEl ? badgeEl.offsetWidth + 12 : 36;
+      const needed = Math.ceil(padLeft + 44 + textW + hintW + badgeW);
+      if (needed > maxNatural) maxNatural = needed;
+    }
+    state.prefTreeWidth = Math.min(TREE_MAX, maxNatural);
+    persistLayout();
+    render();
+  }
+
+  function renderPaneSash(which, currentVal, minVal, maxVal) {
+    const isScope = which === 'scope';
+    const label = isScope ? 'Ширина панели фильтров' : 'Ширина проводника хранилища';
+
+    const onPointerDown = (e) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      const sashEl = e.currentTarget;
+      const gridEl = sashEl.closest('.st-catalog-grid');
+      if (!gridEl) return;
+      sashEl.setPointerCapture(e.pointerId);
+      sashEl.classList.add('is-dragging');
+      document.body.classList.add('st-is-resizing');
+
+      const gridRect = gridEl.getBoundingClientRect();
+      let rafId = 0;
+
+      const onMove = (ev) => {
+        if (rafId) cancelAnimationFrame(rafId);
+        rafId = requestAnimationFrame(() => {
+          const relX = ev.clientX - gridRect.left;
+          if (isScope) {
+            if (relX < SCOPE_SNAP_CLOSE) {
+              state.filtersCollapsed = true;
+              state.userPinnedFilters = false;
+              render();
+              return;
+            }
+            if (state.filtersCollapsed) state.filtersCollapsed = false;
+            state.prefScopeWidth = Math.min(SCOPE_MAX, Math.max(SCOPE_MIN, relX));
+            const clamped = clampSplitWidths({
+              containerWidth: gridRect.width,
+              prefScope: state.prefScopeWidth,
+              prefTree: state.prefTreeWidth,
+              filtersCollapsed: false,
+              userPinnedFilters: true,
+            });
+            gridEl.style.setProperty('--st-w-scope', `${clamped.scopeWidth}px`);
+            gridEl.style.setProperty('--st-w-tree', `${clamped.treeWidth}px`);
+          } else {
+            const leftOffset = gridEl.classList.contains('is-filters-collapsed')
+              ? 0
+              : (gridEl.querySelector('.st-scope-col')?.offsetWidth || 0) + 1;
+            const rawTree = relX - leftOffset;
+            if (rawTree < TREE_SNAP_CLOSE) {
+              state.treeCollapsed = true;
+              render();
+              return;
+            }
+            if (state.treeCollapsed) state.treeCollapsed = false;
+            state.prefTreeWidth = Math.min(TREE_MAX, Math.max(TREE_MIN, rawTree));
+            const clamped = clampSplitWidths({
+              containerWidth: gridRect.width,
+              prefScope: state.prefScopeWidth,
+              prefTree: state.prefTreeWidth,
+              filtersCollapsed: gridEl.classList.contains('is-filters-collapsed'),
+              userPinnedFilters: state.userPinnedFilters,
+            });
+            state.prefScopeWidth = clamped.scopeWidth;
+            gridEl.style.setProperty('--st-w-scope', `${clamped.scopeWidth}px`);
+            gridEl.style.setProperty('--st-w-tree', `${clamped.treeWidth}px`);
+          }
+        });
+      };
+
+      const finish = () => {
+        if (rafId) cancelAnimationFrame(rafId);
+        sashEl.classList.remove('is-dragging');
+        document.body.classList.remove('st-is-resizing');
+        sashEl.removeEventListener('pointermove', onMove);
+        sashEl.removeEventListener('pointerup', finish);
+        sashEl.removeEventListener('pointercancel', finish);
+        sashEl.removeEventListener('lostpointercapture', finish);
+        persistLayout();
+        render();
+      };
+
+      sashEl.addEventListener('pointermove', onMove);
+      sashEl.addEventListener('pointerup', finish);
+      sashEl.addEventListener('pointercancel', finish);
+      sashEl.addEventListener('lostpointercapture', finish);
+    };
+
+    const onKeyDown = (e) => {
+      const step = e.shiftKey ? 48 : 18;
+      if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+        e.preventDefault();
+        const delta = e.key === 'ArrowRight' ? step : -step;
+        if (isScope) state.prefScopeWidth = Math.min(SCOPE_MAX, Math.max(SCOPE_MIN, currentVal + delta));
+        else state.prefTreeWidth = Math.min(TREE_MAX, Math.max(TREE_MIN, currentVal + delta));
+        persistLayout();
+        render();
+      } else if (e.key === 'Enter') {
+        e.preventDefault();
+        if (isScope) {
+          state.filtersCollapsed = !state.filtersCollapsed;
+          persistLayout();
+          render();
+        } else {
+          autoFitTreeColumnWidth();
+        }
+      }
+    };
+
+    return h('div', {
+      key: `sash:${which}`,
+      className: `st-sash st-sash-${which}`,
+      role: 'separator',
+      tabindex: '0',
+      'aria-orientation': 'vertical',
+      'aria-label': label,
+      'aria-valuemin': String(minVal),
+      'aria-valuemax': String(maxVal),
+      'aria-valuenow': String(currentVal),
+      title: isScope ? 'Потяните для изменения ширины (двойной клик — сброс)' : 'Потяните для изменения ширины (двойной клик — автоширина по тексту)',
+      onPointerDown,
+      onKeyDown,
+      onDblClick: () => {
+        if (isScope) {
+          state.prefScopeWidth = 232;
+          persistLayout();
+          render();
+        } else {
+          autoFitTreeColumnWidth();
+        }
+      },
+    });
+  }
+
+  function renderDiffSash() {
+    const onPointerDown = (e) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      const sashEl = e.currentTarget;
+      const splitEl = sashEl.closest('.st-diff-split');
+      if (!splitEl) return;
+      sashEl.setPointerCapture(e.pointerId);
+      sashEl.classList.add('is-dragging');
+      document.body.classList.add('st-is-resizing');
+      const rect = splitEl.getBoundingClientRect();
+
+      const onMove = (ev) => {
+        const pct = Math.min(78, Math.max(22, ((ev.clientX - rect.left) / Math.max(1, rect.width)) * 100));
+        state.diffLeftPct = Math.round(pct * 10) / 10;
+        splitEl.style.setProperty('--st-diff-left', `${state.diffLeftPct}%`);
+      };
+      const finish = () => {
+        sashEl.classList.remove('is-dragging');
+        document.body.classList.remove('st-is-resizing');
+        sashEl.removeEventListener('pointermove', onMove);
+        sashEl.removeEventListener('pointerup', finish);
+        sashEl.removeEventListener('pointercancel', finish);
+        sashEl.removeEventListener('lostpointercapture', finish);
+        persistLayout();
+        render();
+      };
+      sashEl.addEventListener('pointermove', onMove);
+      sashEl.addEventListener('pointerup', finish);
+      sashEl.addEventListener('pointercancel', finish);
+      sashEl.addEventListener('lostpointercapture', finish);
+    };
+
+    return h('div', {
+      className: 'st-sash',
+      role: 'separator',
+      tabindex: '0',
+      'aria-orientation': 'vertical',
+      'aria-label': 'Разделитель сравнения текста',
+      title: 'Потяните для изменения пропорции (двойной клик — 50/50)',
+      onPointerDown,
+      onDblClick: () => {
+        state.diffLeftPct = 50;
+        persistLayout();
+        render();
+      },
+    });
+  }
+
+  function renderResizableTable({ tableKey, className, headers, rows, isNumCols = [], wrapCells = false }) {
+    const customWidths = state.tableColWidths[tableKey] || null;
+    const cls = `${className}${customWidths ? ' is-col-resized' : ''}${wrapCells ? ' is-cell-wrap' : ''}`;
+
+    const startColumnResize = (colIdx, e) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const handle = e.currentTarget;
+      const tableEl = handle.closest('table');
+      if (!tableEl) return;
+      const ths = Array.from(tableEl.querySelectorAll('thead th'));
+      const baseWidths = ths.map((th) => Math.max(56, Math.round(th.getBoundingClientRect().width)));
+      state.tableColWidths[tableKey] = baseWidths;
+      const startX = e.clientX;
+      const startW = baseWidths[colIdx];
+
+      handle.setPointerCapture(e.pointerId);
+      handle.classList.add('is-dragging');
+      document.body.classList.add('st-is-resizing');
+      tableEl.classList.add('is-col-resized');
+
+      const cols = Array.from(tableEl.querySelectorAll('colgroup col'));
+      cols.forEach((c, idx) => {
+        c.style.width = `${baseWidths[idx]}px`;
+      });
+
+      const onMove = (ev) => {
+        const nextW = Math.min(920, Math.max(56, Math.round(startW + (ev.clientX - startX))));
+        state.tableColWidths[tableKey][colIdx] = nextW;
+        if (cols[colIdx]) cols[colIdx].style.width = `${nextW}px`;
+      };
+
+      const finish = () => {
+        handle.classList.remove('is-dragging');
+        document.body.classList.remove('st-is-resizing');
+        handle.removeEventListener('pointermove', onMove);
+        handle.removeEventListener('pointerup', finish);
+        handle.removeEventListener('pointercancel', finish);
+        handle.removeEventListener('lostpointercapture', finish);
+        render();
+      };
+
+      handle.addEventListener('pointermove', onMove);
+      handle.addEventListener('pointerup', finish);
+      handle.addEventListener('pointercancel', finish);
+      handle.addEventListener('lostpointercapture', finish);
+    };
+
+    const autoFitColumn = (colIdx, e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const tableEl = e.currentTarget.closest('table');
+      if (!tableEl) return;
+      const ths = Array.from(tableEl.querySelectorAll('thead th'));
+      const widths = state.tableColWidths[tableKey]
+        ? [...state.tableColWidths[tableKey]]
+        : ths.map((th) => Math.max(56, Math.round(th.getBoundingClientRect().width)));
+
+      // Measure longest text length across header + visible cells in colIdx
+      let maxChars = String(headers[colIdx] || '').length + 3;
+      for (const tr of Array.from(tableEl.querySelectorAll('tbody tr')).slice(0, 80)) {
+        const td = tr.children[colIdx];
+        if (td) maxChars = Math.max(maxChars, (td.textContent || '').trim().length);
+      }
+      const fitted = Math.min(640, Math.max(72, Math.round(maxChars * 7.8 + 26)));
+      widths[colIdx] = Math.abs(widths[colIdx] - fitted) < 8 ? 160 : fitted;
+      state.tableColWidths[tableKey] = widths;
+      render();
+    };
+
+    return h(
+      'table',
+      { key: `tbl:${tableKey}`, className: cls },
+      h(
+        'colgroup',
+        null,
+        headers.map((_, idx) =>
+          h('col', {
+            key: idx,
+            style: customWidths && customWidths[idx] ? { width: `${customWidths[idx]}px` } : null,
+          })
+        )
+      ),
+      h(
+        'thead',
+        null,
+        h(
+          'tr',
+          null,
+          headers.map((colLabel, idx) =>
+            h(
+              'th',
+              { key: idx, className: isNumCols[idx] ? 'is-num' : '' },
+              colLabel || '',
+              h('span', {
+                className: 'st-col-resizer',
+                role: 'separator',
+                tabindex: '0',
+                'aria-label': `Изменить ширину столбца ${colLabel || idx + 1}`,
+                title: 'Потяните границу столбца (двойной клик — автоширина)',
+                onPointerDown: (e) => startColumnResize(idx, e),
+                onDblClick: (e) => autoFitColumn(idx, e),
+                onKeyDown: (e) => {
+                  if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+                  e.preventDefault();
+                  const tableEl = e.currentTarget.closest('table');
+                  const ths = tableEl ? Array.from(tableEl.querySelectorAll('thead th')) : [];
+                  const widths = state.tableColWidths[tableKey]
+                    ? [...state.tableColWidths[tableKey]]
+                    : ths.map((th) => Math.max(56, Math.round(th.getBoundingClientRect().width)));
+                  widths[idx] = Math.min(920, Math.max(56, (widths[idx] || 140) + (e.key === 'ArrowRight' ? 20 : -20)));
+                  state.tableColWidths[tableKey] = widths;
+                  render();
+                },
+              })
+            )
+          )
+        )
+      ),
+      h('tbody', null, rows)
+    );
+  }
+
+  // --- Mutations & Actions ---
+  async function handleCopyShortOrCanonical(uri) {
+    const editing = Boolean(state.overview?.editing);
+    let toCopy = state.showData?.short_uri || uri;
+    if (editing && uri.startsWith('richi://artifact/')) {
+      try {
+        const res = await apiPost('/api/artifacts/shorten', { uri, project: state.project || null });
+        toCopy = res.short_uri || uri;
+        if (state.showData && uri === state.showData.version_uri) state.showData.short_uri = toCopy;
+        render();
+      } catch (err) {
+        setToast(err.message, true);
+        return;
+      }
+    }
+    try {
+      await navigator.clipboard.writeText(toCopy);
+      setToast(`Скопирована ссылка: ${toCopy}`);
+    } catch {
+      setToast(`Ссылка: ${toCopy}`);
+    }
+  }
+
+  async function handleCopyAgentPrompt() {
+    if (!state.showData) return;
+    const card = state.showData.card;
+    const ref = state.fileContent?.fileUri || state.showData.short_uri || state.showData.version_uri;
+    const prompt = buildAgentArtifactPrompt(
+      state.overview?.workspace,
+      card?.title || state.showData.artifact_id,
+      state.showData.version,
+      ref,
+      state.selectedFilePath
+    );
+    try {
+      await navigator.clipboard.writeText(prompt);
+      setToast('Промпт для агента скопирован в буфер обмена');
+    } catch {
+      setToast(prompt);
+    }
+  }
+
+  function triggerDownload(uri) {
+    const qs = new URLSearchParams({ uri });
+    if (state.project) qs.set('project', state.project);
+    const link = document.createElement('a');
+    link.href = `/api/artifacts/download?${qs.toString()}`;
+    link.rel = 'noopener';
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+  }
+
+  async function submitTagChange(addList, removeList) {
+    const card = state.showData?.card;
+    if (!card) return;
+    try {
+      await apiPost('/api/artifacts/tag', {
+        id: card.artifact_id,
+        project: state.project || card.projects?.[0] || null,
+        add: addList,
+        remove: removeList,
+        expected_updated_at: card.updated_at,
+      });
+      state.newTagInput = '';
+      await Promise.all([
+        openUriInternal(state.selectedVersionUri, { pushHistory: false, preferredFilePath: state.selectedFilePath }),
+        loadOverview(false),
+        loadCatalogList(false, { keepSelection: true }),
+      ]);
+      setToast('Теги карточки обновлены');
+    } catch (err) {
+      if (err.status === 409) {
+        await openUriInternal(state.selectedVersionUri, { pushHistory: false, preferredFilePath: state.selectedFilePath });
+        setToast('Карточка обновилась параллельно. Состояние перезагружено — повторите правку.', true);
+      } else {
+        setToast(err.message, true);
+      }
+    }
+  }
+
+  async function submitTaskLink(e) {
+    e.preventDefault();
+    if (!state.showData || !state.linkTaskInput) return;
+    const cardProjects = state.showData.card?.projects || [];
+    const targetTaskObj = (state.overview?.tasks || []).find((t) => t.id === state.linkTaskInput);
+    const proj =
+      state.project && taskMatchesProject(targetTaskObj, state.project)
+        ? state.project
+        : targetTaskObj?.project_id || state.project || cardProjects[0] || '';
+    try {
+      await apiPost('/api/artifacts/link', {
+        target: state.selectedVersionUri,
+        project: proj,
+        task: state.linkTaskInput,
+        role: 'used',
+      });
+      await Promise.all([
+        loadVersionTasks(state.selectedVersionUri, proj),
+        loadOverview(false),
+        loadCatalogList(false, { keepSelection: true }),
+      ]);
+      setToast(`Версия v${state.showData.version} привязана к задаче ${state.linkTaskInput}`);
+    } catch (err) {
+      setToast(err.message, true);
+    }
+  }
+
+  async function submitReasonModal(e) {
+    e.preventDefault();
+    const modal = state.reasonModal;
+    if (!modal || modal.busy) return;
+    const reason = modal.reason.trim();
+    if (!reason) {
+      modal.error = 'Укажите причину длиной от 1 до 300 символов.';
+      render();
+      return;
+    }
+    modal.busy = true;
+    modal.error = '';
+    render();
+    try {
+      const endpoint = modal.action === 'unlink' ? '/api/artifacts/unlink' : '/api/artifacts/reinstate';
+      await apiPost(endpoint, {
+        uri: modal.uri,
+        project: modal.project,
+        task: modal.task,
+        expected_revision: modal.revision,
+        expected_generation: modal.generation,
+        reason,
+      });
+      state.reasonModal = null;
+      await Promise.all([
+        loadVersionTasks(modal.uri, modal.project),
+        loadOverview(false),
+        loadCatalogList(false, { keepSelection: true }),
+      ]);
+      setToast(modal.action === 'unlink' ? 'Использование отозвано и записано в task-history' : 'Связь с задачей восстановлена');
+    } catch (err) {
+      modal.busy = false;
+      if (err.code === 'revision_conflict') {
+        await loadVersionTasks(modal.uri, modal.project);
+        modal.error = 'Ревизия связи обновилась параллельно. Проверьте журнал ревизий и повторите.';
+      } else {
+        modal.error = err.message;
+      }
+      render();
+    }
+  }
+
+  async function runVerifyWorkspace() {
+    state.verifyRunning = true;
+    render();
+    try {
+      const report = await apiPost('/api/storage/verify', {});
+      state.verifyReport = report;
+      await loadOverview(true);
+      setToast(`Проверка целостности завершена: проверено объектов ${report.checked}`);
+    } catch (err) {
+      state.verifyReport = err.details && Object.keys(err.details).length ? err.details : { status: 'error', error: err.message };
+      setToast(err.message, true);
+    } finally {
+      state.verifyRunning = false;
+      render();
+    }
+  }
+
+  async function runRepackWorkspace() {
+    state.repackRunning = true;
+    render();
+    try {
+      const report = await apiPost('/api/storage/repack', { raw: state.repackMode === 'raw' });
+      state.repackReport = report;
+      await loadOverview(true);
+      setToast(`Переупаковка завершена: проверено ${report.checked}, перезаписано ${report.rewritten}`);
+    } catch (err) {
+      setToast(err.message, true);
+    } finally {
+      state.repackRunning = false;
+      render();
+    }
+  }
+
+  async function runOptimizeWorkspace(apply) {
+    state.optimizeRunning = true;
+    render();
+    try {
+      const report = await apiPost('/api/storage/optimize', { apply });
+      state.optimizeReport = report;
+      if (apply) await loadOverview(true);
+      setToast(apply ? 'Индексы оптимизированы со страховочной копией БД' : 'План оптимизации рассчитан');
+    } catch (err) {
+      setToast(err.message, true);
+    } finally {
+      state.optimizeRunning = false;
+      render();
+    }
+  }
+
+  // --- UI Components ---
+  function renderTopBar() {
+    const ov = state.overview;
+    const editing = Boolean(ov?.editing);
+    const stats = ov?.storage_stats;
+    const diskBytes = stats?.files?.areas?.artifact_objects?.bytes;
+    return h(
+      'div',
+      { className: 'st-topbar' },
+      h(
+        'div',
+        { className: 'st-subtabs', role: 'tablist', 'aria-label': 'Разделы хранилища' },
+        [
+          ['catalog', 'Проводник и файлы', ov?.counts ? `${ov.counts.cards}` : null],
+          ['diff', 'Сравнение версий', null],
+          ['admin', 'Панель управления', Number.isFinite(diskBytes) ? formatBytes(diskBytes) : null],
+        ].map(([id, label, badge]) =>
+          h(
+            'button',
+            {
+              key: id,
+              type: 'button',
+              role: 'tab',
+              className: 'st-subtab',
+              'aria-selected': String(state.mainTab === id),
+              onClick: async () => {
+                state.mainTab = id;
+                if (id === 'admin' && !state.overview?.storage_stats) await loadOverview(true);
+                if (id === 'diff' && !state.diffBeforeUri && state.versionsList.length >= 2) {
+                  state.diffBeforeUri = state.versionsList[state.versionsList.length - 2].version_uri;
+                  state.diffAfterUri = state.versionsList[state.versionsList.length - 1].version_uri;
+                  runDiffComparison();
+                }
+                syncUrlHash(true);
+                render();
+              },
+            },
+            label,
+            badge ? h('span', { className: 'st-subtab-badge' }, badge) : null
+          )
+        )
+      ),
+      h(
+        'div',
+        { className: 'st-topbar-meta' },
+        ov?.schema_version !== null && ov?.schema_version !== undefined
+          ? h('span', { className: 'st-mode-pill' }, `Схема БД v${ov.schema_version}`)
+          : null,
+        h(
+          'span',
+          {
+            className: 'st-mode-pill' + (editing ? ' is-editing' : ''),
+            title: editing ? 'Открыто через richi map с правом редактирования' : `Режим чтения. Для записи запустите ${ov?.cli_prefix || 'richi'} map`,
+          },
+          editing ? '● Режим редактирования' : 'Только чтение'
+        )
+      )
+    );
+  }
+
+  function selectTaskFilter(taskObj) {
+    state.scope = 'task';
+    state.task = taskObj.id;
+    if (taskObj.project_id && !state.project) state.project = taskObj.project_id;
+    state.taskDropdownOpen = false;
+    state.taskSearchQuery = '';
+    state.drawerOpen = false;
+    state.mobileDetailOpen = false;
+    syncUrlHash(true);
+    loadCatalogList(false);
+  }
+
+  function taskDotClass(workState) {
+    if (workState === 'in_progress') return 'st-task-dot is-active';
+    if (['done', 'merged', 'released', 'implemented'].includes(workState)) return 'st-task-dot is-done';
+    return 'st-task-dot';
+  }
+
+  function renderScopeSidebar(isDrawerMode) {
+    const ov = state.overview;
+    const projects = ov?.projects || [];
+    const tags = ov?.tags || [];
+    const types = ov?.artifact_types || [];
+    const allTasks = (ov?.tasks || []).filter((t) => taskMatchesProject(t, state.project));
+
+    const recentPool = (ov?.recent_tasks?.length ? ov.recent_tasks : allTasks).filter((t) =>
+      taskMatchesProject(t, state.project)
+    );
+    const seenIds = new Set();
+    const recentFour = [];
+    for (const t of recentPool) {
+      if (seenIds.has(t.id)) continue;
+      seenIds.add(t.id);
+      recentFour.push(t);
+      if (recentFour.length >= 4) break;
+    }
+
+    const activeTaskInRecent = recentFour.some((t) => t.id === state.task);
+    const pinnedTask =
+      state.scope === 'task' && state.task && !activeTaskInRecent
+        ? allTasks.find((t) => t.id === state.task) || { id: state.task, title: state.task, artifact_count: null }
+        : null;
+
+    const totalTasksCount = state.project ? allTasks.length : ov?.task_totals?.total || allTasks.length;
+    const withArtCount = state.project
+      ? allTasks.filter((t) => (t.artifact_count || 0) > 0).length
+      : ov?.task_totals?.with_artifacts || 0;
+
+    const dropdownItems = state.taskSearchQuery.trim() || state.taskSearchResults.length
+      ? state.taskSearchResults
+      : allTasks.filter((t) => !state.taskOnlyWithArtifacts || (t.artifact_count || 0) > 0).slice(0, 20);
+
+    return h(
+      'div',
+      { className: 'st-scope-col', role: 'region', 'aria-label': 'Фильтры и выбор задачи' },
+      h(
+        'div',
+        null,
+        h(
+          'div',
+          { className: 'st-scope-head' },
+          h('label', { className: 'st-field-label', style: { marginBottom: '0' }, for: 'st-project-select' }, 'Проект'),
+          h(
+            'button',
+            {
+              type: 'button',
+              className: 'st-icon-btn',
+              title: isDrawerMode ? 'Закрыть панель фильтров' : 'Свернуть панель фильтров (можно также утянуть границу влево)',
+              onClick: () => {
+                if (isDrawerMode) {
+                  state.drawerOpen = false;
+                } else {
+                  state.filtersCollapsed = true;
+                  state.userPinnedFilters = false;
+                  persistLayout();
+                }
+                render();
+              },
+            },
+            isDrawerMode ? '× Закрыть' : '⇤'
+          )
+        ),
+        h(
+          'select',
+          {
+            id: 'st-project-select',
+            className: 'st-select',
+            style: { marginTop: '5px' },
+            value: state.project,
+            onChange: async (e) => {
+              state.project = e.target.value;
+              if (state.scope === 'task') {
+                const valid = (ov?.tasks || []).some((t) => t.id === state.task && taskMatchesProject(t, state.project));
+                if (!valid) {
+                  state.scope = 'all';
+                  state.task = '';
+                }
+              }
+              state.mobileDetailOpen = false;
+              syncUrlHash(true);
+              await loadCatalogList(false);
+            },
+          },
+          h('option', { value: '' }, 'Все проекты workspace'),
+          projects.map((p) => h('option', { key: p.id, value: p.id }, `${p.name} (${p.id})`))
+        )
+      ),
+      h(
+        'div',
+        { className: 'st-nav-group' },
+        h('div', { className: 'st-nav-heading' }, h('span', null, 'Раздел')),
+        h(
+          'button',
+          {
+            type: 'button',
+            className: 'st-nav-item',
+            'aria-current': String(state.scope === 'all'),
+            onClick: async () => {
+              state.scope = 'all';
+              state.task = '';
+              state.role = '';
+              state.drawerOpen = false;
+              state.mobileDetailOpen = false;
+              syncUrlHash(true);
+              await loadCatalogList(false);
+            },
+          },
+          h('span', { className: 'st-nav-item-label' }, h('span', { className: 'st-tree-icon' }, '▤'), h('span', { className: 'st-nav-item-text' }, 'Все материалы')),
+          ov?.counts ? h('span', { className: 'st-count-pill has-items' }, String(ov.counts.cards)) : null
+        ),
+        h(
+          'button',
+          {
+            type: 'button',
+            className: 'st-nav-item',
+            'aria-current': String(state.scope === 'general'),
+            onClick: async () => {
+              if (!state.project && projects.length) state.project = projects[0].id;
+              state.scope = 'general';
+              state.task = '';
+              state.role = '';
+              state.drawerOpen = false;
+              state.mobileDetailOpen = false;
+              syncUrlHash(true);
+              await loadCatalogList(false);
+            },
+          },
+          h('span', { className: 'st-nav-item-label' }, h('span', { className: 'st-tree-icon' }, '◇'), h('span', { className: 'st-nav-item-text' }, 'Общее (без задачи)'))
+        )
+      ),
+
+      // Smart Recent 4 Tasks + Instant Task Search
+      h(
+        'div',
+        { className: 'st-nav-group st-task-picker-wrap' },
+        h(
+          'div',
+          { className: 'st-nav-heading' },
+          h('span', { title: `Всего задач: ${totalTasksCount}, с артефактами: ${withArtCount}` }, `Недавние задачи (${withArtCount}/${totalTasksCount})`),
+          state.scope === 'task'
+            ? h(
+                'button',
+                {
+                  type: 'button',
+                  className: 'st-link-reset',
+                  onClick: async () => {
+                    state.scope = 'all';
+                    state.task = '';
+                    state.role = '';
+                    syncUrlHash(true);
+                    await loadCatalogList(false);
+                  },
+                },
+                'Сброс'
+              )
+            : null
+        ),
+        h(
+          'div',
+          { className: 'st-task-picker' },
+          h('input', {
+            key: 'st-task-search-input',
+            type: 'search',
+            className: 'st-input',
+            placeholder: totalTasksCount > 4 ? `Найти задачу (из ${totalTasksCount})…` : 'Поиск задачи…',
+            'aria-label': 'Найти задачу по названию, ID или ключу Jira',
+            value: state.taskSearchQuery,
+            onFocus: () => {
+              state.taskDropdownOpen = true;
+              if (!state.taskSearchResults.length) runTaskSearch(state.taskSearchQuery);
+              else render();
+            },
+            onInput: (e) => runTaskSearch(e.target.value),
+            onKeyDown: (e) => {
+              if (e.key === 'Escape') {
+                state.taskDropdownOpen = false;
+                render();
+              } else if (e.key === 'Enter' && dropdownItems.length > 0) {
+                e.preventDefault();
+                selectTaskFilter(dropdownItems[0]);
+              }
+            },
+          }),
+          state.taskDropdownOpen
+            ? h(
+                'div',
+                { className: 'st-task-dropdown', role: 'listbox', 'aria-label': 'Найденные задачи' },
+                h(
+                  'div',
+                  { className: 'st-task-filter-bar' },
+                  h(
+                    'button',
+                    {
+                      type: 'button',
+                      className: 'st-mini-pill',
+                      'aria-pressed': String(state.taskOnlyWithArtifacts),
+                      onClick: () => {
+                        state.taskOnlyWithArtifacts = !state.taskOnlyWithArtifacts;
+                        runTaskSearch(state.taskSearchQuery);
+                      },
+                    },
+                    state.taskOnlyWithArtifacts ? '✓ С артефактами' : 'Все задачи'
+                  ),
+                  h(
+                    'button',
+                    {
+                      type: 'button',
+                      className: 'st-link-reset',
+                      onClick: () => {
+                        state.taskDropdownOpen = false;
+                        render();
+                      },
+                    },
+                    'Закрыть'
+                  )
+                ),
+                state.taskSearchLoading
+                  ? h('div', { style: { padding: '6px', fontSize: '11.5px', color: 'var(--st-muted)' } }, 'Ищем задачи…')
+                  : dropdownItems.length
+                    ? dropdownItems.map((t) =>
+                        h(
+                          'button',
+                          {
+                            key: `dd:${t.project_id}:${t.id}`,
+                            type: 'button',
+                            className: 'st-nav-item',
+                            'aria-current': String(state.scope === 'task' && state.task === t.id),
+                            onClick: () => selectTaskFilter(t),
+                          },
+                          h(
+                            'span',
+                            { className: 'st-nav-item-label', title: `${t.title} (${t.id})` },
+                            h('span', { className: taskDotClass(t.work_state) }),
+                            h('span', { className: 'st-nav-item-text' }, t.jira_key ? `[${t.jira_key}] ${t.title}` : t.title)
+                          ),
+                          h('span', { className: 'st-count-pill' + ((t.artifact_count || 0) > 0 ? ' has-items' : '') }, String(t.artifact_count || 0))
+                        )
+                      )
+                    : h(
+                        'div',
+                        { style: { padding: '8px 6px', fontSize: '11.5px', color: 'var(--st-muted)' } },
+                        state.taskOnlyWithArtifacts
+                          ? 'Нет задач с артефактами. Переключите «С артефактами» → «Все задачи».'
+                          : 'Задачи не найдены.'
+                      )
+              )
+            : null
+        ),
+        pinnedTask
+          ? h(
+              'button',
+              {
+                key: 'pinned:' + pinnedTask.id,
+                type: 'button',
+                className: 'st-nav-item',
+                'aria-current': 'true',
+                title: pinnedTask.title || pinnedTask.id,
+                onClick: () => selectTaskFilter(pinnedTask),
+              },
+              h('span', { className: 'st-nav-item-label' }, h('span', { className: taskDotClass(pinnedTask.work_state) }), h('span', { className: 'st-nav-item-text' }, pinnedTask.title || pinnedTask.id)),
+              pinnedTask.artifact_count !== null ? h('span', { className: 'st-count-pill has-items' }, String(pinnedTask.artifact_count || 0)) : null
+            )
+          : null,
+        recentFour.length
+          ? recentFour.map((t) =>
+              h(
+                'button',
+                {
+                  key: 'rec:' + t.id,
+                  type: 'button',
+                  className: 'st-nav-item',
+                  'aria-current': String(state.scope === 'task' && state.task === t.id),
+                  title: `${t.title || t.id} (${t.id})`,
+                  onClick: () => selectTaskFilter(t),
+                },
+                h('span', { className: 'st-nav-item-label' }, h('span', { className: taskDotClass(t.work_state) }), h('span', { className: 'st-nav-item-text' }, t.title || t.id)),
+                h('span', { className: 'st-count-pill' + ((t.artifact_count || 0) > 0 ? ' has-items' : '') }, String(t.artifact_count || 0))
+              )
+            )
+          : h('div', { style: { fontSize: '11.5px', color: 'var(--st-muted)', padding: '3px 4px' } }, 'Задач пока нет'),
+        state.scope === 'task' && state.task
+          ? h(
+              'div',
+              { className: 'st-role-pills', role: 'group', 'aria-label': 'Роль артефактов в задаче' },
+              [
+                ['', 'Все роли'],
+                ['produced', 'Создано'],
+                ['used', 'Использовано'],
+              ].map(([rVal, rLabel]) =>
+                h(
+                  'button',
+                  {
+                    key: 'role:' + rVal,
+                    type: 'button',
+                    className: 'st-mini-pill',
+                    'aria-pressed': String(state.role === rVal),
+                    onClick: async () => {
+                      state.role = rVal;
+                      await loadCatalogList(false);
+                    },
+                  },
+                  rLabel
+                )
+              )
+            )
+          : null
+      ),
+
+      h(
+        'div',
+        null,
+        h('label', { className: 'st-field-label', for: 'st-type-select' }, 'Тип артефакта'),
+        h(
+          'select',
+          {
+            id: 'st-type-select',
+            className: 'st-select',
+            value: state.typeFilter,
+            onChange: async (e) => {
+              state.typeFilter = e.target.value;
+              await loadCatalogList(false);
+            },
+          },
+          h('option', { value: '' }, 'Любой тип'),
+          types.map((tp) => h('option', { key: tp, value: tp }, tp))
+        )
+      ),
+      tags.length
+        ? h(
+            'div',
+            { className: 'st-nav-group' },
+            h(
+              'div',
+              { className: 'st-nav-heading' },
+              h('span', null, 'Теги'),
+              state.tag
+                ? h(
+                    'button',
+                    {
+                      type: 'button',
+                      className: 'st-link-reset',
+                      onClick: async () => {
+                        state.tag = '';
+                        syncUrlHash(true);
+                        await loadCatalogList(false);
+                      },
+                    },
+                    'Сброс'
+                  )
+                : null
+            ),
+            h(
+              'div',
+              { className: 'st-tag-cloud' },
+              tags.slice(0, 18).map((tg) =>
+                h(
+                  'button',
+                  {
+                    key: 'tg:' + tg,
+                    type: 'button',
+                    className: 'st-tag-btn',
+                    'aria-pressed': String(state.tag === tg),
+                    onClick: async () => {
+                      state.tag = state.tag === tg ? '' : tg;
+                      syncUrlHash(true);
+                      await loadCatalogList(false);
+                    },
+                  },
+                  '#' + tg
+                )
+              )
+            )
+          )
+        : null
+    );
+  }
+
+  function applySuggestion(item) {
+    state.suggestOpen = false;
+    state.suggestIndex = -1;
+    if (item.kind === 'tag') {
+      state.tag = item.label;
+      state.query = '';
+      syncUrlHash(true);
+      loadCatalogList(false);
+      return;
+    }
+    const targetUri = item.kind === 'file' ? item.file_uri : item.matched_version_uri;
+    state.query = '';
+    state.suggestions = [];
+    state.latestVersionUri = item.latest_version_uri || item.matched_version_uri;
+    state.mobileDetailOpen = true;
+    openUriInternal(targetUri, { pushHistory: true, explicitProject: item.project_id || state.project });
+  }
+
+  function toggleTreeKey(key) {
+    if (state.expandedTreeNodes.has(key)) state.expandedTreeNodes.delete(key);
+    else state.expandedTreeNodes.add(key);
+    render();
+  }
+
+  function expandOrCollapseAll(expand) {
+    if (!expand) {
+      state.expandedTreeNodes.clear();
+      render();
+      return;
+    }
+    for (const card of state.treeCards) {
+      state.expandedTreeNodes.add(`card:${card.artifact_id}`);
+      for (const v of card.versions || []) {
+        state.expandedTreeNodes.add(`ver:${v.version_uri}`);
+        for (const f of v.files || []) {
+          const parts = f.path.split('/');
+          let prefix = '';
+          for (let i = 0; i < parts.length - 1; i++) {
+            prefix = prefix ? `${prefix}/${parts[i]}` : parts[i];
+            state.expandedTreeNodes.add(`dir:${v.version_uri}:${prefix}`);
+          }
+        }
+      }
+    }
+    state.collapsedSections.clear();
+    render();
+  }
+
+  // --- Flat-Depth Tree Renderer (Edge-to-Edge Rows + Lineage Fork Thread) ---
+  function appendNestedFileFlatRows(outRows, nodes, versionObj, cardProject, forceExpand, depth, branchMeta) {
+    for (const node of nodes) {
+      const branchCls = branchMeta ? ` in-ver-branch${branchMeta.isForked ? ' is-forked' : ''}` : '';
+      const rowStyle = branchMeta
+        ? { '--depth': depth, '--branch-depth': branchMeta.branchDepth }
+        : { '--depth': depth };
+
+      if (node.kind === 'dir') {
+        const dirKey = `dir:${versionObj.version_uri}:${node.path}`;
+        const isOpen = forceExpand || state.expandedTreeNodes.has(dirKey);
+        outRows.push(
+          h(
+            'div',
+            { key: dirKey, className: `st-tree-row${branchCls}`, style: rowStyle, role: 'treeitem', 'aria-expanded': String(isOpen) },
+            h(
+              'button',
+              {
+                type: 'button',
+                className: 'st-tree-twisty',
+                'aria-label': isOpen ? 'Свернуть папку' : 'Развернуть папку',
+                onClick: () => toggleTreeKey(dirKey),
+              },
+              isOpen ? '▾' : '▸'
+            ),
+            h(
+              'button',
+              { type: 'button', className: 'st-tree-main', title: node.path, onClick: () => toggleTreeKey(dirKey) },
+              h('span', { className: 'st-tree-label' }, h('span', { className: 'st-tree-icon' }, '▢'), h('span', { className: 'st-tree-text' }, node.name)),
+              h('span', { className: 'st-file-size' }, `${node.fileCount}`)
+            )
+          )
+        );
+        if (isOpen) {
+          appendNestedFileFlatRows(outRows, node.children, versionObj, cardProject, forceExpand, depth + 1, branchMeta);
+        }
+        continue;
+      }
+
+      const f = node.file;
+      const isSelected = state.selectedVersionUri === versionObj.version_uri && state.selectedFilePath === f.path;
+      const isEntry = versionObj.entry_path === f.path && (versionObj.files?.length || 0) > 1;
+      outRows.push(
+        h(
+          'div',
+          {
+            key: `file:${versionObj.version_uri}:${f.path}`,
+            className: `st-tree-row${branchCls}${isSelected ? ' is-selected' : ''}`,
+            style: rowStyle,
+            role: 'treeitem',
+          },
+          h(
+            'button',
+            {
+              type: 'button',
+              className: 'st-tree-main is-leaf',
+              title: `${f.path} (${formatBytes(f.size_bytes)})`,
+              onClick: async () => {
+                state.mobileDetailOpen = true;
+                state.inspectorSubTab = 'files';
+                if (state.selectedVersionUri === versionObj.version_uri && state.showData) {
+                  state.selectedFilePath = f.path;
+                  state.fileViewRaw = false;
+                  render();
+                  await loadSelectedFileContent(versionObj.version_uri, f.path, state.project || cardProject);
+                } else {
+                  await openUriInternal(versionObj.version_uri, {
+                    pushHistory: true,
+                    explicitProject: state.project || cardProject,
+                    preferredFilePath: f.path,
+                  });
+                }
+              },
+            },
+            h(
+              'span',
+              { className: 'st-tree-label' },
+              h('span', { className: 'st-tree-icon' }, fileIconGlyph(f.path)),
+              h('span', { className: 'st-tree-text' }, node.name),
+              isEntry ? h('span', { style: { color: 'var(--st-accent)', fontSize: '10px', flex: '0 0 auto' }, title: 'Входной файл комплекта' }, '★') : null
+            ),
+            h('span', { className: 'st-file-size' }, formatBytes(f.size_bytes))
+          )
+        )
+      );
+    }
+  }
+
+  function versionForkSummary(ver, isLatest) {
+    const parts = [];
+    const usedTasks = (ver.tasks || []).filter((t) => t.role === 'used');
+    if (usedTasks.length) {
+      parts.push(`исп.: ${usedTasks.map((t) => t.task_title || t.task_id).join(', ')}`);
+    }
+    const inc = (ver.incoming || []).filter((l) => !l.external_project && l.card_title);
+    if (inc.length) {
+      parts.push(`→ ${inc[0].card_title} v${inc[0].version}`);
+    }
+    const out = (ver.outgoing || []).filter((l) => !l.external_project && l.card_title);
+    if (!parts.length && out.length) {
+      parts.push(`← ${out[0].card_title} v${out[0].version}`);
+    }
+    if (!parts.length) return isLatest ? 'актуальная' : '';
+    return parts.join(' · ');
+  }
+
+  function appendTreeCardFlatRows(outRows, card, queryTokens, baseDepth) {
+    const cardKey = `card:${card.artifact_id}`;
+    const forceExpand = queryTokens.length > 0;
+    const isCardOpen = forceExpand || state.expandedTreeNodes.has(cardKey);
+    const versions = card.versions || [];
+    const multiVer = versions.length > 1;
+    const cardProj = card.projects?.[0] || '';
+    const isCardSelected = state.showData?.artifact_id === card.artifact_id;
+
+    const filterVersionFiles = (ver) => {
+      if (!queryTokens.length) return ver.files || [];
+      const cardMatches = queryTokens.every((tok) =>
+        normFold(`${card.title} ${card.artifact_id} ${(card.tags || []).join(' ')}`).includes(tok)
+      );
+      if (cardMatches) return ver.files || [];
+      return (ver.files || []).filter((f) => queryTokens.every((tok) => normFold(f.path).includes(tok)));
+    };
+
+    outRows.push(
+      h(
+        'div',
+        {
+          key: cardKey,
+          className: 'st-tree-row' + (isCardSelected && !multiVer && !state.selectedFilePath ? ' is-selected' : ''),
+          style: { '--depth': baseDepth },
+          role: 'treeitem',
+          'aria-expanded': String(isCardOpen),
+        },
+        h(
+          'button',
+          {
+            type: 'button',
+            className: 'st-tree-twisty',
+            'aria-label': isCardOpen ? 'Свернуть карточку' : 'Развернуть карточку',
+            onClick: () => toggleTreeKey(cardKey),
+          },
+          isCardOpen ? '▾' : '▸'
+        ),
+        h(
+          'button',
+          {
+            type: 'button',
+            className: 'st-tree-main',
+            title: `${card.title} (${card.artifact_id} · ${card.artifact_type})`,
+            onClick: async () => {
+              state.expandedTreeNodes.add(cardKey);
+              state.mobileDetailOpen = true;
+              const targetVer =
+                (state.scope === 'task' ? versions.find((v) => v.matched_in_scope) : null) || versions[versions.length - 1];
+              if (targetVer) {
+                state.latestVersionUri = card.latest_version_uri;
+                await openUriInternal(targetVer.version_uri, { pushHistory: true, explicitProject: state.project || cardProj });
+              }
+            },
+          },
+          h(
+            'span',
+            { className: 'st-tree-label', style: { fontWeight: isCardSelected ? '650' : '550' } },
+            h('span', { className: 'st-tree-icon' }, multiVer ? '◈' : '▫'),
+            h('span', { className: 'st-tree-text' }, card.title || card.artifact_id)
+          ),
+          card.has_forks
+            ? h('span', { className: 'st-fork-pill', title: 'Развилка версий: разные редакции используются в задачах или отчётах' }, `⑂ v1→v${card.latest_version}`)
+            : multiVer
+              ? h('span', { className: 'st-ver-badge' }, `v1..v${card.latest_version}`)
+              : h('span', { className: 'st-ver-badge' }, `v${card.latest_version || 1}`)
+        )
+      )
+    );
+
+    if (!isCardOpen) return;
+
+    if (!multiVer) {
+      const singleVersion = versions[0];
+      if (singleVersion) {
+        appendNestedFileFlatRows(
+          outRows,
+          buildNestedFileTree(filterVersionFiles(singleVersion)),
+          singleVersion,
+          cardProj,
+          forceExpand,
+          baseDepth + 1,
+          null
+        );
+      }
+      return;
+    }
+
+    const branchMeta = { branchDepth: baseDepth, isForked: Boolean(card.has_forks) };
+    versions.forEach((ver, idx) => {
+      const isLatest = idx === versions.length - 1;
+      const verKey = `ver:${ver.version_uri}`;
+      const verFiles = filterVersionFiles(ver);
+      if (queryTokens.length && !verFiles.length && !ver.matched_in_scope) return;
+      const isVerOpen = forceExpand || state.expandedTreeNodes.has(verKey);
+      const isVerSelected = state.selectedVersionUri === ver.version_uri;
+      const hint = versionForkSummary(ver, isLatest);
+      const hasBranchUse = !isLatest && ((ver.tasks || []).some((t) => t.role === 'used') || (ver.incoming || []).length > 0);
+
+      outRows.push(
+        h(
+          'div',
+          {
+            key: verKey,
+            className: `st-tree-row in-ver-branch is-ver-node${card.has_forks ? ' is-forked' : ''}${isVerSelected ? ' is-selected' : ''}`,
+            style: { '--depth': baseDepth + 1, '--branch-depth': baseDepth },
+            role: 'treeitem',
+            'aria-expanded': String(isVerOpen),
+          },
+          h(
+            'button',
+            {
+              type: 'button',
+              className: 'st-tree-twisty',
+              'aria-label': isVerOpen ? 'Свернуть версию' : 'Развернуть файлы версии',
+              onClick: () => toggleTreeKey(verKey),
+            },
+            isVerOpen ? '▾' : '▸'
+          ),
+          h(
+            'button',
+            {
+              type: 'button',
+              className: 'st-tree-main',
+              title: `Версия v${ver.version}${hint ? ' · ' + hint : ''}`,
+              onClick: async () => {
+                state.expandedTreeNodes.add(verKey);
+                state.mobileDetailOpen = true;
+                state.latestVersionUri = card.latest_version_uri;
+                await openUriInternal(ver.version_uri, { pushHistory: true, explicitProject: state.project || cardProj });
+              },
+            },
+            h(
+              'span',
+              { className: 'st-tree-label' },
+              h(
+                'span',
+                {
+                  className: 'st-tree-icon',
+                  style: { color: hasBranchUse ? 'var(--st-fork)' : isLatest ? 'var(--st-ok)' : 'var(--st-muted)' },
+                },
+                hasBranchUse ? '⑂' : isLatest ? '●' : '○'
+              ),
+              h('strong', { style: { fontFamily: 'var(--st-mono)', fontSize: '11.5px', flex: '0 0 auto' } }, `v${ver.version}`),
+              hint ? h('span', { className: 'st-ver-hint' }, hint) : null
+            ),
+            h('span', { className: 'st-file-size' }, `${(ver.files || []).length} ф.`)
+          )
+        )
+      );
+
+      if (isVerOpen) {
+        appendNestedFileFlatRows(
+          outRows,
+          buildNestedFileTree(verFiles),
+          ver,
+          cardProj,
+          forceExpand,
+          baseDepth + 2,
+          branchMeta
+        );
+      }
+    });
+  }
+
+  function filterTreeCards(cards, queryTokens, suggestedIds) {
+    if (!queryTokens.length) return cards;
+    return cards.filter((card) => {
+      if (suggestedIds.has(card.artifact_id)) return true;
+      const baseHay = normFold(`${card.title} ${card.artifact_id} ${card.artifact_type} ${(card.tags || []).join(' ')}`);
+      const filePaths = (card.versions || []).flatMap((v) => [
+        ...(v.files || []).map((f) => normFold(f.path)),
+        ...(v.tasks || []).map((t) => normFold(`${t.task_title || ''} ${t.task_id}`)),
+      ]);
+      const fullHay = `${baseHay} ${filePaths.join(' ')}`;
+      return queryTokens.every((tok) => fullHay.includes(tok));
+    });
+  }
+
+  function renderStorageTreeView(filteredTreeCards, queryTokens) {
+    if (!filteredTreeCards.length) {
+      return h(
+        'div',
+        { className: 'st-empty' },
+        h('strong', null, state.query.trim() ? 'В дереве нет совпадений' : 'Хранилище пока пусто'),
+        h('p', { style: { fontSize: '12px' } }, state.query.trim() ? 'Проверьте имя файла, карточку или сбросьте фильтр.' : 'Опубликуйте артефакт командой richi artifact put.')
+      );
+    }
+
+    const useSections = state.treeGroupBy === 'sections' && state.scope === 'all';
+    if (!useSections) {
+      const flatRows = [];
+      for (const card of filteredTreeCards) appendTreeCardFlatRows(flatRows, card, queryTokens, 0);
+      return h('div', { className: 'st-tree-scroll', role: 'tree', 'aria-label': 'Дерево хранилища' }, flatRows);
+    }
+
+    const generalCards = [];
+    const taskGroups = new Map();
+    for (const card of filteredTreeCards) {
+      const producerTasks = new Map();
+      for (const v of card.versions || []) {
+        for (const t of v.tasks || []) {
+          if (t.role === 'produced') producerTasks.set(t.task_id, t.task_title || t.task_id);
+        }
+      }
+      if (producerTasks.size === 0) {
+        generalCards.push(card);
+      } else {
+        for (const [tid, tTitle] of producerTasks.entries()) {
+          if (!taskGroups.has(tid)) taskGroups.set(tid, { id: tid, title: tTitle, cards: [] });
+          taskGroups.get(tid).cards.push(card);
+        }
+      }
+    }
+
+    const sections = [];
+    if (generalCards.length) {
+      sections.push({ key: 'sec:general', icon: '◇', label: 'Общее (без задачи-создателя)', cards: generalCards });
+    }
+    for (const grp of taskGroups.values()) {
+      sections.push({ key: `sec:${grp.id}`, icon: '▤', label: grp.title, subtitle: grp.id, cards: grp.cards });
+    }
+
+    const allNodes = [];
+    for (const sec of sections) {
+      const isCollapsed = !queryTokens.length && state.collapsedSections.has(sec.key);
+      allNodes.push(
+        h(
+          'button',
+          {
+            key: sec.key,
+            type: 'button',
+            className: 'st-tree-section-head',
+            title: sec.subtitle ? `${sec.label} (${sec.subtitle})` : sec.label,
+            onClick: () => {
+              if (state.collapsedSections.has(sec.key)) state.collapsedSections.delete(sec.key);
+              else state.collapsedSections.add(sec.key);
+              render();
+            },
+          },
+          h('span', { className: 'st-tree-label' }, h('span', null, isCollapsed ? '▸' : '▾'), h('span', { className: 'st-tree-icon' }, sec.icon), h('span', { className: 'st-tree-text' }, sec.label)),
+          h('span', { className: 'st-count-pill has-items' }, String(sec.cards.length))
+        )
+      );
+      if (!isCollapsed) {
+        for (const card of sec.cards) appendTreeCardFlatRows(allNodes, card, queryTokens, 0);
+      }
+    }
+
+    return h('div', { className: 'st-tree-scroll', role: 'tree', 'aria-label': 'Иерархическое дерево хранилища' }, allNodes);
+  }
+
+  function renderMasterExplorer(filtersHidden, autoCompact) {
+    const queryTokens = normFold(state.query).split(/\s+/).filter(Boolean);
+    const suggestedIds = new Set((state.suggestions || []).map((s) => s.artifact_id).filter(Boolean));
+    const filteredTreeCards = filterTreeCards(state.treeCards, queryTokens, suggestedIds);
+
+    const visibleFlatCards = queryTokens.length
+      ? state.cards.filter((c) => {
+          if (suggestedIds.has(c.artifact_id)) return true;
+          const hay = normFold(`${c.title} ${c.artifact_id} ${(c.tags || []).join(' ')}`);
+          return queryTokens.every((tok) => hay.includes(tok));
+        })
+      : state.cards;
+
+    const activeFilterCount =
+      (state.scope !== 'all' ? 1 : 0) +
+      (state.typeFilter ? 1 : 0) +
+      (state.tag ? 1 : 0) +
+      ((state.overview?.projects?.length || 0) > 1 && state.project ? 1 : 0);
+
+    const kindNames = { title: 'Карточка', file: 'Файл', tag: 'Тег' };
+
+    return h(
+      'section',
+      { className: 'st-list-col', 'aria-label': 'Проводник хранилища' },
+      h(
+        'div',
+        { className: 'st-list-head' },
+        h(
+          'div',
+          { className: 'st-search-row' },
+          filtersHidden
+            ? h(
+                'button',
+                {
+                  type: 'button',
+                  className: 'st-icon-btn',
+                  style: { height: '32px' },
+                  title: 'Открыть фильтры проекта, задач и тегов',
+                  onClick: () => {
+                    if (autoCompact || state.containerWidth < COMPACT_BREAKPOINT) {
+                      state.drawerOpen = !state.drawerOpen;
+                    } else {
+                      state.filtersCollapsed = false;
+                      state.userPinnedFilters = true;
+                      persistLayout();
+                    }
+                    render();
+                  },
+                },
+                `◧ Фильтры${activeFilterCount ? ` (${activeFilterCount})` : ''}`
+              )
+            : null,
+          h(
+            'div',
+            { className: 'st-search-box' },
+            h('input', {
+              id: 'st-search-input',
+              key: 'st-search-input',
+              type: 'search',
+              placeholder: 'Файл, путь, карточка или #тег…',
+              'aria-label': 'Поиск по дереву хранилища, файлам и тегам',
+              value: state.query,
+              onInput: (e) => triggerSuggest(e.target.value),
+              onKeyDown: (e) => {
+                if (!state.suggestOpen || !state.suggestions.length) {
+                  if (e.key === 'Escape' && state.query) {
+                    state.query = '';
+                    state.suggestions = [];
+                    render();
+                  }
+                  return;
+                }
+                if (e.key === 'ArrowDown') {
+                  e.preventDefault();
+                  state.suggestIndex = (state.suggestIndex + 1) % state.suggestions.length;
+                  render();
+                } else if (e.key === 'ArrowUp') {
+                  e.preventDefault();
+                  state.suggestIndex = (state.suggestIndex - 1 + state.suggestions.length) % state.suggestions.length;
+                  render();
+                } else if (e.key === 'Enter' && state.suggestIndex >= 0) {
+                  e.preventDefault();
+                  applySuggestion(state.suggestions[state.suggestIndex]);
+                } else if (e.key === 'Escape') {
+                  state.suggestOpen = false;
+                  render();
+                }
+              },
+            }),
+            state.query
+              ? h(
+                  'button',
+                  {
+                    type: 'button',
+                    className: 'st-search-clear',
+                    title: 'Очистить фильтр',
+                    onClick: () => {
+                      state.query = '';
+                      state.suggestions = [];
+                      state.suggestOpen = false;
+                      render();
+                    },
+                  },
+                  '×'
+                )
+              : h('span', { className: 'st-search-kbd' }, '/')
+          )
+        ),
+
+        // Dismissible Active Filter Chips when left sidebar is collapsed
+        filtersHidden && (state.scope !== 'all' || state.tag || state.typeFilter)
+          ? h(
+              'div',
+              { className: 'st-active-facets' },
+              state.scope === 'task' && state.task
+                ? h(
+                    'button',
+                    {
+                      type: 'button',
+                      className: 'st-facet-chip',
+                      title: 'Сбросить фильтр задачи',
+                      onClick: () => {
+                        state.scope = 'all';
+                        state.task = '';
+                        state.role = '';
+                        syncUrlHash(true);
+                        loadCatalogList(false);
+                      },
+                    },
+                    h('span', { className: 'st-nav-item-text' }, `Задача: ${state.task}`),
+                    '×'
+                  )
+                : state.scope === 'general'
+                  ? h(
+                      'button',
+                      {
+                        type: 'button',
+                        className: 'st-facet-chip',
+                        onClick: () => {
+                          state.scope = 'all';
+                          syncUrlHash(true);
+                          loadCatalogList(false);
+                        },
+                      },
+                      'Общее ×'
+                    )
+                  : null,
+              state.typeFilter
+                ? h(
+                    'button',
+                    {
+                      type: 'button',
+                      className: 'st-facet-chip',
+                      onClick: () => {
+                        state.typeFilter = '';
+                        loadCatalogList(false);
+                      },
+                    },
+                    `Тип: ${state.typeFilter} ×`
+                  )
+                : null,
+              state.tag
+                ? h(
+                    'button',
+                    {
+                      type: 'button',
+                      className: 'st-facet-chip',
+                      onClick: () => {
+                        state.tag = '';
+                        syncUrlHash(true);
+                        loadCatalogList(false);
+                      },
+                    },
+                    `#${state.tag} ×`
+                  )
+                : null
+            )
+          : null,
+
+        state.suggestOpen && state.suggestions.length
+          ? h(
+              'div',
+              { className: 'st-suggest-pop', role: 'listbox', 'aria-label': 'Быстрый переход' },
+              state.suggestions.map((item, idx) =>
+                h(
+                  'button',
+                  {
+                    key: `${item.kind}:${item.file_uri || item.matched_version_uri || item.label}:${idx}`,
+                    type: 'button',
+                    role: 'option',
+                    className: 'st-suggest-item' + (idx === state.suggestIndex ? ' is-active' : ''),
+                    onClick: () => applySuggestion(item),
+                  },
+                  h(
+                    'span',
+                    { className: 'st-nav-item-text' },
+                    h('strong', null, item.kind === 'tag' ? '#' + item.label : item.label),
+                    item.path && item.title ? h('span', { style: { color: 'var(--st-muted)', marginLeft: '6px' } }, `· ${item.title}`) : null
+                  ),
+                  h('span', { className: 'st-file-size' }, `${kindNames[item.kind] || item.kind}${item.version ? ' v' + item.version : ''}`)
+                )
+              )
+            )
+          : null,
+
+        h(
+          'div',
+          { className: 'st-explorer-bar' },
+          h(
+            'div',
+            { className: 'st-seg', role: 'group', 'aria-label': 'Вид проводника' },
+            h(
+              'button',
+              {
+                type: 'button',
+                'aria-pressed': String(state.explorerMode === 'tree'),
+                onClick: () => {
+                  state.explorerMode = 'tree';
+                  render();
+                },
+              },
+              '⑂ Дерево'
+            ),
+            h(
+              'button',
+              {
+                type: 'button',
+                'aria-pressed': String(state.explorerMode === 'list'),
+                onClick: () => {
+                  state.explorerMode = 'list';
+                  render();
+                },
+              },
+              '☰ Список'
+            )
+          ),
+          state.explorerMode === 'tree'
+            ? h(
+                'div',
+                { style: { display: 'inline-flex', gap: '4px', alignItems: 'center' } },
+                state.scope === 'all'
+                  ? h(
+                      'button',
+                      {
+                        type: 'button',
+                        className: 'st-mini-pill',
+                        'aria-pressed': String(state.treeGroupBy === 'sections'),
+                        title: 'Группировать по Общему и создавшим задачам',
+                        onClick: () => {
+                          state.treeGroupBy = state.treeGroupBy === 'sections' ? 'cards' : 'sections';
+                          render();
+                        },
+                      },
+                      state.treeGroupBy === 'sections' ? 'По задачам' : 'По карточкам'
+                    )
+                  : null,
+                h('button', { type: 'button', className: 'st-link-reset', title: 'Развернуть всё дерево', onClick: () => expandOrCollapseAll(true) }, '+ Всё'),
+                h('button', { type: 'button', className: 'st-link-reset', title: 'Свернуть дерево', onClick: () => expandOrCollapseAll(false) }, '−')
+              )
+            : h('span', { style: { fontSize: '11px', color: 'var(--st-muted)' } }, `${visibleFlatCards.length} карт.`)
+        )
+      ),
+
+      state.listError
+        ? h('div', { className: 'st-empty' }, h('strong', null, 'Ошибка загрузки'), h('p', null, state.listError))
+        : state.explorerMode === 'tree'
+          ? renderStorageTreeView(filteredTreeCards, queryTokens)
+          : h(
+              'div',
+              { className: 'st-tree-scroll', style: { padding: '0' } },
+              visibleFlatCards.map((card) => {
+                const isHistorical = card.latest_version_uri && card.matched_version_uri !== card.latest_version_uri;
+                const selected = state.selectedVersionUri === card.matched_version_uri;
+                return h(
+                  'button',
+                  {
+                    key: `${card.artifact_id}:${card.matched_version_uri}`,
+                    type: 'button',
+                    className: 'st-card-row',
+                    'aria-selected': String(selected),
+                    onClick: async () => {
+                      state.latestVersionUri = card.latest_version_uri || card.matched_version_uri;
+                      state.mobileDetailOpen = true;
+                      await openUriInternal(card.matched_version_uri, { pushHistory: true, explicitProject: card.project_id || state.project });
+                    },
+                  },
+                  h(
+                    'div',
+                    { className: 'st-card-row-top' },
+                    h('span', { className: 'st-card-title', title: card.title || card.artifact_id }, card.title || card.artifact_id),
+                    h('span', { className: 'st-ver-badge' + (isHistorical ? ' is-historical' : '') }, isHistorical ? `v${card.version} · есть новее` : `v${card.version}`)
+                  ),
+                  h(
+                    'div',
+                    { style: { fontSize: '11px', color: 'var(--st-muted)', display: 'flex', gap: '6px', flexWrap: 'wrap' } },
+                    card.project_id ? h('span', null, card.project_id) : null,
+                    card.artifact_type ? h('span', null, `· ${card.artifact_type}`) : null,
+                    (card.roles || []).map((r) => h('span', { key: r }, `· ${r === 'produced' ? 'создан' : 'исп.'}`))
+                  )
+                );
+              })
+            )
+    );
+  }
+
+  function renderCodeWithLineNumbers(rawText, queryStr) {
+    const lines = String(rawText || '').replace(/\r\n/g, '\n').split('\n');
+    const q = normFold(queryStr.trim());
+    let hitCount = 0;
+    const trs = lines.map((line, idx) => {
+      const hit = q ? normFold(line).includes(q) : false;
+      if (hit) hitCount++;
+      return h(
+        'tr',
+        { key: idx, className: hit ? 'is-hit' : '' },
+        h('td', { className: 'st-ln' }, String(idx + 1)),
+        h('td', { className: 'st-lc' }, line || ' ')
+      );
+    });
+    return {
+      hitCount,
+      vnode: h(
+        'div',
+        { className: 'st-code-scroll' },
+        h('table', { className: 'st-code-lines' + (state.fileWordWrap ? ' is-wrap' : '') }, h('tbody', null, trs))
+      ),
+    };
+  }
+
+  function renderFileViewer(d) {
+    const files = d.files || [];
+    const activeFileObj = files.find((f) => f.path === state.selectedFilePath) || files[0] || null;
+    const fc = state.fileContent;
+    const kind = activeFileObj ? detectFileKind(activeFileObj.path, fc?.binary) : 'text';
+    const isTableKind = (kind === 'csv' || kind === 'tsv') && !state.fileViewRaw;
+    const dataTableKey = `csv:${d.version_uri}:${activeFileObj?.path || ''}`;
+
+    let formattedText = fc?.text || '';
+    if (kind === 'json' && !state.fileViewRaw && fc && !fc.binary && !fc.truncated) {
+      try {
+        formattedText = JSON.stringify(JSON.parse(fc.text), null, 2);
+      } catch {
+        formattedText = fc.text || '';
+      }
+    }
+
+    const canSearchInFile = fc && !fc.binary && (kind === 'json' || kind === 'text' || isTableKind || state.fileViewRaw);
+    const codeRender = fc && !fc.binary && !isTableKind && (kind === 'json' || kind === 'text' || state.fileViewRaw)
+      ? renderCodeWithLineNumbers(formattedText, state.fileFindQuery)
+      : null;
+
+    let bodyNode = null;
+    let tableHitCount = null;
+    if (state.fileLoading) {
+      bodyNode = h('div', { className: 'st-empty' }, 'Читаем и сверяем SHA-256 файла…');
+    } else if (state.fileError) {
+      bodyNode = h('div', { className: 'st-empty', style: { color: 'var(--st-err)' } }, `Ошибка чтения: ${state.fileError}`);
+    } else if (!fc) {
+      bodyNode = h('div', { className: 'st-empty' }, 'Выберите файл в дереве слева для просмотра');
+    } else if (fc.binary) {
+      bodyNode = h(
+        'div',
+        { className: 'st-empty' },
+        h('strong', null, `Бинарный файл (${activeFileObj?.mime || 'octet-stream'})`),
+        h('p', { style: { fontSize: '12.5px' } }, `Размер: ${formatBytes(fc.size_bytes)}. Скачайте проверенную копию для локального открытия.`),
+        h('button', { type: 'button', className: 'primary', onClick: () => triggerDownload(fc.fileUri) }, 'Скачать проверенный файл')
+      );
+    } else if (kind === 'markdown' && !state.fileViewRaw) {
+      bodyNode = renderSafeMarkdown(fc.text);
+    } else if (kind === 'html' && !state.fileViewRaw) {
+      bodyNode = h('iframe', {
+        className: 'st-html-frame',
+        sandbox: '',
+        referrerpolicy: 'no-referrer',
+        title: `Изолированный предпросмотр ${activeFileObj?.path || 'HTML'}`,
+        srcdoc: buildSandboxedSrcdoc(fc.text),
+      });
+    } else if (isTableKind) {
+      const parsed = parseDelimitedTable(fc.text, kind === 'tsv' ? '\t' : ',');
+      const isNumCols = detectNumericColumns(parsed.headers, parsed.rows);
+      const q = normFold(state.fileFindQuery.trim());
+      const filteredRows = q ? parsed.rows.filter((r) => r.some((cell) => normFold(cell).includes(q))) : parsed.rows;
+      if (q) tableHitCount = filteredRows.length;
+      const trNodes = filteredRows.map((row, rIdx) =>
+        h(
+          'tr',
+          { key: rIdx },
+          parsed.headers.map((_, cIdx) => {
+            const val = row[cIdx] ?? '';
+            return h('td', { key: cIdx, className: isNumCols[cIdx] ? 'is-num' : '', title: val.length > 24 ? val : null }, val);
+          })
+        )
+      );
+      bodyNode = h(
+        'div',
+        { className: 'st-data-table-wrap' },
+        renderResizableTable({
+          tableKey: dataTableKey,
+          className: 'st-data-table',
+          headers: parsed.headers.map((col, idx) => col || `Col ${idx + 1}`),
+          rows: trNodes,
+          isNumCols,
+          wrapCells: state.tableCellWrap,
+        })
+      );
+    } else {
+      bodyNode = codeRender ? codeRender.vnode : null;
+    }
+
+    // Show single-row docked file strip ONLY when files are NOT already visible in the Tree column
+    const showDockedStrip =
+      files.length > 1 && (state.treeCollapsed || state.explorerMode === 'list' || state.mobileDetailOpen);
+
+    return h(
+      'div',
+      { className: 'st-viewer-card' },
+      showDockedStrip
+        ? h(
+            'div',
+            { className: 'st-bundle-strip', role: 'tablist', 'aria-label': 'Файлы текущей версии' },
+            files.map((f) =>
+              h(
+                'button',
+                {
+                  key: f.path,
+                  type: 'button',
+                  role: 'tab',
+                  className: 'st-file-pill',
+                  'aria-selected': String(f.path === state.selectedFilePath),
+                  onClick: async () => {
+                    state.selectedFilePath = f.path;
+                    state.fileViewRaw = false;
+                    render();
+                    await loadSelectedFileContent(d.version_uri, f.path, state.project || d.project_id);
+                  },
+                },
+                `${fileIconGlyph(f.path)} ${f.path}`,
+                h('span', { style: { opacity: '0.68', fontSize: '10px' } }, formatBytes(f.size_bytes))
+              )
+            )
+          )
+        : null,
+      h(
+        'div',
+        { className: 'st-viewer-toolbar' },
+        h(
+          'div',
+          { className: 'st-viewer-meta' },
+          files.length > 1
+            ? h(
+                'select',
+                {
+                  className: 'st-file-switcher',
+                  'aria-label': 'Переключить файл в комплекте',
+                  value: state.selectedFilePath,
+                  onChange: async (e) => {
+                    state.selectedFilePath = e.target.value;
+                    state.fileViewRaw = false;
+                    render();
+                    await loadSelectedFileContent(d.version_uri, state.selectedFilePath, state.project || d.project_id);
+                  },
+                },
+                files.map((f) => h('option', { key: f.path, value: f.path }, `${fileIconGlyph(f.path)} ${f.path} (${formatBytes(f.size_bytes)})`))
+              )
+            : activeFileObj
+              ? h('strong', { style: { color: 'var(--st-text)' } }, activeFileObj.path)
+              : null,
+          files.length > 1 ? h('span', null, `${files.findIndex((f) => f.path === state.selectedFilePath) + 1}/${files.length}`) : activeFileObj ? h('span', null, formatBytes(activeFileObj.size_bytes)) : null,
+          activeFileObj?.sha256 ? h('span', { title: `SHA-256: ${activeFileObj.sha256}` }, `sha256:${activeFileObj.sha256.slice(0, 10)}…`) : null,
+          fc?.truncated ? h('span', { style: { color: 'var(--st-warn)' } }, 'первые 64 КБ') : null
+        ),
+        fc && !fc.binary
+          ? h(
+              'div',
+              { className: 'st-viewer-tools' },
+              canSearchInFile
+                ? h('input', {
+                    key: 'st-file-find',
+                    type: 'search',
+                    className: 'st-file-find',
+                    placeholder: 'Найти в файле…',
+                    value: state.fileFindQuery,
+                    onInput: (e) => {
+                      state.fileFindQuery = e.target.value;
+                      render();
+                    },
+                  })
+                : null,
+              state.fileFindQuery && (codeRender || tableHitCount !== null)
+                ? h('span', { style: { fontSize: '11px', color: 'var(--st-muted)', fontFamily: 'var(--st-mono)' } }, `${tableHitCount !== null ? tableHitCount : codeRender.hitCount} стр.`)
+                : null,
+              isTableKind
+                ? [
+                    h(
+                      'button',
+                      {
+                        key: 'wrap-cells',
+                        type: 'button',
+                        className: 'small',
+                        'aria-pressed': String(state.tableCellWrap),
+                        title: 'Переносить длинный текст ячеек по словам без прокрутки',
+                        onClick: () => {
+                          state.tableCellWrap = !state.tableCellWrap;
+                          render();
+                        },
+                      },
+                      'Перенос'
+                    ),
+                    state.tableColWidths[dataTableKey]
+                      ? h(
+                          'button',
+                          {
+                            key: 'reset-cols',
+                            type: 'button',
+                            className: 'small',
+                            title: 'Сбросить ручную ширину столбцов таблицы',
+                            onClick: () => {
+                              delete state.tableColWidths[dataTableKey];
+                              render();
+                            },
+                          },
+                          '↺ Столбцы'
+                        )
+                      : null,
+                  ]
+                : null,
+              ['markdown', 'html', 'csv', 'tsv', 'json'].includes(kind)
+                ? h(
+                    'button',
+                    {
+                      key: 'toggle-raw',
+                      type: 'button',
+                      className: 'small',
+                      onClick: () => {
+                        state.fileViewRaw = !state.fileViewRaw;
+                        render();
+                      },
+                    },
+                    state.fileViewRaw
+                      ? kind === 'markdown'
+                        ? 'Документ'
+                        : kind === 'html'
+                          ? 'Песочница HTML'
+                          : kind === 'json'
+                            ? 'Форматировать'
+                            : 'Таблица'
+                      : 'Исходник'
+                  )
+                : null,
+              !isTableKind && (kind === 'text' || kind === 'json' || state.fileViewRaw)
+                ? h(
+                    'button',
+                    {
+                      key: 'toggle-wrap',
+                      type: 'button',
+                      className: 'small',
+                      'aria-pressed': String(state.fileWordWrap),
+                      onClick: () => {
+                        state.fileWordWrap = !state.fileWordWrap;
+                        render();
+                      },
+                    },
+                    state.fileWordWrap ? 'Без переноса' : 'Перенос'
+                  )
+                : null,
+              h(
+                'button',
+                {
+                  key: 'copy-btn',
+                  type: 'button',
+                  className: 'small',
+                  onClick: async () => {
+                    await navigator.clipboard?.writeText(fc.text || '').catch(() => {});
+                    setToast('Содержимое файла скопировано');
+                  },
+                },
+                'Копировать'
+              )
+            )
+          : null
+      ),
+      bodyNode
+    );
+  }
+
+  function renderForksAndLineageView(d) {
+    const treeCard = state.treeCards.find((c) => c.artifact_id === d.artifact_id);
+    const versions = treeCard?.versions?.length ? treeCard.versions : state.versionsList;
+
+    if (!versions.length) {
+      return h('div', { className: 'st-card' }, 'Нет данных о версиях.');
+    }
+
+    return h(
+      'div',
+      { className: 'st-fork-timeline' },
+      h(
+        'div',
+        { className: 'st-card', style: { padding: '12px 16px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' } },
+        h(
+          'div',
+          null,
+          h('strong', { style: { fontSize: '14px' } }, 'Граф версий, развилок задач и происхождения файлов'),
+          h('p', { style: { fontSize: '12px', color: 'var(--st-muted)', marginTop: '2px' } }, 'Каждая опубликованная версия неизменяема: видно, какие задачи и производные отчёты опираются на конкретную редакцию.')
+        ),
+        versions.length >= 2
+          ? h(
+              'button',
+              {
+                type: 'button',
+                className: 'small primary',
+                onClick: () => {
+                  state.diffBeforeUri = versions[versions.length - 2].version_uri;
+                  state.diffAfterUri = versions[versions.length - 1].version_uri;
+                  state.mainTab = 'diff';
+                  syncUrlHash(true);
+                  runDiffComparison();
+                },
+              },
+              `Сравнить v${versions[versions.length - 2].version} ↔ v${versions[versions.length - 1].version}`
+            )
+          : null
+      ),
+      [...versions].reverse().map((ver, revIdx) => {
+        const isLatest = revIdx === 0;
+        const isCurrent = ver.version_uri === d.version_uri;
+        const tasks = ver.tasks || [];
+        const outLinks = ver.outgoing || [];
+        const inLinks = ver.incoming || [];
+        const isBranched = !isLatest && (tasks.some((t) => t.role === 'used') || inLinks.length > 0);
+
+        return h(
+          'article',
+          {
+            key: ver.version_uri,
+            className: 'st-fork-node' + (isCurrent ? ' is-current' : isBranched ? ' is-branched' : ''),
+          },
+          h(
+            'div',
+            { className: 'st-fork-head' },
+            h(
+              'div',
+              { style: { display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' } },
+              h('span', { className: isBranched ? 'st-fork-pill' : 'st-code-pill' }, `${isBranched ? '⑂ ' : ''}v${ver.version}${isLatest ? ' · актуальная' : ''}`),
+              isCurrent ? h('span', { style: { fontSize: '11.5px', color: 'var(--st-accent)', fontWeight: '600' } }, '● открыта сейчас') : null,
+              ver.created_at ? h('span', { style: { fontSize: '12px', color: 'var(--st-muted)' } }, formatDateRu(ver.created_at)) : null,
+              ver.commit_oid ? h('span', { className: 'st-code-pill' }, `git:${ver.commit_oid.slice(0, 8)}`) : null
+            ),
+            h(
+              'div',
+              { style: { display: 'flex', gap: '6px' } },
+              !isCurrent
+                ? h(
+                    'button',
+                    {
+                      type: 'button',
+                      className: 'small',
+                      onClick: () => openUriInternal(ver.version_uri, { pushHistory: true }),
+                    },
+                    `Открыть v${ver.version}`
+                  )
+                : null,
+              !isCurrent
+                ? h(
+                    'button',
+                    {
+                      type: 'button',
+                      className: 'small',
+                      onClick: () => {
+                        const [first, second] = ver.version < d.version ? [ver.version_uri, d.version_uri] : [d.version_uri, ver.version_uri];
+                        state.diffBeforeUri = first;
+                        state.diffAfterUri = second;
+                        state.mainTab = 'diff';
+                        syncUrlHash(true);
+                        runDiffComparison();
+                      },
+                    },
+                    `Сравнить с v${d.version}`
+                  )
+                : null
+            )
+          ),
+          h(
+            'div',
+            { className: 'st-fork-lanes' },
+            h(
+              'div',
+              { className: 'st-fork-lane' },
+              h('div', { className: 'st-fork-lane-title' }, 'Задачи этой версии'),
+              tasks.length
+                ? tasks.map((t) =>
+                    h(
+                      'button',
+                      {
+                        key: `${t.role}:${t.task_id}`,
+                        type: 'button',
+                        className: 'st-prov-chip',
+                        title: `${t.task_title || t.task_id} (${t.task_id})`,
+                        onClick: () => selectTaskFilter({ id: t.task_id, project_id: t.project_id }),
+                      },
+                      `${t.role === 'produced' ? '✦ создано:' : '⑂ исп.:'} ${t.task_title || t.task_id}`
+                    )
+                  )
+                : h('span', { style: { fontSize: '12px', color: 'var(--st-muted)' } }, 'Общее (без привязанных задач)')
+            ),
+            h(
+              'div',
+              { className: 'st-fork-lane' },
+              h('div', { className: 'st-fork-lane-title' }, 'Входные источники (--uses)'),
+              outLinks.length
+                ? outLinks.map((lnk, idx) =>
+                    h(
+                      'button',
+                      {
+                        key: idx,
+                        type: 'button',
+                        className: 'st-prov-chip',
+                        disabled: Boolean(lnk.external_project),
+                        onClick: () => {
+                          state.inspectorSubTab = 'files';
+                          openUriInternal(lnk.target_uri, { pushHistory: true });
+                        },
+                      },
+                      lnk.external_project
+                        ? 'Внешний проект workspace'
+                        : `← ${lnk.card_title || lnk.artifact_id} (v${lnk.version}) / ${lnk.path || ''}`
+                    )
+                  )
+                : h('span', { style: { fontSize: '12px', color: 'var(--st-muted)' } }, 'Первичный материал')
+            ),
+            h(
+              'div',
+              { className: 'st-fork-lane' },
+              h('div', { className: 'st-fork-lane-title' }, 'Зависящие отчёты и выводы'),
+              inLinks.length
+                ? inLinks.map((lnk, idx) =>
+                    h(
+                      'button',
+                      {
+                        key: idx,
+                        type: 'button',
+                        className: 'st-prov-chip',
+                        disabled: Boolean(lnk.external_project),
+                        onClick: () => {
+                          state.inspectorSubTab = 'files';
+                          openUriInternal(lnk.source_uri, { pushHistory: true });
+                        },
+                      },
+                      lnk.external_project
+                        ? 'Внешний проект workspace'
+                        : `→ ${lnk.card_title || lnk.artifact_id} (v${lnk.version}) / ${lnk.path || ''}`
+                    )
+                  )
+                : h('span', { style: { fontSize: '12px', color: 'var(--st-muted)' } }, 'Производных ссылок нет')
+            )
+          )
+        );
+      })
+    );
+  }
+
+  function renderTasksAndTagsTab(d, editing) {
+    const card = d.card || {};
+    const cardTags = card.tags || [];
+    const cardProjects = card.projects || [d.project_id].filter(Boolean);
+    const activeProj = state.project || cardProjects[0] || '';
+    const candidateTasks = (state.overview?.tasks || []).filter((t) => taskMatchesProject(t, activeProj));
+    const stateLabels = { active: 'привязана', revoked: 'отозвана', reinstated: 'восстановлена' };
+
+    const revokedByKey = new Map();
+    for (const ev of state.taskHistory) {
+      revokedByKey.set(`${ev.project_id}:${ev.task_id}`, ev);
+    }
+    const activeKeys = new Set(state.versionTasks.map((t) => `${t.project_id}:${t.task_id}:${t.role}`));
+    const reinstateCandidates = [];
+    for (const ev of revokedByKey.values()) {
+      const evState = ev.state || ev.action;
+      if (evState === 'revoked' && !activeKeys.has(`${ev.project_id}:${ev.task_id}:used`)) {
+        reinstateCandidates.push(ev);
+      }
+    }
+
+    return h(
+      'div',
+      { style: { display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: '12px' } },
+      h(
+        'section',
+        { className: 'st-card', style: { display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: '10px' } },
+        h('h3', { style: { fontSize: '14px' } }, `Теги карточки «${card.title || d.artifact_id}»`),
+        cardTags.length
+          ? h(
+              'div',
+              { className: 'st-pill-row' },
+              cardTags.map((tg) =>
+                h(
+                  'span',
+                  { key: tg, className: 'st-code-pill', style: { display: 'inline-flex', alignItems: 'center', gap: '6px' } },
+                  `#${tg}`,
+                  editing
+                    ? h('button', { type: 'button', className: 'st-link-reset', title: `Удалить тег #${tg}`, onClick: () => submitTagChange([], [tg]) }, '×')
+                    : null
+                )
+              )
+            )
+          : h('p', { style: { fontSize: '12.5px', color: 'var(--st-muted)' } }, 'У карточки пока нет тегов.'),
+        h(
+          'form',
+          {
+            style: { display: 'flex', gap: '8px', flexWrap: 'wrap', maxWidth: '420px' },
+            onSubmit: (e) => {
+              e.preventDefault();
+              const val = state.newTagInput.trim().replace(/^#+/, '');
+              if (val) submitTagChange([val], []);
+            },
+          },
+          h('input', {
+            key: 'st-tag-add-input',
+            type: 'text',
+            className: 'st-input',
+            style: { flex: '1 1 200px' },
+            placeholder: editing ? 'Новый тег (например, verified)…' : 'Теги редактируются через richi map',
+            disabled: !editing,
+            value: state.newTagInput,
+            onInput: (e) => {
+              state.newTagInput = e.target.value;
+            },
+          }),
+          h('button', { type: 'submit', className: 'small primary', disabled: !editing }, 'Добавить тег')
+        )
+      ),
+
+      h(
+        'section',
+        { className: 'st-card', style: { display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: '12px' } },
+        h('h3', { style: { fontSize: '14px' } }, `Связи версии v${d.version} с задачами`),
+        state.versionTasks.length
+          ? h(
+              'div',
+              { className: 'st-table-wrap' },
+              renderResizableTable({
+                tableKey: `tasks:${d.version_uri}`,
+                className: 'st-table',
+                headers: ['Задача', 'Роль', 'Ревизия', 'Действие'],
+                rows: state.versionTasks.map((row) =>
+                  h(
+                    'tr',
+                    { key: `${row.project_id}:${row.task_id}:${row.role}` },
+                    h('td', null, h('strong', null, row.task_title || row.task_id), h('div', { style: { fontSize: '11px', color: 'var(--st-muted)' } }, `${row.task_id} · ${row.project_id}`)),
+                    h('td', null, row.role === 'produced' ? 'Создано (неизменяемо)' : 'Использовано'),
+                    h('td', { style: { fontFamily: 'var(--st-mono)' } }, row.revision !== null && row.revision !== undefined ? `rev ${row.revision}` : '—'),
+                    h(
+                      'td',
+                      { style: { textAlign: 'right' } },
+                      row.role === 'used' && editing
+                        ? h(
+                            'button',
+                            {
+                              type: 'button',
+                              className: 'small',
+                              onClick: () => {
+                                state.reasonModal = {
+                                  action: 'unlink',
+                                  uri: d.version_uri,
+                                  project: row.project_id,
+                                  task: row.task_id,
+                                  taskTitle: row.task_title || row.task_id,
+                                  revision: row.revision ?? 0,
+                                  generation: String(state.versionGeneration || state.overview?.generation || ''),
+                                  reason: '',
+                                  error: '',
+                                  busy: false,
+                                };
+                                render();
+                              },
+                            },
+                            'Отозвать (unlink)'
+                          )
+                        : null
+                    )
+                  )
+                ),
+              })
+            )
+          : h('p', { style: { fontSize: '12.5px', color: 'var(--st-muted)' } }, 'Активных связей с задачами у этой версии нет.'),
+
+        reinstateCandidates.map((ev) =>
+          h(
+            'div',
+            { key: `reinstate:${ev.task_id}`, className: 'st-banner is-warn' },
+            h('span', null, `Связь с задачей «${ev.task_title || ev.task_id}» отозвана (rev ${ev.revision}): «${ev.reason}»`),
+            editing
+              ? h(
+                  'button',
+                  {
+                    type: 'button',
+                    className: 'small primary',
+                    onClick: () => {
+                      state.reasonModal = {
+                        action: 'reinstate',
+                        uri: d.version_uri,
+                        project: ev.project_id,
+                        task: ev.task_id,
+                        taskTitle: ev.task_title || ev.task_id,
+                        revision: ev.revision,
+                        generation: String(state.versionGeneration || state.overview?.generation || ''),
+                        reason: '',
+                        error: '',
+                        busy: false,
+                      };
+                      render();
+                    },
+                  },
+                  'Восстановить (reinstate)'
+                )
+              : null
+          )
+        ),
+
+        candidateTasks.length
+          ? h(
+              'form',
+              { style: { display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }, onSubmit: submitTaskLink },
+              h(
+                'select',
+                {
+                  className: 'st-select',
+                  style: { flex: '1 1 240px' },
+                  disabled: !editing,
+                  value: state.linkTaskInput,
+                  onChange: (e) => {
+                    state.linkTaskInput = e.target.value;
+                  },
+                },
+                candidateTasks.map((t) => h('option', { key: t.id, value: t.id }, `${t.title || t.id} (${t.id})`))
+              ),
+              h('button', { type: 'submit', className: 'small', disabled: !editing }, 'Привязать как использованную (used)')
+            )
+          : null,
+
+        state.taskHistory.length
+          ? h(
+              'div',
+              { style: { marginTop: '4px' } },
+              h('div', { className: 'st-field-label' }, 'Журнал ревизий ролей (task-history)'),
+              h(
+                'div',
+                { style: { display: 'grid', gap: '4px', fontSize: '12px' } },
+                state.taskHistory.map((ev, idx) => {
+                  const evState = ev.state || ev.action || '';
+                  const evLabel = stateLabels[evState] || evState;
+                  const ts = ev.at || ev.recorded_at || '';
+                  return h(
+                    'div',
+                    { key: `${ev.task_id}:${ev.revision}:${idx}`, className: 'st-code-pill', style: { display: 'flex', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap' } },
+                    h('span', null, `rev ${ev.revision} (${evLabel}) · ${ev.task_title || ev.task_id}${ev.reason ? ' — «' + ev.reason + '»' : ''}`),
+                    ts ? h('span', { style: { color: 'var(--st-muted)' } }, formatDateRu(ts)) : null
+                  );
+                })
+              )
+            )
+          : null
+      )
+    );
+  }
+
+  function renderInspector() {
+    const ov = state.overview;
+    if (ov && !['ready', 'legacy_schema_6'].includes(ov.store_status)) {
+      const canRunCli = !['unavailable', 'unsupported_schema'].includes(ov.store_status);
+      const cmd = buildBundleCommand(ov.cli_prefix || 'richi', ov.store_status === 'uninitialized' ? 'init' : 'migrate');
+      const heading =
+        ov.store_status === 'uninitialized'
+          ? 'База workspace ещё не инициализирована'
+          : ov.store_status === 'unsupported_schema'
+            ? 'База создана более новой версией Richi'
+            : 'Требуется обновление схемы хранилища';
+      return h(
+        'section',
+        { className: 'st-inspector-col' },
+        h(
+          'div',
+          { className: 'st-ws-body' },
+          h(
+            'div',
+            { className: 'st-banner is-warn' },
+            h(
+              'div',
+              null,
+              h('strong', null, heading),
+              h('p', { style: { marginTop: '4px' } }, ov.store_message || 'Выполните команду в терминале.')
+            ),
+            canRunCli
+              ? h(
+                  'button',
+                  {
+                    type: 'button',
+                    className: 'small primary',
+                    onClick: async () => {
+                      await navigator.clipboard?.writeText(cmd).catch(() => {});
+                      setToast(`Команда скопирована: ${cmd}`);
+                    },
+                  },
+                  `Скопировать: ${cmd}`
+                )
+              : null
+          )
+        )
+      );
+    }
+
+    const d = state.showData;
+    if (!d) {
+      return h(
+        'section',
+        { className: 'st-inspector-col' },
+        h(
+          'div',
+          { className: 'st-empty', style: { margin: 'auto' } },
+          state.treeCollapsed
+            ? h('button', { type: 'button', className: 'small', onClick: () => { state.treeCollapsed = false; render(); } }, '☰ Показать проводник')
+            : null,
+          h('strong', null, 'Выберите файл или карточку в проводнике'),
+          h('p', { style: { fontSize: '12.5px', maxWidth: '40ch' } }, 'Раскройте раздел, задачу или развилку версий (v1 → v2), чтобы открыть файл и его связи.')
+        )
+      );
+    }
+
+    const editing = Boolean(ov?.editing) && ov?.store_status === 'ready';
+    const card = d.card || { title: d.artifact_id, artifact_id: d.artifact_id, tags: [], projects: [d.project_id].filter(Boolean) };
+    const isHistorical = state.latestVersionUri && d.version_uri !== state.latestVersionUri;
+    const files = d.files || [];
+    const treeCard = state.treeCards.find((c) => c.artifact_id === d.artifact_id);
+    const allProv = [
+      ...state.outgoingLinks.map((l) => ({ dir: 'out', ...l })),
+      ...state.incomingLinks.map((l) => ({ dir: 'in', ...l })),
+    ];
+    const inlineSingleProv = state.inspectorSubTab === 'files' && allProv.length === 1 ? allProv[0] : null;
+
+    return h(
+      'section',
+      { className: 'st-inspector-col', 'aria-label': 'Просмотр файла и связей артефакта' },
+      // Compact 2-line Workspace Header (~68px total)
+      h(
+        'header',
+        { className: 'st-ws-header' },
+        h(
+          'div',
+          { className: 'st-ws-toprow' },
+          h(
+            'div',
+            { className: 'st-crumbs' },
+            h(
+              'button',
+              {
+                type: 'button',
+                className: 'st-icon-btn st-mobile-back',
+                onClick: () => {
+                  state.mobileDetailOpen = false;
+                  render();
+                },
+              },
+              '← Проводник'
+            ),
+            h(
+              'button',
+              {
+                type: 'button',
+                className: 'st-icon-btn',
+                title: state.treeCollapsed ? 'Вернуть панель проводника' : 'Развернуть чтение файла на всю ширину окна',
+                onClick: () => {
+                  state.treeCollapsed = !state.treeCollapsed;
+                  render();
+                },
+              },
+              state.treeCollapsed ? '☰ Проводник' : '⤢ Чтение'
+            ),
+            (card.projects || []).map((p) => h('span', { key: p, className: 'st-crumb-proj' }, p)),
+            h('span', { className: 'st-crumb-card', title: card.title || d.artifact_id }, card.title || d.artifact_id),
+            h(
+              'span',
+              { className: 'st-ver-inline' },
+              h(
+                'select',
+                {
+                  'aria-label': 'Выбор версии артефакта',
+                  value: d.version_uri,
+                  onChange: (e) => openUriInternal(e.target.value, { pushHistory: true, preferredFilePath: state.selectedFilePath }),
+                },
+                (state.versionsList.length ? state.versionsList : [{ version: d.version, version_uri: d.version_uri }]).map((v, idx, arr) =>
+                  h('option', { key: v.version_uri, value: v.version_uri }, `v${v.version}${idx === arr.length - 1 ? ' (актуальная)' : ' (историч.)'}`)
+                )
+              )
+            )
+          ),
+          h(
+            'div',
+            { className: 'st-ws-actions' },
+            state.versionsList.length >= 2
+              ? h(
+                  'button',
+                  {
+                    type: 'button',
+                    className: 'small',
+                    onClick: () => {
+                      const prev = state.versionsList.find((v) => v.version === d.version - 1) || state.versionsList[0];
+                      const next = d.version_uri === prev.version_uri ? state.versionsList[state.versionsList.length - 1] : d;
+                      state.diffBeforeUri = prev.version_uri;
+                      state.diffAfterUri = next.version_uri;
+                      state.mainTab = 'diff';
+                      syncUrlHash(true);
+                      runDiffComparison();
+                    },
+                  },
+                  'Сравнить'
+                )
+              : null,
+            h('button', { type: 'button', className: 'small', title: 'Скопировать короткую или каноническую ссылку', onClick: () => handleCopyShortOrCanonical(d.version_uri) }, d.short_uri ? d.short_uri : 'URI'),
+            h('button', { type: 'button', className: 'small', onClick: handleCopyAgentPrompt }, 'Промпт'),
+            state.fileContent?.fileUri
+              ? h('button', { type: 'button', className: 'small primary', onClick: () => triggerDownload(state.fileContent.fileUri) }, 'Скачать')
+              : null,
+            files.length > 1
+              ? h('button', { type: 'button', className: 'small', title: 'Скачать весь комплект версии в .zip', onClick: () => triggerDownload(d.version_uri) }, 'ZIP')
+              : null
+          )
+        ),
+        h(
+          'div',
+          { className: 'st-ws-tabbar' },
+          h(
+            'div',
+            { className: 'st-tabs-line', role: 'tablist' },
+            [
+              ['files', `Просмотр файла${files.length > 1 ? ` (${files.length})` : ''}`],
+              ['forks', `⑂ Развилки и связи (${treeCard?.versions?.length || state.versionsList.length || 1})`],
+              ['tasks', `Задачи и теги (${(card.tags || []).length})`],
+            ].map(([tid, label]) =>
+              h(
+                'button',
+                {
+                  key: tid,
+                  type: 'button',
+                  role: 'tab',
+                  className: 'st-tab-btn',
+                  'aria-selected': String(state.inspectorSubTab === tid),
+                  onClick: async () => {
+                    state.inspectorSubTab = tid;
+                    render();
+                    if (tid === 'tasks') await loadVersionTasks(d.version_uri);
+                  },
+                },
+                label
+              )
+            )
+          ),
+          // Inline provenance pill right on the tab bar when there is 1 link (saves 34px vertical strip!)
+          inlineSingleProv
+            ? h(
+                'button',
+                {
+                  type: 'button',
+                  className: 'st-prov-chip',
+                  style: { marginBottom: '3px', maxWidth: '340px' },
+                  disabled: Boolean(inlineSingleProv.external_project),
+                  onClick: () => openUriInternal(inlineSingleProv.dir === 'out' ? inlineSingleProv.target_uri : inlineSingleProv.source_uri, { pushHistory: true }),
+                },
+                inlineSingleProv.external_project
+                  ? 'Связь во внешнем проекте'
+                  : inlineSingleProv.dir === 'out'
+                    ? `← Источник: ${inlineSingleProv.card_title || inlineSingleProv.artifact_id} (v${inlineSingleProv.version}) / ${inlineSingleProv.path || ''}`
+                    : `→ Цитируется в: ${inlineSingleProv.card_title || inlineSingleProv.artifact_id} (v${inlineSingleProv.version})`
+              )
+            : (card.tags || []).length
+              ? h('div', { className: 'st-pill-row', style: { paddingBottom: '4px' } }, (card.tags || []).slice(0, 4).map((tg) => h('span', { key: tg, className: 'st-code-pill' }, `#${tg}`)))
+              : null
+        )
+      ),
+
+      // Slim Historical Version Strip
+      isHistorical
+        ? h(
+            'div',
+            { className: 'st-strip is-warn', role: 'status' },
+            h('span', null, `⚠ Открыта историческая версия v${d.version} (в каталоге доступна более новая редакция).`),
+            h(
+              'div',
+              { style: { display: 'flex', gap: '6px' } },
+              h(
+                'button',
+                {
+                  type: 'button',
+                  className: 'small',
+                  onClick: () => {
+                    state.diffBeforeUri = d.version_uri;
+                    state.diffAfterUri = state.latestVersionUri;
+                    state.mainTab = 'diff';
+                    syncUrlHash(true);
+                    runDiffComparison();
+                  },
+                },
+                'Сравнить с новой'
+              ),
+              h(
+                'button',
+                {
+                  type: 'button',
+                  className: 'small primary',
+                  onClick: () => openUriInternal(state.latestVersionUri, { pushHistory: true, preferredFilePath: state.selectedFilePath }),
+                },
+                'Перейти к актуальной'
+              )
+            )
+          )
+        : null,
+
+      // Multi-link Provenance Strip (only when >= 2 links exist)
+      state.inspectorSubTab === 'files' && allProv.length > 1
+        ? h(
+            'div',
+            { className: 'st-strip is-prov' },
+            h(
+              'div',
+              { className: 'st-prov-chips' },
+              state.outgoingLinks.map((lnk, idx) =>
+                h(
+                  'button',
+                  {
+                    key: `out:${idx}`,
+                    type: 'button',
+                    className: 'st-prov-chip',
+                    disabled: Boolean(lnk.external_project),
+                    onClick: () => openUriInternal(lnk.target_uri, { pushHistory: true }),
+                  },
+                  lnk.external_project ? 'Источник: внешний проект' : `← Источник: ${lnk.card_title || lnk.artifact_id} (v${lnk.version}) / ${lnk.path || ''}`
+                )
+              ),
+              state.incomingLinks.map((lnk, idx) =>
+                h(
+                  'button',
+                  {
+                    key: `in:${idx}`,
+                    type: 'button',
+                    className: 'st-prov-chip',
+                    disabled: Boolean(lnk.external_project),
+                    onClick: () => openUriInternal(lnk.source_uri, { pushHistory: true }),
+                  },
+                  lnk.external_project ? 'Во внешнем проекте' : `→ Цитируется в: ${lnk.card_title || lnk.artifact_id} (v${lnk.version}) / ${lnk.path || ''}`
+                )
+              )
+            )
+          )
+        : null,
+
+      h(
+        'div',
+        { className: 'st-ws-body' },
+        state.inspectorSubTab === 'files'
+          ? renderFileViewer(d)
+          : state.inspectorSubTab === 'forks'
+            ? renderForksAndLineageView(d)
+            : renderTasksAndTagsTab(d, editing)
+      )
+    );
+  }
+
+  function renderDiffView() {
+    const versionOptions = state.versionsList.map((v) => ({
+      uri: v.version_uri,
+      label: `${state.showData?.card?.title || state.showData?.artifact_id || 'Артефакт'} — v${v.version}`,
+    }));
+    const diff = state.diffData;
+
+    return h(
+      'div',
+      { className: 'st-diff-wrap' },
+      h(
+        'div',
+        { className: 'st-diff-inner' },
+        h(
+          'div',
+          { className: 'st-card' },
+          h('h2', { style: { fontSize: '17px', marginBottom: '4px' } }, 'Сравнение версий и источников (artifact diff)'),
+          h('p', { style: { fontSize: '12.5px', color: 'var(--st-muted)', marginBottom: '10px' } }, 'Сравнивает файловый состав и входные зависимости --uses между двумя версиями карточки.'),
+          h(
+            'form',
+            {
+              className: 'st-diff-controls',
+              onSubmit: (e) => {
+                e.preventDefault();
+                syncUrlHash(true);
+                runDiffComparison();
+              },
+            },
+            h(
+              'div',
+              null,
+              h('label', { className: 'st-field-label' }, 'Базовая версия (до)'),
+              versionOptions.length >= 2
+                ? h('select', { className: 'st-select', value: state.diffBeforeUri, onChange: (e) => { state.diffBeforeUri = e.target.value; } }, versionOptions.map((o) => h('option', { key: o.uri, value: o.uri }, o.label)))
+                : h('input', { type: 'text', className: 'st-input', placeholder: 'richi://artifact/... или ra:...', value: state.diffBeforeUri, onInput: (e) => { state.diffBeforeUri = e.target.value; } })
+            ),
+            h(
+              'div',
+              null,
+              h('label', { className: 'st-field-label' }, 'Целевая версия (после)'),
+              versionOptions.length >= 2
+                ? h('select', { className: 'st-select', value: state.diffAfterUri, onChange: (e) => { state.diffAfterUri = e.target.value; } }, versionOptions.map((o) => h('option', { key: o.uri, value: o.uri }, o.label)))
+                : h('input', { type: 'text', className: 'st-input', placeholder: 'richi://artifact/... или ra:...', value: state.diffAfterUri, onInput: (e) => { state.diffAfterUri = e.target.value; } })
+            ),
+            h('button', { type: 'submit', className: 'primary' }, state.diffLoading ? 'Сравниваем…' : 'Сравнить')
+          )
+        ),
+        state.diffError ? h('div', { className: 'st-banner is-error' }, state.diffError) : null,
+        diff
+          ? [
+              (diff.uses || []).length > 0
+                ? h(
+                    'section',
+                    { key: 'diff-uses', className: 'st-card', style: { borderLeft: '3px solid var(--st-warn)' } },
+                    h('h3', { style: { fontSize: '14.5px', marginBottom: '6px' } }, `Смена входных источников (--uses): ${diff.uses.length}${!(diff.files || []).length ? ' · байты самих файлов не изменились' : ''}`),
+                    h(
+                      'div',
+                      { className: 'st-table-wrap' },
+                      renderResizableTable({
+                        tableKey: `diff-uses:${state.diffBeforeUri}:${state.diffAfterUri}`,
+                        className: 'st-table',
+                        headers: ['Изменение', 'Файл отчёта', 'Целевой источник'],
+                        rows: diff.uses.map((u, idx) => {
+                          const srcPath = u.source_path || u.src_path || u.path || '';
+                          const dstPath = u.path || decodeURIComponent((u.target_uri || '').split('/').pop() || '');
+                          return h(
+                            'tr',
+                            { key: `${u.change}:${srcPath}:${u.target_uri}:${idx}` },
+                            h('td', { style: { color: u.change === 'added' ? 'var(--st-ok)' : 'var(--st-err)', fontWeight: '600' } }, u.change === 'added' ? '+ Добавлен' : '− Убран'),
+                            h('td', { style: { fontFamily: 'var(--st-mono)' } }, srcPath),
+                            h(
+                              'td',
+                              null,
+                              u.external_project
+                                ? 'Внешний проект'
+                                : h(
+                                    'button',
+                                    {
+                                      type: 'button',
+                                      className: 'st-prov-chip',
+                                      onClick: () => {
+                                        state.mainTab = 'catalog';
+                                        openUriInternal(u.target_uri, { pushHistory: true });
+                                      },
+                                    },
+                                    `${u.card_title || u.artifact_id || ''} (v${u.version || '?'}) · ${dstPath}`
+                                  )
+                            )
+                          );
+                        }),
+                      })
+                    )
+                  )
+                : null,
+              h(
+                'section',
+                { key: 'diff-files', className: 'st-card' },
+                h('h3', { style: { fontSize: '14.5px', marginBottom: '8px' } }, `Изменения файлов комплекта (${(diff.files || []).length})`),
+                (diff.files || []).length === 0
+                  ? h('p', { style: { fontSize: '13px', color: 'var(--st-muted)' } }, 'Файлы в обеих версиях побайтово идентичны (0 файловых изменений).')
+                  : h(
+                      'div',
+                      { className: 'st-table-wrap' },
+                      renderResizableTable({
+                        tableKey: `diff-files:${state.diffBeforeUri}:${state.diffAfterUri}`,
+                        className: 'st-table',
+                        headers: ['Статус', 'Путь файла', 'Размер', 'Действие'],
+                        rows: diff.files.map((f) => {
+                          const bSize = f.before?.size_bytes ?? f.before_size ?? null;
+                          const aSize = f.after?.size_bytes ?? f.after_size ?? null;
+                          return h(
+                            'tr',
+                            { key: f.path },
+                            h('td', null, f.change),
+                            h('td', { style: { fontFamily: 'var(--st-mono)' } }, f.path),
+                            h('td', { style: { fontFamily: 'var(--st-mono)' } }, `${bSize !== null ? formatBytes(bSize) : '—'} → ${aSize !== null ? formatBytes(aSize) : '—'}`),
+                            h('td', { style: { textAlign: 'right' } }, h('button', { type: 'button', className: 'small', onClick: () => loadDiffFilePreview(f) }, 'Текст до / после'))
+                          );
+                        }),
+                      })
+                    ),
+                state.diffFilePreview
+                  ? h(
+                      'div',
+                      { style: { marginTop: '12px' } },
+                      h('div', { className: 'st-field-label' }, `Сравнение текста: ${state.diffFilePreview.path}`),
+                      state.diffFilePreview.loading
+                        ? h('p', null, 'Читаем обе версии файла…')
+                        : h(
+                            'div',
+                            { className: 'st-diff-split', style: { '--st-diff-left': `${state.diffLeftPct}%` } },
+                            h('pre', null, state.diffFilePreview.beforeText),
+                            renderDiffSash(),
+                            h('pre', null, state.diffFilePreview.afterText)
+                          )
+                    )
+                  : null
+              ),
+            ]
+          : null
+      )
+    );
+  }
+
+  function renderAdminPanel() {
+    const ov = state.overview;
+    const editing = Boolean(ov?.editing) && ov?.store_status === 'ready';
+    const stats = ov?.storage_stats;
+    const logicalBytes = stats?.artifact_objects?.logical_bytes ?? null;
+    const uniqueBytes = stats?.artifact_objects?.unique_bytes ?? null;
+    const uniqueObjects = stats?.artifact_objects?.unique_objects ?? null;
+    const areas = stats?.files?.areas || {};
+    const diskArtifactBytes = areas.artifact_objects?.bytes ?? null;
+    const savingsPct =
+      Number.isFinite(logicalBytes) && logicalBytes > 0 && Number.isFinite(diskArtifactBytes)
+        ? Math.max(0, ((logicalBytes - diskArtifactBytes) / logicalBytes) * 100).toFixed(1)
+        : null;
+
+    const dbBytes = (stats?.database_files?.main?.bytes || 0) + (stats?.database_files?.wal?.bytes || 0);
+    const artBytes = areas.artifact_objects?.bytes || 0;
+    const gitBytes = areas['artifacts/git']?.bytes || 0;
+    const backupBytes = areas.backups?.bytes || 0;
+    const totalArea = Math.max(1, dbBytes + artBytes + gitBytes + backupBytes);
+
+    const cliCmd = buildBundleCommand(
+      ov?.cli_prefix || 'richi',
+      state.bundleScenario,
+      state.showData?.short_uri || state.selectedVersionUri || 'richi://artifact/...'
+    );
+
+    return h(
+      'div',
+      { className: 'st-admin-wrap' },
+      h(
+        'div',
+        { className: 'st-admin-inner' },
+        h(
+          'section',
+          { className: 'st-card' },
+          h(
+            'div',
+            { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px', flexWrap: 'wrap' } },
+            h(
+              'div',
+              null,
+              h('h2', { style: { fontSize: '18px' } }, 'Панель управления хранилищем'),
+              h('p', { style: { fontSize: '12.5px', color: 'var(--st-muted)', marginTop: '2px' } }, `Workspace: ${ov?.workspace || 'текущий'} · Дедупликация SHA-256 и потоковое сжатие bzip2-9`)
+            ),
+            h('button', { type: 'button', className: 'small', onClick: () => loadOverview(true) }, state.overviewLoading ? 'Обновляем…' : '↻ Обновить замеры')
+          ),
+          !editing
+            ? h('div', { className: 'st-banner', style: { marginTop: '12px' } }, h('span', null, `Для запуска проверок, переупаковки и оптимизации откройте карту с ключом правки: ${ov?.cli_prefix || 'richi'} map`))
+            : null,
+          h(
+            'div',
+            { className: 'st-waterfall' },
+            h(
+              'div',
+              { className: 'st-metric-box' },
+              h('span', { className: 'st-metric-label' }, 'Логический объём всех версий'),
+              h('span', { className: 'st-metric-val' }, formatBytes(logicalBytes)),
+              h('span', { className: 'st-metric-sub' }, ov?.counts ? `Карточек: ${ov.counts.cards} · версий: ${ov.counts.versions}` : 'По всем файловым ссылкам')
+            ),
+            h(
+              'div',
+              { className: 'st-metric-box' },
+              h('span', { className: 'st-metric-label' }, 'Уникальные объекты (CAS SHA-256)'),
+              h('span', { className: 'st-metric-val' }, formatBytes(uniqueBytes)),
+              h('span', { className: 'st-metric-sub' }, uniqueObjects !== null ? `Уникальных SHA-256: ${uniqueObjects}` : 'До сжатия bzip2')
+            ),
+            h(
+              'div',
+              { className: 'st-metric-box is-highlight' },
+              h('span', { className: 'st-metric-label' }, 'Фактически на диске (blobs/sha256)'),
+              h('span', { className: 'st-metric-val' }, formatBytes(diskArtifactBytes)),
+              h('span', { className: 'st-metric-sub' }, savingsPct !== null ? `Общая экономия места: −${savingsPct}%` : 'Включая сжатые потоки')
+            )
+          ),
+          stats
+            ? h(
+                'div',
+                { style: { marginTop: '14px' } },
+                h('div', { style: { fontSize: '12px', color: 'var(--st-muted)' } }, 'Распределение каталога данных workspace'),
+                h(
+                  'div',
+                  { className: 'st-area-bar' },
+                  h('div', { style: { width: `${(dbBytes / totalArea) * 100}%`, background: 'var(--project)' }, title: `SQLite + WAL: ${formatBytes(dbBytes)}` }),
+                  h('div', { style: { width: `${(artBytes / totalArea) * 100}%`, background: 'var(--accent)' }, title: `Артефакты CAS: ${formatBytes(artBytes)}` }),
+                  h('div', { style: { width: `${(gitBytes / totalArea) * 100}%`, background: 'var(--record)' }, title: `Снимки Git: ${formatBytes(gitBytes)}` }),
+                  h('div', { style: { width: `${(backupBytes / totalArea) * 100}%`, background: 'var(--entity)' }, title: `Резервные копии SQLite: ${formatBytes(backupBytes)}` })
+                ),
+                h(
+                  'div',
+                  { className: 'st-pill-row', style: { gap: '14px' } },
+                  h('span', null, `● SQLite + WAL: ${formatBytes(dbBytes)}`),
+                  h('span', null, `● Объекты артефактов: ${formatBytes(artBytes)}`),
+                  h('span', null, `● Снимки Git: ${formatBytes(gitBytes)}`),
+                  h('span', null, `● Копии БД: ${formatBytes(backupBytes)}`)
+                )
+              )
+            : null
+        ),
+        h(
+          'div',
+          { className: 'st-admin-grid' },
+          h(
+            'section',
+            { className: 'st-card', style: { display: 'flex', flexDirection: 'column', justifyContent: 'space-between', gap: '12px' } },
+            h(
+              'div',
+              { style: { display: 'grid', gap: '8px' } },
+              h('h3', { style: { fontSize: '15px' } }, 'Проверка целостности (artifact verify)'),
+              h('p', { style: { fontSize: '12.5px', color: 'var(--st-muted)' } }, 'Сверяет каждый достижимый объект с его SHA-256 и длиной, проверяет декодирование bzip2 и считает файлы-сироты.'),
+              state.verifyReport
+                ? h(
+                    'div',
+                    { className: 'st-log-box ' + (state.verifyReport.error || state.verifyReport.status !== 'ok' ? 'is-error' : 'is-ok') },
+                    state.verifyReport.error
+                      ? `Ошибка: ${state.verifyReport.error}`
+                      : `✓ Статус: ${state.verifyReport.status} · Проверено: ${state.verifyReport.checked}\n` +
+                        `Уникальных байт: ${formatBytes(state.verifyReport.unique_bytes)} · На диске: ${formatBytes(state.verifyReport.stored_bytes)} (сжато: ${state.verifyReport.compressed_objects})\n` +
+                        `Повреждено: ${state.verifyReport.corrupt || 0} · Отсутствует: ${state.verifyReport.missing || 0} · Сирот: ${state.verifyReport.orphan_count || 0}`
+                  )
+                : h('div', { className: 'st-log-box' }, 'Запустите проверку для полной сверки байтов на диске с каталогом SQLite.')
+            ),
+            h('div', { style: { display: 'flex', justifyContent: 'flex-end' } }, h('button', { type: 'button', className: 'primary', disabled: !editing || state.verifyRunning, onClick: runVerifyWorkspace }, state.verifyRunning ? 'Проверяем…' : 'Проверить целостность'))
+          ),
+          h(
+            'section',
+            { className: 'st-card', style: { display: 'flex', flexDirection: 'column', justifyContent: 'space-between', gap: '12px' } },
+            h(
+              'div',
+              { style: { display: 'grid', gap: '8px' } },
+              h('h3', { style: { fontSize: '15px' } }, 'Сжатие и переупаковка (artifact repack)'),
+              h('p', { style: { fontSize: '12.5px', color: 'var(--st-muted)' } }, 'Оптимизирует объекты алгоритмом bzip2-9 (выгода ≥64 Б и ≥2%) или возвращает исходные байты перед откатом релиза.'),
+              h(
+                'label',
+                { className: 'st-radio-card' },
+                h('input', { type: 'radio', name: 'st-repack-mode', checked: state.repackMode === 'compress', onChange: () => { state.repackMode = 'compress'; render(); } }),
+                h('div', null, h('strong', null, 'Сжать несжатые объекты (bzip2-9)'), h('div', { style: { color: 'var(--st-muted)' } }, 'Каждый объект остаётся независимо читаемым без базовой версии'))
+              ),
+              h(
+                'label',
+                { className: 'st-radio-card' },
+                h('input', { type: 'radio', name: 'st-repack-mode', checked: state.repackMode === 'raw', onChange: () => { state.repackMode = 'raw'; render(); } }),
+                h('div', null, h('strong', null, 'Распаковать в исходные байты (--raw)'), h('div', { style: { color: 'var(--st-muted)' } }, 'Для совместимости со старым runtime'))
+              ),
+              state.repackReport
+                ? h('div', { className: 'st-log-box is-ok' }, `Проверено: ${state.repackReport.checked} · Перезаписано: ${state.repackReport.rewritten}\nДо: ${formatBytes(state.repackReport.before_bytes)} → После: ${formatBytes(state.repackReport.after_bytes)}`)
+                : null
+            ),
+            h('div', { style: { display: 'flex', justifyContent: 'flex-end' } }, h('button', { type: 'button', disabled: !editing || state.repackRunning, onClick: runRepackWorkspace }, state.repackRunning ? 'Переупаковываем…' : 'Выполнить repack'))
+          ),
+          h(
+            'section',
+            { className: 'st-card', style: { display: 'flex', flexDirection: 'column', justifyContent: 'space-between', gap: '12px' } },
+            h(
+              'div',
+              { style: { display: 'grid', gap: '8px' } },
+              h('h3', { style: { fontSize: '15px' } }, 'Обслуживание индексов БД (storage optimize)'),
+              h('p', { style: { fontSize: '12.5px', color: 'var(--st-muted)' } }, 'Создаёт проверенную страховочную копию SQLite и атомарно обновляет сегменты FTS5 и статистику планировщика.'),
+              state.optimizeReport
+                ? h(
+                    'div',
+                    { className: 'st-log-box ' + (state.optimizeReport.status === 'applied' ? 'is-ok' : '') },
+                    `Режим: ${state.optimizeReport.status}${state.optimizeReport.backup ? '\nСтраховочная копия: ' + state.optimizeReport.backup : ''}\n` +
+                      (state.optimizeReport.actions || []).map((a) => `${a.action}: ${a.status}`).join(' · ')
+                  )
+                : null
+            ),
+            h(
+              'div',
+              { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap' } },
+              h('div', { style: { display: 'flex', gap: '10px', fontSize: '12px' } }, h('a', { href: '#settings', style: { color: 'var(--st-accent)' } }, 'Индексы поиска →'), h('a', { href: '#settings/sanitizer', style: { color: 'var(--st-accent)' } }, 'Санитайзер диска →')),
+              h(
+                'div',
+                { style: { display: 'flex', gap: '6px' } },
+                h('button', { type: 'button', disabled: !editing || state.optimizeRunning, onClick: () => runOptimizeWorkspace(false) }, 'План'),
+                h('button', { type: 'button', className: 'primary', disabled: !editing || state.optimizeRunning, onClick: () => runOptimizeWorkspace(true) }, 'Применить с бэкапом')
+              )
+            )
+          ),
+          h(
+            'section',
+            { className: 'st-card', style: { display: 'flex', flexDirection: 'column', justifyContent: 'space-between', gap: '12px' } },
+            h(
+              'div',
+              { style: { display: 'grid', gap: '8px' } },
+              h('h3', { style: { fontSize: '15px' } }, 'Полный комплект backup / restore'),
+              h('p', { style: { fontSize: '12.5px', color: 'var(--st-muted)' } }, 'Полный комплект включает БД workspace, все достижимые объекты артефактов и снимки Git. Выполняется локальным CLI без записи с веб-порта в произвольные пути.'),
+              h(
+                'select',
+                { className: 'st-select', value: state.bundleScenario, onChange: (e) => { state.bundleScenario = e.target.value; render(); } },
+                h('option', { value: 'backup' }, 'Сохранить полный комплект (artifact backup --output)'),
+                h('option', { value: 'restore' }, 'Холодное восстановление (artifact restore)'),
+                h('option', { value: 'export' }, 'Выгрузить выбранную версию в папку (artifact export)')
+              ),
+              h('div', { className: 'st-log-box' }, cliCmd)
+            ),
+            h(
+              'div',
+              { style: { display: 'flex', justifyContent: 'flex-end' } },
+              h(
+                'button',
+                {
+                  type: 'button',
+                  onClick: async () => {
+                    await navigator.clipboard?.writeText(cliCmd).catch(() => {});
+                    setToast('Команда CLI скопирована в буфер обмена');
+                  },
+                },
+                'Скопировать команду'
+              )
+            )
+          )
+        )
+      )
+    );
+  }
+
+  function renderReasonDialog() {
+    const m = state.reasonModal;
+    if (!m) return null;
+    return h(
+      'div',
+      {
+        role: 'dialog',
+        'aria-modal': 'true',
+        'aria-labelledby': 'st-reason-title',
+        style: { position: 'fixed', inset: '0', zIndex: '45', background: 'rgba(8, 20, 38, 0.58)', display: 'grid', placeItems: 'center', padding: '16px' },
+        onClick: (e) => {
+          if (e.target === e.currentTarget && !m.busy) {
+            state.reasonModal = null;
+            render();
+          }
+        },
+      },
+      h(
+        'form',
+        { className: 'st-dialog', onSubmit: submitReasonModal },
+        h('h3', { id: 'st-reason-title', style: { fontSize: '16px', marginBottom: '6px' } }, m.action === 'unlink' ? 'Отозвать использование версии в задаче' : 'Восстановить отозванную связь с задачей'),
+        h('p', { style: { fontSize: '12.5px', color: 'var(--st-muted)', marginBottom: '12px' } }, `Задача: ${m.taskTitle} (${m.task}) · ожидаемая ревизия rev ${m.revision}`),
+        h('label', { className: 'st-field-label', for: 'st-reason-input' }, 'Причина записи в журнал ревизий (1..300 символов)'),
+        h('input', {
+          id: 'st-reason-input',
+          key: 'st-reason-input',
+          type: 'text',
+          className: 'st-input',
+          maxlength: '300',
+          required: true,
+          value: m.reason,
+          onInput: (e) => {
+            m.reason = e.target.value;
+          },
+        }),
+        m.error ? h('p', { style: { color: 'var(--st-err)', fontSize: '12px', marginTop: '8px' } }, m.error) : null,
+        h(
+          'div',
+          { style: { display: 'flex', justifyContent: 'flex-end', gap: '8px', marginTop: '14px' } },
+          h('button', { type: 'button', disabled: m.busy, onClick: () => { state.reasonModal = null; render(); } }, 'Отмена'),
+          h('button', { type: 'submit', className: 'primary', disabled: m.busy }, m.busy ? 'Сохраняем…' : 'Записать ревизию')
+        )
+      )
+    );
+  }
+
+  function renderApp() {
+    const clamped = clampSplitWidths({
+      containerWidth: state.containerWidth,
+      prefScope: state.prefScopeWidth,
+      prefTree: state.prefTreeWidth,
+      filtersCollapsed: state.filtersCollapsed,
+      userPinnedFilters: state.userPinnedFilters,
+    });
+    const isDrawerMode = clamped.effectiveCollapsed && state.drawerOpen;
+    const gridCls =
+      'st-catalog-grid' +
+      (clamped.effectiveCollapsed ? ' is-filters-collapsed' : '') +
+      (isDrawerMode ? ' is-drawer-open' : '') +
+      (state.treeCollapsed ? ' is-tree-collapsed' : '') +
+      (state.mobileDetailOpen ? ' is-mobile-detail' : '');
+
+    return h(
+      'div',
+      { className: 'st-root' },
+      renderTopBar(),
+      state.toast
+        ? h(
+            'div',
+            { className: 'st-toast' + (state.toastError ? ' is-error' : ''), role: 'status', 'aria-live': 'polite' },
+            h('span', null, state.toast),
+            h('button', { type: 'button', className: 'small', onClick: () => { state.toast = ''; render(); } }, 'Скрыть')
+          )
+        : null,
+      state.mainTab === 'catalog'
+        ? h(
+            'div',
+            {
+              className: gridCls,
+              style: {
+                '--st-w-scope': `${clamped.scopeWidth}px`,
+                '--st-w-tree': `${clamped.treeWidth}px`,
+              },
+            },
+            isDrawerMode
+              ? h('div', {
+                  key: 'drawer-backdrop',
+                  className: 'st-drawer-backdrop',
+                  onClick: () => {
+                    state.drawerOpen = false;
+                    render();
+                  },
+                })
+              : null,
+            renderScopeSidebar(isDrawerMode),
+            renderPaneSash('scope', clamped.scopeWidth, SCOPE_MIN, SCOPE_MAX),
+            renderMasterExplorer(clamped.effectiveCollapsed, clamped.autoCompact),
+            renderPaneSash('tree', clamped.treeWidth, TREE_MIN, TREE_MAX),
+            renderInspector()
+          )
+        : state.mainTab === 'diff'
+          ? renderDiffView()
+          : renderAdminPanel(),
+      renderReasonDialog()
+    );
+  }
+
+  document.addEventListener('keydown', (e) => {
+    if (mountRoot.hidden) return;
+    if (e.key === 'Escape') {
+      if (state.reasonModal && !state.reasonModal.busy) {
+        state.reasonModal = null;
+        render();
+        return;
+      }
+      if (state.drawerOpen) {
+        state.drawerOpen = false;
+        render();
+        return;
+      }
+    }
+    if (e.key === '/' && state.mainTab === 'catalog' && !['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName)) {
+      e.preventDefault();
+      document.getElementById('st-search-input')?.focus();
+    }
+  });
+
+  document.addEventListener('click', (e) => {
+    let changed = false;
+    if (state.suggestOpen && !e.target.closest('.st-list-head')) {
+      state.suggestOpen = false;
+      changed = true;
+    }
+    if (state.taskDropdownOpen && !e.target.closest('.st-task-picker-wrap')) {
+      state.taskDropdownOpen = false;
+      changed = true;
+    }
+    if (changed) render();
+  });
+
+  async function activateFromHash(hashString) {
+    const parsed = parseStorageHash(hashString || location.hash) || {
+      tab: 'catalog',
+      project: '',
+      scope: 'all',
+      task: '',
+      tag: '',
+      uri: '',
+      before: '',
+      after: '',
+    };
+    state.mainTab = parsed.tab;
+    if (parsed.project) state.project = parsed.project;
+    else if (!state.initialized) state.project = '';
+
+    if (parsed.task) {
+      state.scope = 'task';
+      state.task = parsed.task;
+    } else if (parsed.scope) {
+      state.scope = parsed.scope;
+      state.task = '';
+    }
+    if (parsed.tag !== undefined && (parsed.tag || !state.initialized)) state.tag = parsed.tag;
+
+    if (!state.initialized) {
+      state.initialized = true;
+      await loadOverview(parsed.tab === 'admin');
+    } else if (parsed.tab === 'admin' && !state.overview?.storage_stats) {
+      await loadOverview(true);
+    }
+
+    const filterKey = JSON.stringify(currentFilterParams());
+    if (!state.cardsLoaded || filterKey !== state.lastFilterKey) {
+      await loadCatalogList(false);
+    }
+
+    if (parsed.uri && parsed.uri !== state.selectedVersionUri) {
+      state.mobileDetailOpen = true;
+      await openUriInternal(parsed.uri, { pushHistory: false, explicitProject: parsed.project || null });
+    } else if (parsed.id) {
+      try {
+        const res = await apiGet('/api/artifacts/list', { id: parsed.id, project: parsed.project || '', limit: 1 });
+        const hit = res?.rows?.[0];
+        if (hit?.matched_version_uri) {
+          state.latestVersionUri = hit.latest_version_uri || hit.matched_version_uri;
+          state.mobileDetailOpen = true;
+          await openUriInternal(hit.matched_version_uri, { pushHistory: false, explicitProject: hit.project_id || null });
+        }
+      } catch {
+        // Ignore if card is outside active scope.
+      }
+    }
+    if (parsed.tab === 'diff' && parsed.before && parsed.after) {
+      state.diffBeforeUri = parsed.before;
+      state.diffAfterUri = parsed.after;
+      await runDiffComparison();
+    }
+    render();
+  }
+
+  async function refreshActive() {
+    await loadOverview(state.mainTab === 'admin');
+    await loadCatalogList(false, { keepSelection: true });
+    if (state.selectedVersionUri && state.mainTab === 'catalog') {
+      await openUriInternal(state.selectedVersionUri, { pushHistory: false, preferredFilePath: state.selectedFilePath });
+    } else if (state.mainTab === 'diff') {
+      await runDiffComparison();
+    }
+  }
+
+  globalThis.RichiStorage = {
+    activate: activateFromHash,
+    refresh: refreshActive,
+    openUri(uri, project = '') {
+      const hash = buildStorageHash({ tab: 'catalog', project, uri });
+      if (location.hash !== hash) history.pushState({ richiStorage: true }, '', hash);
+      globalThis.dispatchEvent?.(new HashChangeEvent('hashchange'));
+    },
+  };
+})();

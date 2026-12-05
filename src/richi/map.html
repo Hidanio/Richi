@@ -27,7 +27,9 @@
 .composition-row:hover,.panel-work-item:hover{background:var(--accent-soft)}.panel-work-item:hover{border-color:var(--project)}.project-section a:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 </style>
 <link rel="stylesheet" href="/notification-panel.css">
+<link rel="stylesheet" href="/storage-panel.css">
 <script defer src="/notification-panel.js"></script>
+<script defer src="/storage-panel.js"></script>
 </head>
 <body>
 <header>
@@ -52,6 +54,7 @@
     <button class="mode-tab" id="scenarios-tab" type="button" role="tab" aria-selected="false" aria-controls="scenarios-panel" tabindex="-1">Сценарии</button>
     <button class="mode-tab" id="rules-tab" type="button" role="tab" aria-selected="false" aria-controls="rules-panel" tabindex="-1">Правила</button>
     <button class="mode-tab" id="agents-tab" type="button" role="tab" aria-selected="false" aria-controls="agents-panel" tabindex="-1">Агенты</button>
+    <button class="mode-tab" id="storage-tab" type="button" role="tab" aria-selected="false" aria-controls="storage-panel" tabindex="-1">Хранилище</button>
   </div>
   <div class="toolbar">
     <div class="field search-wrap"><label class="field-label" id="search-label" for="search">Найти в памяти</label><div class="input-wrap"><svg width="17" height="17" viewBox="0 0 20 20" aria-hidden="true"><circle cx="8" cy="8" r="5.5" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M12 12L17 17" stroke="currentColor" stroke-width="1.6"/></svg><input id="search" type="search" placeholder="Проект, задача, решение, тег…" autocomplete="off" aria-controls="search-results" aria-expanded="false"></div><div class="results" id="search-results" hidden aria-label="Результаты поиска"></div></div>
@@ -81,6 +84,7 @@
     <section class="tools rules scenarios" id="scenarios-panel" role="tabpanel" aria-labelledby="scenarios-tab" hidden><div class="tools-inner" id="scenarios-content"></div></section>
     <section class="tools rules" id="rules-panel" role="tabpanel" aria-labelledby="rules-tab" hidden><div class="tools-inner" id="rules-content"></div></section>
     <section class="tools rules agents" id="agents-panel" role="tabpanel" aria-labelledby="agents-tab" hidden><div class="tools-inner" id="agents-content"></div></section>
+    <section id="storage-panel" role="tabpanel" aria-labelledby="storage-tab" hidden></section>
     <section class="tools" id="settings-panel" aria-labelledby="settings-heading" hidden>
       <div class="index-settings">
         <button type="button" class="settings-back" id="settings-back"><span aria-hidden="true">←</span> <span id="settings-back-label">К карте</span></button>
@@ -92,6 +96,7 @@
             <strong id="maintenance-label">Обслуживание</strong>
             <a id="punisher-link" href="#settings/punisher">Punisher — качество памяти</a>
             <a id="sanitizer-link" href="#settings/sanitizer">Санитайзер — место на диске</a>
+            <a id="storage-admin-link" href="#storage?tab=admin">Хранилище — объекты и целостность</a>
           </div>
         </nav>
         <div id="indexes-section">

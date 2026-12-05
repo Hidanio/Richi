@@ -46,7 +46,7 @@ from .map_preflight import check_database, preflight
 from .memory import Parser, MemoryError, SUPPORTED_VERSIONS
 from . import (
     agent_commands, map_access, memory, rules, scenario_commands,
-    scenario_compose, scenario_format, scenario_http, scenario_review, scenarios, skill_catalog,
+    scenario_compose, scenario_format, scenario_http, scenario_review, scenarios, serve_artifacts, skill_catalog,
 )
 
 
@@ -113,7 +113,7 @@ def handoff_supported():
 CAPABILITIES = (["git_source_viewer", "legacy_git_source_viewer", "standalone_runtime",
                  "runtime_selection", "runtime_reload", "workspace_selection", "tool_catalog", "rules_editor",
                  "agents_editor", "scenarios_editor", "search_index_status", "search_index_build",
-                 "project_tracker", "tracker_board", "project_page", "punisher_report", "sanitizer", "writing_skill", "notifications"]
+                 "project_tracker", "tracker_board", "project_page", "punisher_report", "sanitizer", "writing_skill", "notifications", "artifact_storage"]
                 + ([maps.HANDOFF_CAPABILITY] if handoff_supported() else []))
 
 
@@ -164,6 +164,7 @@ def foreign_answer(port, health):
 NOTIFICATION_ASSETS = {
     "/notification-panel.js": "text/javascript; charset=utf-8",
     "/notification-panel.css": "text/css; charset=utf-8",
+    **serve_artifacts.STATIC_ASSETS,
     **{"/notification-" + name + ".webp": "image/webp"
        for name in ("db", "build", "error", "punisher", "sanitizer")},
 }
@@ -796,6 +797,7 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
     rules_read_lock, rules_lock = threading.Lock(), threading.Lock()
     scenarios_read_lock, scenarios_lock = threading.Lock(), threading.Lock()
     agents_read_lock, agents_lock = threading.Lock(), threading.Lock()
+    storage_write_lock = threading.Lock()
 
     class Handler(BaseHTTPRequestHandler):
         server_version = "ProjectMemoryMap/4"
@@ -846,7 +848,7 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
                                      "code": "not_editing"})
             return editing is True
 
-        def send_data(self, status, data, content_type="application/json; charset=utf-8", *, allow_inline_script=False):
+        def send_data(self, status, data, content_type="application/json; charset=utf-8", extra_headers=(), *, allow_inline_script=False):
             if not isinstance(data, bytes):
                 # backslashreplace: half of a surrogate pair, which a request may carry and a message
                 # may quote, is not UTF-8; as \udXXX it is still the same JSON string.
@@ -861,6 +863,8 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
             self.send_header("X-Frame-Options", "DENY")
             self.send_header("Referrer-Policy", "no-referrer")
             self.send_header("Content-Security-Policy", f"default-src 'self'; {script_src}; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'")
+            for header_name, header_value in extra_headers:
+                self.send_header(header_name, header_value)
             self.end_headers()
             if self.command != "HEAD":
                 self.wfile.write(data)
@@ -1090,7 +1094,9 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
                 try:
                     return self.send_data(200, (BASE / url.path[1:]).read_bytes(), NOTIFICATION_ASSETS[url.path])
                 except OSError:
-                    return self.send_data(503, {"error": "Ресурс панели уведомлений недоступен"})
+                    return self.send_data(503, {"error": "Ресурс интерфейса карты недоступен"})
+            if url.path in serve_artifacts.GET_PATHS:
+                return serve_artifacts.handle_get(self, url, settings=settings, database=database, workspace=workspace, store_args=store, api=memory)
             if url.path == "/api/notifications":
                 if url.query:
                     return self.send_data(400, {"error": "Неизвестный параметр уведомлений", "code": "invalid_request"})
@@ -1334,11 +1340,11 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
 
         def post(self):
             path = urlsplit(self.path)
-            if path.path not in {"/api/session", "/api/notifications/read", "/api/rules", "/api/agents",
+            if path.path not in ({"/api/session", "/api/notifications/read", "/api/rules", "/api/agents",
                                  "/api/scenarios", "/api/scenarios/inline", "/api/scenarios/feedback", "/api/scenario-feedback",
                                  "/api/search-indexes/build", "/api/tracker", "/api/writing-skill",
                                  "/api/sanitizer/configure", "/api/sanitizer/check",
-                                 "/api/sanitizer/prepare-delete", "/api/sanitizer/delete", "/api/sanitizer/trash"} or path.query:
+                                 "/api/sanitizer/prepare-delete", "/api/sanitizer/delete", "/api/sanitizer/trash"} | serve_artifacts.POST_PATHS) or path.query:
                 return self.send_data(405, {"error": CHANGES_ONLY})
             scenario_request = path.path == "/api/scenarios"
             feedback_request = path.path in {"/api/scenarios/feedback", "/api/scenario-feedback"}
@@ -1385,6 +1391,8 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
                 return None
             if path.path in {"/api/sanitizer/configure", "/api/sanitizer/check", "/api/sanitizer/prepare-delete", "/api/sanitizer/delete", "/api/sanitizer/trash"}:
                 return self.sanitizer_request(path.path.rsplit("/", 1)[1], body)
+            if path.path in serve_artifacts.POST_PATHS:
+                return serve_artifacts.handle_post(self, path.path, body, settings=settings, database=database, write_lock=storage_write_lock, api=memory)
 
             if path.path == "/api/writing-skill":
                 return self.writing_preference(body)
