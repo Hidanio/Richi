@@ -38,7 +38,9 @@ class StoragePanelLayoutTests(unittest.TestCase):
                 <main class="st-catalog-grid is-single-pane">
                   <section class="st-list-col">Explorer</section>
                   <section class="st-inspector-col">Reader</section>
-                </main>'></iframe>
+                </main><aside class="st-catalog-grid is-single-pane" style="width:180px">
+                  <button class="st-prov-chip">Источник: Замеры поиска (v2) / tables/quantiles.csv</button>
+                </aside>'></iframe>
               <script>
                 window.onload = () => {
                   const frame = document.querySelector('iframe');
@@ -46,12 +48,14 @@ class StoragePanelLayoutTests(unittest.TestCase):
                   const panes = () => Array.from(grid.children)
                     .filter(el => el.getBoundingClientRect().width > 0)
                     .map(el => el.textContent).join('+');
+                  const chip = frame.contentDocument.querySelector('.st-prov-chip');
+                  const readableSource = chip.scrollWidth <= chip.clientWidth && chip.offsetHeight >= 36;
                   const explorer = panes();
                   grid.classList.add('is-mobile-detail');
                   const reader = panes();
                   frame.style.width = '1280px';
                   grid.classList.remove('is-single-pane', 'is-mobile-detail');
-                  document.title = 'panes=' + [explorer, reader, panes()].join(' / ');
+                  document.title = 'panes=' + [explorer, reader, panes(), readableSource].join(' / ');
                 };
               </script>""" % (serve.BASE / "storage-panel.css").as_uri(), encoding="utf-8")
 
@@ -76,7 +80,7 @@ class StoragePanelLayoutTests(unittest.TestCase):
                                 for target in targets:
                                     title = target.get("title", "")
                                     if target.get("url") == page.as_uri() and title.startswith("panes="):
-                                        self.assertEqual(title, "panes=Explorer / Reader / Explorer+Reader")
+                                        self.assertEqual(title, "panes=Explorer / Reader / Explorer+Reader / true")
                                         return
                         except OSError:
                             pass  # The profile and loopback endpoint appear during startup.
@@ -114,6 +118,25 @@ class StoragePanelLogicTests(unittest.TestCase):
             assert.equal(formatJsonPreview(raw), pretty);
             assert.equal(formatJsonPreview('{"id":9007199254740993,'), '{"id":9007199254740993,');
         """)
+
+    def test_delimited_preview_keeps_only_complete_records_at_a_byte_limit(self):
+        self.evaluate_pure(r'''
+            for (const delimiter of [',', '\t']) {
+              const header = 'cohort' + delimiter + 'p95_ms\r\n';
+              const complete = '"one\n""two"""' + delimiter + '9.4';
+              const expected = [['one\n"two"', '9.4']];
+              const prefix = header + complete + '\r\n';
+              const read = (text, truncated) => parseDelimitedTable(text, delimiter, truncated);
+              for (const tail of ['boundary' + delimiter + '7', '"unfinished ""field\n', 'x' + delimiter]) {
+                assert.deepEqual(read(prefix + tail, true).rows, expected);
+              }
+              for (const ending of ['\n', '\r', '\r\n']) {
+                assert.deepEqual(read(header + complete + ending, true).rows, expected);
+              }
+              assert.deepEqual(read(header + complete, false).rows, expected);
+              assert.deepEqual(read('cohort' + delimiter + 'p9', true).headers, []);
+            }
+        ''')
 
     def test_hash_routing_and_cli_commands_parse_cleanly(self):
         commands = self.evaluate_pure(
@@ -500,6 +523,10 @@ class StoragePanelLogicTests(unittest.TestCase):
         const v2 = 'richi://artifact/store1/bench/versions/uid2';
         const oldText = '{"p95": 8.4, "id": 9007199254740992}\n';
         const newText = '{"p95": 7.9, "id": 9007199254740993}\n';
+        const reportV1 = 'richi://artifact/store1/report/versions/report1';
+        const reportV2 = 'richi://artifact/store1/report/versions/report2';
+        const oldReportText = '{"p95": 41.0}\n';
+        const newReportText = '{"p95": 42.0}\n';
         const recordedPosts = [];
         let rejectEditNext = false;
         let delayV1Resolve = null;
@@ -648,25 +675,33 @@ class StoragePanelLogicTests(unittest.TestCase):
             if (targetUri.endsWith('/report.html')) {
               body = { status: 'ok', binary: false, size_bytes: 310, text: '<h1>Отчёт HTML</h1><script>evil()</script>', truncated: false };
             } else {
-              body = { status: 'ok', binary: false, size_bytes: 184, text: targetUri.includes('uid1') ? oldText : newText, truncated: false };
+              const metrics = new Map([
+                [v1 + '/metrics.json', oldText], [v2 + '/metrics.json', newText],
+                [reportV1 + '/metrics.json', oldReportText], [reportV2 + '/metrics.json', newReportText],
+              ]);
+              assert.ok(metrics.has(targetUri), 'Unexpected content URI: ' + targetUri);
+              body = { status: 'ok', binary: false, size_bytes: 184, text: metrics.get(targetUri), truncated: false };
             }
           } else if (p === '/api/artifacts/diff') {
             const cursor = s.get('after');
+            const reports = { 'ra:111': reportV1, 'ra:222': reportV2 };
+            const before = s.get('before'), after = s.get('after_version');
+            const reversed = before === 'ra:222' || before === v2;
             if (cursor) {
               assert.equal(cursor, 'more-uses');
-              assert.equal(s.get('before'), 'ra:111');
-              assert.equal(s.get('after_version'), 'ra:222');
+              assert.equal(before, reversed ? 'ra:222' : 'ra:111');
+              assert.equal(after, reversed ? 'ra:111' : 'ra:222');
               if (!diffRetries++) return { ok: false, status: 503, json: async () => ({ error: 'Busy' }) };
               if (holdDiffPage) await holdDiffPage;
             }
+            const oldFile = { sha256: 'a', size_bytes: 120 }, newFile = { sha256: 'b', size_bytes: 184 };
             body = {
-              status: 'ok', artifact_id: 'bench',
-              before_uri: s.get('before') === 'ra:222' ? v2 : v1,
-              after_uri: s.get('after_version') === 'ra:111' ? v1 : v2,
+              status: 'ok', artifact_id: reports[before] ? 'report' : 'bench',
+              before_uri: reports[before] || before, after_uri: reports[after] || after,
               has_more: !cursor, next_after: cursor ? null : 'more-uses',
-              files: cursor ? [] : [{ path: 'metrics.json', change: 'changed', before: { sha256: 'a', size_bytes: 120 }, after: { sha256: 'b', size_bytes: 184 } }],
+              files: cursor ? [] : [{ path: 'metrics.json', change: 'changed', before: reversed ? newFile : oldFile, after: reversed ? oldFile : newFile }],
               uses: (cursor ? [2] : [1]).map((version) => ({
-                relation: 'uses', change: version === 1 ? 'removed' : 'added', source_path: 'report.md',
+                relation: 'uses', change: version === (reversed ? 2 : 1) ? 'removed' : 'added', source_path: 'report.md',
                 path: 'metrics.json', artifact_id: 'bench', target_uri: (version === 1 ? v1 : v2) + '/metrics.json',
                 card_title: 'Замеры', version,
               })),
@@ -700,6 +735,73 @@ class StoragePanelLogicTests(unittest.TestCase):
             timeout=15,
         )
         self.assertEqual(proc.returncode, 0, proc.stderr)
+
+    def test_all_materials_count_matches_its_destination(self):
+        self.run_storage_panel_script(r"""
+          const previous = globalThis.fetch;
+          const counts = [];
+          globalThis.fetch = async (url, init) => {
+            const { pathname, searchParams: q } = new URL(url, 'http://localhost');
+            if (pathname === '/api/artifacts/list' && q.has('count')) {
+              counts.push(Object.fromEntries(q));
+              if (q.get('tag') === 'unavailable') {
+                return { ok: false, status: 503, json: async () => ({ error: 'Busy' }) };
+              }
+              const count = q.get('project') === 'other' ? 0 : q.has('tag') ? 3 : 8;
+              return { ok: true, json: async () => ({ count }) };
+            }
+            return previous(url, init);
+          };
+          const all = () => findNode(mount, n => n.tag === 'button' && n.textContent.includes('Все материалы'));
+          const badge = () => findNode(all(), n => n.className.includes('st-count-pill'))?.textContent;
+          await RichiStorage.activate('#storage?project=search&task=task%3Aregression&role=used&type=benchmark&tag=p95');
+          assert.deepEqual(counts.at(-1), {project: 'search', type: 'benchmark', tag: 'p95', count: '1'});
+          assert.equal(badge(), '3');
+          await all().dispatchAsync('click');
+          assert.deepEqual(counts.at(-1), counts.at(-2));
+          assert.equal(badge(), '3');
+          await RichiStorage.activate('#storage?project=other&scope=general');
+          assert.deepEqual(counts.at(-1), {project: 'other', count: '1'});
+          assert.equal(badge(), '0');
+          await RichiStorage.activate('#storage');
+          assert.deepEqual(counts.at(-1), {count: '1'});
+          assert.equal(badge(), '8');
+          await RichiStorage.activate('#storage?tag=unavailable');
+          assert.equal(badge(), undefined);
+        """)
+
+    def test_version_graph_names_both_files_on_each_edge(self):
+        self.run_storage_panel_script(r"""
+          const previous = globalThis.fetch;
+          const outgoing = ['one.md', 'two.md'].map(src_path => ({
+            src_path, target_uri: v1 + '/metrics.json', card_title: 'Inputs', version: 1, path: 'metrics.json',
+          }));
+          const incoming = ['one.md', 'two.md'].map(dst_path => ({
+            dst_path, source_uri: v2 + '/report.html', card_title: 'Follow-up', version: 2, path: 'report.html',
+          }));
+          const ok = data => ({ok: true, json: async () => data});
+          globalThis.fetch = async (url, init) => {
+            const { pathname, searchParams: q } = new URL(url, 'http://localhost');
+            if (pathname === '/api/artifacts/show' && ['incoming', 'outgoing'].includes(q.get('section'))) {
+              const section = q.get('section');
+              const rows = section === 'outgoing' ? outgoing : incoming;
+              return ok({[section]: q.get('uri') === v2 ? rows : [rows[0]]});
+            }
+            return previous(url, init);
+          };
+          const route = '#storage?project=search&uri=' + encodeURIComponent(v2);
+          await RichiStorage.activate(route + '&detail=forks');
+          const current = findNode(mount, n => n.className.includes('st-fork-node is-current'));
+          for (const path of ['one.md', 'two.md']) {
+            for (const remote of ['← Источник: Inputs (v1) / metrics.json', '→ Цитируется в: Follow-up (v2) / report.html']) {
+              const label = path + ' · ' + remote;
+              const edge = findNode(current, n => n.tag === 'button' && n.textContent === label);
+              assert.equal(edge?.attrs.title, label);
+            }
+          }
+          await RichiStorage.activate(route);
+          assert.ok(findNode(mount, n => n.tag === 'button' && n.textContent === '← Источник: Inputs (v1) / metrics.json'));
+        """)
 
     def test_selected_graph_reads_missing_sections_lazily_and_opens_exact_file(self):
         self.run_storage_panel_script(r"""
@@ -794,8 +896,8 @@ class StoragePanelLogicTests(unittest.TestCase):
           const previewBtn = fileButton();
           assert.equal(previewBtn.parentNode, previewBtn.parentNode.parentNode.childNodes[0], 'The file action is in the first column');
           await previewBtn.dispatchAsync('click', {});
-          assertSide('До', oldText);
-          assertSide('После', newText);
+          assertSide('До', oldReportText);
+          assertSide('После', newReportText);
 
           const loadMore = () => findNode(mount, (n) => n.tag === 'button' && n.textContent === 'Показать ещё');
           const scrollPane = findNode(mount, (n) => n.className === 'st-diff-wrap');
@@ -828,8 +930,12 @@ class StoragePanelLogicTests(unittest.TestCase):
           await findNode(mount, n => n.className === 'st-diff-controls').dispatchAsync('submit', { preventDefault() {} });
           await new Promise(resolve => setImmediate(resolve));
           await fileButton().dispatchAsync('click', {});
-          assertSide('До', newText);
-          assertSide('После', oldText);
+          assertSide('До', newReportText);
+          assertSide('После', oldReportText);
+          await loadMore().dispatchAsync('click');
+          await findNode(mount, n => n.tag === 'button' && n.textContent.startsWith('Сравнить metrics.json')).dispatchAsync('click');
+          assertSide('До · v2', newText);
+          assertSide('После · v1', oldText);
 
           await globalThis.RichiStorage.activate('#storage?tab=diff');
           assert.equal(document.getElementById('st-diff-before').value, '');
@@ -1182,6 +1288,38 @@ class StoragePanelLogicTests(unittest.TestCase):
           await RichiStorage.activate(route);
           await prompt().dispatchAsync('click');
           assert.match(copied, /artifact export .*analysis\.sql/);
+        """)
+
+    def test_shared_task_requires_a_project_before_linking_the_version(self):
+        self.run_storage_panel_script(r"""
+        const fallback = globalThis.fetch;
+        globalThis.fetch = async (url, init) => {
+          const response = await fallback(url, init);
+          if (new URL(url, 'http://localhost').pathname !== '/api/storage/overview') return response;
+          const overview = await response.json();
+          return {...response, json:async () => ({...overview, tasks:[
+            {id:'shared',title:'Shared task',projects:['search','other']},
+          ]})};
+        };
+        const chooser = () => findNode(mount, n => n.attrs['aria-label'] === 'Проект для привязки');
+        const submit = () => findNode(mount, n => n.tag === 'button' && n.textContent.startsWith('Привязать как'));
+        const posts = () => recordedPosts.filter(p => p.path === '/api/artifacts/link');
+        for (const project of ['', 'search']) {
+          await RichiStorage.activate('#storage?uri=' + encodeURIComponent(v2) + '&project=' + project);
+          await findNode(mount, n => n.attrs.role === 'tab' && n.textContent.startsWith('Задачи и теги')).dispatchAsync('click');
+          if (!project) {
+            assert.ok(chooser());
+            assert.equal(submit().disabled, true);
+            await submit().parentNode.dispatchAsync('submit', {preventDefault(){}});
+            assert.equal(posts().length, 0);
+            await chooser().dispatchAsync('change', {target:{value:'other'}});
+          } else {
+            assert.equal(chooser(), null);
+          }
+          assert.equal(submit().disabled, false);
+          await submit().parentNode.dispatchAsync('submit', {preventDefault(){}});
+          assert.deepEqual(posts().at(-1).body, {target:v2, project:project || 'other', task:'shared', role:'used'});
+        }
         """)
 
     def test_saving_a_tag_preserves_the_next_draft(self):

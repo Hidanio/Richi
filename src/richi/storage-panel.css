@@ -1966,6 +1966,18 @@ body.st-is-resizing iframe {
   overflow-x: visible;
 }
 
+.st-catalog-grid.is-single-pane .st-prov-chip {
+  display: block;
+  min-height: 36px;
+  max-height: 6rem;
+  padding-block: 4px;
+  border-radius: 12px;
+  overflow-y: auto;
+  text-align: start;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
 .st-catalog-grid.is-single-pane .st-icon-btn,
 .st-catalog-grid.is-single-pane .st-ws-actions button,
 .st-catalog-grid.is-single-pane .st-tab-btn,

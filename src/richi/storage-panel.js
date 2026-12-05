@@ -262,7 +262,7 @@
     return parts.join('');
   }
 
-  function parseDelimitedTable(text, delimiter = ',') {
+  function parseDelimitedTable(text, delimiter = ',', truncated = false) {
     const rows = [];
     let row = [];
     let cell = '';
@@ -303,7 +303,8 @@
       }
     }
     let rowsTruncated = false;
-    if (cell !== '' || row.length > 0) {
+    // Only the end of the full file can terminate a record without a newline.
+    if (!truncated && (cell !== '' || row.length > 0)) {
       row.push(cell);
       if (rows.length < 301) rows.push(row);
       else rowsTruncated = true;
@@ -665,7 +666,7 @@
     listError: '',
     hasMoreCards: false,
     nextCardsAfter: null,
-    totalCount: null,
+    allMaterialsCount: null,
     treeError: '',
     treeTruncated: false,
     treeFilesTruncated: false,
@@ -695,6 +696,7 @@
     // Tag & Link Forms
     newTagInput: '',
     linkTaskInput: '',
+    linkTaskProject: '',
     linkTaskFilterQuery: '',
     linkTaskResults: [],
     linkTaskError: '',
@@ -950,11 +952,11 @@
     else history.replaceState(history.state, '', targetHash);
   }
 
-  function currentFilterParams() {
+  function currentFilterParams(scope = state.scope) {
     const p = {};
     if (state.project) p.project = state.project;
-    if (state.scope === 'general') p.general = 1;
-    else if (state.scope === 'task' && state.task) {
+    if (scope === 'general') p.general = 1;
+    else if (scope === 'task' && state.task) {
       p.task = state.task;
       if (state.role) p.role = state.role;
     }
@@ -1034,7 +1036,7 @@
       graphPages: new Map(), showData: null, selectedVersionUri: '', selectedFilePath: '', latestVersionUri: '',
       versionsList: [], fileContent: null, fileError: '', fileLoading: false, fileFindQuery: '',
       fileLinkPages: [], taskPages: [], taskPagesError: '', reasonModal: null,
-      newTagInput: '', linkTaskInput: '', linkTaskFilterQuery: '', linkTaskResults: [], linkTaskError: '',
+      newTagInput: '', linkTaskInput: '', linkTaskProject: '', linkTaskFilterQuery: '', linkTaskResults: [], linkTaskError: '',
     });
   }
 
@@ -1061,7 +1063,7 @@
       clearSelection();
       Object.assign(state, {
         cards: [], treeCards: [], cardsLoaded: false, hasMoreCards: false, nextCardsAfter: null,
-        totalCount: null, treeTruncated: false, treeFilesTruncated: false, treeLinksTruncated: {}, treeError: '',
+        allMaterialsCount: null, treeTruncated: false, treeFilesTruncated: false, treeLinksTruncated: {}, treeError: '',
       });
       state.lastFilterKey = filterKey;
       clearTimeout(suggestTimer);
@@ -1087,7 +1089,7 @@
       );
       const countReq = append
         ? Promise.resolve(null)
-        : apiGet('/api/artifacts/list', { ...baseParams, count: 1 }, ctrl.signal).catch(() => null);
+        : apiGet('/api/artifacts/list', { ...currentFilterParams('all'), count: 1 }, ctrl.signal).catch(() => null);
       const treeReq = append
         ? Promise.resolve(null)
         : apiGet('/api/storage/tree', baseParams, ctrl.signal).catch((err) => ({ error: err.message }));
@@ -1106,11 +1108,7 @@
         state.treeLinksTruncated = treeRes.links_truncated || {};
         seedDefaultExpandedTree(state.treeCards);
       }
-      if (countRes && typeof countRes.count === 'number') {
-        state.totalCount = countRes.count;
-      } else if (!append) {
-        state.totalCount = state.cards.length;
-      }
+      if (!append) state.allMaterialsCount = countRes?.count ?? null;
       if (!append && !keepSelection && !rows.length) clearSelection();
       if (
         !append &&
@@ -1169,11 +1167,17 @@
     }, 80);
   }
 
+  function sharedTaskProjects(task, cardProjects) {
+    return cardProjects.filter(project => (!state.project || state.project === project) && taskMatchesProject(task, project));
+  }
+
+  function selectedLinkProject(projects) {
+    return projects.length === 1 ? projects[0] : projects.find(id => id === state.linkTaskProject);
+  }
+
   function linkTaskCandidates(projects) {
     const source = state.linkTaskFilterQuery.trim() ? state.linkTaskResults : state.overview?.tasks || [];
-    return source.filter((task) =>
-      projects.some((project) => taskMatchesProject(task, project) && (!state.project || state.project === project))
-    );
+    return source.filter(task => sharedTaskProjects(task, projects).length);
   }
 
   async function runLinkTaskSearch(queryText, cardProjects) {
@@ -1182,6 +1186,7 @@
     state.linkTaskFilterQuery = queryText;
     state.linkTaskResults = [];
     state.linkTaskInput = '';
+    state.linkTaskProject = '';
     state.linkTaskError = '';
     if (!queryText.trim()) {
       render();
@@ -2047,8 +2052,8 @@
     const cardProjects = state.showData.card?.projects || [state.showData.project_id].filter(Boolean);
     const task = linkTaskCandidates(cardProjects).find((candidate) => candidate.id === state.linkTaskInput);
     if (!task) return;
-    const common = cardProjects.filter((project) => taskMatchesProject(task, project));
-    const project = state.project || (common.includes(state.showData.project_id) ? state.showData.project_id : common[0]);
+    const project = selectedLinkProject(sharedTaskProjects(task, cardProjects));
+    if (!project) return;
     const version = state.showData.version;
     const target = state.selectedVersionUri;
     try {
@@ -2470,7 +2475,7 @@
             },
           },
           h('span', { className: 'st-nav-item-label' }, h('span', { className: 'st-tree-icon' }, '▤'), h('span', { className: 'st-nav-item-text' }, 'Все материалы')),
-          ov?.counts ? h('span', { className: 'st-count-pill has-items' }, String(ov.counts.cards)) : null
+          state.allMaterialsCount !== null ? h('span', { className: 'st-count-pill' + (state.allMaterialsCount ? ' has-items' : '') }, String(state.allMaterialsCount)) : null
         ),
         h(
           'button',
@@ -3609,7 +3614,7 @@
         srcdoc: buildSandboxedSrcdoc(fc.text),
       });
     } else if (isTableKind) {
-      const parsed = parseDelimitedTable(fc.text, kind === 'tsv' ? '\t' : ',');
+      const parsed = parseDelimitedTable(fc.text, kind === 'tsv' ? '\t' : ',', fc.truncated);
       tableRowsTruncated = Boolean(parsed.rowsTruncated);
       const isNumCols = detectNumericColumns(parsed.headers, parsed.rows);
       const q = normFold(state.fileFindQuery.trim());
@@ -3709,7 +3714,8 @@
           files.length > 1 ? h('span', null, `${files.findIndex((f) => f.path === state.selectedFilePath) + 1}/${files.length}`) : activeFileObj ? h('span', null, formatBytes(activeFileObj.size_bytes)) : null,
           activeFileObj?.sha256 ? h('span', { title: `SHA-256: ${activeFileObj.sha256}` }, `sha256:${activeFileObj.sha256.slice(0, 10)}…`) : null,
           tableRowsTruncated ? h('span', { style: { color: 'var(--st-warn)' } }, 'показаны первые 300 строк') : null,
-          fc?.truncated ? h('span', { style: { color: 'var(--st-warn)' } }, 'первые 64 КБ') : null
+          fc?.truncated ? h('span', { style: { color: 'var(--st-warn)' } },
+            isTableKind ? 'Показаны только целые строки из начала файла' : 'первые 64 КБ') : null
         ),
         fc && !fc.binary
           ? h(
@@ -3871,7 +3877,7 @@
         ? h('button', { type: 'button', className: 'st-prov-chip', key: JSON.stringify([row.project_id, row.role, row.task_id]),
           title: row.task_id, onClick: () => selectTaskFilter({ id: row.task_id, project_id: row.project_id }) },
           `${row.role === 'produced' ? '✦ создано:' : '⑂ исп.:'} ${row.task_title || row.task_id}`)
-        : renderFileLink({ section }, row, i)),
+        : renderFileLink({ section }, row, i, section === 'outgoing' ? row.src_path : row.dst_path)),
       !rows.length && complete ? h('span', { className: 'st-muted' }, empty) : null,
       page?.error ? h('span', { role: 'status' }, page.error) : null,
       complete ? null : h('button', { type: 'button', className: 'small', disabled: Boolean(page?.loading),
@@ -3988,12 +3994,13 @@
     );
   }
 
-  function renderFileLink(page, link, index = 0) {
+  function renderFileLink(page, link, index = 0, localPath = '') {
     const outgoing = page.section === 'outgoing';
     const target = outgoing ? link.target_uri : link.source_uri;
     const path = link.path ? ' / ' + link.path : '';
-    const label = link.external_project ? 'Источник: внешний проект'
+    const remote = link.external_project ? 'Источник: внешний проект'
       : `${outgoing ? '← Источник' : '→ Цитируется в'}: ${link.card_title || link.artifact_id} (v${link.version})${path}`;
+    const label = localPath ? `${localPath} · ${remote}` : remote;
     return h('button', { key: page.section + ':' + index, type: 'button', className: 'st-prov-chip', title: label,
       disabled: Boolean(link.external_project) || !target,
       onClick: () => {
@@ -4042,7 +4049,9 @@
     const candidateTasks = linkTaskCandidates(cardProjects);
     if (!candidateTasks.some((task) => task.id === state.linkTaskInput)) {
       state.linkTaskInput = candidateTasks[0]?.id || '';
+      state.linkTaskProject = '';
     }
+    const sharedProjects = sharedTaskProjects(candidateTasks.find(task => task.id === state.linkTaskInput), cardProjects);
     const stateLabels = { active: 'привязана', revoked: 'отозвана', reinstated: 'восстановлена' };
 
     const [tasks, ...histories] = state.taskPages;
@@ -4201,6 +4210,8 @@
                       value: state.linkTaskInput,
                       onChange: (e) => {
                         state.linkTaskInput = e.target.value;
+                        state.linkTaskProject = '';
+                        render();
                       },
                     },
                     candidateTasks.map((t) => h('option', { key: t.id, value: t.id }, `${t.title || t.id} (${t.id})`))
@@ -4208,7 +4219,13 @@
                 : state.linkTaskFilterQuery.trim()
                   ? h('span', { role: 'status' }, linkTaskController ? 'Ищем задачи…' : state.linkTaskError || 'Задач не найдено')
                   : null,
-              h('button', { type: 'submit', className: 'small', disabled: !taskCorrections || !candidateTasks.length }, 'Привязать как использованную (used)')
+              sharedProjects.length > 1 ? h('select', {
+                className: 'st-select', 'aria-label': 'Проект для привязки', disabled: !taskCorrections,
+                value: state.linkTaskProject,
+                onChange: e => { state.linkTaskProject = e.target.value; render(); },
+              }, h('option', { value: '' }, 'Выберите проект для привязки'),
+              sharedProjects.map(id => h('option', { key: id, value: id }, state.overview.projects.find(p => p.id === id)?.name || id))) : null,
+              h('button', { type: 'submit', className: 'small', disabled: !taskCorrections || !selectedLinkProject(sharedProjects) }, 'Привязать как использованную (used)')
             )
           : null,
 
