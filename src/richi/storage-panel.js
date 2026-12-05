@@ -7,6 +7,7 @@
   // storage-pure: begin.
   const SECRET_STORAGE_KEY = 'richi-map-edit-secret';
   const SECRET_HEADER = 'X-Richi-Map-Secret';
+  const STORE_HEADER = 'X-Richi-Storage-Store';
   const LAYOUT_STORAGE_KEY = 'richi-storage-layout-v1';
 
   const SCOPE_MIN = 180;
@@ -28,42 +29,65 @@
     return words.map(shellQuote).join(' ');
   }
 
-  function splitWords(cliPrefix) {
-    const out = [];
-    const text = String(cliPrefix || 'richi').trim();
-    const re = /'([^']*)'|"([^"]*)"|(\S+)/g;
-    let match;
-    while ((match = re.exec(text)) !== null) {
-      out.push(match[1] ?? match[2] ?? match[3]);
+  function encodeCanonicalSegment(seg) {
+    return encodeURIComponent(String(seg ?? '')).replace(/[!'()*]/g, (ch) => '%' + ch.charCodeAt(0).toString(16).toUpperCase());
+  }
+
+  function encodeCanonicalPath(relPath) {
+    return String(relPath || '')
+      .split('/')
+      .filter(Boolean)
+      .map(encodeCanonicalSegment)
+      .join('/');
+  }
+
+  function buildCanonicalFileUri(versionUri, filePath, manifestFiles) {
+    if (!versionUri || !filePath) return '';
+    if (Array.isArray(manifestFiles)) {
+      const hit = manifestFiles.find((f) => f && f.path === filePath && (f.uri || f.file_uri));
+      if (hit) return hit.uri || hit.file_uri;
     }
-    return out.length ? out : ['richi'];
+    return `${versionUri}/${encodeCanonicalPath(filePath)}`;
   }
 
   function buildBundleCommand(cliPrefix, scenario, extraUri) {
-    const base = splitWords(cliPrefix);
+    const prefix = String(cliPrefix || 'richi').trim() || 'richi';
+    let tail;
     if (scenario === 'backup') {
-      return shellJoin([...base, 'artifact', 'backup', '--output', './richi-workspace-bundle']);
+      tail = shellJoin(['artifact', 'backup', '--output', './richi-workspace-bundle']);
+    } else if (scenario === 'restore') {
+      tail = shellJoin(['artifact', 'restore', './richi-workspace-bundle']);
+    } else if (scenario === 'export' && extraUri) {
+      tail = shellJoin(['artifact', 'export', extraUri, './exported-artifact']);
+    } else if (scenario === 'migrate') {
+      tail = 'migrate';
+    } else if (scenario === 'init') {
+      tail = 'init';
+    } else {
+      tail = shellJoin(['artifact', 'verify']);
     }
-    if (scenario === 'restore') {
-      return shellJoin([...base, 'artifact', 'restore', './richi-workspace-bundle']);
-    }
-    if (scenario === 'export' && extraUri) {
-      return shellJoin([...base, 'artifact', 'export', extraUri, './exported-artifact']);
-    }
-    if (scenario === 'migrate') {
-      return shellJoin([...base, 'migrate']);
-    }
-    if (scenario === 'init') {
-      return shellJoin([...base, 'init']);
-    }
-    return shellJoin([...base, 'artifact', 'verify']);
+    return `${prefix} ${tail}`;
   }
 
-  function buildAgentArtifactPrompt(workspaceName, cardTitle, versionNum, fileRef, filePath) {
+  function buildAgentArtifactPrompt(workspaceName, cardTitle, versionNum, fileRef, filePath, options = {}) {
     const ws = workspaceName ? ` в workspace ${workspaceName}` : '';
     const titlePart = cardTitle ? ` из артефакта «${cardTitle}» (v${versionNum})` : '';
     const pathNote = filePath ? ` (файл ${filePath})` : '';
-    return `Прочитай проверенный артефакт${titlePart}${pathNote}${ws} командой: richi artifact cat ${fileRef}`;
+    const agentWs = options && 'agentWorkspace' in options ? options.agentWorkspace : null;
+    const baseArgs = ['richi', ...(agentWs ? ['--workspace', agentWs] : []), 'artifact'];
+    const hasFile = options?.hasFile !== undefined ? Boolean(options.hasFile) : Boolean(filePath);
+    let cmd;
+    if (!hasFile) {
+      cmd = shellJoin([...baseArgs, 'show', fileRef]);
+      return `Изучи проверенный манифест артефакта${titlePart}${ws} командой: ${cmd}`;
+    }
+    if (options?.isBinary) {
+      const leaf = String(filePath || 'artifact.bin').split('/').pop().replace(/[^A-Za-z0-9._-]+/g, '_') || 'artifact.bin';
+      cmd = shellJoin([...baseArgs, 'export', fileRef, `./${leaf}`]);
+      return `Выгрузи проверенный бинарный файл${titlePart}${pathNote}${ws} командой: ${cmd}`;
+    }
+    cmd = shellJoin([...baseArgs, 'cat', fileRef]);
+    return `Прочитай проверенный артефакт${titlePart}${pathNote}${ws} командой: ${cmd}`;
   }
 
   function formatBytes(bytes) {
@@ -101,14 +125,21 @@
     const qIndex = raw.indexOf('?');
     const params = new URLSearchParams(qIndex >= 0 ? raw.slice(qIndex + 1) : '');
     const tab = ['catalog', 'diff', 'admin'].includes(params.get('tab')) ? params.get('tab') : 'catalog';
+    const scopeRaw = params.get('scope');
+    const scope = ['all', 'general', 'task'].includes(scopeRaw) ? scopeRaw : 'all';
+    const roleRaw = params.get('role') || '';
+    const role = ['produced', 'used'].includes(roleRaw) ? roleRaw : '';
     return {
       tab,
       project: params.get('project') || '',
-      scope: params.get('scope') || 'all',
+      scope,
       task: params.get('task') || '',
+      role,
+      type: params.get('type') || '',
       tag: params.get('tag') || '',
       id: params.get('id') || '',
       uri: params.get('uri') || '',
+      file: params.get('file') || '',
       before: params.get('before') || '',
       after: params.get('after') || '',
     };
@@ -116,13 +147,21 @@
 
   function buildStorageHash(route) {
     const params = new URLSearchParams();
-    if (route.tab && route.tab !== 'catalog') params.set('tab', route.tab);
+    const tab = route.tab || 'catalog';
+    if (tab !== 'catalog') params.set('tab', tab);
     if (route.project) params.set('project', route.project);
-    if (route.task) params.set('task', route.task);
-    else if (route.scope && route.scope !== 'all') params.set('scope', route.scope);
-    if (route.tag) params.set('tag', route.tag);
-    if (route.uri) params.set('uri', route.uri);
-    if (route.tab === 'diff') {
+    if (tab === 'catalog') {
+      if (route.task) {
+        params.set('task', route.task);
+        if (route.role) params.set('role', route.role);
+      } else if (route.scope && route.scope !== 'all') {
+        params.set('scope', route.scope);
+      }
+      if (route.type) params.set('type', route.type);
+      if (route.tag) params.set('tag', route.tag);
+      if (route.uri) params.set('uri', route.uri);
+      if (route.file) params.set('file', route.file);
+    } else if (tab === 'diff') {
       if (route.before) params.set('before', route.before);
       if (route.after) params.set('after', route.after);
     }
@@ -200,7 +239,7 @@
         } else {
           cell += ch;
         }
-      } else if (ch === '"') {
+      } else if (ch === '"' && cell === '') {
         inQuotes = true;
       } else if (ch === delimiter) {
         row.push(cell);
@@ -211,17 +250,26 @@
         cell = '';
         if (row.length > 1 || row[0] !== '') rows.push(row);
         row = [];
-        if (rows.length >= 301) break;
+        if (rows.length >= 301) {
+          for (let rest = i + 1; rest < src.length; rest++) {
+            if (src[rest] !== '\r' && src[rest] !== '\n') {
+              return { headers: rows[0], rows: rows.slice(1), rowsTruncated: true };
+            }
+          }
+          break;
+        }
       } else {
         cell += ch;
       }
     }
+    let rowsTruncated = false;
     if (cell !== '' || row.length > 0) {
       row.push(cell);
       if (rows.length < 301) rows.push(row);
+      else rowsTruncated = true;
     }
-    if (!rows.length) return { headers: [], rows: [] };
-    return { headers: rows[0], rows: rows.slice(1) };
+    if (!rows.length) return { headers: [], rows: [], rowsTruncated: false };
+    return { headers: rows[0], rows: rows.slice(1), rowsTruncated };
   }
 
   function detectNumericColumns(headers, rows) {
@@ -292,7 +340,7 @@
     if (name.startsWith('on') && typeof nextVal === 'function') {
       const evt = name.slice(2).toLowerCase();
       if (!el._richiHandlers) el._richiHandlers = {};
-      if (!el._richiHandlers[evt]) {
+      if (!(evt in el._richiHandlers)) {
         el.addEventListener(evt, (e) => {
           const fn = el._richiHandlers[evt];
           if (fn) return fn(e);
@@ -546,6 +594,8 @@
 
     overview: null,
     overviewLoading: false,
+    expectedStoreKey: null,
+    databaseReplacedMessage: '',
 
     // Scope & Filters
     project: '',
@@ -576,6 +626,8 @@
     hasMoreCards: false,
     nextCardsAfter: null,
     totalCount: null,
+    treeTruncated: false,
+    treeFilesTruncated: false,
     expandedTreeNodes: new Set(),
     collapsedSections: new Set(),
 
@@ -602,9 +654,12 @@
     // Tag & Link Forms
     newTagInput: '',
     linkTaskInput: '',
+    linkTaskFilterQuery: '',
     reasonModal: null,
 
     // Diff State
+    diffArtifactId: '',
+    diffCustomInput: false,
     diffBeforeUri: '',
     diffAfterUri: '',
     diffData: null,
@@ -627,6 +682,7 @@
   };
 
   let vdomRoot = null;
+  let overviewController = null;
   let listController = null;
   let suggestController = null;
   let detailController = null;
@@ -637,6 +693,7 @@
   let taskSearchController = null;
   let suggestTimer = null;
   let taskSearchTimer = null;
+  let activationSeq = 0;
 
   function persistLayout() {
     saveLayoutPrefs({
@@ -653,6 +710,77 @@
     } catch {
       return '';
     }
+  }
+
+  function clearEditSecret() {
+    try {
+      sessionStorage.removeItem(SECRET_STORAGE_KEY);
+    } catch {
+      // Ignore storage access errors.
+    }
+    if (state.overview) {
+      state.overview.editing = false;
+      state.overview.writable = false;
+      state.overview.task_corrections_available = false;
+      state.overview.verify_available = false;
+      state.overview.repack_available = false;
+      state.overview.optimize_available = false;
+    }
+    updateHostStatusNote(state.overview);
+    globalThis.RichiMapHost?.onAuthLost?.();
+  }
+
+  function isCatalogWritable(ov) {
+    return ov?.writable ?? (Boolean(ov?.editing) && ov?.store_status === 'ready');
+  }
+
+  function canCorrectTasks(ov) {
+    return ov?.task_corrections_available ?? isCatalogWritable(ov);
+  }
+
+  function canVerifyStore(ov) {
+    return ov?.verify_available ?? (Boolean(ov?.editing) && ['ready', 'legacy_schema_6'].includes(ov?.store_status));
+  }
+
+  function canRepackStore(ov) {
+    return ov?.repack_available ?? isCatalogWritable(ov);
+  }
+
+  function canOptimizeStore(ov) {
+    return (
+      ov?.optimize_available ??
+      (Boolean(ov?.editing) && ['ready', 'legacy_schema_6', 'migration_required', 'unavailable'].includes(ov?.store_status))
+    );
+  }
+
+  function updateHostStatusNote(ov) {
+    const note = isCatalogWritable(ov)
+      ? 'Хранилище · изменения сохраняются в workspace'
+      : ov?.editing && ov?.store_status === 'legacy_schema_6'
+        ? 'Хранилище · схема v6 (только чтение до migrate)'
+        : 'Хранилище · только чтение';
+    globalThis.RichiMapHost?.setStatusNote?.(note);
+    const dn = document.getElementById('data-note');
+    if (dn && !mountRoot.hidden) dn.textContent = note;
+  }
+
+  function handleResponseError(res, data) {
+    const code = data?.code || '';
+    if (res.status === 403 && code === 'not_editing') {
+      clearEditSecret();
+      render();
+    } else if (res.status === 409 && code === 'store_changed') {
+      globalThis.RichiMapHost?.onStoreChanged?.();
+    } else if (res.status === 409 && code === 'database_replaced') {
+      state.databaseReplacedMessage =
+        data?.error || 'Файл базы данных на диске был заменён или восстановлен. Перезапустите richi map для этого пространства.';
+      render();
+    }
+    const err = new Error(data?.error || `HTTP ${res.status}`);
+    err.status = res.status;
+    err.code = code;
+    err.details = data || {};
+    return err;
   }
 
   function render() {
@@ -692,15 +820,13 @@
     }
     const url = qs.toString() ? `${path}?${qs.toString()}` : path;
     const secret = readEditSecret();
-    const headers = secret ? { [SECRET_HEADER]: secret } : {};
+    const headers = {};
+    if (secret) headers[SECRET_HEADER] = secret;
+    if (state.expectedStoreKey) headers[STORE_HEADER] = state.expectedStoreKey;
     const res = await fetch(url, { cache: 'no-store', headers, signal });
     const data = await res.json().catch(() => null);
     if (!res.ok) {
-      const err = new Error(data?.error || `HTTP ${res.status}`);
-      err.status = res.status;
-      err.code = data?.code || '';
-      err.details = data || {};
-      throw err;
+      throw handleResponseError(res, data);
     }
     return data;
   }
@@ -709,6 +835,7 @@
     const secret = readEditSecret();
     const headers = { 'Content-Type': 'application/json' };
     if (secret) headers[SECRET_HEADER] = secret;
+    if (state.expectedStoreKey) headers[STORE_HEADER] = state.expectedStoreKey;
     const res = await fetch(path, {
       method: 'POST',
       cache: 'no-store',
@@ -717,11 +844,7 @@
     });
     const data = await res.json().catch(() => null);
     if (!res.ok) {
-      const err = new Error(data?.error || `HTTP ${res.status}`);
-      err.status = res.status;
-      err.code = data?.code || '';
-      err.details = data || {};
-      throw err;
+      throw handleResponseError(res, data);
     }
     return data;
   }
@@ -733,8 +856,11 @@
       project: state.project,
       scope: state.scope,
       task: state.scope === 'task' ? state.task : '',
+      role: state.scope === 'task' ? state.role : '',
+      type: state.typeFilter,
       tag: state.tag,
-      uri: state.selectedVersionUri || '',
+      uri: state.mainTab === 'catalog' ? state.selectedVersionUri || '' : '',
+      file: state.mainTab === 'catalog' && state.selectedVersionUri ? state.selectedFilePath || '' : '',
       before: state.diffBeforeUri,
       after: state.diffAfterUri,
     });
@@ -758,26 +884,43 @@
 
   // --- Data Loaders ---
   async function loadOverview(deep = false) {
+    if (overviewController) overviewController.abort();
+    const ctrl = new AbortController();
+    overviewController = ctrl;
+    const sentSecret = readEditSecret();
     state.overviewLoading = true;
     render();
     try {
-      const data = await apiGet('/api/storage/overview', deep ? { deep: 1 } : {});
+      const data = await apiGet('/api/storage/overview', deep ? { deep: 1 } : {}, ctrl.signal);
+      if (ctrl !== overviewController) return;
+      if (data.store_key) {
+        if (state.expectedStoreKey && state.expectedStoreKey !== data.store_key) {
+          globalThis.RichiMapHost?.onStoreChanged?.();
+          return;
+        }
+        state.expectedStoreKey = data.store_key;
+      }
+      state.databaseReplacedMessage = '';
       if (!deep && state.overview?.storage_stats && !data.storage_stats) {
         data.storage_stats = state.overview.storage_stats;
       }
       state.overview = data;
-      const dn = document.getElementById('data-note');
-      if (dn && !mountRoot.hidden) {
-        dn.textContent = data.editing ? 'Хранилище · изменения сохраняются в workspace' : 'Хранилище · только чтение';
+      if (sentSecret && !data.editing) {
+        clearEditSecret();
+      } else {
+        updateHostStatusNote(data);
       }
       if (!state.project && data.projects?.length === 1) {
         state.project = data.projects[0].id;
       }
     } catch (err) {
+      if (err.name === 'AbortError') return;
       setToast(err.message, true);
     } finally {
-      state.overviewLoading = false;
-      render();
+      if (ctrl === overviewController) {
+        state.overviewLoading = false;
+        render();
+      }
     }
   }
 
@@ -844,6 +987,8 @@
       state.nextCardsAfter = page.next_after || null;
       if (treeRes && Array.isArray(treeRes.cards)) {
         state.treeCards = treeRes.cards;
+        state.treeTruncated = Boolean(treeRes.truncated);
+        state.treeFilesTruncated = Boolean(treeRes.files_truncated);
         seedDefaultExpandedTree(state.treeCards);
       }
       if (countRes && typeof countRes.count === 'number') {
@@ -948,19 +1093,33 @@
     return taskObj?.project_id === proj;
   }
 
-  async function openUriInternal(uri, { pushHistory = true, explicitProject = null, preferredFilePath = null } = {}) {
+  async function openUriInternal(
+    uri,
+    { pushHistory = true, explicitProject = null, preferredFilePath = null, allowCrossProjectFallback = false } = {}
+  ) {
     if (!uri) return;
     if (detailController) detailController.abort();
     if (fileController) fileController.abort();
     if (tasksController) tasksController.abort();
     const ctrl = new AbortController();
     detailController = ctrl;
-    const scopeProj = explicitProject !== null ? explicitProject : state.project;
+    let scopeProj = explicitProject !== null ? explicitProject : state.project;
     state.fileError = '';
     state.fileViewRaw = false;
     render();
     try {
-      const initial = await apiGet('/api/artifacts/show', { uri, project: scopeProj }, ctrl.signal);
+      let initial;
+      try {
+        initial = await apiGet('/api/artifacts/show', { uri, project: scopeProj }, ctrl.signal);
+      } catch (err) {
+        if (allowCrossProjectFallback && scopeProj && err.status === 404) {
+          scopeProj = '';
+          state.project = '';
+          initial = await apiGet('/api/artifacts/show', { uri, project: '' }, ctrl.signal);
+        } else {
+          throw err;
+        }
+      }
       if (ctrl !== detailController) return;
 
       const versionUri = initial.version_uri;
@@ -968,7 +1127,7 @@
       let manifestFiles = initial.files;
 
       if (initial.file) {
-        targetFile = initial.file.path;
+        targetFile = preferredFilePath || initial.file.path;
         const filesRes = await apiGet('/api/artifacts/show', { uri: versionUri, section: 'files', project: scopeProj, limit: 200 }, ctrl.signal);
         if (ctrl !== detailController) return;
         manifestFiles = filesRes.files || [];
@@ -982,6 +1141,7 @@
       ).catch(() => ({ versions: [] }));
       if (ctrl !== detailController) return;
 
+      const prevArtifactId = state.showData?.artifact_id || '';
       state.showData = initial;
       state.selectedVersionUri = versionUri;
       state.fileContent = null;
@@ -1000,8 +1160,17 @@
       state.versionsList = rawVersions;
       if (state.versionsList.length > 0 && !versionsRes.has_more) {
         state.latestVersionUri = state.versionsList[state.versionsList.length - 1].version_uri;
-      } else if (!state.latestVersionUri) {
+      } else if (!state.latestVersionUri || prevArtifactId !== initial.artifact_id) {
         state.latestVersionUri = versionUri;
+      }
+
+      if (state.diffArtifactId && state.diffArtifactId !== initial.artifact_id && !state.diffCustomInput) {
+        state.diffBeforeUri = '';
+        state.diffAfterUri = '';
+        state.diffData = null;
+        state.diffError = '';
+        state.diffFilePreview = null;
+        state.diffArtifactId = '';
       }
 
       const availablePaths = (manifestFiles || []).map((f) => f.path);
@@ -1010,7 +1179,21 @@
       }
       state.selectedFilePath = targetFile;
 
-      const cardProjects = initial.card?.projects || [];
+      // Update truncated tree node in-place if we just fetched its full file manifest
+      const treeCard = state.treeCards.find((c) => c.artifact_id === initial.artifact_id);
+      const treeVer = treeCard?.versions?.find((v) => v.version_uri === versionUri);
+      if (treeVer && treeVer.files_truncated && Array.isArray(manifestFiles) && manifestFiles.length) {
+        treeVer.files = manifestFiles.map((f) => ({
+          path: f.path,
+          size_bytes: f.size_bytes,
+          mime: f.mime,
+          sha256: f.sha256,
+          file_uri: f.uri || buildCanonicalFileUri(versionUri, f.path, null),
+        }));
+        treeVer.files_truncated = false;
+      }
+
+      const cardProjects = initial.card?.projects || [initial.project_id].filter(Boolean);
       const activeProj = scopeProj || cardProjects[0] || '';
       const projTasks = (state.overview?.tasks || []).filter((t) => taskMatchesProject(t, activeProj));
       if (projTasks.length && !projTasks.some((t) => t.id === state.linkTaskInput)) {
@@ -1024,7 +1207,7 @@
         await loadSelectedFileContent(versionUri, targetFile, scopeProj);
       }
       if (state.inspectorSubTab === 'tasks') {
-        await loadVersionTasks(versionUri, activeProj);
+        await loadVersionTasks(versionUri, scopeProj);
       }
     } catch (err) {
       if (err.name === 'AbortError') return;
@@ -1043,13 +1226,14 @@
     state.incomingLinks = [];
     render();
 
-    const encodedSegments = filePath.split('/').map((seg) => encodeURIComponent(seg)).join('/');
-    const fileUri = `${versionUri}/${encodedSegments}`;
+    const manifestFiles = state.showData?.version_uri === versionUri ? state.showData.files : null;
+    const fileUri = buildCanonicalFileUri(versionUri, filePath, manifestFiles);
+    const effProj = scopeProj !== undefined ? scopeProj : state.project;
     try {
       const [contentRes, outRes, inRes] = await Promise.all([
-        apiGet('/api/artifacts/content', { uri: fileUri, project: scopeProj, max_bytes: 65536 }, ctrl.signal),
-        apiGet('/api/artifacts/show', { uri: fileUri, section: 'outgoing', project: scopeProj }, ctrl.signal).catch(() => ({ outgoing: [] })),
-        apiGet('/api/artifacts/show', { uri: fileUri, section: 'incoming', project: scopeProj }, ctrl.signal).catch(() => ({ incoming: [] })),
+        apiGet('/api/artifacts/content', { uri: fileUri, project: effProj, max_bytes: 65536 }, ctrl.signal),
+        apiGet('/api/artifacts/show', { uri: fileUri, section: 'outgoing', project: effProj }, ctrl.signal).catch(() => ({ outgoing: [] })),
+        apiGet('/api/artifacts/show', { uri: fileUri, section: 'incoming', project: effProj }, ctrl.signal).catch(() => ({ incoming: [] })),
       ]);
       if (ctrl !== fileController) return;
       state.fileContent = { ...contentRes, fileUri };
@@ -1066,25 +1250,35 @@
     }
   }
 
-  async function loadVersionTasks(versionUri, projectForHistory) {
+  async function loadVersionTasks(versionUri, projectForHistory = '') {
     if (tasksController) tasksController.abort();
     const ctrl = new AbortController();
     tasksController = ctrl;
-    const cardProjects = state.showData?.card?.projects || [];
-    const effProject = projectForHistory || state.project || cardProjects[0] || '';
+    const cardProjects = state.showData?.card?.projects || [state.showData?.project_id].filter(Boolean);
+    const historyProjects = projectForHistory
+      ? [projectForHistory]
+      : state.project
+        ? [state.project]
+        : cardProjects.length
+          ? cardProjects
+          : [];
     try {
       const tasksRes = await apiGet('/api/artifacts/show', { uri: versionUri, section: 'tasks', project: state.project || '', limit: 200 }, ctrl.signal);
       if (ctrl !== tasksController || state.selectedVersionUri !== versionUri) return;
       state.versionTasks = Array.isArray(tasksRes.tasks) ? tasksRes.tasks : [];
       state.versionGeneration = tasksRes.generation || state.overview?.generation || '';
-      if (effProject) {
-        const histRes = await apiGet(
-          '/api/artifacts/show',
-          { uri: versionUri, section: 'task-history', project: effProject, limit: 200 },
-          ctrl.signal
-        ).catch(() => ({ 'task-history': [] }));
+      if (historyProjects.length) {
+        const histPages = await Promise.all(
+          historyProjects.map((proj) =>
+            apiGet('/api/artifacts/show', { uri: versionUri, section: 'task-history', project: proj, limit: 200 }, ctrl.signal)
+              .then((res) => (Array.isArray(res['task-history']) ? res['task-history'].map((ev) => ({ project_id: proj, ...ev })) : []))
+              .catch(() => [])
+          )
+        );
         if (ctrl !== tasksController || state.selectedVersionUri !== versionUri) return;
-        state.taskHistory = Array.isArray(histRes['task-history']) ? histRes['task-history'] : [];
+        const merged = histPages.flat();
+        merged.sort((a, b) => String(a.at || a.recorded_at || '').localeCompare(String(b.at || b.recorded_at || '')) || (a.revision || 0) - (b.revision || 0));
+        state.taskHistory = merged;
       } else {
         state.taskHistory = [];
       }
@@ -1118,9 +1312,11 @@
       );
       if (ctrl !== diffController) return;
       state.diffData = res;
+      state.diffArtifactId = res.artifact_id || state.showData?.artifact_id || '';
       syncUrlHash(false);
     } catch (err) {
       if (err.name === 'AbortError') return;
+      state.diffData = null;
       state.diffError = err.message;
     } finally {
       if (ctrl === diffController) {
@@ -1134,34 +1330,31 @@
     if (diffPreviewController) diffPreviewController.abort();
     const ctrl = new AbortController();
     diffPreviewController = ctrl;
-    const enc = fileRow.path.split('/').map((s) => encodeURIComponent(s)).join('/');
-    state.diffFilePreview = { path: fileRow.path, loading: true, beforeText: '', afterText: '' };
+    const enc = encodeCanonicalPath(fileRow.path);
+    const beforeBase = state.diffData?.before_uri || state.diffBeforeUri;
+    const afterBase = state.diffData?.after_uri || state.diffAfterUri;
+    state.diffFilePreview = { path: fileRow.path, loading: true, beforeText: '', afterText: '', error: '' };
     render();
     try {
       const [bRes, aRes] = await Promise.all([
         fileRow.change === 'added'
           ? Promise.resolve(null)
-          : apiGet('/api/artifacts/content', { uri: `${state.diffBeforeUri}/${enc}`, project: state.project }, ctrl.signal).catch((e) => {
-              if (e.name === 'AbortError') throw e;
-              return null;
-            }),
+          : apiGet('/api/artifacts/content', { uri: `${beforeBase}/${enc}`, project: state.project }, ctrl.signal),
         fileRow.change === 'removed'
           ? Promise.resolve(null)
-          : apiGet('/api/artifacts/content', { uri: `${state.diffAfterUri}/${enc}`, project: state.project }, ctrl.signal).catch((e) => {
-              if (e.name === 'AbortError') throw e;
-              return null;
-            }),
+          : apiGet('/api/artifacts/content', { uri: `${afterBase}/${enc}`, project: state.project }, ctrl.signal),
       ]);
       if (ctrl !== diffPreviewController) return;
       state.diffFilePreview = {
         path: fileRow.path,
         loading: false,
+        error: '',
         beforeText: bRes ? (bRes.binary ? '[Бинарный файл]' : bRes.text || '') : '— отсутствовал —',
         afterText: aRes ? (aRes.binary ? '[Бинарный файл]' : aRes.text || '') : '— удалён —',
       };
     } catch (err) {
       if (err.name === 'AbortError') return;
-      state.diffFilePreview = { path: fileRow.path, loading: false, error: err.message };
+      state.diffFilePreview = { path: fileRow.path, loading: false, beforeText: '', afterText: '', error: err.message };
     }
     if (ctrl === diffPreviewController) render();
   }
@@ -1362,6 +1555,7 @@
     };
 
     return h('div', {
+      key: 'sash:diff',
       className: 'st-sash',
       role: 'separator',
       tabindex: '0',
@@ -1503,17 +1697,25 @@
 
   // --- Mutations & Actions ---
   async function handleCopyShortOrCanonical(uri) {
-    const editing = Boolean(state.overview?.editing);
-    let toCopy = state.showData?.short_uri || uri;
-    if (editing && uri.startsWith('richi://artifact/')) {
+    const writable = isCatalogWritable(state.overview);
+    let knownShort = null;
+    if (state.showData) {
+      if (uri === state.showData.version_uri && state.showData.short_uri) {
+        knownShort = state.showData.short_uri;
+      } else if (Array.isArray(state.showData.files)) {
+        const hitFile = state.showData.files.find((f) => f && f.uri === uri && f.short_uri);
+        if (hitFile) knownShort = hitFile.short_uri;
+      }
+    }
+    let toCopy = knownShort || uri;
+    if (!knownShort && writable && uri.startsWith('richi://artifact/')) {
       try {
         const res = await apiPost('/api/artifacts/shorten', { uri, project: state.project || null });
         toCopy = res.short_uri || uri;
         if (state.showData && uri === state.showData.version_uri) state.showData.short_uri = toCopy;
         render();
-      } catch (err) {
-        setToast(err.message, true);
-        return;
+      } catch {
+        toCopy = uri;
       }
     }
     try {
@@ -1526,14 +1728,31 @@
 
   async function handleCopyAgentPrompt() {
     if (!state.showData) return;
-    const card = state.showData.card;
-    const ref = state.fileContent?.fileUri || state.showData.short_uri || state.showData.version_uri;
+    const d = state.showData;
+    const card = d.card;
+    const files = d.files || [];
+    const activeFile = files.find((f) => f.path === state.selectedFilePath) || files[0] || null;
+    const hasFile = Boolean(activeFile);
+    const canonicalRef = hasFile
+      ? buildCanonicalFileUri(d.version_uri, activeFile.path, files)
+      : d.version_uri;
+    const isBinary = Boolean(
+      state.fileContent?.binary ||
+        (activeFile?.mime &&
+          !activeFile.mime.startsWith('text/') &&
+          !['application/json', 'application/xml', 'application/javascript', 'image/svg+xml'].includes(activeFile.mime))
+    );
     const prompt = buildAgentArtifactPrompt(
       state.overview?.workspace,
-      card?.title || state.showData.artifact_id,
-      state.showData.version,
-      ref,
-      state.selectedFilePath
+      card?.title || d.artifact_id,
+      d.version,
+      canonicalRef,
+      activeFile?.path || '',
+      {
+        agentWorkspace: state.overview?.agent_workspace || null,
+        isBinary,
+        hasFile,
+      }
     );
     try {
       await navigator.clipboard.writeText(prompt);
@@ -1543,7 +1762,18 @@
     }
   }
 
-  function triggerDownload(uri) {
+  async function triggerDownload(uri) {
+    try {
+      await apiGet('/api/artifacts/download', { uri, project: state.project, check: 1 });
+    } catch (err) {
+      if (err.details?.export_command) {
+        await navigator.clipboard?.writeText(err.details.export_command).catch(() => {});
+        setToast(`${err.message} (команда скопирована в буфер обмена)`, true);
+      } else {
+        setToast(`Не удалось скачать файл: ${err.message}`, true);
+      }
+      return;
+    }
     const qs = new URLSearchParams({ uri });
     if (state.project) qs.set('project', state.project);
     const link = document.createElement('a');
@@ -1560,7 +1790,7 @@
     try {
       await apiPost('/api/artifacts/tag', {
         id: card.artifact_id,
-        project: state.project || card.projects?.[0] || null,
+        project: (state.project && card.projects?.includes(state.project) ? state.project : card.projects?.[0]) || null,
         add: addList,
         remove: removeList,
         expected_updated_at: card.updated_at,
@@ -1573,7 +1803,7 @@
       ]);
       setToast('Теги карточки обновлены');
     } catch (err) {
-      if (err.status === 409) {
+      if (err.code === 'version_conflict') {
         await openUriInternal(state.selectedVersionUri, { pushHistory: false, preferredFilePath: state.selectedFilePath });
         setToast('Карточка обновилась параллельно. Состояние перезагружено — повторите правку.', true);
       } else {
@@ -1585,12 +1815,21 @@
   async function submitTaskLink(e) {
     e.preventDefault();
     if (!state.showData || !state.linkTaskInput) return;
-    const cardProjects = state.showData.card?.projects || [];
-    const targetTaskObj = (state.overview?.tasks || []).find((t) => t.id === state.linkTaskInput);
+    const cardProjects = state.showData.card?.projects || [state.showData.project_id].filter(Boolean);
+    const knownTasks = [...(state.overview?.tasks || []), ...(state.taskSearchResults || [])];
+    const targetTaskObj = knownTasks.find((t) => t.id === state.linkTaskInput);
+    const taskProjs = Array.isArray(targetTaskObj?.projects)
+      ? targetTaskObj.projects
+      : [targetTaskObj?.project_id].filter(Boolean);
+    const common = cardProjects.filter((p) => taskProjs.includes(p));
     const proj =
-      state.project && taskMatchesProject(targetTaskObj, state.project)
-        ? state.project
-        : targetTaskObj?.project_id || state.project || cardProjects[0] || '';
+      (state.project && common.includes(state.project) ? state.project : '') ||
+      (state.showData.project_id && common.includes(state.showData.project_id) ? state.showData.project_id : '') ||
+      common[0] ||
+      (state.project && cardProjects.includes(state.project) ? state.project : '') ||
+      cardProjects[0] ||
+      targetTaskObj?.project_id ||
+      '';
     try {
       await apiPost('/api/artifacts/link', {
         target: state.selectedVersionUri,
@@ -1599,7 +1838,7 @@
         role: 'used',
       });
       await Promise.all([
-        loadVersionTasks(state.selectedVersionUri, proj),
+        loadVersionTasks(state.selectedVersionUri, state.project || ''),
         loadOverview(false),
         loadCatalogList(false, { keepSelection: true }),
       ]);
@@ -1703,12 +1942,13 @@
   // --- UI Components ---
   function renderTopBar() {
     const ov = state.overview;
-    const editing = Boolean(ov?.editing);
+    const writable = isCatalogWritable(ov);
+    const legacyKeyActive = Boolean(ov?.editing) && ov?.store_status === 'legacy_schema_6';
     const stats = ov?.storage_stats;
     const diskBytes = stats?.files?.areas?.artifact_objects?.bytes;
     return h(
       'div',
-      { className: 'st-topbar' },
+      { key: 'topbar', className: 'st-topbar' },
       h(
         'div',
         { className: 'st-subtabs', role: 'tablist', 'aria-label': 'Разделы хранилища' },
@@ -1728,10 +1968,27 @@
               onClick: async () => {
                 state.mainTab = id;
                 if (id === 'admin' && !state.overview?.storage_stats) await loadOverview(true);
-                if (id === 'diff' && !state.diffBeforeUri && state.versionsList.length >= 2) {
-                  state.diffBeforeUri = state.versionsList[state.versionsList.length - 2].version_uri;
-                  state.diffAfterUri = state.versionsList[state.versionsList.length - 1].version_uri;
-                  runDiffComparison();
+                if (id === 'diff') {
+                  const curUris = new Set(state.versionsList.map((v) => v.version_uri));
+                  const belongsToCurrent =
+                    state.diffCustomInput ||
+                    (state.diffBeforeUri && curUris.has(state.diffBeforeUri) && state.diffAfterUri && curUris.has(state.diffAfterUri));
+                  if (!belongsToCurrent) {
+                    state.diffData = null;
+                    state.diffError = '';
+                    state.diffFilePreview = null;
+                    if (state.versionsList.length >= 2) {
+                      state.diffCustomInput = false;
+                      state.diffBeforeUri = state.versionsList[state.versionsList.length - 2].version_uri;
+                      state.diffAfterUri = state.versionsList[state.versionsList.length - 1].version_uri;
+                      state.diffArtifactId = state.showData?.artifact_id || '';
+                      runDiffComparison();
+                    } else {
+                      state.diffBeforeUri = '';
+                      state.diffAfterUri = '';
+                      state.diffArtifactId = '';
+                    }
+                  }
                 }
                 syncUrlHash(true);
                 render();
@@ -1751,10 +2008,14 @@
         h(
           'span',
           {
-            className: 'st-mode-pill' + (editing ? ' is-editing' : ''),
-            title: editing ? 'Открыто через richi map с правом редактирования' : `Режим чтения. Для записи запустите ${ov?.cli_prefix || 'richi'} map`,
+            className: 'st-mode-pill' + (writable ? ' is-editing' : ''),
+            title: writable
+              ? 'Открыто через richi map с правом редактирования'
+              : legacyKeyActive
+                ? `Схема 6 открыта только для чтения. Выполните ${ov?.recovery_command || (ov?.cli_prefix || 'richi') + ' migrate'}`
+                : `Режим чтения. Для записи запустите ${ov?.cli_prefix || 'richi'} map`,
           },
-          editing ? '● Режим редактирования' : 'Только чтение'
+          writable ? '● Режим редактирования' : legacyKeyActive ? 'Схема v6 · чтение' : 'Только чтение'
         )
       )
     );
@@ -1763,7 +2024,13 @@
   function selectTaskFilter(taskObj) {
     state.scope = 'task';
     state.task = taskObj.id;
-    if (taskObj.project_id && !state.project) state.project = taskObj.project_id;
+    if (!state.project) {
+      state.project = Array.isArray(taskObj.projects)
+        ? taskObj.projects.length === 1
+          ? taskObj.projects[0]
+          : ''
+        : taskObj.project_id || '';
+    }
     state.taskDropdownOpen = false;
     state.taskSearchQuery = '';
     state.drawerOpen = false;
@@ -1814,7 +2081,7 @@
 
     return h(
       'div',
-      { className: 'st-scope-col', role: 'region', 'aria-label': 'Фильтры и выбор задачи' },
+      { key: 'scope-sidebar', className: 'st-scope-col', role: 'region', 'aria-label': 'Фильтры и выбор задачи' },
       h(
         'div',
         null,
@@ -2078,6 +2345,7 @@
                     'aria-pressed': String(state.role === rVal),
                     onClick: async () => {
                       state.role = rVal;
+                      syncUrlHash(true);
                       await loadCatalogList(false);
                     },
                   },
@@ -2100,6 +2368,7 @@
             value: state.typeFilter,
             onChange: async (e) => {
               state.typeFilter = e.target.value;
+              syncUrlHash(true);
               await loadCatalogList(false);
             },
           },
@@ -2172,7 +2441,7 @@
     state.suggestions = [];
     state.latestVersionUri = item.latest_version_uri || item.matched_version_uri;
     state.mobileDetailOpen = true;
-    openUriInternal(targetUri, { pushHistory: true, explicitProject: item.project_id || state.project });
+    openUriInternal(targetUri, { pushHistory: true, explicitProject: state.project });
   }
 
   function toggleTreeKey(key) {
@@ -2206,7 +2475,7 @@
   }
 
   // --- Flat-Depth Tree Renderer (Edge-to-Edge Rows + Lineage Fork Thread) ---
-  function appendNestedFileFlatRows(outRows, nodes, versionObj, cardProject, forceExpand, depth, branchMeta) {
+  function appendNestedFileFlatRows(outRows, nodes, versionObj, cardProject, forceExpand, depth, branchMeta, sectionPrefix) {
     for (const node of nodes) {
       const branchCls = branchMeta ? ` in-ver-branch${branchMeta.isForked ? ' is-forked' : ''}` : '';
       const rowStyle = branchMeta
@@ -2215,11 +2484,12 @@
 
       if (node.kind === 'dir') {
         const dirKey = `dir:${versionObj.version_uri}:${node.path}`;
+        const domDirKey = `${sectionPrefix}:${dirKey}`;
         const isOpen = forceExpand || state.expandedTreeNodes.has(dirKey);
         outRows.push(
           h(
             'div',
-            { key: dirKey, className: `st-tree-row${branchCls}`, style: rowStyle, role: 'treeitem', 'aria-expanded': String(isOpen) },
+            { key: domDirKey, className: `st-tree-row${branchCls}`, style: rowStyle, role: 'treeitem', 'aria-expanded': String(isOpen) },
             h(
               'button',
               {
@@ -2239,7 +2509,7 @@
           )
         );
         if (isOpen) {
-          appendNestedFileFlatRows(outRows, node.children, versionObj, cardProject, forceExpand, depth + 1, branchMeta);
+          appendNestedFileFlatRows(outRows, node.children, versionObj, cardProject, forceExpand, depth + 1, branchMeta, sectionPrefix);
         }
         continue;
       }
@@ -2251,7 +2521,7 @@
         h(
           'div',
           {
-            key: `file:${versionObj.version_uri}:${f.path}`,
+            key: `${sectionPrefix}:file:${versionObj.version_uri}:${f.path}`,
             className: `st-tree-row${branchCls}${isSelected ? ' is-selected' : ''}`,
             style: rowStyle,
             role: 'treeitem',
@@ -2268,12 +2538,13 @@
                 if (state.selectedVersionUri === versionObj.version_uri && state.showData) {
                   state.selectedFilePath = f.path;
                   state.fileViewRaw = false;
+                  syncUrlHash(true);
                   render();
-                  await loadSelectedFileContent(versionObj.version_uri, f.path, state.project || cardProject);
+                  await loadSelectedFileContent(versionObj.version_uri, f.path, state.project);
                 } else {
                   await openUriInternal(versionObj.version_uri, {
                     pushHistory: true,
-                    explicitProject: state.project || cardProject,
+                    explicitProject: state.project,
                     preferredFilePath: f.path,
                   });
                 }
@@ -2311,8 +2582,9 @@
     return parts.join(' · ');
   }
 
-  function appendTreeCardFlatRows(outRows, card, queryTokens, baseDepth) {
+  function appendTreeCardFlatRows(outRows, card, queryTokens, baseDepth, sectionPrefix = 'flat') {
     const cardKey = `card:${card.artifact_id}`;
+    const domCardKey = `${sectionPrefix}:${cardKey}`;
     const forceExpand = queryTokens.length > 0;
     const isCardOpen = forceExpand || state.expandedTreeNodes.has(cardKey);
     const versions = card.versions || [];
@@ -2333,7 +2605,7 @@
       h(
         'div',
         {
-          key: cardKey,
+          key: domCardKey,
           className: 'st-tree-row' + (isCardSelected && !multiVer && !state.selectedFilePath ? ' is-selected' : ''),
           style: { '--depth': baseDepth },
           role: 'treeitem',
@@ -2359,10 +2631,11 @@
               state.expandedTreeNodes.add(cardKey);
               state.mobileDetailOpen = true;
               const targetVer =
-                (state.scope === 'task' ? versions.find((v) => v.matched_in_scope) : null) || versions[versions.length - 1];
+                (state.scope === 'task' ? [...versions].reverse().find((v) => v.matched_in_scope) : null) ||
+                versions[versions.length - 1];
               if (targetVer) {
                 state.latestVersionUri = card.latest_version_uri;
-                await openUriInternal(targetVer.version_uri, { pushHistory: true, explicitProject: state.project || cardProj });
+                await openUriInternal(targetVer.version_uri, { pushHistory: true, explicitProject: state.project });
               }
             },
           },
@@ -2393,7 +2666,8 @@
           cardProj,
           forceExpand,
           baseDepth + 1,
-          null
+          null,
+          sectionPrefix
         );
       }
       return;
@@ -2403,18 +2677,20 @@
     versions.forEach((ver, idx) => {
       const isLatest = idx === versions.length - 1;
       const verKey = `ver:${ver.version_uri}`;
+      const domVerKey = `${sectionPrefix}:${verKey}`;
       const verFiles = filterVersionFiles(ver);
       if (queryTokens.length && !verFiles.length && !ver.matched_in_scope) return;
       const isVerOpen = forceExpand || state.expandedTreeNodes.has(verKey);
       const isVerSelected = state.selectedVersionUri === ver.version_uri;
       const hint = versionForkSummary(ver, isLatest);
       const hasBranchUse = !isLatest && ((ver.tasks || []).some((t) => t.role === 'used') || (ver.incoming || []).length > 0);
+      const totalFilesCount = ver.file_count ?? (ver.files || []).length;
 
       outRows.push(
         h(
           'div',
           {
-            key: verKey,
+            key: domVerKey,
             className: `st-tree-row in-ver-branch is-ver-node${card.has_forks ? ' is-forked' : ''}${isVerSelected ? ' is-selected' : ''}`,
             style: { '--depth': baseDepth + 1, '--branch-depth': baseDepth },
             role: 'treeitem',
@@ -2440,7 +2716,7 @@
                 state.expandedTreeNodes.add(verKey);
                 state.mobileDetailOpen = true;
                 state.latestVersionUri = card.latest_version_uri;
-                await openUriInternal(ver.version_uri, { pushHistory: true, explicitProject: state.project || cardProj });
+                await openUriInternal(ver.version_uri, { pushHistory: true, explicitProject: state.project });
               },
             },
             h(
@@ -2457,7 +2733,7 @@
               h('strong', { style: { fontFamily: 'var(--st-mono)', fontSize: '11.5px', flex: '0 0 auto' } }, `v${ver.version}`),
               hint ? h('span', { className: 'st-ver-hint' }, hint) : null
             ),
-            h('span', { className: 'st-file-size' }, `${(ver.files || []).length} ф.`)
+            h('span', { className: 'st-file-size' }, `${totalFilesCount} ф.`)
           )
         )
       );
@@ -2470,8 +2746,26 @@
           cardProj,
           forceExpand,
           baseDepth + 2,
-          branchMeta
+          branchMeta,
+          sectionPrefix
         );
+        if (ver.files_truncated) {
+          outRows.push(
+            h(
+              'div',
+              { key: `${domVerKey}:trunc`, className: 'st-tree-row', style: { '--depth': baseDepth + 2 } },
+              h(
+                'button',
+                {
+                  type: 'button',
+                  className: 'st-tree-main is-leaf',
+                  onClick: () => openUriInternal(ver.version_uri, { pushHistory: true, explicitProject: state.project }),
+                },
+                h('span', { className: 'st-tree-text', style: { color: 'var(--st-warn)' } }, `Показана часть из ${totalFilesCount} файлов — открыть полный список →`)
+              )
+            )
+          );
+        }
       }
     });
   }
@@ -2494,35 +2788,53 @@
     if (!filteredTreeCards.length) {
       return h(
         'div',
-        { className: 'st-empty' },
+        { key: 'tree-empty', className: 'st-empty' },
         h('strong', null, state.query.trim() ? 'В дереве нет совпадений' : 'Хранилище пока пусто'),
         h('p', { style: { fontSize: '12px' } }, state.query.trim() ? 'Проверьте имя файла, карточку или сбросьте фильтр.' : 'Опубликуйте артефакт командой richi artifact put.')
       );
     }
 
+    const truncationFooter =
+      state.treeTruncated || state.treeFilesTruncated
+        ? h(
+            'div',
+            { key: 'tree-trunc-footer', className: 'st-load-more-bar' },
+            h(
+              'span',
+              null,
+              state.treeTruncated
+                ? 'В дереве показаны первые 250 карточек (переключитесь на «☰ Список» для постраничной навигации).'
+                : 'Часть файловых манифестов сокращена в дереве; выберите версию для полного списка.'
+            )
+          )
+        : null;
+
     const useSections = state.treeGroupBy === 'sections' && state.scope === 'all';
     if (!useSections) {
       const flatRows = [];
-      for (const card of filteredTreeCards) appendTreeCardFlatRows(flatRows, card, queryTokens, 0);
-      return h('div', { className: 'st-tree-scroll', role: 'tree', 'aria-label': 'Дерево хранилища' }, flatRows);
+      for (const card of filteredTreeCards) appendTreeCardFlatRows(flatRows, card, queryTokens, 0, 'flat');
+      if (truncationFooter) flatRows.push(truncationFooter);
+      return h('div', { key: 'tree-scroll', className: 'st-tree-scroll', role: 'tree', 'aria-label': 'Дерево хранилища' }, flatRows);
     }
 
     const generalCards = [];
     const taskGroups = new Map();
     for (const card of filteredTreeCards) {
       const producerTasks = new Map();
+      let hasGeneralVersion = false;
       for (const v of card.versions || []) {
-        for (const t of v.tasks || []) {
-          if (t.role === 'produced') producerTasks.set(t.task_id, t.task_title || t.task_id);
+        const verProducers = (v.tasks || []).filter((t) => t.role === 'produced');
+        if (verProducers.length === 0) hasGeneralVersion = true;
+        for (const t of verProducers) {
+          producerTasks.set(t.task_id, t.task_title || t.task_id);
         }
       }
-      if (producerTasks.size === 0) {
+      if (producerTasks.size === 0 || hasGeneralVersion) {
         generalCards.push(card);
-      } else {
-        for (const [tid, tTitle] of producerTasks.entries()) {
-          if (!taskGroups.has(tid)) taskGroups.set(tid, { id: tid, title: tTitle, cards: [] });
-          taskGroups.get(tid).cards.push(card);
-        }
+      }
+      for (const [tid, tTitle] of producerTasks.entries()) {
+        if (!taskGroups.has(tid)) taskGroups.set(tid, { id: tid, title: tTitle, cards: [] });
+        taskGroups.get(tid).cards.push(card);
       }
     }
 
@@ -2556,11 +2868,12 @@
         )
       );
       if (!isCollapsed) {
-        for (const card of sec.cards) appendTreeCardFlatRows(allNodes, card, queryTokens, 0);
+        for (const card of sec.cards) appendTreeCardFlatRows(allNodes, card, queryTokens, 0, sec.key);
       }
     }
+    if (truncationFooter) allNodes.push(truncationFooter);
 
-    return h('div', { className: 'st-tree-scroll', role: 'tree', 'aria-label': 'Иерархическое дерево хранилища' }, allNodes);
+    return h('div', { key: 'tree-scroll', className: 'st-tree-scroll', role: 'tree', 'aria-label': 'Иерархическое дерево хранилища' }, allNodes);
   }
 
   function renderMasterExplorer(filtersHidden, autoCompact) {
@@ -2586,7 +2899,7 @@
 
     return h(
       'section',
-      { className: 'st-list-col', 'aria-label': 'Проводник хранилища' },
+      { key: 'explorer', className: 'st-list-col', 'aria-label': 'Проводник хранилища' },
       h(
         'div',
         { className: 'st-list-head' },
@@ -2718,6 +3031,7 @@
                       className: 'st-facet-chip',
                       onClick: () => {
                         state.typeFilter = '';
+                        syncUrlHash(true);
                         loadCatalogList(false);
                       },
                     },
@@ -2827,12 +3141,12 @@
       ),
 
       state.listError
-        ? h('div', { className: 'st-empty' }, h('strong', null, 'Ошибка загрузки'), h('p', null, state.listError))
+        ? h('div', { key: 'list-error', className: 'st-empty' }, h('strong', null, 'Ошибка загрузки'), h('p', null, state.listError))
         : state.explorerMode === 'tree'
           ? renderStorageTreeView(filteredTreeCards, queryTokens)
           : h(
               'div',
-              { className: 'st-tree-scroll', style: { padding: '0' } },
+              { key: 'list-scroll', className: 'st-tree-scroll', style: { padding: '0' } },
               visibleFlatCards.map((card) => {
                 const isHistorical = card.latest_version_uri && card.matched_version_uri !== card.latest_version_uri;
                 const selected = state.selectedVersionUri === card.matched_version_uri;
@@ -2846,7 +3160,7 @@
                     onClick: async () => {
                       state.latestVersionUri = card.latest_version_uri || card.matched_version_uri;
                       state.mobileDetailOpen = true;
-                      await openUriInternal(card.matched_version_uri, { pushHistory: true, explicitProject: card.project_id || state.project });
+                      await openUriInternal(card.matched_version_uri, { pushHistory: true, explicitProject: state.project });
                     },
                   },
                   h(
@@ -2863,7 +3177,23 @@
                     (card.roles || []).map((r) => h('span', { key: r }, `· ${r === 'produced' ? 'создан' : 'исп.'}`))
                   )
                 );
-              })
+              }),
+              state.hasMoreCards
+                ? h(
+                    'div',
+                    { key: 'load-more', className: 'st-load-more-bar' },
+                    h(
+                      'button',
+                      {
+                        type: 'button',
+                        className: 'small',
+                        disabled: state.cardsLoading,
+                        onClick: () => loadCatalogList(true, { keepSelection: true }),
+                      },
+                      state.cardsLoading ? 'Загружаем…' : 'Загрузить ещё карточки…'
+                    )
+                  )
+                : null
             )
     );
   }
@@ -2886,7 +3216,7 @@
       hitCount,
       vnode: h(
         'div',
-        { className: 'st-code-scroll' },
+        { key: 'viewer-code', className: 'st-code-scroll' },
         h('table', { className: 'st-code-lines' + (state.fileWordWrap ? ' is-wrap' : '') }, h('tbody', null, trs))
       ),
     };
@@ -2916,24 +3246,28 @@
 
     let bodyNode = null;
     let tableHitCount = null;
+    let tableRowsTruncated = false;
     if (state.fileLoading) {
-      bodyNode = h('div', { className: 'st-empty' }, 'Читаем и сверяем SHA-256 файла…');
+      bodyNode = h('div', { key: 'viewer-loading', className: 'st-empty' }, 'Читаем и сверяем SHA-256 файла…');
     } else if (state.fileError) {
-      bodyNode = h('div', { className: 'st-empty', style: { color: 'var(--st-err)' } }, `Ошибка чтения: ${state.fileError}`);
+      bodyNode = h('div', { key: 'viewer-error', className: 'st-empty', style: { color: 'var(--st-err)' } }, `Ошибка чтения: ${state.fileError}`);
     } else if (!fc) {
-      bodyNode = h('div', { className: 'st-empty' }, 'Выберите файл в дереве слева для просмотра');
+      bodyNode = h('div', { key: 'viewer-empty', className: 'st-empty' }, 'Выберите файл в дереве слева для просмотра');
     } else if (fc.binary) {
       bodyNode = h(
         'div',
-        { className: 'st-empty' },
+        { key: 'viewer-binary', className: 'st-empty' },
         h('strong', null, `Бинарный файл (${activeFileObj?.mime || 'octet-stream'})`),
         h('p', { style: { fontSize: '12.5px' } }, `Размер: ${formatBytes(fc.size_bytes)}. Скачайте проверенную копию для локального открытия.`),
         h('button', { type: 'button', className: 'primary', onClick: () => triggerDownload(fc.fileUri) }, 'Скачать проверенный файл')
       );
     } else if (kind === 'markdown' && !state.fileViewRaw) {
-      bodyNode = renderSafeMarkdown(fc.text);
+      const mdNode = renderSafeMarkdown(fc.text);
+      mdNode.key = 'viewer-md';
+      bodyNode = mdNode;
     } else if (kind === 'html' && !state.fileViewRaw) {
       bodyNode = h('iframe', {
+        key: 'viewer-html',
         className: 'st-html-frame',
         sandbox: '',
         referrerpolicy: 'no-referrer',
@@ -2942,6 +3276,7 @@
       });
     } else if (isTableKind) {
       const parsed = parseDelimitedTable(fc.text, kind === 'tsv' ? '\t' : ',');
+      tableRowsTruncated = Boolean(parsed.rowsTruncated);
       const isNumCols = detectNumericColumns(parsed.headers, parsed.rows);
       const q = normFold(state.fileFindQuery.trim());
       const filteredRows = q ? parsed.rows.filter((r) => r.some((cell) => normFold(cell).includes(q))) : parsed.rows;
@@ -2958,7 +3293,7 @@
       );
       bodyNode = h(
         'div',
-        { className: 'st-data-table-wrap' },
+        { key: 'viewer-table', className: 'st-data-table-wrap' },
         renderResizableTable({
           tableKey: dataTableKey,
           className: 'st-data-table',
@@ -2978,11 +3313,11 @@
 
     return h(
       'div',
-      { className: 'st-viewer-card' },
+      { key: 'file-viewer', className: 'st-viewer-card' },
       showDockedStrip
         ? h(
             'div',
-            { className: 'st-bundle-strip', role: 'tablist', 'aria-label': 'Файлы текущей версии' },
+            { key: 'bundle-strip', className: 'st-bundle-strip', role: 'tablist', 'aria-label': 'Файлы текущей версии' },
             files.map((f) =>
               h(
                 'button',
@@ -2995,8 +3330,9 @@
                   onClick: async () => {
                     state.selectedFilePath = f.path;
                     state.fileViewRaw = false;
+                    syncUrlHash(true);
                     render();
-                    await loadSelectedFileContent(d.version_uri, f.path, state.project || d.project_id);
+                    await loadSelectedFileContent(d.version_uri, f.path, state.project);
                   },
                 },
                 `${fileIconGlyph(f.path)} ${f.path}`,
@@ -3007,7 +3343,7 @@
         : null,
       h(
         'div',
-        { className: 'st-viewer-toolbar' },
+        { key: 'viewer-toolbar', className: 'st-viewer-toolbar' },
         h(
           'div',
           { className: 'st-viewer-meta' },
@@ -3021,8 +3357,9 @@
                   onChange: async (e) => {
                     state.selectedFilePath = e.target.value;
                     state.fileViewRaw = false;
+                    syncUrlHash(true);
                     render();
-                    await loadSelectedFileContent(d.version_uri, state.selectedFilePath, state.project || d.project_id);
+                    await loadSelectedFileContent(d.version_uri, state.selectedFilePath, state.project);
                   },
                 },
                 files.map((f) => h('option', { key: f.path, value: f.path }, `${fileIconGlyph(f.path)} ${f.path} (${formatBytes(f.size_bytes)})`))
@@ -3032,6 +3369,7 @@
               : null,
           files.length > 1 ? h('span', null, `${files.findIndex((f) => f.path === state.selectedFilePath) + 1}/${files.length}`) : activeFileObj ? h('span', null, formatBytes(activeFileObj.size_bytes)) : null,
           activeFileObj?.sha256 ? h('span', { title: `SHA-256: ${activeFileObj.sha256}` }, `sha256:${activeFileObj.sha256.slice(0, 10)}…`) : null,
+          tableRowsTruncated ? h('span', { style: { color: 'var(--st-warn)' } }, 'показаны первые 300 строк') : null,
           fc?.truncated ? h('span', { style: { color: 'var(--st-warn)' } }, 'первые 64 КБ') : null
         ),
         fc && !fc.binary
@@ -3175,6 +3513,7 @@
                 type: 'button',
                 className: 'small primary',
                 onClick: () => {
+                  state.diffCustomInput = false;
                   state.diffBeforeUri = versions[versions.length - 2].version_uri;
                   state.diffAfterUri = versions[versions.length - 1].version_uri;
                   state.mainTab = 'diff';
@@ -3233,6 +3572,7 @@
                       className: 'small',
                       onClick: () => {
                         const [first, second] = ver.version < d.version ? [ver.version_uri, d.version_uri] : [d.version_uri, ver.version_uri];
+                        state.diffCustomInput = false;
                         state.diffBeforeUri = first;
                         state.diffAfterUri = second;
                         state.mainTab = 'diff';
@@ -3324,12 +3664,25 @@
     );
   }
 
-  function renderTasksAndTagsTab(d, editing) {
+  function renderTasksAndTagsTab(d, writable, taskCorrections) {
     const card = d.card || {};
     const cardTags = card.tags || [];
     const cardProjects = card.projects || [d.project_id].filter(Boolean);
     const activeProj = state.project || cardProjects[0] || '';
-    const candidateTasks = (state.overview?.tasks || []).filter((t) => taskMatchesProject(t, activeProj));
+    const mergedTaskMap = new Map();
+    for (const t of state.overview?.tasks || []) {
+      if (cardProjects.some((p) => taskMatchesProject(t, p))) mergedTaskMap.set(t.id, t);
+    }
+    for (const t of state.taskSearchResults || []) {
+      if (cardProjects.some((p) => taskMatchesProject(t, p))) mergedTaskMap.set(t.id, t);
+    }
+    const candidateTasks = Array.from(mergedTaskMap.values()).filter((t) => !activeProj || taskMatchesProject(t, activeProj));
+    if (state.linkTaskInput && !candidateTasks.some((t) => t.id === state.linkTaskInput)) {
+      const extra = mergedTaskMap.get(state.linkTaskInput);
+      if (extra) candidateTasks.unshift(extra);
+    } else if (!state.linkTaskInput && candidateTasks.length > 0) {
+      state.linkTaskInput = candidateTasks[0].id;
+    }
     const stateLabels = { active: 'привязана', revoked: 'отозвана', reinstated: 'восстановлена' };
 
     const revokedByKey = new Map();
@@ -3347,7 +3700,7 @@
 
     return h(
       'div',
-      { style: { display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: '12px' } },
+      { key: 'tab-tasks', style: { display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: '12px' } },
       h(
         'section',
         { className: 'st-card', style: { display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: '10px' } },
@@ -3361,7 +3714,7 @@
                   'span',
                   { key: tg, className: 'st-code-pill', style: { display: 'inline-flex', alignItems: 'center', gap: '6px' } },
                   `#${tg}`,
-                  editing
+                  writable
                     ? h('button', { type: 'button', className: 'st-link-reset', title: `Удалить тег #${tg}`, onClick: () => submitTagChange([], [tg]) }, '×')
                     : null
                 )
@@ -3383,14 +3736,14 @@
             type: 'text',
             className: 'st-input',
             style: { flex: '1 1 200px' },
-            placeholder: editing ? 'Новый тег (например, verified)…' : 'Теги редактируются через richi map',
-            disabled: !editing,
+            placeholder: writable ? 'Новый тег (например, verified)…' : 'Теги доступны для записи в схеме v7 через richi map',
+            disabled: !writable,
             value: state.newTagInput,
             onInput: (e) => {
               state.newTagInput = e.target.value;
             },
           }),
-          h('button', { type: 'submit', className: 'small primary', disabled: !editing }, 'Добавить тег')
+          h('button', { type: 'submit', className: 'small primary', disabled: !writable }, 'Добавить тег')
         )
       ),
 
@@ -3398,6 +3751,13 @@
         'section',
         { className: 'st-card', style: { display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: '12px' } },
         h('h3', { style: { fontSize: '14px' } }, `Связи версии v${d.version} с задачами`),
+        !taskCorrections && writable
+          ? h(
+              'div',
+              { className: 'st-banner is-warn' },
+              h('span', null, 'Корректировка связей версий с задачами (link / unlink / reinstate) недоступна: в базе отсутствует таблица ревизий связей.')
+            )
+          : null,
         state.versionTasks.length
           ? h(
               'div',
@@ -3416,7 +3776,7 @@
                     h(
                       'td',
                       { style: { textAlign: 'right' } },
-                      row.role === 'used' && editing
+                      row.role === 'used' && taskCorrections
                         ? h(
                             'button',
                             {
@@ -3451,9 +3811,9 @@
         reinstateCandidates.map((ev) =>
           h(
             'div',
-            { key: `reinstate:${ev.task_id}`, className: 'st-banner is-warn' },
-            h('span', null, `Связь с задачей «${ev.task_title || ev.task_id}» отозвана (rev ${ev.revision}): «${ev.reason}»`),
-            editing
+            { key: `reinstate:${ev.project_id}:${ev.task_id}`, className: 'st-banner is-warn' },
+            h('span', null, `Связь с задачей «${ev.task_title || ev.task_id}» (${ev.project_id}) отозвана (rev ${ev.revision}): «${ev.reason}»`),
+            taskCorrections
               ? h(
                   'button',
                   {
@@ -3481,24 +3841,45 @@
           )
         ),
 
-        candidateTasks.length
+        candidateTasks.length || (state.overview?.task_totals?.total || 0) > 0
           ? h(
               'form',
               { style: { display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }, onSubmit: submitTaskLink },
-              h(
-                'select',
-                {
-                  className: 'st-select',
-                  style: { flex: '1 1 240px' },
-                  disabled: !editing,
-                  value: state.linkTaskInput,
-                  onChange: (e) => {
-                    state.linkTaskInput = e.target.value;
-                  },
-                },
-                candidateTasks.map((t) => h('option', { key: t.id, value: t.id }, `${t.title || t.id} (${t.id})`))
-              ),
-              h('button', { type: 'submit', className: 'small', disabled: !editing }, 'Привязать как использованную (used)')
+              (state.overview?.task_totals?.total || 0) > candidateTasks.length || state.taskSearchQuery
+                ? h('input', {
+                    key: 'st-link-task-filter',
+                    type: 'search',
+                    className: 'st-input',
+                    style: { flex: '1 1 180px' },
+                    placeholder: 'Найти задачу для привязки…',
+                    disabled: !taskCorrections,
+                    value: state.taskSearchQuery,
+                    onInput: async (e) => {
+                      await runTaskSearch(e.target.value);
+                      const firstHit = state.taskSearchResults.find((t) => cardProjects.some((p) => taskMatchesProject(t, p)));
+                      if (firstHit) {
+                        state.linkTaskInput = firstHit.id;
+                        render();
+                      }
+                    },
+                  })
+                : null,
+              candidateTasks.length
+                ? h(
+                    'select',
+                    {
+                      className: 'st-select',
+                      style: { flex: '1 1 240px' },
+                      disabled: !taskCorrections,
+                      value: state.linkTaskInput,
+                      onChange: (e) => {
+                        state.linkTaskInput = e.target.value;
+                      },
+                    },
+                    candidateTasks.map((t) => h('option', { key: t.id, value: t.id }, `${t.title || t.id} (${t.id})`))
+                  )
+                : null,
+              h('button', { type: 'submit', className: 'small', disabled: !taskCorrections || !candidateTasks.length }, 'Привязать как использованную (used)')
             )
           : null,
 
@@ -3516,8 +3897,8 @@
                   const ts = ev.at || ev.recorded_at || '';
                   return h(
                     'div',
-                    { key: `${ev.task_id}:${ev.revision}:${idx}`, className: 'st-code-pill', style: { display: 'flex', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap' } },
-                    h('span', null, `rev ${ev.revision} (${evLabel}) · ${ev.task_title || ev.task_id}${ev.reason ? ' — «' + ev.reason + '»' : ''}`),
+                    { key: `${ev.project_id || ''}:${ev.task_id}:${ev.revision}:${idx}`, className: 'st-code-pill', style: { display: 'flex', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap' } },
+                    h('span', null, `rev ${ev.revision} (${evLabel}) · ${ev.task_title || ev.task_id}${ev.project_id ? ' [' + ev.project_id + ']' : ''}${ev.reason ? ' — «' + ev.reason + '»' : ''}`),
                     ts ? h('span', { style: { color: 'var(--st-muted)' } }, formatDateRu(ts)) : null
                   );
                 })
@@ -3528,44 +3909,63 @@
     );
   }
 
+  function storeStatusHeading(status) {
+    switch (status) {
+      case 'uninitialized':
+        return 'База workspace ещё не инициализирована';
+      case 'restore_required':
+        return 'Файл базы хранилища отсутствует (требуется холодное восстановление)';
+      case 'restore_pending':
+        return 'Не завершено восстановление хранилища (restore pending)';
+      case 'workspace_mismatch':
+        return 'Несовпадение идентификатора или пути хранилища workspace';
+      case 'corrupt_store':
+        return 'Повреждена служебная регистрация хранилища';
+      case 'unsupported_schema':
+        return 'База создана более новой версией Richi';
+      case 'unavailable':
+        return 'Хранилище артефактов недоступно в этом режиме';
+      default:
+        return 'Требуется обновление схемы хранилища';
+    }
+  }
+
   function renderInspector() {
     const ov = state.overview;
     if (ov && !['ready', 'legacy_schema_6'].includes(ov.store_status)) {
-      const canRunCli = !['unavailable', 'unsupported_schema'].includes(ov.store_status);
-      const cmd = buildBundleCommand(ov.cli_prefix || 'richi', ov.store_status === 'uninitialized' ? 'init' : 'migrate');
-      const heading =
-        ov.store_status === 'uninitialized'
-          ? 'База workspace ещё не инициализирована'
-          : ov.store_status === 'unsupported_schema'
-            ? 'База создана более новой версией Richi'
-            : 'Требуется обновление схемы хранилища';
+      const recoveryCmd =
+        ov.recovery_command ||
+        (['uninitialized', 'migration_required'].includes(ov.store_status)
+          ? buildBundleCommand(ov.cli_prefix || 'richi', ov.store_status === 'uninitialized' ? 'init' : 'migrate')
+          : null);
+      const heading = storeStatusHeading(ov.store_status);
       return h(
         'section',
-        { className: 'st-inspector-col' },
+        { key: 'inspector', className: 'st-inspector-col' },
         h(
           'div',
-          { className: 'st-ws-body' },
+          { key: 'ws-body-status', className: 'st-ws-body' },
           h(
             'div',
-            { className: 'st-banner is-warn' },
+            { className: 'st-banner ' + (['corrupt_store', 'workspace_mismatch', 'restore_required'].includes(ov.store_status) ? 'is-error' : 'is-warn') },
             h(
               'div',
               null,
               h('strong', null, heading),
-              h('p', { style: { marginTop: '4px' } }, ov.store_message || 'Выполните команду в терминале.')
+              h('p', { style: { marginTop: '4px' } }, ov.store_message || 'Проверьте состояние базы в терминале.')
             ),
-            canRunCli
+            recoveryCmd
               ? h(
                   'button',
                   {
                     type: 'button',
                     className: 'small primary',
                     onClick: async () => {
-                      await navigator.clipboard?.writeText(cmd).catch(() => {});
-                      setToast(`Команда скопирована: ${cmd}`);
+                      await navigator.clipboard?.writeText(recoveryCmd).catch(() => {});
+                      setToast(`Команда скопирована: ${recoveryCmd}`);
                     },
                   },
-                  `Скопировать: ${cmd}`
+                  `Скопировать: ${recoveryCmd}`
                 )
               : null
           )
@@ -3577,10 +3977,10 @@
     if (!d) {
       return h(
         'section',
-        { className: 'st-inspector-col' },
+        { key: 'inspector', className: 'st-inspector-col' },
         h(
           'div',
-          { className: 'st-empty', style: { margin: 'auto' } },
+          { key: 'inspector-empty', className: 'st-empty', style: { margin: 'auto' } },
           state.treeCollapsed
             ? h('button', { type: 'button', className: 'small', onClick: () => { state.treeCollapsed = false; render(); } }, '☰ Показать проводник')
             : null,
@@ -3590,10 +3990,15 @@
       );
     }
 
-    const editing = Boolean(ov?.editing) && ov?.store_status === 'ready';
+    const writable = isCatalogWritable(ov);
+    const taskCorrections = canCorrectTasks(ov);
     const card = d.card || { title: d.artifact_id, artifact_id: d.artifact_id, tags: [], projects: [d.project_id].filter(Boolean) };
     const isHistorical = state.latestVersionUri && d.version_uri !== state.latestVersionUri;
     const files = d.files || [];
+    const activeManifestFile = files.find((f) => f.path === state.selectedFilePath) || files[0] || null;
+    const activeDownloadUri = activeManifestFile
+      ? buildCanonicalFileUri(d.version_uri, activeManifestFile.path)
+      : state.fileContent?.fileUri || '';
     const treeCard = state.treeCards.find((c) => c.artifact_id === d.artifact_id);
     const allProv = [
       ...state.outgoingLinks.map((l) => ({ dir: 'out', ...l })),
@@ -3603,11 +4008,11 @@
 
     return h(
       'section',
-      { className: 'st-inspector-col', 'aria-label': 'Просмотр файла и связей артефакта' },
+      { key: 'inspector', className: 'st-inspector-col', 'aria-label': 'Просмотр файла и связей артефакта' },
       // Compact 2-line Workspace Header (~68px total)
       h(
         'header',
-        { className: 'st-ws-header' },
+        { key: 'ws-header', className: 'st-ws-header' },
         h(
           'div',
           { className: 'st-ws-toprow' },
@@ -3669,6 +4074,7 @@
                     onClick: () => {
                       const prev = state.versionsList.find((v) => v.version === d.version - 1) || state.versionsList[0];
                       const next = d.version_uri === prev.version_uri ? state.versionsList[state.versionsList.length - 1] : d;
+                      state.diffCustomInput = false;
                       state.diffBeforeUri = prev.version_uri;
                       state.diffAfterUri = next.version_uri;
                       state.mainTab = 'diff';
@@ -3681,8 +4087,8 @@
               : null,
             h('button', { type: 'button', className: 'small', title: 'Скопировать короткую или каноническую ссылку', onClick: () => handleCopyShortOrCanonical(d.version_uri) }, d.short_uri ? d.short_uri : 'URI'),
             h('button', { type: 'button', className: 'small', onClick: handleCopyAgentPrompt }, 'Промпт'),
-            state.fileContent?.fileUri
-              ? h('button', { type: 'button', className: 'small primary', onClick: () => triggerDownload(state.fileContent.fileUri) }, 'Скачать')
+            activeDownloadUri
+              ? h('button', { type: 'button', className: 'small primary', onClick: () => triggerDownload(activeDownloadUri) }, 'Скачать')
               : null,
             files.length > 1
               ? h('button', { type: 'button', className: 'small', title: 'Скачать весь комплект версии в .zip', onClick: () => triggerDownload(d.version_uri) }, 'ZIP')
@@ -3718,11 +4124,11 @@
               )
             )
           ),
-          // Inline provenance pill right on the tab bar when there is 1 link (saves 34px vertical strip!)
           inlineSingleProv
             ? h(
                 'button',
                 {
+                  key: 'inline-prov',
                   type: 'button',
                   className: 'st-prov-chip',
                   style: { marginBottom: '3px', maxWidth: '340px' },
@@ -3736,16 +4142,30 @@
                     : `→ Цитируется в: ${inlineSingleProv.card_title || inlineSingleProv.artifact_id} (v${inlineSingleProv.version})`
               )
             : (card.tags || []).length
-              ? h('div', { className: 'st-pill-row', style: { paddingBottom: '4px' } }, (card.tags || []).slice(0, 4).map((tg) => h('span', { key: tg, className: 'st-code-pill' }, `#${tg}`)))
+              ? h('div', { key: 'inline-tags', className: 'st-pill-row', style: { paddingBottom: '4px' } }, (card.tags || []).slice(0, 4).map((tg) => h('span', { key: tg, className: 'st-code-pill' }, `#${tg}`)))
               : null
         )
       ),
+
+      ov?.store_status === 'legacy_schema_6' || (ov?.editing && ov?.task_corrections_available === false)
+        ? h(
+            'div',
+            { key: 'strip-schema', className: 'st-strip is-warn', role: 'status' },
+            h(
+              'span',
+              null,
+              ov?.store_status === 'legacy_schema_6'
+                ? `База открыта в режиме совместимости со схемой v6 (только чтение). Для правки тегов и ревизий связей выполните: ${ov?.recovery_command || (ov?.cli_prefix || 'richi') + ' migrate'}`
+                : 'Таблица ревизий связей задач недоступна в этой базе: изменение связей с задачами отключено.'
+            )
+          )
+        : null,
 
       // Slim Historical Version Strip
       isHistorical
         ? h(
             'div',
-            { className: 'st-strip is-warn', role: 'status' },
+            { key: 'strip-historical', className: 'st-strip is-warn', role: 'status' },
             h('span', null, `⚠ Открыта историческая версия v${d.version} (в каталоге доступна более новая редакция).`),
             h(
               'div',
@@ -3756,6 +4176,7 @@
                   type: 'button',
                   className: 'small',
                   onClick: () => {
+                    state.diffCustomInput = false;
                     state.diffBeforeUri = d.version_uri;
                     state.diffAfterUri = state.latestVersionUri;
                     state.mainTab = 'diff';
@@ -3782,7 +4203,7 @@
       state.inspectorSubTab === 'files' && allProv.length > 1
         ? h(
             'div',
-            { className: 'st-strip is-prov' },
+            { key: 'strip-prov', className: 'st-strip is-prov' },
             h(
               'div',
               { className: 'st-prov-chips' },
@@ -3818,12 +4239,12 @@
 
       h(
         'div',
-        { className: 'st-ws-body' },
+        { key: 'ws-body', className: 'st-ws-body' },
         state.inspectorSubTab === 'files'
           ? renderFileViewer(d)
           : state.inspectorSubTab === 'forks'
             ? renderForksAndLineageView(d)
-            : renderTasksAndTagsTab(d, editing)
+            : renderTasksAndTagsTab(d, writable, taskCorrections)
       )
     );
   }
@@ -3833,18 +4254,44 @@
       uri: v.version_uri,
       label: `${state.showData?.card?.title || state.showData?.artifact_id || 'Артефакт'} — v${v.version}`,
     }));
+    const useSelects = versionOptions.length >= 2 && !state.diffCustomInput;
     const diff = state.diffData;
 
     return h(
       'div',
-      { className: 'st-diff-wrap' },
+      { key: 'view-diff', className: 'st-diff-wrap' },
       h(
         'div',
         { className: 'st-diff-inner' },
         h(
           'div',
           { className: 'st-card' },
-          h('h2', { style: { fontSize: '17px', marginBottom: '4px' } }, 'Сравнение версий и источников (artifact diff)'),
+          h(
+            'div',
+            { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap', marginBottom: '4px' } },
+            h('h2', { style: { fontSize: '17px' } }, 'Сравнение версий и источников (artifact diff)'),
+            versionOptions.length >= 2
+              ? h(
+                  'button',
+                  {
+                    type: 'button',
+                    className: 'st-link-reset',
+                    onClick: () => {
+                      state.diffCustomInput = !state.diffCustomInput;
+                      if (!state.diffCustomInput) {
+                        const uris = new Set(versionOptions.map((o) => o.uri));
+                        if (!uris.has(state.diffBeforeUri) || !uris.has(state.diffAfterUri)) {
+                          state.diffBeforeUri = versionOptions[versionOptions.length - 2].uri;
+                          state.diffAfterUri = versionOptions[versionOptions.length - 1].uri;
+                        }
+                      }
+                      render();
+                    },
+                  },
+                  state.diffCustomInput ? 'Выбрать версии текущей карточки' : 'Ввести произвольные URI / ra:…'
+                )
+              : null
+          ),
           h('p', { style: { fontSize: '12.5px', color: 'var(--st-muted)', marginBottom: '10px' } }, 'Сравнивает файловый состав и входные зависимости --uses между двумя версиями карточки.'),
           h(
             'form',
@@ -3860,22 +4307,22 @@
               'div',
               null,
               h('label', { className: 'st-field-label' }, 'Базовая версия (до)'),
-              versionOptions.length >= 2
-                ? h('select', { className: 'st-select', value: state.diffBeforeUri, onChange: (e) => { state.diffBeforeUri = e.target.value; } }, versionOptions.map((o) => h('option', { key: o.uri, value: o.uri }, o.label)))
-                : h('input', { type: 'text', className: 'st-input', placeholder: 'richi://artifact/... или ra:...', value: state.diffBeforeUri, onInput: (e) => { state.diffBeforeUri = e.target.value; } })
+              useSelects
+                ? h('select', { key: 'diff-before-sel', className: 'st-select', value: state.diffBeforeUri, onChange: (e) => { state.diffBeforeUri = e.target.value; } }, versionOptions.map((o) => h('option', { key: o.uri, value: o.uri }, o.label)))
+                : h('input', { key: 'diff-before-inp', type: 'text', className: 'st-input', placeholder: 'richi://artifact/... или ra:...', value: state.diffBeforeUri, onInput: (e) => { state.diffBeforeUri = e.target.value; } })
             ),
             h(
               'div',
               null,
               h('label', { className: 'st-field-label' }, 'Целевая версия (после)'),
-              versionOptions.length >= 2
-                ? h('select', { className: 'st-select', value: state.diffAfterUri, onChange: (e) => { state.diffAfterUri = e.target.value; } }, versionOptions.map((o) => h('option', { key: o.uri, value: o.uri }, o.label)))
-                : h('input', { type: 'text', className: 'st-input', placeholder: 'richi://artifact/... или ra:...', value: state.diffAfterUri, onInput: (e) => { state.diffAfterUri = e.target.value; } })
+              useSelects
+                ? h('select', { key: 'diff-after-sel', className: 'st-select', value: state.diffAfterUri, onChange: (e) => { state.diffAfterUri = e.target.value; } }, versionOptions.map((o) => h('option', { key: o.uri, value: o.uri }, o.label)))
+                : h('input', { key: 'diff-after-inp', type: 'text', className: 'st-input', placeholder: 'richi://artifact/... или ra:...', value: state.diffAfterUri, onInput: (e) => { state.diffAfterUri = e.target.value; } })
             ),
             h('button', { type: 'submit', className: 'primary' }, state.diffLoading ? 'Сравниваем…' : 'Сравнить')
           )
         ),
-        state.diffError ? h('div', { className: 'st-banner is-error' }, state.diffError) : null,
+        state.diffError ? h('div', { key: 'diff-error', className: 'st-banner is-error' }, state.diffError) : null,
         diff
           ? [
               (diff.uses || []).length > 0
@@ -3952,17 +4399,19 @@
                 state.diffFilePreview
                   ? h(
                       'div',
-                      { style: { marginTop: '12px' } },
+                      { key: 'diff-file-preview', style: { marginTop: '12px' } },
                       h('div', { className: 'st-field-label' }, `Сравнение текста: ${state.diffFilePreview.path}`),
                       state.diffFilePreview.loading
                         ? h('p', null, 'Читаем обе версии файла…')
-                        : h(
-                            'div',
-                            { className: 'st-diff-split', style: { '--st-diff-left': `${state.diffLeftPct}%` } },
-                            h('pre', null, state.diffFilePreview.beforeText),
-                            renderDiffSash(),
-                            h('pre', null, state.diffFilePreview.afterText)
-                          )
+                        : state.diffFilePreview.error
+                          ? h('div', { className: 'st-banner is-error' }, `Не удалось загрузить предпросмотр файла: ${state.diffFilePreview.error}`)
+                          : h(
+                              'div',
+                              { className: 'st-diff-split', style: { '--st-diff-left': `${state.diffLeftPct}%` } },
+                              h('pre', { key: 'before-pre' }, state.diffFilePreview.beforeText),
+                              renderDiffSash(),
+                              h('pre', { key: 'after-pre' }, state.diffFilePreview.afterText)
+                            )
                     )
                   : null
               ),
@@ -3972,9 +4421,41 @@
     );
   }
 
+  function formatVerifyReportText(rep) {
+    const lines = [];
+    if (rep.error) lines.push(`Ошибка: ${rep.error}`);
+    if (rep.checked !== undefined) {
+      lines.push(
+        `${rep.status === 'ok' && !rep.error ? '✓ ' : ''}Статус: ${rep.status || 'failed'} · Проверено: ${rep.checked}`
+      );
+      lines.push(
+        `Уникальных байт: ${formatBytes(rep.unique_bytes)} · На диске: ${formatBytes(rep.stored_bytes)} (сжато: ${rep.compressed_objects ?? 0})`
+      );
+      lines.push(
+        `Повреждено: ${rep.corrupt || 0} · Отсутствует: ${rep.missing || 0} · Сирот: ${rep.orphan_count || 0}`
+      );
+    }
+    if (Array.isArray(rep.examples) && rep.examples.length) {
+      for (const ex of rep.examples.slice(0, 5)) {
+        lines.push(`• ${ex.kind || 'issue'}: ${ex.sha256 || ex.path || JSON.stringify(ex)}`);
+      }
+    }
+    return lines.join('\n') || 'Неизвестный результат проверки.';
+  }
+
+  function navigateSettingsLink(e, hashTarget) {
+    e.preventDefault();
+    if (location.hash !== hashTarget) {
+      history.pushState({ fromRichiView: true }, '', hashTarget);
+    }
+    globalThis.dispatchEvent?.(new HashChangeEvent('hashchange'));
+  }
+
   function renderAdminPanel() {
     const ov = state.overview;
-    const editing = Boolean(ov?.editing) && ov?.store_status === 'ready';
+    const canVerify = canVerifyStore(ov);
+    const canRepack = canRepackStore(ov);
+    const canOptimize = canOptimizeStore(ov);
     const stats = ov?.storage_stats;
     const logicalBytes = stats?.artifact_objects?.logical_bytes ?? null;
     const uniqueBytes = stats?.artifact_objects?.unique_bytes ?? null;
@@ -4000,7 +4481,7 @@
 
     return h(
       'div',
-      { className: 'st-admin-wrap' },
+      { key: 'view-admin', className: 'st-admin-wrap' },
       h(
         'div',
         { className: 'st-admin-inner' },
@@ -4018,9 +4499,11 @@
             ),
             h('button', { type: 'button', className: 'small', onClick: () => loadOverview(true) }, state.overviewLoading ? 'Обновляем…' : '↻ Обновить замеры')
           ),
-          !editing
+          !ov?.editing
             ? h('div', { className: 'st-banner', style: { marginTop: '12px' } }, h('span', null, `Для запуска проверок, переупаковки и оптимизации откройте карту с ключом правки: ${ov?.cli_prefix || 'richi'} map`))
-            : null,
+            : ov?.recovery_command && ov?.store_status !== 'ready'
+              ? h('div', { className: 'st-banner is-warn', style: { marginTop: '12px' } }, h('span', null, `${ov.store_message || storeStatusHeading(ov.store_status)} Команда: ${ov.recovery_command}`))
+              : null,
           h(
             'div',
             { className: 'st-waterfall' },
@@ -4085,15 +4568,11 @@
                 ? h(
                     'div',
                     { className: 'st-log-box ' + (state.verifyReport.error || state.verifyReport.status !== 'ok' ? 'is-error' : 'is-ok') },
-                    state.verifyReport.error
-                      ? `Ошибка: ${state.verifyReport.error}`
-                      : `✓ Статус: ${state.verifyReport.status} · Проверено: ${state.verifyReport.checked}\n` +
-                        `Уникальных байт: ${formatBytes(state.verifyReport.unique_bytes)} · На диске: ${formatBytes(state.verifyReport.stored_bytes)} (сжато: ${state.verifyReport.compressed_objects})\n` +
-                        `Повреждено: ${state.verifyReport.corrupt || 0} · Отсутствует: ${state.verifyReport.missing || 0} · Сирот: ${state.verifyReport.orphan_count || 0}`
+                    formatVerifyReportText(state.verifyReport)
                   )
                 : h('div', { className: 'st-log-box' }, 'Запустите проверку для полной сверки байтов на диске с каталогом SQLite.')
             ),
-            h('div', { style: { display: 'flex', justifyContent: 'flex-end' } }, h('button', { type: 'button', className: 'primary', disabled: !editing || state.verifyRunning, onClick: runVerifyWorkspace }, state.verifyRunning ? 'Проверяем…' : 'Проверить целостность'))
+            h('div', { style: { display: 'flex', justifyContent: 'flex-end' } }, h('button', { type: 'button', className: 'primary', disabled: !canVerify || state.verifyRunning, onClick: runVerifyWorkspace }, state.verifyRunning ? 'Проверяем…' : 'Проверить целостность'))
           ),
           h(
             'section',
@@ -4119,7 +4598,7 @@
                 ? h('div', { className: 'st-log-box is-ok' }, `Проверено: ${state.repackReport.checked} · Перезаписано: ${state.repackReport.rewritten}\nДо: ${formatBytes(state.repackReport.before_bytes)} → После: ${formatBytes(state.repackReport.after_bytes)}`)
                 : null
             ),
-            h('div', { style: { display: 'flex', justifyContent: 'flex-end' } }, h('button', { type: 'button', disabled: !editing || state.repackRunning, onClick: runRepackWorkspace }, state.repackRunning ? 'Переупаковываем…' : 'Выполнить repack'))
+            h('div', { style: { display: 'flex', justifyContent: 'flex-end' } }, h('button', { type: 'button', disabled: !canRepack || state.repackRunning, onClick: runRepackWorkspace }, state.repackRunning ? 'Переупаковываем…' : 'Выполнить repack'))
           ),
           h(
             'section',
@@ -4141,12 +4620,17 @@
             h(
               'div',
               { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap' } },
-              h('div', { style: { display: 'flex', gap: '10px', fontSize: '12px' } }, h('a', { href: '#settings', style: { color: 'var(--st-accent)' } }, 'Индексы поиска →'), h('a', { href: '#settings/sanitizer', style: { color: 'var(--st-accent)' } }, 'Санитайзер диска →')),
+              h(
+                'div',
+                { style: { display: 'flex', gap: '10px', fontSize: '12px' } },
+                h('a', { href: '#settings', style: { color: 'var(--st-accent)' }, onClick: (e) => navigateSettingsLink(e, '#settings') }, 'Индексы поиска →'),
+                h('a', { href: '#settings/sanitizer', style: { color: 'var(--st-accent)' }, onClick: (e) => navigateSettingsLink(e, '#settings/sanitizer') }, 'Санитайзер диска →')
+              ),
               h(
                 'div',
                 { style: { display: 'flex', gap: '6px' } },
-                h('button', { type: 'button', disabled: !editing || state.optimizeRunning, onClick: () => runOptimizeWorkspace(false) }, 'План'),
-                h('button', { type: 'button', className: 'primary', disabled: !editing || state.optimizeRunning, onClick: () => runOptimizeWorkspace(true) }, 'Применить с бэкапом')
+                h('button', { type: 'button', disabled: !canOptimize || state.optimizeRunning, onClick: () => runOptimizeWorkspace(false) }, 'План'),
+                h('button', { type: 'button', className: 'primary', disabled: !canOptimize || state.optimizeRunning, onClick: () => runOptimizeWorkspace(true) }, 'Применить с бэкапом')
               )
             )
           ),
@@ -4194,6 +4678,7 @@
     return h(
       'div',
       {
+        key: 'reason-dialog',
         role: 'dialog',
         'aria-modal': 'true',
         'aria-labelledby': 'st-reason-title',
@@ -4254,10 +4739,22 @@
       'div',
       { className: 'st-root' },
       renderTopBar(),
+      state.dbReplacedError
+        ? h(
+            'div',
+            { key: 'db-replaced', className: 'st-banner is-error', role: 'alert', style: { margin: '8px 16px 0' } },
+            h(
+              'div',
+              null,
+              h('strong', null, 'Файл базы данных хранилища заменён на диске'),
+              h('p', { style: { marginTop: '2px' } }, `${state.dbReplacedError} Перезапустите процесс richi map в терминале.`)
+            )
+          )
+        : null,
       state.toast
         ? h(
             'div',
-            { className: 'st-toast' + (state.toastError ? ' is-error' : ''), role: 'status', 'aria-live': 'polite' },
+            { key: 'toast', className: 'st-toast' + (state.toastError ? ' is-error' : ''), role: 'status', 'aria-live': 'polite' },
             h('span', null, state.toast),
             h('button', { type: 'button', className: 'small', onClick: () => { state.toast = ''; render(); } }, 'Скрыть')
           )
@@ -4266,6 +4763,7 @@
         ? h(
             'div',
             {
+              key: 'view-catalog',
               className: gridCls,
               style: {
                 '--st-w-scope': `${clamped.scopeWidth}px`,
@@ -4328,53 +4826,117 @@
     if (changed) render();
   });
 
+  function splitCanonicalVersionAndFile(uri) {
+    const raw = String(uri || '').trim();
+    if (!raw.startsWith('richi://artifact/')) return { versionUri: raw, filePath: '' };
+    const rest = raw.slice('richi://artifact/'.length);
+    const parts = rest.split('/');
+    if (parts.length <= 3) return { versionUri: raw, filePath: '' };
+    const versionUri = 'richi://artifact/' + parts.slice(0, 3).join('/');
+    const filePath = parts
+      .slice(3)
+      .map((seg) => {
+        try {
+          return decodeURIComponent(seg);
+        } catch {
+          return seg;
+        }
+      })
+      .join('/');
+    return { versionUri, filePath };
+  }
+
   async function activateFromHash(hashString) {
+    const seq = ++activationSeq;
     const parsed = parseStorageHash(hashString || location.hash) || {
       tab: 'catalog',
       project: '',
       scope: 'all',
       task: '',
+      role: '',
+      type: '',
       tag: '',
       uri: '',
+      file: '',
+      id: '',
       before: '',
       after: '',
     };
-    state.mainTab = parsed.tab;
-    if (parsed.project) state.project = parsed.project;
-    else if (!state.initialized) state.project = '';
-
-    if (parsed.task) {
-      state.scope = 'task';
-      state.task = parsed.task;
-    } else if (parsed.scope) {
-      state.scope = parsed.scope;
-      state.task = '';
-    }
-    if (parsed.tag !== undefined && (parsed.tag || !state.initialized)) state.tag = parsed.tag;
 
     if (!state.initialized) {
       state.initialized = true;
       await loadOverview(parsed.tab === 'admin');
+      if (seq !== activationSeq) return;
     } else if (parsed.tab === 'admin' && !state.overview?.storage_stats) {
       await loadOverview(true);
+      if (seq !== activationSeq) return;
     }
+
+    state.mainTab = parsed.tab;
+    const projects = state.overview?.projects || [];
+    if (parsed.project) {
+      state.project = parsed.project;
+    } else {
+      state.project = projects.length === 1 ? projects[0].id : '';
+    }
+
+    if (parsed.task) {
+      state.scope = 'task';
+      state.task = parsed.task;
+    } else {
+      state.scope = parsed.scope || 'all';
+      state.task = '';
+      if (state.scope === 'general' && !state.project && projects.length) {
+        state.project = projects[0].id;
+      }
+    }
+    state.role = state.scope === 'task' ? parsed.role || '' : '';
+    state.typeFilter = parsed.type || '';
+    state.tag = parsed.tag || '';
+
+    const { versionUri: targetVersionUri, filePath: uriEmbeddedFile } = splitCanonicalVersionAndFile(parsed.uri);
+    const preferredFile = parsed.file || uriEmbeddedFile || '';
 
     const filterKey = JSON.stringify(currentFilterParams());
     if (!state.cardsLoaded || filterKey !== state.lastFilterKey) {
-      await loadCatalogList(false);
+      await loadCatalogList(false, { keepSelection: Boolean(targetVersionUri || parsed.id) });
+      if (seq !== activationSeq) return;
     }
 
-    if (parsed.uri && parsed.uri !== state.selectedVersionUri) {
+    if (targetVersionUri) {
       state.mobileDetailOpen = true;
-      await openUriInternal(parsed.uri, { pushHistory: false, explicitProject: parsed.project || null });
+      if (targetVersionUri === state.selectedVersionUri && state.showData) {
+        if (preferredFile && preferredFile !== state.selectedFilePath) {
+          state.selectedFilePath = preferredFile;
+          state.fileViewRaw = false;
+          render();
+          await loadSelectedFileContent(targetVersionUri, preferredFile, state.project);
+        }
+      } else {
+        await openUriInternal(targetVersionUri, {
+          pushHistory: false,
+          explicitProject: parsed.project || null,
+          preferredFilePath: preferredFile,
+        });
+      }
+      if (seq !== activationSeq) return;
     } else if (parsed.id) {
       try {
-        const res = await apiGet('/api/artifacts/list', { id: parsed.id, project: parsed.project || '', limit: 1 });
+        let res = await apiGet('/api/artifacts/list', { id: parsed.id, project: parsed.project || state.project || '', limit: 1 });
+        if (!res?.rows?.length && !parsed.project && state.project) {
+          res = await apiGet('/api/artifacts/list', { id: parsed.id, project: '', limit: 1 });
+        }
+        if (seq !== activationSeq) return;
         const hit = res?.rows?.[0];
         if (hit?.matched_version_uri) {
           state.latestVersionUri = hit.latest_version_uri || hit.matched_version_uri;
           state.mobileDetailOpen = true;
-          await openUriInternal(hit.matched_version_uri, { pushHistory: false, explicitProject: hit.project_id || null });
+          await openUriInternal(hit.matched_version_uri, {
+            pushHistory: false,
+            explicitProject: parsed.project || null,
+            preferredFilePath: preferredFile,
+          });
+          if (seq !== activationSeq) return;
         }
       } catch {
         // Ignore if card is outside active scope.
@@ -4384,6 +4946,7 @@
       state.diffBeforeUri = parsed.before;
       state.diffAfterUri = parsed.after;
       await runDiffComparison();
+      if (seq !== activationSeq) return;
     }
     render();
   }
@@ -4398,13 +4961,19 @@
     }
   }
 
+  function hasUnsavedDraft() {
+    return Boolean(state.newTagInput.trim() || (state.reasonModal && state.reasonModal.reason.trim()));
+  }
+
   globalThis.RichiStorage = {
     activate: activateFromHash,
     refresh: refreshActive,
+    hasUnsavedDraft,
     openUri(uri, project = '') {
       const hash = buildStorageHash({ tab: 'catalog', project, uri });
       if (location.hash !== hash) history.pushState({ richiStorage: true }, '', hash);
       globalThis.dispatchEvent?.(new HashChangeEvent('hashchange'));
     },
   };
+  globalThis.dispatchEvent?.(new CustomEvent('richi-storage-ready'));
 })();

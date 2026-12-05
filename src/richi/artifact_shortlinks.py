@@ -96,12 +96,70 @@ def shorten(conn, canonical_uri):
     digest = _fingerprint(canonical_uri)
     for length in TOKEN_LENGTHS:
         token = digest[:length]
-        existing = _registered(conn, token)
-        if existing is None:
+        existing_uri = _registered(conn, token)
+        if existing_uri is None:
             conn.execute("INSERT INTO metadata(key,value) VALUES (?,?)", (KEY_PREFIX + token, canonical_uri))
             return PREFIX + token
-        if existing == canonical_uri:
+        if existing_uri == canonical_uri:
             return PREFIX + token
-        if _fingerprint(existing) == digest:
+        if _fingerprint(existing_uri) == digest:
             break
     raise ArtifactError("short_link_conflict", "No unique short link for this artifact URI")
+
+
+def existing(conn, canonical_uri):
+    """Return an existing verified short link for canonical_uri without writing."""
+    if not isinstance(canonical_uri, str) or not canonical_uri.startswith("richi://artifact/"):
+        return None
+    digest = _fingerprint(canonical_uri)
+    for length in TOKEN_LENGTHS:
+        token = digest[:length]
+        stored = _registered(conn, token)
+        if stored is None:
+            return None
+        if stored == canonical_uri:
+            return PREFIX + token
+        if _fingerprint(stored) == digest:
+            break
+    return None
+
+
+def existing_many(conn, canonical_uris):
+    """Resolve existing short links for many canonical URIs in batched SQL queries."""
+    unique = []
+    seen = set()
+    for uri in canonical_uris:
+        if isinstance(uri, str) and uri.startswith("richi://artifact/") and uri not in seen:
+            seen.add(uri)
+            unique.append(uri)
+    if not unique:
+        return {}
+    result = {}
+    first_len = TOKEN_LENGTHS[0]
+    for start in range(0, len(unique), 400):
+        chunk = unique[start:start + 400]
+        by_first_key = {}
+        for uri in chunk:
+            digest = _fingerprint(uri)
+            by_first_key.setdefault(KEY_PREFIX + digest[:first_len], []).append(uri)
+        marks = ",".join("?" for _ in by_first_key)
+        rows = {
+            row[0]: row[1]
+            for row in conn.execute(f"SELECT key, value FROM metadata WHERE key IN ({marks})", tuple(by_first_key))
+        }
+        for key, candidates in by_first_key.items():
+            stored = rows.get(key)
+            if stored is None:
+                continue
+            token = key[len(KEY_PREFIX):]
+            if (not isinstance(stored, str) or not stored.startswith("richi://artifact/")
+                    or not _fingerprint(stored).startswith(token)):
+                raise ArtifactError("integrity_error", "Stored short link does not match its target")
+            for uri in candidates:
+                if stored == uri:
+                    result[uri] = PREFIX + token
+                else:
+                    fallback = existing(conn, uri)
+                    if fallback is not None:
+                        result[uri] = fallback
+    return result

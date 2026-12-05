@@ -10,6 +10,7 @@ import shutil
 import sqlite3
 import subprocess
 import tempfile
+import threading
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -19,7 +20,7 @@ try:
     from cli_environment import cli_environment
 except ModuleNotFoundError:
     from tests.cli_environment import cli_environment
-from richi import artifact_workspace, map_access, memory, serve
+from richi import artifact_objects, artifact_workspace, map_access, memory, serve, serve_artifacts
 from richi_launcher import config as launcher_config, workspaces
 
 
@@ -225,17 +226,31 @@ class StorageMapHTTPTests(unittest.TestCase):
         tmp.write_text(json.dumps(payload), encoding="utf-8")
         return self._cli(settings, kind, "upsert" if kind == "project" else "put", "--json", tmp)
 
-    def request(self, method, path, body=None, *, key="", origin=None, host="127.0.0.1:19877", raw_response=False):
+    def request(
+        self,
+        method,
+        path,
+        body=None,
+        *,
+        key="",
+        origin=None,
+        host="127.0.0.1:19877",
+        raw_response=False,
+        store_key=None,
+        closing=None,
+    ):
         page = object.__new__(self.handler)
         page.command = method
         page.path = path
-        page.server = SimpleNamespace(server_address=("127.0.0.1", 19877))
+        page.server = SimpleNamespace(server_address=("127.0.0.1", 19877), closing=closing)
         page.headers = Message()
         page.headers["Host"] = host
         if origin is not False:
             page.headers["Origin"] = self.origin if origin is None else origin
         if key:
             page.headers[map_access.HEADER] = key
+        if store_key is not None:
+            page.headers[serve_artifacts.STORE_HEADER] = store_key
         raw = b"" if body is None else json.dumps(body).encode("utf-8")
         if method == "POST":
             page.headers["Content-Type"] = "application/json"
@@ -278,6 +293,14 @@ class StorageMapHTTPTests(unittest.TestCase):
         code, ov_ed = self.request("GET", "/api/storage/overview", key=self.secret)
         self.assertEqual(code, 200)
         self.assertTrue(ov_ed["editing"])
+        self.assertFalse(ov_ro["writable"])
+        self.assertTrue(ov_ed["writable"])
+        self.assertTrue(ov_ed["task_corrections_available"])
+        self.assertTrue(ov_ed["verify_available"])
+        self.assertTrue(ov_ed["repack_available"])
+        self.assertTrue(ov_ed["optimize_available"])
+        self.assertEqual(ov_ed["agent_workspace"], "alpha")
+        self.assertTrue(ov_ed["store_key"])
 
         # General scope returns only methodology (no producer task).
         code, gen_list = self.request("GET", "/api/artifacts/list?project=search&general=1")
@@ -315,8 +338,12 @@ class StorageMapHTTPTests(unittest.TestCase):
         code, tree_res = self.request("GET", "/api/storage/tree?project=search")
         self.assertEqual(code, 200)
         bench_card = [c for c in tree_res["cards"] if c["artifact_id"] == "bench"][0]
+        report_card = [c for c in tree_res["cards"] if c["artifact_id"] == "report"][0]
         self.assertTrue(bench_card["has_forks"])
+        self.assertFalse(report_card["has_forks"], "Linear v1->v2 progression without older used/incoming links must not set has_forks")
         self.assertEqual([v["version"] for v in bench_card["versions"]], [1, 2])
+        self.assertEqual(bench_card["versions"][0]["file_count"], 2)
+        self.assertFalse(bench_card["versions"][0]["files_truncated"])
         self.assertEqual(sorted(f["path"] for f in bench_card["versions"][0]["files"]), ["metrics.json", "run.log"])
 
         # Task search endpoint supports query + with_artifacts filter with exact artifact counts.
@@ -354,7 +381,18 @@ class StorageMapHTTPTests(unittest.TestCase):
         changes = {(u["change"], u["version"]) for u in diff["uses"]}
         self.assertEqual(changes, {("removed", 1), ("added", 2)})
 
-        # Single file verified download.
+        # Compress large run.log (1200 B) via repack, then verify preflight (?check=1), single-file, and ZIP streaming.
+        code_rep, rep_res = self.request("POST", "/api/storage/repack", {"raw": False}, key=self.secret)
+        self.assertEqual(code_rep, 200)
+        self.assertGreaterEqual(rep_res["checked"], 1)
+
+        code_chk, preflight = self.request(
+            "GET",
+            f"/api/artifacts/download?uri={self.alpha.bench_v1}&project=search&check=1",
+        )
+        self.assertEqual((code_chk, preflight["status"], preflight["file_count"]), (200, "ok", 2))
+
+        # Single file verified download (both small JSON and bzip2-compressed run.log).
         code, headers, raw_bytes = self.request(
             "GET",
             f"/api/artifacts/download?uri={self.alpha.bench_v1}/metrics.json&project=search",
@@ -362,9 +400,18 @@ class StorageMapHTTPTests(unittest.TestCase):
         )
         self.assertEqual(code, 200)
         self.assertIn("attachment;", headers["Content-Disposition"])
+        self.assertEqual(int(headers["Content-Length"]), len(raw_bytes))
         self.assertEqual(json.loads(raw_bytes.decode("utf-8"))["p95_ms"], 8.4)
 
-        # Multi-file version ZIP download.
+        code_log, _, log_bytes = self.request(
+            "GET",
+            f"/api/artifacts/download?uri={self.alpha.bench_v1}/run.log&project=search",
+            raw_response=True,
+        )
+        self.assertEqual(code_log, 200)
+        self.assertEqual(log_bytes.decode("utf-8"), "warmup=20\n" * 120)
+
+        # Multi-file version ZIP download verifies exact decompressed bytes of compressed run.log too.
         code, headers, zip_bytes = self.request(
             "GET",
             f"/api/artifacts/download?uri={self.alpha.bench_v1}&project=search",
@@ -372,9 +419,50 @@ class StorageMapHTTPTests(unittest.TestCase):
         )
         self.assertEqual(code, 200)
         self.assertEqual(headers["Content-Type"], "application/zip")
+        self.assertEqual(int(headers["Content-Length"]), len(zip_bytes))
         with zipfile.ZipFile(io.BytesIO(zip_bytes)) as zf:
             self.assertEqual(sorted(zf.namelist()), ["metrics.json", "run.log"])
             self.assertEqual(json.loads(zf.read("metrics.json").decode("utf-8"))["p95_ms"], 8.4)
+            self.assertEqual(zf.read("run.log").decode("utf-8"), "warmup=20\n" * 120)
+
+        # Oversize download returns 413 download_too_large with runnable CLI export_command.
+        with patch.object(serve_artifacts, "MAX_DOWNLOAD_BYTES", 500):
+            c413, err413 = self.request("GET", f"/api/artifacts/download?uri={self.alpha.bench_v1}&project=search&check=1")
+            self.assertEqual((c413, err413["code"]), (413, "download_too_large"))
+            export_tokens = shlex.split(err413["export_command"])
+            parsed_exp = self.parser.parse_args(export_tokens[1:])
+            self.assertEqual((parsed_exp.command, parsed_exp.action), ("artifact", "export"))
+
+        # Concurrent download semaphore limit returns 503 busy when both permits are occupied.
+        locks = self.handler.storage_locks
+        self.assertTrue(locks.download_semaphore.acquire(blocking=False))
+        self.assertTrue(locks.download_semaphore.acquire(blocking=False))
+        try:
+            c_busy, err_busy = self.request("GET", f"/api/artifacts/download?uri={self.alpha.bench_v1}&project=search")
+            self.assertEqual((c_busy, err_busy["code"]), (503, "busy"))
+        finally:
+            locks.download_semaphore.release()
+            locks.download_semaphore.release()
+
+        # Missing/corrupt blob on disk is caught cleanly by both ?check=1 and full download as 409 integrity_error.
+        code_show, shown_v1 = self.request("GET", f"/api/artifacts/show?uri={self.alpha.bench_v1}&project=search")
+        self.assertEqual(code_show, 200)
+        run_sha = [f["sha256"] for f in shown_v1["files"] if f["path"] == "run.log"][0]
+        alpha_rec = artifact_workspace.registration(self.alpha.settings)
+        blob_file = artifact_objects.blob_path(artifact_workspace.store_root(alpha_rec), run_sha)
+        moved_blob = self.root / "moved-run.blob"
+        blob_file.rename(moved_blob)
+        try:
+            c_miss_chk, err_miss_chk = self.request(
+                "GET", f"/api/artifacts/download?uri={self.alpha.bench_v1}&project=search&check=1"
+            )
+            self.assertEqual((c_miss_chk, err_miss_chk["code"]), (409, "integrity_error"))
+            c_miss_dl, err_miss_dl = self.request(
+                "GET", f"/api/artifacts/download?uri={self.alpha.bench_v1}&project=search"
+            )
+            self.assertEqual((c_miss_dl, err_miss_dl["code"]), (409, "integrity_error"))
+        finally:
+            moved_blob.rename(blob_file)
 
     def test_mutations_require_edit_key_and_support_tags_shortlinks_unlink_reinstate_and_admin(self):
         # Without edit key, all mutations return 403 not_editing.
@@ -603,6 +691,185 @@ class StorageMapHTTPTests(unittest.TestCase):
             code_ver, busy_ver = self.request("POST", "/api/storage/verify", {}, key=self.secret)
             self.assertEqual((code_ver, busy_ver["code"]), (503, "busy"))
 
+    def test_cross_project_content_download_and_verify_isolation(self):
+        other_md = self.root / "other-only.md"
+        other_md.write_text("Confidential other project payload\n", encoding="utf-8")
+        other_ver = self._cli(
+            self.alpha.settings,
+            "artifact",
+            "put",
+            other_md,
+            "--id",
+            "other-only",
+            "--base",
+            "0",
+            "--type",
+            "note",
+            "--title",
+            "Внутренний документ проекта other",
+            "--project",
+            "other",
+            "--request-id",
+            "req-other-only-1",
+        )
+        other_file_uri = f"{other_ver['version_uri']}/other-only.md"
+
+        # Scoped to project=search, content, download, preflight, and URI-scoped verify MUST return 404 not_found!
+        c_cat, err_cat = self.request("GET", f"/api/artifacts/content?uri={other_file_uri}&project=search")
+        self.assertEqual((c_cat, err_cat["code"]), (404, "not_found"))
+
+        c_chk, err_chk = self.request("GET", f"/api/artifacts/download?uri={other_file_uri}&project=search&check=1")
+        self.assertEqual((c_chk, err_chk["code"]), (404, "not_found"))
+
+        c_dl, err_dl = self.request("GET", f"/api/artifacts/download?uri={other_file_uri}&project=search")
+        self.assertEqual((c_dl, err_dl["code"]), (404, "not_found"))
+
+        c_ver, err_ver = self.request(
+            "POST",
+            "/api/storage/verify",
+            {"uri": other_ver["version_uri"], "project": "search"},
+            key=self.secret,
+        )
+        self.assertEqual((c_ver, err_ver["code"]), (404, "not_found"))
+
+        # Scoped to project=other (or workspace-wide), they succeed cleanly.
+        c_ok_cat, ok_cat = self.request("GET", f"/api/artifacts/content?uri={other_file_uri}&project=other")
+        self.assertEqual((c_ok_cat, ok_cat["text"]), (200, "Confidential other project payload\n"))
+        c_ok_ver, ok_ver = self.request(
+            "POST",
+            "/api/storage/verify",
+            {"uri": other_ver["version_uri"], "project": "other"},
+            key=self.secret,
+        )
+        self.assertEqual((c_ok_ver, ok_ver["status"]), (200, "ok"))
+
+        # Workspace-wide verify (no uri) and repack reject a project parameter with 400 project_mismatch.
+        c_wide_ver, err_wide_ver = self.request("POST", "/api/storage/verify", {"project": "search"}, key=self.secret)
+        self.assertEqual((c_wide_ver, err_wide_ver["code"]), (400, "project_mismatch"))
+        c_rep_proj, err_rep_proj = self.request("POST", "/api/storage/repack", {"project": "search"}, key=self.secret)
+        self.assertEqual((c_rep_proj, err_rep_proj["code"]), (400, "project_mismatch"))
+
+    def test_database_identity_store_header_restore_states_and_cooperative_cancel(self):
+        # 1. X-Richi-Storage-Store mismatch returns 409 store_changed (distinct from database_replaced).
+        c_store, err_store = self.request("GET", "/api/storage/overview", store_key="stale-port-store-key")
+        self.assertEqual((c_store, err_store["code"]), (409, "store_changed"))
+
+        # 2. Cooperative shutdown cancellation aborts verify & repack with 503 unavailable (never misreporting corrupt).
+        closing_ev = threading.Event()
+        closing_ev.set()
+        c_v_cancel, err_v_cancel = self.request("POST", "/api/storage/verify", {}, key=self.secret, closing=closing_ev)
+        self.assertEqual((c_v_cancel, err_v_cancel["code"]), (503, "unavailable"))
+        c_r_cancel, err_r_cancel = self.request("POST", "/api/storage/repack", {"raw": False}, key=self.secret, closing=closing_ev)
+        self.assertEqual((c_r_cancel, err_r_cancel["code"]), (503, "unavailable"))
+
+        # 3. Granular locks: holding maintenance_lock makes verify/repack return 503 busy, while catalog shorten still succeeds.
+        locks = self.handler.storage_locks
+        self.assertTrue(locks.maintenance_lock.acquire(blocking=False))
+        try:
+            c_m_busy, err_m_busy = self.request("POST", "/api/storage/verify", {}, key=self.secret)
+            self.assertEqual((c_m_busy, err_m_busy["code"]), (503, "busy"))
+            c_short_ok, short_ok = self.request(
+                "POST", "/api/artifacts/shorten", {"uri": self.alpha.bench_v1, "project": "search"}, key=self.secret
+            )
+            self.assertEqual(c_short_ok, 200)
+            self.assertTrue(short_ok["short_uri"].startswith("ra:"))
+        finally:
+            locks.maintenance_lock.release()
+
+        # 4. Schema 6 compatibility mode reports accurate capability flags; custom --db sets agent_workspace=None + RICHI_DATA_DIR.
+        with sqlite3.connect(self.beta.database) as conn:
+            conn.execute("PRAGMA user_version = 6")
+        self.handler = serve.handler_for(
+            self.beta.database,
+            config_file=self.beta.config_file,
+            workspace="beta",
+            store=["--db", str(self.beta.database)],
+            settings=self.beta.settings,
+        )
+        s6_secret = map_access.redeem(self.beta.database, map_access.issue_ticket(self.beta.database))
+        c_s6, ov_s6 = self.request("GET", "/api/storage/overview", key=s6_secret)
+        self.assertEqual((c_s6, ov_s6["store_status"]), (200, "legacy_schema_6"))
+        self.assertFalse(ov_s6["writable"])
+        self.assertFalse(ov_s6["task_corrections_available"])
+        self.assertFalse(ov_s6["repack_available"])
+        self.assertTrue(ov_s6["verify_available"])
+        self.assertTrue(ov_s6["optimize_available"])
+        self.assertEqual(ov_s6["agent_workspace"], "beta")
+        self.assertIn("RICHI_DATA_DIR=", ov_s6["cli_prefix"])
+
+        custom_db = self.root / "custom-outside.sqlite3"
+        shutil.copy2(self.beta.database, custom_db)
+        custom_settings = SimpleNamespace(
+            database=custom_db,
+            workspace="beta",
+            config_file=self.beta.config_file,
+            data_dir=self.beta.settings.data_dir,
+        )
+        self.handler = serve.handler_for(
+            custom_db,
+            config_file=self.beta.config_file,
+            workspace="beta",
+            store=["--db", str(custom_db)],
+            settings=custom_settings,
+        )
+        c_cust, ov_cust = self.request("GET", "/api/storage/overview")
+        self.assertEqual(c_cust, 200)
+        self.assertIsNone(ov_cust["agent_workspace"], "Custom --db outside workspace must not emit --workspace in agent prompt")
+        self.assertIn("RICHI_DATA_DIR=", ov_cust["cli_prefix"])
+
+        # 5. Replacing database inode on disk returns 409 database_replaced across overview, tree, and optimize.
+        custom_secret = map_access.redeem(custom_db, map_access.issue_ticket(custom_db))
+        replacement = self.root / "replacement.sqlite3"
+        shutil.copy2(self.alpha.database, replacement)
+        os.replace(replacement, custom_db)
+        for method, ep, payload in (
+            ("GET", "/api/storage/overview", None),
+            ("GET", "/api/storage/tree", None),
+            ("POST", "/api/storage/optimize", {"apply": False}),
+        ):
+            c_rep, err_rep = self.request(method, ep, payload, key=custom_secret)
+            self.assertEqual((c_rep, err_rep["code"]), (409, "database_replaced"), ep)
+
+        # 6. Handler started before DB creation latches once after `richi init`, then rejects subsequent replacement.
+        workspaces.create_workspace("freshlatch")
+        fresh_settings = launcher_config.resolve_settings(workspace="freshlatch")
+        self.assertFalse(fresh_settings.database.exists())
+        self.handler = serve.handler_for(
+            fresh_settings.database,
+            config_file=fresh_settings.config_file,
+            workspace="freshlatch",
+            store=["--workspace", "freshlatch"],
+            settings=fresh_settings,
+        )
+        c_pre, ov_pre = self.request("GET", "/api/storage/overview")
+        self.assertEqual((c_pre, ov_pre["store_status"]), (200, "uninitialized"))
+        self._cli(fresh_settings, "init")
+        c_post, ov_post = self.request("GET", "/api/storage/overview")
+        self.assertEqual((c_post, ov_post["store_status"]), (200, "ready"))
+
+        # Pending restore journal reports restore_pending with --resume-pending command.
+        pending_file = artifact_workspace.journal_path(fresh_settings)
+        pending_file.write_text(json.dumps({"phase": "pending", "attempt_uuid": "att-777"}), encoding="utf-8")
+        try:
+            c_pend, ov_pend = self.request("GET", "/api/storage/overview")
+            self.assertEqual((c_pend, ov_pend["store_status"]), (200, "restore_pending"))
+            self.assertIn("--resume-pending att-777", ov_pend["recovery_command"])
+        finally:
+            pending_file.unlink(missing_ok=True)
+
+        # Deleting the DB file of a registered active workspace store diagnoses restore_required (not uninitialized) on a fresh handler.
+        fresh_settings.database.unlink()
+        self.handler = serve.handler_for(
+            fresh_settings.database,
+            config_file=fresh_settings.config_file,
+            workspace="freshlatch",
+            store=["--workspace", "freshlatch"],
+            settings=fresh_settings,
+        )
+        c_miss, ov_miss = self.request("GET", "/api/storage/overview")
+        self.assertEqual((c_miss, ov_miss["store_status"]), (200, "restore_required"))
+        self.assertIn("artifact restore", ov_miss["recovery_command"])
+
 
 @unittest.skipUnless(shutil.which("node"), "Node.js is required for JS logic tests")
 class StoragePanelLogicTests(unittest.TestCase):
@@ -628,20 +895,66 @@ class StoragePanelLogicTests(unittest.TestCase):
             assert.equal(route.project, 'richi');
             assert.equal(route.before, 'ra:1');
             assert.equal(route.after, 'ra:2');
-            const built = buildStorageHash({ tab: 'admin', project: 'richi' });
+            const built = buildStorageHash({ tab: 'admin', project: 'richi', role: 'used', type: 'report', file: 'a/b.csv' });
             assert.equal(built, '#storage?tab=admin&project=richi');
+            const builtCat = buildStorageHash({ tab: 'catalog', project: 'richi', task: 'task:1', role: 'used', type: 'report', file: 'dir/a (1).csv' });
+            const parsedCat = parseStorageHash(builtCat);
+            assert.equal(parsedCat.role, 'used');
+            assert.equal(parsedCat.type, 'report');
+            assert.equal(parsedCat.file, 'dir/a (1).csv');
+
+            // RFC 3986 path encoding must escape ! ' ( ) * so special filenames work in canonical URIs
+            const encSpecial = encodeCanonicalPath("dir/report (final) 'v1'!*.md");
+            assert.equal(encSpecial, 'dir/report%20%28final%29%20%27v1%27%21%2A.md');
+            assert.equal(
+              buildCanonicalFileUri('richi://artifact/u1/artifact:c1/v1', "dir/report (final) 'v1'!*.md"),
+              'richi://artifact/u1/artifact:c1/v1/dir/report%20%28final%29%20%27v1%27%21%2A.md'
+            );
+
+            // CSV parser handles mid-cell quotes cleanly and flags >300 data rows as rowsTruncated
+            const midQuoteCsv = parseDelimitedTable('label,val\nfoo "bar" baz,10\n"quoted, ""ok"" end",20\n', ',');
+            assert.deepEqual(midQuoteCsv.rows, [['foo "bar" baz', '10'], ['quoted, "ok" end', '20']]);
+            assert.equal(midQuoteCsv.rowsTruncated, false);
+            const bigCsvLines = ['c1,c2'];
+            for (let i = 0; i < 305; i++) bigCsvLines.push(`r${i},${i}`);
+            const bigCsv = parseDelimitedTable(bigCsvLines.join('\n'), ',');
+            assert.equal(bigCsv.rows.length, 300);
+            assert.equal(bigCsv.rowsTruncated, true);
+
             assert.equal(detectFileKind('report.html', false), 'html');
             assert.equal(detectFileKind('report.html', true), 'binary');
             console.log(JSON.stringify({
-              backup: buildBundleCommand("richi --config '/tmp/my space/cfg.json' --db '/tmp/my space/db.sqlite'", 'backup'),
+              backup: buildBundleCommand("env 'RICHI_DATA_DIR=/tmp/my space' richi --config '/tmp/my space/cfg.json' --db '/tmp/my space/db.sqlite'", 'backup'),
               restore: buildBundleCommand('richi --workspace richi', 'restore'),
               exportCmd: buildBundleCommand('richi --workspace richi', 'export', 'ra:16PpOhEDADu0S3zb'),
               migrate: buildBundleCommand('richi --workspace richi', 'migrate'),
+              promptTextWs: buildAgentArtifactPrompt("team's ws", 'Замеры', 2, 'ra:16PpOhEDADu0S3zb', 'm.json', {
+                agentWorkspace: "team's ws",
+                isBinary: false,
+                hasFile: true,
+              }),
+              promptCustomDb: buildAgentArtifactPrompt('alpha', 'Замеры', 2, 'richi://artifact/u/artifact:b/v/m.json', 'm.json', {
+                agentWorkspace: null,
+                isBinary: false,
+                hasFile: true,
+              }),
+              promptBinary: buildAgentArtifactPrompt('richi', 'Дамп', 1, 'richi://artifact/u/artifact:b/v/dump.bin', 'dump.bin', {
+                agentWorkspace: 'richi',
+                isBinary: true,
+                hasFile: true,
+              }),
+              promptNoFiles: buildAgentArtifactPrompt('richi', 'Пустой', 1, 'richi://artifact/u/artifact:b/v', '', {
+                agentWorkspace: 'richi',
+                isBinary: false,
+                hasFile: false,
+              }),
             }));
             """
         )
         parser = memory.parser()
-        parsed_backup = parser.parse_args(shlex.split(commands["backup"])[1:])
+        backup_tokens = shlex.split(commands["backup"])
+        self.assertEqual(backup_tokens[:2], ["env", "RICHI_DATA_DIR=/tmp/my space"])
+        parsed_backup = parser.parse_args(backup_tokens[3:])
         self.assertEqual((parsed_backup.command, parsed_backup.action, parsed_backup.config),
                          ("artifact", "backup", "/tmp/my space/cfg.json"))
         parsed_restore = parser.parse_args(shlex.split(commands["restore"])[1:])
@@ -651,6 +964,22 @@ class StoragePanelLogicTests(unittest.TestCase):
                          ("artifact", "export", "ra:16PpOhEDADu0S3zb"))
         parsed_migrate = parser.parse_args(shlex.split(commands["migrate"])[1:])
         self.assertEqual(parsed_migrate.command, "migrate")
+
+        # Validate agent prompt commands never leak --db/--config and pick cat vs export vs show accurately.
+        for key_name, expected_action in (
+            ("promptTextWs", "cat"),
+            ("promptCustomDb", "cat"),
+            ("promptBinary", "export"),
+            ("promptNoFiles", "show"),
+        ):
+            prompt_text = commands[key_name]
+            self.assertNotIn("--db", prompt_text)
+            self.assertNotIn("--config", prompt_text)
+            cmd_line = prompt_text.split("командой: ", 1)[1].strip()
+            parsed_p = parser.parse_args(shlex.split(cmd_line)[1:])
+            self.assertEqual((parsed_p.command, parsed_p.action), ("artifact", expected_action))
+        self.assertIn("--workspace 'team'\"'\"'s ws'", commands["promptTextWs"])
+        self.assertNotIn("--workspace", commands["promptCustomDb"])
 
     def test_map_html_wires_storage_tab_and_sandboxed_html_preview(self):
         html = MAP_HTML.read_text(encoding="utf-8")
@@ -711,7 +1040,17 @@ class StoragePanelLogicTests(unittest.TestCase):
               }
               setAttribute(k, v) { this.attrs[k] = String(v); }
               removeAttribute(k) { delete this.attrs[k]; if (k === 'style') this.style = { props: {}, setProperty(p, v) { this.props[p] = v; } }; }
-              addEventListener(evt, fn) { this.listeners[evt] = fn; }
+              addEventListener(evt, fn) {
+                if (!this.listeners[evt]) this.listeners[evt] = [];
+                this.listeners[evt].push(fn);
+              }
+              removeEventListener(evt, fn) {
+                if (!this.listeners[evt]) return;
+                this.listeners[evt] = this.listeners[evt].filter((f) => f !== fn);
+              }
+              dispatch(evt, evObj = {}) {
+                for (const fn of [...(this.listeners[evt] || [])]) fn(evObj);
+              }
             }
             globalThis.document = {
               createElement: (tag) => new FakeNode(tag),
@@ -738,8 +1077,27 @@ class StoragePanelLogicTests(unittest.TestCase):
             assert.equal(vtree.el.childNodes[1].childNodes[0], reportEl, 'Keyed report row reused');
             assert.equal(vtree.el.childNodes[1].childNodes[2], benchEl, 'Keyed bench row moved without recreation');
 
-            benchEl.listeners.click({});
+            let clickCount = 0;
+            benchEl.dispatch('click', {});
             assert.equal(clicked, 'bench');
+            assert.equal(benchEl.listeners.click.length, 1, 'Must register exactly 1 click listener');
+
+            // Re-patching event handlers multiple times must NOT accumulate duplicate listeners on the DOM element
+            const btnHost = new FakeNode('div');
+            let btnTree = null;
+            for (let i = 0; i < 5; i++) {
+              btnTree = patchNode(btnHost, btnTree, h('button', { key: 'b', onClick: () => { clickCount += 1; } }, `Run ${i}`));
+            }
+            assert.equal(btnTree.el.listeners.click.length, 1, 'Wrapper listener must be attached only once across re-renders');
+            btnTree.el.dispatch('click', {});
+            assert.equal(clickCount, 1, 'Single click after 5 re-renders must invoke handler once, not 5 times');
+            btnTree = patchNode(btnHost, btnTree, h('button', { key: 'b', onClick: null }, 'Disabled'));
+            btnTree.el.dispatch('click', {});
+            assert.equal(clickCount, 1, 'Cleared handler must not fire');
+            btnTree = patchNode(btnHost, btnTree, h('button', { key: 'b', onClick: () => { clickCount += 10; } }, 'Re-enabled'));
+            assert.equal(btnTree.el.listeners.click.length, 1, 'Re-attaching handler after null must NOT add a 2nd wrapper listener');
+            btnTree.el.dispatch('click', {});
+            assert.equal(clickCount, 11);
 
             // Select element value must apply AFTER option children exist so empty '' value selects 'Любой тип' instead of blank
             class FakeSelect extends FakeNode {
@@ -869,8 +1227,17 @@ class StoragePanelLogicTests(unittest.TestCase):
           }
           setAttribute(k, v) { this.attrs[k] = String(v); }
           removeAttribute(k) { delete this.attrs[k]; }
-          addEventListener(e, fn) { this.listeners[e] = fn; }
-          removeEventListener(e) { delete this.listeners[e]; }
+          addEventListener(e, fn) {
+            if (!this.listeners[e]) this.listeners[e] = [];
+            this.listeners[e].push(fn);
+          }
+          removeEventListener(e, fn) {
+            if (!this.listeners[e]) return;
+            this.listeners[e] = this.listeners[e].filter((f) => f !== fn);
+          }
+          async dispatchAsync(e, evObj = {}) {
+            for (const fn of [...(this.listeners[e] || [])]) await fn(evObj);
+          }
           querySelector() { return null; }
           querySelectorAll() { return []; }
           closest() { return null; }
@@ -887,21 +1254,65 @@ class StoragePanelLogicTests(unittest.TestCase):
         };
         globalThis.location = { hash: '#storage' };
         globalThis.history = { state: null, pushState: (_s, _t, h) => { location.hash = h; }, replaceState: (_s, _t, h) => { location.hash = h; } };
+        let secretTok = 'secret-tok';
         globalThis.localStorage = { getItem: () => null, setItem: () => {} };
-        globalThis.sessionStorage = { getItem: () => 'secret-tok' };
+        globalThis.sessionStorage = {
+          getItem: () => secretTok,
+          removeItem: () => { secretTok = null; },
+        };
 
-        const v1 = 'richi://artifact/store1/bench/uid1';
-        const v2 = 'richi://artifact/store1/bench/uid2';
-        globalThis.fetch = async (url) => {
+        const v1 = 'richi://artifact/store1/artifact:bench/uid1';
+        const v2 = 'richi://artifact/store1/artifact:bench/uid2';
+        const recordedPosts = [];
+        let rejectEditNext = false;
+        let delayV1Resolve = null;
+
+        globalThis.fetch = async (url, init = {}) => {
+          const method = init.method || 'GET';
+          const hdrs = init.headers || {};
           const u = new URL(url, 'http://127.0.0.1');
           const p = u.pathname;
           const s = u.searchParams;
+          if (method === 'POST') {
+            const parsedBody = init.body ? JSON.parse(init.body) : {};
+            recordedPosts.push({ path: p, headers: hdrs, body: parsedBody });
+            if (rejectEditNext) {
+              rejectEditNext = false;
+              return { ok: false, status: 403, json: async () => ({ code: 'not_editing', error: 'Key expired' }) };
+            }
+            if (p === '/api/artifacts/tag') return { ok: true, status: 200, json: async () => ({ status: 'ok', tags: ['p95', ...(parsedBody.add || [])] }) };
+            if (p === '/api/artifacts/link') return { ok: true, status: 200, json: async () => ({ status: 'ok', revision: 1 }) };
+            if (p === '/api/artifacts/reinstate') return { ok: true, status: 200, json: async () => ({ status: 'ok', revision: 2, state: 'reinstated' }) };
+            if (p === '/api/storage/verify') {
+              return {
+                ok: false,
+                status: 409,
+                json: async () => ({
+                  code: 'integrity_error',
+                  error: 'Corrupt object detected',
+                  status: 'failed',
+                  checked: 7,
+                  corrupt: 1,
+                  missing: 0,
+                  orphan_count: 2,
+                  unique_bytes: 2048,
+                  stored_bytes: 1500,
+                  compressed_objects: 1,
+                  examples: [{ kind: 'corrupt', sha256: 'deadbeef1234' }],
+                }),
+              };
+            }
+          }
           let body = { status: 'ok' };
           if (p === '/api/storage/overview') {
             body = {
-              status: 'ok', editing: true, workspace: 'alpha', cli_prefix: 'richi --workspace alpha',
+              status: 'ok', editing: Boolean(secretTok), writable: Boolean(secretTok),
+              task_corrections_available: Boolean(secretTok), verify_available: Boolean(secretTok),
+              repack_available: Boolean(secretTok), optimize_available: Boolean(secretTok),
+              store_key: 'store-key-alpha',
+              workspace: 'alpha', agent_workspace: 'alpha', cli_prefix: 'richi --workspace alpha',
               store_status: 'ready', schema_version: 7, generation: 'gen-1',
-              projects: [{ id: 'search', name: 'Search' }],
+              projects: [{ id: 'search', name: 'Search' }, { id: 'other', name: 'Other' }],
               tasks: [{ id: 'task:regression', title: 'Check regression', project_id: 'search', projects: ['search'], artifact_count: 1 }],
               recent_tasks: [{ id: 'task:regression', title: 'Check regression', project_id: 'search', projects: ['search'], artifact_count: 1 }],
               task_totals: { total: 1, with_artifacts: 1 },
@@ -916,21 +1327,59 @@ class StoragePanelLogicTests(unittest.TestCase):
           } else if (p === '/api/artifacts/list') {
             body = s.get('count')
               ? { status: 'ok', count: 1 }
-              : { status: 'ok', rows: [{ artifact_id: 'bench', title: 'Замеры', version: 2, project_id: 'search', matched_version_uri: v2, latest_version_uri: v2 }], has_more: false };
+              : { status: 'ok', rows: [{ artifact_id: 'bench', title: 'Замеры', version: 2, project_id: 'search', matched_version_uri: v2, latest_version_uri: v2 }], has_more: true, next_cursor: 'cur-2' };
           } else if (p === '/api/storage/tree') {
-            body = { status: 'ok', cards: [{ artifact_id: 'bench', title: 'Замеры', latest_version: 2, latest_version_uri: v2, has_forks: true, versions: [{ version: 1, version_uri: v1, files: [{ path: 'metrics.json', size_bytes: 120 }] }, { version: 2, version_uri: v2, files: [{ path: 'metrics.json', size_bytes: 184 }] }] }] };
+            // Card has v1 without producer (general) and v2 produced by task:regression -> appears in BOTH sections without key collision!
+            body = {
+              status: 'ok',
+              cards: [{
+                artifact_id: 'bench', title: 'Замеры', projects: ['search'], latest_version: 2, latest_version_uri: v2, has_forks: true,
+                versions: [
+                  { version: 1, version_uri: v1, file_count: 1, files: [{ path: 'metrics.json', size_bytes: 120 }], tasks: [{ task_id: 'task:regression', project_id: 'search', role: 'used' }] },
+                  { version: 2, version_uri: v2, file_count: 2, files: [{ path: 'metrics.json', size_bytes: 184 }, { path: 'report.html', size_bytes: 310 }], tasks: [{ task_id: 'task:regression', project_id: 'search', role: 'produced' }] },
+                ],
+              }],
+            };
           } else if (p === '/api/artifacts/show') {
+            const reqUri = s.get('uri');
+            if (reqUri === v1 && delayV1Resolve) {
+              await new Promise((resolve, reject) => {
+                init.signal?.addEventListener('abort', () => {
+                  const ab = new Error('Aborted');
+                  ab.name = 'AbortError';
+                  reject(ab);
+                });
+                delayV1Resolve = resolve;
+              });
+            }
             const sec = s.get('section');
-            if (!sec) body = { status: 'ok', artifact_id: 'bench', version: 2, version_uri: v2, entry_path: 'metrics.json', card: { artifact_id: 'bench', title: 'Замеры', projects: ['search'], tags: ['p95'], updated_at: '2026-12-05T06:00:00Z' }, files: [{ path: 'metrics.json', size_bytes: 184, mime: 'application/json', uri: v2 + '/metrics.json' }] };
-            else if (sec === 'versions') body = { status: 'ok', versions: [{ version: 1, version_uri: v1 }, { version: 2, version_uri: v2 }], has_more: false };
+            const isV1 = reqUri === v1;
+            if (!sec) {
+              body = {
+                status: 'ok', artifact_id: 'bench', project_id: 'search', version: isV1 ? 1 : 2, version_uri: isV1 ? v1 : v2, entry_path: 'metrics.json',
+                card: { artifact_id: 'bench', title: 'Замеры', projects: ['search'], tags: ['p95'], updated_at: '2026-12-05T06:00:00Z' },
+                files: isV1
+                  ? [{ path: 'metrics.json', size_bytes: 120, mime: 'application/json', uri: v1 + '/metrics.json' }]
+                  : [
+                      { path: 'metrics.json', size_bytes: 184, mime: 'application/json', uri: v2 + '/metrics.json' },
+                      { path: 'report.html', size_bytes: 310, mime: 'text/html', uri: v2 + '/report.html' },
+                    ],
+              };
+            } else if (sec === 'versions') body = { status: 'ok', versions: [{ version: 1, version_uri: v1 }, { version: 2, version_uri: v2 }], has_more: false };
             else if (sec === 'tasks') body = { status: 'ok', generation: 'gen-1', tasks: [] };
             else if (sec === 'task-history') body = { status: 'ok', generation: 'gen-1', 'task-history': [{ project_id: 'search', task_id: 'task:regression', task_title: 'Check regression', role: 'used', revision: 1, state: 'revoked', reason: 'Outdated warmup', at: '2026-12-05T06:00:00Z' }] };
             else body = { status: 'ok', outgoing: [], incoming: [] };
           } else if (p === '/api/artifacts/content') {
-            body = { status: 'ok', binary: false, size_bytes: 184, text: '{"p95": 7.9}\n', truncated: false };
+            const targetUri = s.get('uri') || '';
+            assert.ok(!targetUri.startsWith('ra:'), 'Content endpoint must receive canonical URI, never shortlink/path');
+            if (targetUri.endsWith('/report.html')) {
+              body = { status: 'ok', binary: false, size_bytes: 310, text: '<h1>Отчёт HTML</h1><script>evil()</script>', truncated: false };
+            } else {
+              body = { status: 'ok', binary: false, size_bytes: 184, text: targetUri.includes('uid1') ? '{"p95": 8.4}\n' : '{"p95": 7.9}\n', truncated: false };
+            }
           } else if (p === '/api/artifacts/diff') {
             body = {
-              status: 'ok', before_uri: v1, after_uri: v2,
+              status: 'ok', artifact_id: 'bench', before_uri: v1, after_uri: v2,
               files: [{ path: 'metrics.json', change: 'changed', before: { sha256: 'a', size_bytes: 120 }, after: { sha256: 'b', size_bytes: 184 } }],
               uses: [{ relation: 'uses', change: 'added', source_path: 'report.md', path: 'metrics.json', target_uri: v2 + '/metrics.json', card_title: 'Замеры', version: 2 }],
             };
@@ -941,41 +1390,333 @@ class StoragePanelLogicTests(unittest.TestCase):
         const bundleCode = fs.readFileSync(process.env.STORAGE_JS_PATH, 'utf8');
         eval(bundleCode);
 
+        const findNode = (node, pred) => {
+          if (pred(node)) return node;
+          for (const c of node.childNodes) { const hit = findNode(c, pred); if (hit) return hit; }
+          return null;
+        };
+        const assertNoDuplicateListeners = (node) => {
+          for (const [evt, arr] of Object.entries(node.listeners || {})) {
+            assert.ok(arr.length <= 1, `Element <${node.tag}> accumulated ${arr.length} '${evt}' listeners`);
+          }
+          for (const c of node.childNodes) assertNoDuplicateListeners(c);
+        };
+
         (async () => {
-          // 1. Admin tab renders uniqueBytes without ReferenceError
+          // 1. Admin tab renders uniqueBytes AND preserves full stats when verify returns 409 integrity_error
           location.hash = '#storage?tab=admin';
           await globalThis.RichiStorage.activate(location.hash);
-          const adminText = mount.textContent;
-          assert.match(adminText, /Уникальных SHA-256: 2/);
-          assert.match(adminText, /2,05\s*КБ/);
+          assert.match(mount.textContent, /Уникальных SHA-256: 2/);
+          assert.match(mount.textContent, /2,05\s*КБ/);
+          const verifyBtn = findNode(mount, (n) => n.tag === 'button' && n.textContent.includes('Проверить целостность'));
+          await verifyBtn.dispatchAsync('click', {});
+          assert.match(mount.textContent, /Повреждено: 1 · Отсутствует: 0 · Сирот: 2/);
+          assert.match(mount.textContent, /deadbeef1234/);
+          assert.equal(recordedPosts[0].headers['X-Richi-Map-Secret'], 'secret-tok');
+          assert.equal(recordedPosts[0].headers['X-Richi-Storage-Store'], 'store-key-alpha');
 
-          // 2. Diff tab renders source_path ('report.md') and nested before/after size_bytes ('120 Б → 184 Б')
-          location.hash = `#storage?tab=diff&before=${encodeURIComponent(v1)}&after=${encodeURIComponent(v2)}`;
+          // 2. Shortlink diff (`ra:before` / `ra:after`) uses canonical before_uri/after_uri when loading file preview
+          location.hash = '#storage?tab=diff&before=ra%3A111&after=ra%3A222';
           await globalThis.RichiStorage.activate(location.hash);
-          const diffText = mount.textContent;
-          assert.match(diffText, /report\.md/, 'Diff uses table must display source_path');
-          assert.match(diffText, /120 Б → 184 Б/, 'Diff files table must display nested before/after size_bytes');
+          assert.match(mount.textContent, /report\.md/, 'Diff uses table must display source_path');
+          assert.match(mount.textContent, /120 Б → 184 Б/, 'Diff files table must display nested before/after size_bytes');
+          const previewBtn = findNode(mount, (n) => n.tag === 'button' && n.textContent.includes('Текст до / после'));
+          await previewBtn.dispatchAsync('click', {});
+          assert.match(mount.textContent, /"p95": 8\.4/);
+          assert.match(mount.textContent, /"p95": 7\.9/);
 
-          // 3. Catalog + Tasks & Tags subtab renders state='revoked' reinstate banner & Russian label
-          location.hash = `#storage?project=search&uri=${encodeURIComponent(v2)}`;
+          // 3. Multi-project filter reset on hash navigation (#storage?project=search&task=task:regression -> #storage)
+          location.hash = `#storage?project=search&task=task%3Aregression&uri=${encodeURIComponent(v2 + '/report.html')}`;
           await globalThis.RichiStorage.activate(location.hash);
-          // Find and click the 'tasks' tab button in the rendered tree
-          const findBtn = (node, pred) => {
-            if (node.tag === 'button' && pred(node.textContent)) return node;
-            for (const c of node.childNodes) { const hit = findBtn(c, pred); if (hit) return hit; }
-            return null;
-          };
-          const tasksTabBtn = findBtn(mount, (txt) => txt.includes('Задачи и теги'));
-          assert.ok(tasksTabBtn, 'Tasks & Tags tab button must exist');
-          await tasksTabBtn.listeners.click({});
-          const tasksText = mount.textContent;
-          assert.match(tasksText, /Восстановить \(reinstate\)/, 'Revoked task use must render reinstate CTA');
-          assert.match(tasksText, /rev 1 \(отозвана\)/, 'Task history must map ev.state="revoked" to Russian label');
+          const iframeEl = findNode(mount, (n) => n.tag === 'iframe');
+          assert.ok(iframeEl, 'HTML file must render sandboxed iframe');
+          assert.equal(iframeEl.attrs.sandbox, '');
+          assert.match(iframeEl.srcdoc, /default-src 'none'/);
+
+          location.hash = '#storage';
+          await globalThis.RichiStorage.activate(location.hash);
+          const projSelect = findNode(mount, (n) => n.attrs.id === 'st-project-select');
+          assert.equal(projSelect.value, '', 'Navigating back to #storage in multi-project workspace must clear project filter');
+
+          // 4. Out-of-order AbortController check: slow v1 followed by fast v2 must keep v2 active
+          delayV1Resolve = true;
+          const slowOpen = globalThis.RichiStorage.activate(`#storage?uri=${encodeURIComponent(v1)}`);
+          await new Promise((r) => setTimeout(r, 10));
+          await globalThis.RichiStorage.activate(`#storage?uri=${encodeURIComponent(v2)}`);
+          await slowOpen.catch(() => {});
+          assert.match(mount.textContent, /v2 \(актуальная\)/);
+
+          // 5. Tasks & Tags POST payloads (tag, reinstate) + 403 not_editing secret eviction + 0 listener leaks
+          const tasksTabBtn = findNode(mount, (n) => n.tag === 'button' && n.textContent.includes('Задачи и теги'));
+          await tasksTabBtn.dispatchAsync('click', {});
+          assert.match(mount.textContent, /Восстановить \(reinstate\)/);
+          assert.match(mount.textContent, /rev 1 \(отозвана\)/);
+
+          const reinstateBtn = findNode(mount, (n) => n.tag === 'button' && n.textContent.includes('Восстановить (reinstate)'));
+          await reinstateBtn.dispatchAsync('click', {});
+          const reasonInp = findNode(mount, (n) => n.attrs.id === 'st-reason-input');
+          reasonInp.value = 'Verified warmup parameters';
+          await reasonInp.dispatchAsync('input', { target: reasonInp });
+          assert.equal(globalThis.RichiStorage.hasUnsavedDraft(), true);
+          const dialogForm = findNode(mount, (n) => n.tag === 'form' && n.className === 'st-dialog');
+          await dialogForm.dispatchAsync('submit', { preventDefault() {} });
+
+          const reinstatePost = recordedPosts.find((r) => r.path === '/api/artifacts/reinstate');
+          assert.ok(reinstatePost, 'Reinstate form submit must POST /api/artifacts/reinstate');
+          assert.equal(reinstatePost.body.expected_revision, 1);
+          assert.equal(reinstatePost.body.expected_generation, 'gen-1');
+          assert.equal(reinstatePost.body.reason, 'Verified warmup parameters');
+
+          // Trigger 403 not_editing on tag delete -> clears sessionStorage secret and downgrades UI to read-only
+          rejectEditNext = true;
+          const delTagBtn = findNode(mount, (n) => n.tag === 'button' && n.attrs.title === 'Удалить тег #p95');
+          await delTagBtn.dispatchAsync('click', {});
+          assert.equal(secretTok, null, '403 not_editing must clear stale edit secret from sessionStorage');
+          assert.match(mount.textContent, /Только чтение/);
+
+          assertNoDuplicateListeners(mount);
         })().catch((err) => { console.error(err); process.exit(1); });
         """
         proc = subprocess.run(
             [shutil.which("node"), "-e", script],
             env={**os.environ, "STORAGE_JS_PATH": str(STORAGE_JS)},
+            text=True,
+            capture_output=True,
+            timeout=15,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+
+    def test_map_html_cold_start_defer_order_activates_storage_and_keeps_data_note(self):
+        """Executing map.html inline script BEFORE deferred storage-panel.js on #storage must activate cleanly."""
+        script = r"""
+        const assert = require('node:assert/strict');
+        const fs = require('node:fs');
+
+        class FakeClassList {
+          constructor(owner) { this.owner = owner; this.set = new Set(); }
+          add(...cls) { for (const c of cls) this.set.add(c); this._sync(); }
+          remove(...cls) { for (const c of cls) this.set.delete(c); this._sync(); }
+          toggle(c, force) {
+            const next = force === undefined ? !this.set.has(c) : Boolean(force);
+            if (next) this.set.add(c); else this.set.delete(c);
+            this._sync();
+            return next;
+          }
+          contains(c) { return this.set.has(c); }
+          _sync() { this.owner.className = Array.from(this.set).join(' '); }
+        }
+
+        class FakeEl {
+          constructor(tag, id = '') {
+            this.tag = tag;
+            this.tagName = tag.toUpperCase();
+            this.id = id;
+            this.parentNode = null;
+            this.childNodes = [];
+            this.attrs = id ? { id } : {};
+            this.dataset = {};
+            this.style = { props: {}, setProperty(k, v) { this.props[k] = String(v); }, removeProperty(k) { delete this.props[k]; } };
+            this.className = '';
+            this.classList = new FakeClassList(this);
+            this.hidden = false;
+            this.disabled = false;
+            this.checked = false;
+            this.clientWidth = 1280;
+            this.clientHeight = 800;
+            this.listeners = {};
+            this._val = '';
+          }
+          get value() { return this._val; }
+          set value(v) { this._val = String(v ?? ''); }
+          get textContent() {
+            if (this.tag === '#text') return this.nodeValue || '';
+            return this.childNodes.map((c) => c.textContent).join('');
+          }
+          set textContent(v) {
+            this.childNodes = [];
+            if (v !== '' && v !== null && v !== undefined) {
+              const t = new FakeEl('#text');
+              t.nodeValue = String(v);
+              this.appendChild(t);
+            }
+          }
+          set innerHTML(_v) { this.childNodes = []; }
+          get innerHTML() { return ''; }
+          replaceChildren(...nodes) {
+            this.childNodes = [];
+            this.append(...nodes);
+          }
+          append(...nodes) {
+            for (const n of nodes) {
+              if (typeof n === 'string') {
+                const t = new FakeEl('#text');
+                t.nodeValue = n;
+                this.appendChild(t);
+              } else if (n) {
+                this.appendChild(n);
+              }
+            }
+          }
+          appendChild(n) {
+            if (n.parentNode) n.parentNode.removeChild(n);
+            n.parentNode = this;
+            this.childNodes.push(n);
+            return n;
+          }
+          insertBefore(n, ref) {
+            if (n.parentNode) n.parentNode.removeChild(n);
+            n.parentNode = this;
+            const i = ref ? this.childNodes.indexOf(ref) : -1;
+            if (i < 0) this.childNodes.push(n); else this.childNodes.splice(i, 0, n);
+            return n;
+          }
+          removeChild(n) {
+            const i = this.childNodes.indexOf(n);
+            if (i >= 0) { this.childNodes.splice(i, 1); n.parentNode = null; }
+            return n;
+          }
+          replaceChild(next, old) {
+            const i = this.childNodes.indexOf(old);
+            if (next.parentNode) next.parentNode.removeChild(next);
+            next.parentNode = this;
+            old.parentNode = null;
+            this.childNodes[i] = next;
+            return old;
+          }
+          setAttribute(k, v) { this.attrs[k] = String(v); }
+          getAttribute(k) { return this.attrs[k] ?? null; }
+          removeAttribute(k) { delete this.attrs[k]; }
+          addEventListener(e, fn, opts) {
+            if (!this.listeners[e]) this.listeners[e] = [];
+            this.listeners[e].push({ fn, once: Boolean(opts && opts.once) });
+          }
+          removeEventListener(e, fn) {
+            if (!this.listeners[e]) return;
+            this.listeners[e] = this.listeners[e].filter((x) => x.fn !== fn);
+          }
+          dispatch(e, ev = {}) {
+            const list = [...(this.listeners[e] || [])];
+            if (this.listeners[e]) this.listeners[e] = this.listeners[e].filter((x) => !x.once);
+            for (const item of list) item.fn(ev);
+          }
+          querySelector() { return null; }
+          querySelectorAll() { return []; }
+          closest() { return null; }
+          getBoundingClientRect() { return { left: 0, top: 0, width: 1280, height: 800 }; }
+          getContext() {
+            return new Proxy({}, { get: () => () => ({ width: 40 }) });
+          }
+        }
+
+        const elements = new Map();
+        const getOrCreate = (id, tag = 'div') => {
+          if (!elements.has(id)) elements.set(id, new FakeEl(tag, id));
+          return elements.get(id);
+        };
+        getOrCreate('canvas', 'canvas');
+        getOrCreate('storage-panel', 'section').hidden = true;
+        getOrCreate('data-note', 'span');
+        getOrCreate('view-hint', 'span');
+
+        const winListeners = {};
+        globalThis.window = globalThis;
+        globalThis.addEventListener = (e, fn, opts) => {
+          if (!winListeners[e]) winListeners[e] = [];
+          winListeners[e].push({ fn, once: Boolean(opts && opts.once) });
+        };
+        globalThis.removeEventListener = (e, fn) => {
+          if (!winListeners[e]) return;
+          winListeners[e] = winListeners[e].filter((x) => x.fn !== fn);
+        };
+        globalThis.dispatchEvent = (ev) => {
+          const type = ev.type;
+          const list = [...(winListeners[type] || [])];
+          if (winListeners[type]) winListeners[type] = winListeners[type].filter((x) => !x.once);
+          for (const item of list) item.fn(ev);
+        };
+        globalThis.CustomEvent = class { constructor(type) { this.type = type; } };
+        globalThis.HashChangeEvent = class { constructor(type) { this.type = type; } };
+        globalThis.ResizeObserver = class { observe() {} disconnect() {} };
+        globalThis.Option = class extends FakeEl {
+          constructor(text = '', val = '') { super('option'); this.textContent = text; this.value = val; }
+        };
+        const realSetTimeout = globalThis.setTimeout;
+        globalThis.setInterval = () => 1;
+        globalThis.clearInterval = () => {};
+        globalThis.setTimeout = (fn, ms) => (ms > 200 ? 1 : realSetTimeout(fn, ms));
+        globalThis.clearTimeout = () => {};
+        globalThis.requestAnimationFrame = () => 1;
+        globalThis.cancelAnimationFrame = () => {};
+        globalThis.devicePixelRatio = 1;
+        globalThis.innerWidth = 1280;
+        globalThis.innerHeight = 800;
+
+        const docBody = new FakeEl('body');
+        globalThis.document = {
+          readyState: 'loading',
+          body: docBody,
+          documentElement: new FakeEl('html'),
+          createElement: (t) => new FakeEl(t),
+          createTextNode: (txt) => { const n = new FakeEl('#text'); n.nodeValue = String(txt); return n; },
+          getElementById: (id) => getOrCreate(id),
+          querySelector: () => new FakeEl('div'),
+          querySelectorAll: () => [],
+          addEventListener: (e, fn, opts) => docBody.addEventListener(e, fn, opts),
+        };
+        globalThis.location = { hash: '#storage?tab=admin', pathname: '/', search: '', href: 'http://127.0.0.1/#storage?tab=admin' };
+        globalThis.history = { state: null, pushState: (st, _t, h) => { history.state = st; location.hash = h; }, replaceState: (st, _t, h) => { history.state = st; location.hash = h; } };
+        globalThis.localStorage = { getItem: () => null, setItem: () => {}, removeItem: () => {} };
+        globalThis.sessionStorage = { getItem: () => null, setItem: () => {}, removeItem: () => {} };
+
+        let overviewCalls = 0;
+        globalThis.fetch = async (url) => {
+          const u = new URL(url, 'http://127.0.0.1');
+          const p = u.pathname;
+          if (p === '/api/storage/overview') {
+            overviewCalls += 1;
+            return {
+              ok: true, status: 200,
+              json: async () => ({
+                status: 'ok', editing: false, writable: false, workspace: 'alpha', cli_prefix: 'richi --workspace alpha',
+                store_status: 'ready', schema_version: 7, projects: [{ id: 'search', name: 'Search' }],
+                tasks: [], recent_tasks: [], task_totals: { total: 0, with_artifacts: 0 },
+                artifact_types: [], tags: [], counts: { cards: 3, versions: 5 },
+                storage_stats: { artifact_objects: { logical_bytes: 1024, unique_bytes: 512, unique_objects: 1 }, database_files: {}, files: { areas: { artifact_objects: { bytes: 400 } } } },
+              }),
+            };
+          }
+          if (p === '/api/artifacts/list') return { ok: true, status: 200, json: async () => ({ status: 'ok', rows: [], count: 3, has_more: false }) };
+          if (p === '/api/storage/tree') return { ok: true, status: 200, json: async () => ({ status: 'ok', cards: [] }) };
+          if (p === '/api/graph') return { ok: true, status: 200, json: async () => ({ meta: { workspace: 'alpha', editing: false }, nodes: [], edges: [], projects: [], kinds: [] }) };
+          return { ok: true, status: 200, json: async () => ({ status: 'ok', workspaces: [], current: 'alpha' }) };
+        };
+
+        const html = fs.readFileSync(process.env.MAP_HTML_PATH, 'utf8');
+        const inlineMatch = html.match(/<script>([\s\S]*?)<\/script>/);
+        assert.ok(inlineMatch, 'Inline script in map.html must exist');
+
+        (async () => {
+          // Step 1: Execute map.html inline script FIRST while RichiStorage is undefined (real <script defer> order!)
+          eval(inlineMatch[1]);
+          assert.equal(docBody.classList.contains('storage-mode'), true, 'Body must get storage-mode class on cold start');
+          assert.equal(getOrCreate('storage-panel').hidden, false, 'Storage panel must be visible on cold start');
+          assert.equal(overviewCalls, 0, 'RichiStorage has not loaded yet');
+
+          // Step 2: Now execute deferred storage-panel.js and wait for async activation
+          const storageBundle = fs.readFileSync(process.env.STORAGE_JS_PATH, 'utf8');
+          eval(storageBundle);
+          document.readyState = 'complete';
+          docBody.dispatch('DOMContentLoaded');
+          await new Promise((r) => setTimeout(r, 40));
+
+          assert.ok(overviewCalls >= 1, 'Deferred storage-panel.js must auto-activate via richi-storage-ready without waiting for hashchange');
+          assert.match(getOrCreate('storage-panel').textContent, /Панель управления хранилищем/);
+          assert.match(getOrCreate('data-note').textContent, /Хранилище/, '#data-note must retain Storage note even after loadGraph resolves');
+        })().catch((err) => { console.error(err); process.exit(1); });
+        """
+        proc = subprocess.run(
+            [shutil.which("node"), "-e", script],
+            env={**os.environ, "MAP_HTML_PATH": str(MAP_HTML), "STORAGE_JS_PATH": str(STORAGE_JS)},
             text=True,
             capture_output=True,
             timeout=15,

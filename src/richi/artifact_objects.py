@@ -402,12 +402,14 @@ def object_integrity(sha, *, missing_ok=False):
         raise ArtifactError("integrity_error", "Invalid object path: " + sha) from exc
 
 
-def repack(root, data_dir, rows, *, raw):
+def repack(root, data_dir, rows, *, raw, cancel=None):
     """Rewrite one verified object at a time under the inventory lock."""
     result = dict(status="ok", checked=0, rewritten=0, before_bytes=0, after_bytes=0,
                   orphans_checked=0, orphans_rewritten=0)
     with _repack_staging(root, data_dir) as (staged, scratch):
         for sha, size in rows:
+            if cancel is not None and cancel.is_set():
+                raise ArtifactError("unavailable", "Server is shutting down")
             target = blob_path(root, sha)
             with object_integrity(sha):
                 if raw:

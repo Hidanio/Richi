@@ -26,6 +26,7 @@ import re
 import secrets
 import selectors
 import shlex
+import shutil
 import signal
 import socket
 from socketserver import TCPServer
@@ -769,35 +770,26 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
     database = Path(database).expanduser().resolve()
     if settings is not None and (settings.database.resolve() != database or settings.workspace != workspace):
         raise ValueError("Notification settings must select the map's workspace and database")
-    database_identity = database.stat() if settings is not None else None
+    storage_locks = serve_artifacts.StorageLocks(database)
+    database_identity = storage_locks.initial_stat() if settings is not None else None
     read_token = secrets.token_urlsafe(32)
     # Without a resolved answer, the file itself is the one selector that cannot name another store.
     store = list(store) if store is not None else store_arguments(database, config_file, None, config_required)
     runtime = runtime or current_runtime()
     # A running map may withdraw a capability it can no longer provide.
     capabilities = list(CAPABILITIES) if capabilities is None else capabilities
-    export_lock = threading.Lock()
-    sanitizer_lock = threading.Lock()
+    export_lock, sanitizer_lock, punisher_lock = threading.Lock(), threading.Lock(), threading.Lock()
+    tools_lock, index_lock, build_lock, git_lock = threading.Lock(), threading.Lock(), threading.Lock(), threading.Lock()
     scan_progress = ScanProgress()
-    punisher_lock = threading.Lock()
     store_identity = json.dumps([workspace, str(database)], ensure_ascii=True, separators=(",", ":"))
     punisher_store_key = hashlib.sha256(store_identity.encode("ascii")).hexdigest()
-    last_punisher_report = None
-    punisher_error = None
-    punisher_finished = None
-    punisher_notification_error = None
-    punisher_attempts = 0
-    tools_lock = threading.Lock()
-    index_lock = threading.Lock()
-    build_lock = threading.Lock()
-    build = {"state": "idle"}
-    git_lock = threading.Lock()
+    last_punisher_report = punisher_error = punisher_finished = punisher_notification_error = None
+    punisher_attempts, build = 0, {"state": "idle"}
     # Readings take turns among themselves and changes among themselves. Any client of the port
     # may read, so a change, which only the user's page makes, never waits behind readings.
     rules_read_lock, rules_lock = threading.Lock(), threading.Lock()
     scenarios_read_lock, scenarios_lock = threading.Lock(), threading.Lock()
     agents_read_lock, agents_lock = threading.Lock(), threading.Lock()
-    storage_write_lock = threading.Lock()
 
     class Handler(BaseHTTPRequestHandler):
         server_version = "ProjectMemoryMap/4"
@@ -848,8 +840,9 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
                                      "code": "not_editing"})
             return editing is True
 
-        def send_data(self, status, data, content_type="application/json; charset=utf-8", extra_headers=(), *, allow_inline_script=False):
-            if not isinstance(data, bytes):
+        def send_data(self, status, data, content_type="application/json; charset=utf-8", extra_headers=(), *, length=None, allow_inline_script=False):
+            stream = hasattr(data, "read")
+            if not stream and not isinstance(data, bytes):
                 # backslashreplace: half of a surrogate pair, which a request may carry and a message
                 # may quote, is not UTF-8; as \udXXX it is still the same JSON string.
                 data = json.dumps(data, ensure_ascii=False).encode("utf-8", "backslashreplace")
@@ -857,17 +850,17 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
             self.answered = True
             self.send_response(status)
             self.send_header("Content-Type", content_type)
-            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Content-Length", str(length if stream else len(data)))
             self.send_header("Cache-Control", "no-store")
             self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header("X-Frame-Options", "DENY")
             self.send_header("Referrer-Policy", "no-referrer")
-            self.send_header("Content-Security-Policy", f"default-src 'self'; {script_src}; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'")
+            self.send_header("Content-Security-Policy", f"default-src 'self'; {script_src}; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; font-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'")
             for header_name, header_value in extra_headers:
                 self.send_header(header_name, header_value)
             self.end_headers()
             if self.command != "HEAD":
-                self.wfile.write(data)
+                shutil.copyfileobj(data, self.wfile, 262144) if stream else self.wfile.write(data)
 
         def allowed_origin(self):
             port = self.server.server_address[1]
@@ -1096,7 +1089,8 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
                 except OSError:
                     return self.send_data(503, {"error": "Ресурс интерфейса карты недоступен"})
             if url.path in serve_artifacts.GET_PATHS:
-                return serve_artifacts.handle_get(self, url, settings=settings, database=database, workspace=workspace, store_args=store, api=memory)
+                return serve_artifacts.handle_get(self, url, settings=settings, database=database, workspace=workspace,
+                                                  store_args=store, locks=storage_locks, store_key=punisher_store_key, api=memory)
             if url.path == "/api/notifications":
                 if url.query:
                     return self.send_data(400, {"error": "Неизвестный параметр уведомлений", "code": "invalid_request"})
@@ -1392,7 +1386,8 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
             if path.path in {"/api/sanitizer/configure", "/api/sanitizer/check", "/api/sanitizer/prepare-delete", "/api/sanitizer/delete", "/api/sanitizer/trash"}:
                 return self.sanitizer_request(path.path.rsplit("/", 1)[1], body)
             if path.path in serve_artifacts.POST_PATHS:
-                return serve_artifacts.handle_post(self, path.path, body, settings=settings, database=database, write_lock=storage_write_lock, api=memory)
+                return serve_artifacts.handle_post(self, path.path, body, settings=settings, database=database,
+                                                   locks=storage_locks, store_key=punisher_store_key, api=memory)
 
             if path.path == "/api/writing-skill":
                 return self.writing_preference(body)
@@ -1517,6 +1512,7 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
         do_DELETE = refuse
         do_OPTIONS = refuse
 
+    Handler.storage_locks = storage_locks
     return Handler
 
 

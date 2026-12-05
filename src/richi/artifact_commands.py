@@ -294,7 +294,7 @@ def raw_repack_objects(db, root):
                 yield sha, None
 
 
-def verify(catalog, args, rows, version=None):
+def verify(catalog, args, rows, version=None, *, cancel=None):
     db = catalog.conn
     summary = dict(
         status="ok",
@@ -331,6 +331,8 @@ def verify(catalog, args, rows, version=None):
 
     def check_reachable():
         for sha, size in rows:
+            if cancel is not None and cancel.is_set():
+                raise ArtifactError("unavailable", "Server is shutting down")
             try:
                 stored = objects.verified(objects.blob_path(catalog.root, sha), sha, size)
                 summary["checked"] += 1
@@ -355,8 +357,12 @@ def verify(catalog, args, rows, version=None):
         base = catalog.root / "blobs" / "sha256"
         with inventory_entries(base) as shards:
             for shard in shards:
+                if cancel is not None and cancel.is_set():
+                    raise ArtifactError("unavailable", "Server is shutting down")
                 with objects.directory_fd(base / shard.name) as shard_fd, os.scandir(shard_fd) as entries:
                     for item in entries:
+                        if cancel is not None and cancel.is_set():
+                            raise ArtifactError("unavailable", "Server is shutting down")
                         name = item.name
                         if (
                             not db.execute(
@@ -413,9 +419,16 @@ def verify(catalog, args, rows, version=None):
 def scoped_catalog(conn, record, args, api):
     project = None
     requested = getattr(args, "project", None)
-    scoped_action = args.action in ("show", "diff", "shorten", "expand", "unlink", "reinstate")
+    scoped_action = args.action in (
+        "show", "diff", "shorten", "expand", "unlink", "reinstate", "cat", "export", "download"
+    ) or (args.action == "verify" and getattr(args, "uri", None) is not None)
     if requested is not None and (args.project_path or scoped_action):
-        api.identifier(requested, "project")
+        try:
+            api.identifier(requested, "project")
+        except api.MemoryError as exc:
+            if exc.code:
+                raise
+            raise ArtifactError("invalid_reference", str(exc)) from exc
     if args.project_path:
         project = api.projects.ensure_project_context(conn, args.project_path)["id"]
         if requested not in (None, project):
@@ -425,9 +438,10 @@ def scoped_catalog(conn, record, args, api):
     return artifacts.Catalog(conn, record, project, api)
 
 
-def run(settings, args, api):
-    if args.project_path and (
-        args.action in ("backup", "restore", "repack") or args.action == "verify" and args.uri is None
+def run(settings, args, api, *, enrich=None):
+    if (args.project_path or getattr(args, "project", None) is not None) and (
+        args.action in ("backup", "restore", "repack")
+        or (args.action == "verify" and getattr(args, "uri", None) is None)
     ):
         raise ArtifactError("project_mismatch", "This operation requires the whole workspace")
     if args.action == "restore":
@@ -467,16 +481,17 @@ def run(settings, args, api):
                 return artifact_backup.backup(
                     settings, conn, record, destination(args.output, blocked, directory=True), api, args.max_chars
                 )
-            if args.action == "verify" and args.uri is None:
+            cancel = getattr(args, "cancel", None)
+            if args.action == "verify" and getattr(args, "uri", None) is None:
                 with workspace.operation_lock(settings, inventory=True, exclusive=True):
-                    return verify(scoped_catalog(conn, record, args, api), args, workspace_objects(conn))
+                    return verify(scoped_catalog(conn, record, args, api), args, workspace_objects(conn), cancel=cancel)
             if args.action == "repack":
                 if not args.raw and objects.bz2 is None:
                     raise ArtifactCodecUnavailable()
                 with workspace.operation_lock(settings, inventory=True, exclusive=True):
                     root = workspace.store_root(record)
                     rows = raw_repack_objects(conn, root) if args.raw else workspace_objects(conn)
-                    return objects.repack(root, Path(record["data_dir"]), rows, raw=args.raw)
+                    return objects.repack(root, Path(record["data_dir"]), rows, raw=args.raw, cancel=cancel)
             if args.action in ("cat", "export", "verify"):
                 # Capture visibility and the immutable manifest together, then release the
                 # WAL snapshot before reading or syncing potentially large files.
@@ -494,41 +509,45 @@ def run(settings, args, api):
                 if args.action == "cat":
                     return cat(catalog, args, version, file)
                 if args.action == "verify":
-                    return verify(catalog, args, rows, version)
+                    return verify(catalog, args, rows, version, cancel=cancel)
                 return export(catalog, args, blocked, files, single_file=file is not None)
             with api.transaction(conn, write=writing):
                 catalog = scoped_catalog(conn, record, args, api)
                 if args.action == "suggest" or (args.action == "list" and args.tag is not None):
                     require_json1(conn)
                 if args.action == "list":
-                    return catalog.listing(args)
-                if args.action == "suggest":
+                    result = catalog.listing(args)
+                elif args.action == "suggest":
                     from . import artifact_suggestions
 
-                    return artifact_suggestions.suggest(catalog, args)
-                if args.action == "tag":
+                    result = artifact_suggestions.suggest(catalog, args)
+                elif args.action == "tag":
                     from . import artifact_tags
 
                     return artifact_tags.update(catalog, args)
-                if args.action == "show":
-                    return catalog.show(args)
-                if args.action in ("shorten", "expand"):
+                elif args.action == "show":
+                    result = catalog.show(args)
+                elif args.action in ("shorten", "expand"):
                     version, file = catalog.lookup(args.uri)
                     uri = catalog.uri(version, file["path"] if file is not None else None)
                     if args.action == "shorten":
                         return catalog.bounded({"status": "ok", "short_uri": artifact_shortlinks.shorten(conn, uri)}, args)
-                    return catalog.bounded({"status": "ok", "uri": uri}, args)
-                if args.action == "diff":
+                    result = catalog.bounded({"status": "ok", "uri": uri}, args)
+                elif args.action == "diff":
                     from . import artifact_diff
 
-                    return artifact_diff.compare(catalog, args)
-                if args.action == "link":
+                    result = artifact_diff.compare(catalog, args)
+                elif args.action == "link":
                     return catalog.link(args)
-                if args.action in ("unlink", "reinstate"):
+                elif args.action in ("unlink", "reinstate"):
                     from . import artifact_task_uses
 
                     return artifact_task_uses.correct(catalog, args)
-                return catalog.bounded(catalog.receipt(catalog.publication(args.key), "found"), args)
+                else:
+                    result = catalog.bounded(catalog.receipt(catalog.publication(args.key), "found"), args)
+                if enrich is not None and not writing:
+                    result = enrich(conn, catalog, result)
+                return result
     except api.MemoryError as exc:
         if exc.code:
             raise
