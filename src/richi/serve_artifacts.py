@@ -35,6 +35,7 @@ STORE_HEADER = "X-Richi-Storage-Store"
 GET_PATHS = frozenset({
     "/api/storage/overview",
     "/api/storage/tasks",
+    "/api/storage/task-membership",
     "/api/storage/tree",
     "/api/artifacts/list",
     "/api/artifacts/suggest",
@@ -1301,6 +1302,19 @@ def handle_get(handler, url, *, settings, database, workspace, store_args, locks
         with _workspace_lock(settings, database):
             artifact_workspace.check_pending(settings)
             _require_same_database(handler, locks, database)
+            if path == "/api/storage/task-membership":
+                params = _parse_query(url.query, {"project", "task"})
+                project = _required_str(params.get("project"), "project", max_len=200)
+                task = _required_str(params.get("task"), "task", max_len=200)
+                with closing(api.connect_workspace(database, readonly=True)) as conn, api.transaction(conn, write=False):
+                    api.backend(conn)
+                    member = conn.execute(
+                        """SELECT 1 FROM entry_projects ep JOIN entries e ON e.id=ep.entry_id
+                           WHERE ep.project_id=? AND ep.entry_id=? AND e.kind='task' AND e.knowledge_state <> 'superseded'""",
+                        (project, task),
+                    ).fetchone()
+                handler.send_data(200, {"member": member is not None})
+                return
             if path == "/api/storage/tree":
                 params = _parse_query(
                     url.query,

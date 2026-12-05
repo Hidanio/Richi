@@ -348,6 +348,40 @@ class StorageMapHTTPTests(unittest.TestCase):
         self.assertEqual(len(tsearch["tasks"]), 1)
         self.assertEqual((tsearch["tasks"][0]["id"], tsearch["tasks"][0]["artifact_count"]), ("task:regression", 1))
 
+    def test_exact_task_membership_outside_the_ranked_search_page(self):
+        settings = self.alpha.settings
+        task = "audit-daily"
+        self._cli(settings, "artifact", "link", "bench", "--project", "other")
+        for tid in [task] + [f"{task}-{n:03}" for n in range(30)]:
+            self._sqlwrite(settings, "entry", {
+                "id": tid, "kind": "task", "project_ids": ["search", "other"],
+                "title": tid, "summary": "Check latency", "knowledge_state": "confirmed",
+            })
+            for project in ("search", "other"):
+                self._cli(settings, "artifact", "link", self.alpha.bench_v1 if tid == task else self.alpha.bench_v2,
+                          "--project", project, "--task", tid, "--role", "used")
+
+        code, ranked = self.request("GET", "/api/storage/tasks?" + urlencode(dict(project="other", q=task, limit=20)))
+        self.assertEqual((code, len(ranked["tasks"])), (200, 20))
+        self.assertNotIn(task, [row["id"] for row in ranked["tasks"]])
+        code, overview = self.request("GET", "/api/storage/overview")
+        self.assertEqual(code, 200)
+        self.assertNotIn(task, [row["id"] for row in overview["tasks"]])
+
+        def membership(project, tid):
+            return self.request("GET", "/api/storage/task-membership?" + urlencode(dict(project=project, task=tid)))
+
+        for project in ("search", "other"):
+            self.assertEqual(membership(project, task), (200, {"member": True}))
+            query = urlencode(dict(project=project, task=task, role="used"))
+            code, cards = self.request("GET", "/api/artifacts/list?" + query)
+            self.assertEqual((code, [row["matched_version_uri"] for row in cards["rows"]]), (200, [self.alpha.bench_v1]))
+        self.assertEqual(membership("other", "task:regression"), (200, {"member": False}))
+        self.assertEqual(membership("other", "audit-dail"), (200, {"member": False}))
+        with artifact_workspace.operation_lock(settings, exclusive=True, create=True):
+            code, response = membership("other", task)
+        self.assertEqual((code, response["code"]), (503, "busy"))
+
     def test_workspace_task_counts_deduplicate_shared_cards(self):
         settings = self.alpha.settings
         task = "task:shared-review"

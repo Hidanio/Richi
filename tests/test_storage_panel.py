@@ -719,10 +719,11 @@ class StoragePanelLogicTests(unittest.TestCase):
         self.run_storage_panel_script(r"""
           const previous = globalThis.fetch;
           const outgoing = ['one.md', 'two.md'].map(src_path => ({
-            src_path, target_uri: v1 + '/metrics.json', card_title: 'Inputs', version: 1, path: 'metrics.json',
+            src_path, target_uri: v1 + '/metrics.json', artifact_id: 'north', card_title: 'Daily', version: 1, path: 'metrics.json',
           }));
+          outgoing.push({...outgoing[0], artifact_id:'south', target_uri:v1.replace('/bench/', '/south/') + '/metrics.json'});
           const incoming = ['one.md', 'two.md'].map(dst_path => ({
-            dst_path, source_uri: v2 + '/report.html', card_title: 'Follow-up', version: 2, path: 'report.html',
+            dst_path, source_uri: v2 + '/report.html', artifact_id:'review', card_title: 'Follow-up', version: 2, path: 'report.html',
           }));
           const ok = data => ({ok: true, json: async () => data});
           globalThis.fetch = async (url, init) => {
@@ -738,14 +739,16 @@ class StoragePanelLogicTests(unittest.TestCase):
           await RichiStorage.activate(route + '&detail=forks');
           const current = findNode(mount, n => n.className.includes('st-fork-node is-current'));
           for (const path of ['one.md', 'two.md']) {
-            for (const remote of ['← Источник: Inputs (v1) / metrics.json', '→ Цитируется в: Follow-up (v2) / report.html']) {
+            for (const remote of ['← Источник: Daily (north) (v1) / metrics.json', '→ Цитируется в: Follow-up (review) (v2) / report.html']) {
               const label = path + ' · ' + remote;
               const edge = findNode(current, n => n.tag === 'button' && n.textContent === label);
               assert.equal(edge?.attrs.title, label);
             }
           }
+          const secondCard = 'one.md · ← Источник: Daily (south) (v1) / metrics.json';
+          assert.ok(findNode(current, n => n.tag === 'button' && n.textContent === secondCard));
           await RichiStorage.activate(route);
-          assert.ok(findNode(mount, n => n.tag === 'button' && n.textContent === '← Источник: Inputs (v1) / metrics.json'));
+          assert.ok(findNode(mount, n => n.tag === 'button' && n.textContent === '← Источник: Daily (north) (v1) / metrics.json'));
         """)
 
     def test_graph_task_actions_select_the_membership_project_and_role(self):

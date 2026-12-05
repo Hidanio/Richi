@@ -2118,4 +2118,17 @@ body.st-is-resizing iframe {
 @media (max-width: 600px) {
   .st-admin-wrap, .st-diff-wrap { padding: 10px 8px 18px; }
   .st-admin-wrap .st-card, .st-diff-wrap .st-card { padding: 12px; }
+
+  .st-diff-wrap .st-table td {
+    overflow-wrap: anywhere;
+  }
+
+  .st-diff-wrap .st-prov-chip {
+    display: block;
+    min-height: 36px;
+    padding-block: 4px;
+    border-radius: 8px;
+    white-space: normal;
+    text-align: start;
+  }
 }

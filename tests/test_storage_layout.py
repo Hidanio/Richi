@@ -15,7 +15,7 @@ from richi import serve
 
 
 class StoragePanelLayoutTests(unittest.TestCase):
-    def test_mobile_explorer_and_reader_alternate_while_desktop_keeps_both(self):
+    def test_responsive_explorer_reader_and_comparison(self):
         names = (os.environ.get("CHROME_BIN"), "google-chrome", "chromium", "chromium-browser",
                  "chrome-headless-shell", "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
         chrome = next((path for name in names if name and (path := shutil.which(name))), None)
@@ -33,7 +33,16 @@ class StoragePanelLayoutTests(unittest.TestCase):
                   <section class="st-inspector-col">Reader</section>
                 </main><aside class="st-catalog-grid is-single-pane" style="width:180px">
                   <button class="st-prov-chip">Источник: Замеры поиска (v2) / tables/quantiles.csv</button>
-                </aside>'></iframe>
+                </aside>
+                <section class="st-diff-wrap"><article class="st-card">
+                  <div class="st-table-wrap"><table class="st-table">
+                    <thead><tr><th>Изменение</th><th>Файл отчёта</th><th>Целевой источник</th></tr></thead>
+                    <tbody>
+                      <tr><td>+ Добавлен</td><td>conclusion.md</td><td><button class="st-prov-chip">Замеры поискового индекса FTS5 (fts-benchmark) (v2) · tables/quantiles.csv</button></td></tr>
+                      <tr><td>− Убран</td><td>conclusion.md</td><td><button class="st-prov-chip">Замеры поискового индекса FTS5 (fts-benchmark) (v1) · tables/quantiles.csv</button></td></tr>
+                    </tbody>
+                  </table></div>
+                </article></section>'></iframe>
               <script>
                 window.onload = () => {
                   const frame = document.querySelector('iframe');
@@ -48,7 +57,27 @@ class StoragePanelLayoutTests(unittest.TestCase):
                   const reader = panes();
                   frame.style.width = '1280px';
                   grid.classList.remove('is-single-pane', 'is-mobile-detail');
-                  document.title = 'panes=' + [explorer, reader, panes(), readableSource].join(' / ');
+                  const paneResult = [explorer, reader, panes(), readableSource].join(' / ');
+                  const measurements = [];
+                  for (const width of [360, 412, 1280]) {
+                    frame.style.width = width + 'px';
+                    const doc = frame.contentDocument;
+                    const view = doc.querySelector('.st-table-wrap');
+                    const bounds = view.getBoundingClientRect();
+                    const rows = [...view.querySelectorAll('tbody tr')];
+                    const readable = rows.every(row => [...row.cells].every(cell => {
+                      const label = cell.querySelector('button') || cell;
+                      const range = doc.createRange();
+                      range.selectNodeContents(label);
+                      const rects = [...range.getClientRects()];
+                      const fits = rects.length && rects.every(rect =>
+                        rect.left >= bounds.left - 1 && rect.right <= bounds.right + 1);
+                      return fits && label.scrollWidth <= label.clientWidth + 1 &&
+                        (width !== 1280 || rects.length === 1);
+                    }));
+                    measurements.push(width + ':' + readable);
+                  }
+                  document.title = 'panes=' + paneResult + ';diff=' + measurements.join(',');
                 };
               </script>""" % (serve.BASE / "storage-panel.css").as_uri(), encoding="utf-8")
 
@@ -73,7 +102,12 @@ class StoragePanelLayoutTests(unittest.TestCase):
                                 for target in targets:
                                     title = target.get("title", "")
                                     if target.get("url") == page.as_uri() and title.startswith("panes="):
-                                        self.assertEqual(title, "panes=Explorer / Reader / Explorer+Reader / true")
+                                        panes, measurements = title.split(";diff=")
+                                        self.assertEqual(panes, "panes=Explorer / Reader / Explorer+Reader / true")
+                                        for measurement in measurements.split(","):
+                                            width, readable = measurement.split(":")
+                                            with self.subTest(viewport=width):
+                                                self.assertEqual(readable, "true", "Change, report file and source must fit together")
                                         return
                         except OSError:
                             pass  # The profile and loopback endpoint appear during startup.

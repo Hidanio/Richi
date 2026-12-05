@@ -758,6 +758,7 @@
   let suggestTimer = null;
   let taskSearchTimer = null;
   let activationSeq = 0;
+  let failedManifestHash = '';
   let clearingSecret = false;
 
   function persistLayout() {
@@ -1385,6 +1386,7 @@
       clearSelection();
       state.mobileDetailOpen = false;
       setToast(`Не удалось открыть артефакт: ${err.message}`, true);
+      return err;
     }
   }
 
@@ -2495,15 +2497,18 @@
               const project = e.target.value;
               const task = state.scope === 'task' ? state.task : '';
               const selection = ++activationSeq;
-              let keepTask = !task || [...(ov?.tasks || []), ...state.taskSearchResults].some(
-                (t) => t.id === task && taskMatchesProject(t, project)
-              );
-              if (!keepTask && project) {
+              if (state.toastError) state.toast = '';
+              let keepTask = true;
+              if (task && project) {
                 try {
-                  const res = await apiGet('/api/storage/tasks', { project, q: task, limit: 20 });
-                  keepTask = (res.tasks || []).some((t) => t.id === task);
-                } catch {
-                  keepTask = false;
+                  const res = await apiGet('/api/storage/task-membership', { project, task });
+                  if (typeof res?.member !== 'boolean') throw new Error('Сервер не подтвердил принадлежность задачи.');
+                  keepTask = res.member;
+                } catch (err) {
+                  if (selection === activationSeq) {
+                    setToast(`Не удалось проверить задачу в проекте «${project}». ${err.message} Выберите проект ещё раз.`, true);
+                  }
+                  return;
                 }
                 if (selection !== activationSeq) return;
               }
@@ -4072,7 +4077,7 @@
     const target = outgoing ? link.target_uri : link.source_uri;
     const path = link.path ? ' / ' + link.path : '';
     const remote = link.external_project ? 'Источник: внешний проект'
-      : `${outgoing ? '← Источник' : '→ Цитируется в'}: ${link.card_title || link.artifact_id} (v${link.version})${path}`;
+      : `${outgoing ? '← Источник' : '→ Цитируется в'}: ${sourceCardLabel(link)} (v${link.version})${path}`;
     const label = localPath ? `${localPath} · ${remote}` : remote;
     return h('button', { key: page.section + ':' + index, type: 'button', className: 'st-prov-chip', title: label,
       disabled: Boolean(link.external_project) || !target,
@@ -5363,6 +5368,7 @@
 
   async function activateFromHash(hashString) {
     const seq = ++activationSeq;
+    failedManifestHash = '';
     if (state.toastError) state.toast = '';
     detailController?.abort();
     detailController = null;
@@ -5371,7 +5377,8 @@
     diffController = diffPreviewController = null;
     state.diffLoading = false;
     if (state.diffFilePreview?.loading) state.diffFilePreview = null;
-    const parsed = parseStorageHash(hashString || location.hash) || {
+    const hash = hashString || location.hash;
+    const parsed = parseStorageHash(hash) || {
       tab: 'catalog',
       project: '',
       scope: 'all',
@@ -5446,12 +5453,15 @@
       if (seq !== activationSeq) return;
     }
     if (catalogRoute && targetVersionUri) {
-      await openUriInternal(targetVersionUri, {
+      const error = await openUriInternal(targetVersionUri, {
         pushHistory: false,
         explicitProject: parsed.project || null,
         preferredFilePath: preferredFile,
         exactFile: true,
       });
+      if (seq === activationSeq && (error?.status >= 500 || error instanceof TypeError)) {
+        failedManifestHash = hash;
+      }
     } else if (catalogRoute && parsed.id) {
       clearSelection();
       render();
@@ -5505,9 +5515,15 @@
 
   async function refreshActive() {
     visitedComparison = null;
+    const seq = activationSeq, hash = location.hash;
+    const current = () => seq === activationSeq && hash === location.hash && !mountRoot.hidden;
     await loadOverview(state.mainTab === 'admin');
+    if (!current()) return;
     await loadCatalogList(false, { keepSelection: true });
-    if (state.selectedVersionUri && state.mainTab === 'catalog') {
+    if (!current()) return;
+    if (state.mainTab === 'catalog' && parseStorageHash(hash)?.uri && (state.selectedVersionUri || failedManifestHash === hash)) {
+      await activateFromHash(hash);
+    } else if (state.selectedVersionUri && state.mainTab === 'catalog') {
       await openUriInternal(state.selectedVersionUri, { pushHistory: false, preferredFilePath: state.selectedFilePath });
     } else if (state.mainTab === 'diff') {
       await runDiffComparison();
