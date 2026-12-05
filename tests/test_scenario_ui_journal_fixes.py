@@ -383,7 +383,7 @@ assert.strictEqual(bgWheel.defaultPrevented, true, 'canvas wheel prevents page s
 assert.strictEqual(menu2.isConnected, false, 'canvas background wheel closes open wire menu');
 assert(scenariosState.camera.k > zoomBeforeBg, 'canvas background wheel zooms in');
 """
-        proc = subprocess.run(["node", "-e", harness], capture_output=True, text=True, timeout=10)
+        proc = subprocess.run(["node", "-"], input=harness, capture_output=True, text=True, timeout=10)
         self.assertEqual(proc.returncode, 0, msg=proc.stderr or proc.stdout)
 
     @unittest.skipUnless(shutil.which("node"), "node required for JS behavioral tests")
@@ -548,7 +548,7 @@ function renderScenarios() {{ root.replaceChildren(); renderScenarioLog(root); }
   assert(openedDialog.allText().includes('Simulated backend failure'), 'Error note shown in dialog');
 }})().catch(err => {{ console.error(err); process.exit(1); }});
 """
-        proc = subprocess.run(["node", "-e", harness], capture_output=True, text=True, timeout=10)
+        proc = subprocess.run(["node", "-"], input=harness, capture_output=True, text=True, timeout=10)
         self.assertEqual(proc.returncode, 0, msg=proc.stderr or proc.stdout)
 
     def test_bug3_journal_auto_ttl_max_events_and_active_run_protection(self):
@@ -1000,7 +1000,7 @@ global.fetch = async (url, opts) => {{
   assert(runDlg.allText().includes('Run log cleared ✓'), 'GA-06: logCleared notice rendered visibly');
 }})().catch(err => {{ console.error(err); process.exit(1); }});
 """
-        proc = subprocess.run(["node", "-e", harness], capture_output=True, text=True, timeout=10)
+        proc = subprocess.run(["node", "-"], input=harness, capture_output=True, text=True, timeout=10)
         self.assertEqual(proc.returncode, 0, msg=proc.stderr or proc.stdout)
 
     def test_v140_artifact_shortlinks_expand_to_canonical_uri_in_step_reports(self):
