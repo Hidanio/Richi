@@ -27,6 +27,7 @@ BUFFER = 1 << 20
 MAX_FILE = 256 << 20
 MAX_TOTAL = 1 << 30
 MAX_FILES = 10000
+MAX_PATH_BYTES = 1024
 MIN_COMPRESS_BYTES = 1024
 MIME = {
     "json": "application/json",
@@ -51,7 +52,7 @@ def relative(name):
         raise ArtifactError("invalid_path", "Manifest paths require UTF-8") from exc
     pieces = name.split("/")
     if (
-        len(encoded) > 1024
+        len(encoded) > MAX_PATH_BYTES
         or len(pieces) > 64
         or any(x in {"", ".", ".."} or len(x.encode("utf-8")) > 255 for x in pieces)
         or any(unicodedata.category(c) == "Cc" for c in name)

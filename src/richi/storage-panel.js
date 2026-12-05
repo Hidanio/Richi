@@ -229,6 +229,37 @@
     return finalize(root);
   }
 
+  function formatJsonPreview(text) {
+    try {
+      JSON.parse(text);
+    } catch {
+      return text;
+    }
+    // Re-indent the original tokens. Converting their values through Number
+    // would round large integers and replace overflowing exponents with null.
+    const tokens = text.match(/"(?:\\.|[^"\\])*"|[{}\[\],:]|[^\s{}\[\],:"]+/g);
+    const parts = [];
+    let depth = 0;
+    const newline = () => parts.push('\n', '  '.repeat(depth));
+    for (const [index, token] of tokens.entries()) {
+      if (token === '{' || token === '[') {
+        parts.push(token);
+        if (++depth > 32) return text;
+        if (tokens[index + 1] !== '}' && tokens[index + 1] !== ']') newline();
+      } else if (token === '}' || token === ']') {
+        depth--;
+        if (tokens[index - 1] !== '{' && tokens[index - 1] !== '[') newline();
+        parts.push(token);
+      } else if (token === ',') {
+        parts.push(',');
+        newline();
+      } else {
+        parts.push(token === ':' ? ': ' : token);
+      }
+    }
+    return parts.join('');
+  }
+
   function parseDelimitedTable(text, delimiter = ',') {
     const rows = [];
     let row = [];
@@ -636,6 +667,7 @@
     treeError: '',
     treeTruncated: false,
     treeFilesTruncated: false,
+    treeLinksTruncated: {},
     expandedTreeNodes: new Set(),
     collapsedSections: new Set(),
 
@@ -652,12 +684,11 @@
     fileViewRaw: false,
     fileWordWrap: false,
     fileFindQuery: '',
-    outgoingLinks: [],
-    incomingLinks: [],
+    fileLinkPages: [],
+    graphPages: new Map(),
     inspectorSubTab: 'files', // 'files' | 'forks' | 'tasks'
-    versionTasks: [],
-    taskHistory: [],
-    versionGeneration: null,
+    taskPages: [],
+    taskPagesError: '',
 
     // Tag & Link Forms
     newTagInput: '',
@@ -672,6 +703,7 @@
     diffCustomInput: false,
     diffBeforeUri: '',
     diffAfterUri: '',
+    diffContext: null,
     diffData: null,
     diffLoading: false,
     diffError: '',
@@ -996,9 +1028,9 @@
     linkTaskController?.abort();
     detailController = fileController = tasksController = linkTaskController = null;
     Object.assign(state, {
-      showData: null, selectedVersionUri: '', selectedFilePath: '', latestVersionUri: '',
+      graphPages: new Map(), showData: null, selectedVersionUri: '', selectedFilePath: '', latestVersionUri: '',
       versionsList: [], fileContent: null, fileError: '', fileLoading: false, fileFindQuery: '',
-      outgoingLinks: [], incomingLinks: [], versionTasks: [], taskHistory: [],
+      fileLinkPages: [], taskPages: [], taskPagesError: '', reasonModal: null,
       newTagInput: '', linkTaskInput: '', linkTaskFilterQuery: '', linkTaskResults: [], linkTaskError: '',
     });
   }
@@ -1015,6 +1047,7 @@
       if (state.overview?.projects?.length) state.project = state.overview.projects[0].id;
       else state.scope = 'all';
     }
+    if (state.diffContext && state.diffContext !== diffContextKey()) clearDiffResult();
     if (listController) listController.abort();
     const ctrl = new AbortController();
     listController = ctrl;
@@ -1025,7 +1058,7 @@
       clearSelection();
       Object.assign(state, {
         cards: [], treeCards: [], cardsLoaded: false, hasMoreCards: false, nextCardsAfter: null,
-        totalCount: null, treeTruncated: false, treeFilesTruncated: false, treeError: '',
+        totalCount: null, treeTruncated: false, treeFilesTruncated: false, treeLinksTruncated: {}, treeError: '',
       });
       state.lastFilterKey = filterKey;
       clearTimeout(suggestTimer);
@@ -1067,6 +1100,7 @@
         state.treeCards = treeRes?.cards || [];
         state.treeTruncated = Boolean(treeRes.truncated);
         state.treeFilesTruncated = Boolean(treeRes.files_truncated);
+        state.treeLinksTruncated = treeRes.links_truncated || {};
         seedDefaultExpandedTree(state.treeCards);
       }
       if (countRes && typeof countRes.count === 'number') {
@@ -1273,22 +1307,18 @@
       state.showData = initial;
       state.selectedVersionUri = versionUri;
       state.fileContent = null;
-      state.outgoingLinks = [];
-      state.incomingLinks = [];
-      state.versionTasks = [];
-      state.taskHistory = [];
+      state.fileLinkPages = [];
+      state.taskPages = [];
+      state.taskPagesError = '';
       state.expandedTreeNodes.add(`card:${initial.artifact_id}`);
       state.expandedTreeNodes.add(`ver:${versionUri}`);
 
+      state.graphPages = new Map();
       state.versionsList = versions;
       state.latestVersionUri = versions.length ? versions[versions.length - 1].version_uri : '';
 
       if (state.diffArtifactId && state.diffArtifactId !== initial.artifact_id && !state.diffCustomInput) {
-        state.diffBeforeUri = '';
-        state.diffAfterUri = '';
-        state.diffData = null;
-        state.diffError = '';
-        state.diffFilePreview = null;
+        setDiffPair('', '');
         state.diffArtifactId = '';
       }
 
@@ -1318,6 +1348,8 @@
       syncUrlHash(pushHistory);
       render();
 
+      if (state.inspectorSubTab === 'forks') await loadSelectedGraph();
+      if (ctrl !== detailController) return;
       if (targetFile) {
         await loadSelectedFileContent(versionUri, targetFile, scopeProj);
       }
@@ -1332,96 +1364,135 @@
     }
   }
 
-  async function loadSelectedFileContent(versionUri, filePath, scopeProj) {
-    if (fileController) fileController.abort();
+  function newSectionPage(uri, project, section, limit) {
+    return { uri, project, section, limit, rows: [], after: null, seen: new Set(),
+      done: false, loading: false, error: '', generation: null };
+  }
+
+  async function loadSectionPage(page, signal) {
+    if (signal.aborted || page.loading || page.done) return null;
+    page.loading = true;
+    page.error = '';
+    render();
+    try {
+      const { uri, project, section, limit, after } = page;
+      const res = await apiGet('/api/artifacts/show', { uri, project, section, limit, after }, signal);
+      if (signal.aborted) return null;
+      const rows = res[section];
+      if (!Array.isArray(rows) || (res.has_more && (!rows.length || !res.next_after || page.seen.has(res.next_after)))) {
+        throw new Error('Сервер вернул неполную страницу без продолжения.');
+      }
+      if (after && page.generation !== (res.generation || null)) {
+        throw Object.assign(new Error('Поколение каталога изменилось.'), { code: 'generation_changed' });
+      }
+      page.rows.push(...rows);
+      page.generation = res.generation || null;
+      page.after = res.has_more ? res.next_after : null;
+      page.done = !res.has_more;
+      if (page.after) page.seen.add(page.after);
+      return null;
+    } catch (err) {
+      if (signal.aborted) return null;
+      page.error = err.message;
+      return err;
+    } finally {
+      page.loading = false;
+      if (!signal.aborted) render();
+    }
+  }
+
+  async function readFileLinks(page) {
+    const index = state.fileLinkPages.indexOf(page);
+    if (index < 0 || !fileController) return;
+    const { signal } = fileController;
+    const err = await loadSectionPage(page, signal);
+    if (!signal.aborted && page.after && ['invalid_cursor', 'generation_changed'].includes(err?.code)) {
+      const fresh = newSectionPage(page.uri, page.project, page.section, page.limit);
+      state.fileLinkPages[index] = fresh;
+      await loadSectionPage(fresh, signal);
+    }
+  }
+
+  async function loadSelectedFileContent(versionUri, filePath, project = state.project) {
+    fileController?.abort();
     const ctrl = new AbortController();
     fileController = ctrl;
     state.fileLoading = true;
     state.fileError = '';
     state.fileContent = null;
-    state.outgoingLinks = [];
-    state.incomingLinks = [];
-    render();
-
     const manifestFiles = state.showData?.version_uri === versionUri ? state.showData.files : null;
     const fileUri = buildCanonicalFileUri(versionUri, filePath, manifestFiles);
-    const effProj = scopeProj !== undefined ? scopeProj : state.project;
+    state.fileLinkPages = ['outgoing', 'incoming'].map((section) => newSectionPage(fileUri, project, section, 100));
+    const links = Promise.all(state.fileLinkPages.map(readFileLinks));
     try {
-      const [contentRes, outRes, inRes] = await Promise.all([
-        apiGet('/api/artifacts/content', { uri: fileUri, project: effProj, max_bytes: 65536 }, ctrl.signal),
-        apiGet('/api/artifacts/show', { uri: fileUri, section: 'outgoing', project: effProj }, ctrl.signal).catch(() => ({ outgoing: [] })),
-        apiGet('/api/artifacts/show', { uri: fileUri, section: 'incoming', project: effProj }, ctrl.signal).catch(() => ({ incoming: [] })),
-      ]);
-      if (ctrl !== fileController) return;
-      state.fileContent = { ...contentRes, fileUri };
-      state.outgoingLinks = Array.isArray(outRes.outgoing) ? outRes.outgoing : [];
-      state.incomingLinks = Array.isArray(inRes.incoming) ? inRes.incoming : [];
+      const content = await apiGet('/api/artifacts/content', { uri: fileUri, project, max_bytes: 65536 }, ctrl.signal);
+      if (!ctrl.signal.aborted) state.fileContent = { ...content, fileUri };
     } catch (err) {
-      if (err.name === 'AbortError') return;
-      state.fileError = err.message;
+      if (!ctrl.signal.aborted) state.fileError = err.message;
     } finally {
-      if (ctrl === fileController) {
+      if (!ctrl.signal.aborted) {
         state.fileLoading = false;
         render();
       }
     }
+    await links;
   }
 
-  async function loadVersionTasks(versionUri, projectForHistory = '') {
-    if (tasksController) tasksController.abort();
-    const ctrl = new AbortController();
-    tasksController = ctrl;
-    const cardProjects = state.showData?.card?.projects || [state.showData?.project_id].filter(Boolean);
-    const historyProjects = projectForHistory
-      ? [projectForHistory]
-      : state.project
-        ? [state.project]
-        : cardProjects.length
-          ? cardProjects
-          : [];
-    try {
-      const tasksRes = await apiGet('/api/artifacts/show', { uri: versionUri, section: 'tasks', project: state.project || '', limit: 200 }, ctrl.signal);
-      if (ctrl !== tasksController || state.selectedVersionUri !== versionUri) return;
-      state.versionTasks = Array.isArray(tasksRes.tasks) ? tasksRes.tasks : [];
-      state.versionGeneration = tasksRes.generation || state.overview?.generation || '';
-      if (historyProjects.length) {
-        const histPages = await Promise.all(
-          historyProjects.map((proj) =>
-            apiGet('/api/artifacts/show', { uri: versionUri, section: 'task-history', project: proj, limit: 200 }, ctrl.signal)
-              .then((res) => (Array.isArray(res['task-history']) ? res['task-history'].map((ev) => ({ project_id: proj, ...ev })) : []))
-              .catch(() => [])
-          )
-        );
-        if (ctrl !== tasksController || state.selectedVersionUri !== versionUri) return;
-        const merged = histPages.flat();
-        merged.sort((a, b) => String(a.at || a.recorded_at || '').localeCompare(String(b.at || b.recorded_at || '')) || (a.revision || 0) - (b.revision || 0));
-        state.taskHistory = merged;
-      } else {
-        state.taskHistory = [];
-      }
+  async function readTaskPage(page, allowRestart = true) {
+    if (!state.taskPages.includes(page) || !tasksController) return;
+    const { signal } = tasksController;
+    const err = await loadSectionPage(page, signal);
+    if (signal.aborted) return;
+    const changed = page.generation && state.taskPages.some((p) => p.generation && p.generation !== page.generation);
+    if (!changed && err?.code !== 'generation_changed' && !(page.after && err?.code === 'invalid_cursor')) return;
+    if (allowRestart) {
+      await loadVersionTasks(page.uri, state.project, false);
+    } else {
+      tasksController.abort();
+      state.taskPages = [];
+      state.taskPagesError = 'Поколение каталога изменилось при чтении задач. Загрузите задачи и журнал заново.';
       render();
-    } catch (err) {
-      if (err.name === 'AbortError') return;
-      setToast(err.message, true);
     }
+  }
+
+  async function loadVersionTasks(versionUri, project = state.project, allowRestart = true) {
+    if (versionUri !== state.selectedVersionUri || project !== state.project) return;
+    tasksController?.abort();
+    tasksController = new AbortController();
+    const cardProjects = state.showData?.card?.projects || [state.showData?.project_id].filter(Boolean);
+    const historyProjects = project ? [project] : cardProjects;
+    state.taskPagesError = '';
+    state.taskPages = [
+      newSectionPage(versionUri, project, 'tasks', 200),
+      ...historyProjects.map((p) => newSectionPage(versionUri, p, 'task-history', 200)),
+    ];
+    await Promise.all(state.taskPages.map((page) => readTaskPage(page, allowRestart)));
+  }
+
+  function renderPageAction(page, label, load) {
+    if (page.done) return null;
+    const pending = page.loading || (!page.after && !page.error);
+    return h('div', { key: 'page:' + label, className: 'st-page-action' },
+      h('span', { role: 'status' }, pending ? `Читаем: ${label}…` : page.error
+        ? `${label}: ${page.error}` : `${label}: показано ${page.rows.length}, есть ещё`),
+      pending ? null : h('button', { type: 'button', className: 'small',
+        'aria-label': `${page.error ? 'Повторить' : 'Показать ещё'}: ${label}`, onClick: () => load(page) },
+        page.error ? 'Повторить' : 'Показать ещё'));
   }
 
   async function runDiffComparison(append = false) {
     const { diffBeforeUri: before, diffAfterUri: afterVersion, project } = state;
+    const context = diffContextKey();
     const previous = append ? state.diffData : null;
-    if (!before || !afterVersion || (append && (state.diffLoading || !previous?.next_after))) return;
-    diffController?.abort();
+    if (!before || !afterVersion || (append && (state.diffLoading || !previous?.next_after || state.diffContext !== context))) return;
+    if (!append) clearDiffResult();
     const ctrl = new AbortController();
     diffController = ctrl;
     state.diffLoading = true;
     state.diffError = '';
-    if (!append) {
-      diffPreviewController?.abort();
-      state.diffFilePreview = null;
-      state.diffData = null;
-    }
+    state.diffContext = context;
     const current = () => ctrl === diffController && !mountRoot.hidden && state.mainTab === 'diff' &&
-      before === state.diffBeforeUri && afterVersion === state.diffAfterUri && project === state.project;
+      context === diffContextKey();
     render();
     try {
       const page = await apiGet('/api/artifacts/diff', {
@@ -1447,6 +1518,8 @@
   }
 
   async function loadDiffFilePreview(path, beforeUri, afterUri, labels = ['До', 'После']) {
+    const context = diffContextKey();
+    if (!state.diffData || state.diffContext !== context) return;
     diffPreviewController?.abort();
     const ctrl = new AbortController();
     diffPreviewController = ctrl;
@@ -1454,17 +1527,19 @@
     state.diffFilePreview = preview;
     render();
     document.getElementById('st-diff-preview')?.focus();
+    let result;
     try {
-      preview.files = await Promise.all([beforeUri, afterUri].map((uri) =>
+      const files = await Promise.all([beforeUri, afterUri].map((uri) =>
         uri ? apiGet('/api/artifacts/content', { uri, project: state.project }, ctrl.signal) : null
       ));
+      result = { files };
     } catch (err) {
       if (err.name === 'AbortError') return;
-      preview.error = err.message;
-    } finally {
-      preview.loading = false;
-      if (ctrl === diffPreviewController) render();
+      result = { error: err.message };
     }
+    if (ctrl !== diffPreviewController || context !== diffContextKey()) return;
+    state.diffFilePreview = { ...preview, ...result, loading: false };
+    render();
   }
 
   function renderDiffPreview(preview) {
@@ -1992,10 +2067,29 @@
     }
   }
 
+  function reasonRevisionConfirmed(modal) {
+    if (modal.uri !== state.selectedVersionUri) return false;
+    const current = currentTaskRevision(modal.action, modal.project, modal.task);
+    return current?.generation === modal.generation && current?.revision === modal.revision;
+  }
+
+  async function refreshConflictingRevision(modal) {
+    await loadVersionTasks(modal.uri);
+    const ctrl = tasksController;
+    const pages = state.taskPages.filter((p) => p.section === 'tasks' || p.project === modal.project);
+    for (const page of pages) {
+      while (ctrl === tasksController && state.reasonModal === modal && page.after && !page.loading && !page.error && !ctrl.signal.aborted) {
+        await readTaskPage(page);
+      }
+    }
+    if (state.reasonModal !== modal || state.selectedVersionUri !== modal.uri || ctrl !== tasksController) return null;
+    return currentTaskRevision(modal.action, modal.project, modal.task);
+  }
+
   async function submitReasonModal(e) {
     e.preventDefault();
     const modal = state.reasonModal;
-    if (!modal || modal.busy || modal.conflictBlocked) return;
+    if (!modal || modal.busy || modal.conflictBlocked || !reasonRevisionConfirmed(modal)) return;
     const reason = modal.reason.trim();
     if (!reason) {
       modal.error = 'Укажите причину длиной от 1 до 300 символов.';
@@ -2015,24 +2109,25 @@
         expected_generation: modal.generation,
         reason,
       });
+      if (state.reasonModal !== modal) return;
       closeReasonDialog();
       await Promise.all([
-        loadVersionTasks(modal.uri, modal.project),
+        loadVersionTasks(modal.uri),
         loadOverview(false),
         loadCatalogList(false, { keepSelection: true }),
       ]);
       setToast(modal.action === 'unlink' ? 'Использование отозвано и записано в task-history' : 'Связь с задачей восстановлена');
     } catch (err) {
+      if (state.reasonModal !== modal) return;
       modal.busy = false;
       if (err.code === 'revision_conflict') {
-        await loadVersionTasks(modal.uri, modal.project);
-        const revisions = state.taskHistory.filter((r) => r.project_id === modal.project && r.task_id === modal.task);
-        const current = revisions.find((r) => r.revision === err.details.current_revision);
-        const canRetry = current && (modal.action === 'unlink' ? current.state !== 'revoked' : current.state === 'revoked');
-        modal.conflictBlocked = !canRetry;
-        if (canRetry) {
+        modal.conflictBlocked = true;
+        const current = await refreshConflictingRevision(modal);
+        if (state.reasonModal !== modal) return;
+        if (current) {
           modal.revision = current.revision;
-          modal.generation = state.versionGeneration;
+          modal.generation = current.generation;
+          modal.conflictBlocked = false;
           modal.error = `Связь изменилась. Текущая ревизия ${current.revision}${current.reason ? ' · ' + current.reason : ''}. Проверьте причину перед повторной записью.`;
         } else {
           modal.error = 'Состояние связи изменилось. Закройте форму и проверьте журнал ревизий.';
@@ -2145,20 +2240,18 @@
                     state.diffCustomInput ||
                     (state.diffBeforeUri && curUris.has(state.diffBeforeUri) && state.diffAfterUri && curUris.has(state.diffAfterUri));
                   if (!belongsToCurrent) {
-                    state.diffData = null;
-                    state.diffError = '';
-                    state.diffFilePreview = null;
                     if (state.versionsList.length >= 2) {
-                      state.diffCustomInput = false;
-                      state.diffBeforeUri = state.versionsList[state.versionsList.length - 2].version_uri;
-                      state.diffAfterUri = state.versionsList[state.versionsList.length - 1].version_uri;
+                      setDiffPair(state.versionsList[state.versionsList.length - 2].version_uri,
+                        state.versionsList[state.versionsList.length - 1].version_uri, false);
                       state.diffArtifactId = state.showData?.artifact_id || '';
                       runDiffComparison();
                     } else {
-                      state.diffBeforeUri = '';
-                      state.diffAfterUri = '';
+                      setDiffPair('', '', false);
                       state.diffArtifactId = '';
                     }
+                  } else if (state.diffContext && (state.diffContext !== diffContextKey() ||
+                      (!state.diffData && !state.diffError && !state.diffLoading))) {
+                    runDiffComparison();
                   }
                 }
                 syncUrlHash(true);
@@ -2210,6 +2303,11 @@
     applyCatalogFilters();
   }
 
+  function selectedFilterTask() {
+    const tasks = [...(state.overview?.tasks || []), ...(state.overview?.recent_tasks || []), ...state.taskSearchResults];
+    return tasks.find((task) => task.id === state.task && taskMatchesProject(task, state.project));
+  }
+
   function taskDotClass(workState) {
     if (workState === 'in_progress') return 'st-task-dot is-active';
     if (['done', 'merged', 'released', 'implemented'].includes(workState)) return 'st-task-dot is-done';
@@ -2243,10 +2341,9 @@
     }
 
     const activeTaskInRecent = recentFour.some((t) => t.id === state.task);
-    const knownTasksPool = [...allTasks, ...(state.taskSearchResults || [])];
     const pinnedTask =
       state.scope === 'task' && state.task && !activeTaskInRecent
-        ? knownTasksPool.find((t) => t.id === state.task && taskMatchesProject(t, state.project)) || {
+        ? selectedFilterTask() || {
             id: state.task,
             title: state.task,
             artifact_count: null,
@@ -2644,15 +2741,15 @@
     if (item.kind === 'tag') {
       state.tag = item.label;
       state.query = '';
-      applyCatalogFilters();
-      return;
+      return applyCatalogFilters();
     }
     const targetUri = item.kind === 'file' ? item.file_uri : item.matched_version_uri;
+    if (item.kind === 'file') state.inspectorSubTab = 'files';
     state.query = '';
     state.suggestions = [];
     state.latestVersionUri = item.latest_version_uri || item.matched_version_uri;
     state.mobileDetailOpen = true;
-    openUriInternal(targetUri, { pushHistory: true, explicitProject: state.project });
+    return openUriInternal(targetUri, { pushHistory: true, explicitProject: state.project });
   }
 
   function toggleTreeKey(key) {
@@ -2793,13 +2890,19 @@
     return parts.join(' · ');
   }
 
-  function appendTreeCardFlatRows(outRows, card, queryTokens, baseDepth, sectionPrefix = 'flat') {
+  function appendTreeCardFlatRows(outRows, card, queryTokens, baseDepth, sectionPrefix = 'flat', groupVersion = null) {
     const cardKey = `card:${card.artifact_id}`;
     const domCardKey = `${sectionPrefix}:${cardKey}`;
     const forceExpand = queryTokens.length > 0;
     const isCardOpen = forceExpand || state.expandedTreeNodes.has(cardKey);
     const versions = card.versions || [];
     const multiVer = versions.length > 1;
+    const targetVer = groupVersion ||
+      (state.scope !== 'all' && [...versions].reverse().find((v) => v.matched_in_scope)) ||
+      versions[versions.length - 1];
+    let badge = `v${card.latest_version || 1}`;
+    if (multiVer && groupVersion) badge = `Открыть v${groupVersion.version}`;
+    else if (multiVer) badge = `v1${card.has_forks ? '→' : '..'}v${card.latest_version}`;
     const cardProj = card.projects?.[0] || '';
     const isCardSelected = state.showData?.artifact_id === card.artifact_id;
 
@@ -2842,9 +2945,6 @@
             onClick: async () => {
               state.expandedTreeNodes.add(cardKey);
               state.mobileDetailOpen = true;
-              const targetVer =
-                (state.scope !== 'all' ? [...versions].reverse().find((v) => v.matched_in_scope) : null) ||
-                versions[versions.length - 1];
               if (targetVer) {
                 state.latestVersionUri = card.latest_version_uri;
                 await openUriInternal(targetVer.version_uri, { pushHistory: true, explicitProject: state.project });
@@ -2858,10 +2958,8 @@
             h('span', { className: 'st-tree-text' }, card.title || card.artifact_id)
           ),
           card.has_forks
-            ? h('span', { className: 'st-fork-pill', title: 'Развилка версий: разные редакции используются в задачах или отчётах' }, `⑂ v1→v${card.latest_version}`)
-            : multiVer
-              ? h('span', { className: 'st-ver-badge' }, `v1..v${card.latest_version}`)
-              : h('span', { className: 'st-ver-badge' }, `v${card.latest_version || 1}`)
+            ? h('span', { className: 'st-fork-pill', title: 'Развилка версий: разные редакции используются в задачах или отчётах' }, `⑂ ${badge}`)
+            : h('span', { className: 'st-ver-badge' }, badge)
         )
       )
     );
@@ -2895,7 +2993,7 @@
       const isVerOpen = forceExpand || state.expandedTreeNodes.has(verKey);
       const isVerSelected = state.selectedVersionUri === ver.version_uri;
       const hint = versionForkSummary(ver, isLatest);
-      const hasBranchUse = !isLatest && ((ver.tasks || []).some((t) => t.role === 'used') || (ver.incoming || []).length > 0);
+      const hasBranchUse = !isLatest && ver.active_use;
       const totalFilesCount = ver.file_count ?? (ver.files || []).length;
 
       outRows.push(
@@ -2998,20 +3096,17 @@
   }
 
   function renderStorageTreeView(filteredTreeCards, queryTokens) {
-    const truncationFooter =
-      state.treeTruncated || state.treeFilesTruncated
-        ? h(
-            'div',
-            { key: 'tree-trunc-footer', className: 'st-load-more-bar' },
-            h(
-              'span',
-              null,
-              state.treeTruncated
-                ? 'В дереве показаны первые 200 карточек (переключитесь на «☰ Список» для постраничной навигации).'
-                : 'Часть файловых манифестов сокращена в дереве; выберите версию для полного списка.'
-            )
-          )
-        : null;
+    const truncationNotes = [];
+    if (state.treeTruncated) {
+      truncationNotes.push(`Показано карточек: ${state.treeCards.length}. Продолжение доступно в списке.`);
+    }
+    if (state.treeFilesTruncated) truncationNotes.push('Выберите версию, чтобы увидеть полный список её файлов.');
+    if (Object.values(state.treeLinksTruncated).some(Boolean)) {
+      truncationNotes.push('Дерево показывает часть связей. Откройте «Развилки и связи» у нужной версии.');
+    }
+    const truncationFooter = truncationNotes.length
+      ? h('div', { key: 'tree-trunc-footer', className: 'st-load-more-bar' }, truncationNotes.join(' '))
+      : null;
 
     const useSections = state.treeGroupBy === 'sections' && state.scope === 'all';
     if (!useSections) {
@@ -3024,21 +3119,21 @@
     const generalCards = [];
     const taskGroups = new Map();
     for (const card of filteredTreeCards) {
-      const producerTasks = new Map();
-      let hasGeneralVersion = false;
+      const producerVersions = new Map();
+      let generalVersion = null;
       for (const v of card.versions || []) {
         const verProducers = (v.tasks || []).filter((t) => t.role === 'produced');
-        if (verProducers.length === 0) hasGeneralVersion = true;
+        if (verProducers.length === 0) generalVersion = v;
         for (const t of verProducers) {
-          producerTasks.set(t.task_id, t.task_title || t.task_id);
+          if (!taskGroups.has(t.task_id)) taskGroups.set(t.task_id, { id: t.task_id, title: t.task_title || t.task_id, cards: [] });
+          producerVersions.set(t.task_id, v);
         }
       }
-      if (producerTasks.size === 0 || hasGeneralVersion) {
-        generalCards.push(card);
+      if (generalVersion || !producerVersions.size) {
+        generalCards.push({ card, version: generalVersion });
       }
-      for (const [tid, tTitle] of producerTasks.entries()) {
-        if (!taskGroups.has(tid)) taskGroups.set(tid, { id: tid, title: tTitle, cards: [] });
-        taskGroups.get(tid).cards.push(card);
+      for (const [tid, version] of producerVersions) {
+        taskGroups.get(tid).cards.push({ card, version });
       }
     }
 
@@ -3047,7 +3142,7 @@
       sections.push({ key: 'sec:general', icon: '◇', label: 'Общее (без задачи-создателя)', cards: generalCards });
     }
     for (const grp of taskGroups.values()) {
-      sections.push({ key: `sec:${grp.id}`, icon: '▤', label: grp.title, subtitle: grp.id, cards: grp.cards });
+      sections.push({ key: `sec:task:${grp.id}`, icon: '▤', label: grp.title, subtitle: grp.id, cards: grp.cards });
     }
 
     const allNodes = [];
@@ -3072,7 +3167,7 @@
         )
       );
       if (!isCollapsed) {
-        for (const card of sec.cards) appendTreeCardFlatRows(allNodes, card, queryTokens, 0, sec.key);
+        for (const { card, version } of sec.cards) appendTreeCardFlatRows(allNodes, card, queryTokens, 0, sec.key, version);
       }
     }
     if (truncationFooter) allNodes.push(truncationFooter);
@@ -3246,7 +3341,7 @@
                         applyCatalogFilters();
                       },
                     },
-                    h('span', { className: 'st-nav-item-text' }, `Задача: ${state.task}`),
+                    h('span', { className: 'st-nav-item-text' }, `Задача: ${selectedFilterTask()?.title || state.task}`),
                     '×'
                   )
                 : state.scope === 'general'
@@ -3473,11 +3568,7 @@
 
     let formattedText = fc?.text || '';
     if (kind === 'json' && !state.fileViewRaw && fc && !fc.binary && !fc.truncated) {
-      try {
-        formattedText = JSON.stringify(JSON.parse(fc.text), null, 2);
-      } catch {
-        formattedText = fc.text || '';
-      }
+      formattedText = formatJsonPreview(formattedText);
     }
 
     const canSearchInFile = fc && !fc.binary && (kind === 'json' || kind === 'text' || isTableKind || state.fileViewRaw);
@@ -3730,10 +3821,68 @@
     );
   }
 
+  const graphSections = {
+    tasks: ['Задачи этой версии', 'Общее (без привязанных задач)'],
+    outgoing: ['Входные источники (--uses)', 'Первичный материал'],
+    incoming: ['Зависящие отчёты и выводы', 'Производных ссылок нет'],
+  };
+
+  function treeSectionComplete(version, section) {
+    return Array.isArray(version?.[section]) && (section === 'tasks' || state.treeLinksTruncated[section] === false);
+  }
+
+  async function loadGraphPage(uri, section) {
+    if (!detailController) return;
+    const { signal } = detailController;
+    const key = section + ':' + uri;
+    let page = state.graphPages.get(key);
+    if (!page) {
+      page = newSectionPage(uri, state.project, section, 100);
+      state.graphPages.set(key, page);
+    }
+    const err = await loadSectionPage(page, signal);
+    if (!signal.aborted && page.after && (err?.code === 'invalid_cursor' || err?.code === 'generation_changed')) {
+      const fresh = newSectionPage(uri, page.project, section, page.limit);
+      state.graphPages.set(key, fresh);
+      await loadSectionPage(fresh, signal);
+    }
+  }
+
+  function loadSelectedGraph() {
+    const uri = state.selectedVersionUri;
+    const card = state.treeCards.find((c) => c.artifact_id === state.showData?.artifact_id);
+    const version = card?.versions.find((v) => v.version_uri === uri);
+    return Promise.all(Object.keys(graphSections)
+      .filter((section) => !treeSectionComplete(version, section) && !state.graphPages.has(section + ':' + uri))
+      .map((section) => loadGraphPage(uri, section)));
+  }
+
+  function renderGraphLane(version, section) {
+    const uri = version.version_uri;
+    const page = state.graphPages.get(section + ':' + uri);
+    const complete = page ? page.done : treeSectionComplete(version, section);
+    const rows = page ? page.rows : (complete ? version[section] : []);
+    const [title, empty] = graphSections[section];
+    return h('div', { className: 'st-fork-lane' },
+      h('div', { className: 'st-fork-lane-title' }, title),
+      rows.map((row, i) => section === 'tasks'
+        ? h('button', { type: 'button', className: 'st-prov-chip', key: JSON.stringify([row.project_id, row.role, row.task_id]),
+          title: row.task_id, onClick: () => selectTaskFilter({ id: row.task_id, project_id: row.project_id }) },
+          `${row.role === 'produced' ? '✦ создано:' : '⑂ исп.:'} ${row.task_title || row.task_id}`)
+        : renderFileLink({ section }, row, i)),
+      !rows.length && complete ? h('span', { className: 'st-muted' }, empty) : null,
+      page?.error ? h('span', { role: 'status' }, page.error) : null,
+      complete ? null : h('button', { type: 'button', className: 'small', disabled: Boolean(page?.loading),
+        'aria-label': `${title}, v${version.version}: ${page?.error ? 'повторить' : 'загрузить'}`,
+        onClick: () => loadGraphPage(uri, section) },
+        page?.loading ? 'Загрузка…' : page?.error ? 'Повторить' : rows.length ? 'Показать ещё' : 'Загрузить')
+    );
+  }
+
   function renderForksAndLineageView(d) {
     const treeCard = state.treeCards.find((c) => c.artifact_id === d.artifact_id);
     const treeVersions = new Map((treeCard?.versions || []).map((v) => [v.version_uri, v]));
-    const versions = state.versionsList.map((v) => treeVersions.get(v.version_uri) || v);
+    const versions = state.versionsList.map((v) => ({ ...treeVersions.get(v.version_uri), ...v }));
 
     if (!versions.length) {
       return h('div', { className: 'st-card' }, 'Нет данных о версиях.');
@@ -3773,10 +3922,7 @@
       [...versions].reverse().map((ver) => {
         const isLatest = ver.version_uri === state.latestVersionUri;
         const isCurrent = ver.version_uri === d.version_uri;
-        const tasks = ver.tasks || [];
-        const outLinks = ver.outgoing || [];
-        const inLinks = ver.incoming || [];
-        const isBranched = !isLatest && (tasks.some((t) => t.role === 'used') || inLinks.length > 0);
+        const isBranched = !isLatest && ver.active_use;
 
         return h(
           'article',
@@ -3833,80 +3979,58 @@
           h(
             'div',
             { className: 'st-fork-lanes' },
-            h(
-              'div',
-              { className: 'st-fork-lane' },
-              h('div', { className: 'st-fork-lane-title' }, 'Задачи этой версии'),
-              tasks.length
-                ? tasks.map((t) =>
-                    h(
-                      'button',
-                      {
-                        key: `${t.project_id || ''}:${t.role}:${t.task_id}`,
-                        type: 'button',
-                        className: 'st-prov-chip',
-                        title: `${t.task_title || t.task_id} (${t.task_id})`,
-                        onClick: () => selectTaskFilter({ id: t.task_id, project_id: t.project_id }),
-                      },
-                      `${t.role === 'produced' ? '✦ создано:' : '⑂ исп.:'} ${t.task_title || t.task_id}`
-                    )
-                  )
-                : h('span', { style: { fontSize: '12px', color: 'var(--st-muted)' } }, 'Общее (без привязанных задач)')
-            ),
-            h(
-              'div',
-              { className: 'st-fork-lane' },
-              h('div', { className: 'st-fork-lane-title' }, 'Входные источники (--uses)'),
-              outLinks.length
-                ? outLinks.map((lnk, idx) =>
-                    h(
-                      'button',
-                      {
-                        key: idx,
-                        type: 'button',
-                        className: 'st-prov-chip',
-                        disabled: Boolean(lnk.external_project),
-                        onClick: () => {
-                          state.inspectorSubTab = 'files';
-                          openUriInternal(lnk.target_uri, { pushHistory: true });
-                        },
-                      },
-                      lnk.external_project
-                        ? 'Внешний проект workspace'
-                        : `← ${lnk.card_title || lnk.artifact_id} (v${lnk.version}) / ${lnk.path || ''}`
-                    )
-                  )
-                : h('span', { style: { fontSize: '12px', color: 'var(--st-muted)' } }, 'Первичный материал')
-            ),
-            h(
-              'div',
-              { className: 'st-fork-lane' },
-              h('div', { className: 'st-fork-lane-title' }, 'Зависящие отчёты и выводы'),
-              inLinks.length
-                ? inLinks.map((lnk, idx) =>
-                    h(
-                      'button',
-                      {
-                        key: idx,
-                        type: 'button',
-                        className: 'st-prov-chip',
-                        disabled: Boolean(lnk.external_project),
-                        onClick: () => {
-                          state.inspectorSubTab = 'files';
-                          openUriInternal(lnk.source_uri, { pushHistory: true });
-                        },
-                      },
-                      lnk.external_project
-                        ? 'Внешний проект workspace'
-                        : `→ ${lnk.card_title || lnk.artifact_id} (v${lnk.version}) / ${lnk.path || ''}`
-                    )
-                  )
-                : h('span', { style: { fontSize: '12px', color: 'var(--st-muted)' } }, 'Производных ссылок нет')
-            )
+            Object.keys(graphSections).map((section) => renderGraphLane(ver, section))
           )
         );
       })
     );
+  }
+
+  function renderFileLink(page, link, index = 0) {
+    const outgoing = page.section === 'outgoing';
+    const target = outgoing ? link.target_uri : link.source_uri;
+    const path = link.path ? ' / ' + link.path : '';
+    const label = link.external_project ? 'Источник: внешний проект'
+      : `${outgoing ? '← Источник' : '→ Цитируется в'}: ${link.card_title || link.artifact_id} (v${link.version})${path}`;
+    return h('button', { key: page.section + ':' + index, type: 'button', className: 'st-prov-chip', title: label,
+      disabled: Boolean(link.external_project) || !target,
+      onClick: () => {
+        state.inspectorSubTab = 'files';
+        return openUriInternal(target, { pushHistory: true });
+      } }, label);
+  }
+
+  function latestTaskEvents(rows) {
+    const latest = new Map();
+    for (const row of rows) {
+      const key = JSON.stringify([row.project_id, row.task_id]);
+      const old = latest.get(key);
+      if (Number.isSafeInteger(row.revision) && (!old || row.revision > old.revision)) latest.set(key, row);
+    }
+    return latest;
+  }
+
+  function currentTaskRevision(action, project, task) {
+    const tasks = state.taskPages[0];
+    if (!tasks?.generation || tasks.project !== state.project || tasksController?.signal.aborted || !canCorrectTasks(state.overview)) return null;
+    const active = tasks.rows.find((row) => row.project_id === project && row.task_id === task && row.role === 'used');
+    if (action === 'unlink') {
+      return Number.isSafeInteger(active?.revision) ? { revision: active.revision, generation: tasks.generation } : null;
+    }
+    const history = state.taskPages.find((p) => p.section === 'task-history' && p.project === project);
+    if (active || !tasks.done || !history?.done || history.generation !== tasks.generation) return null;
+    const latest = latestTaskEvents(history.rows.filter((row) => row.task_id === task)).get(JSON.stringify([project, task]));
+    return latest?.state === 'revoked' ? { revision: latest.revision, generation: history.generation, reason: latest.reason } : null;
+  }
+
+  function openTaskCorrection(action, row, uri) {
+    const current = currentTaskRevision(action, row.project_id, row.task_id);
+    if (!current || current.revision !== row.revision || state.selectedVersionUri !== uri) return;
+    state.reasonModal = {
+      action, uri, project: row.project_id, task: row.task_id, taskTitle: row.task_title || row.task_id,
+      ...current, reason: '', error: '', busy: false,
+    };
+    render();
   }
 
   function renderTasksAndTagsTab(d, writable, taskCorrections) {
@@ -3919,18 +4043,14 @@
     }
     const stateLabels = { active: 'привязана', revoked: 'отозвана', reinstated: 'восстановлена' };
 
-    const revokedByKey = new Map();
-    for (const ev of state.taskHistory) {
-      revokedByKey.set(`${ev.project_id}:${ev.task_id}`, ev);
-    }
-    const activeKeys = new Set(state.versionTasks.map((t) => `${t.project_id}:${t.task_id}:${t.role}`));
-    const reinstateCandidates = [];
-    for (const ev of revokedByKey.values()) {
-      const evState = ev.state || ev.action;
-      if (evState === 'revoked' && !activeKeys.has(`${ev.project_id}:${ev.task_id}:used`)) {
-        reinstateCandidates.push(ev);
-      }
-    }
+    const [tasks, ...histories] = state.taskPages;
+    const taskHistory = histories.flatMap((page) => page.rows).sort((a, b) =>
+      String(a.at || a.recorded_at || '').localeCompare(String(b.at || b.recorded_at || '')) || a.revision - b.revision);
+    const activeKeys = new Set((tasks?.rows || []).filter((row) => row.role === 'used')
+      .map((row) => JSON.stringify([row.project_id, row.task_id])));
+    const reinstateCandidates = tasks?.done ? histories.filter((p) => p.done && p.generation && p.generation === tasks.generation)
+      .flatMap((page) => [...latestTaskEvents(page.rows)].filter(([key, row]) =>
+        row.state === 'revoked' && !activeKeys.has(key)).map(([, row]) => row)) : [];
 
     return h(
       'div',
@@ -3992,7 +4112,9 @@
               h('span', null, 'Корректировка связей версий с задачами (link / unlink / reinstate) недоступна: в базе отсутствует таблица ревизий связей.')
             )
           : null,
-        state.versionTasks.length
+        state.taskPagesError ? h('div', { role: 'alert' }, state.taskPagesError,
+          h('button', { type: 'button', onClick: () => loadVersionTasks(d.version_uri) }, 'Повторить')) : null,
+        tasks?.rows.length
           ? h(
               'div',
               { className: 'st-table-wrap' },
@@ -4000,7 +4122,7 @@
                 tableKey: `tasks:${d.version_uri}`,
                 className: 'st-table',
                 headers: ['Задача', 'Роль', 'Ревизия', 'Действие'],
-                rows: state.versionTasks.map((row) =>
+                rows: tasks.rows.map((row) =>
                   h(
                     'tr',
                     { key: `${row.project_id}:${row.task_id}:${row.role}` },
@@ -4016,21 +4138,8 @@
                             {
                               type: 'button',
                               className: 'small',
-                              onClick: () => {
-                                state.reasonModal = {
-                                  action: 'unlink',
-                                  uri: d.version_uri,
-                                  project: row.project_id,
-                                  task: row.task_id,
-                                  taskTitle: row.task_title || row.task_id,
-                                  revision: row.revision ?? 0,
-                                  generation: String(state.versionGeneration || state.overview?.generation || ''),
-                                  reason: '',
-                                  error: '',
-                                  busy: false,
-                                };
-                                render();
-                              },
+                              disabled: !Number.isSafeInteger(row.revision) || !tasks.generation,
+                              onClick: () => openTaskCorrection('unlink', row, d.version_uri),
                             },
                             'Отозвать (unlink)'
                           )
@@ -4040,7 +4149,8 @@
                 ),
               })
             )
-          : h('p', { style: { fontSize: '12.5px', color: 'var(--st-muted)' } }, 'Активных связей с задачами у этой версии нет.'),
+          : tasks?.done ? h('p', { style: { fontSize: '12.5px', color: 'var(--st-muted)' } }, 'Активных связей с задачами у этой версии нет.') : null,
+        tasks ? renderPageAction(tasks, 'Связи с задачами', readTaskPage) : null,
 
         reinstateCandidates.map((ev) =>
           h(
@@ -4053,21 +4163,7 @@
                   {
                     type: 'button',
                     className: 'small primary',
-                    onClick: () => {
-                      state.reasonModal = {
-                        action: 'reinstate',
-                        uri: d.version_uri,
-                        project: ev.project_id,
-                        task: ev.task_id,
-                        taskTitle: ev.task_title || ev.task_id,
-                        revision: ev.revision,
-                        generation: String(state.versionGeneration || state.overview?.generation || ''),
-                        reason: '',
-                        error: '',
-                        busy: false,
-                      };
-                      render();
-                    },
+                    onClick: () => openTaskCorrection('reinstate', ev, d.version_uri),
                   },
                   'Восстановить (reinstate)'
                 )
@@ -4114,7 +4210,7 @@
             )
           : null,
 
-        state.taskHistory.length
+        taskHistory.length
           ? h(
               'div',
               { style: { marginTop: '4px' } },
@@ -4122,7 +4218,7 @@
               h(
                 'div',
                 { style: { display: 'grid', gap: '4px', fontSize: '12px' } },
-                state.taskHistory.map((ev, idx) => {
+                taskHistory.map((ev, idx) => {
                   const evState = ev.state || ev.action || '';
                   const evLabel = stateLabels[evState] || evState;
                   const ts = ev.at || ev.recorded_at || '';
@@ -4135,7 +4231,8 @@
                 })
               )
             )
-          : null
+          : null,
+        histories.map((page) => renderPageAction(page, 'Журнал · ' + page.project, readTaskPage))
       )
     );
   }
@@ -4236,19 +4333,9 @@
       ? buildCanonicalFileUri(d.version_uri, activeManifestFile.path, files)
       : state.fileContent?.fileUri || '';
     const treeCard = state.treeCards.find((c) => c.artifact_id === d.artifact_id);
-    const allProv = [
-      ...state.outgoingLinks.map((l) => ({ dir: 'out', ...l })),
-      ...state.incomingLinks.map((l) => ({ dir: 'in', ...l })),
-    ];
-    const inlineSingleProv = state.inspectorSubTab === 'files' && allProv.length === 1 ? allProv[0] : null;
-    let sourceLabel = '';
-    if (inlineSingleProv) {
-      const link = inlineSingleProv;
-      const title = `${link.card_title || link.artifact_id} (v${link.version})`;
-      if (link.external_project) sourceLabel = 'Связь во внешнем проекте';
-      else if (link.dir === 'out') sourceLabel = `← Источник: ${title}${link.path ? ' / ' + link.path : ''}`;
-      else sourceLabel = `→ Цитируется в: ${title}`;
-    }
+    const fileLinks = state.fileLinkPages;
+    const linkCount = fileLinks.reduce((count, page) => count + page.rows.length, 0);
+    const singleLinkPage = linkCount === 1 ? fileLinks.find((page) => page.rows.length) : null;
 
     return h(
       'section',
@@ -4383,6 +4470,7 @@
                   onClick: async () => {
                     state.inspectorSubTab = tid;
                     render();
+                    if (tid === 'forks') await loadSelectedGraph();
                     if (tid === 'tasks') await loadVersionTasks(d.version_uri);
                   },
                 },
@@ -4390,20 +4478,8 @@
               )
             )
           ),
-          inlineSingleProv
-            ? h(
-                'button',
-                {
-                  key: 'inline-prov',
-                  type: 'button',
-                  className: 'st-prov-chip',
-                  title: sourceLabel,
-                  style: { marginBottom: '3px', maxWidth: 'min(340px, 100%)' },
-                  disabled: Boolean(inlineSingleProv.external_project),
-                  onClick: () => openUriInternal(inlineSingleProv.dir === 'out' ? inlineSingleProv.target_uri : inlineSingleProv.source_uri, { pushHistory: true }),
-                },
-                sourceLabel
-              )
+          state.inspectorSubTab === 'files' && singleLinkPage
+            ? renderFileLink(singleLinkPage, singleLinkPage.rows[0])
             : (card.tags || []).length
               ? h('div', { key: 'inline-tags', className: 'st-pill-row', style: { paddingBottom: '4px' } }, (card.tags || []).slice(0, 4).map((tg) => h('span', { key: tg, className: 'st-code-pill' }, `#${tg}`)))
               : null
@@ -4462,42 +4538,13 @@
           )
         : null,
 
-      // Multi-link Provenance Strip (only when >= 2 links exist)
-      state.inspectorSubTab === 'files' && allProv.length > 1
-        ? h(
-            'div',
-            { key: 'strip-prov', className: 'st-strip is-prov' },
-            h(
-              'div',
-              { className: 'st-prov-chips' },
-              state.outgoingLinks.map((lnk, idx) =>
-                h(
-                  'button',
-                  {
-                    key: `out:${idx}`,
-                    type: 'button',
-                    className: 'st-prov-chip',
-                    disabled: Boolean(lnk.external_project),
-                    onClick: () => openUriInternal(lnk.target_uri, { pushHistory: true }),
-                  },
-                  lnk.external_project ? 'Источник: внешний проект' : `← Источник: ${lnk.card_title || lnk.artifact_id} (v${lnk.version}) / ${lnk.path || ''}`
-                )
-              ),
-              state.incomingLinks.map((lnk, idx) =>
-                h(
-                  'button',
-                  {
-                    key: `in:${idx}`,
-                    type: 'button',
-                    className: 'st-prov-chip',
-                    disabled: Boolean(lnk.external_project),
-                    onClick: () => openUriInternal(lnk.source_uri, { pushHistory: true }),
-                  },
-                  lnk.external_project ? 'Во внешнем проекте' : `→ Цитируется в: ${lnk.card_title || lnk.artifact_id} (v${lnk.version}) / ${lnk.path || ''}`
-                )
-              )
-            )
-          )
+      state.inspectorSubTab === 'files' && (linkCount > 1 || fileLinks.some((page) => !page.done))
+        ? h('div', { key: 'strip-prov', className: 'st-strip is-prov' },
+            linkCount > 1 ? h('details', { key: fileLinks[0].uri, className: 'st-file-links' },
+              h('summary', null, `Связи файла · ${fileLinks.every((page) => page.done) ? 'всего' : 'загружено'} ${linkCount}`),
+              h('div', { className: 'st-prov-chips', tabindex: '0', role: 'region', 'aria-label': 'Связи файла' },
+                fileLinks.flatMap((page) => page.rows.map((row, i) => renderFileLink(page, row, i))))) : null,
+            fileLinks.map((page) => renderPageAction(page, page.section === 'outgoing' ? 'Источники' : 'Цитируется в', readFileLinks)))
         : null,
 
       h(
@@ -4512,17 +4559,27 @@
     );
   }
 
-  function setDiffPair(before, after) {
+  function diffContextKey() {
+    return JSON.stringify([state.expectedStoreKey, state.project, state.diffBeforeUri, state.diffAfterUri]);
+  }
+
+  function clearDiffResult() {
     diffController?.abort();
     diffPreviewController?.abort();
     diffController = null;
     diffPreviewController = null;
-    state.diffBeforeUri = before;
-    state.diffAfterUri = after;
     state.diffLoading = false;
     state.diffData = null;
     state.diffError = '';
     state.diffFilePreview = null;
+  }
+
+  function setDiffPair(before, after, customInput = state.diffCustomInput) {
+    clearDiffResult();
+    state.diffContext = null;
+    state.diffBeforeUri = before;
+    state.diffAfterUri = after;
+    state.diffCustomInput = customInput;
     render();
   }
 
@@ -4589,7 +4646,7 @@
               h('label', { className: 'st-field-label', for: 'st-diff-before' }, 'Базовая версия (до)'),
               useSelects
                 ? h('select', { key: 'diff-before-sel', id: 'st-diff-before', required: true, className: 'st-select', value: state.diffBeforeUri, onChange: (e) => setDiffPair(e.target.value, state.diffAfterUri) }, versionOptions.map((o) => h('option', { key: o.uri, value: o.uri }, o.label)))
-                : h('input', { key: 'diff-before-inp', id: 'st-diff-before', required: true, type: 'text', className: 'st-input', placeholder: 'richi://artifact/... или ra:...', value: state.diffBeforeUri, onInput: (e) => setDiffPair(e.target.value, state.diffAfterUri) })
+                : h('input', { key: 'diff-before-inp', id: 'st-diff-before', required: true, type: 'text', className: 'st-input', placeholder: 'richi://artifact/... или ra:...', value: state.diffBeforeUri, onInput: (e) => setDiffPair(e.target.value, state.diffAfterUri, true) })
             ),
             h('button', { type: 'button', className: 'st-diff-swap', title: 'Поменять версии местами',
               'aria-label': 'Поменять версии местами', disabled: !state.diffBeforeUri && !state.diffAfterUri,
@@ -4600,7 +4657,7 @@
               h('label', { className: 'st-field-label', for: 'st-diff-after' }, 'Целевая версия (после)'),
               useSelects
                 ? h('select', { key: 'diff-after-sel', id: 'st-diff-after', required: true, className: 'st-select', value: state.diffAfterUri, onChange: (e) => setDiffPair(state.diffBeforeUri, e.target.value) }, versionOptions.map((o) => h('option', { key: o.uri, value: o.uri }, o.label)))
-                : h('input', { key: 'diff-after-inp', id: 'st-diff-after', required: true, type: 'text', className: 'st-input', placeholder: 'richi://artifact/... или ra:...', value: state.diffAfterUri, onInput: (e) => setDiffPair(state.diffBeforeUri, e.target.value) })
+                : h('input', { key: 'diff-after-inp', id: 'st-diff-after', required: true, type: 'text', className: 'st-input', placeholder: 'richi://artifact/... или ra:...', value: state.diffAfterUri, onInput: (e) => setDiffPair(state.diffBeforeUri, e.target.value, true) })
             ),
             h('button', { type: 'submit', className: 'primary', disabled: state.diffLoading || !state.diffBeforeUri.trim() || !state.diffAfterUri.trim() }, state.diffLoading && !diff ? 'Сравниваем…' : 'Сравнить')
           )
@@ -4673,23 +4730,27 @@
                       renderResizableTable({
                         tableKey: `diff-files:${state.diffBeforeUri}:${state.diffAfterUri}`,
                         className: 'st-table',
-                        headers: ['Статус', 'Путь файла', 'Размер', 'Действие'],
+                        headers: ['Путь файла', 'Статус', 'Размер'],
                         rows: diff.files.map((f) => {
                           const bSize = f.before?.size_bytes ?? f.before_size ?? null;
                           const aSize = f.after?.size_bytes ?? f.after_size ?? null;
                           return h(
                             'tr',
                             { key: f.path },
+                            h('td', null, h('button', {
+                              type: 'button',
+                              className: 'st-diff-path',
+                              'aria-label': 'Сравнить содержимое файла ' + f.path,
+                              onClick: () => loadDiffFilePreview(f.path,
+                                f.change === 'added' ? null : buildCanonicalFileUri(diff.before_uri, f.path),
+                                f.change === 'removed' ? null : buildCanonicalFileUri(diff.after_uri, f.path)),
+                            }, f.path)),
                             h('td', null, h('span', { className: 'st-change is-' + f.change },
                               ({ added: 'Добавлен', removed: 'Удалён', changed: 'Изменён' })[f.change] || f.change)),
-                            h('td', { style: { fontFamily: 'var(--st-mono)' } }, f.path),
                             h('td', { className: 'st-size-change' },
                               `${bSize !== null ? formatBytes(bSize) : '—'} → ${aSize !== null ? formatBytes(aSize) : '—'}`,
                               f.before && f.after ? h('small', { title: `SHA-256\n${f.before.sha256}\n→ ${f.after.sha256}` },
                                 `${aSize > bSize ? '+' : aSize < bSize ? '−' : ''}${formatBytes(Math.abs(aSize - bSize))} · изменён SHA-256`) : null),
-                            h('td', { style: { textAlign: 'right' } }, h('button', { type: 'button', className: 'small', onClick: () => loadDiffFilePreview(f.path,
-                              f.change === 'added' ? null : buildCanonicalFileUri(diff.before_uri, f.path),
-                              f.change === 'removed' ? null : buildCanonicalFileUri(diff.after_uri, f.path)) }, 'Текст до / после'))
                           );
                         }),
                       })
@@ -5019,7 +5080,7 @@
           'div',
           { style: { display: 'flex', justifyContent: 'flex-end', gap: '8px', marginTop: '14px' } },
           h('button', { type: 'button', disabled: m.busy, onClick: closeReasonDialog }, 'Отмена'),
-          h('button', { type: 'submit', className: 'primary', disabled: m.busy || m.conflictBlocked }, m.busy ? 'Сохраняем…' : 'Записать ревизию')
+          h('button', { type: 'submit', className: 'primary', disabled: m.busy || m.conflictBlocked || !reasonRevisionConfirmed(m) }, m.busy ? 'Сохраняем…' : 'Записать ревизию')
         )
       )
     );
@@ -5223,13 +5284,15 @@
 
     if (parsed.tab === 'diff') {
       state.diffArtifactId = '';
-      state.diffCustomInput = false;
-      setDiffPair(parsed.before, parsed.after);
+      const manual = [parsed.before, parsed.after].some((uri) =>
+        uri && !state.versionsList.some((v) => v.version_uri === uri));
+      setDiffPair(parsed.before, parsed.after, manual);
     } else {
       diffController?.abort();
       diffPreviewController?.abort();
       diffController = diffPreviewController = null;
       state.diffLoading = false;
+      if (state.diffFilePreview?.loading) state.diffFilePreview = null;
     }
 
     const { versionUri: targetVersionUri, filePath: uriEmbeddedFile } = splitCanonicalVersionAndFile(parsed.uri);
@@ -5320,6 +5383,7 @@
   }
 
   function notifyStoreChanged() {
+    clearDiffResult();
     state.storeFrozen = true;
     if (state.overview) {
       state.overview.editing = false;

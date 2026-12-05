@@ -1174,10 +1174,29 @@ body.st-is-resizing iframe {
 }
 
 .st-strip.is-prov {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  max-height: 28%;
+  overflow-y: auto;
   background: color-mix(in srgb, var(--st-card) 82%, var(--st-accent-soft));
 }
 
+.st-file-links summary {
+  cursor: pointer;
+}
+
+.st-page-action {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  overflow-wrap: anywhere;
+}
+
 .st-prov-chips {
+  max-height: min(14vh, 7rem);
+  overflow-y: auto;
+  padding-block: 4px;
   display: flex;
   align-items: center;
   gap: 6px;
@@ -1758,6 +1777,22 @@ body.st-is-resizing iframe {
   font: 600 14px var(--st-mono);
 }
 
+.st-diff-path {
+  display: block;
+  min-height: 36px;
+  width: 100%;
+  padding: 4px 0;
+  border: 0;
+  background: transparent;
+  color: var(--st-accent);
+  font: inherit;
+  font-family: var(--st-mono);
+  text-align: left;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
 .st-size-change { font: 12px var(--st-mono); }
 .st-size-change small { display: block; color: var(--st-muted); margin-top: 3px; }
 .st-admin-context, .st-store-generation { color: var(--st-muted); font-size: 12px; }

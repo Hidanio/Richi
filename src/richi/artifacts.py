@@ -164,7 +164,7 @@ class Catalog:
             history_scope = (version["entity_id"], version["version_uid"], self.project)
             return scope_key, artifact_task_uses.history_after(self.conn, scope_key, after, history_scope)
         key, _, checksum = after.partition(".")
-        if section != "tasks" and key == scope_key and re.fullmatch(r"[0-9a-f]{64}", checksum):
+        if section not in {"tasks", "version-incoming", "version-outgoing"} and key == scope_key and re.fullmatch(r"[0-9a-f]{64}", checksum):
             # Older runtimes issued scope + a one-way hash of the sort key.
             # That first continuation must locate the old row once.
             return scope_key, None
@@ -177,6 +177,13 @@ class Catalog:
             row = self.conn.execute(
                 """SELECT project_id,task_id,role FROM artifact_tasks WHERE rowid=? AND version_uid=?
                    AND (? IS NULL OR project_id=?)""", (key, version["version_uid"], self.project, self.project)
+            ).fetchone()
+        elif section in {"version-incoming", "version-outgoing"}:
+            near, far = ("src", "dst") if section == "version-outgoing" else ("dst", "src")
+            row = self.conn.execute(
+                f"""SELECT {near}_path,relation,{far}_id,{far}_version_uid,{far}_path FROM artifact_file_links
+                    WHERE rowid=? AND {near}_id=? AND {near}_version_uid=?""",
+                (key, version["entity_id"], version["version_uid"]),
             ).fetchone()
         elif not version_key:
             row = self.conn.execute(
@@ -260,17 +267,19 @@ class Catalog:
                 return self.bounded(result, args)
             if section not in {"incoming", "outgoing"}:
                 raise ArtifactError("invalid_reference", "File sections are incoming and outgoing")
-        elif section not in {"files", "versions", "tasks", "task-history"}:
-            raise ArtifactError("invalid_reference", "Version sections are files, versions, tasks and task-history")
+        elif section not in {"files", "versions", "tasks", "task-history", "incoming", "outgoing"}:
+            raise ArtifactError("invalid_reference", "Unsupported version section")
         if section == "task-history" and self.project is None:
             raise ArtifactError("project_mismatch", "Task history requires --project or --project-path")
         if self.use_corrections and section in {"tasks", "task-history"}:
             result["generation"] = self.generation
 
         scope = [self.uri(version, file["path"] if file else None), section]
-        scope_key, after = self.cursor(args, scope, section=section, version=version)
-        if file:
-            rows = self.relations(version, file["path"], section, after)
+        links = section in {"incoming", "outgoing"}
+        cursor_section = "version-" + section if links and not file else section
+        scope_key, after = self.cursor(args, scope, section=cursor_section, version=version)
+        if links:
+            rows = self.relations(version, file["path"] if file else None, section, after)
         elif section == "files":
             rows = self.file_rows(version, after)
         elif section == "tasks":
@@ -318,19 +327,38 @@ class Catalog:
 
     def relations(self, version, path, direction, after):
         near, far = ("src", "dst") if direction == "outgoing" else ("dst", "src")
-        # Order the link index itself, then fetch only the far file's descriptor.
         far_key = f"l.{far}_id,l.{far}_version_uid,l.{far}_path"
-        near_key = f"l.{near}_id,l.{near}_version_uid,l.{near}_path"
-        sql = f"""SELECT f.rowid AS file_id,f.entity_id,f.version_uid,f.path,f.sha256
+        params = (version["entity_id"], version["version_uid"])
+        if path is None:
+            # One far file can occur on several edges of a version. Seek by the
+            # whole link index and identify the continuation by the edge rowid.
+            # The schema constrains relation to 'uses'. Keeping that column in
+            # index order avoids sorting all edges of a heavily referenced file.
+            row_id = "l.rowid"
+            sort_key = f"l.{near}_path,l.relation,{far_key}"
+            where = f"l.{near}_id=? AND l.{near}_version_uid=?"
+            if after:
+                where += f" AND ({sort_key})>(?,?,?,?,?)"
+                params += tuple(after)
+        else:
+            row_id = "f.rowid"
+            sort_key = far_key
+            where = f"l.{near}_id=? AND l.{near}_version_uid=? AND l.{near}_path=? AND l.relation='uses'"
+            params += (path,)
+            if after:
+                where += f" AND ({far_key})>(?,?,?)"
+                params += (after["entity_id"], after["version_uid"], after["path"])
+        sql = f"""SELECT {row_id} AS cursor_id,l.{near}_path AS local_path,f.entity_id,f.version_uid,f.path,f.sha256
             FROM artifact_file_links l JOIN artifact_files f ON (f.entity_id,f.version_uid,f.path)=({far_key})
-            WHERE ({near_key})=(?,?,?) AND l.relation='uses' AND ({far_key})>(?,?,?)"""
-        lower = (after["entity_id"], after["version_uid"], after["path"]) if after else ("", "", "")
-        params = (version["entity_id"], version["version_uid"], path, *lower)
+            WHERE {where}"""
         if self.project and direction == "incoming":
             sql += " AND EXISTS(SELECT 1 FROM artifact_projects p WHERE p.entity_id=l.src_id AND p.project_id=?)"
             params += (self.project,)
-        for row in self.conn.execute(sql + " ORDER BY " + far_key, params):
-            yield row["file_id"], self.relation_descriptor(row, direction)
+        for row in self.conn.execute(sql + " ORDER BY " + sort_key, params):
+            link = self.relation_descriptor(row, direction)
+            if path is None:
+                link[near + "_path"] = row["local_path"]
+            yield row["cursor_id"], link
 
     def relation_descriptor(self, row, direction):
         field = "source_uri" if direction == "incoming" else "target_uri"

@@ -78,6 +78,8 @@ Use `artifact suggest PREFIX` to find words in titles, file names and tags acros
 
 Tags describe the card across its versions and projects. Before editing, read its `updated_at` from `artifact list` or `entity get artifact:ID` and substitute that timestamp in the example above. Use `--add TAG` and `--remove TAG` as often as needed. When there is a conflicting edit, reread the card before retrying. Changing tags records a card revision and preserves all file URIs. When a list row or tag receipt marks `tags_truncated`, follow `read_more` for the complete tag set.
 
+For file dependencies across a whole version, use its URI with `--section outgoing` (sources) or `--section incoming` (dependents). Each link includes its local file path and the exact URI of the related file. Use a file URI with the same section to restrict the result to that file.
+
 To see which tasks produced or used a particular version, pass its version URI to `artifact show` with `--section tasks`. Pass `--project PROJECT` or a checked project path to see only that project's associations. With neither selector, the response covers the bound workspace. Follow `next_after` with `--after` for more.
 
 <a id="correct-a-tasks-use-of-a-version"></a>

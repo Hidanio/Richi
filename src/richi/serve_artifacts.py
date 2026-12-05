@@ -66,6 +66,11 @@ MAINTENANCE_PATHS = frozenset({
 POST_PATHS = CATALOG_MUTATION_PATHS | MAINTENANCE_PATHS
 
 QUERY_LIMIT = 8192
+# The longest version address is 220 ASCII characters. Each UTF-8 path byte
+# can add a three-character percent escape after the separating slash.
+MAX_ARTIFACT_URI = 220 + 1 + 3 * artifact_objects.MAX_PATH_BYTES
+# A history cursor holds a revision, a base64url task ID and a SHA-256 digest.
+MAX_HISTORY_CURSOR = 19 + 1 + 1067 + 1 + 64
 MAX_DOWNLOAD_BYTES = 64 * 1024 * 1024
 
 _STATUS_BY_CODE = {
@@ -342,7 +347,26 @@ def _enrich_file_links(conn, rows, store_uuid, key_name):
             row["version_uri"] = artifact_objects.address(store_uuid, entity_id, version_uid, None)
 
 
-def _enrich_show_in_tx(conn, _catalog, payload):
+def _version_activity_sql(catalog, project):
+    """Whether v has a current task use or a visible consumer in this project."""
+    table = "artifact_active_tasks" if catalog.use_corrections else "artifact_tasks"
+    task_scope = " AND t.project_id=?" if project else ""
+    link_scope = _incoming_project_scope(project)
+    expr = f"""EXISTS (SELECT 1 FROM {table} t WHERE t.entity_id=v.entity_id
+        AND t.version_uid=v.version_uid AND t.role='used'{task_scope})
+        OR EXISTS (SELECT 1 FROM artifact_file_links l JOIN artifact_versions sv
+          ON sv.entity_id=l.src_id AND sv.version_uid=l.src_version_uid AND sv.closed=1
+          WHERE l.dst_id=v.entity_id AND l.dst_version_uid=v.version_uid{link_scope})"""
+    return expr, (project, project) if project else ()
+
+
+def _incoming_project_scope(project):
+    if not project:
+        return ""
+    return " AND EXISTS (SELECT 1 FROM artifact_projects p WHERE p.entity_id=l.src_id AND p.project_id=?)"
+
+
+def _enrich_show_in_tx(conn, catalog, payload):
     artifact_id = payload.get("artifact_id")
     if not isinstance(artifact_id, str):
         return payload
@@ -384,10 +408,17 @@ def _enrich_show_in_tx(conn, _catalog, payload):
         for fitem in payload["files"]:
             if isinstance(fitem, dict) and isinstance(fitem.get("uri"), str):
                 fitem["short_uri"] = short_map.get(fitem["uri"])
-    if isinstance(payload.get("versions"), list):
-        for item in payload["versions"]:
-            if isinstance(item, dict) and isinstance(item.get("version_uri"), str):
-                item["short_uri"] = short_map.get(item["version_uri"])
+    if payload.get("versions"):
+        versions = payload["versions"]
+        expr, params = _version_activity_sql(catalog, catalog.project)
+        marks = ",".join("?" for _ in versions)
+        activity = dict(conn.execute(
+            f"SELECT v.version_uid, {expr} FROM artifact_versions v WHERE v.version_uid IN ({marks})",
+            (*params, *(v["version_uid"] for v in versions)),
+        ))
+        for item in versions:
+            item["active_use"] = bool(activity[item["version_uid"]])
+            item["short_uri"] = short_map.get(item["version_uri"])
     if isinstance(payload.get("tasks"), list):
         _enrich_task_rows(conn, payload["tasks"])
     if isinstance(payload.get("task-history"), list):
@@ -992,11 +1023,13 @@ def _build_storage_tree(settings, params, api):
         limit=MAX_TREE_CARDS,
     )
 
-    def _enrich_tree_in_tx(conn, _catalog, first_page):
+    def _enrich_tree_in_tx(conn, catalog, first_page):
         matched_rows = list(first_page.get("rows") or [])
         truncated = bool(first_page.get("has_more"))
+        links_truncated = {"incoming": False, "outgoing": False}
         if not matched_rows:
-            return {"status": "ok", "cards": [], "truncated": False, "files_truncated": False}
+            return {"status": "ok", "cards": [], "truncated": False, "files_truncated": False,
+                    "links_truncated": links_truncated}
 
         with storage.sql_deadline(conn):
             matched_uris_by_card = {}
@@ -1014,16 +1047,6 @@ def _build_storage_tree(settings, params, api):
             store_uuid = artifact_workspace.metadata(conn, "artifact_store_uuid")
             active_table = "artifact_active_tasks" if schema >= 7 else "artifact_tasks"
 
-            visible_entities = None
-            if project:
-                visible_entities = {
-                    r[0]
-                    for r in conn.execute(
-                        "SELECT entity_id FROM artifact_projects WHERE project_id = ?",
-                        (project,),
-                    )
-                }
-
             cards_meta = {}
             for aid in ordered_ids:
                 meta = _card_metadata(conn, aid)
@@ -1032,12 +1055,14 @@ def _build_storage_tree(settings, params, api):
 
             versions_by_entity = {eid: [] for eid in entity_ids}
             version_uris = []
+            expr, params = _version_activity_sql(catalog, project)
             for vrow in conn.execute(
-                f"""SELECT entity_id, version, version_uid, parent_uid, project_id, entry_path, commit_oid, created_at
-                    FROM artifact_versions
-                    WHERE entity_id IN ({marks}) AND closed = 1
-                    ORDER BY entity_id, version ASC""",
-                tuple(entity_ids),
+                f"""SELECT v.entity_id, v.version, v.version_uid, v.parent_uid, v.project_id,
+                           v.entry_path, v.commit_oid, v.created_at, {expr} AS active_use
+                    FROM artifact_versions v
+                    WHERE v.entity_id IN ({marks}) AND v.closed = 1
+                    ORDER BY v.entity_id, v.version ASC""",
+                (*params, *entity_ids),
             ):
                 eid = vrow["entity_id"]
                 vuid = vrow["version_uid"]
@@ -1054,6 +1079,7 @@ def _build_storage_tree(settings, params, api):
                     "entry_path": vrow["entry_path"],
                     "commit_oid": vrow["commit_oid"],
                     "created_at": vrow["created_at"],
+                    "active_use": bool(vrow["active_use"]),
                     "matched_in_scope": vuri in matched_uris_by_card.get(aid, ()),
                     "file_count": 0,
                     "files_truncated": False,
@@ -1119,8 +1145,11 @@ def _build_storage_tree(settings, params, api):
                     "file_uri": artifact_objects.address(store_uuid, frow["entity_id"], frow["version_uid"], frow["path"]),
                 })
 
-            for lrow in conn.execute(
-                f"""SELECT l.src_id, l.src_version_uid, l.src_path,
+            project_param = (project,) if project else ()
+            external = ("NOT EXISTS (SELECT 1 FROM artifact_projects p WHERE p.entity_id=l.dst_id AND p.project_id=?)"
+                        if project else "0")
+            for index, lrow in enumerate(conn.execute(
+                f"""SELECT {external} AS external_project, l.src_id, l.src_version_uid, l.src_path,
                            l.dst_id, l.dst_version_uid, l.dst_path,
                            de.title AS dst_title, dv.version AS dst_ver
                     FROM artifact_file_links l
@@ -1128,12 +1157,15 @@ def _build_storage_tree(settings, params, api):
                     JOIN artifact_versions dv ON dv.entity_id = l.dst_id AND dv.version_uid = l.dst_version_uid
                     WHERE l.src_id IN ({marks})
                     LIMIT ?""",
-                (*entity_ids, MAX_TREE_LINKS),
-            ):
+                (*project_param, *entity_ids, MAX_TREE_LINKS + 1),
+            )):
+                if index == MAX_TREE_LINKS:
+                    links_truncated["outgoing"] = True
+                    break
                 src_v = vmap.get((lrow["src_id"], lrow["src_version_uid"]))
                 if src_v is None:
                     continue
-                ext = visible_entities is not None and lrow["dst_id"] not in visible_entities
+                ext = bool(lrow["external_project"])
                 src_v["outgoing"].append({
                     "src_path": lrow["src_path"],
                     "target_uri": artifact_objects.address(store_uuid, lrow["dst_id"], lrow["dst_version_uid"], lrow["dst_path"]),
@@ -1144,21 +1176,22 @@ def _build_storage_tree(settings, params, api):
                     "path": None if ext else lrow["dst_path"],
                 })
 
-            for lrow in conn.execute(
+            for index, lrow in enumerate(conn.execute(
                 f"""SELECT l.src_id, l.src_version_uid, l.src_path,
                            l.dst_id, l.dst_version_uid, l.dst_path,
                            se.title AS src_title, sv.version AS src_ver
                     FROM artifact_file_links l
                     JOIN entities se ON se.id = l.src_id
                     JOIN artifact_versions sv ON sv.entity_id = l.src_id AND sv.version_uid = l.src_version_uid
-                    WHERE l.dst_id IN ({marks}) AND sv.closed = 1
+                    WHERE l.dst_id IN ({marks}) AND sv.closed = 1{_incoming_project_scope(project)}
                     LIMIT ?""",
-                (*entity_ids, MAX_TREE_LINKS),
-            ):
+                (*entity_ids, *project_param, MAX_TREE_LINKS + 1),
+            )):
+                if index == MAX_TREE_LINKS:
+                    links_truncated["incoming"] = True
+                    break
                 dst_v = vmap.get((lrow["dst_id"], lrow["dst_version_uid"]))
                 if dst_v is None:
-                    continue
-                if visible_entities is not None and lrow["src_id"] not in visible_entities:
                     continue
                 dst_v["incoming"].append({
                     "dst_path": lrow["dst_path"],
@@ -1178,17 +1211,12 @@ def _build_storage_tree(settings, params, api):
             if meta is None or not vlist:
                 continue
             latest_v = vlist[-1]
-            # A card has active forks only when an older version is still used by a task or incoming file link.
-            older_active = any(
-                any(t["role"] == "used" for t in v["tasks"]) or bool(v["incoming"])
-                for v in vlist[:-1]
-            )
             cards_out.append({
                 **meta,
                 "latest_version": latest_v["version"],
                 "latest_version_uri": latest_v["version_uri"],
                 "version_count": len(vlist),
-                "has_forks": len(vlist) > 1 and older_active,
+                "has_forks": any(v["active_use"] for v in vlist[:-1]),
                 "versions": vlist,
             })
 
@@ -1197,6 +1225,7 @@ def _build_storage_tree(settings, params, api):
             "cards": cards_out,
             "truncated": truncated,
             "files_truncated": files_truncated,
+            "links_truncated": links_truncated,
         }
 
     return artifact_commands.run(settings, list_args, api, enrich=_enrich_tree_in_tx)
@@ -1339,7 +1368,7 @@ def handle_get(handler, url, *, settings, database, workspace, store_args, locks
                     {"uri", "section", "project", "after", "limit"},
                     ints=("limit",),
                 )
-                uri = _required_str(params.get("uri"), "uri", max_len=2048)
+                uri = _required_str(params.get("uri"), "uri", max_len=MAX_ARTIFACT_URI)
                 section = _optional_str(params.get("section"), "section", max_len=32)
                 if section not in (None, "files", "versions", "tasks", "task-history", "outgoing", "incoming"):
                     raise ArtifactError("invalid_request", "Unsupported artifact section")
@@ -1348,7 +1377,8 @@ def handle_get(handler, url, *, settings, database, workspace, store_args, locks
                     uri=uri,
                     section=section,
                     project=_optional_str(params.get("project"), "project", max_len=200),
-                    after=_optional_str(params.get("after"), "after", max_len=512),
+                    after=_optional_str(params.get("after"), "after",
+                                        max_len=MAX_HISTORY_CURSOR if section == "task-history" else 512),
                     limit=_bounded_int(params.get("limit", 100), 1, 200, "limit"),
                 )
                 handler.send_data(200, artifact_commands.run(settings, args, api, enrich=_enrich_show_in_tx))
@@ -1361,8 +1391,8 @@ def handle_get(handler, url, *, settings, database, workspace, store_args, locks
                 )
                 args = _command_args(
                     "diff",
-                    before=_required_str(params.get("before"), "before", max_len=2048),
-                    after_version=_required_str(params.get("after_version"), "after_version", max_len=2048),
+                    before=_required_str(params.get("before"), "before", max_len=MAX_ARTIFACT_URI),
+                    after_version=_required_str(params.get("after_version"), "after_version", max_len=MAX_ARTIFACT_URI),
                     project=_optional_str(params.get("project"), "project", max_len=200),
                     after=_optional_str(params.get("after"), "after", max_len=512),
                     limit=_bounded_int(params.get("limit", 100), 1, 200, "limit"),
@@ -1373,7 +1403,7 @@ def handle_get(handler, url, *, settings, database, workspace, store_args, locks
                 params = _parse_query(url.query, {"uri", "project", "max_bytes"}, ints=("max_bytes",))
                 args = _command_args(
                     "cat",
-                    uri=_required_str(params.get("uri"), "uri", max_len=2048),
+                    uri=_required_str(params.get("uri"), "uri", max_len=MAX_ARTIFACT_URI),
                     project=_optional_str(params.get("project"), "project", max_len=200),
                     max_bytes=_bounded_int(params.get("max_bytes", 65536), 1, 65536, "max_bytes"),
                     max_chars=96000,
@@ -1382,7 +1412,7 @@ def handle_get(handler, url, *, settings, database, workspace, store_args, locks
                 return
             if path == "/api/artifacts/download":
                 params = _parse_query(url.query, {"uri", "project", "check"}, bools=("check",))
-                uri = _required_str(params.get("uri"), "uri", max_len=2048)
+                uri = _required_str(params.get("uri"), "uri", max_len=MAX_ARTIFACT_URI)
                 project = _optional_str(params.get("project"), "project", max_len=200)
                 _serve_download(
                     handler, settings, uri, project,
@@ -1483,7 +1513,7 @@ def handle_post(handler, path, body, *, settings, database, workspace=None, lock
                     raise ArtifactError("invalid_request", "role must be used when linking a task")
                 args = _command_args(
                     "link",
-                    target=_required_str(body.get("target"), "target", max_len=2048),
+                    target=_required_str(body.get("target"), "target", max_len=MAX_ARTIFACT_URI),
                     project=_required_str(body.get("project"), "project", max_len=200),
                     task=_optional_str(body.get("task"), "task", max_len=200),
                     role=role,
@@ -1497,7 +1527,7 @@ def handle_post(handler, path, body, *, settings, database, workspace=None, lock
                     raise ArtifactError("invalid_request", "expected_revision must be a non-negative integer")
                 args = _command_args(
                     action,
-                    uri=_required_str(body.get("uri"), "uri", max_len=2048),
+                    uri=_required_str(body.get("uri"), "uri", max_len=MAX_ARTIFACT_URI),
                     project=_required_str(body.get("project"), "project", max_len=200),
                     task=_required_str(body.get("task"), "task", max_len=200),
                     role="used",
@@ -1510,7 +1540,7 @@ def handle_post(handler, path, body, *, settings, database, workspace=None, lock
             if path == "/api/artifacts/shorten":
                 args = _command_args(
                     "shorten",
-                    uri=_required_str(body.get("uri"), "uri", max_len=2048),
+                    uri=_required_str(body.get("uri"), "uri", max_len=MAX_ARTIFACT_URI),
                     project=_optional_str(body.get("project"), "project", max_len=200),
                 )
                 handler.send_data(200, artifact_commands.run(settings, args, api))
@@ -1518,7 +1548,7 @@ def handle_post(handler, path, body, *, settings, database, workspace=None, lock
             if path == "/api/storage/verify":
                 args = _command_args(
                     "verify",
-                    uri=_optional_str(body.get("uri"), "uri", max_len=2048),
+                    uri=_optional_str(body.get("uri"), "uri", max_len=MAX_ARTIFACT_URI),
                     project=_optional_str(body.get("project"), "project", max_len=200),
                     cancel=cancel,
                 )

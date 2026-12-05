@@ -107,7 +107,7 @@ def add_commands(commands, limit, bounded):
         "--section",
         metavar="SECTION",
         choices=["files", "versions", "tasks", "task-history", "outgoing", "incoming"],
-        help="Version sections: files, versions, tasks, task-history. File sections: outgoing, incoming",
+        help="Use outgoing or incoming for version or file links. Versions also support files, versions, tasks and task-history",
     )
     for name in ("list", "show", "diff"):
         p[name].add_argument("--after", help="Opaque continuation from the previous matching page")
