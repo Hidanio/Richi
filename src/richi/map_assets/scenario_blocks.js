@@ -337,7 +337,7 @@
   }
   // scenario-blocks-pure: end.
   async function unpackEditorBlock(ed,draft,stepId,target,isOpen){
-    const original=JSON.stringify(ed.draft);
+    const original=JSON.stringify(ed.draft),scope=ed.scope,project=ed.project_id;
     const response=await fetch('/api/scenarios/inline',{
       method:'POST',headers:{'Content-Type':'application/json'},
       body:JSON.stringify({draft:scenarioNormalizeDraft(draft),step:stepId,target,project:ed.project_id||null}),
@@ -345,7 +345,7 @@
     const data=await response.json();
     if(!response.ok)throw new Error(data.error||('HTTP '+response.status));
     if(scenariosState.editing!==ed||!isOpen())return [];
-    if(JSON.stringify(ed.draft)!==original)throw new Error('Черновик изменился. Повторите разворачивание кубика.');
+    if(ed.scope!==scope||ed.project_id!==project||JSON.stringify(ed.draft)!==original)throw new Error('Черновик изменился. Повторите разворачивание кубика.');
     const known=new Set(draft.steps.filter(s=>s.id!==stepId).map(s=>s.id));
     const inserted=data.draft.steps.filter(s=>!known.has(s.id)).map(s=>s.id);
     pushScenarioUndo(ed);
@@ -362,6 +362,9 @@
     const stored=list(scenariosState.data?.scenarios);
     const builtins=list(scenariosState.data?.builtin_templates);
     return {stored,builtins,all:[...stored,...builtins]};
+  }
+  function scenarioBlockReference(item){
+    return {scenario:item.id,scope:item.builtin?'builtin':item.scope};
   }
   function isScenarioVisibleInContext(item,contextScope='',contextProject=''){
     if(!item)return false;
@@ -753,7 +756,7 @@
         if(def.inputs&&def.inputs[inName])defaultInputs[inName]='{{inputs.'+inName+'}}';
         else if(spec?.default!==undefined)defaultInputs[inName]=spec.default;
       }
-      const params={scenario:item.id};
+      const params=scenarioBlockReference(item);
       if(Object.keys(defaultInputs).length)params.inputs=defaultInputs;
       const newStep={
         id:stepId,
@@ -777,7 +780,7 @@
       const target=item.definition||{};
       const draft=JSON.parse(JSON.stringify(def));
       const id=uniqueStepId(draft.steps,item.id.replace(/[^a-zA-Z0-9]+/g,'_'));
-      const params={scenario:item.id};
+      const params=scenarioBlockReference(item);
       draft.steps.push({id,type:'scenario',title:target.title||item.id,needs:anchorId?[anchorId]:[],params});
       const positions=ensureDraftPositions(draft);
       const anchor=positions[anchorId]||{x:SCN_PAD,y:SCN_PAD};
@@ -989,12 +992,10 @@
       listBox.replaceChildren();
       const q=normalized(searchIn.value);
       const {all}=allScenarioCatalogEntries();
+      const selected=resolveScenarioTargetRecord(p.scenario,p.scope,ed.scope,ed.project_id);
       const items=all.filter(it=>{
         if(!isScenarioVisibleInContext(it,ed.scope,ed.project_id||''))return false;
-        if(it.id===def.id&&!it.builtin&&!p.scope)return false;
-        if(p.scope==='builtin'&&!it.builtin)return false;
-        if(p.scope==='global'&&(it.builtin||it.scope!=='global'))return false;
-        if(p.scope==='project'&&(it.builtin||it.scope!=='project'||it.project_id!==(ed.project_id||'')))return false;
+        if(it.id===def.id&&!it.builtin&&it.scope===ed.scope&&(it.project_id||'')===(ed.project_id||''))return false;
         if(!q)return true;
         const d=it.definition||{};
         return [it.id,d.title,d.description,...list(d.tags)].map(normalized).join(' ').includes(q);
@@ -1004,7 +1005,7 @@
         return String(a.definition?.title||a.id).localeCompare(String(b.definition?.title||b.id),'ru');
       });
       for(const it of items.slice(0,40)){
-        const d=it.definition||{},chosen=p.scenario===it.id;
+        const d=it.definition||{},chosen=it===selected;
         const btn=make('button','scn-skill-item');btn.type='button';
         btn.setAttribute('aria-pressed',String(chosen));
         const head=make('div','scn-skill-item-head');
@@ -1016,7 +1017,7 @@
         if(d.description)btn.append(make('div','scn-skill-item-desc',cut(d.description,110)));
         btn.addEventListener('click',()=>{
           pushScenarioUndo(ed);
-          p.scenario=it.id;
+          Object.assign(p,scenarioBlockReference(it));
           if(!step.title||step.title==='Кубик / под-сценарий'||step.title===step.id)step.title=d.title||it.id;
           scenariosState.lintResult=null;
           markScenarioDirty(ed);

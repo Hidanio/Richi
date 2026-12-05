@@ -6,7 +6,12 @@ const vm = require('node:vm');
 
 function element() {
   return {
-    addEventListener() {}, setAttribute() {}, append() {}, replaceChildren() {},
+    children: [], events: {}, attrs: {}, focus() {}, add() {}, close() {}, showModal() {},
+    get childElementCount() {return this.children.length;},
+    addEventListener(name, fn) {this.events[name] = fn;},
+    setAttribute(key, value) {this.attrs[key] = value;},
+    append(...items) {this.children.push(...items);},
+    replaceChildren(...items) {this.children = items;},
     classList: {toggle() {}, add() {}, remove() {}}, dataset: {}, style: {},
     querySelector: () => null, querySelectorAll: () => [],
   };
@@ -25,7 +30,7 @@ const document = {
 };
 
 const context = vm.createContext({
-  document, window: {addEventListener() {}}, URL, URLSearchParams, AbortController,
+  document, window: {addEventListener() {}}, URL, URLSearchParams, AbortController, Option: class {},
   ResizeObserver: class {observe() {}}, history: {state: null},
   location: new URL('http://127.0.0.1/'), setTimeout() {}, clearTimeout() {},
   fetch(url) {
@@ -60,10 +65,60 @@ async function checkUnpack() {
   deliver();
   await assert.rejects(stale, /Черновик изменился/);
   assert.equal(vm.runInContext('scenariosState.editing.undoStack.length', context), 0);
+  for (const [field, value] of [['scope', 'project'], ['project_id', 'beta']]) {
+    const changed = unpack();
+    vm.runInContext('scenariosState.editing.' + field + '=' + JSON.stringify(value), context);
+    deliver();
+    await assert.rejects(changed, /Черновик изменился/);
+  }
   const pending = unpack();
   deliver();
   const inserted = await pending;
   assert.equal(inserted[0], 'block__one');
   assert.equal(vm.runInContext('scenariosState.editing.undoStack.length', context), 1);
 }
-checkUnpack().catch(err => {console.error(err); process.exitCode = 1;});
+function checkBlockSelection() {
+  const box = element();
+  context.panel = {dialog: element(), body: element(), foot: element()};
+  context.box = box;
+  context.rows = ['global', 'project', 'foreign', 'builtin'].map(name => ({
+    id: 'check', scope: name === 'foreign' ? 'project' : name, builtin: name === 'builtin',
+    project_id: name === 'project' ? 'alpha' : name === 'foreign' ? 'beta' : null,
+    definition: {id: 'check', title: name, steps: []},
+  }));
+  vm.runInContext(`
+    scenariosState.data={scenarios:rows.slice(0,3),builtin_templates:rows.slice(3)};
+    const editor={draft:{id:'parent',title:'Parent',steps:[]},scope:'project',project_id:'alpha',undoStack:[]};
+    scenariosState.editing=editor;
+    ruleDialog=()=>panel;
+    ruleField=(label,control)=>control;
+    renderScenarios=()=>{};
+    openInsertBlockDialog(editor);
+  `, context);
+
+  function descendants(root) {
+    return [root, ...root.children.flatMap(descendants)];
+  }
+  const cards = descendants(context.panel.body).filter(el => el.className === 'scn-block-pick-row');
+  assert.equal(cards.length, 3, 'foreign-project block must stay hidden');
+  for (const scope of ['global', 'project', 'builtin']) {
+    const card = cards.find(card => descendants(card).some(el => el.textContent === scope));
+    descendants(card).find(el => el.textContent === 'Вставить блоком').events.click();
+    assert.equal(vm.runInContext('editor.draft.steps.at(-1).params.scope', context), scope);
+  }
+
+  vm.runInContext(`
+    const selectedStep=editor.draft.steps[0];
+    delete selectedStep.params.scope;
+    renderScenarioBlockInspector(editor,selectedStep,{box,def:editor.draft,bindTextUndo:()=>()=>{}});
+  `, context);
+  const choices = descendants(box).filter(el => el.className === 'scn-skill-item');
+  assert.equal(choices.length, 3);
+  const pressed = choices.filter(btn => btn.attrs['aria-pressed'] === 'true');
+  assert.equal(pressed.length, 1);
+  assert.ok(descendants(pressed[0]).some(el => el.textContent === '✓ project'));
+  const builtin = choices.find(btn => descendants(btn).some(el => el.textContent === 'builtin'));
+  builtin.events.click();
+  assert.equal(vm.runInContext('selectedStep.params.scope', context), 'builtin');
+}
+checkUnpack().then(checkBlockSelection).catch(err => {console.error(err); process.exitCode = 1;});

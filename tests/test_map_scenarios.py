@@ -1,6 +1,7 @@
 """Tests for the map's Scenarios tab: HTTP API, auth boundaries, schema-3 fallback, and browser pure JS."""
-from contextlib import closing
+from contextlib import closing, redirect_stderr
 import http.client
+import io
 import json
 import os
 from pathlib import Path
@@ -166,6 +167,26 @@ class MapScenariosAPITests(unittest.TestCase):
         for bad_path in ("/assets/missing.js", "/assets/../serve.py", "/assets/map.css?v=1"):
             status, _ = self.request("GET", bad_path)
             self.assertEqual(status, 404, bad_path)
+
+    def test_changed_workspace_returns_a_conflict_without_its_private_path(self):
+        from richi import scenario_commands, scenario_http
+        from richi.errors import ArtifactError
+
+        for mode, worker, arg in (("list", scenario_commands.map_list_worker, "trial"),
+                                  ("run", scenario_commands.map_run_worker, "example")):
+            stderr = io.StringIO()
+            mismatch = ArtifactError("workspace_mismatch", "Workspace changed at /private/example")
+            with mock.patch.object(memory, "connect_workspace", side_effect=mismatch), redirect_stderr(stderr):
+                self.assertEqual(worker(self.database, arg, memory), 1)
+            raw = stderr.getvalue().encode()
+            self.assertEqual(json.loads(raw), {"code": "workspace_mismatch"})
+            with mock.patch.object(scenario_http.subprocess, "Popen"), mock.patch.object(
+                serve, "_read_worker_output", return_value=(1, b"", raw)
+            ):
+                status, payload = serve._run_scenarios_request(self.database, mode, serve.current_runtime(),
+                                                              run_id="example")
+            self.assertEqual((status, payload["code"]), (409, "workspace_mismatch"))
+            self.assertNotIn("/private/example", payload["error"])
 
     def test_post_security_boundaries(self):
         change = {"action": "add", "scope": "global", "definition": sample_definition()}
