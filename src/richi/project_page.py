@@ -8,7 +8,7 @@ import shlex
 import sqlite3
 from urllib.parse import parse_qs
 
-from . import graph, memory, recall, scenario_tasks, tool_catalog, tracker
+from . import artifact_catalog, graph, memory, recall, scenario_tasks, tool_catalog, tracker
 
 
 CATEGORIES = ("materials", "concepts", "tools")
@@ -69,6 +69,10 @@ def read(conn, project, view="overview", category="all", kind="", hypothesis="0"
                 "SELECT task_id, stage FROM tracker_board WHERE task_id IN (" + marks + ")", tuple(visible_tasks)):
             visible_tasks[task_id]["board_stage"] = stage
     if view == "overview":
+        if version >= 6:
+            filters = dict(project=project, task=None, role=None, id=None, kind=None, all=False)
+            sql, params = artifact_catalog.count_sql(filters)
+            result["artifact_count"] = conn.execute(sql, params).fetchone()[0]
         if version >= 4 and not graph.is_artifact_draft(conn):
             tracker._require_schema(conn, board=version >= 5)
             board_join = "LEFT JOIN tracker_board b ON b.task_id = i.entry_id" if version >= 5 else ""

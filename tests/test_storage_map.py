@@ -319,6 +319,8 @@ class StorageMapHTTPTests(unittest.TestCase):
         # Exact count endpoint.
         code, counted = self.request("GET", "/api/artifacts/list?project=search&count=1")
         self.assertEqual((code, counted["count"], counted["unit"]), (200, 3, "cards"))
+        code, project_page = self.request("GET", "/api/project?project=search")
+        self.assertEqual((code, project_page["artifact_count"]), (200, counted["count"]))
 
         # Suggest prefix finds metrics.json and Russian title prefix.
         code, sug = self.request("GET", "/api/artifacts/suggest?project=search&prefix=metr")
@@ -857,8 +859,15 @@ class StorageMapHTTPTests(unittest.TestCase):
         finally:
             pending_file.unlink(missing_ok=True)
 
-        # Deleting the DB file of a registered active workspace store diagnoses restore_required (not uninitialized) on a fresh handler.
+        # A running map keeps recovery guidance available when its registered database disappears.
         fresh_settings.database.unlink()
+        c_miss, ov_miss = self.request("GET", "/api/storage/overview")
+        self.assertEqual((c_miss, ov_miss["store_status"]), (200, "restore_required"))
+        self.assertFalse(ov_miss["writable"])
+        self.assertIn("artifact restore", ov_miss["recovery_command"])
+        code, missing_tree = self.request("GET", "/api/storage/tree")
+        self.assertEqual((code, missing_tree["code"]), (409, "database_replaced"))
+
         self.handler = serve.handler_for(
             fresh_settings.database,
             config_file=fresh_settings.config_file,
@@ -1161,6 +1170,9 @@ class StoragePanelLogicTests(unittest.TestCase):
             assert.equal(halfScreen.treeWidth, 344);
             assert.ok(920 - halfScreen.treeWidth - 1 >= 340, 'Inspector gets >= 575px at 920px');
 
+            const phone = clampSplitWidths({ containerWidth: 360, prefScope: 248, prefTree: 344, filtersCollapsed: false, userPinnedFilters: true });
+            assert.equal(phone.effectiveCollapsed, true, 'Phone must expose the filter drawer even after a desktop pin');
+
             const elastic = clampSplitWidths({ containerWidth: 1200, prefScope: 260, prefTree: 620, filtersCollapsed: false, userPinnedFilters: true });
             assert.equal(elastic.scopeWidth, 218, 'Scope elastically shrinks to protect 360px Inspector');
             assert.equal(elastic.treeWidth, 620);
@@ -1238,6 +1250,9 @@ class StoragePanelLogicTests(unittest.TestCase):
           async dispatchAsync(e, evObj = {}) {
             for (const fn of [...(this.listeners[e] || [])]) await fn(evObj);
           }
+          focus() { document.activeElement = this; }
+          showModal() { this.open = true; this.returnFocus = document.activeElement; findNode(this, (n) => 'autofocus' in n.attrs)?.focus(); }
+          close() { this.open = false; this.returnFocus?.focus(); }
           querySelector() { return null; }
           querySelectorAll() { return []; }
           closest() { return null; }
@@ -1249,7 +1264,7 @@ class StoragePanelLogicTests(unittest.TestCase):
           body: new FakeEl('body'),
           createElement: (t) => new FakeEl(t),
           createTextNode: (txt) => { const n = new FakeEl('#text'); n.nodeValue = String(txt); return n; },
-          getElementById: (id) => (id === 'storage-panel' ? mount : id === 'data-note' ? dataNote : null),
+          getElementById: (id) => (id === 'storage-panel' ? mount : id === 'data-note' ? dataNote : findNode(mount, (n) => n.attrs.id === id)),
           addEventListener: () => {},
         };
         globalThis.location = { hash: '#storage' };
@@ -1261,11 +1276,15 @@ class StoragePanelLogicTests(unittest.TestCase):
           removeItem: () => { secretTok = null; },
         };
 
-        const v1 = 'richi://artifact/store1/artifact:bench/uid1';
-        const v2 = 'richi://artifact/store1/artifact:bench/uid2';
+        const v1 = 'richi://artifact/store1/bench/versions/uid1';
+        const v2 = 'richi://artifact/store1/bench/versions/uid2';
         const recordedPosts = [];
         let rejectEditNext = false;
         let delayV1Resolve = null;
+        let rejectOtherTree = true;
+        let versionPageReads = 0;
+        let diffRetries = 0;
+        let holdDiffPage = null;
 
         globalThis.fetch = async (url, init = {}) => {
           const method = init.method || 'GET';
@@ -1273,6 +1292,23 @@ class StoragePanelLogicTests(unittest.TestCase):
           const u = new URL(url, 'http://127.0.0.1');
           const p = u.pathname;
           const s = u.searchParams;
+          if (s.get('project') === 'other') {
+            if (p === '/api/storage/tree' && rejectOtherTree) {
+              rejectOtherTree = false;
+              return { ok: false, status: 503, json: async () => ({ error: 'Дерево временно недоступно' }) };
+            }
+            const empty = p === '/api/storage/tree' ? { cards: [] } : s.get('count') ? { count: 0 } : { rows: [] };
+            return { ok: true, status: 200, json: async () => empty };
+          }
+          if (p === '/api/artifacts/list' && s.get('id') === 'missing') {
+            return { ok: true, status: 200, json: async () => ({ rows: [] }) };
+          }
+          if (p === '/api/artifacts/suggest') {
+            return { ok: true, status: 200, json: async () => ({ suggestions: [
+              { kind: 'file', artifact_id: 'bench', label: 'metrics.json', file_uri: v2 + '/metrics.json' },
+              { kind: 'file', artifact_id: 'bench', label: 'report.html', file_uri: v2 + '/report.html' },
+            ] }) };
+          }
           if (method === 'POST') {
             const parsedBody = init.body ? JSON.parse(init.body) : {};
             recordedPosts.push({ path: p, headers: hdrs, body: parsedBody });
@@ -1315,7 +1351,7 @@ class StoragePanelLogicTests(unittest.TestCase):
               projects: [{ id: 'search', name: 'Search' }, { id: 'other', name: 'Other' }],
               tasks: [{ id: 'task:regression', title: 'Check regression', project_id: 'search', projects: ['search'], artifact_count: 1 }],
               recent_tasks: [{ id: 'task:regression', title: 'Check regression', project_id: 'search', projects: ['search'], artifact_count: 1 }],
-              task_totals: { total: 1, with_artifacts: 1 },
+              task_totals: { total: 2, with_artifacts: 1 },
               artifact_types: ['benchmark'], tags: ['p95'],
               counts: { cards: 1, versions: 2 },
               storage_stats: s.get('deep') ? {
@@ -1324,10 +1360,15 @@ class StoragePanelLogicTests(unittest.TestCase):
                 files: { areas: { artifact_objects: { bytes: 1500 } } },
               } : null,
             };
+          } else if (p === '/api/storage/tasks') {
+            assert.equal(s.has('with_artifacts'), false, 'A task without artifacts must be eligible for its first link');
+            body = { tasks: s.get('q') === 'other match'
+              ? [{id:'task:other', title:'Other match', project_id:'other', projects:['other'], artifact_count:0}]
+              : [] };
           } else if (p === '/api/artifacts/list') {
             body = s.get('count')
               ? { status: 'ok', count: 1 }
-              : { status: 'ok', rows: [{ artifact_id: 'bench', title: 'Замеры', version: 2, project_id: 'search', matched_version_uri: v2, latest_version_uri: v2 }], has_more: true, next_cursor: 'cur-2' };
+              : { status: 'ok', rows: [{ artifact_id: 'bench', title: 'Замеры', version: 2, project_id: 'search', matched_version_uri: v2, latest_version_uri: v2 }], has_more: false, next_after: null };
           } else if (p === '/api/storage/tree') {
             // Card has v1 without producer (general) and v2 produced by task:regression -> appears in BOTH sections without key collision!
             body = {
@@ -1357,7 +1398,7 @@ class StoragePanelLogicTests(unittest.TestCase):
             if (!sec) {
               body = {
                 status: 'ok', artifact_id: 'bench', project_id: 'search', version: isV1 ? 1 : 2, version_uri: isV1 ? v1 : v2, entry_path: 'metrics.json',
-                card: { artifact_id: 'bench', title: 'Замеры', projects: ['search'], tags: ['p95'], updated_at: '2026-12-05T06:00:00Z' },
+                card: { artifact_id: 'bench', title: 'Замеры', projects: ['search','other'], tags: ['p95'], updated_at: '2026-12-05T06:00:00Z' },
                 files: isV1
                   ? [{ path: 'metrics.json', size_bytes: 120, mime: 'application/json', uri: v1 + '/metrics.json' }]
                   : [
@@ -1365,7 +1406,14 @@ class StoragePanelLogicTests(unittest.TestCase):
                       { path: 'report.html', size_bytes: 310, mime: 'text/html', uri: v2 + '/report.html' },
                     ],
               };
-            } else if (sec === 'versions') body = { status: 'ok', versions: [{ version: 1, version_uri: v1 }, { version: 2, version_uri: v2 }], has_more: false };
+            } else if (sec === 'versions') {
+              if (s.get('after') === 'version-page-2') {
+                versionPageReads++;
+                body = { status: 'ok', versions: [{ version: 2, version_uri: v2 }], has_more: false };
+              } else {
+                body = { status: 'ok', versions: [{ version: 1, version_uri: v1 }], has_more: true, next_after: 'version-page-2' };
+              }
+            }
             else if (sec === 'tasks') body = { status: 'ok', generation: 'gen-1', tasks: [] };
             else if (sec === 'task-history') body = { status: 'ok', generation: 'gen-1', 'task-history': [{ project_id: 'search', task_id: 'task:regression', task_title: 'Check regression', role: 'used', revision: 1, state: 'revoked', reason: 'Outdated warmup', at: '2026-12-05T06:00:00Z' }] };
             else body = { status: 'ok', outgoing: [], incoming: [] };
@@ -1378,23 +1426,37 @@ class StoragePanelLogicTests(unittest.TestCase):
               body = { status: 'ok', binary: false, size_bytes: 184, text: targetUri.includes('uid1') ? '{"p95": 8.4}\n' : '{"p95": 7.9}\n', truncated: false };
             }
           } else if (p === '/api/artifacts/diff') {
+            const cursor = s.get('after');
+            if (cursor) {
+              assert.equal(cursor, 'more-uses');
+              assert.equal(s.get('before'), 'ra:111');
+              assert.equal(s.get('after_version'), 'ra:222');
+              if (!diffRetries++) return { ok: false, status: 503, json: async () => ({ error: 'Busy' }) };
+              if (holdDiffPage) await holdDiffPage;
+            }
             body = {
               status: 'ok', artifact_id: 'bench', before_uri: v1, after_uri: v2,
-              files: [{ path: 'metrics.json', change: 'changed', before: { sha256: 'a', size_bytes: 120 }, after: { sha256: 'b', size_bytes: 184 } }],
-              uses: [{ relation: 'uses', change: 'added', source_path: 'report.md', path: 'metrics.json', target_uri: v2 + '/metrics.json', card_title: 'Замеры', version: 2 }],
+              has_more: !cursor, next_after: cursor ? null : 'more-uses',
+              files: cursor ? [] : [{ path: 'metrics.json', change: 'changed', before: { sha256: 'a', size_bytes: 120 }, after: { sha256: 'b', size_bytes: 184 } }],
+              uses: (cursor ? [2] : [1]).map((version) => ({
+                relation: 'uses', change: version === 1 ? 'removed' : 'added', source_path: 'report.md',
+                path: 'metrics.json', artifact_id: 'bench', target_uri: (version === 1 ? v1 : v2) + '/metrics.json',
+                card_title: 'Замеры', version,
+              })),
             };
           }
           return { ok: true, status: 200, json: async () => body };
         };
-
-        const bundleCode = fs.readFileSync(process.env.STORAGE_JS_PATH, 'utf8');
-        eval(bundleCode);
 
         const findNode = (node, pred) => {
           if (pred(node)) return node;
           for (const c of node.childNodes) { const hit = findNode(c, pred); if (hit) return hit; }
           return null;
         };
+
+        const bundleCode = fs.readFileSync(process.env.STORAGE_JS_PATH, 'utf8');
+        eval(bundleCode);
+
         const assertNoDuplicateListeners = (node) => {
           for (const [evt, arr] of Object.entries(node.listeners || {})) {
             assert.ok(arr.length <= 1, `Element <${node.tag}> accumulated ${arr.length} '${evt}' listeners`);
@@ -1425,11 +1487,48 @@ class StoragePanelLogicTests(unittest.TestCase):
           assert.match(mount.textContent, /"p95": 8\.4/);
           assert.match(mount.textContent, /"p95": 7\.9/);
 
+          const loadMore = () => findNode(mount, (n) => n.tag === 'button' && n.textContent === 'Показать ещё');
+          const scrollPane = findNode(mount, (n) => n.className === 'st-diff-wrap');
+          scrollPane.scrollTop = 320;
+          await loadMore().dispatchAsync('click');
+          assert.match(mount.textContent, /Не удалось загрузить продолжение/);
+          assert.equal(document.getElementById('st-diff-preview')?.textContent.includes('"p95"'), true);
+          const retryPage = findNode(mount, (n) => n.tag === 'button' && n.textContent === 'Повторить загрузку');
+          await retryPage.dispatchAsync('click');
+          assert.equal(loadMore(), null);
+          assert.equal(findNode(mount, (n) => n.className === 'st-diff-wrap'), scrollPane);
+          assert.equal(scrollPane.scrollTop, 320);
+          assert.equal(findNode(mount, (n) => n.tag === 'button' && n.textContent.includes('Текст до / после')), previewBtn);
+          const compareSource = findNode(mount, (n) => n.tag === 'button' && n.textContent.startsWith('Сравнить metrics.json'));
+          await compareSource.dispatchAsync('click', {});
+          assert.match(mount.textContent, /До · v1/);
+          assert.match(mount.textContent, /После · v2/);
+          await globalThis.RichiStorage.activate(location.hash);
+          let releasePage;
+          holdDiffPage = new Promise((resolve) => { releasePage = resolve; });
+          const pendingPage = loadMore().dispatchAsync('click');
+          const swap = findNode(mount, (n) => n.attrs['aria-label'] === 'Поменять версии местами');
+          await swap.dispatchAsync('click', {});
+          releasePage();
+          await pendingPage;
+          assert.equal(findNode(mount, (n) => n.tag === 'button' && n.textContent.startsWith('Сравнить metrics.json')), null,
+            'A late page for the original version pair must not reappear after swapping versions');
+          assert.equal(document.getElementById('st-diff-after').value, 'ra:111');
+          assert.equal(document.getElementById('st-diff-preview'), null);
+
+          await globalThis.RichiStorage.activate('#storage?tab=diff');
+          assert.equal(document.getElementById('st-diff-before').value, '');
+          assert.equal(document.getElementById('st-diff-after').value, '');
+          assert.doesNotMatch(mount.textContent, /120 Б → 184 Б/);
+
           // 3. Multi-project filter reset on hash navigation (#storage?project=search&task=task:regression -> #storage)
           location.hash = `#storage?project=search&task=task%3Aregression&uri=${encodeURIComponent(v2 + '/report.html')}`;
           await globalThis.RichiStorage.activate(location.hash);
           const iframeEl = findNode(mount, (n) => n.tag === 'iframe');
           assert.ok(iframeEl, 'HTML file must render sandboxed iframe');
+          assert.ok(versionPageReads > 0, 'Version selector follows server cursors before naming the latest version');
+          const versionSelect = findNode(mount, (n) => n.attrs['aria-label'] === 'Выбор версии артефакта');
+          assert.deepEqual(versionSelect.childNodes.map((n) => n.textContent), ['v1 (историч.)', 'v2 (актуальная)']);
           assert.equal(iframeEl.attrs.sandbox, '');
           assert.match(iframeEl.srcdoc, /default-src 'none'/);
 
@@ -1437,6 +1536,42 @@ class StoragePanelLogicTests(unittest.TestCase):
           await globalThis.RichiStorage.activate(location.hash);
           const projSelect = findNode(mount, (n) => n.attrs.id === 'st-project-select');
           assert.equal(projSelect.value, '', 'Navigating back to #storage in multi-project workspace must clear project filter');
+
+          assert.equal(location.hash, '#storage', 'Automatic desktop preview must keep the explorer history entry');
+          assert.equal(findNode(mount, (n) => n.tag === 'iframe'), null, 'Returning to the explorer restores the default file');
+
+          // A failed tree after switching projects cannot retain the previous project’s file or controls.
+          projSelect.value = 'other';
+          await projSelect.dispatchAsync('change', { target: projSelect });
+          assert.equal(location.hash, '#storage?project=other');
+          assert.match(mount.textContent, /Дерево временно недоступно/);
+          assert.equal(findNode(mount, (n) => n.className === 'st-file-switcher'), null);
+          const retryTree = findNode(mount, (n) => n.tag === 'button' && n.textContent === 'Повторить');
+          await retryTree.dispatchAsync('click');
+          assert.match(mount.textContent, /В этом разделе нет материалов/);
+
+          // Missing explicit targets must not open another file.
+          await globalThis.RichiStorage.activate('#storage?id=missing');
+          assert.match(mount.textContent, /Карточка «missing» не найдена/);
+          await globalThis.RichiStorage.activate(`#storage?uri=${encodeURIComponent(v2)}&file=missing.csv`);
+          assert.match(mount.textContent, /нет файла «missing.csv»/);
+          assert.equal(findNode(mount, (n) => n.className === 'st-file-switcher'), null);
+
+          // Clearing the query cancels the pending autocomplete. ArrowUp from an unopened selection starts at the last result.
+          await globalThis.RichiStorage.activate('#storage');
+          const searchInput = document.getElementById('st-search-input');
+          searchInput.value = 'report';
+          await searchInput.dispatchAsync('input', { target: searchInput });
+          await searchInput.dispatchAsync('keydown', { key: 'Escape' });
+          await new Promise((r) => setTimeout(r, 120));
+          assert.equal(searchInput.attrs['aria-expanded'], 'false');
+          searchInput.value = 'report';
+          await searchInput.dispatchAsync('input', { target: searchInput });
+          await new Promise((r) => setTimeout(r, 120));
+          await searchInput.dispatchAsync('keydown', { key: 'ArrowUp', preventDefault() {} });
+          assert.equal(searchInput.attrs['aria-activedescendant'], 'st-suggestion-1');
+          await searchInput.dispatchAsync('keydown', { key: 'Escape', preventDefault() {} });
+          await searchInput.dispatchAsync('keydown', { key: 'Escape' });
 
           // 4. Out-of-order AbortController check: slow v1 followed by fast v2 must keep v2 active
           delayV1Resolve = true;
@@ -1446,13 +1581,58 @@ class StoragePanelLogicTests(unittest.TestCase):
           await slowOpen.catch(() => {});
           assert.match(mount.textContent, /v2 \(актуальная\)/);
 
+          // Desktop tree, reading mode, and mobile back must each expose one usable navigation path.
+          const visibleGrid = () => findNode(mount, (n) => n.className.startsWith('st-catalog-grid'));
+          const fileStrip = () => findNode(mount, (n) => n.className === 'st-bundle-strip');
+          const buttonWithText = (t) => findNode(mount, (n) => n.tag === 'button' && n.textContent === t);
+          assert.equal(fileStrip(), null, 'The tree already displays the files on desktop');
+          await buttonWithText('⤢ Чтение').dispatchAsync('click');
+          assert.ok(fileStrip(), 'Full-width reading exposes the file strip');
+          mount.clientWidth = 360;
+          await globalThis.RichiStorage.activate(`#storage?uri=${encodeURIComponent(v2)}`);
+          assert.match(visibleGrid().className, /is-single-pane/);
+          assert.doesNotMatch(visibleGrid().className, /is-tree-collapsed/);
+          assert.equal(buttonWithText('⤢ Чтение'), null);
+          assert.ok(fileStrip());
+          await buttonWithText('← Проводник').dispatchAsync('click');
+          assert.doesNotMatch(visibleGrid().className, /is-mobile-detail|is-tree-collapsed/);
+          assert.ok(findNode(mount, (n) => n.attrs.id === 'st-filter-toggle'));
+          mount.clientWidth = 1280;
+          await globalThis.RichiStorage.activate(`#storage?uri=${encodeURIComponent(v2)}`);
+          assert.doesNotMatch(visibleGrid().className, /is-tree-collapsed/);
+          assert.equal(fileStrip(), null);
+
           // 5. Tasks & Tags POST payloads (tag, reinstate) + 403 not_editing secret eviction + 0 listener leaks
           const tasksTabBtn = findNode(mount, (n) => n.tag === 'button' && n.textContent.includes('Задачи и теги'));
           await tasksTabBtn.dispatchAsync('click', {});
           assert.match(mount.textContent, /Восстановить \(reinstate\)/);
           assert.match(mount.textContent, /rev 1 \(отозвана\)/);
 
+          const linkFilter = findNode(mount, (n) => n.attrs['aria-label'] === 'Поиск задачи для привязки');
+          const linkForm = linkFilter.parentNode;
+          await linkFilter.dispatchAsync('input', {target:{value:'no match'}});
+          assert.match(linkForm.textContent, /Задач не найдено/);
+          const linkButton = findNode(linkForm, (n) => n.tag === 'button' && n.attrs.type === 'submit');
+          assert.ok('disabled' in linkButton.attrs || linkButton.disabled);
+          await linkForm.dispatchAsync('submit', {preventDefault() {}});
+          assert.equal(recordedPosts.filter((r) => r.path === '/api/artifacts/link').length, 0);
+          await linkFilter.dispatchAsync('input', {target:{value:'other match'}});
+          assert.equal(findNode(linkForm, (n) => n.tag === 'select').value, 'task:other');
+          await linkForm.dispatchAsync('submit', {preventDefault() {}});
+          const taskLink = recordedPosts.find((r) => r.path === '/api/artifacts/link');
+          assert.equal(taskLink.body.project, 'other');
+          assert.equal(taskLink.body.task, 'task:other');
+          assert.equal(taskLink.body.target, v2);
+
           const reinstateBtn = findNode(mount, (n) => n.tag === 'button' && n.textContent.includes('Восстановить (reinstate)'));
+          reinstateBtn.focus();
+          await reinstateBtn.dispatchAsync('click', {});
+          const reasonDialog = document.getElementById('st-reason-dialog');
+          assert.equal(reasonDialog.open, true);
+          assert.equal(document.activeElement.attrs.id, 'st-reason-input');
+          await reasonDialog.dispatchAsync('cancel', { preventDefault() {} });
+          assert.equal(document.activeElement, reinstateBtn);
+          assert.equal(document.getElementById('st-reason-dialog'), null);
           await reinstateBtn.dispatchAsync('click', {});
           const reasonInp = findNode(mount, (n) => n.attrs.id === 'st-reason-input');
           reasonInp.value = 'Verified warmup parameters';

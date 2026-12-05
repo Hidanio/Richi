@@ -6,7 +6,9 @@ import os
 from pathlib import Path
 import re
 import shlex
+import socket
 import sqlite3
+import stat
 import tempfile
 import threading
 from types import SimpleNamespace
@@ -44,6 +46,8 @@ GET_PATHS = frozenset({
 
 MAX_TREE_CARDS = 200
 MAX_TREE_FILES = 2500
+MAX_FILES_PER_TREE_VERSION = 200
+MAX_TREE_LINKS = 2000
 
 CATALOG_MUTATION_PATHS = frozenset({
     "/api/artifacts/tag",
@@ -126,6 +130,8 @@ def _http_status(code):
 def _error_response(exc):
     if store_busy(exc):
         return 503, {"error": "Хранилище занято другой операцией; повторите запрос", "code": "busy"}
+    if isinstance(exc, sqlite3.OperationalError) and "interrupted" in str(exc).lower():
+        return 503, {"error": "Запрос к базе данных превысил лимит времени; уточните фильтр", "code": "busy"}
     if isinstance(exc, (sqlite3.Error, OSError)) or (
         isinstance(exc, MemoryError)
         and not getattr(exc, "code", None)
@@ -289,31 +295,49 @@ def _enrich_task_rows(conn, rows):
 def _enrich_file_links(conn, rows, store_uuid, key_name):
     if not rows or not store_uuid:
         return
-    short_map = artifact_shortlinks.existing_many(
-        conn,
-        (row.get(key_name) for row in rows if isinstance(row, dict)),
-    )
+    visible_uris = [
+        row.get(key_name)
+        for row in rows
+        if isinstance(row, dict) and not row.get("external_project") and isinstance(row.get(key_name), str)
+    ]
+    short_map = artifact_shortlinks.existing_many(conn, visible_uris)
+    parsed_targets = []
+    version_ids = set()
     for row in rows:
+        if not isinstance(row, dict):
+            continue
+        if row.get("external_project"):
+            row["short_uri"] = None
+            continue
         uri = row.get(key_name)
         if not isinstance(uri, str):
             continue
         row["short_uri"] = short_map.get(uri)
-        if row.get("external_project"):
-            continue
         try:
             entity_id, version_uid, path = artifact_objects.parse(uri, store_uuid)
         except ArtifactError:
             continue
-        info = conn.execute(
-            """SELECT e.title, v.version
-               FROM entities e JOIN artifact_versions v ON v.entity_id = e.id
-               WHERE e.id = ? AND v.version_uid = ?""",
-            (entity_id, version_uid),
-        ).fetchone()
+        parsed_targets.append((row, entity_id, version_uid, path))
+        version_ids.add(version_uid)
+
+    if not parsed_targets:
+        return
+    marks = ",".join("?" for _ in version_ids)
+    info_map = {
+        (r["entity_id"], r["version_uid"]): (r["title"], r["version"])
+        for r in conn.execute(
+            f"""SELECT e.id AS entity_id, v.version_uid, e.title, v.version
+                FROM entities e JOIN artifact_versions v ON v.entity_id = e.id
+                WHERE v.version_uid IN ({marks})""",
+            tuple(version_ids),
+        )
+    }
+    for row, entity_id, version_uid, path in parsed_targets:
+        info = info_map.get((entity_id, version_uid))
         if info is not None:
             row["artifact_id"] = entity_id[9:]
-            row["card_title"] = info["title"]
-            row["version"] = info["version"]
+            row["card_title"] = info[0]
+            row["version"] = info[1]
             row["path"] = path
             row["version_uri"] = artifact_objects.address(store_uuid, entity_id, version_uid, None)
 
@@ -485,9 +509,9 @@ def _task_artifact_counts(conn, schema, api):
     return counts
 
 
-def _query_tasks(conn, schema, api, *, project=None, query="", with_artifacts=False, limit=40):
+def _query_tasks(conn, schema, api, *, project=None, query="", with_artifacts=False, limit=40, per_project_cap=None):
     if schema < 1:
-        return [], {"total": 0, "with_artifacts": 0}
+        return [], {"total": 0, "with_artifacts": 0}, {}
     counts = _task_artifact_counts(conn, schema, api)
     sql = """SELECT e.id, e.title, e.jira_key, e.work_state, e.updated_at, ep.project_id
              FROM entries e JOIN entry_projects ep ON ep.entry_id = e.id
@@ -500,10 +524,15 @@ def _query_tasks(conn, schema, api, *, project=None, query="", with_artifacts=Fa
 
     grouped = {}
     ordered_ids = []
+    project_totals = {}
     for row in conn.execute(sql, params):
         tid = row["id"]
         pid = row["project_id"]
         ac, pc, uc = counts.get((pid, tid), (0, 0, 0))
+        ptot = project_totals.setdefault(pid, {"total": 0, "with_artifacts": 0})
+        ptot["total"] += 1
+        if ac > 0:
+            ptot["with_artifacts"] += 1
         existing = grouped.get(tid)
         if existing is None:
             grouped[tid] = {
@@ -517,6 +546,7 @@ def _query_tasks(conn, schema, api, *, project=None, query="", with_artifacts=Fa
                 "artifact_count": ac,
                 "produced_count": pc,
                 "used_count": uc,
+                "project_artifact_counts": {pid: ac},
             }
             ordered_ids.append(tid)
         else:
@@ -525,6 +555,7 @@ def _query_tasks(conn, schema, api, *, project=None, query="", with_artifacts=Fa
             existing["artifact_count"] += ac
             existing["produced_count"] += pc
             existing["used_count"] += uc
+            existing["project_artifact_counts"][pid] = ac
 
     tokens = [tok for tok in _norm_fold(query).split() if tok]
     matched = []
@@ -547,10 +578,44 @@ def _query_tasks(conn, schema, api, *, project=None, query="", with_artifacts=Fa
         matched.append(item)
     if not tokens:
         matched.sort(key=lambda item: (item["artifact_count"] == 0,))
-    return matched[:limit], {"total": total_in_scope, "with_artifacts": total_with_artifacts}
+    if per_project_cap is not None and not project:
+        selected = []
+        seen_sel = set()
+        proj_taken = {}
+        for item in matched:
+            pids = item["projects"] or [item["project_id"]]
+            if any(proj_taken.get(pid, 0) < per_project_cap for pid in pids):
+                for pid in pids:
+                    proj_taken[pid] = proj_taken.get(pid, 0) + 1
+                if item["id"] not in seen_sel:
+                    seen_sel.add(item["id"])
+                    selected.append(item)
+                    if len(selected) >= limit:
+                        break
+        return selected, {"total": total_in_scope, "with_artifacts": total_with_artifacts}, project_totals
+    return matched[:limit], {"total": total_in_scope, "with_artifacts": total_with_artifacts}, project_totals
 
 
-def _missing_db_diagnosis(settings, database, cli_words):
+def _server_port(handler):
+    addr = getattr(getattr(handler, "server", None), "server_address", None)
+    if isinstance(addr, tuple) and len(addr) >= 2 and isinstance(addr[1], int) and addr[1] > 0:
+        return addr[1]
+    return None
+
+
+def _exclusive_cli_command(cli_words, port, action_words):
+    action_cmd = shlex.join([*cli_words, *action_words])
+    if not port:
+        return action_cmd
+    p_str = str(port)
+    return " && ".join((
+        shlex.join([*cli_words, "map", "stop", "--port", p_str]),
+        action_cmd,
+        shlex.join([*cli_words, "map", "--port", p_str, "--no-open"]),
+    ))
+
+
+def _missing_db_diagnosis(settings, database, cli_words, port=None):
     init_cmd = shlex.join([*cli_words, "init"])
     try:
         records = artifact_workspace.registry()
@@ -563,7 +628,7 @@ def _missing_db_diagnosis(settings, database, cli_words):
     except OSError:
         rec = None
     if isinstance(rec, dict) and rec.get("state") == "active":
-        restore_cmd = shlex.join([*cli_words, "artifact", "restore", "./richi-workspace-bundle"])
+        restore_cmd = _exclusive_cli_command(cli_words, port, ["artifact", "restore", "./richi-workspace-bundle"])
         return (
             "restore_required",
             f"Файл базы зарегистрированного хранилища отсутствует. Восстановите его из резервного комплекта: {restore_cmd}",
@@ -579,13 +644,15 @@ def _missing_db_diagnosis(settings, database, cli_words):
 def _read_overview(handler, settings, database, workspace_name, store_args, editing, deep, locks, store_key, api):
     cli_words = _cli_words(store_args, settings)
     cli = shlex.join(cli_words)
+    port = _server_port(handler)
     init_cmd = shlex.join([*cli_words, "init"])
-    migrate_cmd = shlex.join([*cli_words, "migrate"])
+    migrate_cmd = _exclusive_cli_command(cli_words, port, ["migrate"])
     base = {
         "status": "ok",
         "editing": bool(editing),
         "workspace": workspace_name,
         "agent_workspace": _agent_workspace_name(settings, database, workspace_name, store_args),
+        "map_port": port,
         "store_key": store_key,
         "cli_prefix": cli,
         "store_status": "unavailable",
@@ -603,11 +670,20 @@ def _read_overview(handler, settings, database, workspace_name, store_args, edit
         "tasks": [],
         "recent_tasks": [],
         "task_totals": {"total": 0, "with_artifacts": 0},
+        "project_task_totals": {},
         "artifact_types": [],
         "tags": [],
         "counts": {"cards": 0, "versions": 0},
         "storage_stats": None,
     }
+
+    def missing_overview():
+        status, message, command = _missing_db_diagnosis(settings, database, cli_words, port)
+        if status != "restore_required":
+            _require_same_database(handler, locks, database)
+        base.update(store_status=status, store_message=message, recovery_command=command)
+        return base
+
     deep_lock = locks.overview_deep_lock if deep and locks is not None else None
     if deep_lock is not None and not deep_lock.acquire(timeout=10):
         raise ArtifactError("busy", "Глубокая диагностика хранилища уже выполняется; повторите запрос")
@@ -617,12 +693,10 @@ def _read_overview(handler, settings, database, workspace_name, store_args, edit
             lock_ctx.__enter__()
         except ArtifactError as exc:
             if exc.code == "not_found":
-                _require_same_database(handler, locks, database)
-                st, msg, rec_cmd = _missing_db_diagnosis(settings, database, cli_words)
-                base["store_status"] = st
-                base["store_message"] = msg
-                base["recovery_command"] = rec_cmd
-                return base
+                if Path(database).exists():
+                    _require_same_database(handler, locks, database)
+                    raise
+                return missing_overview()
             raise
         try:
             if settings is not None:
@@ -632,7 +706,9 @@ def _read_overview(handler, settings, database, workspace_name, store_args, edit
                     details = getattr(exc, "details", None) or {}
                     if details.get("phase") == "pending":
                         attempt = details.get("attempt_uuid") or "<attempt-uuid>"
-                        resume_cmd = shlex.join([*cli_words, "artifact", "restore", "--resume-pending", str(attempt)])
+                        resume_cmd = _exclusive_cli_command(
+                            cli_words, port, ["artifact", "restore", "--resume-pending", str(attempt)]
+                        )
                         base["store_status"] = "restore_pending"
                         base["store_message"] = (
                             f"Восстановление хранилища не завершено (попытка {attempt}). Завершите или отмените операцию: {resume_cmd}"
@@ -640,6 +716,8 @@ def _read_overview(handler, settings, database, workspace_name, store_args, edit
                         base["recovery_command"] = resume_cmd
                         return base
                     raise
+            if not Path(database).exists():
+                return missing_overview()
             _require_same_database(handler, locks, database)
             try:
                 conn_ctx = closing(api.connect_workspace(database, readonly=True))
@@ -653,10 +731,7 @@ def _read_overview(handler, settings, database, workspace_name, store_args, edit
                 if store_busy(exc) or isinstance(exc.__cause__, (sqlite3.Error, OSError)):
                     raise
                 if not Path(database).exists():
-                    st, msg, rec_cmd = _missing_db_diagnosis(settings, database, cli_words)
-                    base["store_status"] = st
-                    base["store_message"] = msg
-                    base["recovery_command"] = rec_cmd
+                    return missing_overview()
                 else:
                     base["store_status"] = "uninitialized"
                     base["store_message"] = f"База workspace ещё не инициализирована. Выполните {init_cmd}."
@@ -698,81 +773,85 @@ def _read_overview(handler, settings, database, workspace_name, store_args, edit
                             base["store_message"] = str(exc)
                         return base
 
-                    base["projects"] = [
-                        {"id": row["id"], "name": row["name"] or row["id"]}
-                        for row in conn.execute("SELECT id, name FROM projects ORDER BY name COLLATE NOCASE, id")
-                    ]
-                    tasks_list, totals = _query_tasks(conn, schema, api, limit=80)
-                    base["tasks"] = tasks_list
-                    base["task_totals"] = totals
-                    seen_recent = set()
-                    per_proj = {}
-                    recent = []
-                    for item in tasks_list:
-                        for pid in item.get("projects") or [item["project_id"]]:
-                            if per_proj.get(pid, 0) < 4:
-                                per_proj[pid] = per_proj.get(pid, 0) + 1
-                                if item["id"] not in seen_recent:
-                                    seen_recent.add(item["id"])
-                                    recent.append(item)
-                    base["recent_tasks"] = recent
-                    if settings is None:
-                        base["store_status"] = "unavailable"
-                        base["store_message"] = "Хранилище артефактов доступно при запуске карты для зарегистрированного workspace."
-                        base["optimize_available"] = bool(editing)
-                    elif schema < 6:
-                        base["store_status"] = "migration_required"
-                        base["store_message"] = f"База использует схему {schema}. Выполните {migrate_cmd} для включения хранилища артефактов."
-                        base["recovery_command"] = migrate_cmd
-                        base["optimize_available"] = bool(editing)
-                    else:
-                        try:
-                            record = artifact_workspace.registration(settings, conn)
-                        except ArtifactError as exc:
-                            base["store_status"] = exc.code or "registration_required"
-                            base["store_message"] = str(exc)
-                        else:
-                            artifact_root = artifact_workspace.store_root(record)
-                            base["store_uuid"] = record["uuid"]
-                            base["generation"] = artifact_workspace.metadata(conn, "artifact_generation")
-                            has_gen = schema >= 7 and artifact_workspace.has_task_generations(conn)
-                            base["store_status"] = "legacy_schema_6" if schema == 6 else "ready"
-                            base["writable"] = bool(editing) and schema >= 7
-                            base["task_corrections_available"] = bool(editing) and has_gen
-                            base["verify_available"] = bool(editing)
-                            base["repack_available"] = bool(editing) and schema >= 7
+                    with storage.sql_deadline(conn):
+                        base["projects"] = [
+                            {"id": row["id"], "name": row["name"] or row["id"]}
+                            for row in conn.execute("SELECT id, name FROM projects ORDER BY name COLLATE NOCASE, id")
+                        ]
+                        tasks_list, totals, proj_totals = _query_tasks(
+                            conn, schema, api, limit=200, per_project_cap=25
+                        )
+                        base["tasks"] = tasks_list
+                        base["task_totals"] = totals
+                        base["project_task_totals"] = proj_totals
+                        seen_recent = set()
+                        per_proj = {}
+                        recent = []
+                        for item in tasks_list:
+                            for pid in item.get("projects") or [item["project_id"]]:
+                                if per_proj.get(pid, 0) < 4:
+                                    per_proj[pid] = per_proj.get(pid, 0) + 1
+                                    if item["id"] not in seen_recent:
+                                        seen_recent.add(item["id"])
+                                        recent.append(item)
+                        base["recent_tasks"] = recent
+                        if settings is None:
+                            base["store_status"] = "unavailable"
+                            base["store_message"] = "Хранилище артефактов доступно при запуске карты для зарегистрированного workspace."
                             base["optimize_available"] = bool(editing)
-                            if schema == 6:
-                                base["store_message"] = (
-                                    f"Каталог открыт на схеме 6 только для чтения. Для записи, коротких ссылок и переупаковки выполните {migrate_cmd}."
-                                )
-                                base["recovery_command"] = migrate_cmd
-                            elif not has_gen:
-                                base["store_message"] = (
-                                    f"Для отзыва и восстановления связей задач (unlink/reinstate) выполните {migrate_cmd}."
-                                )
-                                base["recovery_command"] = migrate_cmd
-                            base["counts"] = {
-                                "cards": conn.execute("SELECT count(*) FROM artifact_catalog").fetchone()[0],
-                                "versions": conn.execute("SELECT count(*) FROM artifact_versions WHERE closed = 1").fetchone()[0],
-                            }
-                            base["artifact_types"] = [
-                                r[0]
-                                for r in conn.execute(
-                                    "SELECT DISTINCT artifact_type FROM artifact_catalog WHERE artifact_type IS NOT NULL ORDER BY artifact_type"
-                                )
-                            ]
-                            tag_set = set()
-                            for (raw_tags,) in conn.execute("SELECT tags FROM entities WHERE kind = 'artifact' AND tags IS NOT NULL"):
-                                try:
-                                    parsed = json.loads(raw_tags)
-                                except ValueError:
-                                    continue
-                                if isinstance(parsed, list):
-                                    for item in parsed:
-                                        if isinstance(item, str) and item:
-                                            tag_set.add(item)
-                            base["tags"] = sorted(tag_set, key=str.casefold)
+                        elif schema < 6:
+                            base["store_status"] = "migration_required"
+                            base["store_message"] = f"База использует схему {schema}. Выполните {migrate_cmd} для включения хранилища артефактов."
+                            base["recovery_command"] = migrate_cmd
+                            base["optimize_available"] = bool(editing)
+                        else:
+                            try:
+                                record = artifact_workspace.registration(settings, conn)
+                            except ArtifactError as exc:
+                                base["store_status"] = exc.code or "registration_required"
+                                base["store_message"] = str(exc)
+                            else:
+                                artifact_root = artifact_workspace.store_root(record)
+                                base["store_uuid"] = record["uuid"]
+                                base["generation"] = artifact_workspace.metadata(conn, "artifact_generation")
+                                has_gen = schema >= 7 and artifact_workspace.has_task_generations(conn)
+                                base["store_status"] = "legacy_schema_6" if schema == 6 else "ready"
+                                base["writable"] = bool(editing) and schema >= 7
+                                base["task_corrections_available"] = bool(editing) and has_gen
+                                base["verify_available"] = bool(editing)
+                                base["repack_available"] = bool(editing) and schema >= 7
+                                base["optimize_available"] = bool(editing)
+                                if schema == 6:
+                                    base["store_message"] = (
+                                        f"Каталог открыт на схеме 6 только для чтения. Для записи, коротких ссылок и переупаковки выполните {migrate_cmd}."
+                                    )
+                                    base["recovery_command"] = migrate_cmd
+                                elif not has_gen:
+                                    base["store_message"] = (
+                                        f"Для отзыва и восстановления связей задач (unlink/reinstate) выполните {migrate_cmd}."
+                                    )
+                                    base["recovery_command"] = migrate_cmd
+                                base["counts"] = {
+                                    "cards": conn.execute("SELECT count(*) FROM artifact_catalog").fetchone()[0],
+                                    "versions": conn.execute("SELECT count(*) FROM artifact_versions WHERE closed = 1").fetchone()[0],
+                                }
+                                base["artifact_types"] = [
+                                    r[0]
+                                    for r in conn.execute(
+                                        "SELECT DISTINCT artifact_type FROM artifact_catalog WHERE artifact_type IS NOT NULL ORDER BY artifact_type"
+                                    )
+                                ]
+                                tag_set = set()
+                                for (raw_tags,) in conn.execute("SELECT tags FROM entities WHERE kind = 'artifact' AND tags IS NOT NULL"):
+                                    try:
+                                        parsed = json.loads(raw_tags)
+                                    except ValueError:
+                                        continue
+                                    if isinstance(parsed, list):
+                                        for item in parsed:
+                                            if isinstance(item, str) and item:
+                                                tag_set.add(item)
+                                base["tags"] = sorted(tag_set, key=str.casefold)
                     if deep:
                         stats_args = SimpleNamespace(
                             action="stats",
@@ -780,11 +859,12 @@ def _read_overview(handler, settings, database, workspace_name, store_args, edit
                             files=True,
                             max_chars=32000,
                             project_path=None,
+                            storage_workspace=workspace_name,
                             artifact_root=artifact_root,
                         )
-                        stats_sql_report = storage._stats_sql(conn, stats_args, api, database)
+                        stats_sql_report = storage.stats_sql(conn, stats_args, api, database)
                 if stats_sql_report is not None:
-                    base["storage_stats"] = storage._stats_files(stats_sql_report, stats_args, api, database)
+                    base["storage_stats"] = storage.stats_files(stats_sql_report, stats_args, api, database)
             return base
         finally:
             lock_ctx.__exit__(None, None, None)
@@ -848,10 +928,17 @@ def _serve_download(handler, settings, uri, project, check_only, store_args, loc
         content_type = "application/zip"
 
     if check_only:
+        verify_bytes = total_bytes <= 8 * 1024 * 1024
         for row in files:
             target = artifact_objects.blob_path(catalog.root, row["sha256"])
-            if not target.is_file():
-                raise ArtifactError("integrity_error", "Missing object: " + row["sha256"])
+            try:
+                st_info = target.lstat()
+            except FileNotFoundError as exc:
+                raise ArtifactError("integrity_error", "Missing object: " + row["sha256"]) from exc
+            if not stat.S_ISREG(st_info.st_mode):
+                raise ArtifactError("integrity_error", "Non-regular object path: " + row["sha256"])
+            if verify_bytes:
+                artifact_objects.verified(target, row["sha256"], row["size_bytes"])
         handler.send_data(
             200,
             {"status": "ok", "filename": filename, "size_bytes": total_bytes, "file_count": len(files)},
@@ -911,171 +998,177 @@ def _build_storage_tree(settings, params, api):
         if not matched_rows:
             return {"status": "ok", "cards": [], "truncated": False, "files_truncated": False}
 
-        matched_uris_by_card = {}
-        ordered_ids = []
-        for row in matched_rows:
-            aid = row["artifact_id"]
-            if aid not in matched_uris_by_card:
-                matched_uris_by_card[aid] = set()
-                ordered_ids.append(aid)
-            matched_uris_by_card[aid].add(row["matched_version_uri"])
+        with storage.sql_deadline(conn):
+            matched_uris_by_card = {}
+            ordered_ids = []
+            for row in matched_rows:
+                aid = row["artifact_id"]
+                if aid not in matched_uris_by_card:
+                    matched_uris_by_card[aid] = set()
+                    ordered_ids.append(aid)
+                matched_uris_by_card[aid].add(row["matched_version_uri"])
 
-        entity_ids = ["artifact:" + aid for aid in ordered_ids]
-        marks = ",".join("?" for _ in entity_ids)
-        schema = conn.execute("PRAGMA user_version").fetchone()[0]
-        store_uuid = artifact_workspace.metadata(conn, "artifact_store_uuid")
-        active_table = "artifact_active_tasks" if schema >= 7 else "artifact_tasks"
+            entity_ids = ["artifact:" + aid for aid in ordered_ids]
+            marks = ",".join("?" for _ in entity_ids)
+            schema = conn.execute("PRAGMA user_version").fetchone()[0]
+            store_uuid = artifact_workspace.metadata(conn, "artifact_store_uuid")
+            active_table = "artifact_active_tasks" if schema >= 7 else "artifact_tasks"
 
-        visible_entities = None
-        if project:
-            visible_entities = {
-                r[0]
-                for r in conn.execute(
-                    "SELECT entity_id FROM artifact_projects WHERE project_id = ?",
-                    (project,),
-                )
-            }
-
-        cards_meta = {}
-        for aid in ordered_ids:
-            meta = _card_metadata(conn, aid)
-            if meta is not None:
-                cards_meta["artifact:" + aid] = meta
-
-        versions_by_entity = {eid: [] for eid in entity_ids}
-        version_uris = []
-        for vrow in conn.execute(
-            f"""SELECT entity_id, version, version_uid, parent_uid, project_id, entry_path, commit_oid, created_at
-                FROM artifact_versions
-                WHERE entity_id IN ({marks}) AND closed = 1
-                ORDER BY entity_id, version ASC""",
-            tuple(entity_ids),
-        ):
-            eid = vrow["entity_id"]
-            vuid = vrow["version_uid"]
-            vuri = artifact_objects.address(store_uuid, eid, vuid, None)
-            version_uris.append(vuri)
-            aid = eid[9:]
-            versions_by_entity[eid].append({
-                "version": vrow["version"],
-                "version_uid": vuid,
-                "parent_uid": vrow["parent_uid"],
-                "version_uri": vuri,
-                "short_uri": None,
-                "project_id": vrow["project_id"],
-                "entry_path": vrow["entry_path"],
-                "commit_oid": vrow["commit_oid"],
-                "created_at": vrow["created_at"],
-                "matched_in_scope": vuri in matched_uris_by_card.get(aid, ()),
-                "file_count": 0,
-                "files_truncated": False,
-                "tasks": [],
-                "outgoing": [],
-                "incoming": [],
-                "files": [],
-            })
-
-        short_map = artifact_shortlinks.existing_many(conn, version_uris)
-        vmap = {}
-        for eid, vlist in versions_by_entity.items():
-            for v in vlist:
-                v["short_uri"] = short_map.get(v["version_uri"])
-                vmap[(eid, v["version_uid"])] = v
-
-        task_sql = f"SELECT entity_id, version_uid, project_id, task_id, role FROM {active_table} WHERE entity_id IN ({marks})"
-        task_params = list(entity_ids)
-        if project:
-            task_sql += " AND project_id = ?"
-            task_params.append(project)
-        task_rows_all = []
-        for trow in conn.execute(task_sql + " ORDER BY role, task_id", tuple(task_params)):
-            target_v = vmap.get((trow["entity_id"], trow["version_uid"]))
-            if target_v is not None:
-                item = {
-                    "task_id": trow["task_id"],
-                    "project_id": trow["project_id"],
-                    "role": trow["role"],
+            visible_entities = None
+            if project:
+                visible_entities = {
+                    r[0]
+                    for r in conn.execute(
+                        "SELECT entity_id FROM artifact_projects WHERE project_id = ?",
+                        (project,),
+                    )
                 }
-                target_v["tasks"].append(item)
-                task_rows_all.append(item)
-                if task is not None and trow["task_id"] == task and (role is None or trow["role"] == role):
-                    target_v["matched_in_scope"] = True
-        _enrich_task_rows(conn, task_rows_all)
 
-        files_count = 0
-        files_truncated = False
-        for frow in conn.execute(
-            f"""SELECT f.entity_id, f.version_uid, f.path, f.mime, f.sha256, b.size_bytes
-                FROM artifact_files f JOIN artifact_blobs b ON b.sha256 = f.sha256
-                WHERE f.entity_id IN ({marks})
-                ORDER BY f.entity_id, f.version_uid, f.path""",
-            tuple(entity_ids),
-        ):
-            target_v = vmap.get((frow["entity_id"], frow["version_uid"]))
-            if target_v is None:
-                continue
-            target_v["file_count"] += 1
-            if files_count >= MAX_TREE_FILES:
-                files_truncated = True
-                target_v["files_truncated"] = True
-                continue
-            files_count += 1
-            target_v["files"].append({
-                "path": frow["path"],
-                "size_bytes": frow["size_bytes"],
-                "mime": frow["mime"],
-                "sha256": frow["sha256"],
-                "file_uri": artifact_objects.address(store_uuid, frow["entity_id"], frow["version_uid"], frow["path"]),
-            })
+            cards_meta = {}
+            for aid in ordered_ids:
+                meta = _card_metadata(conn, aid)
+                if meta is not None:
+                    cards_meta["artifact:" + aid] = meta
 
-        for lrow in conn.execute(
-            f"""SELECT l.src_id, l.src_version_uid, l.src_path,
-                       l.dst_id, l.dst_version_uid, l.dst_path,
-                       de.title AS dst_title, dv.version AS dst_ver
-                FROM artifact_file_links l
-                JOIN entities de ON de.id = l.dst_id
-                JOIN artifact_versions dv ON dv.entity_id = l.dst_id AND dv.version_uid = l.dst_version_uid
-                WHERE l.src_id IN ({marks})""",
-            tuple(entity_ids),
-        ):
-            src_v = vmap.get((lrow["src_id"], lrow["src_version_uid"]))
-            if src_v is None:
-                continue
-            ext = visible_entities is not None and lrow["dst_id"] not in visible_entities
-            src_v["outgoing"].append({
-                "src_path": lrow["src_path"],
-                "target_uri": artifact_objects.address(store_uuid, lrow["dst_id"], lrow["dst_version_uid"], lrow["dst_path"]),
-                "external_project": ext,
-                "artifact_id": None if ext else lrow["dst_id"][9:],
-                "card_title": None if ext else lrow["dst_title"],
-                "version": None if ext else lrow["dst_ver"],
-                "path": None if ext else lrow["dst_path"],
-            })
+            versions_by_entity = {eid: [] for eid in entity_ids}
+            version_uris = []
+            for vrow in conn.execute(
+                f"""SELECT entity_id, version, version_uid, parent_uid, project_id, entry_path, commit_oid, created_at
+                    FROM artifact_versions
+                    WHERE entity_id IN ({marks}) AND closed = 1
+                    ORDER BY entity_id, version ASC""",
+                tuple(entity_ids),
+            ):
+                eid = vrow["entity_id"]
+                vuid = vrow["version_uid"]
+                vuri = artifact_objects.address(store_uuid, eid, vuid, None)
+                version_uris.append(vuri)
+                aid = eid[9:]
+                versions_by_entity[eid].append({
+                    "version": vrow["version"],
+                    "version_uid": vuid,
+                    "parent_uid": vrow["parent_uid"],
+                    "version_uri": vuri,
+                    "short_uri": None,
+                    "project_id": vrow["project_id"],
+                    "entry_path": vrow["entry_path"],
+                    "commit_oid": vrow["commit_oid"],
+                    "created_at": vrow["created_at"],
+                    "matched_in_scope": vuri in matched_uris_by_card.get(aid, ()),
+                    "file_count": 0,
+                    "files_truncated": False,
+                    "tasks": [],
+                    "outgoing": [],
+                    "incoming": [],
+                    "files": [],
+                })
 
-        for lrow in conn.execute(
-            f"""SELECT l.src_id, l.src_version_uid, l.src_path,
-                       l.dst_id, l.dst_version_uid, l.dst_path,
-                       se.title AS src_title, sv.version AS src_ver
-                FROM artifact_file_links l
-                JOIN entities se ON se.id = l.src_id
-                JOIN artifact_versions sv ON sv.entity_id = l.src_id AND sv.version_uid = l.src_version_uid
-                WHERE l.dst_id IN ({marks}) AND sv.closed = 1""",
-            tuple(entity_ids),
-        ):
-            dst_v = vmap.get((lrow["dst_id"], lrow["dst_version_uid"]))
-            if dst_v is None:
-                continue
-            if visible_entities is not None and lrow["src_id"] not in visible_entities:
-                continue
-            dst_v["incoming"].append({
-                "dst_path": lrow["dst_path"],
-                "source_uri": artifact_objects.address(store_uuid, lrow["src_id"], lrow["src_version_uid"], lrow["src_path"]),
-                "external_project": False,
-                "artifact_id": lrow["src_id"][9:],
-                "card_title": lrow["src_title"],
-                "version": lrow["src_ver"],
-                "path": lrow["src_path"],
-            })
+            short_map = artifact_shortlinks.existing_many(conn, version_uris)
+            vmap = {}
+            for eid, vlist in versions_by_entity.items():
+                for v in vlist:
+                    v["short_uri"] = short_map.get(v["version_uri"])
+                    vmap[(eid, v["version_uid"])] = v
+
+            task_sql = f"SELECT entity_id, version_uid, project_id, task_id, role FROM {active_table} WHERE entity_id IN ({marks})"
+            task_params = list(entity_ids)
+            if project:
+                task_sql += " AND project_id = ?"
+                task_params.append(project)
+            task_rows_all = []
+            for trow in conn.execute(task_sql + " ORDER BY role, task_id", tuple(task_params)):
+                target_v = vmap.get((trow["entity_id"], trow["version_uid"]))
+                if target_v is not None:
+                    item = {
+                        "task_id": trow["task_id"],
+                        "project_id": trow["project_id"],
+                        "role": trow["role"],
+                    }
+                    target_v["tasks"].append(item)
+                    task_rows_all.append(item)
+                    if task is not None and trow["task_id"] == task and (role is None or trow["role"] == role):
+                        target_v["matched_in_scope"] = True
+            _enrich_task_rows(conn, task_rows_all)
+
+            files_count = 0
+            files_truncated = False
+            # Scan newest versions first so historical versions never starve latest manifests or later cards.
+            for frow in conn.execute(
+                f"""SELECT f.entity_id, f.version_uid, f.path, f.mime, f.sha256, b.size_bytes
+                    FROM artifact_files f
+                    JOIN artifact_versions v ON v.entity_id = f.entity_id AND v.version_uid = f.version_uid
+                    JOIN artifact_blobs b ON b.sha256 = f.sha256
+                    WHERE f.entity_id IN ({marks}) AND v.closed = 1
+                    ORDER BY v.version DESC, f.entity_id ASC, f.path ASC""",
+                tuple(entity_ids),
+            ):
+                target_v = vmap.get((frow["entity_id"], frow["version_uid"]))
+                if target_v is None:
+                    continue
+                target_v["file_count"] += 1
+                if files_count >= MAX_TREE_FILES or len(target_v["files"]) >= MAX_FILES_PER_TREE_VERSION:
+                    files_truncated = True
+                    target_v["files_truncated"] = True
+                    continue
+                files_count += 1
+                target_v["files"].append({
+                    "path": frow["path"],
+                    "size_bytes": frow["size_bytes"],
+                    "mime": frow["mime"],
+                    "sha256": frow["sha256"],
+                    "file_uri": artifact_objects.address(store_uuid, frow["entity_id"], frow["version_uid"], frow["path"]),
+                })
+
+            for lrow in conn.execute(
+                f"""SELECT l.src_id, l.src_version_uid, l.src_path,
+                           l.dst_id, l.dst_version_uid, l.dst_path,
+                           de.title AS dst_title, dv.version AS dst_ver
+                    FROM artifact_file_links l
+                    JOIN entities de ON de.id = l.dst_id
+                    JOIN artifact_versions dv ON dv.entity_id = l.dst_id AND dv.version_uid = l.dst_version_uid
+                    WHERE l.src_id IN ({marks})
+                    LIMIT ?""",
+                (*entity_ids, MAX_TREE_LINKS),
+            ):
+                src_v = vmap.get((lrow["src_id"], lrow["src_version_uid"]))
+                if src_v is None:
+                    continue
+                ext = visible_entities is not None and lrow["dst_id"] not in visible_entities
+                src_v["outgoing"].append({
+                    "src_path": lrow["src_path"],
+                    "target_uri": artifact_objects.address(store_uuid, lrow["dst_id"], lrow["dst_version_uid"], lrow["dst_path"]),
+                    "external_project": ext,
+                    "artifact_id": None if ext else lrow["dst_id"][9:],
+                    "card_title": None if ext else lrow["dst_title"],
+                    "version": None if ext else lrow["dst_ver"],
+                    "path": None if ext else lrow["dst_path"],
+                })
+
+            for lrow in conn.execute(
+                f"""SELECT l.src_id, l.src_version_uid, l.src_path,
+                           l.dst_id, l.dst_version_uid, l.dst_path,
+                           se.title AS src_title, sv.version AS src_ver
+                    FROM artifact_file_links l
+                    JOIN entities se ON se.id = l.src_id
+                    JOIN artifact_versions sv ON sv.entity_id = l.src_id AND sv.version_uid = l.src_version_uid
+                    WHERE l.dst_id IN ({marks}) AND sv.closed = 1
+                    LIMIT ?""",
+                (*entity_ids, MAX_TREE_LINKS),
+            ):
+                dst_v = vmap.get((lrow["dst_id"], lrow["dst_version_uid"]))
+                if dst_v is None:
+                    continue
+                if visible_entities is not None and lrow["src_id"] not in visible_entities:
+                    continue
+                dst_v["incoming"].append({
+                    "dst_path": lrow["dst_path"],
+                    "source_uri": artifact_objects.address(store_uuid, lrow["src_id"], lrow["src_version_uid"], lrow["src_path"]),
+                    "external_project": False,
+                    "artifact_id": lrow["src_id"][9:],
+                    "card_title": lrow["src_title"],
+                    "version": lrow["src_ver"],
+                    "path": lrow["src_path"],
+                })
 
         cards_out = []
         for aid in ordered_ids:
@@ -1147,13 +1240,13 @@ def handle_get(handler, url, *, settings, database, workspace, store_args, locks
                         artifact_workspace.check_pending(settings)
                     _require_same_database(handler, locks, database)
                     with closing(api.connect_workspace(database, readonly=True)) as conn:
-                        with api.transaction(conn, write=False):
+                        with api.transaction(conn, write=False), storage.sql_deadline(conn):
                             schema = conn.execute("PRAGMA user_version").fetchone()[0]
                             if schema == 0 or schema > api.SCHEMA:
                                 handler.send_data(200, empty_tasks)
                                 return
                             api.backend(conn)
-                            rows, totals = _query_tasks(
+                            rows, totals, _ = _query_tasks(
                                 conn,
                                 schema,
                                 api,
@@ -1296,7 +1389,11 @@ def handle_get(handler, url, *, settings, database, workspace, store_args, locks
                     params.get("check", False), store_args, locks, api
                 )
                 return
+    except (ConnectionError, socket.timeout):
+        raise
     except (ArtifactError, MemoryError, sqlite3.Error, OSError) as exc:
+        if getattr(handler, "answered", False):
+            raise
         status, payload = _error_response(exc)
         handler.send_data(status, payload)
 
@@ -1309,7 +1406,7 @@ def _string_list(value, field, max_items=50):
     return [_required_str(item, field, max_len=200) for item in value]
 
 
-def handle_post(handler, path, body, *, settings, database, locks=None, write_lock=None, store_key=None, api):
+def handle_post(handler, path, body, *, settings, database, workspace=None, locks=None, write_lock=None, store_key=None, api):
     if not isinstance(body, dict):
         handler.send_data(400, {"error": "Expected a JSON object", "code": "invalid_request"})
         return
@@ -1346,14 +1443,23 @@ def handle_post(handler, path, body, *, settings, database, locks=None, write_lo
 
     cancel = getattr(getattr(handler, "server", None), "closing", None)
     try:
+        if blocking_wait and active_lock is not None and not handler.require_edit_key():
+            return
         with _workspace_lock(settings, database):
             if settings is not None:
                 artifact_workspace.check_pending(settings)
             _require_same_database(handler, locks, database)
             if path == "/api/storage/optimize":
-                opt_args = SimpleNamespace(action="optimize", apply=apply_changes, max_chars=16000, project_path=None)
-                with closing(api.connect_workspace(database, readonly=not apply_changes)) as conn:
-                    handler.send_data(200, storage.run(conn, opt_args, api, database))
+                opt_args = SimpleNamespace(
+                    action="optimize", apply=apply_changes, max_chars=16000, project_path=None, storage_workspace=workspace
+                )
+                try:
+                    with closing(api.connect_workspace(database, readonly=not apply_changes)) as conn:
+                        handler.send_data(200, storage.run(conn, opt_args, api, database))
+                except api.MemoryError as exc:
+                    if not exc.code:
+                        raise ArtifactError("unavailable", str(exc)) from exc
+                    raise
                 return
             _require_settings(settings)
             if path == "/api/artifacts/tag":
@@ -1430,7 +1536,11 @@ def handle_post(handler, path, body, *, settings, database, locks=None, write_lo
                 )
                 handler.send_data(200, artifact_commands.run(settings, args, api))
                 return
+    except (ConnectionError, socket.timeout):
+        raise
     except (ArtifactError, MemoryError, sqlite3.Error, OSError) as exc:
+        if getattr(handler, "answered", False):
+            raise
         status, payload = _error_response(exc)
         handler.send_data(status, payload)
     finally:

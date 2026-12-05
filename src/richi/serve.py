@@ -195,7 +195,7 @@ CHANGE_ERROR_STATUS = {
 # How long a request waits for its turn: reading for another reading, a change for another change.
 TURN_TIMEOUT = RULES_WORKER_TIMEOUT + 5
 RULES_SOURCE = "richi map"
-CHANGES_ONLY = "The map changes only notification read state, tracker items, standing rules, scenarios, finding triage feedback, agent settings, the writing skill, sanitizer settings and search indexes"
+CHANGES_ONLY = "The map changes only notification read state, tracker items, standing rules, scenarios, finding triage feedback, agent settings, the writing skill, sanitizer settings, search indexes and artifact storage"
 # What a page that may not edit is told about agent settings that cannot be used: the full text names the file.
 SETTINGS_PROBLEM = "The agent settings cannot be used now"
 # No change the page sends nests deeper; a deeper body is refused before anything else reads it.
@@ -1386,7 +1386,7 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
             if path.path in {"/api/sanitizer/configure", "/api/sanitizer/check", "/api/sanitizer/prepare-delete", "/api/sanitizer/delete", "/api/sanitizer/trash"}:
                 return self.sanitizer_request(path.path.rsplit("/", 1)[1], body)
             if path.path in serve_artifacts.POST_PATHS:
-                return serve_artifacts.handle_post(self, path.path, body, settings=settings, database=database,
+                return serve_artifacts.handle_post(self, path.path, body, settings=settings, database=database, workspace=workspace,
                                                    locks=storage_locks, store_key=punisher_store_key, api=memory)
 
             if path.path == "/api/writing-skill":

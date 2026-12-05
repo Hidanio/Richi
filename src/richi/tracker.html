@@ -36,7 +36,7 @@ dialog{width:min(510px,94vw);color:var(--ink);background:var(--panel);border:1px
 .project-intro{max-width:68ch;margin:8px 0 16px;white-space:pre-wrap;overflow-wrap:anywhere}.board-column{min-height:155px}.work-tiles a:focus-visible,a:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 @media(max-width:760px){.project-panes{grid-template-columns:1fr}.work-tiles{gap:5px}.work-tiles a{padding:9px}.queue-preview{padding:10px}.project-bar{gap:8px}.board-column{min-height:auto}}
 /* Project surfaces share the map palette and the same responsive reading width. */
-main,header{max-width:1252px}header{min-height:60px;background:var(--panel);border:1px solid var(--line);border-top:0;border-radius:0 0 13px 13px;padding-block:10px;justify-content:flex-start}header>a{margin-inline-start:auto}.brand,.project-identity{display:flex;align-items:center;gap:12px}.brand{font-weight:750;font-size:18px}.ico{width:20px;height:20px;flex:none;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+main,header{max-width:1252px}header{min-height:60px;background:var(--panel);border:1px solid var(--line);border-top:0;border-radius:0 0 13px 13px;padding-block:10px;justify-content:flex-start}header>a:first-of-type{margin-inline-start:auto}.brand,.project-identity{display:flex;align-items:center;gap:12px}.brand{font-weight:750;font-size:18px}.ico{width:20px;height:20px;flex:none;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
 #brand-logo,#project-symbol,.material-icon{display:grid;place-items:center;background:var(--soft);color:var(--accent);border-radius:8px}#brand-logo{width:30px;height:30px}#project-symbol{width:58px;height:58px;border-radius:13px;border:1px solid var(--line)}#project-symbol .ico{width:31px;height:31px}
 .project-bar h1{line-height:1.13;font-size:clamp(30px,4vw,48px);overflow-wrap:anywhere}.project-identity{min-width:0}.project-intro{color:var(--muted);line-height:1.65}.project-bar #new-thought{background:var(--accent);border-color:var(--accent);color:var(--panel)}#new-thought::before{content:"+";margin-right:7px}
 nav{border-bottom:1px solid var(--line);gap:4px;align-items:stretch}nav button{display:flex;align-items:center;gap:7px;border:0;background:transparent;border-radius:6px 6px 0 0;min-height:44px;color:var(--muted);font-size:14px;font-weight:600;padding:8px 12px}nav .ico{width:16px;height:16px}nav button:hover,nav .jump:hover{background:var(--soft)}nav button[aria-current=page]{background:transparent;color:var(--ink);box-shadow:inset 0 -3px var(--accent)}nav .jump{margin-inline-start:auto;align-self:center;min-height:34px}
@@ -122,7 +122,7 @@ nav{border-bottom:1px solid var(--line);gap:4px;align-items:stretch}nav button{d
 <script defer src="/notification-panel.js"></script>
 </head>
 <body>
-<header><div class="brand"><span id="brand-logo" aria-hidden="true"></span>Richi</div><a href="/" data-t="map">← Карта знаний</a><div class="actions"><small id="workspace"></small><span class="notification-entry" data-notification-center></span><button type="button" id="lang" aria-label="English">EN</button></div></header>
+<header><div class="brand"><span id="brand-logo" aria-hidden="true"></span>Richi</div><a href="/" data-t="map">← Карта знаний</a><a href="/#storage" id="storage-home" data-t="storage">Хранилище</a><div class="actions"><small id="workspace"></small><span class="notification-entry" data-notification-center></span><button type="button" id="lang" aria-label="English">EN</button></div></header>
 <main>
 <div class="project-bar"><div class="project-identity"><span id="project-symbol" hidden></span><div><small id="project-label"></small><h1 id="heading">Бэклог</h1></div></div><div class="actions"><a id="project-home" class="jump" hidden></a><a id="new-thought" class="jump" hidden></a></div></div>
 <p id="project-intro" class="project-intro" hidden></p>
@@ -177,6 +177,7 @@ nav{border-bottom:1px solid var(--line);gap:4px;align-items:stretch}nav button{d
 <script>
 'use strict';
 const words={
+  storage:['Хранилище','Storage'],projectArtifacts:['Артефакты проекта','Project artifacts'],taskArtifacts:['Артефакты задачи','Task artifacts'],openArtifact:['Открыть артефакт','Open artifact'],
   draftWarning:['Последние изменения черновиков доступны только на этой странице. При переходе по ссылке или перезагрузке может вернуться пустой черновик или прежний текст.','Recent draft changes are only available on this page. Following a link or reloading may restore an empty draft or earlier text.'],
   pendingUnavailable:['Браузер не смог сохранить номер запроса. Запрос не отправлен. Проверьте доступность и свободное место в хранилище вкладки, затем повторите действие.','The browser could not save the request ID. Your request was not sent. Check that tab storage is available and has free space, then try again.'],
   staleRead:['Связь прервана. Показаны данные на {time}. Изменения станут доступны после обновления.','Connection interrupted. Showing data from {time}. Changes will be available after refresh.'],
@@ -362,6 +363,7 @@ function controls(){
   $('agent-directory').hidden=Boolean(cardRef)||view!=='board';
   document.body.classList.toggle('project-overview',!cardRef&&view==='overview');
   document.body.classList.toggle('project-board',!cardRef&&view==='board');
+  $('storage-home').href=storageUrl(project);
   const map=document.querySelector('header a');map.href=project&&cardRef?mapUrl():'/#map';map.textContent=t(project&&cardRef?'projectMap':'map');
   document.title=[...new Set([$('heading').textContent,view==='overview'?'':$('project-label').textContent,'Richi'].filter(Boolean))].join(' · ');
   $('workspace').textContent=data?.workspace||'';$('capture').hidden=Boolean(cardRef)||!editing||view!=='todos';
@@ -384,7 +386,16 @@ function cardUrl(ref){
   return url;
 }
 function cardLink(ref,label){const link=node('a',label);link.href=cardUrl(ref);return link;}
+function storageUrl(scope,extra={}){
+  const q=new URLSearchParams(extra);
+  if(scope)q.set('project',scope);
+  const query=q.toString();
+  return '/#storage'+(query?'?'+query:'');
+}
 function sourceLink(ref,label,inProject=false){
+  if(ref.startsWith('richi://artifact/')||ref.startsWith('ra:')){
+    const a=link(label||t('openArtifact'),storageUrl(inProject?project:'',{uri:ref}));a.title=ref;return a;
+  }
   if(/^(entry|entity|project):/.test(ref)){
     const link=cardLink(ref,label||ref),url=new URL(link.href);
     if(!inProject){url.searchParams.delete('project');if(project)url.searchParams.delete('source');if(projectViews.includes(view))url.searchParams.set('view','all');}
@@ -516,7 +527,12 @@ function overview(){
   for(const section of ['todos','backlog','board']){
     const a=link('',pageUrl(section));a.append(icon(section),node('small',String(data.work?.[section]??'—')),node('strong',t(section)));tiles.append(a);
   }
-  work.append(tiles);const recent=node('section',undefined,'box');recent.append(node('h2',t('recent')),knowledgeList(data.items),link(t('knowledge')+' →',pageUrl('knowledge')));
+  work.append(tiles);
+  if(Number.isInteger(data.artifact_count)){
+    const artifacts=link('',storageUrl(project),'knowledge-row');
+    artifacts.append(node('span',t('projectArtifacts')),node('strong',data.artifact_count));work.append(artifacts);
+  }
+  const recent=node('section',undefined,'box');recent.append(node('h2',t('recent')),knowledgeList(data.items),link(t('knowledge')+' →',pageUrl('knowledge')));
   left.append(work,recent);const groups=node('section',undefined,'box composition'),meter=node('div',undefined,'meter');meter.setAttribute('aria-hidden','true');
   const total=node('p',undefined,'composition-total');total.append(node('strong',Object.values(data.counts).reduce((a,b)=>a+b,0)),' '+t('totalObjects'));
   groups.append(node('h2',t('composition')),total,meter);
@@ -750,6 +766,7 @@ function renderDetail(){
   if(record.kind==='task'){
     const scope=record.project_ids.includes(project)?project:'';
     const writeScope=scope||(record.project_ids.length===1?record.project_ids[0]:'');
+    actions.append(link(t('taskArtifacts'),storageUrl(writeScope,{task:record.native_id})));
     if(editing&&!project)actions.append(link(t('onTask'),captureUrl(record.id,writeScope),'jump'));
     const member=data.memberships.find(m=>m.role==='task');
     const board={...record,...data.board,task_id:record.native_id};
@@ -852,6 +869,7 @@ function card(item){
   if(item.task_id&&item.role==='todo'){
     actions.append(cardLink('entry:'+item.task_id,t('taskLink')));
   }else if(item.role==='task'){
+    actions.append(link(t('taskArtifacts'),storageUrl(item.project,{task:item.id})));
     if(item.state==='backlog')boardActions(actions,item,item.project);
     actions.append(button(t('origins'),()=>switchView('promoted',project,'',item.id)));
   }

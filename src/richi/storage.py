@@ -57,13 +57,16 @@ def _bound(value, maximum, api):
 
 
 @contextmanager
-def _deadline(conn, seconds):
+def sql_deadline(conn, seconds=SQL_SECONDS):
     until = time.monotonic() + seconds
     conn.set_progress_handler(lambda: int(time.monotonic() >= until), 1000)
     try:
         yield
     finally:
         conn.set_progress_handler(None, 0)
+
+
+_deadline = sql_deadline
 
 
 def _size(path):
@@ -198,13 +201,13 @@ def _deep(conn, tables):
     return result
 
 
-def _stats_sql(conn, args, api, database):
+def stats_sql(conn, args, api, database):
     """Collect SQLite-side storage metrics inside an already open read transaction."""
     report = {"status": "observed", "scope": _scope(args, database), "observed_at": api.now(),
               "sqlite_version": sqlite3.sqlite_version,
               "coverage": {"database_complete": True, "files_requested": bool(args.files),
                            "files_complete": None, "deep_requested": bool(args.deep), "output_complete": True}}
-    with _deadline(conn, SQL_SECONDS):
+    with sql_deadline(conn, SQL_SECONDS):
         version = conn.execute("PRAGMA user_version").fetchone()[0]
         report["schema_version"], report["search_backend"] = version, api.backend(conn)
         pages = {name: conn.execute("PRAGMA " + name).fetchone()[0]
@@ -242,7 +245,7 @@ def _stats_sql(conn, args, api, database):
     return report
 
 
-def _stats_files(report, args, api, database):
+def stats_files(report, args, api, database):
     """Measure filesystem files outside the SQLite read transaction so WAL checkpoints are not held."""
     report["database_files"] = {"main": _size(database), "wal": _size(Path(str(database) + "-wal")),
                                 "shm": _size(Path(str(database) + "-shm"))}
@@ -255,10 +258,14 @@ def _stats_files(report, args, api, database):
     return _bound(report, args.max_chars, api)
 
 
+_stats_sql = stats_sql
+_stats_files = stats_files
+
+
 def _stats(conn, args, api, database):
     with api.transaction(conn, write=False):
-        report = _stats_sql(conn, args, api, database)
-    return _stats_files(report, args, api, database)
+        report = stats_sql(conn, args, api, database)
+    return stats_files(report, args, api, database)
 
 
 def _planner_action(version):

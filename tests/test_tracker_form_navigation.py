@@ -24,6 +24,20 @@ const uiTurn=()=>new Promise(setImmediate);
 """ + offsets + "draw=" + draw_items + ";\n" + submit_form + history_handler
         self.run_page(setup + checks)
 
+    def test_storage_routes_preserve_task_scope_and_exact_source_uri(self):
+        self.run_page("""
+const route=ref=>new URLSearchParams(new URL(ref,location.href).hash.split('?')[1]);
+const task=route(storageUrl('alpha',{task:'task:review'}));
+assert.equal(task.get('project'),'alpha');
+assert.equal(task.get('task'),'task:review');
+for(const uri of ['ra:123','richi://artifact/store/bench/versions/v2/dir/report%20one.csv']){
+  const ref=sourceLink(uri,'Report',false);
+  assert.equal(ref.tagName,'A');
+  assert.equal(route(ref.href).get('uri'),uri);
+  assert.equal(route(ref.href).has('project'),false);
+}
+""")
+
     def test_return_from_card_restores_the_original_capture_form(self):
         self.run_form("""
 location.href='http://localhost/tracker?project=a&view=todos&source=entry%3Aorigin#capture';
