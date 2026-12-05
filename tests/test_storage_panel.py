@@ -138,6 +138,31 @@ class StoragePanelLogicTests(unittest.TestCase):
             }
         ''')
 
+    def test_partial_csv_number_is_readable_only_as_raw_source(self):
+        self.run_storage_panel_script(r"""
+          const previous = globalThis.fetch;
+          const file = {path: 'quantiles.csv', uri: v2 + '/quantiles.csv'};
+          globalThis.fetch = async (url, init) => {
+            const {pathname, searchParams} = new URL(url, 'http://localhost');
+            if (pathname === '/api/artifacts/content' && searchParams.get('uri') === file.uri) {
+              return {ok: true, json: async () => ({text: 'cohort,p95_ms\nfirst,9.4\nboundary,7', truncated: true})};
+            }
+            const response = await previous(url, init);
+            if (pathname === '/api/artifacts/show' && searchParams.get('uri') === v2 && !searchParams.has('section')) {
+              const details = await response.json();
+              return {ok: true, json: async () => ({...details, files: [file], entry_path: file.path})};
+            }
+            return response;
+          };
+          await RichiStorage.activate('#storage?uri=' + encodeURIComponent(v2) + '&file=quantiles.csv');
+          const table = findNode(mount, n => n.tag === 'table' && n.className === 'st-data-table');
+          assert.match(table.textContent, /9\.4/);
+          assert.doesNotMatch(table.textContent, /boundary/);
+          assert.match(mount.textContent, /только целые строки/);
+          await findNode(mount, n => n.tag === 'button' && n.textContent === 'Исходник').dispatchAsync('click');
+          assert.match(mount.textContent, /boundary,7/);
+        """)
+
     def test_hash_routing_and_cli_commands_parse_cleanly(self):
         commands = self.evaluate_pure(
             r"""
