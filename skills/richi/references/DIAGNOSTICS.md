@@ -4,9 +4,12 @@
 English | [Русский](DIAGNOSTICS.ru.md)
 
 All commands run explicitly, operate locally and call neither models nor the
-network. SQLite remains the canonical store. Schema 2 is unchanged; knowledge
-writes still use `entry/entity/edge put` with history and CAS. Read commands open
-the database with `mode=ro` and `query_only=ON`.
+network. SQLite remains the canonical store. Knowledge writes still use
+`entry/entity/edge put` with history and CAS. Read commands open the database
+with `mode=ro` and `query_only=ON`. `richi check` verifies SQLite page integrity,
+foreign keys, external-content `entries_fts` postings and docsize rows, and
+installed derived indexes (`search_index`, `source_anchors`, `semantic_index`,
+and `artifact` catalog/short links) on one read snapshot.
 
 The examples below use the installed `richi` command. IDs are illustrative;
 use `project list` to obtain real projects.
@@ -22,9 +25,9 @@ implementation counters are described below.
 ### Entry preselection counters
 
 With FTS available, a full payload is read by primary key for a record in the
-FTS shortlist or a match under ID/Jira/alias rules. After an explicit
-`search-index build`, route lookup uses the index and reads only the selected
-records' metadata (`id`, `jira_key`, `aliases`). Without the index, a linear scan
+FTS shortlist or a match under ID/Jira/alias or `source_anchors` rules. After an explicit
+`search-index build`, route lookup uses `search_index` and `source_anchors`, reading only the selected
+records' metadata (`id`, `jira_key`, `aliases`, plus `sources` when the query contains a technical source anchor). Without the index, a linear scan
 remains; without FTS, a full lexical fallback applies. The index also narrows
 lexical entity candidates. Records not refreshed by an older runtime and records
 too large for the index use a fallback path. Normalization and scoring are
@@ -306,5 +309,6 @@ exit 1. `status` reads projects/schema metadata only; it does not replace knowle
 or requested `punisher` maintenance. Continue using `--project-path` on knowledge operations
 to recheck membership in their transaction.
 
-`richi check` verifies SQLite integrity, foreign keys and the schema version of the
-selected store and exits nonzero on a problem; it reads only and does not judge content.
+`richi check` verifies SQLite integrity, foreign keys, schema version, external-content
+`entries_fts` consistency and installed `derived_indexes` of the selected store, exiting
+nonzero on a problem; it reads only and does not judge content.

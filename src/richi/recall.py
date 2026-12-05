@@ -7,7 +7,7 @@ import json
 import math
 import re
 
-from . import compact, measurements, stemming
+from . import compact, measurements, source_anchors, stemming
 
 
 STOPWORDS = set("""
@@ -535,29 +535,37 @@ def technical_subjects(query):
     return result
 
 
-def matches_subject(record, subjects):
+def matches_subject(record, subjects, *, matched_anchors=()):
     if not subjects:
         return True
     texts = [record.get(field, "") for field in ("id", "title", "summary")]
     texts += record.get("aliases", []) + record.get("tags", [])
+    texts += [str(anchor) for anchor in matched_anchors]
     texts = [normalize(text) for text in texts]
     return any(matches_term(subject, text) for subject in subjects for text in texts)
 
 
 def short_subjects(query):
     # Symbols qualify meaningful lexical matches; never use them as FTS prefixes.
-    return {term for term in WORDS.findall(normalize(query))
+    scrubbed = source_anchors.scrub_opaque_uris(query)
+    return {term for term in WORDS.findall(normalize(scrubbed))
             if len(term) == 1 and term.isalpha() and term not in STOPWORDS}
 
 
-def matches_short_subjects(record, subjects):
+def matches_short_subjects(record, subjects, *, matched_anchors=()):
     # A symbol can qualify a longer question through an existing factual text.
     # This guard never adds lexical score: bare Y / "what is Y" still need a
     # deliberate alias and cannot retrieve every incidental single-letter use.
+    if not subjects:
+        return True
     texts = [normalize(record.get(field, "")) for field in ("title", "summary")]
     texts += [normalize(alias) for alias in record.get("aliases", [])]
-    return all(any(re.search(r"(?<![\w])" + re.escape(subject) + r"(?![\w])", text)
-                   for text in texts) for subject in subjects)
+    anchor_texts = [normalize(str(anchor)) for anchor in matched_anchors]
+    return all(
+        any(re.search(r"(?<![\w])" + re.escape(subject) + r"(?![\w])", text) for text in texts)
+        or any(re.search(r"(?<![^\W_])" + re.escape(subject) + r"(?![^\W_])", text) for text in anchor_texts)
+        for subject in subjects
+    )
 
 
 def concept_alias_matches(record, query):
@@ -641,6 +649,7 @@ def lexical_fields(title, aliases, tags, summary, identity):
     texts = {"title": [title], "aliases": aliases, "tags": tags, "summary": [summary], "identity": [identity]}
     fields = {name: {"texts": values, "stems": None} for name, values in texts.items()}
     fields["points"] = {}
+    fields["matched_anchors"] = []
     return fields
 
 
@@ -677,10 +686,12 @@ def record_fields(record):
                           normalize(record["id"]))
 
 
-def lexical(record, query, terms, keys, family, fields=None):
+def lexical(record, query, terms, keys, family, fields=None, *, conn=None, anchors=None, anchor_project=None):
     reasons, score = [], 0.0
     if not matches_key(record, keys):
         return score, reasons
+    if anchors is None:
+        anchors = source_anchors.query_anchors(conn, query, project=anchor_project)
     identity = normalize(record["id"])
     normalized_query = normalize(query).strip()
     if normalized_query in {identity, family + ":" + identity}:
@@ -736,19 +747,32 @@ def lexical(record, query, terms, keys, family, fields=None):
     if matched:
         score += 30 * len(set(matched)) / max(1, len(terms) + len(keys))
         reasons.append("keywords:" + ",".join(word[:64] for word in matched[:8]))
+    fields["matched_anchors"] = []
+    if anchors:
+        anchor_hits = source_anchors.record_matches(conn, family, record, anchors, project=anchor_project)
+        if anchor_hits:
+            fields["matched_anchors"] = anchor_hits
+            score += 35 * len(anchor_hits)
+            for hit in anchor_hits[:8]:
+                reasons.append("source_anchor:" + hit[:64])
+            for hit in anchor_hits:
+                for token in WORDS.findall(normalize(hit)):
+                    fields["points"][token] = max(fields["points"].get(token, 0.0), 8.0)
     if score and record.get("kind") == "decision" and re.search(r"\b(?:почему|причин\w*|why|reason\w*)\b", normalized_query):
         score += 18
         reasons.append("decision_question")
     return score, reasons
 
 
-def lexical_rejection(record, score, reasons, keys, subjects, symbols):
+def lexical_rejection(record, score, reasons, keys, subjects, symbols, *, matched_anchors=None):
     if not score:
         return "jira_guard" if keys and not matches_key(record, keys) else "weak_lexical"
     if not keys and "exact_id" not in reasons:
-        if not matches_subject(record, subjects):
+        if matched_anchors is None:
+            matched_anchors = [reason[len("source_anchor:"):] for reason in reasons if reason.startswith("source_anchor:")]
+        if not matches_subject(record, subjects, matched_anchors=matched_anchors):
             return "subject_guard"
-        if not matches_short_subjects(record, symbols):
+        if not matches_short_subjects(record, symbols, matched_anchors=matched_anchors):
             return "short_subject_guard"
     return None
 
@@ -793,7 +817,10 @@ def filtered_rows(conn, table, states, fields="*", selection_filter=None, identi
                                     states + values + batch)
 
 
-def entry_candidate_rows(conn, query, keys, states, fts_ranks, has_fts, trace, selection_filter=None):
+def entry_candidate_rows(
+    conn, query, keys, states, fts_ranks, has_fts, trace,
+    selection_filter=None, anchors=None, anchor_project=None,
+):
     """Read full entries only after routing; preserve the no-FTS fallback.
 
     recall() keeps a read snapshot while metadata and PK lookups run.
@@ -801,8 +828,10 @@ def entry_candidate_rows(conn, query, keys, states, fts_ranks, has_fts, trace, s
     guard, but that diagnostic probe never enters retrieval's candidate set.
     """
     from . import search_index
-    fields = "id, jira_key, aliases" if has_fts else "*"
-    identities = search_index.entry_ids(conn, query, keys) if has_fts else None
+    if anchors is None:
+        anchors = source_anchors.query_anchors(conn, query, project=anchor_project)
+    fields = ("id, jira_key, aliases, sources" if anchors else "id, jira_key, aliases") if has_fts else "*"
+    identities = search_index.entry_ids(conn, query, keys, anchors=anchors) if has_fts else None
     if identities is not None:
         identities.update(fts_ranks)
         if trace and trace.expected and trace.expected["ref"].startswith("entry:"):
@@ -818,8 +847,11 @@ def entry_candidate_rows(conn, query, keys, states, fts_ranks, has_fts, trace, s
         if not has_fts:
             yield row, False
             continue
-        admitted = row["id"] in fts_ranks or entry_routing_match(
-            row, normalized_query, query_phrase, variants)
+        admitted = (
+            row["id"] in fts_ranks
+            or entry_routing_match(row, normalized_query, query_phrase, variants)
+            or bool(anchors and source_anchors.record_matches(conn, "entry", dict(row), anchors, project=anchor_project))
+        )
         node_ref = "entry:" + row["id"]
         probe = False
         if not admitted:
@@ -836,11 +868,12 @@ def entry_candidate_rows(conn, query, keys, states, fts_ranks, has_fts, trace, s
         yield full, probe
 
 
-def candidates(conn, query, terms, keys, states, project, api, trace=None, selection_filter=None):
+def candidates(conn, query, terms, keys, states, project, api, trace=None, selection_filter=None, anchor_project=None):
     states_sql = ",".join("?" for _ in states)
     candidates_by_ref, fts_ranks, discarded_weak = {}, {}, 0
     subjects = technical_subjects(query)
     symbols = short_subjects(query)
+    anchors = source_anchors.query_anchors(conn, query, project=anchor_project)
     has_fts = table_exists(conn, "entries_fts")
     fts_truncated = False
     clause, values = selection_filter.sql("entry") if selection_filter else ("1", [])
@@ -881,17 +914,23 @@ def candidates(conn, query, terms, keys, states, project, api, trace=None, selec
             trace.counts.update(fts_rows_fetched=fetched, fts_shortlisted=len(fts_ranks))
 
     # Preserve all FTS exceptions without loading/scoring unrelated full texts.
-    for row, probe in entry_candidate_rows(conn, query, keys, states, fts_ranks, has_fts, trace, selection_filter):
+    for row, probe in entry_candidate_rows(
+        conn, query, keys, states, fts_ranks, has_fts, trace, selection_filter, anchors, anchor_project
+    ):
         record = decode(row)
         node_ref = "entry:" + record["id"]
         if trace and not probe:
             trace.counts["entries_scored"] += 1
         fields = record_fields(record)
-        score, reasons = lexical(record, query, terms, keys, "entry", fields)
+        score, reasons = lexical(
+            record, query, terms, keys, "entry", fields, conn=conn, anchors=anchors, anchor_project=anchor_project
+        )
         rank = fts_ranks.get(record["id"])
         # FTS rank and project proximity can rank evidence, but cannot turn an
         # absent substantive lexical anchor into evidence for the question.
-        rejection = lexical_rejection(record, score, reasons, keys, subjects, symbols)
+        rejection = lexical_rejection(
+            record, score, reasons, keys, subjects, symbols, matched_anchors=fields.get("matched_anchors", ())
+        )
         if probe:
             # Explain only this excluded target against the executed shortlist.
             # Do not change candidates, rankings, or discarded_weak reporting.
@@ -902,7 +941,11 @@ def candidates(conn, query, terms, keys, states, project, api, trace=None, selec
             if trace:
                 trace.direct(node_ref, rejection)
             continue
-        exact = any(reason in {"exact_id", "exact_jira_key", "exact_alias", "alias_phrase"} for reason in reasons)
+        exact = any(
+            reason in {"exact_id", "exact_jira_key", "exact_alias", "alias_phrase"}
+            or reason.startswith("source_anchor:")
+            for reason in reasons
+        )
         if has_fts and rank is None and not exact:
             if trace:
                 # This proves absence from the executed shortlist, not whether
@@ -922,7 +965,7 @@ def candidates(conn, query, terms, keys, states, project, api, trace=None, selec
 
     if table_exists(conn, "entities"):
         from . import search_index
-        identities = search_index.entity_ids(conn, query, terms, keys)
+        identities = search_index.entity_ids(conn, query, terms, keys, anchors=anchors)
         if identities is not None and trace and trace.expected and trace.expected["ref"].startswith("entity:"):
             identities.add(trace.expected["ref"][len("entity:"):])
         for row in filtered_rows(conn, "entities", states, selection_filter=selection_filter, identities=identities):
@@ -931,8 +974,12 @@ def candidates(conn, query, terms, keys, states, project, api, trace=None, selec
             if trace:
                 trace.counts["entities_scanned"] += 1
             fields = record_fields(record)
-            score, reasons = lexical(record, query, terms, keys, "entity", fields)
-            rejection = lexical_rejection(record, score, reasons, keys, subjects, symbols)
+            score, reasons = lexical(
+                record, query, terms, keys, "entity", fields, conn=conn, anchors=anchors, anchor_project=anchor_project
+            )
+            rejection = lexical_rejection(
+                record, score, reasons, keys, subjects, symbols, matched_anchors=fields["matched_anchors"]
+            )
             if rejection:
                 if trace:
                     trace.direct(node_ref, rejection)
@@ -1123,7 +1170,7 @@ def fused_leads(conn, sources, shown, limit, states):
     for ref in sorted((ref for ref in score if ref not in shown), key=lambda ref: (-score[ref], ref))[:limit]:
         near = meaning.get(ref)
         if near:
-            views.append(semantic_index.view(conn, ref, near["record"], found[ref], states, near["score"], near["start"], near["question"]))
+            views.append(semantic_index.view(conn, ref, near["record"], found[ref], states, near["score"], near["start"], near["question"], end=near.get("end")))
         else:
             views.append(semantic_index.view(conn, ref, words[ref]["record"], found[ref], states))
     return views
@@ -1185,8 +1232,12 @@ def _recall(conn, args, api, *, bounded=True, additional_matches=None):
     also = other_formulations(args, api, query)
     terms, question_text, keys = _routed_terms(conn, query)
     observation_query = measurements.MeasurementQuery(question_text) if additional_matches is not None else None
+    anchor_project = getattr(args, "checked_project", None)
     options = {"selection_filter": selection_filter} if selection_filter else {}
-    direct_by_ref, fts_truncated, backend, discarded_weak = candidates(conn, query, terms, keys, states, project, api, trace, **options)
+    cand_options = dict(options, anchor_project=anchor_project) if anchor_project is not None else options
+    direct_by_ref, fts_truncated, backend, discarded_weak = candidates(
+        conn, query, terms, keys, states, project, api, trace, **cand_options
+    )
     if additional_matches is not None:
         for item in additional_matches(conn, query, observation_query.terms, keys, states, project, api,
                                        decision_terms=terms, measured=observation_query):
@@ -1290,7 +1341,7 @@ def _recall(conn, args, api, *, bounded=True, additional_matches=None):
     if wants_leads:
         sources = [("meaning", MEANING_WEIGHT, ranked)] if ranked else []
         for index, text in enumerate(also, 1):
-            sources.append(("also:%d" % index, 1.0, formulation_matches(conn, text, states, project, api, options)))
+            sources.append(("also:%d" % index, 1.0, formulation_matches(conn, text, states, project, api, cand_options)))
         leads = fused_leads(conn, sources, selected, CANDIDATES, states)
     if semantic_info is not None:
         semantic_info["candidates"] = sum("meaning" in lead["found_by"] for lead in leads)
