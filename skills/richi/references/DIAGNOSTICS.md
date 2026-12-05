@@ -67,13 +67,26 @@ shown cards may change. An absent counter does not mean zero. Compare ordinary
 results separately from `--explain`/`--expect`; preserving their behavior does
 not promise byte-identical diagnostic JSON at the same budget.
 
+## Workspace notifications
+
+Open the bell in the map or run `richi notifications list`. Both show the active conditions, unread count and the last 100 resolved notices for the selected workspace. Reading a notice clears its unread indicator. The notice stays active until its source reports that the condition has ended. A recurrence creates a new unread item.
+
+```sh
+richi notifications list
+richi notifications read ID
+richi notifications read --all
+richi notifications list --check-punisher
+```
+
+Use the exact `id` returned by the list. The map and CLI share read receipts across restarts. The list includes the latest observed Punisher findings. Use `--check-punisher` to refresh them explicitly from the terminal. Storage readiness distinguishes browsing an existing catalog from publishing a new file. Follow the migration instructions for this workspace when publication requires a newer schema.
+
 <a id="кандидаты-для-ручного-обслуживания"></a>
 ## Candidates for manual maintenance
 
 The diagnostic command is `punisher`.
 
 <a id="map-punisher"></a>
-The map’s **Settings → Punisher** shows the last workspace-wide check, counts by
+The map’s **Settings → Maintenance → Punisher** shows the last workspace-wide check, counts by
 category, a few example IDs and whether the scan covered the full store. The
 first visible visit runs a check. Further checks are due one week after the last
 successful scan by default. Set an interval in minutes, hours, days or weeks
@@ -86,7 +99,7 @@ cooldown. You can retry manually at once.
 The browser remembers the switch, interval and last successful scan time for
 this store across map ports when cookies are available. The map server keeps
 the report in memory. After a restart you can run a manual check for a new report
-before the next scheduled check. Viewed and dismissed findings are remembered at this map address.
+before the next scheduled check. The notification center shares read receipts with the CLI.
 Informational findings appear in the report. Errors and review items trigger a notification when the set changes.
 Copy the report’s prompt into an agent chat to act on those findings using the
 maintenance procedure. The map check itself only reads the store.

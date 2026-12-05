@@ -41,6 +41,7 @@ import secrets
 import stat
 import sys
 import time
+from urllib.parse import parse_qs, urlencode
 import webbrowser
 
 from . import private_files
@@ -54,6 +55,23 @@ LOCK_SECONDS = 10
 FORGET_LOCK_SECONDS = 2
 HEADER = "X-Richi-Map-Secret"
 _TOKEN = re.compile(r"[0-9a-f]{64}\Z")
+
+
+def view_query(query):
+    """Return valid map navigation parameters, repairing Markdown-escaped separators."""
+    if not query:
+        return ""
+    clean = re.sub(r"(?:\\|%5[cC])&", "&", query)
+    patterns = {"section": r"files|tasks|growth|scope", "task_files": r"[1-9][0-9]{0,17}",
+                "disk_group": r"candidate|review|keep", "disk_page": r"[1-9][0-9]{0,2}"}
+    try:
+        fields = parse_qs(clean, keep_blank_values=True, strict_parsing=True, max_num_fields=len(patterns))
+    except ValueError:
+        return None
+    if any(key not in patterns or len(values) != 1 or not re.fullmatch(patterns[key], values[0])
+           for key, values in fields.items()):
+        return None
+    return query if clean == query else urlencode(fields, doseq=True)
 
 
 def runtime_dir(database, create=False):

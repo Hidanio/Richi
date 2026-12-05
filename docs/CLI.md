@@ -213,6 +213,8 @@ directory is portable, without links to files outside it.
 | Assess duplicates and consolidation without changes | [Bounded audit](../skills/richi/references/MEMORY_AUDIT.md) |
 | Manually consolidate knowledge and inspect punisher candidates | [Maintenance](../skills/richi/references/MAINTENANCE.md) |
 | Validate a retrieval change with reproducible examples | [Evaluation](../skills/richi/references/EVALUATION.md) |
+| Review and clean up temporary experiment files and Git worktrees | [Experiment cleanup](../skills/richi/references/CLEANUP.md) |
+| Find what occupies space on this computer or set up hourly alerts for low disk space and experiment leftovers | [Sanitizer](../skills/richi/references/SANITIZER.md) |
 | Measure storage growth and maintain the search index | [Storage](STORAGE.md) |
 
 Examples use fictional projects `service-example`, `service-consumer`, task

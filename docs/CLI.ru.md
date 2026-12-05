@@ -216,6 +216,8 @@ richi status --projects --limit 50
 | Оценить дубли и необходимость объединения без изменений | [Ограниченный аудит](../skills/richi/references/MEMORY_AUDIT.ru.md) |
 | Вручную объединить знания и разобрать кандидатов punisher | [Обслуживание](../skills/richi/references/MAINTENANCE.ru.md) |
 | Проверить изменение поиска по воспроизводимым примерам | [Оценка качества](../skills/richi/references/EVALUATION.ru.md) |
+| Учесть временные файлы и рабочие копии Git и согласовать их удаление | [Уборка после эксперимента](../skills/richi/references/CLEANUP.ru.md) |
+| Найти, что занимает место на компьютере, или включить ежечасные уведомления о нехватке места и больших файлах экспериментов | [Санитайзер](../skills/richi/references/SANITIZER.ru.md) |
 | Измерить рост хранения и обслужить поисковый индекс | [Storage](STORAGE.ru.md) |
 
 Примеры содержат вымышленные проекты `service-example`, `service-consumer`,

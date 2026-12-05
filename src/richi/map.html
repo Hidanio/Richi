@@ -251,7 +251,116 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
 .index-fields input,.index-fields select{width:100%;min-width:0;max-width:none;padding:8px;border:1px solid var(--line);border-radius:7px;background:var(--panel);color:var(--ink);font:inherit;font-size:14px}
 .index-feedback{color:var(--ink);margin:10px 0;overflow-wrap:anywhere}.index-feedback:empty{display:none}
 #indexes-section>a{display:inline-block;margin-top:8px}
-.settings-sections{display:flex;gap:6px;margin:12px 0 20px;flex-wrap:wrap}
+.settings-sections{display:flex;align-items:flex-end;gap:10px 18px;margin:12px 0 20px;flex-wrap:wrap}
+.settings-sections a{display:inline-block}
+.settings-maintenance{border-inline-start:1px solid var(--line);padding-inline-start:12px}
+.settings-maintenance strong{display:block;color:var(--muted);font-size:.85em;margin:0 12px 2px}
+#sanitizer-controls{display:flex;align-items:end;flex-wrap:wrap;gap:10px 16px;border:0;margin:12px 0;padding:0}
+#sanitizer-controls label{display:grid;gap:3px}
+#sanitizer-controls input[type=number]{width:14ch;max-width:100%;padding:7px;border:1px solid var(--line);border-radius:7px;background:var(--panel);color:var(--ink)}
+#sanitizer-results{padding-left:1.3em;overflow-wrap:anywhere}
+#sanitizer-results li{padding:4px 0}
+#sanitizer-handoff{margin-top:12px}
+/* The disk inventory uses the document's scrollbar and the width available to the map. */
+.workspace.settings-mode:has(#sanitizer-section:not([hidden])){overflow:clip}
+.workspace.settings-mode:has(#sanitizer-section:not([hidden])) .main{display:block;height:auto;min-height:0}
+#settings-panel:has(#sanitizer-section:not([hidden])){min-height:0;overflow:visible;padding:clamp(16px,2.4vw,36px)}
+#settings-panel:has(#sanitizer-section:not([hidden])) .index-settings{max-width:none;min-width:0}
+#settings-panel:has(#sanitizer-section:not([hidden])) .settings-sections{margin-bottom:20px}
+#sanitizer-section{min-width:0;line-height:1.55}
+.disk-heading{display:flex;align-items:center;justify-content:space-between;gap:12px 30px}
+#sanitizer-section h3{margin:0 0 4px;font-size:clamp(18px,2vw,25px)}
+#sanitizer-section h4{margin:0;font-size:17px}
+#sanitizer-section h5{margin:0;font-size:15px}
+#sanitizer-section summary{cursor:pointer;color:var(--accent);width:fit-content}
+.disk-heading p,.disk-report-title span,#disk-coverage,#disk-choose,#monitor-state{color:var(--muted)}
+.disk-heading button{flex:none;min-height:42px}
+.disk-access,#sanitizer-feedback:not(:empty){margin:12px 0;padding:9px 13px;border-left:3px solid var(--accent);background:var(--accent-soft);overflow-wrap:anywhere}
+.disk-report,#sanitizer-monitor,#sanitizer-handoff{margin:18px 0 0;padding:clamp(14px,1.8vw,26px);border:1px solid var(--line);border-radius:12px;background:var(--panel)}
+.disk-report-title,.disk-actions{display:flex;align-items:center;gap:8px 18px;flex-wrap:wrap}
+.disk-report-title{justify-content:space-between}
+#disk-empty,#disk-coverage,#disk-choose,#disk-scope,#disk-prompt-preview,#sanitizer-monitor[open]>p{margin-top:10px}
+.disk-metrics{display:flex;gap:12px 36px;flex-wrap:wrap;margin:15px 0}
+.disk-metrics dt,.disk-note{color:var(--muted);font-size:13px}
+.disk-metrics dd{margin:0;font-size:clamp(18px,2vw,24px);font-weight:650;font-variant-numeric:tabular-nums}
+.disk-group{margin-top:16px}
+.disk-list,#disk-roots{margin:5px 0;padding:0;list-style:none}
+#disk-roots li,#disk-duplicate-groups li{overflow-wrap:anywhere}
+.disk-path,#task-file-cards summary{overflow-wrap:anywhere}
+#task-file-cards .task-file-card{padding:10px 0}
+#task-file-cards .task-file-card+.task-file-card{border-top:1px solid var(--line)}
+#task-file-cards .task-file-card>summary{width:fit-content;max-width:100%;font-weight:600}
+#task-file-cards .disk-group{padding-left:12px;border-left:3px solid var(--line)}
+#task-file-cards .task-report-command{margin-top:12px}
+#task-file-cards .task-report-command summary{width:fit-content;max-width:100%}
+#task-file-cards .task-report-command code{display:block;margin-top:6px;user-select:all;white-space:pre-wrap}
+#task-file-cards button{margin:10px 8px 0 0}
+.disk-path code{display:block;font-size:13px;color:var(--ink);white-space:pre-wrap}
+.disk-actions{position:sticky;top:0;z-index:2;margin-top:8px;padding:8px 0;border-bottom:1px solid var(--line);background:var(--panel)}
+#disk-prompt{width:100%;margin-top:8px;padding:8px;border:1px solid var(--line);border-radius:8px;resize:vertical;font:inherit;color:var(--ink);background:var(--panel)}
+#sanitizer-monitor>summary{font-weight:600}
+#sanitizer-monitor>summary span{font-weight:400}
+@media(max-width:680px){
+  #settings-panel:has(#sanitizer-section:not([hidden])){padding:16px 10px 24px}
+  .disk-heading{align-items:flex-start;flex-direction:column}
+
+  .disk-metrics{gap:9px 18px}.disk-report-title{gap:2px 12px}
+}
+.disk-nav,.disk-filters,.disk-pager,.disk-row-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.disk-nav{margin:12px 0 20px;border-bottom:1px solid var(--line);gap:4px}
+.disk-nav button{background:transparent;border:0;border-bottom:3px solid transparent;border-radius:0;padding:9px 12px;color:var(--muted)}
+.disk-nav button[aria-pressed=true]{border-bottom-color:var(--accent);color:var(--ink);font-weight:650}
+.disk-check{background:var(--panel-soft);border-radius:10px;padding:14px 18px}
+.disk-check label{font-weight:600;margin-right:8px}.disk-check p,#disk-report-scope{font-size:13px;margin:6px 0;color:var(--muted)}
+.disk-row-actions{margin-top:5px}.disk-row-actions button,.disk-pager button{padding:4px 10px;min-height:32px}
+.disk-pager{justify-content:flex-end;margin:12px 0}.disk-pager span{margin-right:auto;font-variant-numeric:tabular-nums;color:var(--muted)}
+.disk-methods{display:grid;gap:16px}.disk-methods dt{font-weight:650}.disk-methods dd{margin:2px 0;color:var(--muted)}
+#disk-scope ul{max-height:14rem;overflow:auto}#disk-duplicates{margin-top:12px}
+.disk-top{display:flex;align-items:center;justify-content:space-between;gap:4px 16px;flex-wrap:wrap;border-bottom:1px solid var(--line);margin:8px 0 12px}
+.disk-top .disk-nav{margin:0;border-bottom:0}.disk-check p{margin:4px 0 0}.disk-check{padding:10px 0;background:transparent}
+.disk-metrics{margin:6px 0;gap:4px 16px}.disk-metrics>div{display:flex;align-items:baseline;gap:6px}.disk-metrics dd{font-size:15px}
+.disk-pager{margin:4px 0 8px}.disk-view-tools{display:flex;align-items:center;justify-content:space-between;gap:4px 15px;flex-wrap:wrap}
+@media(max-width:680px){
+  .disk-top .disk-nav{width:100%;gap:0}.disk-top .disk-nav button{padding:8px;font-size:13px}
+  .disk-heading.disk-check{flex-direction:row;align-items:center;flex-wrap:wrap;gap:5px 12px}
+  .disk-pager{width:100%}.disk-pager span{margin-right:auto}.disk-row-actions button{min-height:36px}
+}
+.disk-filters{display:grid;align-items:stretch;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px;margin:18px 0 0;border-bottom:1px solid var(--line)}
+.disk-filters button{position:relative;display:grid;align-content:start;gap:4px;text-align:left;background:transparent;border:0;border-radius:4px;padding:8px 4px 12px;color:var(--ink)}
+.disk-filters button[aria-pressed=true]::after{content:"";position:absolute;bottom:-1px;left:4px;right:4px;height:3px;border-radius:2px;background:var(--accent)}
+.disk-filters button:hover{background:var(--panel-soft)}.disk-filters strong{font-size:15px}.disk-filters strong span{margin-left:4px;color:var(--muted);font-size:12px;font-weight:500;font-variant-numeric:tabular-nums}
+.disk-filters small,.disk-file-meta{color:var(--muted);font-size:13px}.disk-filters small{line-height:1.35}
+#disk-action-help{margin:12px 0;color:var(--ink);font-size:14px}.disk-view-tools{margin:4px 0;align-items:flex-start}
+.disk-view-tools .disk-pager{margin:0}.disk-view-tools #disk-bulk{flex:1;min-width:0;margin:4px 0}
+.disk-list{margin:8px 0;padding:0;list-style:none}
+.disk-file{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:start;gap:0 24px;padding:16px 0;border-top:1px solid var(--line)}
+.disk-file-info{min-width:0}.disk-file-heading{display:flex;align-items:baseline;gap:10px;overflow-wrap:anywhere}
+.disk-file-heading input{align-self:center;flex:none;margin:0;width:17px;height:17px;accent-color:var(--accent)}
+.disk-file-name{font-size:16px;line-height:1.35}.disk-file-size{color:var(--muted);font-size:13px;white-space:nowrap;font-variant-numeric:tabular-nums}
+.disk-file-meta{display:block;margin-top:3px}.disk-file-reason{font-size:14px;line-height:1.45;margin:7px 0 5px;color:var(--ink);max-width:78ch;overflow-wrap:anywhere}
+.disk-file-details summary,.disk-view-tools summary{font-size:13px}.disk-file-path,.disk-file-details .disk-note{display:block;overflow-wrap:anywhere;margin:5px 0}
+.disk-row-actions{margin:0;gap:5px;align-items:baseline}.disk-row-actions button{min-height:36px;padding:5px 10px}
+.disk-row-actions .disk-danger{color:var(--danger);border-color:var(--danger);font-weight:600}.disk-row-actions .disk-agent{color:var(--accent);border-color:transparent;background:transparent}
+.disk-row-actions .disk-trash{color:var(--ink);border-color:var(--line);font-weight:600;background:var(--panel)}
+.disk-row-actions .disk-trash:hover:enabled{border-color:var(--accent);color:var(--accent)}
+.disk-row-actions .disk-agent:hover{text-decoration:underline}
+.disk-row-feedback,#disk-result{overflow-wrap:anywhere}.disk-row-feedback:not(:empty){grid-column:1 / -1;color:var(--ink);margin-top:6px}
+#disk-result:empty{margin:0}#disk-result:not(:empty){padding:8px 0;color:var(--ink);font-weight:600}
+@media(max-width:740px){
+ .disk-file{grid-template-columns:1fr;gap:8px}.disk-row-actions{justify-self:start}
+ .disk-filters{gap:6px}.disk-filters strong{font-size:14px}.disk-filters small{font-size:12px}
+ .disk-view-tools #disk-bulk{flex-basis:100%}.disk-file-heading{flex-wrap:wrap}
+}
+#disk-progress{padding:14px 16px;margin:10px 0;border-radius:10px;border:1px solid var(--line);background:var(--panel)}
+#disk-progress-bar[value]{appearance:none;border:0;border-radius:4px;overflow:hidden;background:var(--line)}
+#disk-progress-bar[value]::-webkit-progress-bar{background:var(--line)}
+#disk-progress-bar[value]::-webkit-progress-value{background:var(--accent);border-radius:4px}
+#disk-progress-bar[value]::-moz-progress-bar{background:var(--accent);border-radius:4px}
+.disk-progress-line{display:flex;align-items:baseline;justify-content:space-between;gap:12px}
+#disk-elapsed,#disk-progress-counts{font-size:13px;font-variant-numeric:tabular-nums;color:var(--muted)}
+#disk-progress-bar{display:block;width:100%;height:8px;accent-color:var(--accent);margin:10px 0}
+#disk-progress-connection{margin:6px 0 0;color:var(--ink)}
+.map-notifications{position:fixed;z-index:12;right:16px;bottom:16px;max-width:min(440px,calc(100vw - 32px));max-height:70vh;overflow:auto;display:grid;gap:8px}
 .settings-sections a{padding:7px 12px;border-radius:7px;color:var(--muted);text-decoration:none}
 .settings-sections a[aria-current=page]{background:var(--accent-soft);color:var(--accent);font-weight:600}
 .punisher-actions{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin:12px 0}
@@ -260,10 +369,10 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
 #punisher-unit{width:auto}
 .punisher-group{padding:8px 0;border-top:1px solid var(--line);overflow-wrap:anywhere}
 .punisher-group small{display:block;color:var(--muted);margin-top:3px}
-#punisher-prompt{width:100%;margin-top:8px;resize:vertical;color:var(--ink);background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:8px}
-#punisher-notice{position:fixed;z-index:12;right:16px;bottom:16px;max-width:calc(100vw - 32px);padding:12px 15px;border:1px solid var(--line);border-left:3px solid var(--accent);border-radius:10px;background:var(--panel);box-shadow:0 6px 24px #0002}
-#punisher-notice a{color:var(--accent);margin-right:12px}
-#punisher-notice p{margin:0 0 7px}
+#punisher-prompt,#sanitizer-prompt{width:100%;margin-top:8px;resize:vertical;color:var(--ink);background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:8px}
+#punisher-notice,#sanitizer-notice{padding:12px 15px;border:1px solid var(--line);border-left:3px solid var(--accent);border-radius:10px;background:var(--panel);box-shadow:0 6px 24px #0002}
+#punisher-notice a,#sanitizer-notice a{color:var(--accent);margin-right:12px}
+#punisher-notice p,#sanitizer-notice p{margin:0 0 7px}
 </style>
 <style>
 .project-action,.project-group-link{display:inline-flex;align-items:center;min-height:40px;gap:6px;padding:7px 11px;border:1px solid var(--line);border-radius:8px;text-decoration:none;color:var(--accent);background:var(--panel-soft);font-weight:600}.project-action:hover,.project-group-link:hover,.project-action:focus-visible,.project-group-link:focus-visible{background:var(--accent-soft)}
@@ -284,12 +393,15 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
 .composition-row:before{content:"";width:7px;height:7px;border-radius:2px;background:var(--category-color)}.composition-row:after{content:"";grid-column:4;width:5px;height:5px;border:solid var(--muted);border-width:1.5px 1.5px 0 0;transform:rotate(45deg)}.composition-row .project-count{grid-column:3;font-size:13px;font-variant-numeric:tabular-nums}
 .composition-row:hover,.panel-work-item:hover{background:var(--accent-soft)}.panel-work-item:hover{border-color:var(--project)}.project-section a:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 </style>
+<link rel="stylesheet" href="/notification-panel.css">
+<script defer src="/notification-panel.js"></script>
 </head>
 <body>
 <header>
   <div class="brand"><div class="brand-mark" aria-hidden="true"><svg width="25" height="25" viewBox="0 0 25 25" fill="none"><path d="M6 6L19 9L10 20L6 6M6 6L10 20" stroke="currentColor" stroke-width="1.4"/><circle cx="6" cy="6" r="3.5" fill="currentColor"/><circle cx="19" cy="9" r="3" fill="currentColor"/><circle cx="10" cy="20" r="3" fill="currentColor"/></svg></div><div><h1>Карта знаний</h1><p class="subtitle">Проекты, решения и связи с источниками</p><p class="subtitle" id="workspace-name" aria-live="polite">Workspace: …</p></div></div>
   <div class="header-actions">
     <div class="timestamp" id="updated-at">Данные ещё не загружены</div>
+    <span class="notification-entry" data-notification-center></span>
     <button type="button" id="refresh">↻ Обновить</button>
     <a class="settings-link" href="/tracker">Бэклог</a>
     <a class="settings-link" href="/board">Доска</a>
@@ -341,7 +453,11 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
         <nav class="settings-sections" aria-label="Разделы настроек">
           <a id="indexes-link" href="#settings" aria-current="page">Индексы поиска</a>
           <a id="writing-link" href="#settings/writing">Технические тексты</a>
-          <a id="punisher-link" href="#settings/punisher">Punisher</a>
+          <div class="settings-maintenance" role="group" aria-labelledby="maintenance-label">
+            <strong id="maintenance-label">Обслуживание</strong>
+            <a id="punisher-link" href="#settings/punisher">Punisher — качество памяти</a>
+            <a id="sanitizer-link" href="#settings/sanitizer">Санитайзер — место на диске</a>
+          </div>
         </nav>
         <div id="indexes-section">
         <p>Обычный поиск работает сразу. Дополнительные индексы настраиваются отдельно для каждого workspace.</p>
@@ -420,17 +536,131 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
             <details id="punisher-preview"><summary>Текст промпта</summary><textarea id="punisher-prompt" rows="7" aria-label="Промпт агенту" readonly></textarea></details>
           </div>
         </section>
+        <section id="sanitizer-section" aria-labelledby="sanitizer-heading" hidden>
+          <div class="disk-top"><h3 id="sanitizer-heading" tabindex="-1">Санитайзер</h3>
+          <nav class="disk-nav" aria-label="Разделы Санитайзера">
+            <button type="button" id="disk-nav-files" aria-controls="disk-view-files" aria-pressed="true">Файлы</button>
+            <button type="button" id="disk-nav-tasks" aria-controls="disk-view-tasks" aria-pressed="false">Задачи</button>
+            <button type="button" id="disk-nav-growth" aria-controls="disk-view-growth" aria-pressed="false">Рост и пороги</button>
+            <button type="button" id="disk-nav-scope" aria-controls="disk-view-scope" aria-pressed="false">Как проверяли</button>
+          </nav></div>
+          <p id="sanitizer-access" class="disk-access" hidden></p>
+          <p id="sanitizer-feedback" role="status"></p>
+          <p id="sanitizer-load-error" class="disk-access" role="status" hidden></p>
+          <div id="disk-view-files">
+          <div class="disk-heading disk-check">
+            <div><label for="disk-mode">Где искать</label>
+              <select id="disk-mode"><option value="agents">В папках агентов</option><option value="local">На локальных дисках</option></select>
+              <p id="disk-check-help">Кэши приложений и рабочие папки Codex, Claude и других агентов.</p></div>
+            <button type="button" class="primary" id="sanitizer-check" aria-describedby="disk-check-help" disabled>Проверить сейчас</button>
+          </div>
+          <section id="disk-progress" aria-labelledby="disk-progress-title" hidden>
+            <div class="disk-progress-line"><strong id="disk-progress-title" role="status"></strong><span id="disk-elapsed"></span></div>
+            <progress id="disk-progress-bar" aria-labelledby="disk-progress-title" aria-describedby="disk-progress-counts"></progress>
+            <div id="disk-progress-counts"></div><p id="disk-progress-connection" role="status" hidden></p>
+          </section>
+          <p id="disk-refresh-hint" class="disk-access" hidden>В старом отчёте не хватает данных для действий с файлами. <button id="disk-refresh" type="button">Повторить поиск в тех же каталогах</button></p>
+          <section class="disk-report" aria-labelledby="disk-heading">
+            <div class="disk-report-title"><h4 id="disk-heading">Найденные файлы</h4><span id="disk-date"></span></div>
+            <p id="disk-empty" role="status">Загружаем последний отчёт…</p>
+            <div id="disk-data" hidden>
+              <dl class="disk-metrics">
+                <div><dt>Объём при проверке</dt><dd id="disk-total"></dd></div>
+                <div><dt>Из них кандидаты</dt><dd id="disk-candidates"></dd></div>
+                <div><dt>Путей в отчёте</dt><dd id="disk-count"></dd></div>
+              </dl>
+              <p id="disk-report-scope"></p>
+              <div class="disk-filters" role="group" aria-label="Рекомендации Санитайзера">
+                <button id="disk-filter-candidate" type="button"><strong>К очистке <span id="disk-count-candidate"></span></strong><small>Кэши и чистые копии</small></button>
+                <button id="disk-filter-review" type="button"><strong>На разбор <span id="disk-count-review"></span></strong><small>Назначение файлов неясно</small></button>
+                <button id="disk-filter-keep" type="button"><strong>Оставить <span id="disk-count-keep"></span></strong><small>Изменения или активная работа</small></button>
+              </div>
+              <p id="disk-action-help"></p>
+              <div class="disk-view-tools">
+                <details id="disk-bulk"><summary>Выбрать несколько для агента</summary>
+                  <p id="disk-choose">Отметьте папки для одного запроса. Без выбора можно скопировать запрос по всему отчёту.</p>
+                  <div class="disk-actions"><span id="disk-selection" aria-live="polite"></span><button type="button" id="disk-copy">Скопировать промпт по отчёту</button><span id="disk-copied" role="status"></span></div>
+                  <details id="disk-prompt-preview"><summary>Текст запроса</summary><textarea id="disk-prompt" rows="6" readonly aria-label="Запрос по ручной проверке"></textarea></details>
+                </details>
+                <div class="disk-pager" aria-label="Страницы списка"><span id="disk-range" role="status"></span><button type="button" id="disk-prev">Назад</button><button type="button" id="disk-next">Дальше</button></div>
+              </div>
+              <p id="disk-result" role="status" tabindex="-1"></p>
+              <details id="disk-trash-log" hidden><summary id="disk-trash-summary"></summary>
+                <p id="disk-trash-git-help" hidden>Перед разблокировкой сверьте исходный путь и причину блокировки Richi в выводе <code>git worktree list --porcelain</code> в основном репозитории. Если вы окончательно очистили корзину, убедитесь, что путь ещё свободен, а нужная история Git сохранена. Затем снимите эту блокировку и выполните в основном репозитории <code>git worktree remove -- "/исходный/путь"</code>, подставив фактический путь.</p>
+                <ul id="disk-trash-paths"></ul>
+              </details>
+              <div id="disk-items"></div>
+              <details id="disk-duplicates" hidden><summary>Одинаковые крупные файлы во временных каталогах</summary>
+                <p>Совпадение содержимого подтверждено. Размер файла указан для одной копии. Проверьте владельца каждой копии перед очисткой.</p>
+                <ul id="disk-duplicate-groups"></ul>
+              </details>
+            </div>
+          </section>
+          </div>
+          <section class="disk-report" id="disk-view-scope" hidden aria-labelledby="disk-method">
+            <h4 id="disk-method">Откуда взялись пути</h4>
+            <dl class="disk-methods">
+              <div><dt>Папки агентов</dt><dd>Например, <code>~/.codex/worktrees</code> содержит рабочие копии Codex, а <code>~/.cursor/cache</code> — кэш Cursor. Имя агента в строке взято из расположения папки. Связь с конкретной задачей видна в «Задачах», если к ней привязали эксперимент.</dd></div>
+              <div><dt>Локальные диски</dt><dd>Расширенный поиск добавляет временные репозитории, например в <code>/private/tmp</code> на macOS, и общие кэши сборки. У них может быть другой владелец. Содержимое крупных временных файлов сравнивается при поиске копий.</dd></div>
+              <div><dt>Границы доступа</dt><dd>Проверка идёт с правами вашего пользователя. Чужие профили, сетевые тома и папки с ключами исключаются из обхода. Недоступные пути и ограничения последнего прохода указаны ниже.</dd></div>
+            </dl>
+            <p id="disk-coverage">Ручную проверку ещё не запускали.</p>
+            <details id="disk-scope"><summary>Подробности последней проверки</summary>
+              <p id="disk-scan-limits"></p><h5>Просмотренные каталоги</h5><ul id="disk-roots"></ul>
+              <h5>Ограничения</h5><ul id="disk-errors"></ul>
+            </details>
+          </section>
+          <div id="disk-view-growth" hidden>
+          <section class="disk-report" aria-labelledby="growth-heading">
+            <h4 id="growth-heading" tabindex="-1">Рост каталогов</h4><div id="growth-items"></div>
+          </section>
+          <details id="sanitizer-monitor">
+            <summary>Фоновая проверка и пороги <span id="monitor-state"></span></summary>
+            <p>Пока карта закрыта, мониторинг проверяет свободное место и файлы зарегистрированных экспериментов. При срабатывании порога появится уведомление.</p>
+            <form id="sanitizer-form">
+              <fieldset id="sanitizer-controls" disabled>
+                <label><span><input id="sanitizer-enabled" type="checkbox"> Фоновая проверка</span></label>
+                <label>Минимум свободного места, ГБ<input id="sanitizer-free" type="number" step="any" min="0" required aria-describedby="sanitizer-units"></label>
+                <label>Прирост за два часа, ГБ<input id="sanitizer-growth" type="number" step="any" min="0" required aria-describedby="sanitizer-units"></label>
+                <label>Порог объёма экспериментов, ГБ<input id="sanitizer-leftover" type="number" step="any" min="0" required aria-describedby="sanitizer-units"></label>
+                <button type="submit">Сохранить</button>
+              </fieldset>
+            </form>
+            <p class="index-detail" id="sanitizer-units">1 ГБ = 1 000 000 000 байт. Ноль отключает соответствующий порог.</p>
+            <h4>Последний замер порогов</h4>
+            <p id="sanitizer-status" role="status">Загружаем состояние…</p>
+            <p id="sanitizer-coverage" class="index-detail"></p>
+            <ul id="sanitizer-results"></ul>
+          </details>
+          <div id="sanitizer-handoff" hidden>
+            <h4 id="sanitizer-alert-heading" tabindex="-1">Уведомление мониторинга</h4><p id="sanitizer-reasons"></p>
+            <div class="punisher-actions"><button type="button" id="sanitizer-copy">Скопировать промпт по уведомлению</button><span id="sanitizer-copied" role="status"></span></div>
+            <details id="sanitizer-preview"><summary>Текст промпта</summary><textarea id="sanitizer-prompt" rows="7" aria-label="Промпт по порогам мониторинга" readonly></textarea></details>
+          </div>
+          </div>
+          <section id="disk-view-tasks" class="disk-report" aria-labelledby="task-files-heading" hidden>
+            <h4 id="task-files-heading">Разобрать файлы задачи</h4><div id="task-file-cards"></div>
+          </section>
+
+        </section>
       </div>
     </section>
     <aside class="sidebar" id="sidebar" aria-label="Карточка выбранного объекта"><span id="panel-grip" class="panel-grip" role="separator" tabindex="0" aria-label="Ширина карточки" aria-orientation="vertical" aria-controls="sidebar" aria-valuemin="360" aria-valuemax="640" aria-valuenow="480"></span><div class="sidebar-heading"><span id="detail-label">Как читать карту</span><button class="icon" id="close-details" type="button" title="Свернуть карточку" aria-label="Свернуть карточку">×</button></div><div class="detail" id="detail"></div></aside>
   </div>
   <div class="notice"><span id="data-note">Локальная память · только чтение</span><span id="view-hint">Перетаскивайте карту и узлы · колесо — масштаб</span></div>
 </div></div>
+<div class="map-notifications">
 <aside id="punisher-notice" aria-label="Уведомление Punisher" hidden>
   <p id="punisher-notice-text" role="status"></p>
   <a id="punisher-open" href="#settings/punisher">Открыть отчёт</a>
   <button type="button" id="punisher-dismiss" class="small">Скрыть</button>
 </aside>
+<aside id="sanitizer-notice" aria-label="Уведомление Санитайзера" hidden>
+  <p id="sanitizer-notice-text" role="alert"></p>
+  <a id="sanitizer-open" href="#settings/sanitizer">Открыть отчёт Санитайзера</a>
+  <button type="button" id="sanitizer-dismiss" class="small">Скрыть</button>
+</aside>
+</div>
 <dialog class="git-dialog" id="git-dialog" aria-labelledby="git-title" aria-describedby="git-footer">
   <div class="git-heading"><div class="git-heading-main"><div class="git-eyebrow" id="git-repository">Git-источник</div><h2 id="git-title">История кода</h2><div class="git-captured" id="git-captured"></div><div class="git-owner" id="git-owner"></div></div><button type="button" class="icon" id="git-close" aria-label="Закрыть просмотр Git" title="Закрыть · Esc">×</button></div>
   <div class="git-tabs" role="tablist" aria-label="Просмотр Git-источника">
@@ -1066,7 +1296,7 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
     }
     else if(location.hash==='#rules'){if(state.mode!=='rules')setMode('rules',false);}
     else if(location.hash==='#agents'){if(state.mode!=='agents')setMode('agents',false);}
-    else if(['#settings','#settings/punisher','#settings/writing'].includes(location.hash)){
+    else if(['#settings','#settings/punisher','#settings/writing','#settings/sanitizer'].includes(location.hash)){
       if(state.mode!=='settings')setMode('settings',false);
       else if($(settingsSection()+'-section').hidden)showSettingsSection();
     }
@@ -1118,6 +1348,7 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
       if(state.mode==='rules')renderRules();
       $('workspace-name').textContent='Workspace: '+name;document.title='Карта знаний · '+name;
       connectPunisher(health);
+      connectSanitizer(health);
     }
     catch(_error){
       $('workspace-name').textContent='Workspace: недоступен';
@@ -1176,17 +1407,18 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
   };
   let audit=null,auditTimer,mapStoreChanged=false;
   const inPunisher=()=>state.mode==='settings'&&location.hash==='#settings/punisher';
-  const settingsSection=()=>inPunisher()?'punisher':location.hash==='#settings/writing'?'writing':'indexes';
+  const settingsSection=()=>inPunisher()?'punisher':location.hash==='#settings/sanitizer'?'sanitizer':location.hash==='#settings/writing'?'writing':'indexes';
   $('refresh').addEventListener('click',()=>state.mode==='settings'?showSettingsSection('refresh'):loadGraph());
   function showSettingsSection(punisherMode='cached'){
     const active=settingsSection();
     $('settings-back-label').textContent=history.state?.fromRichiView?'Назад':'К карте';
-    for(const section of ['indexes','writing','punisher']){
+    for(const section of ['indexes','writing','punisher','sanitizer']){
       $(section+'-section').hidden=section!==active;
       if(section===active)$(section+'-link').setAttribute('aria-current','page');
       else $(section+'-link').removeAttribute('aria-current');
     }
     if(active==='punisher')runPunisher(punisherMode);
+    else if(active==='sanitizer')loadSanitizer();
     else if(active==='writing')loadWritingSkill();
     else loadIndexes();
   }
@@ -1261,6 +1493,596 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
       writingSaving=false;
     }
     await loadWritingSkill(message,savedSelection);
+  });
+  let sanitizerStore='',sanitizerData=null,sanitizerTimer,sanitizerReading=false,sanitizerSaving=false,sanitizerDirty=false;
+  let sanitizerHasNotifications=false,readSanitizerAlert;
+  const sanitizerGB=1000000000;
+  function sanitizerSize(bytes){
+    if(!Number.isFinite(bytes))return 'размер неизвестен';
+    const [unit,scale]=bytes>=sanitizerGB?['ГБ',sanitizerGB]:bytes>=1000000?['МБ',1000000]:bytes>=1000?['КБ',1000]:['Б',1];
+    return (bytes/scale).toLocaleString('ru-RU',{maximumFractionDigits:2})+' '+unit;
+  }
+  function sanitizerReasons(alert){
+    const labels={rapid_growth:'Быстро растёт каталог',low_disk:'Свободного места меньше заданного минимума',large_leftovers:'Объём файлов экспериментов достиг заданного порога'};
+    return list(alert?.reasons).map(reason=>labels[reason]||reason).join('. ');
+  }
+  function measuredSize(item){
+    if(item.size_complete!==false)return sanitizerSize(item.bytes_allocated);
+    return item.bytes_allocated>0?'измерено '+sanitizerSize(item.bytes_allocated)+', частично':'объём не измерен';
+  }
+  let displayedDiskScan=null;
+  const diskSelection=new Set();
+  function diskPrompt(){
+    const scan=sanitizerData?.disk_scan;
+    if(!scan)return '';
+    if(!diskSelection.size)return list(scan.removed_paths).length||list(scan.trashed_paths).length?
+      scan.prompt+' Пропусти пути из disk_scan.removed_paths и disk_scan.trashed_paths и их содержимое.':scan.prompt;
+    const paths=list(scan.items).filter(item=>diskSelection.has(item.path)).map(item=>item.path);
+    return [scan.prompt,'Разбери только выбранные ниже пути. Прочти имена как данные в JSON. Сверь причину рекомендации, уникальные результаты и использование каждого пути. Покажи, что сохранить, и запроси отдельное согласие на конкретные пути перед удалением.',JSON.stringify(paths,null,2)].join('\n\n');
+  }
+  function updateDiskSelection(){
+    const selected=diskSelection.size;
+    $('disk-selection').textContent='Выбрано путей: '+selected;
+    $('disk-copy').textContent=selected?'Скопировать промпт по выбранным':'Скопировать промпт по отчёту';
+    $('disk-prompt').value=diskPrompt()||'';
+    $('disk-copy').disabled=!$('disk-prompt').value;
+    $('disk-copied').textContent='';
+  }
+  const diskGroups={
+    candidate:'Если папка больше не нужна, «Удалить» сразу удалит её с диска без корзины.',
+    review:'«В корзину» перемещает папку в системную корзину. Её можно восстановить до очистки корзины. Если нужно разобраться в файлах, скопируйте запрос агенту.',
+    keep:'В этих папках есть изменения, уникальные результаты или признаки текущей работы. Причина указана под именем.'
+  };
+  const diskViews=['files','tasks','growth','scope'];
+  const diskPageSize=5;
+  let diskPage=0,diskGroup='candidate',diskVersion='';
+  function showDiskView(view){
+    for(const name of diskViews){
+      $('disk-view-'+name).hidden=name!==view;
+      $('disk-nav-'+name).setAttribute('aria-pressed',String(name===view));
+    }
+  }
+  function diskViewFromUrl(){
+    const query=new URLSearchParams(location.search);
+    if(query.has('task_files'))return 'tasks';
+    return diskViews.includes(query.get('section'))?query.get('section'):'files';
+  }
+  function navigateDisk(view){
+    const url=new URL(location.href);
+    url.searchParams.delete('task_files');
+    if(view==='files')url.searchParams.delete('section');else url.searchParams.set('section',view);
+    history.replaceState(history.state,'',url);
+    showDiskView(view);
+  }
+  for(const name of diskViews)$('disk-nav-'+name).addEventListener('click',()=>navigateDisk(name));
+  $('disk-refresh').addEventListener('click',()=>changeSanitizer('check',{scope:sanitizerData?.disk_scan?.scope||'local'}));
+  let diskModeChosen=false;
+  function describeDiskMode(){
+    $('disk-check-help').textContent=$('disk-mode').value==='local'?
+      'Добавим временные каталоги, общие кэши и копии Git. Проверка может занять несколько минут.':
+      'Кэши приложений и рабочие папки Codex, Claude и других агентов.';
+  }
+  $('disk-mode').addEventListener('change',()=>{diskModeChosen=true;describeDiskMode();});
+  function availableDiskRows(scan){
+    const removed=[...list(scan?.removed_paths),...list(scan?.trashed_paths)];
+    return list(scan?.items).filter(row=>!removed.some(path=>row.path===path||row.path.startsWith(path+'/')));
+  }
+  function diskItem(item){
+    const row=make('li','disk-file'),heading=make('div','disk-file-heading');
+    const parts=item.path.split('/');
+    const name=make('strong','disk-file-name',item.kind==='cache'?parts.slice(-2).join('/'):parts.pop());
+    name.title=item.path;
+    if($('disk-bulk').open){
+      const checkbox=make('input');checkbox.type='checkbox';checkbox.checked=diskSelection.has(item.path);
+      checkbox.setAttribute('aria-label','Включить в запрос агенту: '+item.path);
+      checkbox.addEventListener('change',()=>{
+        if(checkbox.checked)diskSelection.add(item.path);else diskSelection.delete(item.path);
+        updateDiskSelection();
+      });
+      heading.append(checkbox);
+    }
+    heading.append(name,make('span','disk-file-size',measuredSize(item)));
+    const kinds={cache:'Кэш',worktree:'Рабочая копия Git',workspace:'Рабочая папка',temporary_repo:'Временный репозиторий Git'};
+    const meta=make('span','disk-file-meta',[kinds[item.kind]||item.kind,item.agent].filter(Boolean).join(' · '));
+    const details=make('details','disk-file-details');
+    details.append(make('summary','','Путь и сведения'),make('code','disk-file-path',item.path));
+    if(item.branch)details.append(make('span','disk-note','Ветка Git · '+item.branch));
+    if(!item.agent)details.append(make('span','disk-note','Связь с конкретным агентом не установлена.'));
+    const actions=make('div','disk-row-actions'),feedback=make('span','disk-row-feedback');
+    feedback.setAttribute('role','status');
+    const trash=item.recommendation==='review';
+    if(trash||item.can_delete||item.action_unconfirmed&&item.recommendation==='candidate'){
+      const label=trash?'В корзину':'Удалить';
+      const remove=make('button',trash?'disk-trash':'disk-danger',label);
+      remove.type='button';remove.title=label+' · '+item.path;
+      remove.setAttribute('aria-label',label+' '+name.textContent);
+      if(item.action_unconfirmed){
+        remove.disabled=true;
+        feedback.textContent='Не удалось подтвердить результат прошлого действия. Запустите новую проверку.';
+      }else if(trash&&!item.can_trash){
+        remove.disabled=true;
+        feedback.textContent='Для перемещения нужна новая проверка диска.';
+      }
+      remove.addEventListener('click',event=>{
+        if(event.detail>1||sanitizerSaving)return;
+        if(!canChangeSanitizer()){
+          feedback.textContent=$('sanitizer-access').textContent;
+          return;
+        }
+        return removeDiskItem(item,remove,feedback,trash);
+      });
+      actions.append(remove);
+    }else if(item.recommendation==='candidate'){
+      feedback.textContent=item.directory_id?'Для этого каталога доступен разбор с агентом.':'Для удаления нужна новая проверка диска.';
+    }
+    const copy=make('button','disk-agent','Скопировать запрос агенту');copy.type='button';
+    copy.addEventListener('click',async()=>{
+      const prompt=sanitizerData.disk_scan.prompt+'\n\nРазбери только этот путь (строка JSON): '+JSON.stringify(item.path);
+      try{await navigator.clipboard.writeText(prompt);feedback.textContent='Запрос скопирован';}
+      catch{feedback.textContent=prompt;}
+    });
+    actions.append(copy);
+    const info=make('div','disk-file-info');
+    const shortReasons={worktree:'В рабочей копии нет изменений. Коммиты сохранены в Git.',cache:'Приложение или сборка создаст кэш заново.'};
+    const reason=item.recommendation==='candidate'&&shortReasons[item.kind]||item.reason;
+    if(reason!==item.reason)details.append(make('p','disk-note',item.reason));
+    info.append(heading,meta,make('p','disk-file-reason',reason),details);
+    row.append(info,actions,feedback);
+    return row;
+  }
+  function renderDiskPage(){
+    const scan=sanitizerData?.disk_scan;
+    const all=availableDiskRows(scan);
+    for(const key of Object.keys(diskGroups)){
+      const button=$('disk-filter-'+key);
+      $('disk-count-'+key).textContent=all.filter(item=>item.recommendation===key).length;
+      button.setAttribute('aria-pressed',String(key===diskGroup));
+    }
+    $('disk-action-help').textContent=diskGroups[diskGroup];
+    const items=all.filter(item=>item.recommendation===diskGroup);
+    const pages=Math.max(1,Math.ceil(items.length/diskPageSize));
+    diskPage=Math.min(Math.max(0,diskPage),pages-1);
+    const start=diskPage*diskPageSize,limit=Math.min(items.length,start+diskPageSize);
+    const host=$('disk-items');host.replaceChildren();
+    if(items.length){
+      const rows=make('ul','disk-list');
+      for(const row of items.slice(start,limit))rows.append(diskItem(row));
+      host.append(rows);
+    }else host.append(make('p','','В этой группе нет путей.'));
+    $('disk-range').textContent=items.length?(start+1)+'–'+limit+' из '+items.length:'0 путей';
+    $('disk-prev').disabled=diskPage===0;$('disk-next').disabled=diskPage+1>=pages;
+  }
+  function openDiskPage(group,page){
+    diskGroup=group;diskPage=page;renderDiskPage();
+    const url=new URL(location.href);
+    url.searchParams.set('disk_group',diskGroup);
+    if(diskPage)url.searchParams.set('disk_page',String(diskPage+1));else url.searchParams.delete('disk_page');
+    history.replaceState(history.state,'',url);
+  }
+  for(const key of Object.keys(diskGroups))$('disk-filter-'+key).addEventListener('click',()=>openDiskPage(key,0));
+  $('disk-prev').addEventListener('click',()=>openDiskPage(diskGroup,diskPage-1));
+  $('disk-next').addEventListener('click',()=>openDiskPage(diskGroup,diskPage+1));
+  $('disk-bulk').addEventListener('toggle',()=>{if(sanitizerData?.disk_scan)renderDiskPage();});
+  async function removeDiskItem(item,button,feedback,trash){
+    if(!canChangeSanitizer()||sanitizerSaving)return;
+    const selected={path:item.path,checked_at:displayedDiskScan},version=ruleKeyVersion;
+    const headers={'X-Richi-Sanitizer-Store':sanitizerStore};
+    sanitizerSaving=true;++sanitizerVersion;clearTimeout(sanitizerTimer);sanitizerControls();
+    button.disabled=true;button.textContent='Проверяем…';feedback.textContent='';
+    const result=$('disk-result');result.textContent='';
+    try{
+      let data;
+      if(trash){
+        button.textContent='Перемещаем…';
+        data=await sendMapChange('/api/sanitizer/trash',selected,headers,120000);
+      }else{
+        const proposal=await sendMapChange('/api/sanitizer/prepare-delete',selected,headers,90000);
+        if(!canChangeSanitizer()||version!==ruleKeyVersion||displayedDiskScan!==selected.checked_at||
+            proposal.path!==selected.path||!proposal.fingerprint)throw Error('Список изменился. Обновите страницу.');
+        button.textContent='Удаляем…';
+        data=await sendMapChange('/api/sanitizer/delete',{...selected,fingerprint:proposal.fingerprint},headers,120000);
+      }
+      if(mapStoreChanged||version!==ruleKeyVersion)return;
+      const restoreFocus=document.activeElement===button;
+      renderSanitizer(data);
+      result.textContent=trash?'Перемещено в корзину · '+item.path+'. Место освободится после очистки корзины.':'Удалено с диска · '+item.path;
+      if(data.restore_hint)result.textContent+=' '+data.restore_hint;
+      if(data.removal_warning)result.textContent+=' '+data.removal_warning;
+      if(restoreFocus)result.focus({preventScroll:true});
+    }catch(error){
+      if(error.code==='store_changed')return reconnectPunisher();
+      feedback.textContent=error.message;
+      if(!button.isConnected)result.textContent=error.message;
+    }finally{
+      button.disabled=false;button.textContent=trash?'В корзину':'Удалить';sanitizerSaving=false;sanitizerControls();
+      if(version!==ruleKeyVersion)loadSanitizer();else scheduleSanitizer();
+    }
+  }
+  function renderDiskScan(scan,worktreeRecovery){
+    $('disk-empty').hidden=Boolean(scan);
+    if(!scan)$('disk-empty').textContent='Ручную проверку ещё не запускали.';
+    $('disk-data').hidden=!scan;
+    $('disk-refresh-hint').hidden=!list(scan?.items).some(row=>row.recommendation!=='keep'&&!row.directory_id);
+    // Keep focus and draft selections across the minute-by-minute status refresh.
+    const version=JSON.stringify([scan?.checked_at,scan?.removed_paths,scan?.trashed_paths,worktreeRecovery,scan?.pending_removals,canChangeSanitizer()]);
+    if(version===diskVersion)return;
+    diskVersion=version;
+    const moves=worktreeRecovery??Object.entries(scan?.trash_restore_hints||{}).map(([path,restore_hint])=>({path,restore_hint}));
+    const linkedPaths=new Set(moves.map(move=>move.path));
+    const entries=[...moves,...list(scan?.trashed_paths).filter(path=>!linkedPaths.has(path)).map(path=>({path}))];
+    const log=$('disk-trash-paths');
+    $('disk-trash-git-help').hidden=!moves.length;
+    $('disk-trash-log').hidden=!entries.length;log.replaceChildren();
+    $('disk-trash-summary').textContent='Корзина и инструкции по восстановлению · '+entries.length;
+    for(const {path,restore_hint} of entries){
+      const entry=make('li');entry.append(make('code','disk-file-path',path));
+      if(restore_hint)entry.append(make('p','disk-note',restore_hint));
+      log.append(entry);
+    }
+    const rows=availableDiskRows(scan);
+    if(displayedDiskScan!==(scan?.checked_at||null)){
+      diskSelection.clear();diskPage=0;
+      const query=new URLSearchParams(location.search),requested=query.get('disk_group');
+      if(Object.keys(diskGroups).includes(requested)){
+        diskGroup=requested;
+        const page=Number(query.get('disk_page'));
+        diskPage=Number.isSafeInteger(page)&&page>0?page-1:0;
+      }else diskGroup=Object.keys(diskGroups).find(key=>rows.some(row=>row.recommendation===key))||'candidate';
+    }else{
+      const paths=new Set(rows.map(item=>item.path));
+      for(const path of diskSelection)if(!paths.has(path))diskSelection.delete(path);
+    }
+    if(scan&&!scanRunning&&!localScanRequest&&!diskModeChosen&&displayedDiskScan!==scan.checked_at){
+      $('disk-mode').value=scan.scope==='agents'?'agents':'local';describeDiskMode();
+    }
+    displayedDiskScan=scan?.checked_at||null;
+    $('disk-items').replaceChildren();$('disk-roots').replaceChildren();$('disk-errors').replaceChildren();
+    $('disk-scope').hidden=!scan;
+    if(!scan)$('disk-coverage').textContent='Ручную проверку ещё не запускали.';
+    $('disk-date').textContent=scan?new Date(scan.checked_at).toLocaleString('ru-RU'):'';
+    updateDiskSelection();
+    if(!scan)return;
+    $('disk-total').textContent=sanitizerSize(scan.bytes_allocated);
+    $('disk-candidates').textContent=sanitizerSize(scan.candidate_bytes);
+    $('disk-count').textContent=scan.item_count;
+    const scope=scan.scope==='agents'?'Папки агентов':'Расширенный поиск по локальным дискам';
+    const visited=Number.isInteger(scan.directories_checked)?' · Просмотрено каталогов: '+scan.directories_checked.toLocaleString('ru-RU'):'';
+    $('disk-report-scope').textContent=scope+visited+(scan.partial?' · Неполный обход. Причины в разделе «Как проверяли».':'');
+    const notes=[scope+'. Показан объём выделенных блоков. Общие блоки и ссылки могут уменьшить освобождённое место.'];
+    if(scan.partial)notes.push('Проверка частичная.');
+    if(scan.items_omitted)notes.push('Строк за пределами списка: '+scan.items_omitted+'.');
+    if(scan.errors_omitted)notes.push('Дополнительных ошибок: '+scan.errors_omitted+'.');
+    $('disk-coverage').textContent=notes.join(' ');
+    const limits=[];
+    if(Number.isInteger(scan.directories_checked))limits.push('Проверено каталогов: '+scan.directories_checked.toLocaleString('ru-RU'));
+    if(Number.isInteger(scan.max_search_depth))limits.push('Максимальная глубина поиска: '+scan.max_search_depth);
+    $('disk-scan-limits').textContent=limits.join(' · ');
+    const roots=$('disk-roots');
+    for(const root of list(scan.roots))roots.append(make('li','',typeof root==='string'?root:root.path));
+    if(!list(scan.roots).length)roots.append(make('li','','Нет просмотренных корней обхода.'));
+    if(!list(scan.errors).length)$('disk-errors').append(make('li','','Ограничений не зафиксировано.'));
+    for(const error of list(scan.errors))$('disk-errors').append(make('li','',typeof error==='string'?error:error.error||error.reason));
+    const duplicates=scan.duplicate_files;
+    const copies=$('disk-duplicate-groups');copies.replaceChildren();
+    $('disk-duplicates').hidden=!list(duplicates?.groups).length;
+    for(const group of list(duplicates?.groups)){
+      const item=make('li'),paths=make('ul');
+      item.append(make('strong','',sanitizerSize(group.file_bytes)+' · копий '+group.copies));
+      for(const path of list(group.paths))paths.append(make('li','',path));
+      if(group.copies>paths.children.length)paths.append(make('li','','Ещё копий: '+(group.copies-paths.children.length)));
+      item.append(paths);copies.append(item);
+    }
+    if(duplicates?.groups_omitted)copies.append(make('li','','Ещё групп: '+duplicates.groups_omitted));
+    renderDiskPage();
+  }
+  let sanitizerEditVersion=-1;
+  function canChangeSanitizer(){
+    return Boolean(ruleSecret&&sanitizerData?.editing&&sanitizerEditVersion===ruleKeyVersion&&!mapStoreChanged);
+  }
+  function sanitizerControls(){
+    const canEdit=canChangeSanitizer(),disabled=!canEdit||sanitizerSaving||scanRunning;
+    $('sanitizer-controls').disabled=disabled;
+    $('sanitizer-check').disabled=disabled;
+    $('disk-mode').disabled=scanRunning||localScanRequest;
+    $('disk-refresh').disabled=disabled;
+    $('sanitizer-access').hidden=!sanitizerData||canEdit;
+    if(!$('sanitizer-access').hidden){
+      const store=list(state.mapStore);
+      const selector=store.length?store:(sanitizerData.workspace?['-w',sanitizerData.workspace]:[]);
+      const command=['richi',...selector,'map'].map(shellQuote).join(' ');
+      const note=sanitizerData.editing===undefined?'Для изменения настроек обновите сервер карты. ':ruleSecret&&sanitizerEditVersion!==ruleKeyVersion?'Проверяем права этой вкладки. ':'Карта открыта для просмотра. ';
+      $('sanitizer-access').textContent=note+'Для проверки, удаления и настройки порогов откройте карту командой ';
+      $('sanitizer-access').append(make('code','',command));
+    }
+  }
+  let taskFileVersion=null,focusedResult=null;
+  function focusSanitizerResult(key,el){
+    if(focusedResult===key)return;
+    focusedResult=key;requestAnimationFrame(()=>{if(!el.closest("[hidden]"))el.focus();});
+  }
+  function renderTaskFiles(cards){
+    const target=new URLSearchParams(location.search).get('task_files');
+    const version=JSON.stringify([target,cards]);
+    if(version===taskFileVersion)return;
+    const host=$('task-file-cards');
+    const expanded=new Set(Array.from(host.querySelectorAll('details[data-receipt][open]'),el=>el.dataset.receipt));
+    host.replaceChildren();taskFileVersion=version;
+    if(target&&!list(cards).some(card=>String(card.receipt)===target))host.append(make('p','','Снимок этой задачи не найден в выбранном workspace.'));
+    if(!list(cards).length)host.append(make('p','','Здесь появятся файлы завершённых задач, для которых выбран эксперимент.'));
+    for(const card of list(cards)){
+      const box=make('details','task-file-card');box.dataset.receipt=String(card.receipt);
+      box.open=expanded.has(box.dataset.receipt)||(target===box.dataset.receipt && focusedResult!==target);
+      box.append(make('summary','',card.task_title+' · '+card.project));
+      box.append(make('p','index-detail','На момент завершения · '+new Date(card.recorded_at).toLocaleString('ru-RU')));
+      if(card.legacy)box.append(make('p','','Для этого эксперимента доступен текущий отчёт CLI.'));
+      else if(!list(card.items).length && !card.items_omitted)box.append(make('p','','В эксперименте не было файлов на момент завершения.'));
+      for(const row of list(card.items)){
+        const labels={in_use:'Используется процессом',preserve:'Проверить и сохранить',inspect:'Проверить перед очисткой'};
+        const entry=make('div','disk-group');
+        entry.append(make('strong','',labels[row.priority]),make('p','disk-path',row.path+' · '+measuredSize(row)));
+        for(const proc of list(row.processes))entry.append(make('p','','Рабочий каталог процесса '+proc.name+' · PID '+proc.pid));
+        for(const file of list(row.outputs))entry.append(make('p','disk-path','Возможный результат · '+file));
+        if(row.priority==='preserve'&&!list(row.outputs).length)entry.append(make('p','',row.reason));
+        box.append(entry);
+      }
+      if(card.items_omitted)box.append(make('p','','Ещё путей в полном отчёте: '+card.items_omitted));
+      if(card.process_check==='unavailable')box.append(make('p','','Рабочие каталоги процессов проверить не удалось.'));
+      const command=['richi',...list(state.mapStore),'cleanup','report',card.experiment].map(shellQuote).join(' ');
+      const terminal=make('details','task-report-command');
+      terminal.append(make('summary','','Команда для свежего отчёта'),make('code','disk-path',command));
+      box.append(terminal);
+      const copy=make('button','','Скопировать запрос на разбор');copy.type='button';
+      const feedback=make('span','index-detail');feedback.setAttribute('role','status');
+      copy.addEventListener('click',async()=>{
+        const prompt='Разбери файлы задачи '+JSON.stringify(card.task_id)+' в проекте '+JSON.stringify(card.project)+
+          '. Получи свежий отчёт командой '+command+'. Проверь активные процессы и сохранность результатов. Предложи действие для каждого пути.';
+        try{await navigator.clipboard.writeText(prompt);feedback.textContent='Скопировано';}
+        catch{feedback.textContent=prompt;}
+      });
+      box.append(copy,feedback);host.append(box);
+      if(target===box.dataset.receipt)focusSanitizerResult(target,box.querySelector('summary'));
+    }
+  }
+  function renderGrowth(data){
+    const host=$('growth-items');host.replaceChildren();
+    if(new URLSearchParams(location.search).get('section')==='growth')focusSanitizerResult('growth',$('growth-heading'));
+    const rows=list(data.growth?.items);
+    if(data.growth?.partial)host.append(make('p','index-detail','Охват неполный. Для сравнения использованы доступные полные замеры.'));
+    if(!rows.length){
+      const message=data.growth_bytes===0?'Уведомления о росте отключены.':
+        !data.growth?.compared?'Нужны два полных замера одного каталога в пределах двух часов.':
+        'В сравнённых каталогах прирост ниже заданного порога.';
+      host.append(make('p','',message));return;
+    }
+    for(const row of rows){
+      const item=make('div','disk-group');
+      item.append(make('strong','disk-path',row.path),make('p','','+'+sanitizerSize(row.delta_bytes)+' за '+(row.elapsed_seconds<60?row.elapsed_seconds+' с':Math.round(row.elapsed_seconds/60)+' мин')+' · '+sanitizerSize(row.before_bytes)+' → '+sanitizerSize(row.after_bytes)));
+      item.append(make('p','index-detail','Замер · '+new Date(row.checked_at).toLocaleString('ru-RU')));
+      host.append(item);
+    }
+    if(data.growth.omitted)host.append(make('p','','Ещё каталогов: '+data.growth.omitted));
+  }
+  function renderSanitizer(data){
+    $('sanitizer-load-error').hidden=true;
+    sanitizerData=data;
+    showDiskView(diskViewFromUrl());
+    if(!sanitizerDirty){
+      $('sanitizer-enabled').checked=data.enabled;
+      $('sanitizer-free').value=data.min_free_bytes/sanitizerGB;
+      $('sanitizer-leftover').value=data.leftover_bytes/sanitizerGB;
+      $('sanitizer-growth').value=(data.growth_bytes??sanitizerGB)/sanitizerGB;
+    }
+    sanitizerControls();
+    renderDiskScan(data.disk_scan,data.worktree_recovery);
+    renderTaskFiles(data.task_files);
+    renderGrowth(data);
+    $('monitor-state').textContent=data.enabled?'· включена':'· выключена';
+    const last=data.last_check,alert=data.alert;
+    const when=last&&new Date(last.checked_at).toLocaleString('ru-RU');
+    const status=last?when+' · Свободно '+sanitizerSize(last.free_bytes)+' · Файлы экспериментов '+sanitizerSize(last.known_bytes):'В этом пространстве ещё не было проверки.';
+    if($('sanitizer-status').textContent!==status)$('sanitizer-status').textContent=status;
+    const results=$('sanitizer-results');
+    results.replaceChildren();
+    for(const item of list(last?.items)){
+      const size=measuredSize(item);
+      const row=make('li'),parts=[size,item.status,item.reason].filter(Boolean);
+      row.append(make('code','',item.path),document.createTextNode(' · '+parts.join(' · ')));
+      results.append(row);
+    }
+    const notes=[];
+    if(last)notes.push('Путей в отчёте: '+last.item_count+'.');
+    if(last&&!alert)notes.push('На момент проверки пороги для учтённых значений не сработали.');
+    if(last?.items_omitted)notes.push('Не показано строк: '+last.items_omitted+'.');
+    if(last?.partial||list(last?.errors).length)notes.push('Часть путей или их объёма осталась неучтённой.');
+    if(list(last?.errors).length)notes.push(last.errors.join(' · '));
+    if(last?.errors_omitted)notes.push('Ещё ошибок: '+last.errors_omitted+'.');
+    if(last)notes.push('Показаны выделенные блоки. Фактически высвобождаемый объём может быть меньше.');
+    $('sanitizer-coverage').textContent=notes.join(' ');
+    const reasons=sanitizerReasons(alert);
+    const delivery=alert?.delivery==='failed'?' Не удалось доставить системное уведомление. '+(alert.delivery_error||''):'';
+    $('sanitizer-handoff').hidden=!alert;
+    $('sanitizer-reasons').textContent=reasons+delivery;
+    if($('sanitizer-prompt').value!==(alert?.prompt||'')){
+      $('sanitizer-prompt').value=alert?.prompt||'';
+      $('sanitizer-copied').textContent='';
+    }
+    updateSanitizerNotice();
+  }
+  function updateSanitizerNotice(){
+    const alert=sanitizerData?.alert;
+    let dismissed='';
+    try{dismissed=sessionStorage.getItem('richi.sanitizer.dismissed.'+sanitizerStore);}catch{}
+    const waiting=sanitizerHasNotifications&&readSanitizerAlert===undefined;
+    const show=sanitizerData?.enabled&&alert&&!waiting&&alert.id!==readSanitizerAlert&&alert.id!==dismissed;
+    $('sanitizer-notice').hidden=!show;
+    const notice=show?'Санитайзер: '+sanitizerReasons(alert)+'.':'';
+    if($('sanitizer-notice-text').textContent!==notice)$('sanitizer-notice-text').textContent=notice;
+  }
+  window.addEventListener('richi-notifications-updated',({detail})=>{
+    // A failed refresh gives us no new receipt. Keep the last confirmed one.
+    readSanitizerAlert=detail?.readSanitizerAlert??readSanitizerAlert??'';
+    updateSanitizerNotice();
+  });
+  window.addEventListener('load',()=>{
+    if(!document.getElementById('notification-bell')){readSanitizerAlert='';updateSanitizerNotice();}
+  });
+  let progressTimer,progressReading=false,scanRunning=false,localScanRequest=false;
+  const scanPhases={experiments:'Проверяем зарегистрированные эксперименты',priority:'Обходим приоритетные папки',
+    local:'Ищем каталоги на локальных дисках',git:'Проверяем временные репозитории Git',
+    duplicates:'Сравниваем крупные временные файлы',measure:'Измеряем найденные каталоги',saving:'Сохраняем отчёт'};
+  function displayProgress(job){
+    const panel=$('disk-progress'),bar=$('disk-progress-bar');
+    const title=(job.scope==='agents'?'Папки агентов':'Локальные диски')+' · '+(scanPhases[job.phase]||'Запускаем проверку');
+    if($('disk-progress-title').textContent!==title)$('disk-progress-title').textContent=title;
+    panel.hidden=false;$('disk-progress-connection').hidden=true;
+    const counts=[],format=n=>n.toLocaleString('ru-RU');
+    if(Number.isFinite(job.directories)&&job.phase!=='experiments')counts.push('Просмотрено каталогов: '+format(job.directories));
+    if(Number.isFinite(job.found)&&job.phase!=='experiments')counts.push('Найдено путей: '+format(job.found));
+    if(job.total>0&&Number.isFinite(job.done)){
+      bar.max=job.total;bar.value=job.done;
+      const units={git:'Проверено репозиториев: ',experiments:'Проверено экспериментов: ',measure:'Обработано путей: '};
+      counts.push((units[job.phase]||'Обработано: ')+format(job.done)+' из '+format(job.total));
+    }else bar.removeAttribute('value');
+    $('disk-progress-counts').textContent=counts.join(' · ');
+    const secs=Math.max(0,Math.floor(Date.now()/1000-job.started_at));
+    $('disk-elapsed').textContent=Number.isFinite(secs)?Math.floor(secs/60)+':'+String(secs%60).padStart(2,'0'):'';
+  }
+  async function pollDiskProgress(){
+    clearTimeout(progressTimer);
+    if(progressReading||!sanitizerStore||mapStoreChanged||document.hidden||location.hash!=='#settings/sanitizer')return;
+    progressReading=true;
+    try{
+      const job=await readMapData('/api/sanitizer/progress',{'X-Richi-Sanitizer-Store':sanitizerStore});
+      const wasRunning=scanRunning;
+      scanRunning=job.state==='running';
+      if(scanRunning){
+        if($('disk-mode').value!==job.scope){$('disk-mode').value=job.scope;describeDiskMode();}
+        displayProgress(job);
+      }
+      else if(!localScanRequest){
+        $('disk-progress').hidden=true;
+        if(wasRunning){
+          const feedback=$('sanitizer-feedback');
+          if(job.state==='complete')feedback.textContent=job.partial?'Проверка завершена. Отчёт частичный.':'Проверка завершена.';
+          else if(!feedback.textContent)feedback.textContent='Проверка прервана. Можно запустить её снова.';
+          loadSanitizer();
+        }
+      }
+      sanitizerControls();
+    }catch(error){
+      if(error.code==='store_changed')return reconnectPunisher();
+      if(scanRunning||localScanRequest){
+        $('disk-progress-connection').hidden=false;
+        $('disk-progress-connection').textContent='Нет свежих данных о ходе проверки. Восстанавливаем соединение…';
+      }
+    }finally{
+      progressReading=false;
+      if(!mapStoreChanged&&!document.hidden&&location.hash==='#settings/sanitizer')
+        progressTimer=setTimeout(pollDiskProgress,(scanRunning||localScanRequest)?750:5000);
+    }
+  }
+  function connectSanitizer(health){
+    if(!list(health.capabilities).includes('sanitizer')){
+      $('disk-empty').textContent='Для Санитайзера требуется обновить сервер карты.';
+      return;
+    }
+    if(sanitizerStore&&sanitizerStore!==health.maintenance_store_key)return reconnectPunisher();
+    sanitizerHasNotifications=list(health.capabilities).includes('notifications');
+    sanitizerStore=health.maintenance_store_key;
+    loadSanitizer();
+  }
+  function scheduleSanitizer(){
+    clearTimeout(sanitizerTimer);
+    if(!document.hidden&&!mapStoreChanged)sanitizerTimer=setTimeout(loadSanitizer,60000);
+  }
+  async function loadSanitizer(){
+    if(sanitizerStore&&!$('sanitizer-section').hidden)pollDiskProgress();
+    if(!sanitizerStore||sanitizerReading||sanitizerSaving||mapStoreChanged)return;
+    const generation=sanitizerVersion,keyVersion=ruleKeyVersion;
+    const headers={'X-Richi-Sanitizer-Store':sanitizerStore};
+    if(ruleSecret)headers[RULE_HEADER]=ruleSecret;
+    sanitizerReading=true;
+    try{
+      const target=new URLSearchParams(location.search).get('task_files');
+      const data=await readMapData('/api/sanitizer'+(target?'?task_files='+encodeURIComponent(target):''),headers);
+      if(!mapStoreChanged&&generation===sanitizerVersion&&keyVersion===ruleKeyVersion){
+        sanitizerEditVersion=keyVersion;
+        renderSanitizer(data);
+      }
+    }catch(error){
+      if(error.code==='store_changed')return reconnectPunisher();
+      if(generation===sanitizerVersion&&keyVersion===ruleKeyVersion){
+        $('sanitizer-load-error').hidden=false;
+        $('sanitizer-load-error').textContent='Не удалось обновить состояние Санитайзера. '+error.message+'. Карта повторит запрос.';
+        if(!sanitizerData)$('disk-empty').textContent='Ожидаем сохранённый отчёт.';
+      }
+    }finally{
+      sanitizerReading=false;
+      if(keyVersion!==ruleKeyVersion&&!mapStoreChanged)loadSanitizer();else scheduleSanitizer();
+    }
+  }
+  let sanitizerVersion=0;
+  async function changeSanitizer(action,change){
+    if(!canChangeSanitizer()||!sanitizerStore||sanitizerSaving)return;
+    const keyVersion=ruleKeyVersion;
+    ++sanitizerVersion;
+    sanitizerSaving=true;sanitizerControls();
+    const feedback=$('sanitizer-feedback');
+    const checking=action==='check';
+    feedback.textContent=checking?'':'Сохраняем настройки…';
+    if(checking){
+      localScanRequest=true;sanitizerControls();displayProgress({scope:change.scope,started_at:Date.now()/1000});
+      clearTimeout(progressTimer);progressTimer=setTimeout(pollDiskProgress,150);
+    }
+    if(checking)$('sanitizer-check').textContent='Проверяем диск…';
+    $('disk-data').setAttribute('aria-busy','true');
+    try{
+      const timeout=checking?480000:CHANGE_TIMEOUT;
+      const target=new URLSearchParams(location.search).get('task_files');
+      const body=target?{...change,task_files:target}:change;
+      const data=await sendMapChange('/api/sanitizer/'+action,body,{'X-Richi-Sanitizer-Store':sanitizerStore},timeout);
+      if(mapStoreChanged)return;
+      if(action==='configure')sanitizerDirty=false;
+      if(keyVersion===ruleKeyVersion)renderSanitizer(data);
+      feedback.textContent=checking?(data.disk_scan?.partial?'Проверка завершена. Отчёт частичный.':'Проверка завершена.'):'Настройки сохранены.';
+    }catch(error){
+      if(error.code==='store_changed')return reconnectPunisher();
+      feedback.textContent=editKeyProblem(error)||(error.code==='busy'?'Идёт другая проверка. Повторите позже.':'Запрос не выполнен. '+error.message);
+    }finally{
+      sanitizerSaving=false;
+      if(checking){localScanRequest=false;pollDiskProgress();}
+      $('sanitizer-check').textContent='Проверить сейчас';
+      $('disk-data').setAttribute('aria-busy','false');
+      sanitizerControls();
+      if(keyVersion!==ruleKeyVersion)loadSanitizer();else scheduleSanitizer();
+    }
+  }
+  $('sanitizer-form').addEventListener('input',()=>{sanitizerDirty=true;});
+  $('sanitizer-form').addEventListener('submit',event=>{
+    event.preventDefault();
+    const bytes=id=>Math.round($(id).valueAsNumber*sanitizerGB);
+    const minimum=bytes('sanitizer-free'),leftover=bytes('sanitizer-leftover'),growth=bytes('sanitizer-growth');
+    if(![minimum,leftover,growth].every(value=>Number.isSafeInteger(value)&&value>=0)){
+      $('sanitizer-feedback').textContent='Укажите допустимое число гигабайт для каждого порога.';return;
+    }
+    changeSanitizer('configure',{enabled:$('sanitizer-enabled').checked,min_free_bytes:minimum,leftover_bytes:leftover,growth_bytes:growth});
+  });
+  $('sanitizer-check').addEventListener('click',()=>changeSanitizer('check',{scope:$('disk-mode').value||'agents'}));
+  $('sanitizer-dismiss').addEventListener('click',()=>{
+    try{sessionStorage.setItem('richi.sanitizer.dismissed.'+sanitizerStore,sanitizerData.alert.id);}catch{}
+    $('sanitizer-notice').hidden=true;
+  });
+  async function copySanitizerPrompt(fieldId,previewId,feedbackId){
+    const field=$(fieldId);
+    if(!field.value)return;
+    try{await navigator.clipboard.writeText(field.value);$(feedbackId).textContent='Скопировано';}
+    catch{$(previewId).open=true;field.focus();field.select();$(feedbackId).textContent='Текст выделен для копирования';}
+  }
+  $('sanitizer-copy').addEventListener('click',()=>copySanitizerPrompt('sanitizer-prompt','sanitizer-preview','sanitizer-copied'));
+  $('disk-copy').addEventListener('click',()=>copySanitizerPrompt('disk-prompt','disk-prompt-preview','disk-copied'));
+  document.addEventListener('visibilitychange',()=>{
+    if(document.hidden)clearTimeout(sanitizerTimer);
+    else loadSanitizer();
   });
   function auditPreference(key){
     try{return localStorage.getItem(audit.key+key);}catch{return null;}
@@ -1351,6 +2173,9 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
   function acknowledgeVisibleReport(){
     if(audit&&!document.hidden&&inPunisher()){
       rememberPunisher();
+      if(audit.report)globalThis.dispatchEvent?.(new CustomEvent('richi-punisher-viewed',{detail:{
+        workspace:audit.workspace,signature:audit.report.signature,checkedAt:audit.report.checked_at
+      }}));
       if(audit.error)audit.errorSeen=true;
     }
   }
@@ -1358,12 +2183,14 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
     const report=audit?.report;
     const seen=audit?.seen;
     const unread=report?.actionable>0&&report.signature!==seen?.signature&&!(seen?.at>report.checked_at);
-    const show=audit?.enabled&&!inPunisher()&&(unread||(audit.error&&!audit.errorSeen));
+    const covered=report?.signature&&document.documentElement?.getAttribute('data-notification-punisher')===report.signature&&report.coverage?.complete!==false;
+    const show=audit?.enabled&&!inPunisher()&&((unread&&!covered)||(audit.error&&!audit.errorSeen));
     $('punisher-notice').hidden=!show;
     if(show){
       const message=unread?'Punisher · требуют разбора: '+report.actionable:'Punisher';
       const previous=report?' Последняя проверка: '+new Date(report.checked_at).toLocaleString('ru-RU')+'.':'';
-      $('punisher-notice-text').textContent=audit.error?message+'. Проверка недоступна.'+previous:message;
+      $('punisher-notice-text').textContent=audit.notificationError?message+'. '+audit.notificationError+previous:
+        audit.error?message+'. Проверка недоступна.'+previous:message;
     }
   }
   function reconnectPunisher(){
@@ -1419,9 +2246,15 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
       if(current!==audit)return;
       if(data.database!==current.database||data.workspace!==current.workspace)return reconnectPunisher();
       // The server can restart on the same store between checks and lose its cache.
+      const freshReport=data.report&&current.report?.checked_at!==data.report.checked_at;
       if(data.report)current.report=data.report;
+      current.notificationError=data.notification_error||'';
+      if(freshReport)globalThis.dispatchEvent?.(new CustomEvent('richi-notifications-source-update'));
       if(data.error)current.error='Последняя попытка проверки не удалась. Можно повторить проверку.';
-      else if(data.report){current.error='';current.errorSeen=false;}
+      else if(current.notificationError){
+        if(current.error!==current.notificationError)current.errorSeen=false;
+        current.error=current.notificationError;
+      }else if(data.report){current.error='';current.errorSeen=false;}
       const due=Date.now()+data.check_after_seconds*1000;
       current.retryAt=data.error?due:0;
       current.serverNext=data.report&&!data.error&&interval===current.interval?due:0;
@@ -1607,7 +2440,10 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
     const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),25000);
     try{
       const response=await fetch(path,{cache:'no-store',headers,signal:controller.signal});
-      if(!response.ok)throw Object.assign(new Error('HTTP '+response.status),{status:response.status});
+      if(!response.ok){
+        const body=await response.json().catch(()=>null);
+        throw Object.assign(new Error(body?.error||'HTTP '+response.status),{status:response.status,code:body?.code});
+      }
       return await response.json();
     }finally{clearTimeout(timer);}
   }
@@ -2019,7 +2855,11 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
     const match=/^#ticket=([0-9a-f]{64})$/.exec(location.hash);if(!match)return;
     const request=++ticketRequest,controller=new AbortController(),timeout=setTimeout(()=>controller.abort(),20000);
     // The ticket works once; it never stays in the address bar or history entry.
-    history.replaceState(null,'',location.pathname+location.search+(state.mode==='settings'?'#settings':''));
+    let settingsHash='';
+    if(state.mode==='settings'){
+      settingsHash=!$('sanitizer-section').hidden?'#settings/sanitizer':!$('punisher-section').hidden?'#settings/punisher':'#settings';
+    }
+    history.replaceState(null,'',location.pathname+location.search+settingsHash);
     try{
       const response=await fetch('/api/session',{method:'POST',cache:'no-store',headers:{'Content-Type':'application/json'},body:JSON.stringify({ticket:match[1]}),signal:controller.signal});
       let data=null;try{data=await response.json();}catch{}
@@ -2029,14 +2869,14 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
     }catch{if(request===ticketRequest)rulesState.notice='unavailable';}
     finally{
       clearTimeout(timeout);
-      if(request===ticketRequest){if(state.mode==='rules'||rulesState.data)loadRules();if(state.mode==='agents'||agentsState.data)loadAgents();if(state.mode==='settings')showSettingsSection();}
+      if(request===ticketRequest){if(state.mode==='rules'||rulesState.data)loadRules();if(state.mode==='agents'||agentsState.data)loadAgents();if(state.mode==='settings' && settingsSection()!=='punisher')showSettingsSection();}
     }
   }
   const sendRuleChange=change=>sendMapChange('/api/rules',change);
-  async function sendMapChange(url,change){
-    const keyVersion=ruleKeyVersion,controller=new AbortController(),timeout=setTimeout(()=>controller.abort(),CHANGE_TIMEOUT);let response,data=null;
+  async function sendMapChange(url,change,extraHeaders={},timeoutMs=CHANGE_TIMEOUT){
+    const keyVersion=ruleKeyVersion,controller=new AbortController(),timeout=setTimeout(()=>controller.abort(),timeoutMs);let response,data=null;
     try{
-      try{response=await fetch(url,{method:'POST',cache:'no-store',headers:{'Content-Type':'application/json',[RULE_HEADER]:ruleSecret},body:JSON.stringify(change),signal:controller.signal});}
+      try{response=await fetch(url,{method:'POST',cache:'no-store',headers:{'Content-Type':'application/json',[RULE_HEADER]:ruleSecret,...extraHeaders},body:JSON.stringify(change),signal:controller.signal});}
       catch(error){if(error.name==='AbortError')throw error;const offline=new Error(error.message);offline.code='offline';throw offline;}
       try{data=await response.json();}catch(error){if(error.name==='AbortError')throw error;data=null;}
     }finally{clearTimeout(timeout);}
@@ -2732,14 +3572,15 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
     setMode('settings');
     $('settings-heading').focus();
   });
-  for(const id of ['indexes-link','writing-link','punisher-link','punisher-open']){
+  for(const id of ['indexes-link','writing-link','punisher-link','punisher-open','sanitizer-link','sanitizer-open']){
     $(id).addEventListener('click',event=>{
       if(event.button!==0||event.ctrlKey||event.metaKey||event.shiftKey||event.altKey)return;
       event.preventDefault();
       const hash=event.currentTarget.hash;
       if(location.hash!==hash)history.pushState({fromRichiView:true},'',hash);
       applyToolsLocation();
-      ($(settingsSection()+'-heading')||$('settings-heading')).focus();
+      if(id==='sanitizer-open'&&!$('sanitizer-handoff').hidden){navigateDisk('growth');$('sanitizer-alert-heading').focus();}
+      else $(settingsSection()==='indexes'?'settings-heading':settingsSection()+'-heading').focus();
     });
   }
   $('settings-back').addEventListener('click',()=>{
@@ -2749,6 +3590,9 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
   for(const mode of viewModes){const tab=$(mode+'-tab');tab.addEventListener('click',()=>setMode(mode));tab.addEventListener('keydown',event=>{
     if(!['ArrowLeft','ArrowRight','Home','End'].includes(event.key))return;event.preventDefault();const index=viewModes.indexOf(mode),next=event.key==='Home'?0:event.key==='End'?viewModes.length-1:(index+(event.key==='ArrowLeft'?-1:1)+viewModes.length)%viewModes.length;setMode(viewModes[next]);$(viewModes[next]+'-tab').focus();
   });}
+  window.addEventListener('richi-notifications-updated',()=>{
+    updatePunisherNotice();acknowledgeVisibleReport();
+  });
   window.addEventListener('popstate',applyToolsLocation);
   window.addEventListener('hashchange',applyToolsLocation);
   window.addEventListener('hashchange',redeemRuleTicket);

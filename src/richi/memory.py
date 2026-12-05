@@ -1018,10 +1018,14 @@ def global_option_rules(path, apply=False):
         rules["--project-path"] = "Use project upsert without --project-path for deliberate registration changes."
     elif command == "storage" and action == "optimize" and apply:
         rules["--project-path"] = "Storage optimization affects the whole workspace; omit --project-path."
+    elif command == "sanitizer":
+        rules["--project-path"] = "The sanitizer monitors the whole workspace; omit --project-path."
     elif command == "rules" and action == "clear-log":
         rules["--project-path"] = "Rule history belongs to the whole workspace; omit --project-path to clear it."
     elif command == "skill-sources":
         rules["--project-path"] = "Agents are described for this computer, not for a project; omit --project-path."
+    elif command == "notifications":
+        rules["--project-path"] = "Notifications belong to the entire workspace; omit --project-path."
     elif command == "semantic-index":
         rules["--project-path"] = "The semantic index covers the whole workspace; omit --project-path."
     return rules
@@ -1059,6 +1063,9 @@ def run(args, cli=None):
     if args.command in LAUNCHER_COMMANDS:
         raise MemoryError("Use the installed richi " + args.command + " command")
     check_global_options(args)
+    if args.command == "sanitizer" and args.action == "configure":
+        if args.enabled is None and args.min_free_bytes is None and args.leftover_bytes is None and args.growth_bytes is None:
+            raise usage("Choose --enable, --disable, --min-free-gb, --leftover-gb or --growth-gb", "richi help sanitizer configure")
     if args.command == "skill-sources":
         # Agent settings are the user's, shared by every workspace: no store is opened.
         from . import agent_commands
@@ -1066,6 +1073,18 @@ def run(args, cli=None):
     from richi_launcher.config import resolve_settings
     settings = resolve_settings(db=args.db, config_file=getattr(args, "config", None),
                                 workspace=getattr(args, "workspace", None))
+    if args.command == "notifications":
+        from . import notifications
+        api = sys.modules[__name__]
+        if args.action == "read":
+            return notifications.mark_read(settings, args.id, all_active=args.all_active, api=api)
+        if args.check_punisher:
+            from . import punisher
+            with database_guard(settings.database) as database:
+                with closing(connect_workspace(database, readonly=True)) as conn, transaction(conn, write=False):
+                    report = punisher.workspace_map_report(conn, api)
+                return notifications.list_notifications(settings, punisher_report=report, api=api)
+        return notifications.list_notifications(settings, api=api)
     from . import artifact_workspace
 
     if args.command == "artifact":
@@ -1135,17 +1154,39 @@ def _run_store(args, cli, settings, held_guards):
             return artifact_workspace.provision(settings, conn, "migrate", sys.modules[__name__])
         if args.command == "backup":
             return backup(conn, database, args.output)
-        if args.command == "storage":
-            from . import storage
+        finish_experiment = args.command == "tracker" and getattr(args, "experiment", None) is not None
+        cleanup_report = task_files = review_error = None
+        if args.command == "sanitizer":
+            from . import sanitizer
+            if args.action == "status":
+                from . import sanitizer_tasks
+                return dict(sanitizer.status(settings), task_files=sanitizer_tasks.recent(conn))
+            if args.action == "check":
+                from . import notifications
+                return sanitizer.check(settings, notify=args.notify, discover=args.discover, record=notifications.record_sanitizer)
+            return sanitizer.configure(settings, enabled=args.enabled, min_free_bytes=args.min_free_bytes,
+                                       leftover_bytes=args.leftover_bytes, growth_bytes=args.growth_bytes)
+        if args.command in {"cleanup", "storage"} or finish_experiment:
+            checked_project = None
             if project_path is not None:
                 from .projects import ensure_project_context
                 with transaction(conn, write=False):
-                    ensure_project_context(conn, project_path)
-            args.storage_workspace = settings.workspace
-            if getattr(args, "files", False) and graph.has_artifacts(conn):
-                registration = artifact_workspace.registration(settings, conn)
-                args.artifact_root = artifact_workspace.store_root(registration)
-            return storage.run(conn, args, sys.modules[__name__], database)
+                    project = ensure_project_context(conn, project_path, expected_id=getattr(args, "project", None))
+                    checked_project = project["id"]
+            if args.command == "storage":
+                from . import storage
+                args.storage_workspace = settings.workspace
+                if getattr(args, "files", False) and graph.has_artifacts(conn):
+                    registration = artifact_workspace.registration(settings, conn)
+                    args.artifact_root = artifact_workspace.store_root(registration)
+                return storage.run(conn, args, sys.modules[__name__], database)
+            from . import cleanup
+            if args.command == "cleanup":
+                return cleanup.run(settings, args, checked_project=checked_project)
+            # Finish only after the inventory succeeds, without holding the board's write lock during the scan.
+            from . import sanitizer_tasks
+            cleanup_report, task_files, review_error = sanitizer_tasks.finish_review(
+                settings, args.experiment, checked_project or args.project)
         if args.command == "semantic-index":
             # Manages its own transactions: embeddings are computed without holding a write lock.
             from . import semantic_index
@@ -1180,7 +1221,12 @@ def _run_store(args, cli, settings, held_guards):
                             raise MemoryError("Relation must include checked project " + project["id"])
             if args.command == "tracker":
                 from .cli import run_tracker
-                return run_tracker(conn, args, checked_project)
+                result = run_tracker(conn, args, checked_project, task_files=task_files, review_error=review_error)
+                if review_error is not None:
+                    result["cleanup_report_error"] = str(review_error)
+                if cleanup_report is not None:
+                    result["cleanup_report"] = cleanup_report
+                return result
             if args.command == "rules":
                 from .cli import run_rules
                 return run_rules(conn, args, sys.modules[__name__], workspace=settings.workspace,

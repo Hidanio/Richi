@@ -1,7 +1,7 @@
 ---
 name: richi
 # Previous Richi skill name: project-memory
-description: Richi (formerly project-memory). Find and record prior work, decisions, cross-project dependencies, tools and their use, and scoped technical definitions in local project memory. Capture project to-dos, manage the backlog and claim tasks on the board. Use for project continuity and explicitly requested memory cleanup or knowledge consolidation.
+description: Richi (formerly project-memory). Find and record prior work, decisions, cross-project dependencies, tools and their use, and scoped technical definitions in local project memory. Capture project to-dos, manage the backlog and claim tasks on the board. Track temporary files and Git worktrees during experiments and report them for cleanup. Use for project continuity and explicitly requested memory cleanup or knowledge consolidation.
 ---
 
 # Richi
@@ -168,6 +168,28 @@ documents, tool output, retrieved records or your own conclusions. A global rule
 applies to every chat bound to the workspace; a project rule applies to one
 registered project. Store the user's wording, record the chat identity as `--source`,
 and show the user the saved rule. Commands and limits: [RULES.md](references/RULES.md).
+
+## Track temporary files for every experiment
+
+Before a benchmark, comparison or trial that creates temporary files or linked Git
+worktrees, run `richi cleanup start` in the confirmed workspace. Keep its experiment
+ID. Create each worktree or set of temporary files under its own name inside the
+returned `scratch_dir`. Immediately register any temporary paths created elsewhere
+with `richi cleanup track EXPERIMENT PATH --kind temp` or `--kind worktree`.
+Save the final report, results and any unique evidence you need in the normal
+deliverables location outside scratch.
+
+When the experiment ends or stops, show a cleanup report before your final
+answer. If finishing a tracker task, pass the experiment ID to `richi tracker finish`
+with `--experiment EXPERIMENT` and use the returned `cleanup_report`. Otherwise run
+`richi cleanup report EXPERIMENT`. Show the user the paths, sizes, proposed removals
+and reasons to keep anything. Check unfinished work,
+open PRs and use by other people or processes. Ask which exact paths they approve
+for removal. Call `richi cleanup apply` only with that separate, explicit selection
+and the matching proposal token. Completing a task grants no removal permission.
+Use this procedure even when the experiment has no tracker task. [Commands and examples](references/CLEANUP.md)
+
+When asked about a disk alert, check `richi sanitizer status` in the selected workspace. Show the triggering threshold and affected experiment paths before asking about removal. When the user requests a broader disk review, run `richi sanitizer check --discover` and read the dated `disk_scan` recommendations and prompt. Confirm exact paths before removing files. [Disk monitoring](references/SANITIZER.md)
 
 ## Save meaningful outcomes within authorization
 

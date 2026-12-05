@@ -1,0 +1,186 @@
+"""One local, per-user sanitizer timer for a registered workspace and desktop notifications."""
+import hashlib
+import os
+from pathlib import Path
+import plistlib
+import shutil
+import subprocess
+import sys
+
+import richi_bootstrap
+from richi_launcher import config, update_scheduler as os_jobs, workspaces
+
+from . import private_files
+from .errors import MemoryError
+
+
+def _workspace(settings):
+    # A map can address its named workspace through explicit config and database paths.
+    name = settings.workspace
+    if not name:
+        name = next((row["name"] for row in workspaces.list_workspaces()["workspaces"]
+                     if Path(row["config_file"]) == settings.config_file), None)
+    if not name:
+        raise MemoryError("A background sanitizer needs a registered workspace")
+    selected = config.resolve_settings(workspace=name, environ={})
+    if (selected.config_file, selected.database, selected.data_dir) != (
+            settings.config_file, settings.database, settings.data_dir):
+        raise MemoryError("The scheduled workspace does not select this configuration and database")
+    return name
+
+
+def _console():
+    # The original environment's console selects the active generation, even when
+    # called from a map or dev runtime belonging to another generation.
+    path = Path(richi_bootstrap.context()["original_prefix"]) / "bin" / "richi"
+    if not path.is_file() or not os.access(path, os.X_OK):
+        raise MemoryError("The permanent Richi console command is missing: " + str(path))
+    return os_jobs._canonical(str(path), "Richi console")
+
+
+def _plan(settings):
+    if sys.platform not in {"darwin", "linux"}:
+        raise MemoryError("The background sanitizer needs macOS launchd or Linux systemd --user")
+    name = _workspace(settings)
+    console = _console()
+    identity = hashlib.sha256(os.fsencode(settings.config_file) + b"\0" + name.encode()).hexdigest()[:24]
+    label = "io.github.hidanio.richi.sanitizer." + identity
+    home = os_jobs._canonical(str(Path.home().resolve()), "home")
+    argv = ["/usr/bin/env", "-i", "HOME=" + str(home), "PATH=/usr/bin:/bin"]
+    check = [str(console), "-w", name, "sanitizer", "check", "--notify"]
+    if sys.platform == "darwin":
+        directory = home / "Library" / "LaunchAgents"
+        files = {directory / (label + ".plist"): plistlib.dumps({
+            "Label": label, "ProgramArguments": argv + check,
+            "RunAtLoad": True, "StartInterval": 3600, "ProcessType": "Background",
+        })}
+        domain = "gui/" + str(os.getuid())
+        return {"backend": "launchd", "binary": "/bin/launchctl", "directory": directory,
+                "domain": domain, "target": domain + "/" + label, "label": label, "files": files}
+    config_root, data_root = config._platform_dirs()
+    config_home = os_jobs._canonical(str(config_root.parent), "XDG config directory")
+    data_home = os_jobs._canonical(str(data_root.parent), "XDG data directory")
+    directory = config_home / "systemd" / "user"
+    argv.extend(["XDG_CONFIG_HOME=" + str(config_home), "XDG_DATA_HOME=" + str(data_home)])
+    # Keep only the user session bus and the selected profile. %t is systemd's
+    # own runtime-directory specifier, allowed only in these fixed arguments.
+    args = [os_jobs._quote(part) for part in argv]
+    args.extend(['"XDG_RUNTIME_DIR=%t"', '"DBUS_SESSION_BUS_ADDRESS=unix:path=%t/bus"'])
+    args.extend(os_jobs._quote(part) for part in check)
+    service = ("[Unit]\nDescription=Check local Richi sanitizer thresholds\n\n"
+               "[Service]\nType=oneshot\nExecStart=" + " ".join(args) + "\n")
+    timer = ("[Unit]\nDescription=Check Richi sanitizer at login and hourly\n\n"
+             "[Timer]\nOnActiveSec=1s\nOnUnitInactiveSec=1h\nAccuracySec=1min\n\n"
+             "[Install]\nWantedBy=timers.target\n")
+    return {"backend": "systemd", "binary": "/usr/bin/systemctl", "directory": directory, "label": label,
+            "files": {directory / (label + ".service"): service.encode(),
+                      directory / (label + ".timer"): timer.encode()}}
+
+
+def _register(plan, created):
+    if plan["backend"] == "launchd":
+        os_jobs._run(plan, ["bootstrap", plan["domain"], str(next(iter(plan["files"])))])
+    else:
+        if created:
+            os_jobs._run(plan, ["--user", "daemon-reload"])
+        os_jobs._run(plan, ["--user", "enable", "--now", plan["label"] + ".timer"])
+
+
+def _unlink(plan, paths):
+    for path in paths:
+        if path in os_jobs._inventory(plan):
+            path.unlink()
+    if paths and plan["backend"] == "systemd":
+        os_jobs._run(plan, ["--user", "daemon-reload"])
+
+
+def _change(plan, enabled):
+    files = os_jobs._inventory(plan)
+    before = os_jobs._query(plan)
+    complete = len(files) == len(plan["files"])
+    if before["registered"] and not complete:
+        raise MemoryError("The sanitizer scheduler registration has missing ownership files")
+    if before.get("service_registered") and plan["directory"] / (plan["label"] + ".service") not in files:
+        raise MemoryError("The sanitizer service has no matching ownership file")
+    if not enabled:
+        if before["registered"]:
+            os_jobs._stop(plan)
+        elif before.get("service_registered"):
+            os_jobs._run(plan, ["--user", "stop", plan["label"] + ".service"])
+        _unlink(plan, files)
+        return "removed" if files else "already_removed"
+    if complete and before["active"] and before["enabled"]:
+        return "already_installed"
+    created = []
+    try:
+        for path, content in plan["files"].items():
+            if path not in files:
+                os_jobs._write(path, content)
+                created.append(path)
+        _register(plan, created)
+        after = os_jobs._query(plan)
+        if not (after["registered"] and after["active"] and after["enabled"]):
+            raise MemoryError("The sanitizer scheduler did not become active")
+    except (OSError, config.ConfigError, MemoryError) as exc:
+        # Removing the ownership files of a still-running job would make a retry
+        # impossible. Keep them if the manager cannot confirm that it stopped.
+        try:
+            if not before["registered"] and os_jobs._query(plan)["registered"]:
+                os_jobs._stop(plan)
+            _unlink(plan, created)
+        except (OSError, config.ConfigError) as rollback:
+            raise MemoryError(f"Sanitizer registration failed: {exc}; rollback: {rollback}") from exc
+        raise
+    return "installed"
+
+
+def set_enabled(settings, enabled):
+    """Install or remove this workspace's timer, verifying files and OS ownership."""
+    if type(enabled) is not bool:
+        raise MemoryError("Sanitizer enabled must be a boolean")
+    try:
+        plan = _plan(settings)
+        with private_files.locked(settings.database.with_name(settings.database.name + ".sanitizer-schedule")):
+            status = _change(plan, enabled)
+    except (OSError, ValueError) as exc:
+        raise MemoryError("Cannot configure the sanitizer schedule: " + str(exc)) from exc
+    return {"enabled": enabled, "status": status, "backend": plan["backend"], "label": plan["label"]}
+
+
+def notify(settings, alert):
+    """Submit a local OS notification. Acceptance by the OS does not confirm display."""
+    reasons = alert.get("reasons", ())
+    messages = []
+    if "low_disk" in reasons:
+        messages.append("На диске мало свободного места.")
+    if "large_leftovers" in reasons:
+        messages.append("Временные файлы экспериментов заняли много места.")
+    if "rapid_growth" in reasons:
+        messages.append("Быстро растёт каталог. Посмотрите путь и прирост в отчёте Санитайзера.")
+    if not messages:
+        raise MemoryError("The sanitizer has no notification reason")
+    messages.append("Откройте карту Richi → Настройки → Обслуживание → Санитайзер.")
+    body = " ".join(messages)
+    title = "Richi — Санитайзер"
+    if sys.platform == "darwin":
+        command = ["/usr/bin/osascript", "-e", "on run argv", "-e",
+                   "display notification (item 1 of argv) with title (item 2 of argv)",
+                   "-e", "end run", body, title]
+        backend = "osascript"
+    elif sys.platform == "linux":
+        binary = shutil.which("notify-send")
+        if not binary:
+            raise MemoryError("Desktop notifications need notify-send (libnotify) and a graphical user session")
+        command = [binary, "--app-name=Richi", title, body]
+        backend = "notify-send"
+    else:
+        raise MemoryError("Sanitizer notifications require macOS or a Linux desktop")
+    try:
+        result = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True,
+                                text=True, timeout=15, check=False)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise MemoryError("Cannot submit sanitizer notification: " + str(exc)) from exc
+    if result.returncode:
+        detail = (result.stderr or result.stdout).strip()[:500] or str(result.returncode)
+        raise MemoryError("The desktop notification service failed: " + detail)
+    return {"backend": backend, "status": "submitted"}

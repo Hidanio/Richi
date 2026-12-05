@@ -63,9 +63,11 @@ nav{border-bottom:1px solid var(--line);gap:4px;align-items:stretch}nav button{d
 @media(max-width:460px){#categories{grid-template-columns:repeat(2,minmax(0,1fr));width:100%}#categories button{min-height:36px}}
 @media(forced-colors:active){.choice-option.active,#categories button[aria-pressed=true]{outline:2px solid Highlight;outline-offset:-2px}.choice-option[aria-selected=true]:after,.choice-trigger:after{border-color:ButtonText}}
 </style>
+<link rel="stylesheet" href="/notification-panel.css">
+<script defer src="/notification-panel.js"></script>
 </head>
 <body>
-<header><div class="brand"><span id="brand-logo" aria-hidden="true"></span>Richi</div><a href="/" data-t="map">← Карта знаний</a><div class="actions"><small id="workspace"></small><button type="button" id="lang" aria-label="English">EN</button></div></header>
+<header><div class="brand"><span id="brand-logo" aria-hidden="true"></span>Richi</div><a href="/" data-t="map">← Карта знаний</a><div class="actions"><small id="workspace"></small><span class="notification-entry" data-notification-center></span><button type="button" id="lang" aria-label="English">EN</button></div></header>
 <main>
 <div class="project-bar"><div class="project-identity"><span id="project-symbol" hidden></span><div><small id="project-label"></small><h1 id="heading">Бэклог</h1></div></div><div class="actions"><a id="project-home" class="jump" hidden></a><a id="new-thought" class="jump" hidden></a></div></div>
 <p id="project-intro" class="project-intro" hidden></p>
@@ -110,6 +112,9 @@ nav{border-bottom:1px solid var(--line);gap:4px;align-items:stretch}nav button{d
 </form></dialog>
 <dialog id="transition" aria-labelledby="transition-title"><form id="transition-form">
   <h2 id="transition-title"></h2><p id="transition-task"></p><p id="transition-warning"></p>
+  <label class="field" id="experiment-field" hidden><span data-t="experimentFiles">Эксперимент с файлами задачи (необязательно)</span>
+    <input id="finish-experiment" list="finish-experiments" pattern="[a-f0-9]{32}" maxlength="32" autocomplete="off">
+    <datalist id="finish-experiments"></datalist><small id="experiment-hint" role="status"></small></label>
   <label class="field" id="result-field"><span data-t="result">Результат работы</span><textarea id="result" maxlength="8000"></textarea></label>
   <p id="transition-error" role="alert"></p><div class="actions"><button type="button" id="transition-cancel" data-t="cancel">Отмена</button><button class="primary" id="transition-submit"></button></div>
 </form></dialog>
@@ -150,6 +155,9 @@ const words={
   prev:['Назад','Previous'],next:['Далее','Next'],selectProject:['Сначала выберите проект.','Choose a project first.'],failed:['Не удалось загрузить данные.','Could not load the data.'],
   oldStore:['Для этого раздела обновите схему хранилища. Выполните команду в терминале, затем обновите страницу. Перед изменениями Richi сохраняет проверенную резервную копию в каталоге backups рядом с базой.','This view requires a newer storage schema. Run the command in a terminal, then refresh this page. Before changing the store, Richi saves a verified backup in the backups directory beside the database.'],
   board:['Доска','Board'],plan:['Запланировать','Plan'],claim:['Взять в работу','Claim task'],release:['Освободить','Release'],
+  taskFiles:['Разобрать файлы задачи','Review task files'],experimentFiles:['Эксперимент с файлами задачи (необязательно)','Experiment containing task files (optional)'],
+  experimentHint:['Выберите эксперимент или вставьте его ID из cleanup start.','Select an experiment or paste its ID from cleanup start.'],
+  experimentError:['Список недоступен. Можно вставить ID эксперимента.','List unavailable. You can paste an experiment ID.'],
   finish:['Завершить','Finish'],requeue:['Вернуть в план','Return to planned'],result:['Результат работы','Work result'],owner:['Исполнитель','Owner'],
   stage:['На доске','Board stage'],engineering:['Состояние разработки','Engineering state'],chooseStage:['В этой колонке пока нет задач.','No tasks in this column.'],
   confirmReturn:['Указанный исполнитель потеряет право завершить это назначение. Задача снова будет доступна для выбора.','The current owner will lose the right to finish this assignment. The task will be available to claim again.'],
@@ -508,6 +516,20 @@ function openTransition(intent,item){
   $('transition-title').textContent=t(intent.action);$('transition-task').textContent=item.title+' · '+(item.owner||'');
   const finish=intent.action==='finish';$('result-field').hidden=!finish;$('result').required=finish;
   $('transition-warning').textContent=finish?'':t('confirmReturn');$('transition-submit').textContent=t(intent.action);
+  $('experiment-field').hidden=!finish;
+  $('finish-experiments').replaceChildren();
+  if(finish){
+    $('experiment-hint').textContent=t('experimentHint');
+    jsonRequest('/api/sanitizer/experiments?project='+encodeURIComponent(intent.project)).then(payload=>{
+      if(transitionIntent!==intent)return;
+      for(const experiment of payload.experiments){
+        const option=node('option');option.value=experiment.id;
+        const when=new Date(experiment.updated*1000).toLocaleString(language,{dateStyle:'short',timeStyle:'short'});
+        option.label=[...experiment.examples,when].join(' · ');
+        $('finish-experiments').append(option);
+      }
+    }).catch(()=>{if(transitionIntent===intent)$('experiment-hint').textContent=t('experimentError');});
+  }
   $('transition').showModal();
 }
 function renderDetail(){
@@ -563,6 +585,11 @@ function renderDetail(){
       const when=node('time',new Date(change.recorded_at).toLocaleString(language,{dateStyle:'medium',timeStyle:'short'}),'meta');
       when.dateTime=change.recorded_at;when.title=change.recorded_at;
       const li=node('li');li.append(when,document.createTextNode(' · '+t('did_'+change.action)+' · '+[change.project,change.actor].filter(Boolean).join(' · ')));
+      if(change.experiment){
+        const files=node('a',t('taskFiles'));
+        files.href='/?task_files='+encodeURIComponent(change.task_file_receipt)+'#settings/sanitizer';
+        const line=node('p');line.append(files);li.append(line);
+      }
       if(change.result)li.append(node('p',change.result,'board-result'));
       for(const [id,label] of [[change.todo_id,'relatedTodo'],[change.task_id,'taskLink']]){
         if(id&&id!==record.native_id)li.append(document.createTextNode(' · '),cardLink('entry:'+id,t(label)));
@@ -904,7 +931,7 @@ $('capture').onsubmit=e=>{
 $('capture').oninput=rememberDraft;$('capture-project').onchange=rememberDraft;
 $('add').onclick=()=>openEditor();$('cancel').onclick=()=>$('dialog').close();$('method').onchange=showMethod;
 $('transition-cancel').onclick=()=>$('transition').close();
-$('transition-form').onsubmit=e=>{e.preventDefault();if(transitionIntent)submitIntent({...transitionIntent,...(transitionIntent.action==='finish'?{result:$('result').value.trim()}:{})});};
+$('transition-form').onsubmit=e=>{e.preventDefault();if(transitionIntent)submitIntent({...transitionIntent,...(transitionIntent.action==='finish'?{result:$('result').value.trim(),...($('finish-experiment').value.trim()?{experiment:$('finish-experiment').value.trim()}:{})}:{})});};
 $('lookup-query').oninput=()=>{++lookupNumber;clearTimeout(lookupTimer);lookupTimer=setTimeout(loadChoices,180);};
 $('retry').onclick=()=>{if(pending)submitIntent(pending,true);};$('reload').onclick=()=>load();
 $('lang').onclick=()=>{language=language==='ru'?'en':'ru';persist('tracker-lang',language);localize();if(agentsPayload)drawAgents();if(data)draw();else load();};

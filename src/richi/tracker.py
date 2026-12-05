@@ -21,7 +21,7 @@ TEXT_LIMITS = {"text": 2000, "outcome": 8000, "source": 2048, "result": 8000}
 VIEWS = {"todos", "deferred", "promoted", "backlog", "tasks", "all", *tracker_board.STAGES}
 TODO_VIEWS = {"todos": "open", "deferred": "deferred", "promoted": "promoted"}
 PUBLIC_EVENT_FIELDS = {"action", "project", "id", "task_id", "todo_id", "status", "recorded_at",
-                       "board_stage", "owner", "revision", "result", "actor"}
+                       "board_stage", "owner", "revision", "result", "actor", "experiment", "task_files"}
 
 
 class TrackerConflict(memory.MemoryError):
@@ -155,7 +155,7 @@ def _promote(conn, todo, params):
     return {"id": target, "task_id": target, "todo_id": todo_id, "status": "promoted"}
 
 
-def command(conn, action, params):
+def command(conn, action, params, *, experiment=None, task_files=None, review_error=None):
     """Execute the complete command inside the caller's immediate transaction."""
     board = isinstance(action, str) and action in tracker_board.ACTIONS
     _require_schema(conn, board=board)
@@ -163,6 +163,10 @@ def command(conn, action, params):
         raise memory.MemoryError("Tracker commands require a write transaction")
     values = _params(action, params)
     request_id, project = values["request_id"], values["project"]
+    # CLI finish validates the experiment before this transaction. Retain its identity
+    # in the small tracker receipt; the potentially large live inventory can change on retry.
+    if experiment is not None:
+        values["experiment"] = experiment
     digest = hashlib.sha256(memory.dumps([action, values]).encode("utf-8")).hexdigest()
     saved = conn.execute("SELECT payload_hash, result_json FROM tracker_receipts WHERE request_id = ?",
                          (request_id,)).fetchone()
@@ -175,6 +179,8 @@ def command(conn, action, params):
                 error.details = tracker_board.card(conn, values["task_id"], project)
             raise error
         return json.loads(saved["result_json"])
+    if review_error is not None:
+        raise review_error
 
     memory.require_project(conn, project)
     if board:
@@ -208,6 +214,10 @@ def command(conn, action, params):
                          (state, project, todo_id))
             result = {"id": todo_id, "todo_id": todo_id,
                       "status": "unchanged" if todo["state"] == state else state}
+    if experiment is not None:
+        result["experiment"] = experiment
+        if task_files is not None:
+            result["task_files"] = task_files
     result.update(action=action, project=project, recorded_at=memory.now())
     changed = result["status"] not in {"unchanged", "already_promoted"}
     conn.execute("""INSERT INTO tracker_receipts
@@ -244,7 +254,7 @@ def history(conn, entry_id, project=None, limit=50, offset=0):
 
     # Read capture/defer/restore receipts through the later promotion as well.
     # Receipt sequence orders commits even when the host clock repeats.
-    sql = """SELECT r.result_json FROM tracker_receipts r
+    sql = """SELECT r.seq, r.result_json FROM tracker_receipts r
              WHERE r.changed = 1 AND (r.todo_id = :id OR r.task_id = :id OR r.todo_id IN (
                  SELECT entry_id FROM tracker_items WHERE task_id = :id
                  AND (:project IS NULL OR project_id = :project)))"""
@@ -261,9 +271,14 @@ def history(conn, entry_id, project=None, limit=50, offset=0):
         else:
             sql += " AND r.project_id = :project"
     sql += " ORDER BY r.seq DESC LIMIT :limit OFFSET :offset"
-    events = (json.loads(row["result_json"]) for row in conn.execute(sql, params))
-    return _page([{key: value for key, value in event.items() if key in PUBLIC_EVENT_FIELDS}
-                  for event in events], limit, offset)
+    events = []
+    for row in conn.execute(sql, params):
+        event = json.loads(row["result_json"])
+        public = {key: value for key, value in event.items() if key in PUBLIC_EVENT_FIELDS}
+        if event.get("experiment"):
+            public["task_file_receipt"] = row["seq"]
+        events.append(public)
+    return _page(events, limit, offset)
 
 
 def list_items(conn, project=None, view="todos", query=None, limit=50, offset=0, task_id=None, source_ref=None, unselected=False):
