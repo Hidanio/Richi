@@ -12,7 +12,7 @@ from datetime import datetime, timezone
 import json
 import re
 
-from . import rules, scenario_findings, scenario_format, scenario_registry, scenario_review, scenario_runs, scenarios
+from . import rules, scenario_compose, scenario_findings, scenario_format, scenario_registry, scenario_review, scenario_runs, scenarios
 
 
 TRUST_PREFIX = "scenario-trust:"
@@ -74,6 +74,18 @@ def _step_shape_compatible(step_spec, rows):
     return True
 
 
+def _block_finalizer_changed(step_spec, src_spec):
+    """Return True when a compiled `type: 'scenario'` finalizer's inner steps or terminal sinks changed."""
+    if step_spec.get("type") != "scenario":
+        return False
+    if not isinstance(src_spec, dict) or src_spec.get("type") != "scenario":
+        return True
+    return (
+        list(src_spec.get("_block_steps") or ()) != list(step_spec.get("_block_steps") or ())
+        or list(src_spec.get("needs") or ()) != list(step_spec.get("needs") or ())
+    )
+
+
 def fork_run(conn, api, database, source_run_id, from_step_id, *, use_latest=False, dry_run=False,
              checked_project=None, project_path=None, author=None, now_override=None, runtime_io=None):
     """Fork a scenario run from `from_step_id`, freezing compatible terminal non-descendant steps by DAG `needs`."""
@@ -92,13 +104,24 @@ def fork_run(conn, api, database, source_run_id, from_step_id, *, use_latest=Fal
         resolved = _resolve_safe(conn, api, src_row["scenario_id"], src_row["project_id"])
         if resolved is None:
             raise api.NotFoundError("Cannot resolve latest definition for scenario: " + src_row["scenario_id"])
-        definition = resolved["definition"]
+        try:
+            definition = scenarios.expand(
+                conn, resolved["definition"], project_id=src_row["project_id"], parent_scope=resolved["scope"]
+            )
+        except LookupError as exc:
+            raise api.NotFoundError(str(exc)) from exc
+        except scenario_format.UnsupportedVersion as exc:
+            raise scenario_runs._failure(api, str(exc), "unsupported_scenario") from exc
+        except (scenario_format.FormatError, ValueError) as exc:
+            raise scenario_runs._failure(api, str(exc), "invalid_scenario") from exc
         scn_version = int(resolved.get("version") or src_row["scenario_version"])
         target_scope = resolved["scope"]
+        scn_sha256 = resolved.get("sha256") or scenario_format.digest(resolved["definition"])
     else:
         definition = src_def
         scn_version = int(src_row["scenario_version"])
         target_scope = src_row["scope"]
+        scn_sha256 = src_row["scenario_sha256"] or scenario_format.digest(definition)
 
     by_def = {s["id"]: s for s in definition["steps"]}
     if from_step_id not in by_def:
@@ -170,11 +193,17 @@ def fork_run(conn, api, database, source_run_id, from_step_id, *, use_latest=Fal
 
     # Determine recompute set: from_step, its descendants, plus any non-terminal / missing / shape-changed siblings
     # and their descendants — so --dry-run and actual execution agree 100% and never create zombie claimed steps!
+    src_by_def = {s["id"]: s for s in (src_def.get("steps") or ()) if isinstance(s, dict) and "id" in s}
     base_recompute = {from_step_id}
     for s in definition["steps"]:
         sid = s["id"]
         rows = src_by_step_id.get(sid) or []
-        if not rows or not _step_shape_compatible(s, rows) or not _step_rows_terminal(s, rows):
+        if (
+            not rows
+            or not _step_shape_compatible(s, rows)
+            or not _step_rows_terminal(s, rows)
+            or _block_finalizer_changed(s, src_by_def.get(sid))
+        ):
             base_recompute.add(sid)
 
     recompute_ids = set(base_recompute)
@@ -217,17 +246,20 @@ def fork_run(conn, api, database, source_run_id, from_step_id, *, use_latest=Fal
     ):
         if src_meta.get(inherit_key) is not None:
             fork_meta[inherit_key] = src_meta[inherit_key]
-    fork_rk, fork_parent, fork_step, _, fork_meta_json = scenario_runs.split_run_meta(fork_meta)
+    if not src_is_eval and src_row["user_task_id"] is not None:
+        fork_meta["user_task_id"] = src_row["user_task_id"]
+    fork_rk, fork_parent, fork_step, fork_user_task_id, fork_meta_json = scenario_runs.split_run_meta(fork_meta)
     conn.execute(
         "INSERT INTO scenario_runs(id, scenario_id, scope, project_id, scenario_version, scenario_sha256, "
         "run_kind, parent_run_id, fork_from, origin_unowned, definition_json, inputs_json, meta_json, "
         "status, task_entry_id, user_task_id, created_by_chat, created_by_agent, created_at, updated_at, revision) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, 'running', NULL, NULL, ?, ?, ?, ?, 1)",
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, 'running', NULL, ?, ?, ?, ?, ?, 1)",
         (
             run_id, src_row["scenario_id"], target_scope, src_row["project_id"], scn_version,
-            scenario_format.digest(definition),
+            scn_sha256,
             fork_rk, fork_parent, fork_step,
             scenario_format.canonical_json(definition), inputs_json_str, fork_meta_json,
+            fork_user_task_id,
             author.by, author.agent, at_iso, at_iso,
         ),
     )
@@ -287,6 +319,7 @@ def security_summary(definition):
     memory_records = []
     memory_reads = []
     human_prompts = []
+    sub_scenarios = []
     other_steps = []
     step_titles = []
     step_conditions = []
@@ -434,6 +467,20 @@ def security_summary(definition):
                 cmp_item["baseline_run"] = br[:140]
                 cmp_item["baseline_run_truncated"] = len(br) > 140
             other_steps.append(cmp_item)
+        elif stype == "scenario":
+            sub_item = {
+                "step_id": step["id"],
+                "scenario": params.get("scenario"),
+            }
+            if params.get("scope"):
+                sub_item["scope"] = params["scope"]
+            if isinstance(params.get("inputs"), dict) and params["inputs"]:
+                in_prev = {}
+                for ik, iv in sorted(params["inputs"].items()):
+                    sv = json.dumps(iv, ensure_ascii=False) if isinstance(iv, (list, dict, bool, int, float)) else str(iv)
+                    in_prev[ik] = {"preview": sv[:140], "chars": len(sv), "truncated": len(sv) > 140}
+                sub_item["inputs"] = in_prev
+            sub_scenarios.append(sub_item)
         else:
             # Fail-closed for any future/unknown step type.
             other_steps.append({"step_id": step["id"], "type": str(stype or "")})
@@ -539,6 +586,8 @@ def security_summary(definition):
         out["check_details"] = check_details
     if input_surfaces:
         out["input_surfaces"] = input_surfaces
+    if sub_scenarios:
+        out["sub_scenarios"] = sub_scenarios
     if tags_list:
         out["tags"] = [t[:80] for t in tags_list[:20]]
         if len(tags_list) > 20:
@@ -601,7 +650,10 @@ def export_scenario(conn, api, scenario_id, *, project_id=None, scope=None, chec
         raise api.NotFoundError("Unknown scenario: " + scenario_id)
     defn = rec["definition"]
     sha = scenario_format.digest(defn)
-    return {
+    ref_blocks, missing_blocks = scenario_compose.inspect_references(
+        defn, lambda sid, scope=None: scenarios.resolve(conn, sid, eff_project, scope=scope)
+    )
+    out = {
         "view": "scenario-export",
         "id": defn["id"],
         "scope": rec["scope"],
@@ -610,6 +662,10 @@ def export_scenario(conn, api, scenario_id, *, project_id=None, scope=None, chec
         "security_summary": security_summary(defn),
         "definition": defn,
     }
+    if ref_blocks or missing_blocks:
+        out["referenced_scenarios"] = ref_blocks
+        out["missing_scenarios"] = missing_blocks
+    return out
 
 
 def import_scenario(conn, api, raw_definition, *, scope="project", project_id=None, checked_project=None,

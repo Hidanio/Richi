@@ -615,7 +615,10 @@
       const id=new URLSearchParams(location.hash.slice(5)).get('project');
       if(id&&state.loaded&&state.nodeMap.has('project:'+id))focusNode('project:'+id);
     }
-    else if(location.hash==='#scenarios'){if(state.mode!=='scenarios')setMode('scenarios',false);}
+    else if(location.hash==='#scenarios'||location.hash.startsWith('#scenarios?')){
+      if(state.mode!=='scenarios')setMode('scenarios',false);
+      if(typeof applyScenariosHashParams==='function')applyScenariosHashParams();
+    }
     else if(location.hash==='#rules'){if(state.mode!=='rules')setMode('rules',false);}
     else if(location.hash==='#agents'){if(state.mode!=='agents')setMode('agents',false);}
     else if(['#settings','#settings/punisher','#settings/writing','#settings/sanitizer'].includes(location.hash)){
@@ -642,7 +645,7 @@
       showSettingsSection();
     }
     else if(tools){closeToolRecord();renderTools();if((!state.toolsData||state.toolsFlags!==toolsFilterKey())&&(!state.toolsLoading||state.toolsRequestedFlags!==toolsFilterKey()))loadTools();ensureToolDetail();if(updateLocation)writeToolsLocation();}
-    else if(scenariosMode){closeToolRecord();scenariosState.query=$('search').value;renderScenarios();if(!scenariosState.loading)loadScenarios();if(!rulesState.skills&&!rulesState.skillsLoading)loadSkills();if(updateLocation&&location.hash!=='#scenarios')history.pushState(null,'','#scenarios');}
+    else if(scenariosMode){closeToolRecord();scenariosState.query=$('search').value;renderScenarios();if(!scenariosState.loading)loadScenarios();if(!rulesState.skills&&!rulesState.skillsLoading)loadSkills();if(updateLocation&&!location.hash.startsWith('#scenarios'))history.pushState(null,'','#scenarios');}
     else if(rules){closeToolRecord();rulesState.query=$('search').value;renderRules();if(!rulesState.loading)loadRules();if(updateLocation&&location.hash!=='#rules')history.pushState(null,'','#rules');}
     else if(agents){closeToolRecord();agentsState.query=$('search').value;renderAgents();if(!agentsState.loading)loadAgents();if(!rulesState.data&&!rulesState.loading)loadRules();if(updateLocation&&location.hash!=='#agents')history.pushState(null,'','#agents');}
     else{

@@ -22,7 +22,11 @@ step reports.
 - **Extensible building blocks.** Run `richi scenario catalog` to inspect active
   platform capabilities, step blocks (`available` / `authorable` flags), report
   checks and domain views, and `richi scenario templates` to list the built-in
-  templates shipped with Richi.
+  templates shipped with Richi. Scenarios tagged `"block"` act as reusable step
+  presets, and a `"scenario"` step embeds another scenario into the parent DAG
+  (compiled into a single flat run up to nesting depth 5 and 100 steps, with the
+  block step exposing aggregated `summary`, `status`, `data`, `files` and
+  `artifacts`).
 - **Safe templating and secrets.** `{{path | filter}}` expressions and `if`
   conditions are parsed without `eval`. Every substitution inside
   `command.params.command` must end with `| shell`. Inputs of type `secret`
@@ -55,7 +59,7 @@ richi --project-path /path/to/service-example scenario answer run-pre-commit-rev
 
 ## Scenarios in `richi map`
 
-Open `richi map` and select the **Scenarios** tab. Four views organize the
+Open `richi map` and select the **Scenarios** tab. Five views organize the
 workflow:
 
 - **Review**: review-run overview, finding inbox across runs, false-positive
@@ -66,12 +70,23 @@ workflow:
   (`unreviewed_dismissed`, `wont_fix` on valid findings, notes) and
   `--remember-pattern` (CLI only; `richi map` never writes memory entries) are
   recorded via `richi scenario feedback`.
-- **Runs**: active and completed runs, step status timeline, links to the run's
-  `task` node on the graph, and copyable `richi scenario answer` commands for
-  waiting human gates (gates are answered in chat, not in the browser).
+- **Runs**: active and completed runs grouped by backlog task (plus an unlinked
+  runs section with 1-click task attachment or creation via
+  `richi scenario link-task`), step status timeline, expandable run summaries
+  inside `/tracker` and `/board` task cards, links to the run's `task` node on
+  the graph, and copyable `richi scenario answer` commands for waiting human
+  gates (gates are answered in chat, not in the browser).
 - **Scenarios**: catalog of global, project and built-in definitions plus a
-  visual DAG and list editor. A page opened by `richi map` saves definitions
-  directly; a bookmarked page composes a `richi scenario apply` command instead.
+  visual DAG and list editor (including extracting selected steps into reusable
+  blocks and unpacking a `scenario` block node into editable steps). A page
+  opened by `richi map` saves definitions directly; a bookmarked page composes a
+  `richi scenario apply` command instead.
+- **Blocks**: library of reusable step sequences (`tags: ["block"]`, including
+  built-in starter blocks `block-context-preflight` and `block-human-signoff`),
+  block authoring, inserting a block into a scenario as a linked `scenario` step
+  or unpacked steps, and portable `.json` export/import with surface inspection
+  (copying `richi scenario import --inspect` / `--trust-sha256` on a bookmarked
+  page).
 - **Journal**: newest-first feed of definition edits and run lifecycle events.
 
 ## Operator controls and safety

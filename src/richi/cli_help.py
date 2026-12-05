@@ -865,8 +865,10 @@ DETAILS = {
         examples=(("", "richi scenario templates"),)),
     "scenario show": dict(about="""
         Resolves project scope first, then workspace-wide scope, then built-in
-        templates. When an agent is known or passed with --agent, resolved_skills
-        and missing_skills report skill availability for each skill step.""",
+        templates, reporting referenced_scenarios and missing_scenarios for nested
+        scenario blocks. When an agent is known or passed with --agent,
+        resolved_skills and missing_skills report skill availability for each skill
+        step.""",
         examples=(("", "richi scenario show review"),
                   ("With explicit agent", "richi scenario show review --agent codex"))),
     "scenario copy": dict(about="""
@@ -883,8 +885,9 @@ DETAILS = {
         examples=(("", "richi scenario apply --json change.json"),
                   ("From stdin", "richi --compact-json scenario apply --json -"))),
     "scenario plan": dict(about="""
-        Validates supplied inputs, resolves skills for the active agent, expands
-        known matrices and previews the run title without writing to the store.""",
+        Validates supplied inputs, expands nested scenario blocks (up to depth 5
+        and 100 compiled steps) and known matrices, resolves skills for the active
+        agent and previews the run title without writing to the store.""",
         examples=(("", "richi scenario plan review --input branch=feature_x"),
                   ("", "richi scenario plan review --input branch=feature_x --agent codex"))),
     "scenario run": dict(about="""
@@ -894,6 +897,14 @@ DETAILS = {
         and executes immediately ready Richi steps.""",
         examples=(("", "richi --project-path /path/to/service scenario run review --input branch=feature_x"),
                   ("With JSON inputs", "richi scenario run review --inputs-json inputs.json"))),
+    "scenario link-task": dict(about="""
+        Links an existing prod or fork run to a canonical backlog task (--task),
+        creates a new backlog task and attaches the run in one transaction
+        (--new-task, optional --outcome and --project), or detaches the run
+        (--clear) without bumping the run's step-lease revision.""",
+        examples=(("Attach to an existing backlog task", "richi scenario link-task run-review-20261127-0001 --task task:auth-fix"),
+                  ("Create a backlog task and attach", "richi scenario link-task run-review-20261127-0001 --new-task 'Fix auth review findings' --project service"),
+                  ("Detach from task", "richi scenario link-task run-review-20261127-0001 --clear"))),
     "scenario next": dict(about="""
         Returns the next ready or already-claimed step for this agent/chat,
         rendering templates and resolving skills. With --claim, acquires or renews
@@ -944,9 +955,13 @@ DETAILS = {
         feedback for CLI triage.""",
         examples=(("", "richi scenario status run-review-20261127-0001"),
                   ("With canonical finding IDs", "richi scenario status run-review-20261127-0001 --findings"))),
-    "scenario runs": dict(
+    "scenario runs": dict(about="""
+        Lists scenario runs with optional --active, --mine/--chat, --project,
+        --scenario, --task (runs attached to one backlog task) or --unlinked
+        (non-eval runs not yet attached to a backlog task) filters.""",
         examples=(("", "richi scenario runs --active"),
-                  ("Runs of this chat", "richi scenario runs --mine --active"))),
+                  ("Runs of this chat", "richi scenario runs --mine --active"),
+                  ("Unlinked prod/fork runs", "richi scenario runs --unlinked"))),
     "scenario log": dict(about="""
         Shows the unified scenario journal (newest first): definition edits
         (scenario_created, scenario_updated, scenario_removed) and run
@@ -1027,9 +1042,9 @@ DETAILS = {
     "scenario import": dict(about="""
         Imports a portable scenario JSON file into project or global scope. Pass
         --inspect first for a strictly read-only preview of the canonical
-        64-character SHA-256, trust state and security_summary (commands, skills,
-        instructions, memory steps, human prompts, conditions, matrices, checks,
-        compare params, inputs, tags and layout). Without --inspect, an unapproved
+        64-character SHA-256, trust state and security_summary (sub-scenarios,
+        commands, skills, instructions, memory steps, human prompts, conditions,
+        matrices, checks, compare params, inputs, tags and layout). Without --inspect, an unapproved
         file fails with code trust_required (exit 1); pass --trust-sha256 HEX (and
         --replace to update an existing ID) to bind trust to the target project or
         global scope.""",

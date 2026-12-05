@@ -105,9 +105,10 @@ richi --compact-json scenario import .richi/scenarios/review.json --project serv
 1. **Шаг 1 — read-only предпросмотр (`--inspect`)**: вызови
    `scenario import FILE --project ID --inspect` (или `--global --inspect`). Richi
    откроет хранилище только на чтение (`exit 0`) и вернёт `sha256`,
-   `requires_trust`, `already_trusted` и `security_summary` по всем командам,
-   скиллам, инструкциям, чтениям и записям памяти, вопросам человеку, секретам,
-   проверкам, условиям/матрицам, входам, метаданным и `layout`. Вызов
+   `requires_trust`, `already_trusted` и `security_summary` по всем
+   `sub_scenarios`, командам, скиллам, инструкциям, чтениям и записям памяти,
+   вопросам человеку, секретам, проверкам, условиям/матрицам, входам, метаданным и
+   `layout`. Вызов
    `scenario import` без `--inspect` и `--trust-sha256` на неодобренном файле
    завершается с ошибкой `code: "trust_required"` (`exit 1` в `stderr`).
 2. **Шаг 2 — явное одобрение пользователя**: покажи сводку пользователю. Только

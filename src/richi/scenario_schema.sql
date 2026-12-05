@@ -68,6 +68,7 @@ CREATE INDEX IF NOT EXISTS idx_scenario_runs_chat ON scenario_runs(created_by_ch
 CREATE INDEX IF NOT EXISTS idx_scenario_runs_scenario ON scenario_runs(scenario_id, project_id, status, created_at);
 CREATE INDEX IF NOT EXISTS idx_scenario_runs_created ON scenario_runs(created_at DESC, id DESC);
 CREATE INDEX IF NOT EXISTS idx_scenario_runs_updated ON scenario_runs(updated_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_scenario_runs_user_task ON scenario_runs(user_task_id, updated_at DESC, id DESC) WHERE user_task_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_scenario_steps_run_status ON scenario_steps(run_id, status);
 CREATE INDEX IF NOT EXISTS idx_scenario_steps_claimed_chat ON scenario_steps(claimed_by_chat, status) WHERE claimed_by_chat IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_scenario_steps_executor_agent ON scenario_steps(status, executor_agent) WHERE executor_agent IS NOT NULL;

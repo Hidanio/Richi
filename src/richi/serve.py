@@ -44,7 +44,10 @@ from richi_launcher.runtime import (LAUNCHER_ROOT, bootstrap_command, current_ru
 from .sanitizer import ScanProgress
 from .map_preflight import check_database, preflight
 from .memory import Parser, MemoryError, SUPPORTED_VERSIONS
-from . import agent_commands, map_access, memory, rules, scenario_commands, scenario_format, scenario_review, scenarios, skill_catalog
+from . import (
+    agent_commands, map_access, memory, rules, scenario_commands,
+    scenario_format, scenario_review, scenario_tasks, scenarios, skill_catalog,
+)
 
 
 BASE = Path(__file__).resolve().parent
@@ -53,6 +56,10 @@ MAP_ASSETS = {
     "core.js": "application/javascript; charset=utf-8",
     "rules.js": "application/javascript; charset=utf-8",
     "scenarios.js": "application/javascript; charset=utf-8",
+    "scenario_blocks.js": "application/javascript; charset=utf-8",
+    "scenario_tasks.js": "application/javascript; charset=utf-8",
+    "scenario_run_window.css": "text/css; charset=utf-8",
+    "scenario_run_window.js": "application/javascript; charset=utf-8",
     "boot.js": "application/javascript; charset=utf-8",
 }
 API_VERSION = 4
@@ -724,12 +731,8 @@ def _run_rules_request(database, operation, runtime, config_file=None, workspace
 
 
 def scenarios_change(body):
-    """The change object `scenario apply` receives from the map UI (stripped source, UTF-8 JSON)."""
-    if isinstance(body, dict):
-        body = {key: value for key, value in body.items() if key != "source"}
-        if body.get("action") == "add":
-            body["source"] = RULES_SOURCE
-    return json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    """The change object `scenario apply` receives from the map UI (sanitized provenance on add/update, UTF-8 JSON)."""
+    return scenario_tasks.map_scenarios_change(body, rules_source=RULES_SOURCE)
 
 
 def _run_scenarios_request(database, mode, runtime, config_file=None, workspace=None, config_required=False,
@@ -738,56 +741,12 @@ def _run_scenarios_request(database, mode, runtime, config_file=None, workspace=
     environment = worker_environment(config_file, workspace, config_required)
     if stdin is not None:
         environment["RICHI_RULES_ACTOR"] = RULES_SOURCE
-    if mode == "list":
-        arguments = ["_scenarios_list", str(database), workspace or ""]
-        action = "serve"
-        maximum = SCENARIOS_LIST_OUTPUT_LIMIT
-    elif mode == "run":
-        arguments = ["_scenario_run", str(database), run_id]
-        action = "serve"
-        maximum = SCENARIOS_LIST_OUTPUT_LIMIT
-    elif mode == "review":
-        arguments = ["_scenario_review", str(database), project_id or ""]
-        action = "serve"
-        maximum = SCENARIOS_LIST_OUTPUT_LIMIT
-    elif mode == "feedback":
-        arguments = ["_scenario_feedback", str(database)]
-        action = "serve"
-        maximum = RULES_WORKER_OUTPUT_LIMIT
-    else:
-        arguments = ["--compact-json", *config_arguments(config_file, config_required), "--db", str(database),
-                     "scenario", "apply", "--json", "-"]
-        action = "cli"
-        maximum = RULES_WORKER_OUTPUT_LIMIT
-    try:
-        process = subprocess.Popen(
-            runtime_command(runtime, arguments, action=action),
-            stdin=subprocess.PIPE if stdin is not None else subprocess.DEVNULL,
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            pass_fds=lease_fds(), env=environment)
-        status, output, error = _read_worker_output(
-            process, label="Scenarios command", timeout=RULES_WORKER_TIMEOUT, maximum=maximum, request=stdin)
-    except (TimeoutError, subprocess.TimeoutExpired):
-        return 503, {"error": "The scenarios command timed out", "code": "timeout"}
-    except WorkerOutputLimit as exc:
-        return 503, {"error": str(exc), "code": "output_limit"}
-    except (OSError, ValueError) as exc:
-        return 503, {"error": str(exc)[:1000], "code": "unavailable"}
-    try:
-        payload = json.loads((error if status else output).decode("utf-8"))
-    except (ValueError, UnicodeError):
-        payload = None
-    if not isinstance(payload, dict):
-        return 503, {"error": "The scenarios command failed; run richi check", "code": "unavailable"}
-    if status:
-        if payload.get("code") == "busy":
-            return 503, {"error": "The store is busy", "code": "busy"}
-        if payload.get("code") == "unavailable" or mode == "list":
-            return 503, {"error": "Scenarios could not be read; run richi check", "code": "unavailable"}
-        if "error" not in payload:
-            return 503, {"error": "The scenarios command failed; run richi check", "code": "unavailable"}
-        return CHANGE_ERROR_STATUS.get(payload.get("code"), 400), payload
-    return 200, payload
+    return scenario_tasks.run_map_scenarios_request(
+        database, mode, runtime, config_file, workspace, config_required,
+        run_id=run_id, project_id=project_id, stdin=stdin, environment=environment,
+        config_args=config_arguments(config_file, config_required), read_worker_output=_read_worker_output,
+        limit_exc_type=WorkerOutputLimit, change_error_status=CHANGE_ERROR_STATUS,
+        list_limit=SCENARIOS_LIST_OUTPUT_LIMIT, worker_limit=RULES_WORKER_OUTPUT_LIMIT, timeout=RULES_WORKER_TIMEOUT)
 
 
 def compatible_health(health, database, runtime=None, config_file=None):
@@ -1266,65 +1225,18 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
                         payload["agent_settings_problem"]["error"] = SETTINGS_PROBLEM
                 return self.send_data(status, payload)
             if url.path == "/api/scenarios" and not url.query:
-                editing = self.edit_key()
-                if editing is None:
-                    return None
-                if not scenarios_read_lock.acquire(timeout=TURN_TIMEOUT):
-                    return self.send_data(503, {"error": "Scenarios are being read; try again", "code": "busy"})
-                try:
-                    status, payload = _run_scenarios_request(database, "list", runtime, config_file, workspace,
-                                                             config_required)
-                finally:
-                    scenarios_read_lock.release()
-                if status == 200:
-                    payload["editing"] = editing
-                return self.send_data(status, payload)
+                return self.scenario_read("list", with_editing=True)
             if url.path in {"/api/scenarios/run", "/api/scenario-run"}:
-                try:
-                    if len(url.query) > 256:
-                        return self.send_data(414, {"error": "Query exceeds the size limit"})
-                    params = parse_qs(url.query, keep_blank_values=True, strict_parsing=True, max_num_fields=1) if url.query else {}
-                except ValueError:
-                    return self.send_data(400, {"error": "Invalid query"})
-                run_id = params.get("id", [None])[0]
-                if (set(params) != {"id"} or len(params["id"]) != 1 or not run_id
-                        or len(run_id) > 120 or any(ord(c) < 32 or ord(c) == 127 for c in run_id)):
-                    return self.send_data(400, {"error": "Pass a valid run id"})
-                if not scenarios_read_lock.acquire(timeout=TURN_TIMEOUT):
-                    return self.send_data(503, {"error": "Scenarios are being read; try again", "code": "busy"})
-                try:
-                    status, payload = _run_scenarios_request(database, "run", runtime, config_file, workspace,
-                                                             config_required, run_id=run_id)
-                finally:
-                    scenarios_read_lock.release()
-                return self.send_data(status, payload)
+                err, run_id = scenario_tasks.parse_scenario_run_query(url.query)
+                return self.send_data(*err) if err else self.scenario_read("run", run_id=run_id)
             if url.path in {"/api/scenarios/review", "/api/scenario-review"}:
                 editing = self.edit_key()
                 if editing is None:
                     return None
-                project_filter = None
-                if url.query:
-                    try:
-                        if len(url.query) > 256:
-                            return self.send_data(414, {"error": "Query exceeds the size limit"})
-                        params = parse_qs(url.query, keep_blank_values=True, strict_parsing=True, max_num_fields=1)
-                    except ValueError:
-                        return self.send_data(400, {"error": "Invalid query"})
-                    if set(params) != {"project"} or len(params["project"]) != 1:
-                        return self.send_data(400, {"error": "Pass at most one project filter"})
-                    project_filter = params["project"][0] or None
-                    if project_filter and (len(project_filter) > 120 or any(ord(c) < 32 or ord(c) == 127 for c in project_filter)):
-                        return self.send_data(400, {"error": "Invalid project filter"})
-                if not scenarios_read_lock.acquire(timeout=TURN_TIMEOUT):
-                    return self.send_data(503, {"error": "Scenarios are being read; try again", "code": "busy"})
-                try:
-                    status, payload = _run_scenarios_request(database, "review", runtime, config_file, workspace,
-                                                             config_required, project_id=project_filter)
-                finally:
-                    scenarios_read_lock.release()
-                if status == 200:
-                    payload["editing"] = editing
-                return self.send_data(status, payload)
+                err, project_filter = scenario_tasks.parse_scenario_review_query(url.query)
+                if err:
+                    return self.send_data(*err)
+                return self.scenario_read("review", editing=editing, project_id=project_filter)
             if url.path in {"/api/agents", "/api/skills", "/api/tracker/agents"} and not url.query:
                 editing = self.edit_key() if url.path == "/api/agents" else False
                 if editing is None:
@@ -1469,28 +1381,21 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
             if path.path == "/api/search-indexes/build":
                 return self.build_index(body)
             agent_request = path.path == "/api/agents"
-            if feedback_request:
-                try:
-                    change = json.dumps(body, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8")
-                except (TypeError, ValueError, UnicodeEncodeError):
-                    return self.send_data(400, {"error": "Invalid feedback payload", "code": "invalid_request"})
-                if len(change) > scenario_review.MAX_FEEDBACK_BYTES:
-                    return self.send_data(413, {"error": "The feedback change is too large", "code": "limit"})
-            elif scenario_request:
-                try:
-                    change = scenarios_change(body)
-                except UnicodeEncodeError:
-                    return self.send_data(400, {"error": "The scenario change contains invalid UTF-8 characters", "code": "invalid_request"})
-                if len(change) > scenarios.MAX_CHANGE:
-                    return self.send_data(413, {"error": "The scenario change is too large", "code": "limit"})
+            scenario_mode = None
+            if scenario_request or feedback_request:
+                scenario_mode, change, err = scenario_tasks.prepare_scenario_post(
+                    body, feedback_request=feedback_request, rules_source=RULES_SOURCE,
+                    feedback_limit=scenario_review.MAX_FEEDBACK_BYTES)
+                if err:
+                    return self.send_data(*err)
             elif not agent_request:
                 change = rules_change(body)
                 if len(change) > rules.MAX_CHANGE:
                     # Escaping non-ASCII text can exceed what the rules command reads.
                     return self.send_data(413, {"error": "The rule change is too large", "code": "limit"})
-            lock = agents_lock if agent_request else (scenarios_lock if (scenario_request or feedback_request) else rules_lock)
+            lock = agents_lock if agent_request else (scenarios_lock if scenario_mode else rules_lock)
             if not lock.acquire(timeout=TURN_TIMEOUT):
-                subject = "change of the agents" if agent_request else ("scenario change" if (scenario_request or feedback_request) else "rule change")
+                subject = "change of the agents" if agent_request else ("scenario change" if scenario_mode else "rule change")
                 return self.send_data(503, {"error": "Another " + subject + " is in progress; try again", "code": "busy"})
             try:
                 # The page may have lost its editing session while waiting behind another save.
@@ -1498,17 +1403,30 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
                     return None
                 if agent_request:
                     status, payload = agent_change(body)
-                elif feedback_request:
-                    status, payload = _run_scenarios_request(database, "feedback", runtime,
-                                                             config_file, workspace, config_required, stdin=change)
-                elif scenario_request:
-                    status, payload = _run_scenarios_request(database, "apply", runtime,
+                elif scenario_mode:
+                    status, payload = _run_scenarios_request(database, scenario_mode, runtime,
                                                              config_file, workspace, config_required, stdin=change)
                 else:
                     status, payload = _run_rules_request(database, ["rules", "apply", "--json", "-"], runtime,
                                                          config_file, workspace, config_required, stdin=change)
             finally:
                 lock.release()
+            return self.send_data(status, payload)
+
+        def scenario_read(self, mode, *, with_editing=False, editing=None, **kw):
+            if with_editing:
+                editing = self.edit_key()
+                if editing is None:
+                    return None
+            if not scenarios_read_lock.acquire(timeout=TURN_TIMEOUT):
+                return self.send_data(503, {"error": "Scenarios are being read; try again", "code": "busy"})
+            try:
+                status, payload = _run_scenarios_request(database, mode, runtime, config_file, workspace,
+                                                         config_required, **kw)
+            finally:
+                scenarios_read_lock.release()
+            if status == 200 and editing is not None:
+                payload["editing"] = editing
             return self.send_data(status, payload)
 
         def writing_preference(self, body=None):
@@ -1533,135 +1451,12 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
             return self.send_data(200, {"selected": selected, "editing": editing})
 
         def tracker_request(self, *, query=None, body=None, card=False, board=False, project_page=False):
-            from . import graph, memory, project_page as pages, recall, tracker
+            from . import project_page as pages
 
-            reading = query is not None
-            board_stages = ("planned", "in_progress", "done")
-            if reading:
-                try:
-                    allowed = {"ref", "project", "thought"} if card else {"project", "view", "query", "limit", "offset", "task_id", "source_ref"}
-                    if project_page:
-                        allowed = {"project", "view", "query", "limit", "offset", "category", "kind", "hypothesis"}
-                    if board:
-                        allowed = {"project", "query", "limit", *(stage + "_offset" for stage in board_stages)}
-                    fields = parse_qs(query, keep_blank_values=True, strict_parsing=True,
-                                      max_num_fields=len(allowed)) if query else {}
-                    if (card and "ref" not in fields) or (project_page and "project" not in fields) or fields.keys() - allowed or any(
-                            len(values) != 1 for values in fields.values()):
-                        raise ValueError
-                    params = {key: values[0] for key, values in fields.items()}
-                    for key in params:
-                        if key in {"limit", "offset"} or key.endswith("_offset"):
-                            params[key] = int(params[key])
-                except ValueError:
-                    return self.send_data(400, {"error": "Invalid tracker list parameters", "code": "invalid_request"})
-                editing = self.edit_key()
-                if editing is None:
-                    return
-            else:
-                if not isinstance(body, dict) or not isinstance(body.get("action"), str):
-                    return self.send_data(400, {"error": "Expected a tracker command", "code": "invalid_request"})
-                params = dict(body)
-                action = params.pop("action")
-                if "actor" in params:
-                    return self.send_data(400, {"error": "The map supplies the current actor", "code": "invalid_request"})
-                if action in {"claim", "release", "finish", "requeue"}:
-                    params["actor"] = "human:local"
-            try:
-                experiment = params.pop("experiment", None) if not reading and action == "finish" else None
-                task_files = review_error = None
-                if experiment is not None:
-                    from . import sanitizer_tasks
-                    if settings is None or not isinstance(experiment, str) or not re.fullmatch(r"[a-f0-9]{32}", experiment):
-                        return self.send_data(400, {"error": "Invalid experiment ID", "code": "invalid_request"})
-                    _, task_files, review_error = sanitizer_tasks.finish_review(
-                        settings, experiment, params.get("project"), timeout=8)
-                with closing(memory.connect_workspace(database, readonly=reading)) as conn, memory.transaction(conn, write=not reading):
-                    memory.backend(conn)
-                    if reading:
-                        if (project_page or card) and conn.execute("PRAGMA user_version").fetchone()[0] < 2:
-                            raise tracker.MigrationRequired("Project and node pages require a store with graph support")
-                        if project_page:
-                            payload = pages.read(conn, **params)
-                        elif card:
-                            ref = graph.ref(params["ref"], memory)
-                            scope = params.get("project")
-                            if scope is not None:
-                                memory.require_project(conn, memory.identifier(scope, "project"))
-                            if graph.node_state(conn, ref) is None:
-                                raise memory.NotFoundError("Unknown graph node: " + ref)
-                            record = graph.node(conn, ref, memory, counts_only=True)
-                            if scope is not None and record["node_type"] == "entity":
-                                record["project_ids"] = recall.entity_projects(conn, ref, record["kind"], ["confirmed"])
-                            if scope is not None and scope not in record["project_ids"]:
-                                raise memory.NotFoundError("No such node in this project: " + ref)
-                            # Read the exact canonical card even when a graph export would hide the node.
-                            payload = {"card": record, "memberships": []}
-                            schema = conn.execute("PRAGMA user_version").fetchone()[0]
-                            if record["node_type"] == "entry" and schema >= 4 and not graph.is_artifact_draft(conn):
-                                membership = conn.execute(
-                                    "SELECT entry_id AS id, project_id, role, state, source_ref, task_id FROM tracker_items "
-                                    "WHERE entry_id = ? AND (? IS NULL OR project_id = ?) ORDER BY project_id",
-                                    (record["native_id"], scope, scope))
-                                payload["memberships"] = [dict(row) for row in membership]
-                                pages.annotate(conn, payload["memberships"], scope)
-                                payload["history"] = tracker.history(conn, record["native_id"], project=scope, limit=20)
-                                if record["kind"] == "task" and schema >= 5:
-                                    payload["board"] = tracker.board_card(conn, record["native_id"])
-                                if record["kind"] == "task":
-                                    payload["stickers"] = tracker.list_items(conn, scope, "all", source_ref=ref, limit=5)
-                                    if params.get("thought"):
-                                        thought = memory.identifier(params["thought"], "thought")
-                                        row = conn.execute("""
-                                            SELECT e.id, e.title, i.project_id AS project, i.task_id
-                                            FROM tracker_items i JOIN entries e ON e.id=i.entry_id
-                                            WHERE i.entry_id=? AND i.role='todo' AND i.source_ref=?
-                                            AND (? IS NULL OR i.project_id=?)""", (thought, ref, scope, scope)).fetchone()
-                                        if row:
-                                            payload["stickers"]["focused"] = dict(row)
-                        elif board:
-                            # Every column is read from the same snapshot, even while other clients move tasks.
-                            columns = {}
-                            for stage in board_stages:
-                                columns[stage] = tracker.list_items(conn, project=params.get("project"), view=stage,
-                                    query=params.get("query"), limit=params.get("limit", 15), offset=params.get(stage + "_offset", 0))
-                            scope = params.get("project")
-                            queued = tracker.list_items(conn, scope, "backlog", query=params.get("query"),
-                                                        limit=2, unselected=True)
-                            for page in (*columns.values(), queued):
-                                pages.annotate(conn, page["items"], scope)
-                            payload = {"columns": columns, "queue": queued}
-                        else:
-                            payload = tracker.list_items(conn, **params)
-                            pages.annotate(conn, payload["items"], params.get("project"))
-                        payload.update(editing=editing, workspace=workspace,
-                                       board_available=conn.execute("PRAGMA user_version").fetchone()[0] >= 5,
-                                       store_id=hashlib.sha256(os.fsencode(database)).hexdigest()[:24],
-                                       projects=[dict(row) for row in conn.execute(
-                                           "SELECT id,name FROM projects ORDER BY name COLLATE NOCASE,id")])
-                    else:
-                        # The original edit key may have expired while waiting to acquire the write lock.
-                        if not self.require_edit_key():
-                            return
-                        payload = tracker.command(conn, action, params, experiment=experiment,
-                                                  task_files=task_files, review_error=review_error)
-            except MemoryError as exc:
-                code = exc.code or "invalid_request"
-                status = {"not_found": 404, "conflict": 409, "migration_required": 409}.get(code, 400)
-                problem = {"error": str(exc), "code": code}
-                if code == "conflict":
-                    details = getattr(exc, "details", {}) or {}
-                    for key in ("task_id", "board_stage", "owner", "revision"):
-                        if key in details:
-                            problem[key] = details[key]
-                if code == "migration_required":
-                    problem["migration_command"] = shlex.join(["richi", *store, "migrate"])
-                return self.send_data(status, problem)
-            except (sqlite3.Error, OSError) as exc:
-                busy = memory._store_busy(exc)
-                return self.send_data(503, {"error": "The store is busy" if busy else "The store is unavailable",
-                                             "code": "busy" if busy else "unavailable"})
-            return self.send_data(200, payload)
+            answer = pages.handle_tracker_http(
+                database, store, workspace, settings, query=query, body=body, card=card, board=board,
+                project_page=project_page, edit_key=self.edit_key, require_edit_key=self.require_edit_key)
+            return self.send_data(*answer) if answer is not None else None
 
         def build_index(self, body):
             try:
@@ -2179,6 +1974,8 @@ def main(argv=None):
             return scenario_commands.map_review_worker(argv[1], argv[2] or None, memory)
         if argv and argv[0] == "_scenario_feedback" and len(argv) == 2:
             return scenario_commands.map_feedback_worker(argv[1], memory)
+        if argv and argv[0] == "_scenario_link_task" and len(argv) == 2:
+            return scenario_commands.map_link_task_worker(argv[1], memory)
         return _main(argv) or 0
     except (MemoryError, OSError, ValueError, RuntimeError) as exc:
         print(json.dumps({"error": str(exc)}, ensure_ascii=False), file=sys.stderr)

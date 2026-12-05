@@ -59,7 +59,8 @@ class ScenarioCliTests(unittest.TestCase):
         self.assertEqual(
             [item["id"] for item in templates["templates"]],
             [
-                "baseline-check", "bug-hunt", "deep-review", "incident-triage",
+                "baseline-check", "block-context-preflight", "block-human-signoff",
+                "bug-hunt", "deep-review", "incident-triage",
                 "pr-ready", "pre-commit-review", "release-notes", "review", "spec-feature",
             ],
         )

@@ -15,6 +15,7 @@
     {id:'memory.record',label:'Записать в память',role:'richi',desc:'Сохраняет гипотезу или подтверждённый вывод в базу знаний Richi'},
     {id:'compare',label:'Сравнить с baseline',role:'richi',desc:'Сравнивает метрики шага с эталонным прошлым запуском'},
     {id:'condition',label:'Условие',role:'richi',desc:'Вычисление выражения для ветвления'},
+    {id:'scenario',label:'Кубик / под-сценарий',role:'richi',desc:'Запуск готового кубика или другого сценария одним блоком'},
   ];
   const SCN_STEP_META=Object.fromEntries(SCN_STEP_TYPES.map(item=>[item.id,item]));
   const SCN_INPUT_TYPES=['string','text','number','boolean','select','multiselect','secret'];
@@ -35,6 +36,7 @@
     if(type==='memory.record')return {kind:'decision',title:'',summary:'',knowledge_state:'hypothesis',link_task:true};
     if(type==='compare')return {step:'',metrics:[]};
     if(type==='condition')return {expr:''};
+    if(type==='scenario')return {scenario:'',inputs:{}};
     return {text:''};
   }
   function scenarioAncestors(steps,stepId){
@@ -227,6 +229,20 @@
         if(String(p.baseline_run||'').trim())params.baseline_run=String(p.baseline_run).trim();
       }else if(type==='condition'){
         params={expr:String(p.expr||'')};
+      }else if(type==='scenario'){
+        params={scenario:String(p.scenario||'').trim()};
+        if(['global','project','builtin'].includes(p.scope))params.scope=p.scope;
+        if(p.inputs&&typeof p.inputs==='object'&&!Array.isArray(p.inputs)){
+          const cleanIn={};
+          for(const [ik,iv] of Object.entries(p.inputs)){
+            const inName=String(ik||'').trim();
+            if(!SCN_INPUT_NAME_RE.test(inName)||iv===undefined||iv===null)continue;
+            if(typeof iv==='boolean'||typeof iv==='string')cleanIn[inName]=iv;
+            else if(typeof iv==='number'&&Number.isFinite(iv))cleanIn[inName]=iv;
+            else if(Array.isArray(iv))cleanIn[inName]=[...new Set(iv.map(x=>String(x||'').trim()).filter(Boolean))];
+          }
+          if(Object.keys(cleanIn).length)params.inputs=cleanIn;
+        }
       }else{
         params=Object.assign({},p);
       }
@@ -346,6 +362,26 @@
         if(!String(p.step||'').trim())return 'Шаг «'+step.id+'»: выберите предыдущий шаг для сравнения с baseline.';
       }
       if(step.type==='condition'&&!String(p.expr||'').trim())return 'Шаг «'+step.id+'»: укажите условие.';
+      if(step.type==='scenario'){
+        const targetScn=String(p.scenario||'').trim();
+        if(!targetScn)return 'Шаг «'+step.id+'»: выберите кубик или целевой сценарий.';
+        if(!SCN_ID_RE.test(targetScn))return 'Шаг «'+step.id+'»: некорректный ID кубика/сценария «'+targetScn+'».';
+        if(targetScn===def.id&&!p.scope)return 'Шаг «'+step.id+'»: сценарий не может вызывать сам себя рекурсивно.';
+        if(p.scope!==undefined&&!['global','project','builtin'].includes(p.scope))return 'Шаг «'+step.id+'»: область кубика должна быть global, project или builtin.';
+        if(p.inputs&&typeof p.inputs==='object'){
+          const anc=scenarioAncestors(def.steps,step.id);
+          for(const [ik,iv] of Object.entries(p.inputs)){
+            if(!SCN_INPUT_NAME_RE.test(ik))return 'Шаг «'+step.id+'»: некорректное имя параметра кубика «'+ik+'».';
+            if(typeof iv==='string'){
+              for(const pt of scenarioParseTokens(iv)){
+                if(pt.type!=='token')continue;
+                if(pt.root==='inputs'&&!(def.inputs&&def.inputs[pt.target]))return 'Шаг «'+step.id+'»: необъявленный параметр «'+pt.target+'» в inputs.'+ik+'.';
+                if(pt.root==='steps'&&!anc.has(pt.target))return 'Шаг «'+step.id+'»: шаг «'+pt.target+'» в inputs.'+ik+' должен быть предком в needs.';
+              }
+            }
+          }
+        }
+      }
       if(step.retry&&step.retry.max!==undefined&&(step.retry.max<0||step.retry.max>5))return 'Шаг «'+step.id+'»: число повторов должно быть от 0 до 5.';
     }
     for(const step of def.steps){
@@ -363,11 +399,12 @@
     while(payload.includes(delim))delim+='_END';
     return prefix+" <<'"+delim+"'\n"+payload+"\n"+delim;
   }
-  function scenarioRunCommand(scenarioId,scope,projectId,inputValues={},storeArgs=[],repoPath='',inputSpecs=null){
+  function scenarioRunCommand(scenarioId,scope,projectId,inputValues={},storeArgs=[],repoPath='',inputSpecs=null,taskId=''){
     const parts=['richi',...((Array.isArray(storeArgs)?storeArgs:[]).map(scnShellQuote))];
     if(String(repoPath||'').trim())parts.push('--project-path',scnShellQuote(String(repoPath).trim()));
     parts.push('scenario','run',scnShellQuote(scenarioId));
     if(projectId)parts.push('--project',scnShellQuote(projectId));
+    if(String(taskId||'').trim())parts.push('--task',scnShellQuote(String(taskId).trim()));
     for(const [k,v] of Object.entries(inputValues||{})){
       if(v===undefined||v===null)continue;
       const spec=inputSpecs&&typeof inputSpecs==='object'?inputSpecs[k]:null;
@@ -496,10 +533,14 @@
     if(last<raw.length)parts.push({type:'text',value:raw.slice(last)});
     return parts;
   }
-  function scenarioLintDraft(rawDef,installedSkillNames=null){
+  function scenarioLintDraft(rawDef,installedSkillNames=null,knownScenarios=null,contextOpts=null){
     const rawSteps=Array.isArray(rawDef?.steps)?rawDef.steps:[];
     const rawIds=new Set(rawSteps.map(s=>String(s?.id||'').trim()).filter(Boolean));
     const def=scenarioNormalizeDraft(rawDef);
+    const ctxScope=contextOpts&&typeof contextOpts==='object'?String(contextOpts.scope||''):'';
+    const ctxProj=contextOpts&&typeof contextOpts==='object'?String(contextOpts.projectId||contextOpts.project_id||''):'';
+    const hasCtx=Boolean(ctxScope);
+    let expandedStepTotal=Array.isArray(def.steps)?def.steps.length:0;
     const issues=[],byStep={};
     const push=(stepId,severity,message)=>{
       issues.push({stepId,severity,message});
@@ -620,10 +661,128 @@
         else if(!scenarioAncestors(def.steps,step.id).has(target))push(step.id,'err','Шаг «'+target+'» должен быть предком в needs для compare.');
       }else if(step.type==='condition'){
         if(!String(p.expr||'').trim())push(step.id,'err','Укажите условие.');
+      }else if(step.type==='scenario'){
+        const targetScn=String(p.scenario||'').trim();
+        if(!targetScn)push(step.id,'err','Выберите кубик или целевой сценарий.');
+        else if(!SCN_ID_RE.test(targetScn))push(step.id,'err','Некорректный ID кубика/сценария «'+targetScn+'».');
+        else if(targetScn===def.id&&!p.scope)push(step.id,'err','Сценарий не может вызывать сам себя рекурсивно.');
+        const passedIn=(p.inputs&&typeof p.inputs==='object'&&!Array.isArray(p.inputs))?p.inputs:{};
+        for(const [ik,iv] of Object.entries(passedIn)){
+          if(!SCN_INPUT_NAME_RE.test(ik))push(step.id,'err','Некорректное имя параметра «'+ik+'».');
+          if(typeof iv==='string'){
+            const toks=scenarioParseTokens(iv);
+            for(const pt of toks){
+              if(pt.type==='token'&&pt.root==='inputs'&&secrets.has(pt.target)&&(toks.length!==1||pt.filter)){
+                push(step.id,'err','Секрет «'+pt.target+'» можно передавать в кубик только прямой ссылкой {{inputs.'+pt.target+'}} без текста и фильтров.');
+              }
+            }
+            checkTemplates(step,iv);
+          }
+        }
+        if(ctxScope==='global'&&p.scope==='project'){
+          push(step.id,'err','Глобальный сценарий не может явно требовать проектный кубик (scope: project).');
+        }
+        if(targetScn&&SCN_ID_RE.test(targetScn)&&Array.isArray(knownScenarios)){
+          const matchProj=r=>{
+            if(!r||r.builtin||r.scope!=='project')return false;
+            if(!hasCtx)return true;
+            return ctxScope==='project'&&Boolean(ctxProj)&&(r.project_id||'')===ctxProj;
+          };
+          const findRec=(sid,sc)=>{
+            if(sc==='builtin')return knownScenarios.find(r=>r&&(r.builtin||r.scope==='builtin')&&r.id===sid)||null;
+            if(sc==='global')return knownScenarios.find(r=>r&&!r.builtin&&r.scope==='global'&&r.id===sid)||null;
+            if(sc==='project')return knownScenarios.find(r=>matchProj(r)&&r.id===sid)||null;
+            return knownScenarios.find(r=>matchProj(r)&&r.id===sid)
+              ||knownScenarios.find(r=>r&&!r.builtin&&r.scope==='global'&&r.id===sid)
+              ||knownScenarios.find(r=>r&&(r.builtin||r.scope==='builtin')&&r.id===sid)||null;
+          };
+          const rec=findRec(targetScn,p.scope||'');
+          if(!rec){
+            push(step.id,'warn','Кубик / сценарий «'+targetScn+'» не найден в доступной области ('+(ctxScope==='project'&&ctxProj?('проект '+ctxProj+' / global / builtin'):'global / builtin')+').');
+          }else{
+            const cDef=rec.definition||rec;
+            const cInputs=cDef.inputs&&typeof cDef.inputs==='object'?cDef.inputs:{};
+            const pInputs=def.inputs&&typeof def.inputs==='object'?def.inputs:{};
+            for(const ik of Object.keys(passedIn)){
+              if(!cInputs[ik])push(step.id,'err','Кубик «'+targetScn+'» не объявляет входной параметр «'+ik+'».');
+            }
+            for(const [ck,cs] of Object.entries(cInputs)){
+              const hasVal=Object.prototype.hasOwnProperty.call(passedIn,ck)&&passedIn[ck]!==''&&!(Array.isArray(passedIn[ck])&&!passedIn[ck].length);
+              if(cs?.required&&cs.default===undefined&&!hasVal){
+                push(step.id,'err','Не заполнен обязательный вход «'+ck+'» для кубика «'+targetScn+'».');
+              }
+              if(Object.prototype.hasOwnProperty.call(passedIn,ck)){
+                const rv=passedIn[ck];
+                const toks=typeof rv==='string'?scenarioParseTokens(rv):[];
+                const hasTok=toks.some(t=>t.type==='token');
+                const onlyTok=toks.length===1&&toks[0].type==='token'?toks[0]:null;
+                const singleSecret=Boolean(onlyTok&&onlyTok.root==='inputs'&&secrets.has(onlyTok.target));
+                const ctype=cs?.type||'string';
+                if(ctype==='secret'&&!singleSecret&&rv!==''){
+                  push(step.id,'err','Секретный вход «'+ck+'» кубика «'+targetScn+'» должен ссылаться на секретный вход {{inputs.<secret>}}.');
+                }else if(ctype!=='secret'&&singleSecret){
+                  push(step.id,'err','Секретный параметр нельзя передавать в обычный вход «'+ck+'» кубика «'+targetScn+'».');
+                }else if(ctype in {number:1,boolean:1,multiselect:1}){
+                  if(typeof rv==='string'){
+                    if(!hasTok){
+                      push(step.id,'err','Вход «'+ck+'» кубика «'+targetScn+'» ожидает тип '+ctype+', а не строку.');
+                    }else if(!onlyTok){
+                      push(step.id,'err','Вход «'+ck+'» ('+ctype+') требует одиночную ссылку {{...}}, а не составной шаблон.');
+                    }else if(onlyTok.root==='inputs'&&!onlyTok.field&&!onlyTok.filter&&pInputs[onlyTok.target]&&pInputs[onlyTok.target].type!==ctype){
+                      push(step.id,'err','Вход «'+ck+'» ('+ctype+') несовместим с параметром «'+onlyTok.target+'» ('+pInputs[onlyTok.target].type+').');
+                    }
+                  }else if((ctype==='number'&&typeof rv!=='number')||(ctype==='boolean'&&typeof rv!=='boolean')||(ctype==='multiselect'&&!Array.isArray(rv))){
+                    push(step.id,'err','Вход «'+ck+'» кубика «'+targetScn+'» ожидает тип '+ctype+'.');
+                  }
+                }else if(ctype==='select'&&Array.isArray(cs.options)&&cs.options.length&&typeof rv==='string'&&!hasTok&&rv!==''&&!cs.options.includes(rv)){
+                  push(step.id,'err','Значение «'+rv+'» для входа «'+ck+'» отсутствует среди допустимых вариантов ('+cs.options.join(', ')+').');
+                }
+              }
+            }
+            const countExpandedSteps=(curDef,depth)=>{
+              if(depth>5)return 0;
+              let cnt=0;
+              for(const cs of Array.isArray(curDef?.steps)?curDef.steps:[]){
+                cnt+=1;
+                if(cs?.type==='scenario'){
+                  const sr=findRec(String(cs.params?.scenario||'').trim(),cs.params?.scope||'');
+                  if(sr)cnt+=countExpandedSteps(sr.definition||sr,depth+1);
+                }
+              }
+              return cnt;
+            };
+            const detectCycle=(curDef,chain,depth)=>{
+              for(const cs of Array.isArray(curDef?.steps)?curDef.steps:[]){
+                if(cs?.type!=='scenario')continue;
+                if(depth>5)return 'Превышена максимальная глубина вложенности кубиков (5).';
+                const subId=String(cs.params?.scenario||'').trim();
+                const subScope=cs.params?.scope||'';
+                if(!subId)continue;
+                const subRec=findRec(subId,subScope);
+                const key=(subRec?(subRec.builtin?'builtin':(subRec.scope==='project'?('project:'+(subRec.project_id||'')):subRec.scope)):'auto')+':'+subId;
+                if(chain.includes(key)||(subId===def.id&&!subScope)){
+                  return 'Обнаружен цикл вложенности сценариев: '+[...chain,key].map(x=>x.split(':').slice(-1)[0]).join(' → ')+'.';
+                }
+                if(subRec){
+                  const subErr=detectCycle(subRec.definition||subRec,[...chain,key],depth+1);
+                  if(subErr)return subErr;
+                }
+              }
+              return '';
+            };
+            const rootKey=(rec.builtin?'builtin':(rec.scope==='project'?('project:'+(rec.project_id||'')):(rec.scope||'auto')))+':'+targetScn;
+            const cycErr=detectCycle(cDef,['root:'+def.id,rootKey],2);
+            if(cycErr)push(step.id,'err',cycErr);
+            else expandedStepTotal+=countExpandedSteps(cDef,1);
+          }
+        }
       }else if(!SCN_STEP_META[step.type]){
         push(step.id,'err','Неизвестный тип шага «'+step.type+'».');
       }
       if(!byStep[step.id])byStep[step.id]={severity:'ok',messages:[]};
+    }
+    if(expandedStepTotal>100){
+      push(null,'err','Развёрнутый граф сценария содержит '+expandedStepTotal+' шагов (максимум 100 с учётом вложенных кубиков).');
     }
     return {ok:!issues.some(i=>i.severity==='err'),issues,byStep};
   }
@@ -679,6 +838,18 @@
     if(!checks.length)return new Set(['no_dirty_git','findings_grounded','file_exists','evidence_git']);
     return new Set(checks.filter(c=>c&&c.project_bound&&c.kind).map(c=>c.kind));
   }
+  function filterScenarioLogByWindow(entries,windowKey,nowMs){
+    const items=Array.isArray(entries)?entries:[];
+    if(!windowKey||windowKey==='all')return items;
+    const hours=parseInt(String(windowKey),10);
+    if(!Number.isFinite(hours)||hours<=0)return items;
+    const refMs=Number.isFinite(nowMs)?nowMs:Date.now();
+    const cutoff=refMs-hours*3600000;
+    return items.filter(ev=>{
+      const ts=Date.parse(ev&&ev.at||'');
+      return Number.isFinite(ts)&&ts>=cutoff;
+    });
+  }
   // scenarios-pure: end.
 
   const scenariosState={
@@ -687,8 +858,9 @@
     editing:null,selectedStepId:'',viewMode:'graph',showJson:false,metaOpen:false,advOpen:false,
     camera:{x:20,y:20,k:1},cameraFitNeeded:true,lintResult:null,
     busy:false,saveError:'',outcome:'',commandText:'',
-    runFilter:'all',selectedRunId:'',runDetail:null,runDetailLoading:false,runDetailLoadingId:'',runDetailError:'',runDetailRequest:0,
-    logFilter:'all',
+    runFilter:'all',runsGroupMode:'tasks',showEmptyTasks:false,taskFilterId:'',forTaskId:'',forTaskProject:'',pinnedDeepLinkRunId:'',
+    selectedRunId:'',runDetail:null,runDetailLoading:false,runDetailLoadingId:'',runDetailError:'',runDetailRequest:0,
+    logFilter:'all',logWindow:'all',logLimit:25,
     reviewData:null,reviewLoading:false,reviewError:'',reviewRequest:0,
     reviewProject:'',reviewSeverity:'all',reviewStatus:'open',
     reviewSelected:new Set(),triageCart:[],triageBusy:new Set(),triageReloadPending:false,
@@ -712,6 +884,7 @@
     stop_enforced:'Хук Stop: продолжение шага',stop_limit_reached:'Хук Stop: достигнут лимит',
     baseline_set:'Назначен эталон (baseline)',baseline_cleared:'Снят эталон (baseline)',
     finding_feedback:'Триаж находок ревью',run_forked:'Ответвление запуска (fork)',
+    task_linked:'Привязан к задаче Бэклога',task_unlinked:'Отвязан от задачи Бэклога',
   };
   function scenariosNote(){
     if(scenariosState.loading&&!scenariosState.data)return 'Загружаем сценарии…';
@@ -722,6 +895,8 @@
   function scenarioProjectNames(){
     const map=new Map();
     for(const item of list(scenariosState.data?.projects))if(item&&typeof item.id==='string')map.set(item.id,item.name||item.id);
+    for(const item of list(scenariosState.reviewData?.projects))if(item&&typeof item.id==='string'&&!map.has(item.id))map.set(item.id,item.name||item.id);
+    if(scenariosState.reviewProject&&!map.has(scenariosState.reviewProject))map.set(scenariosState.reviewProject,scenariosState.reviewProject+' (удалён)');
     for(const node of state.nodes)if(groupFor(node)==='project'){const id=node.id.replace(/^project:/,'');if(!map.has(id))map.set(id,titleFor(node));}
     return [...map.entries()].sort((a,b)=>a[1].localeCompare(b[1],'ru'));
   }
@@ -763,7 +938,7 @@
         for(const item of list(data.builtin_templates))ids.add(item.id);
         ruleScnList.replaceChildren(...[...ids].sort().map(sid=>new Option(sid,sid)));
       }
-      const knownRun=list(data.runs).some(r=>(r.run_id||r.id)===scenariosState.selectedRunId)||list(data.waiting_queue).some(w=>w.run_id===scenariosState.selectedRunId);
+      const knownRun=list(data.runs).some(r=>(r.run_id||r.id)===scenariosState.selectedRunId)||list(data.waiting_queue).some(w=>w.run_id===scenariosState.selectedRunId)||scenariosState.pinnedDeepLinkRunId===scenariosState.selectedRunId;
       if(scenariosState.selectedRunId&&!knownRun){
         scenariosState.selectedRunId='';scenariosState.runDetail=null;
       }
@@ -896,9 +1071,11 @@
     if(!def.inputs||typeof def.inputs!=='object')def.inputs={};
     if(!Array.isArray(def.tags))def.tags=[];
     ensureDraftPositions(def);
+    const returnSubtab=options.returnSubtab||(scenariosState.subtab==='blocks'?'blocks':'definitions');
     scenariosState.editing={
       mode:record?'update':'add',
       fromCopy:Boolean(copyFrom),
+      returnSubtab,
       idTouched:Boolean(record||copyFrom),
       baselineIdTouched:Boolean(record||copyFrom),
       invalidFields:new Map(),
@@ -1008,7 +1185,9 @@
     dialog.showModal();stayBtn.focus();
   }
   function closeScenarioEditor(){
-    confirmLeaveScenarioEditor(null,'выйти к списку');
+    const backTab=scenariosState.editing?.returnSubtab||'definitions';
+    const backNoun=backTab==='blocks'?'выйти к кубикам':'выйти к списку';
+    confirmLeaveScenarioEditor(()=>{scenariosState.subtab=backTab;},backNoun);
   }
   function scenarioCommandHint(actionText){
     const wsOnly=state.mapStore.length===2&&state.mapStore[0]==='--workspace';
@@ -1032,8 +1211,8 @@
       body.append(migBox);
     }
     const chatBox=make('div','scn-chat-prompt');
-    const chatPhrase='Запусти сценарий «'+(def.title||item.id)+'» ('+item.id+')';
-    const chatPre=make('pre','',chatPhrase);
+    const baseChatPhrase='Запусти сценарий «'+(def.title||item.id)+'» ('+item.id+')';
+    const chatPre=make('pre','',baseChatPhrase);
     const copyChat=toolButton('Скопировать фразу для чата',async()=>{
       try{await navigator.clipboard.writeText(chatPre.textContent);copyChat.textContent='Скопировано';setTimeout(()=>copyChat.textContent='Скопировать фразу для чата',1600);}
       catch{copyChat.textContent='Выделите текст';}
@@ -1052,23 +1231,96 @@
     const values={};
     const optSecrets={};
     const PROJECT_CHECKS=scenarioProjectBoundChecks(scenariosState.data?.platform);
-    const needsProject=list(def.steps).some(s=>list(s?.checks).some(c=>c&&PROJECT_CHECKS.has(c.kind)));
+    const hasTransitiveProjectNeed=(curDef,depth=0,visited=new Set())=>{
+      if(!curDef||depth>5)return false;
+      for(const s of list(curDef.steps)){
+        if(list(s?.checks).some(c=>c&&PROJECT_CHECKS.has(c.kind)))return true;
+        if(s?.type==='scenario'){
+          if(s.params?.scope==='project')return true;
+          const sid=String(s.params?.scenario||'').trim();
+          const key=(s.params?.scope||'')+':'+sid;
+          if(sid&&!visited.has(key)&&typeof resolveScenarioTargetRecord==='function'){
+            visited.add(key);
+            const rec=resolveScenarioTargetRecord(sid,s.params?.scope||'',item.builtin?'global':item.scope,item.project_id||'');
+            if(rec&&hasTransitiveProjectNeed(rec.definition||rec,depth+1,visited))return true;
+          }
+        }
+      }
+      return false;
+    };
+    const needsProject=hasTransitiveProjectNeed(def);
     const projEntries=scenarioProjectNames();
     let selectedProject=(!item.builtin&&item.scope==='project')?(item.project_id||''):'';
+    let selectedTaskId=scenariosState.forTaskId||'';
+    let projSel=null;
+    let syncTaskOptions=()=>{};
+    const syncProjectFromTask=tid=>{
+      if(!(item.builtin||item.scope!=='project')||!tid||selectedProject)return;
+      const known=typeof resolveKnownTask==='function'?resolveKnownTask(tid):null;
+      const taskProj=known?.project||(Array.isArray(known?.project_ids)&&known.project_ids[0])||'';
+      if(taskProj&&projEntries.some(([pid])=>pid===taskProj)){
+        selectedProject=taskProj;
+        if(projSel)projSel.value=taskProj;
+      }
+    };
     if(item.builtin||item.scope!=='project'){
-      const preferred=scenariosState.subtab==='review'?scenariosState.reviewProject:(scenariosState.scope.startsWith('project:')?scenariosState.scope.slice(8):'');
+      const preferred=scenariosState.forTaskProject||(scenariosState.subtab==='review'?scenariosState.reviewProject:(scenariosState.scope.startsWith('project:')?scenariosState.scope.slice(8):''));
       if(preferred&&projEntries.some(([pid])=>pid===preferred))selectedProject=preferred;
-      const projSel=make('select');
+      projSel=make('select');
       projSel.add(new Option(needsProject?'— выберите проект (обязательно для проверок) —':'— без проекта (весь workspace) —',''));
       for(const [pid,pname] of projEntries)projSel.add(new Option(pname+' ('+pid+')',pid));
       projSel.value=selectedProject;
-      projSel.addEventListener('change',()=>{selectedProject=projSel.value;updateCmd();});
+      projSel.addEventListener('change',()=>{
+        selectedProject=projSel.value;
+        if(!selectedProject&&selectedTaskId){
+          const known=typeof resolveKnownTask==='function'?resolveKnownTask(selectedTaskId):null;
+          const taskProjs=Array.isArray(known?.project_ids)?known.project_ids:(known?.project?[known.project]:[]);
+          if(taskProjs.length)selectedTaskId='';
+        }
+        syncTaskOptions();
+        updateCmd();
+      });
       cliBody.append(ruleField(
         'Проект (--project)'+(needsProject?' *':''),
         projSel,
         needsProject?'Сценарий использует проверки репозитория (findings_grounded / no_dirty_git / file_exists / evidence_git) — укажите проект для запуска.':'Необязательно: привяжет запуск и память к выбранному проекту.'
       ));
     }
+    syncProjectFromTask(selectedTaskId);
+    const taskSel=make('select');
+    syncTaskOptions=()=>{
+      const allTasks=list(scenariosState.data?.tasks);
+      const avail=typeof scenarioFilterLinkableTasks==='function'?scenarioFilterLinkableTasks(allTasks,selectedProject,''):allTasks;
+      if(typeof taskSel.replaceChildren==='function')taskSel.replaceChildren();
+      else if(Array.isArray(taskSel.children))taskSel.children.length=0;
+      taskSel.add(new Option('— без привязки к задаче —',''));
+      for(const t of avail){
+        const stg=t.board_stage||t.work_state||t.tracker_state||'';
+        const stgText=stg&&typeof SCN_TASK_STAGE_LABEL==='object'?(SCN_TASK_STAGE_LABEL[stg]||stg):stg;
+        taskSel.add(new Option((t.title||t.id)+(stgText?' ['+stgText+']':'')+' ('+t.id+')',t.id));
+      }
+      const curOpts=Array.from(taskSel.options||taskSel.children||[]);
+      if(selectedTaskId&&!curOpts.some(o=>o.value===selectedTaskId)){
+        if(!selectedProject){
+          const known=typeof resolveKnownTask==='function'?resolveKnownTask(selectedTaskId):null;
+          if(known)taskSel.add(new Option((known.title||selectedTaskId)+' ('+selectedTaskId+')',selectedTaskId));
+          else selectedTaskId='';
+        }else selectedTaskId='';
+      }
+      taskSel.value=selectedTaskId;
+    };
+    syncTaskOptions();
+    taskSel.addEventListener('change',()=>{
+      selectedTaskId=taskSel.value;
+      syncProjectFromTask(selectedTaskId);
+      syncTaskOptions();
+      updateCmd();
+    });
+    body.append(ruleField(
+      'Привязать к задаче Бэклога (--task)',
+      taskSel,
+      'Прогон аккуратно появится внутри выбранной карточки задачи в Бэклоге и в группе «По задачам».'
+    ));
     if(needsProject){
       cliBody.append(make('p','tools-inline-note','Для проверок репозитория (findings_grounded / no_dirty_git / file_exists / evidence_git) при выполнении шагов передавайте --project-path /путь/к/репозиторию в командах scenario next --claim и scenario report.'));
     }
@@ -1139,7 +1391,9 @@
       const scopeArg=item.builtin?null:item.scope;
       const projArg=selectedProject||null;
       const repoArg=projArg?scenarioProjectRepoPath(projArg):'';
-      let cmd=scenarioRunCommand(item.id,scopeArg,projArg,values,state.mapStore,repoArg,def.inputs||null);
+      const chosenTask=selectedTaskId?(typeof resolveKnownTask==='function'?resolveKnownTask(selectedTaskId):null):null;
+      chatPre.textContent=baseChatPhrase+(selectedTaskId?(' для задачи «'+(chosenTask?.title||selectedTaskId)+'» (--task '+selectedTaskId+')'):'');
+      let cmd=scenarioRunCommand(item.id,scopeArg,projArg,values,state.mapStore,repoArg,def.inputs||null,selectedTaskId);
       for(const [n,s] of inputs)if(s.type==='secret'&&(s.required||optSecrets[n]))cmd+=' --secret-env '+scnShellQuote(n+'='+n.toUpperCase());
       showCmd(cmd);
     };
@@ -1269,13 +1523,17 @@
     return svg;
   }
   function renderScenarioCard(item){
-    const def=item.definition||{},steps=list(def.steps),card=make('article','scn-card');
+    const isBlock=typeof scenarioIsBlock==='function'&&scenarioIsBlock(item);
+    const def=item.definition||{},steps=list(def.steps),card=make('article','scn-card'+(item.builtin?' is-builtin':'')+(isBlock?' is-block':''));
     const openEdit=()=>item.builtin?openScenarioEditor({copyFrom:item}):openScenarioEditor({record:item});
     const preview=make('div','scn-card-preview');
     preview.title='Открыть пайплайн в визуальном конструкторе';
     preview.append(renderScenarioMiniSvg(def));
     const pBadges=make('div','scn-card-preview-badges');
     const scopeCls=item.builtin?'tpl':(item.scope==='project'?'project':'global');
+    if(typeof scenarioIsBlock==='function'&&scenarioIsBlock(item)){
+      pBadges.append(make('span','scn-pill-badge project','🧩 Кубик'));
+    }
     pBadges.append(
       make('span','scn-pill-badge '+scopeCls,item.builtin?'Готовый шаблон':scenarioScopeText(item)),
       make('span','scn-pill-badge count',plural(steps.length,['этап','этапа','этапов'])+(!item.builtin&&item.version?' · v'+item.version:''))
@@ -1301,9 +1559,12 @@
     card.append(body);
 
     const footer=make('div','scn-card-footer');
-    footer.append(toolButton(item.builtin?'Открыть и настроить':'Открыть конструктор',openEdit,'small scn-btn-primary'));
+    footer.append(toolButton(item.builtin?'Открыть и настроить':'Открыть конструктор',openEdit,'small primary'));
     footer.append(toolButton('Запустить в чате',()=>openScenarioRunModal(item),'small'));
     const extra=make('div','scn-card-footer-extra');
+    if(typeof openBlockExportDialog==='function'){
+      extra.append(toolButton('⬇ JSON',()=>openBlockExportDialog(item),'small'));
+    }
     if(!item.builtin){
       extra.append(toolButton('Копия',()=>openScenarioEditor({copyFrom:item}),'small'));
       extra.append(toolButton('Удалить',()=>openScenarioRemoval(item),'small danger'));
@@ -1421,6 +1682,10 @@
           card.append(make('div','tools-inline-note','Сравнит шаг «'+(p.step||'?')+'» с baseline'+(list(p.metrics).length?' ('+p.metrics.join(', ')+')':'')));
         }else if(step.type==='condition'){
           card.append(make('code','',p.expr||''));
+        }else if(step.type==='scenario'){
+          const tRec=typeof resolveScenarioTargetRecord==='function'?resolveScenarioTargetRecord(p.scenario,p.scope||'',ed.scope,ed.project_id):null;
+          const cnt=tRec?list(tRec.definition?.steps).length:0;
+          card.append(make('div','tools-inline-note','Вложенный кубик: '+(p.scenario||'?')+(cnt?(' ('+plural(cnt,['шаг','шага','шагов'])+')'):'')));
         }
         previewList.append(card);
       });
@@ -1527,25 +1792,30 @@
     const bar=make('div','scn-catalog-bar');
     bar.append(make('p','','Собирайте повторяемые пайплайны для агентов на визуальном холсте, клонируйте готовые шаблоны или попросите агента в чате создать сценарий через richi scenario apply.'));
     const barActs=make('div','rule-actions');
+    if(typeof openBlockImportDialog==='function')barActs.append(toolButton('⬆ Импорт JSON',()=>openBlockImportDialog(false),'small'));
     barActs.append(toolButton('✨ Собрать с агентом',openAgentAuthorDialog,'small'),keyed(toolButton('+ Новый сценарий',()=>openScenarioEditor(),'scn-btn-primary'),'scn-add'));
     bar.append(barActs);
     root.append(bar);
     if(scenariosState.scope!=='builtin'){
-      toolSection(root,'Ваши сценарии',stored.length);
+      const userZone=make('section','scn-catalog-zone');
+      toolSection(userZone,'Ваши сценарии',stored.length);
       if(!stored.length){
         const empty=make('div','tools-empty');
         empty.append(ruleMark('rule'),make('h3','',list(scenariosState.data?.scenarios).length?'Подходящих сценариев нет':'Своих сценариев пока нет'),make('p','',list(scenariosState.data?.scenarios).length?'Измените поиск или фильтр области.':'Создайте новый сценарий с нуля или откройте готовый шаблон «Глубокое ревью в 7 этапов» ниже.'));
         empty.append(toolButton('+ Создать сценарий',()=>openScenarioEditor(),'scn-btn-primary'));
-        root.append(empty);
+        userZone.append(empty);
       }else{
-        const grid=make('div','scn-cards-grid');stored.forEach(item=>grid.append(renderScenarioCard(item)));root.append(grid);
+        const grid=make('div','scn-cards-grid');stored.forEach(item=>grid.append(renderScenarioCard(item)));userZone.append(grid);
       }
+      root.append(userZone);
     }
     if(builtins.length||scenariosState.scope===''||scenariosState.scope==='builtin'){
-      toolSection(root,'Готовые шаблоны',builtins.length);
+      const tplZone=make('section','scn-catalog-zone is-templates');
+      toolSection(tplZone,'Готовые шаблоны',builtins.length);
       if(builtins.length){
-        const grid=make('div','scn-cards-grid');builtins.forEach(item=>grid.append(renderScenarioCard(item)));root.append(grid);
+        const grid=make('div','scn-cards-grid');builtins.forEach(item=>grid.append(renderScenarioCard(item)));tplZone.append(grid);
       }
+      root.append(tplZone);
     }
   }
   function pruneStepInvalidFields(ed,stepId){
@@ -1662,16 +1932,35 @@
       svgEl.setAttribute('width',String(maxX));svgEl.setAttribute('height',String(maxY));
     }
 
-    let wireMenuEl=null;
-    const closeWireMenu=()=>{if(wireMenuEl){wireMenuEl.remove();wireMenuEl=null;}};
+    if(typeof scenariosState._closeWireMenu==='function'){scenariosState._closeWireMenu();scenariosState._closeWireMenu=null;}
+    let wireMenuEl=null,wireDocDown=null,wireDocKey=null;
+    const closeWireMenu=()=>{
+      if(wireDocDown&&typeof document?.removeEventListener==='function'){document.removeEventListener('pointerdown',wireDocDown,true);wireDocDown=null;}
+      if(wireDocKey&&typeof document?.removeEventListener==='function'){document.removeEventListener('keydown',wireDocKey,true);wireDocKey=null;}
+      if(wireMenuEl){wireMenuEl.remove();wireMenuEl=null;}
+    };
+    scenariosState._closeWireMenu=closeWireMenu;
     const openWireCreateMenu=(fromId,clientX,clientY,worldPt)=>{
       closeWireMenu();
       const rect=viewport.getBoundingClientRect();
       const menu=make('div','scn-wire-menu');
-      const left=Math.max(10,Math.min(rect.width-264,clientX-rect.left));
-      const top=Math.max(10,Math.min(rect.height-320,clientY-rect.top));
+      menu.tabIndex=-1;
+      const vw=rect.width||viewport.clientWidth||760,vh=rect.height||viewport.clientHeight||580;
+      const maxH=Math.min(400,Math.max(180,vh-20)),menuW=280;
+      const left=Math.max(10,Math.min(vw-menuW-10,clientX-rect.left));
+      const top=Math.max(10,Math.min(vh-maxH-10,clientY-rect.top));
       menu.style.left=Math.round(left)+'px';menu.style.top=Math.round(top)+'px';
-      menu.append(make('div','scn-wire-menu-head','Создать и подключить шаг'));
+      menu.style.maxHeight=Math.round(maxH)+'px';
+      menu.addEventListener('wheel',e=>{if(e.ctrlKey){e.preventDefault();return;}e.stopPropagation();},{passive:false});
+      menu.addEventListener('pointerdown',e=>{e.stopPropagation();});
+      menu.addEventListener('dblclick',e=>{e.stopPropagation();});
+      menu.addEventListener('keydown',e=>{if(e.key==='Escape'){e.preventDefault();e.stopPropagation();closeWireMenu();}});
+      const headRow=make('div','scn-wire-menu-head');
+      headRow.append(make('span','','Создать и подключить шаг'));
+      const xBtn=make('button','scn-wire-menu-close','×');xBtn.type='button';xBtn.title='Закрыть (Esc)';xBtn.setAttribute('aria-label','Закрыть меню');
+      xBtn.addEventListener('click',e=>{e.stopPropagation();closeWireMenu();});
+      headRow.append(xBtn);
+      menu.append(headRow);
       const availIds=new Set(availableScenarioStepTypes().map(t=>t.id));
       const quickTypes=[
         ['instruction','Задание агенту','Свободная инструкция в чате'],
@@ -1684,6 +1973,7 @@
         ['memory.record','Записать в память','Сохраняет итог в базу знаний Richi'],
         ['compare','Сравнить с baseline','Сравнивает метрики с эталонным запуском'],
         ['condition','Условие / ветвление','Вычисляет флаг для проверок if'],
+        ['scenario','Кубик / под-сценарий','Запуск готовой заготовки или сценария'],
       ].filter(([type])=>availIds.has(type));
       for(const [type,label,desc] of quickTypes){
         const btn=make('button');btn.type='button';
@@ -1701,6 +1991,13 @@
         menu.append(btn);
       }
       viewport.append(menu);wireMenuEl=menu;
+      if(typeof document?.addEventListener==='function'){
+        wireDocDown=e=>{if(!wireMenuEl||!wireMenuEl.isConnected){closeWireMenu();return;}if(!e.target?.closest?.('.scn-wire-menu'))closeWireMenu();};
+        wireDocKey=e=>{if(!wireMenuEl||!wireMenuEl.isConnected){closeWireMenu();return;}if(e.key==='Escape'){e.preventDefault();e.stopPropagation();closeWireMenu();}};
+        document.addEventListener('pointerdown',wireDocDown,true);
+        document.addEventListener('keydown',wireDocKey,true);
+      }
+      requestAnimationFrame(()=>{try{menu.focus({preventScroll:true});}catch{}});
     };
 
     let wireState=null;
@@ -1715,7 +2012,7 @@
     const lintByStep=scenariosState.lintResult?.byStep||null;
     steps.forEach((step,idx)=>{
       const p=positions[step.id]||{x:SCN_PAD,y:SCN_PAD},role=scenarioStepRole(step.type);
-      const node=make('div','scn-node role-'+role+(scenariosState.selectedStepId===step.id?' selected':''));
+      const node=make('div','scn-node role-'+role+(step.type==='scenario'?' is-block-step':'')+(scenariosState.selectedStepId===step.id?' selected':''));
       node.dataset.stepId=step.id;node.style.left=p.x+'px';node.style.top=p.y+'px';
       const head=make('div','scn-node-head');
       const hLeft=make('div','scn-node-head-left');
@@ -1740,6 +2037,11 @@
       }
       if(step.type==='checklist'&&list(step.params?.items).length)badges.append(make('span','scn-node-badge','пунктов: '+step.params.items.length));
       if(step.type==='gate'&&list(step.params?.options).length)badges.append(make('span','scn-node-badge','вариантов: '+step.params.options.length));
+      if(step.type==='scenario'&&step.params?.scenario){
+        const tRec=typeof resolveScenarioTargetRecord==='function'?resolveScenarioTargetRecord(step.params.scenario,step.params.scope||'',ed.scope,ed.project_id):null;
+        const cnt=tRec?list(tRec.definition?.steps).length:0;
+        badges.append(make('span','scn-node-badge','🧩 '+cut(step.params.scenario,20)+(cnt?(' · '+cnt+' ш.'):'')));
+      }
       if(step.if)badges.append(make('span','scn-node-badge','условие'));
       if(step.matrix)badges.append(make('span','scn-node-badge','матрица'));
       if(badges.childElementCount)body.append(badges);
@@ -1854,6 +2156,7 @@
       fitCamera();
     });
     viewport.addEventListener('wheel',event=>{
+      if(!event.ctrlKey&&event.target?.closest?.('.scn-wire-menu,.scn-canvas-hud,.scn-mention-menu'))return;
       event.preventDefault();closeWireMenu();
       const rect=viewport.getBoundingClientRect();
       const mx=event.clientX-rect.left,my=event.clientY-rect.top;
@@ -1868,6 +2171,7 @@
     // Floating Zoom / Pan / Fit HUD (Figma / Linear pattern)
     const hud=make('div','scn-canvas-hud');
     const zoomStep=mult=>{
+      closeWireMenu();
       const vw=viewport.clientWidth||760,vh=viewport.clientHeight||560,prevK=cam.k;
       cam.k=Math.min(1.8,Math.max(0.35,prevK*mult));
       cam.x=vw/2-(vw/2-cam.x)*(cam.k/prevK);
@@ -1876,9 +2180,9 @@
     };
     const btnOut=toolButton('−',()=>zoomStep(0.85));btnOut.title='Уменьшить';
     const btnReset=make('button');btnReset.type='button';btnReset.title='Сбросить масштаб 100%';btnReset.append(zoomReadout);
-    btnReset.addEventListener('click',()=>{cam.k=1;applyCamera();});
+    btnReset.addEventListener('click',()=>{closeWireMenu();cam.k=1;applyCamera();});
     const btnIn=toolButton('+',()=>zoomStep(1.18));btnIn.title='Увеличить';
-    const btnFit=toolButton('Вписать',fitCamera);btnFit.title='Вписать весь пайплайн в экран';
+    const btnFit=toolButton('Вписать',()=>{closeWireMenu();fitCamera();});btnFit.title='Вписать весь пайплайн в экран';
     hud.append(btnOut,btnReset,btnIn,btnFit);
 
     viewport.append(layer,hud);
@@ -1992,6 +2296,11 @@
     condition:{
       who:'Выполняет Richi автоматически (развилка)',
       what:'Проверяет правило «да / нет» (например, какой вариант ответа выбрал человек на предыдущем вопросе) и решает, идти ли по ветке дальше.',
+      examples:[],
+    },
+    scenario:{
+      who:'Композитный кубик Richi (разворачивается в шаги)',
+      what:'Запускает сохранённую заготовку или другой сценарий как единый узел. При запуске внутренние шаги кубика выполняются по очереди внутри этого же run, а сводный итог доступен в {{steps.<id>.*}}.',
       examples:[],
     },
   };
@@ -2812,6 +3121,8 @@
       box.append(ruleField('Явный baseline run_id (необязательно)',baseInp));
     }else if(step.type==='condition'){
       box.append(renderConditionHelper(def,steps,step,p.expr||'',val=>{p.expr=val;markScenarioDirty(ed);},()=>pushScenarioUndo(ed)));
+    }else if(step.type==='scenario'&&typeof renderScenarioBlockInspector==='function'){
+      renderScenarioBlockInspector(ed,step,{box,def,createRichPromptEditor,bindTextUndo,setActivePrompt:r=>{activePrompt=r;}});
     }else if(!SCN_STEP_META[step.type]){
       toolWarning(box,'Неизвестный тип шага «'+step.type+'». Исходные параметры сохранены без изменений; выберите поддерживаемый тип или отредактируйте JSON.');
     }
@@ -2986,6 +3297,9 @@
 
     // Step footer actions
     const foot=make('div','rule-actions');
+    if(typeof openSaveAsBlockDialog==='function'){
+      foot.append(toolButton('📦 В кубики',()=>openSaveAsBlockDialog(ed,[step.id]),'small'));
+    }
     foot.append(toolButton('Дублировать шаг',()=>{
       pushScenarioUndo(ed);
       const copy=scenarioClone(step);
@@ -3060,7 +3374,7 @@
     const wrap=make('div','scn-editor');
     const head=make('div','scn-editor-bar');
     const left=make('div','scn-editor-bar-left');
-    left.append(toolButton('← Все сценарии',closeScenarioEditor,'scn-back-btn'));
+    left.append(toolButton(ed.returnSubtab==='blocks'?'← Все кубики':'← Все сценарии',closeScenarioEditor,'scn-back-btn'));
     left.append(make('span','scn-editor-title',def.title||def.id||'Новый сценарий'));
     const statusPill=make('span','scn-status-pill '+(ed.dirty?'dirty':'clean'),ed.dirty?'● Не сохранено':(ed.mode==='update'?'✓ Сохранён'+(ed.original?.version?' · v'+ed.original.version:''):'Новый черновик'));
     left.append(statusPill);
@@ -3070,7 +3384,8 @@
     right.append(undoBtn);
     right.append(toolButton('✓ Проверить',()=>{
       const skillNames=rulesState.skills?list(rulesState.skills.skills).map(s=>s.name):null;
-      scenariosState.lintResult=scenarioLintDraft(def,skillNames);
+      const allDefs=[...list(scenariosState.data?.scenarios),...list(scenariosState.data?.builtin_templates)];
+      scenariosState.lintResult=scenarioLintDraft(def,skillNames,allDefs,{scope:ed.scope,projectId:ed.project_id});
       announce(scenariosState.lintResult.ok?'Проверка пайплайна: ошибок не найдено':'Проверка пайплайна: найдены замечания ('+scenariosState.lintResult.issues.length+')');
       renderScenarios();
     },'small'));
@@ -3302,7 +3617,10 @@
       if(!def.layout)def.layout={};
       def.layout.positions=scenarioAutoLayout(def.steps);scenariosState.cameraFitNeeded=true;markScenarioDirty(ed);renderScenarios();
     },'small');
-    sRight.append(addStepSel,addStepBtn,layoutBtn);
+    sRight.append(addStepSel,addStepBtn);
+    if(typeof openInsertBlockDialog==='function')sRight.append(toolButton('🧩 Кубик',()=>openInsertBlockDialog(ed),'small'));
+    if(typeof openSaveAsBlockDialog==='function')sRight.append(toolButton('📦 В кубики',()=>openSaveAsBlockDialog(ed),'small'));
+    sRight.append(layoutBtn);
     stageHead.append(sLeft,sRight);stage.append(stageHead);
     if(scenariosState.viewMode==='graph')stage.append(renderScenarioCanvas(ed));
     else stage.append(renderScenarioListView(ed));
@@ -3343,11 +3661,16 @@
         const cp=toolButton('Скопировать ответ («'+defaultAns+'»)',async()=>{
           try{await navigator.clipboard.writeText(phrase);cp.textContent='Скопировано ✓';setTimeout(()=>cp.textContent='Скопировать ответ («'+defaultAns+'»)',1400);}catch{}
         },'small scn-btn-primary');
-        const openRun=toolButton('Открыть запуск',()=>{
-          scenariosState.runFilter='all';
-          if(scenariosState.scope){scenariosState.scope='';const pf=$('project-filter');if(pf&&state.mode==='scenarios')pf.value='';}
-          if(scenariosState.query){scenariosState.query='';const sr=$('search');if(sr&&state.mode==='scenarios')sr.value='';}
+        const openRun=toolButton('Открыть запуск ⤢',e=>{
           loadScenarioRun(wq.run_id);
+          if(typeof openScenarioRunWindow==='function'){
+            openScenarioRunWindow(wq.run_id,{
+              openerEl:e.currentTarget,
+              highlightStepId:wq.step_id||wq.step_key||'',
+              preloadedDetail:scenariosState.runDetail?.run?.run_id===wq.run_id?scenariosState.runDetail:null,
+              onMutate:()=>loadScenarios(),
+            });
+          }
         },'small');
         acts.append(cp,openRun);
         item.append(acts);
@@ -3374,315 +3697,108 @@
     const runDisplayStatus=run=>isBlockedOnlyRun(run)?'blocked':run.status;
     const runDisplayLabel=run=>isBlockedOnlyRun(run)?'Заблокирован (ошибка)':(SCN_STATUS_LABEL[run.status]||run.status);
     const filters=[['all','Все'],['active','Активные'],['waiting','Ждут ответа'],['done','Завершённые'],['failed','Ошибка / блок / отменены']];
-    const bar=make('div','scn-subtabs');
+    const barWrap=make('div','scn-runs-toolbar');
+    const bar=make('div','scn-filter-pills');
     for(const [key,label] of filters){
-      const btn=toolButton(label,()=>{scenariosState.runFilter=key;renderScenarios();},'scn-subtab');
+      const btn=toolButton(label,()=>{scenariosState.runFilter=key;renderScenarios();},'scn-filter-pill');
       btn.setAttribute('aria-pressed',String(scenariosState.runFilter===key));bar.append(btn);
     }
-    root.append(bar);
+    const viewSwitch=make('div','scn-view-switch');
+    const seg=make('div','scn-seg-switch');
+    for(const [vKey,vLabel] of [['tasks','🗂 По задачам'],['list','🕒 Все запуски']]){
+      const vb=toolButton(vLabel,()=>{scenariosState.runsGroupMode=vKey;renderScenarios();},'scn-seg-btn');
+      vb.setAttribute('aria-pressed',String((scenariosState.runsGroupMode||'tasks')===vKey));
+      seg.append(vb);
+    }
+    viewSwitch.append(seg);
+    if((scenariosState.runsGroupMode||'tasks')==='tasks'){
+      const emptyToggle=make('label','scn-needs-item scn-empty-tasks-toggle'),cb=make('input');
+      cb.type='checkbox';cb.checked=Boolean(scenariosState.showEmptyTasks);
+      cb.addEventListener('change',()=>{scenariosState.showEmptyTasks=cb.checked;renderScenarios();});
+      emptyToggle.append(cb,document.createTextNode('Пустые задачи'));
+      viewSwitch.append(emptyToggle);
+    }
+    barWrap.append(bar,viewSwitch);
+    root.append(barWrap);
     const q=normalized(scenariosState.query);
     const filtered=allRuns.filter(run=>{
       if(scenariosState.scope==='global'&&run.scope!=='global')return false;
       if(scenariosState.scope==='builtin'&&run.scope!=='builtin')return false;
-      if(scenariosState.scope.startsWith('project:')&&run.project_id!==scenariosState.scope.slice(8))return false;
+      if(scenariosState.scope.startsWith('project:')&&run.project_id!==scenariosState.scope.slice(8)&&!(scenariosState.taskFilterId&&run.user_task_id===scenariosState.taskFilterId&&!run.project_id))return false;
       if(scenariosState.runFilter==='active'&&!['running','waiting','paused'].includes(run.status))return false;
       if(scenariosState.runFilter==='waiting'&&(!['running','waiting'].includes(run.status)||!(run.step_counts?.waiting_human||0)))return false;
       if(scenariosState.runFilter==='done'&&run.status!=='done')return false;
       if(scenariosState.runFilter==='failed'&&!['failed','cancelled'].includes(run.status)&&!isBlockedOnlyRun(run))return false;
       if(!q)return true;
       const rid=run.run_id||run.id;
-      return [rid,run.scenario_id,run.status,run.project_id,run.created_by_agent,run.task_entry_id].map(normalized).join(' ').includes(q);
+      return [rid,run.scenario_id,run.status,run.project_id,run.created_by_agent,run.task_entry_id,run.user_task_id,run.user_task_title].map(normalized).join(' ').includes(q);
     });
-    if(!filtered.length){
+    const allowEmptyTaskView=(scenariosState.runsGroupMode||'tasks')==='tasks'&&(scenariosState.showEmptyTasks||scenariosState.taskFilterId)&&list(scenariosState.data?.tasks).length>0;
+    if(!filtered.length&&!allowEmptyTaskView&&!scenariosState.pinnedDeepLinkRunId){
       const empty=make('div','tools-empty');
-      empty.append(ruleMark('rule'),make('h3','',allRuns.length?'Подходящих запусков нет':'Запущенных сценариев пока нет'),make('p','',allRuns.length?'Измените фильтр статуса или поиск.':'Запустите сценарий из чата агента командой richi scenario run <id> — он появится здесь и как задача «Запущенные сценарии» на карте.'));
+      empty.append(ruleMark('rule'),make('h3','',allRuns.length?'Подходящих запусков нет':'Запущенных сценариев пока нет'),make('p','',allRuns.length?'Измените фильтр статуса или поиск.':'Запустите сценарий из чата агента или привяжите его к задаче Бэклога (--task <task_id>).'));
       root.append(empty);return;
     }
-    const inWaiting=waitingQueue.some(w=>w.run_id===scenariosState.selectedRunId);
-    if(!filtered.some(r=>(r.run_id||r.id)===scenariosState.selectedRunId)&&!(inWaiting&&(scenariosState.runDetailLoading||scenariosState.runDetailError||scenariosState.runDetail?.run?.run_id===scenariosState.selectedRunId))){
-      scenariosState.selectedRunId=filtered[0].run_id||filtered[0].id;
+    const inWaiting=waitingQueue.some(w=>w.run_id===scenariosState.selectedRunId)||scenariosState.pinnedDeepLinkRunId===scenariosState.selectedRunId;
+    if(filtered.length&&!filtered.some(r=>(r.run_id||r.id)===scenariosState.selectedRunId)&&!(inWaiting&&(scenariosState.runDetailLoading||scenariosState.runDetailError||scenariosState.runDetail?.run?.run_id===scenariosState.selectedRunId))){
+      let defaultRun=filtered[0];
+      if((scenariosState.runsGroupMode||'tasks')==='tasks'&&typeof scenarioGroupRunsByTask==='function'){
+        const grpPick=scenarioGroupRunsByTask(filtered,list(scenariosState.data?.tasks),{taskFilterId:scenariosState.taskFilterId||''});
+        defaultRun=grpPick.taskGroups.find(g=>g.runs.length)?.runs[0]||grpPick.unlinkedRuns[0]||grpPick.evalRuns[0]||filtered[0];
+      }
+      scenariosState.selectedRunId=defaultRun.run_id||defaultRun.id;
       const targetId=scenariosState.selectedRunId;
       if(scenariosState.runDetail?.run?.run_id!==targetId&&scenariosState.runDetailLoadingId!==targetId){
         queueMicrotask(()=>{if(scenariosState.selectedRunId===targetId&&scenariosState.runDetail?.run?.run_id!==targetId&&scenariosState.runDetailLoadingId!==targetId)loadScenarioRun(targetId);});
       }
     }
-    const layout=make('div','scn-runs-layout'),col=make('div','scn-runs-list');
-    for(const run of filtered){
-      const rid=run.run_id||run.id;
-      const btn=toolButton('',()=>{loadScenarioRun(rid);},'scn-run-card');
-      btn.setAttribute('aria-pressed',String(rid===scenariosState.selectedRunId));
-      const top=make('div','scn-run-top');
-      const runTitleWrap=make('span');
-      runTitleWrap.append(make('strong','',run.scenario_id+' · v'+run.scenario_version+(run.is_baseline?' ★':'')));
-      if(run.run_kind&&run.run_kind!=='prod')runTitleWrap.append(document.createTextNode(' '),make('span','scn-pill-badge '+(run.run_kind==='eval'?'tpl':'count'),run.run_kind));
-      top.append(runTitleWrap,make('span','scn-status st-'+runDisplayStatus(run),runDisplayLabel(run)));
-      const counts=run.step_counts||{},total=counts.total||0,done=(counts.done||0)+(counts.skipped||0);
-      const prog=make('div','scn-progress'),fill=make('i');fill.style.width=(total?Math.round(done*100/total):0)+'%';prog.append(fill);
-      const meta=make('div','rule-meta');
-      meta.append(make('code','',rid),make('span','',done+'/'+total+' шагов'));
-      if(counts.blocked)meta.append(make('span','','блок: '+counts.blocked));
-      if(counts.failed)meta.append(make('span','','ошибок: '+counts.failed));
-      if(run.updated_at)meta.append(make('span','',dateText(run.updated_at)));
-      btn.append(top,prog,meta);col.append(btn);
+    const col=make('div','scn-runs-stage scn-runs-list');
+    if((scenariosState.runsGroupMode||'tasks')==='tasks'&&typeof renderRunsGroupedByTaskColumn==='function'){
+      renderRunsGroupedByTaskColumn(col,filtered);
+    }else{
+      const allIds=filtered.map(x=>x.run_id||x.id).filter(Boolean);
+      for(const run of filtered){
+        if(typeof renderScenarioRunCardCompact==='function'){
+          col.append(renderScenarioRunCardCompact(run,{showTaskBadge:true,siblingIds:allIds}));
+        }else{
+          const rid=run.run_id||run.id;
+          const btn=toolButton('',e=>{
+            if(typeof window.openScenarioRunWindow==='function'){
+              window.openScenarioRunWindow(rid,{openerEl:e.currentTarget,siblingIds:allIds,onMutate:()=>loadScenarios()});
+            }else{
+              loadScenarioRun(rid);
+            }
+          },'scn-run-card');
+          btn.setAttribute('aria-pressed',String(rid===scenariosState.selectedRunId));
+          btn.append(make('strong','',run.scenario_id+' · '+rid));
+          col.append(btn);
+        }
+      }
     }
     if(scenariosState.data?.runs_more){
       col.append(make('div','tools-inline-note','Показаны последние '+allRuns.length+' из '+(scenariosState.data.runs_total||allRuns.length)+' запусков. До 200 последних запусков доступно через richi scenario runs --limit 200 (используйте фильтры --active, --scenario, --project).'));
     }
-    const detail=make('div','scn-run-detail');
-    if(scenariosState.runDetailLoading&&scenariosState.runDetail?.run?.run_id!==scenariosState.selectedRunId){
-      detail.append(make('p','tools-inline-note','Загружаем шаги и журнал запуска…'));
-    }else if(scenariosState.runDetailError){
-      detail.append(make('div','rule-error',scenariosState.runDetailError),toolButton('Повторить',()=>loadScenarioRun(scenariosState.selectedRunId),'small'));
-    }else if(scenariosState.runDetail?.run?.run_id===scenariosState.selectedRunId){
-      const r=scenariosState.runDetail.run;
-      const waitingSteps=list(r.steps).filter(s=>s.status==='waiting_human');
-      const blockedSteps=list(r.steps).filter(s=>s.status==='blocked');
-      const detailBlockedOnly=r.status==='waiting'&&blockedSteps.length>0&&!waitingSteps.length;
-      const head=make('div','scn-run-top');
-      const titles=make('div');
-      titles.append(make('div','tools-eyebrow','Запуск сценария · '+r.scenario_id+' v'+r.scenario_version),make('h3','',r.scenario_title||r.scenario_id));
-      head.append(titles,make('span','scn-status st-'+(detailBlockedOnly?'blocked':r.status),detailBlockedOnly?'Заблокирован (ошибка)':(SCN_STATUS_LABEL[r.status]||r.status)));
-      detail.append(head);
-
-      const meta=make('div','rule-meta');
-      const scopeLabel=r.scope==='builtin'?('Встроенный шаблон'+(r.project_id?' · проект: '+r.project_id:'')):(r.scope==='project'?'Проект: '+r.project_id:'Глобальный');
-      meta.append(make('code','',r.run_id),make('span','','rev '+r.revision),make('span','',scopeLabel));
-      if(r.run_kind&&r.run_kind!=='prod')meta.append(make('span','scn-pill-badge '+(r.run_kind==='eval'?'tpl':'count'),r.run_kind));
-      if(r.is_baseline)meta.append(make('span','scn-node-badge','★ Эталон (baseline)'));
-      if(r.created_by_agent)meta.append(make('span','','Агент: '+r.created_by_agent));
-      if(r.updated_at)meta.append(make('span','','Снимок от '+dateText(r.updated_at)));
-      detail.append(meta);
-
-      const actRow=make('div','rule-actions');
-      const jumpNote=make('div','tools-inline-note');jumpNote.hidden=true;
-      if(r.task_entry_id){
-        const nodeId='entry:'+r.task_entry_id;
-        const jumpBtn=toolButton('Открыть задачу на карте',async()=>{
-          if(state.nodeMap.has(nodeId)){focusNode(nodeId);return;}
-          let changed=false;
-          if(!$('hypotheses').checked){$('hypotheses').checked=true;changed=true;}
-          if(r.status==='cancelled'&&!$('superseded').checked){$('superseded').checked=true;changed=true;}
-          if(changed){await loadGraph();}
-          if(state.nodeMap.has(nodeId)){focusNode(nodeId);}
-          else{scenariosState.outcome='Задача «'+r.task_entry_id+'» не найдена в текущем снимке карты.';renderScenarios();}
-        },'small primary');
-        actRow.append(jumpBtn);
-      }
-      actRow.append(toolButton('↻ Обновить снимок',()=>loadScenarioRun(r.run_id),'small'));
-      detail.append(actRow,jumpNote);
-
-      const inputPairs=r.inputs&&typeof r.inputs==='object'?Object.entries(r.inputs):[];
-      if(inputPairs.length){
-        const inpBox=make('div','rule-meta');
-        inpBox.append(make('strong','','Параметры:'));
-        for(const [k,v] of inputPairs)inpBox.append(make('code','',k+'='+(typeof v==='object'?JSON.stringify(v):String(v))));
-        detail.append(inpBox);
-      }
-
-      // Waiting gates (strictly read-only in UI: answered in chat via phrase or in terminal via CLI)
-      for(const ws of waitingSteps){
-        const gateBox=make('div','tools-warning');
-        gateBox.append(make('strong','','Ожидает ответа человека: '+(ws.title||ws.key)+' ('+ws.key+')'));
-        if(ws.gate?.question)gateBox.append(make('p','',ws.gate.question));
-        if(list(ws.checklist?.items).length)gateBox.append(make('div','tools-inline-note','Чек-лист: '+ws.checklist.items.map(it=>typeof it==='string'?it:(it?.text||'')).filter(Boolean).join(' · ')));
-        const opts=list(ws.gate?.options);
-        let chosenVal=opts[0]||(ws.type==='checklist'?'done':'ok'),commentVal='';
-        if(opts.length){
-          const optRow=make('div','scn-chips');
-          opts.forEach(opt=>{
-            const b=toolButton(opt,()=>{chosenVal=opt;optRow.querySelectorAll('button').forEach(x=>x.classList.toggle('primary',x===b));syncAnswerBoxes();},'small'+(opt===chosenVal?' primary':''));
-            optRow.append(b);
-          });
-          gateBox.append(optRow);
-        }
-        const chatPre=make('pre','');
-        const copyPhrase=toolButton('Скопировать фразу для чата',async()=>{
-          try{await navigator.clipboard.writeText(chatPre.textContent);copyPhrase.textContent='Скопировано ✓';setTimeout(()=>copyPhrase.textContent='Скопировать фразу для чата',1500);}
-          catch{copyPhrase.textContent='Выделите текст';}
-        },'small scn-btn-primary');
-        const chatWrap=make('div','scn-chat-prompt');
-        chatWrap.append(make('div','field-label','Ответьте агенту в чате:'),chatPre,copyPhrase);
-        gateBox.append(chatWrap);
-        const cliFold=make('details','tools-fold');cliFold.append(make('summary','','Команда для терминала (CLI)'));
-        const cliInner=make('div');cliInner.style.marginTop='8px';
-        const showAnswerCmd=ruleCommandBox(cliInner,scenarioCommandHint('Команда записывает ответ на шаг'));
-        cliFold.append(cliInner);gateBox.append(cliFold);
-        const syncAnswerBoxes=()=>{
-          chatPre.textContent='Ответь на шаг '+ws.key+' запуска '+r.run_id+': '+chosenVal+(commentVal?' ('+commentVal+')':'');
-          showAnswerCmd(scenarioAnswerCommand(r.run_id,ws.key,chosenVal,commentVal,state.mapStore));
-        };
-        syncAnswerBoxes();
-        detail.append(gateBox);
-      }
-
-      // Live 2D Execution Graph Overlay (status-colored nodes + click-to-scroll to step detail)
-      const renderRunBlueprintGraph=(runObj,container)=>{
-        const defSteps=list(runObj.definition_steps).length
-          ?list(runObj.definition_steps)
-          :[...new Map(list(runObj.steps).map(s=>[s.id,{id:s.id,title:s.title||s.id,type:s.type,needs:[]}])).values()];
-        if(!defSteps.length)return null;
-        const autoPos=scenarioAutoLayout(defSteps),savedPos=runObj.layout?.positions||{};
-        const pos={};
-        for(const ds of defSteps){
-          const sp=savedPos[ds.id];
-          pos[ds.id]=sp&&Number.isFinite(Number(sp.x))&&Number.isFinite(Number(sp.y))
-            ?{x:Math.round(Number(sp.x)),y:Math.round(Number(sp.y))}
-            :(autoPos[ds.id]||{x:SCN_PAD,y:SCN_PAD});
-        }
-        const byStepId=new Map();
-        for(const rs of list(runObj.steps)){
-          if(!byStepId.has(rs.id))byStepId.set(rs.id,[]);
-          byStepId.get(rs.id).push(rs);
-        }
-        const rank={failed:6,blocked:5,waiting_human:4,claimed:3,running:3,ready:2,done:1,skipped:0,pending:-1};
-        const aggStatus=rows=>{
-          if(!rows.length)return 'pending';
-          return rows.reduce((best,cur)=>(rank[cur.status]??-1)>(rank[best]??-1)?cur.status:best,rows[0].status);
-        };
-        const graphBox=make('div','scn-run-graph');
-        let maxX=520,maxY=260;
-        for(const ds of defSteps){
-          const p=pos[ds.id];
-          if(p.x+240>maxX)maxX=p.x+240;
-          if(p.y+110>maxY)maxY=p.y+110;
-        }
-        const surface=make('div');surface.style.position='relative';surface.style.width=maxX+'px';surface.style.height=maxY+'px';
-        const svgEl=makeSvg('svg',{class:'scn-edges-svg',width:String(maxX),height:String(maxY)});
-        svgEl.style.color='var(--edge)';
-        const defsEl=makeSvg('defs'),mk=makeSvg('marker',{id:'scn-run-arrow',viewBox:'0 0 10 10',refX:'9',refY:'5',markerWidth:'6',markerHeight:'6',orient:'auto'});
-        mk.append(makeSvg('path',{d:'M 0 1.5 L 9 5 L 0 8.5 z',fill:'currentColor'}));
-        defsEl.append(mk);svgEl.append(defsEl);
-        for(const ds of defSteps){
-          const b=pos[ds.id];
-          for(const dep of list(ds.needs)){
-            const a=pos[dep];if(!a)continue;
-            const d=scenarioEdgePath(a.x+210,a.y+36,b.x,b.y+36);
-            svgEl.append(makeSvg('path',{class:'scn-edge-path',d,'marker-end':'url(#scn-run-arrow)'}));
-          }
-        }
-        surface.append(svgEl);
-        defSteps.forEach((ds,idx)=>{
-          const p=pos[ds.id],rows=byStepId.get(ds.id)||[],st=aggStatus(rows);
-          const node=make('div','scn-run-node st-'+st);
-          node.style.left=p.x+'px';node.style.top=p.y+'px';
-          const top=make('div','scn-run-top');
-          const numWrap=make('span','scn-node-head-left');
-          numWrap.append(make('span','scn-node-num','#'+(idx+1)));
-          const stText=rows.length>1?rows.filter(x=>x.status==='done'||x.status==='skipped').length+'/'+rows.length:(SCN_STATUS_LABEL[st]||st);
-          top.append(numWrap,make('span','scn-status st-'+st,stText));
-          node.append(top,make('div','scn-node-title',cut(prettyStepLabel(ds),34)));
-          node.addEventListener('click',()=>{
-            const target=[...container.querySelectorAll('.scn-step-row[data-step-id]')].find(el=>el.dataset.stepId===ds.id);
-            if(target){target.scrollIntoView({behavior:'smooth',block:'nearest'});target.style.outline='2px solid var(--accent)';setTimeout(()=>{target.style.outline='';},1200);}
-          });
-          surface.append(node);
-        });
-        graphBox.append(surface);
-        return graphBox;
-      };
-      const renderRunTimeline=runObj=>{
-        const stepsList=list(runObj.steps);
-        const times=[];
-        for(const s of stepsList){
-          const a=s.started_at?Date.parse(s.started_at):NaN;
-          const b=s.finished_at?Date.parse(s.finished_at):(s.status==='claimed'||s.status==='waiting_human'?Date.now():NaN);
-          if(Number.isFinite(a))times.push(a);
-          if(Number.isFinite(b))times.push(b);
-        }
-        const minT=times.length?Math.min(...times):0;
-        const maxT=times.length?Math.max(...times):0;
-        const span=Math.max(1000,maxT-minT);
-        const fmtDur=ms=>{
-          if(!Number.isFinite(ms)||ms<0)return '—';
-          if(ms<1000)return Math.round(ms)+' мс';
-          const sec=Math.round(ms/1000);
-          return sec<60?(sec+' с'):(Math.floor(sec/60)+' м '+(sec%60)+' с');
-        };
-        const box=make('div','scn-timeline');
-        for(const s of stepsList){
-          const row=make('div','scn-tl-row');
-          const lbl=make('div','scn-tl-label');
-          lbl.append(make('span','',cut(s.title||s.key,28)),make('code','',s.key));
-          const track=make('div','scn-tl-track');
-          const a=s.started_at?Date.parse(s.started_at):NaN;
-          const b=s.finished_at?Date.parse(s.finished_at):(Number.isFinite(a)&&['claimed','waiting_human'].includes(s.status)?Date.now():a);
-          let durTxt='—';
-          if(Number.isFinite(a)&&Number.isFinite(b)&&times.length){
-            const leftPct=Math.max(0,Math.min(96,((a-minT)/span)*100));
-            const widthPct=Math.max(3,Math.min(100-leftPct,((Math.max(b-a,200))/span)*100));
-            const bar=make('div','scn-tl-bar st-'+s.status);
-            bar.style.left=leftPct+'%';bar.style.width=widthPct+'%';
-            track.append(bar);
-            durTxt=fmtDur(b-a);
-          }
-          row.append(lbl,track,make('span','scn-tl-dur',durTxt));
-          box.append(row);
-        }
-        return box;
-      };
-      const runGraph=renderRunBlueprintGraph(r,detail);
-      if(runGraph||list(r.steps).length){
-        const visMode=scenariosState.runVisualMode||'graph';
-        const visHead=make('div','scn-run-top');
-        visHead.append(make('strong','',visMode==='timeline'?'Таймлайн выполнения':'Карта выполнения'));
-        const toggle=make('div','scn-subtabs');toggle.style.margin='0';
-        for(const [k,lbl] of [['graph','Граф'],['timeline','Таймлайн (водопад)']]){
-          const b=toolButton(lbl,()=>{scenariosState.runVisualMode=k;renderScenarios();},'scn-subtab');
-          b.setAttribute('aria-pressed',String(visMode===k));toggle.append(b);
-        }
-        visHead.append(toggle);
-        detail.append(visHead);
-        detail.append(visMode==='timeline'?renderRunTimeline(r):(runGraph||renderRunTimeline(r)));
-      }
-
-      toolSection(detail,'Шаги выполнения',list(r.steps).length);
-      for(const step of list(r.steps)){
-        const row=make('div','scn-step-row st-'+step.status);
-        row.dataset.stepId=step.id;
-        const sTop=make('div','scn-run-top');
-        const matrixTag=step.matrix&&typeof step.matrix==='object'&&Object.keys(step.matrix).length
-          ?' ['+Object.entries(step.matrix).map(([k,v])=>k+'='+String(v)).join(', ')+']':'';
-        sTop.append(make('strong','',(step.title||step.id)+matrixTag+' '),make('span','scn-status st-'+step.status,SCN_STATUS_LABEL[step.status]||step.status));
-        const sMeta=make('div','rule-meta');
-        sMeta.append(make('code','',step.key),make('span','',SCN_STEP_META[step.type]?.label||step.type),make('span','',SCN_ROLE_LABEL[step.executor?.role]||step.executor?.role||''));
-        if(step.attempts)sMeta.append(make('span','','попыток: '+step.attempts));
-        if(step.rejections)sMeta.append(make('span','','отклонений отчёта: '+step.rejections));
-        if(step.claimed_by_chat)sMeta.append(make('span','','чат: '+cut(step.claimed_by_chat,36)));
-        row.append(sTop,sMeta);
-        if(step.summary)row.append(make('div','',step.summary));
-        if(list(step.artifacts).length){
-          const artRow=make('div','rule-meta');
-          artRow.append(make('span','tools-inline-note','Артефакты:'));
-          for(const art of list(step.artifacts)){
-            const uri=typeof art==='string'?art:(art&&art.uri?String(art.uri):'');
-            if(!uri)continue;
-            const lbl=typeof art==='object'&&art&&art.title?(String(art.title)+' ('+uri+')'):uri;
-            artRow.append(make('code','',lbl));
-          }
-          row.append(artRow);
-        }
-        if(step.answer!==undefined&&String(step.answer)!==String(step.summary||''))row.append(make('div','tools-inline-note','Ответ: '+String(step.answer)));
-        if(step.reason)row.append(make('div','tools-inline-note','Причина: '+step.reason));
-        detail.append(row);
-      }
-
-      const runEvents=list(scenariosState.runDetail.log);
-      if(runEvents.length){
-        const evFold=make('details','tools-fold');evFold.append(make('summary','','События запуска ('+runEvents.length+(scenariosState.runDetail.log_more?'+':'')+')'));
-        const evList=make('div','scn-log-list');evList.style.marginTop='10px';
-        for(const ev of runEvents)evList.append(renderScenarioLogRow(ev));
-        if(scenariosState.runDetail.log_more)evList.append(make('div','tools-inline-note','Показаны последние '+runEvents.length+' событий запуска. До 200 событий доступно через richi scenario log --run '+r.run_id+' --entries 200.'));
-        evFold.append(evList);detail.append(evFold);
-      }
-    }
-    layout.append(col,detail);root.append(layout);
+    root.append(col);
   }
   function renderScenarioLogRow(ev){
     const row=make('div','scn-log-row'),head=make('div','scn-log-head');
     const left=make('div','rule-meta');
     left.append(make('strong','',SCN_ACTION_LABEL[ev.action]||ev.action||'событие'));
     if(ev.scenario_id)left.append(make('code','',ev.scenario_id));
-    if(ev.run_id)left.append(make('code','',ev.run_id));
+    if(ev.run_id){
+      const rBtn=toolButton('↗ '+ev.run_id,e=>{
+        if(typeof openScenarioRunWindow==='function'){
+          openScenarioRunWindow(ev.run_id,{
+            openerEl:e.currentTarget,
+            highlightStepId:ev.step_key||'',
+            onMutate:()=>loadScenarios(),
+          });
+        }else{
+          scenariosState.subtab='runs';loadScenarioRun(ev.run_id);
+        }
+      },'scn-file-btn');
+      left.append(rBtn);
+    }
     if(ev.step_key)left.append(make('code','',ev.step_key));
     head.append(left,make('span','tools-inline-note',ev.at?dateText(ev.at):''));
     row.append(head);
@@ -3696,16 +3812,110 @@
     }
     return row;
   }
+  function openClearScenarioLogDialog(){
+    const panel=ruleDialog('Очистить журнал сценариев','Удаление старых записей без затрагивания активных запусков');
+    const {dialog,body,foot}=panel;
+    body.append(make('p','tools-inline-note','События текущих активных запусков (running, waiting, paused) защищены и сохраняются автоматически до их завершения.'));
+    let chosenHours=24;
+    const choicesBox=make('div','scn-lint-list');
+    const options=[
+      [6,'Удалить события старше 6 часов'],
+      [24,'Удалить события старше 24 часов'],
+      [72,'Удалить события старше 72 часов'],
+      [null,'Очистить весь журнал завершённых запусков и правок'],
+    ];
+    const renderChoices=()=>{
+      choicesBox.replaceChildren();
+      for(const [hrs,lbl] of options){
+        const btn=make('button','scn-lint-item');btn.type='button';
+        const active=chosenHours===hrs;
+        if(active){btn.style.borderColor='var(--accent)';btn.style.background='var(--accent-soft)';btn.style.fontWeight='600';}
+        btn.append(make('span','',active?'●':'○'),make('span','',lbl));
+        btn.addEventListener('click',()=>{chosenHours=hrs;renderChoices();});
+        choicesBox.append(btn);
+      }
+    };
+    renderChoices();
+    const errNote=make('p','tools-inline-note');errNote.style.color='var(--danger)';errNote.hidden=true;
+    body.append(choicesBox,errNote);
+    const confirmBtn=toolButton('🧹 Очистить выбранное',async()=>{
+      confirmBtn.disabled=true;errNote.hidden=true;
+      try{
+        const req=chosenHours===null?{action:'clear_log'}:{action:'clear_log',older_than_hours:chosenHours};
+        const res=await sendScenarioChange(req);
+        dialog.close();
+        scenariosState.logLimit=25;
+        scenariosState.outcome='Удалено событий из журнала: '+(res.deleted||0)+(res.protected_active?(' (сохранено активных: '+res.protected_active+')'):'');
+        announce(scenariosState.outcome);
+        loadScenarios();
+      }catch(err){
+        const keyMsg=editKeyProblem(err);
+        errNote.textContent=keyMsg||(err?.message||'Не удалось очистить журнал');
+        errNote.hidden=false;
+        confirmBtn.disabled=false;
+      }
+    },'small primary');
+    foot.append(confirmBtn,toolButton('Отмена',()=>dialog.close(),'small'));
+    dialog.showModal();
+  }
   function renderScenarioLog(root){
     const entries=list(scenariosState.data?.log);
-    const bar=make('div','scn-subtabs');
+    const totalCount=Number.isFinite(scenariosState.data?.log_total)?scenariosState.data.log_total:entries.length;
+    const curTtl=Number.isFinite(scenariosState.data?.log_ttl_hours)?scenariosState.data.log_ttl_hours:72;
+
+    const toolbar=make('div','scn-log-toolbar');
+    const tLeft=make('div','scn-log-toolbar-left'),tRight=make('div','scn-log-toolbar-right');
+    const catBar=make('div','scn-filter-pills');
     for(const [key,label] of [['all','Все события'],['defs','Определения'],['runs','Запуски']]){
-      const btn=toolButton(label,()=>{scenariosState.logFilter=key;renderScenarios();},'scn-subtab');
-      btn.setAttribute('aria-pressed',String(scenariosState.logFilter===key));bar.append(btn);
+      const btn=toolButton(label,()=>{scenariosState.logFilter=key;scenariosState.logLimit=25;renderScenarios();},'scn-filter-pill');
+      btn.setAttribute('aria-pressed',String(scenariosState.logFilter===key));catBar.append(btn);
     }
-    root.append(bar);
+    const winBar=make('div','scn-filter-pills');
+    for(const [wKey,wLabel] of [['all','Всё время'],['6h','За 6 ч'],['24h','За 24 ч'],['168h','За 7 дн']]){
+      const btn=toolButton(wLabel,()=>{scenariosState.logWindow=wKey;scenariosState.logLimit=25;renderScenarios();},'scn-filter-pill');
+      btn.setAttribute('aria-pressed',String((scenariosState.logWindow||'all')===wKey));winBar.append(btn);
+    }
+    tLeft.append(catBar,winBar);
+
+    if(rulesState.editing){
+      const ttlWrap=make('label','scn-log-ttl-wrap');
+      ttlWrap.append(make('span','','Автоочистка:'));
+      const ttlSel=make('select','scn-log-ttl-select');
+      const presets=[[6,'6 ч'],[24,'24 ч'],[72,'72 ч'],[168,'7 дней'],[720,'30 дней'],[0,'Выкл (до 2000)']];
+      if(!presets.some(([v])=>v===curTtl))presets.unshift([curTtl,curTtl+' ч']);
+      for(const [val,lbl] of presets){
+        const opt=new Option(lbl,String(val));
+        if(val===curTtl)opt.selected=true;
+        ttlSel.add(opt);
+      }
+      ttlSel.addEventListener('change',async()=>{
+        const nextTtl=Number(ttlSel.value);
+        ttlSel.disabled=true;
+        try{
+          const res=await sendScenarioChange({action:'set_log_ttl',ttl_hours:nextTtl});
+          scenariosState.outcome=nextTtl>0
+            ?('Автоочистка журнала: старше '+nextTtl+' ч'+(res.pruned?(' (сразу удалено: '+res.pruned+')'):''))
+            :'Автоочистка по времени выключена (лимит 2000 записей)';
+          announce(scenariosState.outcome);
+          loadScenarios();
+        }catch(err){
+          const keyMsg=editKeyProblem(err);
+          scenariosState.saveError=keyMsg||(err?.message||'Не удалось сохранить настройку автоочистки');
+          ttlSel.disabled=false;
+          renderScenarios();
+        }
+      });
+      ttlWrap.append(ttlSel);
+      tRight.append(ttlWrap,toolButton('🧹 Очистить…',()=>openClearScenarioLogDialog(),'small'));
+    }else{
+      tRight.append(make('span','tools-inline-note','Автоочистка: '+(curTtl>0?('старше '+curTtl+' ч'):'лимит 2000')));
+    }
+    toolbar.append(tLeft,tRight);
+    root.append(toolbar);
+
     const q=normalized(scenariosState.query);
-    const shown=entries.filter(ev=>{
+    const windowed=filterScenarioLogByWindow(entries,scenariosState.logWindow||'all');
+    const shown=windowed.filter(ev=>{
       const isRun=Boolean(ev.run_id);
       if(scenariosState.logFilter==='defs'&&isRun)return false;
       if(scenariosState.logFilter==='runs'&&!isRun)return false;
@@ -3714,13 +3924,26 @@
     });
     if(!shown.length){
       const empty=make('div','tools-empty');
-      empty.append(ruleMark('rule'),make('h3','',entries.length?'Подходящих событий нет':'Журнал сценариев пока пуст'),make('p','','Здесь будут отображаться создания и изменения сценариев, а также все события запусков.'));
+      empty.append(ruleMark('rule'),make('h3','',entries.length?'Подходящих событий нет':'Журнал сценариев пока пуст'),make('p','','Здесь отображаются создания и изменения сценариев, а также события запусков.'));
       root.append(empty);return;
     }
+    const pageLimit=Math.max(25,Number(scenariosState.logLimit)||25);
+    const visible=shown.slice(0,pageLimit);
     const listBox=make('div','scn-log-list');
-    shown.forEach(ev=>listBox.append(renderScenarioLogRow(ev)));
+    visible.forEach(ev=>listBox.append(renderScenarioLogRow(ev)));
     root.append(listBox);
-    if(scenariosState.data?.log_more)root.append(make('p','tools-inline-note','Показаны последние '+entries.length+' событий. До 200 последних событий доступно через richi scenario log --entries 200.'));
+
+    const pager=make('div','scn-log-pager');
+    const countNote='Показано '+visible.length+' из '+shown.length+(totalCount>entries.length?(' (всего в базе: '+totalCount+')'):'');
+    pager.append(make('span','',countNote));
+    if(shown.length>visible.length){
+      pager.append(toolButton('Показать ещё '+Math.min(25,shown.length-visible.length),()=>{
+        scenariosState.logLimit=pageLimit+25;renderScenarios();
+      },'small'));
+    }else if(scenariosState.data?.log_more){
+      pager.append(make('span','','До 200 последних записей через richi scenario log --entries 200'));
+    }
+    root.append(pager);
   }
   function openRememberFpDialog(finding){
     const panel=ruleDialog('Запомнить FP-паттерн в памяти Richi',(finding.file||'')+(finding.line?':'+finding.line:'')+' · '+finding.finding_id);
@@ -3826,29 +4049,12 @@
     if(!data){loadScenarioReview(scenariosState.reviewProject);return;}
     if(scenariosState.reviewError)toolWarning(root,'Не удалось обновить Review Hub: '+scenariosState.reviewError);
 
-    // Filter bar: project + refresh
-    const topBar=make('div','scn-rev-filters');
-    const projSel=make('select');projSel.add(new Option('Все проекты',''));
-    const knownProjIds=new Set();
-    for(const p of list(data.projects)){projSel.add(new Option(p.name||p.id,p.id));knownProjIds.add(p.id);}
-    if(scenariosState.reviewProject&&!knownProjIds.has(scenariosState.reviewProject)){
-      projSel.add(new Option(scenariosState.reviewProject+' (удалён)',scenariosState.reviewProject));
-    }
-    projSel.value=scenariosState.reviewProject||'';
-    projSel.addEventListener('change',()=>{
-      const val=projSel.value;
-      scenariosState.scope=val?('project:'+val):'';
-      const topFilter=$('project-filter');
-      if(topFilter&&state.mode==='scenarios'&&[...topFilter.options].some(o=>o.value===scenariosState.scope))topFilter.value=scenariosState.scope;
-      loadScenarioReview(val);
-    });
-    topBar.append(projSel,toolButton('Обновить',()=>loadScenarioReview(scenariosState.reviewProject),'small'));
-    root.append(topBar);
-
     if(!data.runs_analyzed){
       const hero=make('div','scn-rev-hero');
+      const heroHead=make('div','scn-run-top');
+      heroHead.append(make('div','tools-eyebrow','Доменный подраздел · Review Hub'),toolButton('↻ Обновить',()=>loadScenarioReview(scenariosState.reviewProject),'small'));
       hero.append(
-        make('div','tools-eyebrow','Доменный подраздел · Review Hub'),
+        heroHead,
         make('h3','','Здесь соберутся все находки, консенсус и метрики ревью'),
         make('p','','Запустите любой сценарий ревью (с проверкой findings_grounded или тегом review), чтобы получать заземлённые находки с привязкой к файлам и строкам, отсеивать шум через disprove и обучать память Richi на ложных срабатываниях.')
       );
@@ -3947,10 +4153,10 @@
         c.resolution!==undefined?{resolution:c.resolution}:{}
       );
     });
-    const fBar=make('div','scn-rev-filters');
-    const stTabs=make('div','scn-subtabs');stTabs.style.margin='0';
+    const fBar=make('div','scn-rev-filters scn-rev-toolbar-box');
+    const stTabs=make('div','scn-filter-pills');
     for(const [val,lbl] of [['open','Открытые'],['all','Все'],['fp','Ложные (FP)'],['disproved','Опровергнутые']]){
-      const b=toolButton(lbl,()=>{scenariosState.reviewStatus=val;renderScenarios();},'scn-subtab');
+      const b=toolButton(lbl,()=>{scenariosState.reviewStatus=val;renderScenarios();},'scn-filter-pill');
       b.setAttribute('aria-pressed',String(scenariosState.reviewStatus===val));stTabs.append(b);
     }
     const sevSel=make('select');
@@ -3982,7 +4188,8 @@
       'small scn-btn-primary'
     );
     handoffBtn.disabled=!handoffTargets.length;
-    fBar.append(stTabs,sevSel,handoffBtn);
+    const revRefreshBtn=toolButton('↻ Обновить',()=>loadScenarioReview(scenariosState.reviewProject),'small');
+    fBar.append(stTabs,sevSel,revRefreshBtn,handoffBtn);
     root.append(fBar);
 
     const lastFp=scenariosState.lastFpFinding;
@@ -4069,7 +4276,18 @@
       card.append(head);
 
       const meta=make('div','rule-meta');
-      meta.append(make('code','',f.finding_id),make('span','',f.scenario_title||f.scenario_id),make('code','',f.run_id));
+      const runJumpBtn=toolButton('↗ '+f.run_id,e=>{
+        if(typeof openScenarioRunWindow==='function'){
+          openScenarioRunWindow(f.run_id,{
+            openerEl:e.currentTarget,
+            highlightStepId:f.step_id||'',
+            onMutate:()=>{loadScenarios();loadScenarioReview(scenariosState.reviewProject);},
+          });
+        }else{
+          scenariosState.subtab='runs';loadScenarioRun(f.run_id);
+        }
+      },'scn-file-btn');
+      meta.append(make('code','',f.finding_id),make('span','',f.scenario_title||f.scenario_id),runJumpBtn);
       if(f.severity_votes&&Object.keys(f.severity_votes).length>1){
         meta.append(make('span','','голоса: '+Object.entries(f.severity_votes).map(([sv,cnt])=>sv+'×'+cnt).join(', ')));
       }
@@ -4102,11 +4320,7 @@
       $('data-note').textContent=scenariosNote();
       const tb=document.querySelector('.toolbar');if(tb)tb.hidden=Boolean(scenariosState.editing);
     }
-    const heading=make('div','tools-heading rules-heading'),intro=make('div'),count=make('div','tools-total');
-    intro.append(make('div','tools-eyebrow','Исполняемые пайплайны'),make('h2','','Сценарии'),make('p','tools-lead','Визуальный конструктор пайплайнов (drag-and-drop шагов и соединение портов needs), мониторинг запусков и общий журнал событий.'));
-    const totalDefs=list(scenariosState.data?.scenarios).length+list(scenariosState.data?.builtin_templates).length;
-    count.append(make('strong','',String(totalDefs)),make('span','',plural(totalDefs,['сценарий','сценария','сценариев'])));
-    heading.append(intro,count);root.append(heading);
+    if(typeof renderScenariosReturnBridge==='function')renderScenariosReturnBridge(root);
     if(!scenariosState.data){
       const failed=Boolean(scenariosState.error)&&!scenariosState.loading,box=make('div','tools-empty');
       box.append(ruleMark('rule'),make('h3','',failed?'Не удалось загрузить сценарии':'Загружаем сценарии'),make('p','',failed?scenariosState.error:'Читаем определения, встроенные шаблоны, запуски и журнал.'));
@@ -4114,11 +4328,11 @@
       root.append(box);return;
     }
     if(scenariosState.error)toolWarning(root,'Не удалось обновить сценарии: '+scenariosState.error+' Показан предыдущий снимок.');
-    renderRuleMode(root,'Изменения сценариев сохраняются прямо в памяти workspace.');
     if(scenariosState.outcome)toolWarning(root,scenariosState.outcome);
 
-    // Sub-tabs bar (4 clean L2 tabs driven by platform.domain_views: Review, Runs, Scenarios, Log)
-    const subtabs=make('div','scn-subtabs');
+    // Unified Scenarios Navigation & Mode Strip (reclaims ~200px of vertical chrome)
+    const navWrap=make('div','scn-top-strip');
+    const subtabs=make('div','scn-subtabs scn-nav-bar');
     const runsList=list(scenariosState.data.runs);
     const runsTotal=scenariosState.data.runs_total||runsList.length;
     const waitingCount=scenariosState.data.runs_waiting!==undefined?scenariosState.data.runs_waiting:runsList.filter(r=>r.run_kind!=='eval'&&(r.status==='running'||r.status==='waiting')&&(r.step_counts?.waiting_human||0)>0).length;
@@ -4131,10 +4345,14 @@
         tabs.push(['review',(SCN_DOMAIN_LABEL[dv.id]||dv.title||'Ревью')+(blk?' ('+blk+')':'')]);
       }
     }
+    const blocksCount=typeof scenarioIsBlock==='function'
+      ?(list(scenariosState.data.scenarios).filter(scenarioIsBlock).length+list(scenariosState.data.builtin_templates).filter(scenarioIsBlock).length)
+      :0;
     tabs.push(
       ['runs','Запуски ('+runsTotal+(waitingCount?' · '+waitingCount+' ждут':'')+')'],
       ['definitions','Сценарии ('+list(scenariosState.data.scenarios).length+' + '+list(scenariosState.data.builtin_templates).length+')'],
-      ['log','Журнал ('+list(scenariosState.data.log).length+(scenariosState.data.log_more?'+':'')+')'],
+      ['blocks','Кубики ('+blocksCount+')'],
+      ['log','Журнал ('+(Number.isFinite(scenariosState.data.log_total)?scenariosState.data.log_total:(list(scenariosState.data.log).length+(scenariosState.data.log_more?'+':'')))+')'],
     );
     for(const [key,label] of tabs){
       const btn=toolButton(label,()=>{
@@ -4144,7 +4362,7 @@
             loadScenarioReview(pref);
           }
         };
-        if(scenariosState.editing&&key!=='definitions'){
+        if(scenariosState.editing){
           confirmLeaveScenarioEditor(()=>{scenariosState.subtab=key;if(key!=='review')scenariosState.lastFpFinding=null;else openReview();},'перейти');
           return;
         }
@@ -4153,20 +4371,47 @@
         else openReview();
         renderScenarios();
       },'scn-subtab');
-      btn.setAttribute('aria-pressed',String(scenariosState.subtab===key));
+      const activeSubtab=scenariosState.editing?(scenariosState.editing.returnSubtab||'definitions'):scenariosState.subtab;
+      btn.setAttribute('aria-pressed',String(activeSubtab===key));
       subtabs.append(btn);
     }
-    root.append(subtabs);
+    const modeBadge=make('span','scn-mode-pill'+(rulesState.editing?' is-edit':''),rulesState.editing?'● Режим редактирования':'›_ Режим CLI-команд');
+    modeBadge.title=rulesState.editing?'Изменения сохраняются напрямую в хранилище':'Откройте карту через richi map для записи в 1 клик';
+    navWrap.append(subtabs,modeBadge);
+    root.append(navWrap);
 
     if(scenariosState.subtab==='review'){
       renderScenarioReviewHub(root);
     }else if(scenariosState.subtab==='definitions'){
       if(scenariosState.editing)renderScenarioEditor(root);
-      else renderScenarioCatalog(root);
+      else{if(typeof renderForTaskSelectionBanner==='function')renderForTaskSelectionBanner(root);renderScenarioCatalog(root);}
+    }else if(scenariosState.subtab==='blocks'){
+      if(scenariosState.editing)renderScenarioEditor(root);
+      else if(typeof renderScenarioBlocksCatalog==='function')renderScenarioBlocksCatalog(root);
     }else if(scenariosState.subtab==='runs'){
       renderScenarioRuns(root);
     }else{
       renderScenarioLog(root);
     }
     syncScenarioTabBadge();
+  }
+  if(typeof window==='object'&&window){
+    window.richiMapStoreArgs=()=>state.mapStore;
+    window.richiCurrentScenarioSubtab=()=>scenariosState.subtab;
+    window.richiClearExpiredEditSecret=()=>{
+      if(typeof setMapEditing==='function')setMapEditing(false,true);
+      if(state.mode==='scenarios')renderScenarios();
+    };
+    window.richiSyncLoadedRunDetail=(rid,data)=>{
+      if(scenariosState.selectedRunId===rid)scenariosState.runDetail=data;
+    };
+    window.richiFocusRunGraphNode=async(taskEntryId,runStatus)=>{
+      const nodeId='entry:'+taskEntryId;
+      if(state.nodeMap.has(nodeId)){focusNode(nodeId);return;}
+      let changed=false;
+      if($('hypotheses')&&!$('hypotheses').checked){$('hypotheses').checked=true;changed=true;}
+      if(runStatus==='cancelled'&&$('superseded')&&!$('superseded').checked){$('superseded').checked=true;changed=true;}
+      if(changed)await loadGraph();
+      if(state.nodeMap.has(nodeId))focusNode(nodeId);
+    };
   }

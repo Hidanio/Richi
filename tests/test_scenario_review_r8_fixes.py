@@ -700,9 +700,10 @@ class ReviewR8AndUseCaseRegressionTests(unittest.TestCase):
         # F-17a: Run modal notes --project-path for repo-bound checks
         self.assertIn("--project-path", scenarios_js)
 
-        # F-21: Rules datalist has all 9 built-in templates + lazy load + rule.scenario search
+        # F-21: Rules datalist has all 11 built-in templates + lazy load + rule.scenario search
         for tid in (
-            "baseline-check", "bug-hunt", "deep-review", "incident-triage",
+            "baseline-check", "block-context-preflight", "block-human-signoff",
+            "bug-hunt", "deep-review", "incident-triage",
             "pr-ready", "pre-commit-review", "release-notes", "review", "spec-feature",
         ):
             self.assertIn(f"'{tid}'", rules_js)

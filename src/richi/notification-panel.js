@@ -73,7 +73,8 @@
     const d = row.details || {};
     switch (row.kind) {
       case 'migration_required':
-        if (d.migration_scope === 'task_corrections') return 'Catalog reads and publishing are available. Update the workspace database to correct file links to tasks. The schema number will stay at ' + d.schema_version + '.';
+        if (d.migration_scope === 'task_corrections') return 'Catalog reads and publishing are available. Update the workspace database to correct file links to tasks. ' + (d.schema_version === d.required_schema ? 'The schema number will stay at ' + d.schema_version + '.' : 'Update to schema ' + d.required_schema + '.');
+        if (d.can_publish) return 'Current schema: ' + d.schema_version + '. Catalog reads and publishing are available. To run scenarios, update to schema ' + d.required_schema + '.';
         return 'Current schema: ' + d.schema_version + '. ' + (d.catalog_available ? 'The catalog can be read. To publish files, ' :
           'To open the catalog and publish files, ') + 'update to schema ' + d.required_schema + '.';
       case 'update_required': return 'This workspace uses schema ' + d.schema_version + '. This build supports schemas up to ' + d.required_schema + '.';
@@ -264,6 +265,9 @@
       host.append(element('p', details.migration_scope === 'task_corrections'
         ? text('После запуска карты проверьте, что уведомление о связях с задачами перешло в историю.',
           'After restarting the map, check that the task link notification has moved to history.')
+        : access.can_publish
+        ? text('После запуска карты проверьте, что уведомление об обновлении базы перешло в историю.',
+          'After restarting the map, check that the database update notification has moved to history.')
         : text('После запуска карты вернитесь к этой странице и проверьте доступность файлов.',
           'After restarting the map, return here and check file access again.')));
     } else if (row?.action === 'update' || access.state === 'update_required') {

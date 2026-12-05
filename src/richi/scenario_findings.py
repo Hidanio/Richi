@@ -993,6 +993,8 @@ def _extract_run_findings(defn, step_rows):
             continue
         sid = row["step_id"]
         spec = by_def.get(sid) or {}
+        if spec.get("type") == "scenario":
+            continue
         matrix_label = ""
         if row["matrix_json"]:
             try:

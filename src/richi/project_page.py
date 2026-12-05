@@ -1,6 +1,14 @@
 """Project overview and scoped knowledge projections for the local map."""
 
-from . import graph, memory, tool_catalog, tracker
+from contextlib import closing
+import hashlib
+import os
+import re
+import shlex
+import sqlite3
+from urllib.parse import parse_qs
+
+from . import graph, memory, recall, scenario_tasks, tool_catalog, tracker
 
 
 CATEGORIES = ("materials", "concepts", "tools")
@@ -12,6 +20,7 @@ _CATALOG = """
            e.kind, e.knowledge_state, e.updated_at, e.work_state
     FROM entry_projects p JOIN entries e ON e.id = p.entry_id
     WHERE p.project_id = :project
+      AND NOT (e.kind = 'task' AND (CASE WHEN json_valid(e.tags) THEN EXISTS (SELECT 1 FROM json_each(e.tags) WHERE value = 'scenario-run') ELSE 0 END))
     UNION ALL
     SELECT CASE e.kind WHEN 'concept' THEN 'concepts' ELSE 'tools' END,
            'entity:' || e.id, e.title, e.summary, e.kind, e.knowledge_state, e.updated_at, NULL
@@ -70,7 +79,8 @@ def read(conn, project, view="overview", category="all", kind="", hypothesis="0"
                        count(CASE WHEN i.role='task' AND (""" + waiting + """) THEN 1 END) AS backlog,
                        """ + board_count + """ AS board
                 FROM tracker_items i JOIN entries e ON e.id=i.entry_id """ + board_join + """
-                WHERE i.project_id=?""", (project,)).fetchone()
+                WHERE i.project_id=?
+                  AND NOT (e.kind='task' AND (CASE WHEN json_valid(e.tags) THEN EXISTS (SELECT 1 FROM json_each(e.tags) WHERE value='scenario-run') ELSE 0 END))""", (project,)).fetchone()
             result["work"] = dict(row)
     return result
 
@@ -107,3 +117,140 @@ def annotate(conn, items, project=None):
                 item.update(source_title=source["title"], source_kind=source["kind"],
                             source_stage=source["stage"] or source["work_state"],
                             source_owner=source["owner"], source_in_project=bool(source["in_project"]))
+
+
+def handle_tracker_http(database, store, workspace, settings, *, query=None, body=None, card=False,
+                        board=False, project_page=False, edit_key=None, require_edit_key=None):
+    """Execute a loopback `/api/tracker*` or `/api/project` request and return `(status, payload)` or `None`."""
+    reading = query is not None
+    board_stages = ("planned", "in_progress", "done")
+    if reading:
+        try:
+            allowed = {"ref", "project", "thought"} if card else {"project", "view", "query", "limit", "offset", "task_id", "source_ref"}
+            if project_page:
+                allowed = {"project", "view", "query", "limit", "offset", "category", "kind", "hypothesis"}
+            if board:
+                allowed = {"project", "query", "limit", *(stage + "_offset" for stage in board_stages)}
+            fields = parse_qs(query, keep_blank_values=True, strict_parsing=True,
+                              max_num_fields=len(allowed)) if query else {}
+            if (card and "ref" not in fields) or (project_page and "project" not in fields) or fields.keys() - allowed or any(
+                    len(values) != 1 for values in fields.values()):
+                raise ValueError
+            params = {key: values[0] for key, values in fields.items()}
+            for key in params:
+                if key in {"limit", "offset"} or key.endswith("_offset"):
+                    params[key] = int(params[key])
+        except ValueError:
+            return 400, {"error": "Invalid tracker list parameters", "code": "invalid_request"}
+        editing = edit_key()
+        if editing is None:
+            return None
+    else:
+        if not isinstance(body, dict) or not isinstance(body.get("action"), str):
+            return 400, {"error": "Expected a tracker command", "code": "invalid_request"}
+        params = dict(body)
+        action = params.pop("action")
+        if "actor" in params:
+            return 400, {"error": "The map supplies the current actor", "code": "invalid_request"}
+        if action in {"claim", "release", "finish", "requeue"}:
+            params["actor"] = "human:local"
+    try:
+        experiment = params.pop("experiment", None) if not reading and action == "finish" else None
+        task_files = review_error = None
+        if experiment is not None:
+            from . import sanitizer_tasks
+            if settings is None or not isinstance(experiment, str) or not re.fullmatch(r"[a-f0-9]{32}", experiment):
+                return 400, {"error": "Invalid experiment ID", "code": "invalid_request"}
+            _, task_files, review_error = sanitizer_tasks.finish_review(
+                settings, experiment, params.get("project"), timeout=8)
+        with closing(memory.connect_workspace(database, readonly=reading)) as conn, memory.transaction(conn, write=not reading):
+            memory.backend(conn)
+            if reading:
+                if (project_page or card) and conn.execute("PRAGMA user_version").fetchone()[0] < 2:
+                    raise tracker.MigrationRequired("Project and node pages require a store with graph support")
+                if project_page:
+                    payload = read(conn, **params)
+                elif card:
+                    ref = graph.ref(params["ref"], memory)
+                    scope = params.get("project")
+                    if scope is not None:
+                        memory.require_project(conn, memory.identifier(scope, "project"))
+                    if graph.node_state(conn, ref) is None:
+                        raise memory.NotFoundError("Unknown graph node: " + ref)
+                    record = graph.node(conn, ref, memory, counts_only=True)
+                    if scope is not None and record["node_type"] == "entity":
+                        record["project_ids"] = recall.entity_projects(conn, ref, record["kind"], ["confirmed"])
+                    if scope is not None and scope not in record["project_ids"]:
+                        raise memory.NotFoundError("No such node in this project: " + ref)
+                    payload = {"card": record, "memberships": []}
+                    schema = conn.execute("PRAGMA user_version").fetchone()[0]
+                    if record["node_type"] == "entry" and schema >= 4 and not graph.is_artifact_draft(conn):
+                        membership = conn.execute(
+                            "SELECT entry_id AS id, project_id, role, state, source_ref, task_id FROM tracker_items "
+                            "WHERE entry_id = ? AND (? IS NULL OR project_id = ?) ORDER BY project_id",
+                            (record["native_id"], scope, scope))
+                        payload["memberships"] = [dict(row) for row in membership]
+                        annotate(conn, payload["memberships"], scope)
+                        payload["history"] = tracker.history(conn, record["native_id"], project=scope, limit=20)
+                        if record["kind"] == "task" and schema >= 5:
+                            payload["board"] = tracker.board_card(conn, record["native_id"])
+                        if record["kind"] == "task":
+                            payload["stickers"] = tracker.list_items(conn, scope, "all", source_ref=ref, limit=5)
+                            if not scenario_tasks.is_scenario_run_tags(record.get("tags")):
+                                runs_bundle = scenario_tasks.runs_for_task(conn, record["native_id"], project_id=scope)
+                                payload["scenario_runs"] = runs_bundle["runs"]
+                                payload["scenario_runs_total"] = runs_bundle["total"]
+                            if params.get("thought"):
+                                thought = memory.identifier(params["thought"], "thought")
+                                row = conn.execute("""
+                                    SELECT e.id, e.title, i.project_id AS project, i.task_id
+                                    FROM tracker_items i JOIN entries e ON e.id=i.entry_id
+                                    WHERE i.entry_id=? AND i.role='todo' AND i.source_ref=?
+                                    AND (? IS NULL OR i.project_id=?)""", (thought, ref, scope, scope)).fetchone()
+                                if row:
+                                    payload["stickers"]["focused"] = dict(row)
+                elif board:
+                    columns = {}
+                    for stage in board_stages:
+                        columns[stage] = tracker.list_items(conn, project=params.get("project"), view=stage,
+                            query=params.get("query"), limit=params.get("limit", 15), offset=params.get(stage + "_offset", 0))
+                    scope = params.get("project")
+                    queued = tracker.list_items(conn, scope, "backlog", query=params.get("query"),
+                                                limit=2, unselected=True)
+                    for page in (*columns.values(), queued):
+                        annotate(conn, page["items"], scope)
+                    scenario_tasks.annotate_tracker_tasks(
+                        conn, [it for page in (*columns.values(), queued) for it in page["items"]], project=scope
+                    )
+                    payload = {"columns": columns, "queue": queued}
+                else:
+                    payload = tracker.list_items(conn, **params)
+                    annotate(conn, payload["items"], params.get("project"))
+                    scenario_tasks.annotate_tracker_tasks(conn, payload["items"], project=params.get("project"))
+                payload.update(editing=editing, workspace=workspace,
+                               board_available=conn.execute("PRAGMA user_version").fetchone()[0] >= 5,
+                               store_id=hashlib.sha256(os.fsencode(database)).hexdigest()[:24],
+                               projects=[dict(row) for row in conn.execute(
+                                   "SELECT id,name FROM projects ORDER BY name COLLATE NOCASE,id")])
+            else:
+                if not require_edit_key():
+                    return None
+                payload = tracker.command(conn, action, params, experiment=experiment,
+                                          task_files=task_files, review_error=review_error)
+    except memory.MemoryError as exc:
+        code = exc.code or "invalid_request"
+        status = {"not_found": 404, "conflict": 409, "migration_required": 409}.get(code, 400)
+        problem = {"error": str(exc), "code": code}
+        if code == "conflict":
+            details = getattr(exc, "details", {}) or {}
+            for key in ("task_id", "board_stage", "owner", "revision"):
+                if key in details:
+                    problem[key] = details[key]
+        if code == "migration_required":
+            problem["migration_command"] = shlex.join(["richi", *store, "migrate"])
+        return status, problem
+    except (sqlite3.Error, OSError) as exc:
+        busy = memory._store_busy(exc)
+        return 503, {"error": "The store is busy" if busy else "The store is unavailable",
+                     "code": "busy" if busy else "unavailable"}
+    return 200, payload

@@ -138,9 +138,12 @@ class MapNotificationTests(unittest.TestCase):
         self.assertNotEqual(before["read_token"], after["read_token"])
 
     def use_schema_seven_draft(self):
+        from artifact_legacy_fixture import previous_artifact_layout
+
         self.cli("migrate")
         fixture = Path(__file__).parent / "fixtures" / "artifact_task_schema_7_draft.sql"
         with closing(memory.connect(self.db)) as conn, memory.transaction(conn):
+            previous_artifact_layout(conn, 7)
             conn.execute("DROP VIEW artifact_projected_links")
             conn.execute("DROP VIEW artifact_active_tasks")
             conn.execute("DROP TABLE artifact_task_events")
@@ -151,7 +154,7 @@ class MapNotificationTests(unittest.TestCase):
         before = self.snapshot()
         storage = before["storage"]
         self.assertEqual((storage["state"], storage["schema_version"], storage["migration_scope"]),
-                         ("ready", 7, "task_corrections"))
+                         ("migration_required", 7, "task_corrections"))
         self.assertTrue(storage["catalog_available"])
         self.assertTrue(storage["can_publish"])
         warning, = before["active"]
@@ -167,13 +170,32 @@ class MapNotificationTests(unittest.TestCase):
         self.assertTrue(self.snapshot()["storage"]["has_artifacts"])
 
         result = self.cli("migrate")
-        self.assertEqual((result["status"], result["from_version"], result["schema_version"]), ("migrated", 7, 7))
+        self.assertEqual((result["status"], result["from_version"], result["schema_version"]), ("migrated", 7, memory.SCHEMA))
         after = self.snapshot()
         self.assertEqual(after["active"], [])
         self.assertEqual(after["history"][0]["id"], warning["id"])
         self.assertNotIn("migration_scope", after["storage"])
         self.assertTrue(after["storage"]["can_publish"])
         self.assertEqual(self.cli("artifact", "list")["rows"][0]["artifact_id"], "result")
+
+    def test_final_schema_seven_can_publish_before_scenario_migration(self):
+        from artifact_legacy_fixture import previous_artifact_layout
+
+        self.cli("migrate")
+        with closing(memory.connect(self.db)) as conn, memory.transaction(conn):
+            previous_artifact_layout(conn, 7)
+        before = self.snapshot()
+        storage = before["storage"]
+        self.assertEqual((storage["state"], storage["schema_version"]), ("migration_required", 7))
+        self.assertNotIn("migration_scope", storage)
+        self.assertTrue(storage["catalog_available"])
+        self.assertTrue(storage["can_publish"])
+        warning, = before["active"]
+        self.assertEqual(warning["action"], "migration")
+        self.assertIn("сценариями", warning["message"])
+        result = self.cli("migrate")
+        self.assertEqual((result["status"], result["from_version"], result["schema_version"]), ("migrated", 7, memory.SCHEMA))
+        self.assertEqual(self.snapshot()["active"], [])
 
     def test_incomplete_early_schema_seven_reports_a_storage_error(self):
         self.use_schema_seven_draft()

@@ -33,12 +33,14 @@ richi --compact-json scenario apply --json change.json
 ```
 
 `scenario catalog` возвращает `step_blocks` (`type`, `role`, `available`,
-`authorable`, `exposes`: 10 доступных для записи типов шагов и 2
+`authorable`, `exposes`: 11 доступных для записи типов шагов и 2
 зарезервированных слота `artifact.*` со `status: "planned"`), схемы проверок
 отчётов, `artifact_uri_contract` и предметные разделы. `scenario show` ищет в
 проекте, затем в workspace, затем среди встроенных шаблонов, возвращая
-`resolved_skills` и `missing_skills`. `scenario plan` проверяет входы, развёртку
-матриц и скиллы без записи в базу.
+`resolved_skills`, `missing_skills`, `referenced_scenarios` и
+`missing_scenarios`. `scenario plan` проверяет входы, развёртку вложенных блоков
+`scenario` (глубиной до 5 уровней и до 100 шагов), развёртку матриц и скиллы без
+записи в базу.
 
 `scenario apply --json FILE` (`-` для stdin) принимает один JSON-объект на действие:
 
@@ -57,10 +59,20 @@ richi --compact-json scenario apply --json change.json
 - Добавляй `inputs` только для осмысленных параметров выбора (не проси вручную
   вводить `branch` или `project_path`, если агент сам видит их в чате).
 - Доступные блоки шагов и схемы проверок смотри в `scenario catalog`, а примеры
-  конкретных `params` шагов — в `scenario show <template>` (10 типов шагов,
+  конкретных `params` шагов — в `scenario show <template>` (11 типов шагов,
   `matrix_mode`: `orthogonal` или `replicated`, явные `needs`; каждая
   подстановка `{{...}}` внутри `command.params.command` обязана заканчиваться на
   `| shell`).
+- Помечай переиспользуемые заготовки тегом `"block"` (как встроенные
+  `block-context-preflight` и `block-human-signoff`) и встраивай другой сценарий
+  одним узлом с `type: "scenario"` и
+  `params: {"scenario": "<id>", "scope": "project"|"global"|"builtin", "inputs": {...}}`
+  (секретные входы дочернего блока требуют `{{inputs.<parent_secret>}}`). При
+  `plan` и `run` Richi компилирует вложенные блоки в единый плоский DAG запуска
+  (глубина <= 5, всего <= 100 шагов, циклы отклоняются) с префиксными ID
+  внутренних шагов и финализатором `<block_id>`, открывающим агрегированные
+  `summary`, `status`, `data`, `files` и `artifacts` для последующих
+  `{{steps.<block_id>.*}}` и `compare` без дублирования находок ревью.
 - Для read-only шагов ревью добавляй `no_dirty_git` (`mode: "unchanged"`) и
   `findings_grounded` (`path: "findings"`). Для независимых ревьюеров и критиков
   указывай `hints: {"subagent": true}`.
@@ -143,13 +155,20 @@ richi --compact-json scenario claim run-review-20261127-0001 angle.1
 richi --compact-json scenario next run-review-20261127-0001 --step angle.1 --claim --secret-env api_token=API_TOKEN
 richi --compact-json scenario release run-review-20261127-0001 angle.1
 richi --compact-json scenario answer run-review-20261127-0001 approve all --comment 'Принято'
+richi --compact-json scenario link-task run-review-20261127-0001 --task task:auth-fix
 richi --compact-json scenario runs --active --mine
+richi --compact-json scenario runs --unlinked
 richi --compact-json scenario status run-review-20261127-0001 --findings
 ```
 
 Флаг `--findings` в `scenario status` возвращает канонические идентификаторы
 находок (`f:<12-hex>`) и текущие вердикты для `scenario feedback`. Команда
-`scenario runs` возвращает сводки с полем `run_id`; рабочий запуск `prod`,
+`scenario link-task` (`--task`, `--new-task` или `--clear`) привязывает или
+отвязывает запуск `prod`/`fork` от задачи Бэклога уже после старта без увеличения
+`revision`; технические записи `scenario-run` не попадают в списки `tracker list`
+и `/tracker`, а привязанные прогоны разворачиваются внутри карточек задач.
+Команда `scenario runs` возвращает сводки с полями `run_id` и `user_task_id`
+(поддерживаются фильтры `--task` и `--unlinked`); рабочий запуск `prod`,
 стартованный из терминала без ID чата, создаётся без владельца, попадает в
 `unclaimed_runs` (`active_scenarios.unclaimed_runs` в `rules show` и
 `unclaimed_runs` в `scenario hook session-start`) и берётся в работу только по
@@ -191,8 +210,11 @@ richi --compact-json scenario log --run run-review-20261127-0001 --entries 50
 
 ## Сценарии в карте
 
-Вкладка **«Сценарии»** показывает сводку и разбор находок ревью, запуски со
-ссылками на узлы `task` и копируемыми командами `scenario answer` (вопросы
-человеку в браузере только для чтения), каталог/редактор сценариев и журнал.
-Страница, открытая через `richi map`, сохраняет определения и вердикты напрямую;
-страница из закладки собирает команды CLI.
+Вкладка **«Сценарии»** показывает сводку и разбор находок ревью, запуски с
+группировкой по задачам Бэклога (привязка и создание задачи в 1 клик, ссылки на
+узлы `task` и копируемые команды `scenario answer`; вопросы человеку в браузере
+только для чтения), каталог/редактор сценариев, библиотеку кубиков
+(`tags: ["block"]`) с переносимым экспортом и импортом JSON и журнал. В Бэклоге
+(`/tracker` и `/board`) привязанные прогоны разворачиваются прямо внутри карточек
+задач. Страница, открытая через `richi map`, сохраняет определения, привязку к
+задачам и вердикты напрямую; страница из закладки собирает команды CLI.

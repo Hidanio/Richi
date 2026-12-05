@@ -621,7 +621,7 @@ console.log('JS_OK');
         self.assertIn("scenario-eval", capabilities.GROUPS)
         self.assertIn("scenario hook", capabilities.UNCATALOGED)
         by_id = {row[0]: row for row in capabilities.COMMANDS}
-        self.assertEqual(sum(1 for r in capabilities.COMMANDS if r[1] == "scenarios"), 21)
+        self.assertEqual(sum(1 for r in capabilities.COMMANDS if r[1] == "scenarios"), 22)
         self.assertEqual(sum(1 for r in capabilities.COMMANDS if r[1] == "scenario-eval"), 11)
         for cid in ("scenario fork", "scenario export", "scenario import", "scenario eval"):
             self.assertEqual(by_id[cid][2], "conditional", cid)
@@ -641,7 +641,7 @@ console.log('JS_OK');
         self.assertIn("10-4000", fg["description"])
 
         tpls = scenarios.builtin_templates()
-        self.assertEqual(len(tpls), 9)
+        self.assertEqual(len(tpls), 11)
         for tid, defn in tpls.items():
             raw = json.dumps(defn, ensure_ascii=False)
             for forbidden in ("OhMyBug", "ДОКАЗАТЬ", "~2 мин", "Spec-Driven Development"):
