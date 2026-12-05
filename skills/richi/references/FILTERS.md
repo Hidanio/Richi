@@ -86,13 +86,16 @@ schema version or runtime selection. Existing stores are never upgraded by a
 read command or by selecting a new runtime. Filters work without this index.
 
 The index routes normalized IDs, issue keys and aliases, tells recall which query
-tokens are recorded issue keys, and narrows entity lexical candidates. Full
-scoring, state checks and graph rules remain authoritative;
+tokens are recorded issue keys, narrows entity lexical candidates, and maintains a
+separate exact-anchor table (`source_anchors`) for file paths, `richi://artifact/...`
+URIs, `source.git` paths/commits and code locators in `sources[]` and published
+`artifact_files`, plus an O(1) dirty queue for newly published artifact blobs.
+Full scoring, state checks and graph rules remain authoritative;
 an exact hit does not discard other candidates. New writes refresh their keys
 inside the write transaction. SQL triggers mark writes from older runtimes dirty,
 so readers include those records through a fallback until refreshed or rebuilt.
 Missing indexes, oversized inputs and unsupported index versions use the safe
-scan path. The index stores no sources, history snapshots or captured Git bytes.
+scan path. The index stores no history snapshots or captured file bodies.
 
 Use `--explain` to inspect actual visited/scored rows; `--expect REF` explains a
 known missing record, including `filtered_where`. Diagnostics share the output

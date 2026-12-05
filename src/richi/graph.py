@@ -197,6 +197,26 @@ def upgrade_artifact_close_trigger(conn, api):
         conn.execute(artifact_close_sql())
 
 
+def _fts_trigger_current(conn, api):
+    if api.backend(conn) != "fts5":
+        return True
+    row = conn.execute("SELECT tbl_name,sql FROM sqlite_master "
+                       "WHERE type='trigger' AND name='entries_fts_update' COLLATE NOCASE").fetchone()
+    if row and row[0] != "entries":
+        raise api.MemoryError("Cannot migrate: entries_fts_update belongs to another table")
+    return row is not None and row[1] == api.FTS_UPDATE_TRIGGER_SQL
+
+
+def upgrade_fts_trigger(conn, api):
+    if _fts_trigger_current(conn, api):
+        return
+    if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='entries_fts'").fetchone():
+        raise api.MemoryError("Cannot migrate: entries_fts is missing while search_backend is fts5")
+    conn.execute("INSERT INTO entries_fts(entries_fts, rank) VALUES('integrity-check', 1)")
+    conn.execute("DROP TRIGGER IF EXISTS entries_fts_update")
+    conn.execute(api.FTS_UPDATE_TRIGGER_SQL)
+
+
 def upgrade_artifact_schema(conn, api, version):
     """Upgrade an existing catalog in place, retaining fact rowids and both store identities."""
     from . import artifact_workspace
@@ -209,6 +229,7 @@ def upgrade_artifact_schema(conn, api, version):
     else:
         index_tracker_sources(conn)
     upgrade_artifact_close_trigger(conn, api)
+    upgrade_fts_trigger(conn, api)
     triggers = conn.execute("""SELECT sql FROM sqlite_master WHERE type='trigger'
         AND tbl_name='artifact_projected_links' COLLATE NOCASE ORDER BY rowid""").fetchall()
     conn.execute("DROP VIEW artifact_projected_links")
@@ -227,7 +248,7 @@ def _pending_migration(conn, api):
         raise api.MemoryError("Cannot migrate unknown schema version: " + str(version))
     api.backend(conn)
     if (_tracker_source_index_present(conn, api) and version == MIGRATION_TARGET and _close_trigger_current(conn, api)
-            and artifact_workspace.has_task_generations(conn)):
+            and _fts_trigger_current(conn, api) and artifact_workspace.has_task_generations(conn)):
         return None
     expected = set(BASE_TABLES)
     if version >= 2:
@@ -299,6 +320,7 @@ def migrate(conn, path, api, store_uuid=None):
 
                 index_tracker_sources(conn)
                 upgrade_artifact_close_trigger(conn, api)
+                upgrade_fts_trigger(conn, api)
                 if not artifact_workspace.has_task_generations(conn):
                     artifact_workspace.install_task_generations(conn, api)
             else:
@@ -309,6 +331,10 @@ def migrate(conn, path, api, store_uuid=None):
                     _migrate_entities_v3(conn, api)
                 _upgrade_tracker(conn, api, current)
                 install_schema(conn, api, store_uuid)
+                upgrade_fts_trigger(conn, api)
+                from . import source_anchors
+
+                source_anchors.install_artifact_hooks(conn)
             conn.execute("PRAGMA user_version = " + str(MIGRATION_TARGET))
             _check_migration_snapshot(conn, store_uuid, api, changed=True)
         return {"status": "migrated", "from_version": current, "schema_version": MIGRATION_TARGET, "database": str(path),

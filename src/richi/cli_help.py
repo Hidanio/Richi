@@ -943,16 +943,26 @@ DETAILS = {
         Remove the vectors and model settings. Stored question texts are kept.""",
         examples=(("", "richi semantic-index drop"),)),
     "search-index": dict(about="""
-        An optional index of lookup keys and filter fields that speeds up recall and
-        filters. It is derived data: building it never changes knowledge or
+        An optional index of lookup keys, source anchors and filter fields that speeds up
+        recall and filters. It is derived data: building it never changes knowledge or
         history, and every command also works without it.""",
-        examples=(("", "richi search-index status"), ("", "richi search-index build")),
-        see=("filters", "storage"), guide="FILTERS.md"),
+        examples=(("", "richi search-index status"), ("", "richi search-index build"),
+                  ("Inspect query tokens and card scoring",
+                   "richi search-index lexize 'why pooling was rejected' --ref entry:experiment:pooling")),
+        see=("filters", "recall", "storage"), guide="FILTERS.md"),
     "search-index status": dict(examples=(("", "richi search-index status"),)),
     "search-index build": dict(about="""
-        Rebuilds lookup keys and filter indexes in one transaction; knowledge and
-        history stay unchanged.""",
+        Rebuilds lookup keys, source anchors and filter indexes in one transaction;
+        knowledge and history stay unchanged.""",
         examples=(("", "richi search-index build"), ("Then confirm coverage", "richi search-index status"))),
+    "search-index lexize": dict(about="""
+        Read-only breakdown of how Richi tokenizes a query, extracts Russian/English stems,
+        recognizes recorded issue keys and technical source anchors, and (with --ref)
+        scores each field and evaluates lexical guards on one card.""",
+        examples=(("Inspect query tokens, stems and anchors", "richi search-index lexize 'artifact_objects.py DEMO-17'"),
+                  ("Inspect per-field scoring and guards on a card",
+                   "richi search-index lexize 'why pooling was rejected' --ref entry:experiment:pooling")),
+        see=("recall", "search-index status"), guide="RECALL_DEBUG.md"),
     "migrate": dict(about="""
         Writes a verified copy of the store to backups/ beside it, then upgrades
         an older supported schema to the current schema in one transaction, keeping records,

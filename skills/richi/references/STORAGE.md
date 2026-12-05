@@ -44,4 +44,6 @@ for restoration. Never manually delete WAL/SHM, prune immutable history or
 idempotency events, or collect Git blobs based only on current records. Historical
 references and capture-before-attach can still require them. A cold archive needs
 a separate reviewed retention and restoration contract. For semantic cleanup use
-[MEMORY_AUDIT.md](MEMORY_AUDIT.md) and [MAINTENANCE.md](MAINTENANCE.md).
+[MEMORY_AUDIT.md](MEMORY_AUDIT.md) and [MAINTENANCE.md](MAINTENANCE.md). For engine
+selection thresholds across local SQLite, optional read-only DuckDB, team PostgreSQL,
+and enterprise SereneDB replicas, see `docs/STORAGE.md#storage-engine-scale-ladder`.

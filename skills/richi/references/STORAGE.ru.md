@@ -47,4 +47,6 @@ Backups не включают blobs Git-свидетельств и объект
 события идемпотентности и не собирай Git blobs на удаление только по текущим записям. Исторические
 ссылки и capture-before-attach могут всё ещё требовать эти объекты. Холодный архив требует
 отдельно рассмотренного контракта хранения и восстановления. Для смысловой очистки используй
-[MEMORY_AUDIT.ru.md](MEMORY_AUDIT.ru.md) и [MAINTENANCE.ru.md](MAINTENANCE.ru.md).
+[MEMORY_AUDIT.ru.md](MEMORY_AUDIT.ru.md) и [MAINTENANCE.ru.md](MAINTENANCE.ru.md). Пороги выбора
+движка между локальным SQLite, опциональным read-only DuckDB, командным PostgreSQL и
+корпоративной репликой SereneDB зафиксированы в `docs/STORAGE.ru.md#лестница-движков-хранения`.
