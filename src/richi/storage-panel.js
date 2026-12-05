@@ -148,6 +148,10 @@
       id: params.get('id') || '',
       uri: params.get('uri') || '',
       file: params.get('file') || '',
+      inputMode: params.get('input') || '',
+      previewPath: params.get('preview') || '',
+      sourceCard: params.get('source') || '',
+      sourcePath: params.get('via') || '',
       before: params.get('before') || '',
       after: params.get('after') || '',
     };
@@ -158,7 +162,7 @@
     const tab = route.tab || 'catalog';
     if (tab !== 'catalog') params.set('tab', tab);
     if (route.project) params.set('project', route.project);
-    if (tab === 'catalog') {
+    if (tab === 'catalog' || tab === 'diff') {
       if (route.task) {
         params.set('task', route.task);
         if (route.role) params.set('role', route.role);
@@ -167,12 +171,18 @@
       }
       if (route.type) params.set('type', route.type);
       if (route.tag) params.set('tag', route.tag);
+    }
+    if (tab === 'catalog') {
       if (route.uri) params.set('uri', route.uri);
       if (route.file) params.set('file', route.file);
       if (route.uri && ['forks', 'tasks'].includes(route.detail)) params.set('detail', route.detail);
     } else if (tab === 'diff') {
       if (route.before) params.set('before', route.before);
       if (route.after) params.set('after', route.after);
+      if (route.before && route.after && route.inputMode) params.set('input', route.inputMode);
+      if (route.previewPath) params.set('preview', route.previewPath);
+      if (route.sourceCard) params.set('source', route.sourceCard);
+      if (route.sourcePath) params.set('via', route.sourcePath);
     }
     const qs = params.toString();
     return qs ? `#storage?${qs}` : '#storage';
@@ -712,6 +722,8 @@
     diffLoading: false,
     diffError: '',
     diffFilePreview: null,
+    diffPreviewChoice: null,
+    diffVersions: null,
 
     // Control Panel State
     verifySelected: false,
@@ -740,6 +752,7 @@
   let tasksController = null;
   let diffController = null;
   let diffPreviewController = null;
+  let visitedComparison = null;
   let taskSearchController = null;
   let linkTaskController = null;
   let suggestTimer = null;
@@ -944,6 +957,8 @@
       uri: withFile ? state.selectedVersionUri : '',
       detail: state.inspectorSubTab,
       file: withFile ? state.selectedFilePath : '',
+      inputMode: state.diffCustomInput ? 'manual' : 'card',
+      ...(state.diffContext === diffContextKey() ? state.diffPreviewChoice : null),
       before: state.diffBeforeUri,
       after: state.diffAfterUri,
     });
@@ -1489,12 +1504,15 @@
         page.error ? 'Повторить' : 'Показать ещё'));
   }
 
-  async function runDiffComparison(append = false) {
+  async function runDiffComparison(append = false, previewChoice = null) {
     const { diffBeforeUri: before, diffAfterUri: afterVersion, project } = state;
     const context = diffContextKey();
     const previous = append ? state.diffData : null;
     if (!before || !afterVersion || (append && (state.diffLoading || !previous?.next_after || state.diffContext !== context))) return;
-    if (!append) clearDiffResult();
+    if (!append) {
+      clearDiffResult();
+      state.diffPreviewChoice = previewChoice;
+    }
     const ctrl = new AbortController();
     diffController = ctrl;
     state.diffLoading = true;
@@ -1515,6 +1533,7 @@
         ...page, files: [...previous.files, ...page.files], uses: [...previous.uses, ...page.uses],
       } : page;
       state.diffArtifactId = page.artifact_id || state.showData?.artifact_id || '';
+      if (!append) rememberComparedVersions(page);
       syncUrlHash(false);
     } catch (err) {
       if (err.name !== 'AbortError' && current()) state.diffError = err.message;
@@ -1526,16 +1545,18 @@
     }
   }
 
-  async function loadDiffFilePreview(path, beforeUri, afterUri, labels = ['До', 'После']) {
+  async function loadDiffFilePreview({ title, beforeUri, afterUri, labels = ['До', 'После'], choice }, focus = true) {
     const context = diffContextKey();
     if (!state.diffData || state.diffContext !== context) return;
     diffPreviewController?.abort();
     const ctrl = new AbortController();
     diffPreviewController = ctrl;
-    const preview = { path, labels, loading: true };
+    const preview = { title, labels, loading: true };
     state.diffFilePreview = preview;
+    state.diffPreviewChoice = choice;
+    syncUrlHash();
     render();
-    document.getElementById('st-diff-preview')?.focus();
+    if (focus) document.getElementById('st-diff-preview')?.focus();
     let result;
     try {
       const files = await Promise.all([beforeUri, afterUri].map((uri) =>
@@ -1546,7 +1567,7 @@
       if (err.name === 'AbortError') return;
       result = { error: err.message };
     }
-    if (ctrl !== diffPreviewController || context !== diffContextKey()) return;
+    if (ctrl !== diffPreviewController || context !== diffContextKey() || state.mainTab !== 'diff' || mountRoot.hidden) return;
     state.diffFilePreview = { ...preview, ...result, loading: false };
     render();
   }
@@ -1561,11 +1582,16 @@
         h('pre', { tabindex: '0', 'aria-label': preview.labels[index] }, content));
     };
     return h('section', { key: 'diff-file-preview', className: 'st-card', id: 'st-diff-preview', tabindex: '-1' },
-      h('h3', { className: 'st-preview-title' }, preview.path),
+      h('h3', { className: 'st-preview-title' }, preview.title),
       preview.loading ? h('p', { role: 'status' }, 'Читаем обе версии файла…')
         : preview.error ? h('div', { className: 'st-banner is-error', role: 'alert' }, preview.error)
           : h('div', { className: 'st-diff-split', style: { '--st-diff-left': `${state.diffLeftPct}%` } },
             side(0), renderDiffSash(), side(1)));
+  }
+
+  function sourceCardLabel(source) {
+    return source.card_title && source.artifact_id && source.card_title !== source.artifact_id
+      ? `${source.card_title} (${source.artifact_id})` : source.card_title || source.artifact_id || '';
   }
 
   function comparableSources(changes) {
@@ -1577,6 +1603,50 @@
       groups.get(key)[change.change].push(change);
     }
     return [...groups.values()].filter((pair) => pair.added.length === 1 && pair.removed.length === 1);
+  }
+
+  function changedFilePreview(diff, file) {
+    return {
+      choice: { previewPath: file.path }, title: file.path,
+      beforeUri: file.change === 'added' ? null : buildCanonicalFileUri(diff.before_uri, file.path),
+      afterUri: file.change === 'removed' ? null : buildCanonicalFileUri(diff.after_uri, file.path),
+    };
+  }
+
+  function changedSourcePreview(before, after) {
+    return {
+      choice: { previewPath: before.path, sourceCard: before.artifact_id, sourcePath: before.source_path },
+      title: `${before.path} · ${sourceCardLabel(before)} · для ${before.source_path}`,
+      beforeUri: before.target_uri, afterUri: after.target_uri,
+      labels: [`До · v${before.version}`, `После · v${after.version}`],
+    };
+  }
+
+  async function restoreDiffPreview(choice, seq) {
+    // A cold shared URL may refer to a change on a later page. Resume only
+    // while this exact route is current. Returning from a source reuses its pages.
+    const cursors = new Set();
+    while (seq === activationSeq && state.diffPreviewChoice === choice && state.diffData && state.mainTab === 'diff') {
+      const diff = state.diffData;
+      let target;
+      if (choice.sourceCard && !diff.has_more) {
+        const pair = comparableSources(diff.uses).find(({removed}) => removed[0].artifact_id === choice.sourceCard &&
+          removed[0].path === choice.previewPath && removed[0].source_path === choice.sourcePath);
+        if (pair) target = changedSourcePreview(pair.removed[0], pair.added[0]);
+      } else if (!choice.sourceCard) {
+        const file = diff.files.find(row => row.path === choice.previewPath);
+        if (file) target = changedFilePreview(diff, file);
+      }
+      if (target) return loadDiffFilePreview(target, false);
+      if (!diff.has_more) {
+        state.diffFilePreview = { title: choice.previewPath, error: 'Для выбранных версий это изменение недоступно.' };
+        render();
+        return;
+      }
+      if (state.diffError || cursors.has(diff.next_after)) return;
+      cursors.add(diff.next_after);
+      await runDiffComparison(true);
+    }
   }
 
   // --- Pointer-Captured Pane Sash & Table Column Resizing ---
@@ -2293,9 +2363,10 @@
     );
   }
 
-  function selectTaskFilter(taskObj) {
+  function selectTaskFilter(taskObj, role = state.role) {
     state.scope = 'task';
     state.task = taskObj.id;
+    state.role = role;
     if (!state.project) {
       state.project = Array.isArray(taskObj.projects)
         ? taskObj.projects.length === 1
@@ -2307,7 +2378,7 @@
     state.taskSearchQuery = '';
     state.drawerOpen = false;
     state.mobileDetailOpen = false;
-    applyCatalogFilters();
+    return applyCatalogFilters();
   }
 
   function selectedFilterTask() {
@@ -3875,8 +3946,10 @@
       h('div', { className: 'st-fork-lane-title' }, title),
       rows.map((row, i) => section === 'tasks'
         ? h('button', { type: 'button', className: 'st-prov-chip', key: JSON.stringify([row.project_id, row.role, row.task_id]),
-          title: row.task_id, onClick: () => selectTaskFilter({ id: row.task_id, project_id: row.project_id }) },
-          `${row.role === 'produced' ? '✦ создано:' : '⑂ исп.:'} ${row.task_title || row.task_id}`)
+          title: `${row.task_id} · ${row.project_id}`,
+          onClick: () => selectTaskFilter({ id: row.task_id, project_id: row.project_id }, row.role) },
+          `${row.role === 'produced' ? '✦ создано:' : '⑂ исп.:'} ${row.task_title || row.task_id}`,
+          !state.project && row.project_id ? ` · ${row.project_id}` : '')
         : renderFileLink({ section }, row, i, section === 'outgoing' ? row.src_path : row.dst_path)),
       !rows.length && complete ? h('span', { className: 'st-muted' }, empty) : null,
       page?.error ? h('span', { role: 'status' }, page.error) : null,
@@ -4593,6 +4666,7 @@
     state.diffData = null;
     state.diffError = '';
     state.diffFilePreview = null;
+    state.diffPreviewChoice = null;
   }
 
   function setDiffPair(before, after, customInput = state.diffCustomInput) {
@@ -4604,11 +4678,51 @@
     render();
   }
 
+  function selectedVersionOptions() {
+    const title = state.showData?.card?.title || state.showData?.artifact_id || 'Артефакт';
+    return state.versionsList.map(v => ({ uri: v.version_uri, label: `${title} — v${v.version}` }));
+  }
+
+  function rememberComparedVersions(page) {
+    const card = state.diffArtifactId;
+    const saved = state.diffVersions;
+    let options;
+    if (card && card === state.showData?.artifact_id) {
+      options = selectedVersionOptions();
+    } else if (saved?.card === card && saved.project === state.project && saved.storeKey === state.expectedStoreKey) {
+      options = saved.options;
+    } else {
+      const title = page.card_title || card;
+      options = [...new Map([[page.before_uri, page.before_version], [page.after_uri, page.after_version]])]
+        .filter(([uri, version]) => uri && Number.isInteger(version))
+        .map(([uri, version]) => ({ uri, label: `${title} — v${version}` }));
+    }
+    state.diffVersions = { card, project: state.project, storeKey: state.expectedStoreKey, options };
+  }
+
+  function comparisonVersionOptions() {
+    const saved = state.diffVersions;
+    const pair = [state.diffBeforeUri, state.diffAfterUri].filter(Boolean);
+    if (saved && saved.storeKey === state.expectedStoreKey && saved.project === state.project &&
+        (state.diffData?.artifact_id === saved.card || (pair.length && pair.every(uri => saved.options.some(o => o.uri === uri))))) {
+      return saved.options;
+    }
+    return selectedVersionOptions();
+  }
+
+  function openComparedSource(uri) {
+    visitedComparison = { context: state.diffContext, data: state.diffData, versions: state.diffVersions,
+      choice: state.diffPreviewChoice, preview: state.diffFilePreview };
+    diffController?.abort();
+    diffPreviewController?.abort();
+    diffController = diffPreviewController = null;
+    state.diffLoading = false;
+    state.mainTab = 'catalog';
+    return openUriInternal(uri);
+  }
+
   function renderDiffView() {
-    const versionOptions = state.versionsList.map((v) => ({
-      uri: v.version_uri,
-      label: `${state.showData?.card?.title || state.showData?.artifact_id || 'Артефакт'} — v${v.version}`,
-    }));
+    const versionOptions = comparisonVersionOptions();
     const optionUriSet = new Set(versionOptions.map((o) => o.uri));
     const bothInOptions =
       (!state.diffBeforeUri || optionUriSet.has(state.diffBeforeUri)) &&
@@ -4644,6 +4758,7 @@
                           setDiffPair(versionOptions[versionOptions.length - 2].uri, versionOptions[versionOptions.length - 1].uri);
                         }
                       }
+                      syncUrlHash();
                       render();
                     },
                   },
@@ -4721,13 +4836,9 @@
                                     {
                                       type: 'button',
                                       className: 'st-prov-chip',
-                                      onClick: () => {
-                                        state.mainTab = 'catalog';
-                                        state.mobileDetailOpen = true;
-                                        openUriInternal(u.target_uri, { pushHistory: true });
-                                      },
+                                      onClick: () => openComparedSource(u.target_uri),
                                     },
-                                    `${u.card_title || u.artifact_id || ''} (v${u.version || '?'}) · ${dstPath}`
+                                    `${sourceCardLabel(u)} (v${u.version || '?'}) · ${dstPath}`
                                   )
                             )
                           );
@@ -4736,11 +4847,11 @@
                     ),
                     !diff.has_more && comparableSources(diff.uses).map(({ removed, added }) => {
                       const before = removed[0], after = added[0];
+                      const preview = changedSourcePreview(before, after);
                       return h('button', { type: 'button', className: 'small st-source-compare',
                         key: `${before.target_uri}:${after.target_uri}:${before.source_path}`,
-                        onClick: () => loadDiffFilePreview(before.path, before.target_uri, after.target_uri,
-                          [`До · v${before.version}`, `После · v${after.version}`]) },
-                        `Сравнить ${before.path} · v${before.version} → v${after.version}`);
+                        onClick: () => loadDiffFilePreview(preview) },
+                        `Сравнить ${preview.title} · v${before.version} → v${after.version}`);
                     })
                   )
                 : null,
@@ -4767,9 +4878,7 @@
                               type: 'button',
                               className: 'st-diff-path',
                               'aria-label': 'Сравнить содержимое файла ' + f.path,
-                              onClick: () => loadDiffFilePreview(f.path,
-                                f.change === 'added' ? null : buildCanonicalFileUri(diff.before_uri, f.path),
-                                f.change === 'removed' ? null : buildCanonicalFileUri(diff.after_uri, f.path)),
+                              onClick: () => loadDiffFilePreview(changedFilePreview(diff, f)),
                             }, f.path)),
                             h('td', null, h('span', { className: 'st-change is-' + f.change },
                               ({ added: 'Добавлен', removed: 'Удалён', changed: 'Изменён' })[f.change] || f.change)),
@@ -4786,7 +4895,11 @@
                 state.diffError
                   ? h('span', { role: 'alert' }, `Не удалось загрузить продолжение. ${state.diffError}`)
                   : h('span', { role: 'status' }, `Показана часть изменений (${diff.files.length + diff.uses.length}).`),
-                h('button', { type: 'button', className: 'small', disabled: state.diffLoading, onClick: () => runDiffComparison(true) },
+                h('button', { type: 'button', className: 'small', disabled: state.diffLoading, onClick: async () => {
+                  const seq = activationSeq, choice = state.diffPreviewChoice;
+                  await runDiffComparison(true);
+                  if (choice && !state.diffFilePreview && !state.diffError) await restoreDiffPreview(choice, seq);
+                } },
                   state.diffLoading ? 'Загружаем…' : state.diffError ? 'Повторить загрузку' : 'Показать ещё')) : null,
               renderDiffPreview(state.diffFilePreview),
             ]
@@ -5253,6 +5366,11 @@
     if (state.toastError) state.toast = '';
     detailController?.abort();
     detailController = null;
+    diffController?.abort();
+    diffPreviewController?.abort();
+    diffController = diffPreviewController = null;
+    state.diffLoading = false;
+    if (state.diffFilePreview?.loading) state.diffFilePreview = null;
     const parsed = parseStorageHash(hashString || location.hash) || {
       tab: 'catalog',
       project: '',
@@ -5310,15 +5428,9 @@
 
     if (parsed.tab === 'diff') {
       state.diffArtifactId = '';
-      const manual = [parsed.before, parsed.after].some((uri) =>
-        uri && !state.versionsList.some((v) => v.version_uri === uri));
+      const manual = parsed.inputMode === 'manual' || (parsed.inputMode !== 'card' && [parsed.before, parsed.after].some(
+        uri => uri && !state.versionsList.some(v => v.version_uri === uri)));
       setDiffPair(parsed.before, parsed.after, manual);
-    } else {
-      diffController?.abort();
-      diffPreviewController?.abort();
-      diffController = diffPreviewController = null;
-      state.diffLoading = false;
-      if (state.diffFilePreview?.loading) state.diffFilePreview = null;
     }
 
     const { versionUri: targetVersionUri, filePath: uriEmbeddedFile } = splitCanonicalVersionAndFile(parsed.uri);
@@ -5370,13 +5482,29 @@
     }
     if (seq !== activationSeq) return;
     if (parsed.tab === 'diff' && parsed.before && parsed.after) {
-      await runDiffComparison();
+      const choice = parsed.previewPath ? { previewPath: parsed.previewPath, sourceCard: parsed.sourceCard,
+        sourcePath: parsed.sourcePath } : null;
+      const saved = visitedComparison?.context === diffContextKey() ? visitedComparison : null;
+      if (saved) {
+        state.diffContext = saved.context;
+        state.diffData = saved.data;
+        state.diffVersions = saved.versions;
+        state.diffArtifactId = saved.data.artifact_id || '';
+        state.diffPreviewChoice = choice;
+        if (choice && saved.choice?.previewPath === choice.previewPath &&
+            (saved.choice.sourceCard || '') === choice.sourceCard && (saved.choice.sourcePath || '') === choice.sourcePath &&
+            saved.preview && !saved.preview.loading && !saved.preview.error) state.diffFilePreview = saved.preview;
+      } else {
+        await runDiffComparison(false, choice);
+      }
+      if (choice && !state.diffFilePreview) await restoreDiffPreview(choice, seq);
       if (seq !== activationSeq) return;
     }
     render();
   }
 
   async function refreshActive() {
+    visitedComparison = null;
     await loadOverview(state.mainTab === 'admin');
     await loadCatalogList(false, { keepSelection: true });
     if (state.selectedVersionUri && state.mainTab === 'catalog') {
@@ -5409,6 +5537,8 @@
   }
 
   function notifyStoreChanged() {
+    visitedComparison = null;
+    state.diffVersions = null;
     clearDiffResult();
     state.storeFrozen = true;
     if (state.overview) {

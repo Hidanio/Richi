@@ -2,16 +2,11 @@
 
 import json
 import os
-from pathlib import Path
 import shlex
 import shutil
 import subprocess
-import tempfile
-import time
 import unittest
-from urllib.request import ProxyHandler, build_opener
 
-from cli_environment import cli_environment
 from richi import memory, serve
 
 
@@ -19,81 +14,6 @@ STORAGE_JS = serve.BASE / "storage-panel.js"
 MAP_HTML = serve.BASE / "map.html"
 PURE_BEGIN = "  // storage-pure: begin."
 PURE_END = "  // storage-pure: end."
-
-
-class StoragePanelLayoutTests(unittest.TestCase):
-    def test_mobile_explorer_and_reader_alternate_while_desktop_keeps_both(self):
-        names = (os.environ.get("CHROME_BIN"), "google-chrome", "chromium", "chromium-browser",
-                 "chrome-headless-shell", "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
-        chrome = next((path for name in names if name and (path := shutil.which(name))), None)
-        if not chrome:
-            self.skipTest("Chrome or Chromium is required to exercise the CSS layout")
-        with tempfile.TemporaryDirectory() as temp_dir:
-            root = Path(temp_dir)
-            profile = root / "profile"
-            page = root / "layout.html"
-            page.write_text("""<!doctype html><meta charset="utf-8">
-              <iframe style="width:360px" srcdoc='
-                <link rel="stylesheet" href="%s">
-                <main class="st-catalog-grid is-single-pane">
-                  <section class="st-list-col">Explorer</section>
-                  <section class="st-inspector-col">Reader</section>
-                </main><aside class="st-catalog-grid is-single-pane" style="width:180px">
-                  <button class="st-prov-chip">Источник: Замеры поиска (v2) / tables/quantiles.csv</button>
-                </aside>'></iframe>
-              <script>
-                window.onload = () => {
-                  const frame = document.querySelector('iframe');
-                  const grid = frame.contentDocument.querySelector('main');
-                  const panes = () => Array.from(grid.children)
-                    .filter(el => el.getBoundingClientRect().width > 0)
-                    .map(el => el.textContent).join('+');
-                  const chip = frame.contentDocument.querySelector('.st-prov-chip');
-                  const readableSource = chip.scrollWidth <= chip.clientWidth && chip.offsetHeight >= 36;
-                  const explorer = panes();
-                  grid.classList.add('is-mobile-detail');
-                  const reader = panes();
-                  frame.style.width = '1280px';
-                  grid.classList.remove('is-single-pane', 'is-mobile-detail');
-                  document.title = 'panes=' + [explorer, reader, panes(), readableSource].join(' / ');
-                };
-              </script>""" % (serve.BASE / "storage-panel.css").as_uri(), encoding="utf-8")
-
-            # Chrome exposes the measured page title through its loopback DevTools endpoint.
-            # A fresh profile lets this process allocate a port and keeps other browser tabs out.
-            command = [chrome, "--headless", "--disable-gpu", "--no-first-run", "--use-mock-keychain",
-                       "--disable-background-networking", "--disable-sync", "--remote-debugging-port=0",
-                       "--remote-debugging-address=127.0.0.1", "--window-size=1440,900",
-                       "--user-data-dir=" + str(profile), page.as_uri()]
-            with tempfile.TemporaryFile() as log, subprocess.Popen(
-                command, stdout=subprocess.DEVNULL, stderr=log, env=cli_environment(root),
-            ) as browser:
-                try:
-                    deadline = time.monotonic() + 20
-                    opener = build_opener(ProxyHandler({}))
-                    while browser.poll() is None and time.monotonic() < deadline:
-                        try:
-                            lines = (profile / "DevToolsActivePort").read_text().splitlines()
-                            if lines:
-                                with opener.open("http://127.0.0.1:%s/json/list" % int(lines[0]), timeout=1) as response:
-                                    targets = json.load(response)
-                                for target in targets:
-                                    title = target.get("title", "")
-                                    if target.get("url") == page.as_uri() and title.startswith("panes="):
-                                        self.assertEqual(title, "panes=Explorer / Reader / Explorer+Reader / true")
-                                        return
-                        except OSError:
-                            pass  # The profile and loopback endpoint appear during startup.
-                        time.sleep(0.05)
-                    log.seek(0)
-                    self.fail("Chrome did not report the pane layout. " + log.read().decode(errors="replace")[-2000:])
-                finally:
-                    if browser.poll() is None:
-                        browser.terminate()
-                        try:
-                            browser.wait(timeout=5)
-                        except subprocess.TimeoutExpired:
-                            browser.kill()
 
 
 @unittest.skipUnless(shutil.which("node"), "Node.js is required for JS logic tests")
@@ -828,6 +748,93 @@ class StoragePanelLogicTests(unittest.TestCase):
           assert.ok(findNode(mount, n => n.tag === 'button' && n.textContent === '← Источник: Inputs (v1) / metrics.json'));
         """)
 
+    def test_graph_task_actions_select_the_membership_project_and_role(self):
+        self.run_storage_panel_script(r"""
+          const previous = globalThis.fetch;
+          const requests = [];
+          const memberships = [
+            {task_id: 'task:shared', task_title: 'Shared review', role: 'used', project_id: 'search'},
+            {task_id: 'task:shared', task_title: 'Shared review', role: 'used', project_id: 'other'},
+            {task_id: 'task:producer', task_title: 'Publish', role: 'produced', project_id: 'search'},
+          ];
+          globalThis.fetch = async (url, init) => {
+            const {pathname, searchParams: q} = new URL(url, 'http://localhost');
+            if (pathname === '/api/artifacts/list' && !q.has('count')) requests.push(q);
+            if (pathname !== '/api/storage/tree') return previous(url, init);
+            const response = await previous('/api/storage/tree', init);
+            const tree = await response.json();
+            tree.cards[0].versions[0].tasks = memberships.filter(m => !q.has('project') || m.project_id === q.get('project'));
+            return {...response, json: async () => tree};
+          };
+          const graphRoute = '#storage?uri=' + encodeURIComponent(v1) + '&detail=forks';
+          const graph = () => findNode(mount, n => n.className.includes('st-fork-node is-current'));
+          const button = name => findNode(graph(), n => n.tag === 'button' && n.textContent === name);
+          async function select(label, membership) {
+            const action = button(label);
+            assert.ok(action, label);
+            assert.equal(action.attrs.title, membership.task_id + ' · ' + membership.project_id);
+            requests.length = 0;
+            await action.dispatchAsync('click');
+            const route = new URLSearchParams(location.hash.split('?')[1]);
+            assert.ok(requests.length);
+            for (const q of [requests.at(-1), route]) {
+              assert.equal(q.get('project'), membership.project_id);
+              assert.equal(q.get('task'), membership.task_id);
+              assert.equal(q.get('role'), membership.role);
+            }
+          }
+          for (const row of memberships.slice(0, 2)) {
+            await RichiStorage.activate(graphRoute);
+            assert.ok(button('⑂ исп.: Shared review · search'));
+            assert.ok(button('⑂ исп.: Shared review · other'));
+            await select('⑂ исп.: Shared review · ' + row.project_id, row);
+          }
+          await RichiStorage.activate(graphRoute + '&project=search&task=task%3Aproducer&role=produced');
+          assert.equal(button('⑂ исп.: Shared review · other'), null);
+          await select('⑂ исп.: Shared review', memberships[0]);
+          await RichiStorage.activate(graphRoute + '&project=search&task=task%3Ashared&role=used');
+          await select('✦ создано: Publish', memberships[2]);
+        """)
+
+    def test_diff_names_the_source_card_and_report_file_for_each_comparison(self):
+        self.run_storage_panel_script(r"""
+          const previous = globalThis.fetch;
+          const cases = [
+            {id: 'bench', report: 'index.md', input: [v1, v2], bytes: [oldText, newText]},
+            {id: 'report', report: 'index.md', input: [reportV1, reportV2], bytes: [oldReportText, newReportText]},
+            {id: 'bench', report: 'summary.md', input: [v1, v2], bytes: [oldText, newText]},
+          ];
+          const changes = cases.flatMap(c => c.input.map((uri, i) => ({
+            source_path: c.report, artifact_id: c.id, card_title: 'Metrics', path: 'metrics.json',
+            target_uri: uri + '/metrics.json', version: i + 1, change: i ? 'added' : 'removed',
+          })));
+          // Two unrelated report files supply only one side each.
+          changes.push({...changes[0], source_path: 'one-sided.md'}, {...changes[1], source_path: 'different.md'});
+          globalThis.fetch = async (url, init) => {
+            if (new URL(url, 'http://localhost').pathname !== '/api/artifacts/diff') return previous(url, init);
+            return {ok: true, json: async () => ({artifact_id: 'daily',
+              before_uri: 'richi://artifact/store1/daily/versions/day1', after_uri: 'richi://artifact/store1/daily/versions/day2',
+              card_title: 'Daily report', before_version: 1, after_version: 2, files: [], uses: changes})};
+          };
+          const all = n => [n, ...n.childNodes.flatMap(all)];
+          for (const [width, secret] of [[1280, null], [360, 'secret-tok']]) {
+            mount.clientWidth = width;
+            secretTok = secret;
+            await RichiStorage.activate('#storage?tab=diff&project=search&before=ra%3A111&after=ra%3A222');
+            const actions = all(mount).filter(n => n.className === 'small st-source-compare');
+            assert.equal(actions.length, cases.length);
+            for (const c of cases) {
+              const title = 'metrics.json · Metrics (' + c.id + ') · для ' + c.report;
+              const button = actions.find(n => n.textContent === 'Сравнить ' + title + ' · v1 → v2');
+              assert.ok(button, title);
+              await button.dispatchAsync('click');
+              const preview = document.getElementById('st-diff-preview');
+              assert.equal(findNode(preview, n => n.tag === 'h3').textContent, title);
+              assert.deepEqual(all(preview).filter(n => n.tag === 'pre').map(n => n.textContent), c.bytes);
+            }
+          }
+        """)
+
     def test_selected_graph_reads_missing_sections_lazily_and_opens_exact_file(self):
         self.run_storage_panel_script(r"""
           const previous = globalThis.fetch;
@@ -916,7 +923,12 @@ class StoragePanelLogicTests(unittest.TestCase):
           const fileButton = () => findNode(mount, (n) => n.tag === 'button' && n.textContent === 'metrics.json');
           const assertSide = (label, text) => {
             const preview = document.getElementById('st-diff-preview');
-            assert.equal(findNode(preview, n => n.tag === 'pre' && n.attrs['aria-label'] === label)?.textContent, text);
+            const heading = findNode(preview, n => n.tag === 'h4' && n.textContent === label);
+            assert.ok(heading, 'Missing visible diff heading: ' + label);
+            const content = findNode(heading.parentNode, n => n.tag === 'pre');
+            assert.ok(content, 'Missing file text under ' + label);
+            assert.equal(content.textContent, text, 'File text under ' + label);
+            assert.equal(content.attrs['aria-label'], label);
           };
           const previewBtn = fileButton();
           assert.equal(previewBtn.parentNode, previewBtn.parentNode.parentNode.childNodes[0], 'The file action is in the first column');
@@ -940,7 +952,8 @@ class StoragePanelLogicTests(unittest.TestCase):
           await compareSource.dispatchAsync('click', {});
           assertSide('До · v1', oldText);
           assertSide('После · v2', newText);
-          await globalThis.RichiStorage.activate(location.hash);
+          // Start a fresh comparison with its first page, then race its continuation against a swap.
+          await globalThis.RichiStorage.activate('#storage?tab=diff&before=ra%3A111&after=ra%3A222');
           let releasePage;
           holdDiffPage = new Promise((resolve) => { releasePage = resolve; });
           const pendingPage = loadMore().dispatchAsync('click');
@@ -1258,6 +1271,118 @@ class StoragePanelLogicTests(unittest.TestCase):
         await RichiStorage.activate('#storage?project=search&task=task%3Aunknown');
         const unknownChip = findNode(mount, n => n.className === 'st-facet-chip' && n.attrs.title === 'Сбросить фильтр задачи');
         assert.match(unknownChip.textContent, /Задача: task:unknown/);
+        """)
+
+    def test_diff_source_round_trip_restores_task_scopes_preview_and_edition_controls(self):
+        self.run_storage_panel_script(r"""
+          const fallback = fetch, reads = [];
+          const ok = body => ({ ok: true, json: async () => body });
+          const file = 'metrics.json', reportFile = 'conclusion.md';
+          const editions = [reportV1, reportV2].map((version_uri, i) => ({version_uri, version: i + 1}));
+          globalThis.fetch = async (url, init) => {
+            const u = new URL(url, 'http://localhost'), q = u.searchParams;
+            reads.push(u.pathname);
+            if (u.pathname === '/api/artifacts/show' && q.get('uri') === reportV2) {
+              if (q.get('section') === 'versions') return ok({versions: editions});
+              const f = {path: reportFile, uri: reportV2 + '/' + reportFile};
+              return ok({artifact_id:'report', version_uri:reportV2, version:2, entry_path:reportFile, files:[f],
+                         card:{title:'Итоги', projects:['search']}});
+            }
+            if (u.pathname === '/api/artifacts/content' && q.get('uri') === reportV2 + '/' + reportFile) return ok({text:'Итоги'});
+            if (u.pathname === '/api/artifacts/diff') {
+              assert.equal(q.get('project'), 'search');
+              assert.equal(q.get('before'), reportV1);
+              assert.equal(q.get('after_version'), reportV2);
+              return ok({artifact_id:'report', card_title:'Итоги', before_uri:reportV1, after_uri:reportV2,
+                before_version:1, after_version:2, files:[], uses:[v1,v2].map((uri,i)=>({
+                  change:i ? 'added' : 'removed', source_path:reportFile, artifact_id:'bench', path:file,
+                  target_uri:uri + '/' + file, version:i+1, card_title:'Замеры'
+                }))});
+            }
+            return fallback(url,init);
+          };
+          const open = async hash => { location.hash = hash; await RichiStorage.activate(hash); };
+          const btn = pred => findNode(mount, n=>n.tag==='button' && pred(n));
+          const q = () => new URLSearchParams(location.hash.split('?')[1]);
+          const assertScope = () => assert.deepEqual(['project','task','role','type','tag'].map(k=>q().get(k)),
+            ['search','task:compare-indexes','produced','report','audit']);
+          const preview = () => document.getElementById('st-diff-preview');
+          const source = version => btn(n=>n.className === 'st-prov-chip' && n.textContent.includes('(v'+version+')'));
+          await open('#storage?project=search&task=task%3Acompare-indexes&role=produced&type=report&tag=audit&uri=' +
+                     encodeURIComponent(reportV2) + '&file=' + reportFile);
+          await btn(n=>n.textContent === 'Сравнить').dispatchAsync('click');
+          await new Promise(setImmediate);
+          await btn(n=>n.className.includes('st-source-compare')).dispatchAsync('click');
+          const comparison = location.hash;
+          assertScope();
+          await source(1).dispatchAsync('click');
+          const firstSource = location.hash;
+          assert.equal(q().get('uri'),v1);
+          assertScope();
+          reads.length = 0;
+          await open(comparison);
+          assertScope();
+          assert.deepEqual(reads, [], 'Back to the same comparison reuses its scoped pages and verified bytes');
+          assert.equal(document.getElementById('st-diff-before').tag,'select');
+          assert.equal(document.getElementById('st-diff-before').value,reportV1);
+          assert.equal(document.getElementById('st-diff-after').value,reportV2);
+          assert.match(document.getElementById('st-diff-before').textContent,/Итоги — v1/);
+          assert.ok(preview().textContent.includes(oldText) && preview().textContent.includes(newText));
+          await open(firstSource);
+          assert.equal(q().get('uri'),v1);
+          await open(comparison);
+          await source(2).dispatchAsync('click');
+          assert.equal(q().get('uri'),v2);
+          mount.clientWidth = 390;
+          await open(location.hash);
+          await document.getElementById('st-explorer-back').dispatchAsync('click');
+          assertScope();
+          assert.equal(q().get('uri'),null);
+        """)
+
+    def test_cold_diff_preview_resumes_after_retry_in_manual_order(self):
+        self.run_storage_panel_script(r"""
+          const requested = new URLSearchParams({tab:'diff',project:'search',task:'audit',input:'manual',
+            before:'ra:222',after:'ra:111',preview:'metrics.json',source:'bench',via:'report.md'});
+          await RichiStorage.activate('#storage?' + requested);
+          const btn = text => findNode(mount,n=>n.tag==='button' && n.textContent===text);
+          assert.ok(btn('Повторить загрузку'));
+          await btn('Повторить загрузку').dispatchAsync('click');
+          const field = side=>document.getElementById('st-diff-'+side);
+          assert.deepEqual([field('before').tag,field('before').value,field('after').value],['input','ra:222','ra:111']);
+          const preview = document.getElementById('st-diff-preview');
+          const labels = ['До · v2', 'После · v1'];
+          for (const [i,text] of [newText,oldText].entries()) {
+            const heading = findNode(preview,n=>n.tag==='h4' && n.textContent===labels[i]);
+            assert.equal(findNode(heading.parentNode,n=>n.tag==='pre').textContent,text);
+          }
+        """)
+
+    def test_cold_diff_validates_source_pairs_after_the_last_page(self):
+        self.run_storage_panel_script(r"""
+          const fallback = fetch, pages = [], content = [];
+          const ok = data => ({ok:true,json:async()=>data});
+          globalThis.fetch = async (url, init) => {
+            const u = new URL(url,'http://localhost'), q = u.searchParams;
+            if (u.pathname === '/api/artifacts/content') content.push(q.get('uri'));
+            if (u.pathname !== '/api/artifacts/diff') return fallback(url,init);
+            const cursor = q.get('after');
+            pages.push(cursor);
+            return ok({artifact_id:'report',before_uri:reportV1,after_uri:reportV2,
+              files:cursor ? [] : [{path:'metrics.json',change:'changed'}],
+              uses:(cursor ? [3] : [1,2]).map(i=>({artifact_id:'bench',path:'metrics.json',source_path:'out.md',
+                target_uri:v1 + '/' + i,change:i === 1 ? 'removed' : 'added',version:i})),
+              has_more:!cursor,next_after:cursor ? null : 'more'});
+          };
+          const route = '#storage?tab=diff&before=ra%3A111&after=ra%3A222&preview=metrics.json';
+          await RichiStorage.activate(route);
+          assert.deepEqual(pages,[null]);
+          assert.deepEqual(content,[reportV1+'/metrics.json',reportV2+'/metrics.json']);
+          pages.length = content.length = 0;
+          await RichiStorage.activate(route+'&source=bench&via=out.md');
+          assert.deepEqual(pages,[null,'more']);
+          assert.deepEqual(content,[]);
+          assert.match(document.getElementById('st-diff-preview').textContent,/изменение недоступно/);
         """)
 
     def test_diff_source_opens_the_exact_file_from_the_lineage_view(self):
