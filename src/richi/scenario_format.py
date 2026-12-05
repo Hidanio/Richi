@@ -85,6 +85,8 @@ TOP_FIELDS = {"format", "format_version", "id", "title", "description", "when_to
 TOP_REQUIRED = ("format", "format_version", "id", "title", "steps")
 STEP_FIELDS = {"id", "type", "title", "params", "needs", "if", "matrix", "matrix_mode", "executor", "hints", "outputs", "checks",
                "retry", "continue_on_failure"}
+COMPILED_STEP_FIELDS = {"_block_parent", "_block_steps", "_block_source"}
+SCENARIO_SCOPES = ("global", "project", "builtin")
 MATRIX_MODES = ("orthogonal", "replicated")
 INPUT_TYPES = ("string", "text", "number", "boolean", "select", "multiselect", "secret")
 INPUT_FIELDS = {"type", "title", "description", "required", "default", "options", "picker"}
@@ -153,6 +155,12 @@ STEP_KINDS = {
         "executor": "richi",
         "params": frozenset({"expr"}),
         "results": frozenset({"summary", "status", "data"}),
+        "matrix": False, "outputs": False, "checks": False, "retry": False,
+    },
+    "scenario": {
+        "executor": "richi",
+        "params": frozenset({"scenario", "inputs", "scope"}),
+        "results": frozenset({"summary", "status", "data", "files", "artifacts"}),
         "matrix": False, "outputs": False, "checks": False, "retry": False,
     },
 }
@@ -536,6 +544,49 @@ def _params(step, here, found):
         if "expr" not in params:
             raise FormatError("missing required field expr", where)
         found.append((where + ".expr", "condition", _condition(params["expr"], where + ".expr")))
+    elif kind == "scenario":
+        if "scenario" not in params:
+            raise FormatError("missing required field scenario", where)
+        target_scn = params["scenario"]
+        if not isinstance(target_scn, str) or not SCENARIO_ID.fullmatch(target_scn):
+            raise FormatError(SCENARIO_ID_HELP, where + ".scenario")
+        if "scope" in params:
+            if not isinstance(params["scope"], str) or params["scope"] not in SCENARIO_SCOPES:
+                raise FormatError("scope must be one of " + ", ".join(SCENARIO_SCOPES), where + ".scope")
+        if "inputs" in params:
+            _scenario_step_inputs(params["inputs"], where + ".inputs", found)
+
+
+def _scenario_step_inputs(value, where, found):
+    _object(value, where)
+    if len(value) > MAX_INPUTS:
+        raise FormatError("must pass at most %d inputs" % MAX_INPUTS, where)
+    for name, item in value.items():
+        spot = "%s.%s" % (where, name)
+        if not INPUT_NAME.fullmatch(name):
+            raise FormatError(INPUT_NAME_HELP, spot)
+        if isinstance(item, bool):
+            continue
+        if isinstance(item, int):
+            if len(str(abs(item))) > MAX_DIGITS:
+                raise FormatError("number is longer than %d digits" % MAX_DIGITS, spot)
+            continue
+        if isinstance(item, float):
+            if not math.isfinite(item):
+                raise FormatError("must be a finite number", spot)
+            continue
+        if isinstance(item, str):
+            parsed = _template(item, spot, limit=templating.MAX_TEMPLATE, line=False, empty=True)
+            found.append((spot, "scenario_input", parsed))
+            continue
+        if isinstance(item, list):
+            _list(item, spot, MAX_OPTIONS, 0)
+            for idx, opt in enumerate(item):
+                _line(opt, "%s[%d]" % (spot, idx), 100)
+            if len(set(item)) != len(item):
+                raise FormatError("repeats a value", spot)
+            continue
+        raise FormatError("must be text, number, boolean or list of strings", spot)
 
 
 def _skill(value, where):
@@ -713,9 +764,10 @@ def expand_matrix(step, context):
     return [dict(zip(keys, combo)) for combo in itertools.product(*lists)]
 
 
-def _step(step, index, ids):
+def _step(step, index, ids, *, allow_compiled=False):
     here = "steps[%d]" % index
-    _object(step, here, STEP_FIELDS, ("id", "type"))
+    allowed_fields = (STEP_FIELDS | COMPILED_STEP_FIELDS) if allow_compiled else STEP_FIELDS
+    _object(step, here, allowed_fields, ("id", "type"))
     if not isinstance(step["id"], str) or not STEP_ID.fullmatch(step["id"]):
         raise FormatError(STEP_ID_HELP, here + ".id")
     here = "steps.%s" % step["id"]
@@ -766,6 +818,22 @@ def _step(step, index, ids):
                 raise FormatError(STEP_ID_HELP, here + ".needs")
         if len(set(step["needs"])) != len(step["needs"]):
             raise FormatError("names a step twice", here + ".needs")
+    if allow_compiled:
+        if "_block_parent" in step:
+            bp = step["_block_parent"]
+            if not isinstance(bp, str) or not STEP_ID.fullmatch(bp):
+                raise FormatError(STEP_ID_HELP, here + "._block_parent")
+        if "_block_steps" in step:
+            bsteps = _list(step["_block_steps"], here + "._block_steps", MAX_STEPS, 1)
+            for bsid in bsteps:
+                if not isinstance(bsid, str) or not STEP_ID.fullmatch(bsid):
+                    raise FormatError(STEP_ID_HELP, here + "._block_steps")
+        if "_block_source" in step:
+            bsrc = _object(step["_block_source"], here + "._block_source", {"id", "scope", "version"}, ("id", "scope"))
+            if not isinstance(bsrc["id"], str) or not SCENARIO_ID.fullmatch(bsrc["id"]):
+                raise FormatError(SCENARIO_ID_HELP, here + "._block_source.id")
+            if not isinstance(bsrc["scope"], str) or bsrc["scope"] not in SCENARIO_SCOPES:
+                raise FormatError("scope must be one of " + ", ".join(SCENARIO_SCOPES), here + "._block_source.scope")
     return found
 
 
@@ -922,8 +990,16 @@ def _references(definition, found, ancestry):
                             raise FormatError("multiselect input %s allows only an integer index: %s" % (parts[1], path.text), where)
                     elif len(parts) > 2:
                         raise FormatError("scalar input %s has no sub-fields: %s" % (parts[1], path.text), where)
-                    if parts[1] in secret_inputs and field_kind not in SECRET_ALLOWED_FIELDS and field_kind not in ("if", "condition"):
-                        raise FormatError("secret input %s cannot be used in %s" % (parts[1], where), where)
+                    if parts[1] in secret_inputs:
+                        if field_kind == "scenario_input":
+                            if parsed.single is None or parsed.single.filters:
+                                raise FormatError(
+                                    "secret input %s passed to a sub-scenario must be a bare {{inputs.%s}} reference"
+                                    % (parts[1], parts[1]),
+                                    where,
+                                )
+                        elif field_kind not in SECRET_ALLOWED_FIELDS and field_kind not in ("if", "condition"):
+                            raise FormatError("secret input %s cannot be used in %s" % (parts[1], where), where)
                     if field_kind == "matrix":
                         if input_type != "multiselect" or len(parts) != 2:
                             raise FormatError("a matrix input source must be a multiselect input: " + path.text, where)
@@ -974,7 +1050,7 @@ def _references(definition, found, ancestry):
 # ---------------------------------------------------------------- whole definition
 
 
-def normalize(definition):
+def normalize(definition, *, _allow_compiled=False):
     """The definition validated, with explicit needs; FormatError names the first problem."""
     _object(definition, None)
     if "format" not in definition:
@@ -1018,8 +1094,18 @@ def normalize(definition):
     steps = _list(definition["steps"], "steps", MAX_STEPS, 1)
     ids = set()
     for index, step in enumerate(steps):
-        found.append((step.get("id") if isinstance(step, dict) else None, _step(step, index, ids)))
+        found.append((step.get("id") if isinstance(step, dict) else None, _step(step, index, ids, allow_compiled=_allow_compiled)))
         ids.add(step["id"])
+        if (
+            not _allow_compiled
+            and step["type"] == "scenario"
+            and step["params"]["scenario"] == definition["id"]
+            and step["params"].get("scope") is None
+        ):
+            raise FormatError(
+                "a scenario step cannot invoke its own scenario recursively",
+                "steps.%s.params.scenario" % step["id"],
+            )
     result = json.loads(json.dumps(definition))
     previous = None
     for step in result["steps"]:

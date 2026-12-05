@@ -19,6 +19,7 @@ ACTIONS = {
 def _enrolled(conn, task_id, project):
     return conn.execute("""SELECT e.work_state FROM tracker_items ti JOIN entries e ON e.id = ti.entry_id
                            WHERE ti.entry_id = ? AND ti.role = 'task' AND (? IS NULL OR ti.project_id = ?)
+                           AND NOT (CASE WHEN json_valid(e.tags) THEN EXISTS (SELECT 1 FROM json_each(e.tags) WHERE value = 'scenario-run') ELSE 0 END)
                            LIMIT 1""", (task_id, project, project)).fetchone()
 
 

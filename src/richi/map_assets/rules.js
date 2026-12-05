@@ -216,9 +216,9 @@
     storeRuleSecret('');
     renderPunisher();
     // Every panel belongs to the old store. Leave open forms available to copy.
-    const dialog=$('rule-dialog');
+    const dialog=$('rule-dialog'),runDialog=$('run-dialog');
     const inlineDraft=modelDraft||Boolean(agentsState.folderDraft)||(typeof scenariosState!=='undefined'&&Boolean(scenariosState.editing?.dirty));
-    if(!dialog.open&&!inlineDraft){location.reload();return;}
+    if(!dialog.open&&!runDialog?.open&&!inlineDraft){location.reload();return;}
     // Keep the draft in this document without sending requests to the new store.
     const offline=document.createElement('meta');
     offline.httpEquiv='Content-Security-Policy';offline.content="connect-src 'none'";
@@ -1111,7 +1111,7 @@
     for(const item of list(scnData?.scenarios))knownScenarioIds.add(item.id);
     for(const item of list(scnData?.builtin_templates))knownScenarioIds.add(item.id);
     if(!knownScenarioIds.size){
-      for(const sid of ['baseline-check','bug-hunt','deep-review','incident-triage','pr-ready','pre-commit-review','release-notes','review','spec-feature'])knownScenarioIds.add(sid);
+      for(const sid of ['baseline-check','block-context-preflight','block-human-signoff','bug-hunt','deep-review','incident-triage','pr-ready','pre-commit-review','release-notes','review','spec-feature'])knownScenarioIds.add(sid);
       if(typeof scenariosState!=='undefined'&&!scenariosState.loading&&typeof loadScenarios==='function')loadScenarios();
     }
     for(const sid of [...knownScenarioIds].sort())scenarioList.append(new Option(sid,sid));

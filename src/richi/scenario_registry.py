@@ -167,6 +167,12 @@ STEP_BLOCK_CATALOG = (
         "description": "Evaluate a safe boolean expression for downstream branching.",
         "exposes": ["summary", "status", "data"],
     },
+    {
+        "type": "scenario", "category": "flow", "role": "richi",
+        "label": "Scenario block", "requires_capability": "scenarios", "authorable_without_tables": True,
+        "description": "Invoke a reusable scenario or building block as a single composable step.",
+        "exposes": ["summary", "status", "data", "files", "artifacts"],
+    },
     # Reserved extension slots planned for future native Richi step executors.
     {
         "type": "artifact.fetch", "category": "storage", "role": "richi",

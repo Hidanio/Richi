@@ -23,12 +23,12 @@ unified journal shows definition edits alongside run events; on pre-v7 stores
 it falls back to `scenario-log:` metadata rows (latest 200), which
 `richi migrate` backfills into `scenario_events`.
 """
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
 import sys
 
-from . import agents, rules, scenario_format, scenario_registry, skill_catalog, templating
+from . import agents, rules, scenario_compose, scenario_format, scenario_registry, skill_catalog, templating
 from .output import cut_name
 from .revisions import recovery_version
 
@@ -42,6 +42,11 @@ TEMPLATES_DIR = Path(__file__).resolve().parent / "scenario_templates"
 MAX_STORED = 300 * 1024
 MAX_CHANGE = 300 * 1024
 MAX_LOG = 200
+MAX_EVENTS = 2000
+JOURNAL_TTL_KEY = "scenario_journal_ttl_hours"
+_LEGACY_JOURNAL_TTL_KEY = "scenario:journal_ttl_hours"
+DEFAULT_JOURNAL_TTL_HOURS = 72
+MAX_JOURNAL_TTL_HOURS = 8760
 MAX_NAMED = 200
 MAX_SOURCE = 500
 CHANGE_FIELDS = {
@@ -333,6 +338,16 @@ def _resolve_agent(explicit_agent, settings=None):
     return agents.detect(entries=entries)
 
 
+def expand(conn, definition, *, project_id=None, parent_scope=None):
+    """Expand nested `type: 'scenario'` building blocks against the workspace/project store."""
+    return scenario_compose.expand_definition(
+        definition,
+        lambda sid, scope=None: resolve(conn, sid, project_id, scope=scope),
+        parent_scope=parent_scope,
+        project_id=project_id,
+    )
+
+
 def show(conn, api, scenario_id, *, project_id=None, scope=None, agent=None, settings=None):
     if project_id is not None:
         api.require_project(conn, project_id)
@@ -365,6 +380,10 @@ def show(conn, api, scenario_id, *, project_id=None, scope=None, agent=None, set
                 installed = _get_installed(target_agent)
                 if installed is not None and chosen not in installed:
                     missing_skills.append({"step": step["id"], "agent": target_agent, "skill": chosen})
+    ref_blocks, missing_blocks = scenario_compose.inspect_references(
+        record["definition"],
+        lambda sid, scope=None: resolve(conn, sid, project_id, scope=scope),
+    )
     result = dict(record)
     result["view"] = "scenario"
     result["agent"] = detected
@@ -372,6 +391,9 @@ def show(conn, api, scenario_id, *, project_id=None, scope=None, agent=None, set
         result["resolved_skills"] = resolved_skills
     if missing_skills:
         result["missing_skills"] = missing_skills
+    if ref_blocks or missing_blocks:
+        result["referenced_scenarios"] = ref_blocks
+        result["missing_scenarios"] = missing_blocks
     return result
 
 
@@ -487,7 +509,15 @@ def plan(conn, api, scenario_id, *, project_id=None, project_path=None, scope=No
         raise _failure(api, str(exc), "invalid_scenario") from exc
     if record is None:
         raise api.NotFoundError("Unknown scenario: " + scenario_id + "; see scenario list or scenario templates")
-    definition = record["definition"]
+    raw_definition = record["definition"]
+    try:
+        definition = expand(conn, raw_definition, project_id=project_id, parent_scope=record["scope"])
+    except LookupError as exc:
+        raise api.NotFoundError(str(exc)) from exc
+    except scenario_format.UnsupportedVersion as exc:
+        raise _failure(api, str(exc), "unsupported_scenario") from exc
+    except (scenario_format.FormatError, ValueError) as exc:
+        raise _failure(api, str(exc), "invalid_scenario") from exc
     try:
         provided = parse_input_options(definition, raw_inputs, inputs_json)
         if secrets_runtime:
@@ -561,6 +591,10 @@ def plan(conn, api, scenario_id, *, project_id=None, project_path=None, scope=No
                         warnings.append("Agent %s does not have skill %s (step %s)" % (target_agent, chosen, step["id"]))
         if step.get("hints"):
             entry["hints"] = step["hints"]
+        if step.get("_block_parent"):
+            entry["block_parent"] = step["_block_parent"]
+        if step.get("_block_source"):
+            entry["block_source"] = step["_block_source"]
         if step.get("outputs"):
             entry["outputs"] = step["outputs"]
         if step.get("checks"):
@@ -605,6 +639,248 @@ def _change_time(conn, api, previous=None):
 def _has_events_table(conn):
     row = conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'scenario_events'").fetchone()
     return row is not None
+
+
+def _has_runs_table(conn):
+    row = conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'scenario_runs'").fetchone()
+    return row is not None
+
+
+def _parse_iso_utc(raw):
+    if not isinstance(raw, str):
+        return None
+    text = raw.strip()
+    if not text:
+        return None
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    try:
+        dt = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
+def journal_ttl_hours(conn):
+    """Return configured journal auto-retention in hours (0 disables time expiry; default 72h)."""
+    row = conn.execute("SELECT CAST(value AS BLOB) FROM metadata WHERE 1=1 AND key = ?", (JOURNAL_TTL_KEY,)).fetchone()
+    if row is None:
+        row = conn.execute("SELECT CAST(value AS BLOB) FROM metadata WHERE 1=1 AND key = ?", (_LEGACY_JOURNAL_TTL_KEY,)).fetchone()
+    if row is None:
+        return DEFAULT_JOURNAL_TTL_HOURS
+    raw = _text_of(row[0])
+    if raw is None:
+        return DEFAULT_JOURNAL_TTL_HOURS
+    raw = raw.strip()
+    if raw.isascii() and raw.isdigit():
+        val = int(raw)
+        if 0 <= val <= MAX_JOURNAL_TTL_HOURS:
+            return val
+    return DEFAULT_JOURNAL_TTL_HOURS
+
+
+def _delete_events_before(conn, cutoff_dt, where_clauses=(), where_params=()):
+    """Delete scenario_events strictly older than cutoff_dt (offset & microsecond exact)."""
+    clauses = ["julianday(at) <= julianday(?) + 0.00002", *where_clauses]
+    cutoff_iso = cutoff_dt.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+    cand_rows = conn.execute(
+        "SELECT id, at FROM scenario_events WHERE " + " AND ".join(clauses),
+        [cutoff_iso, *where_params],
+    ).fetchall()
+    to_delete = []
+    for ev_id, ev_at in cand_rows:
+        parsed = _parse_iso_utc(ev_at)
+        if parsed is not None and parsed < cutoff_dt:
+            to_delete.append(ev_id)
+    deleted = 0
+    for idx in range(0, len(to_delete), 500):
+        chunk = to_delete[idx:idx + 500]
+        ph = ",".join("?" for _ in chunk)
+        cur = conn.execute("DELETE FROM scenario_events WHERE id IN (" + ph + ")", chunk)
+        deleted += max(0, cur.rowcount or 0)
+    return deleted
+
+
+def auto_prune_events(conn, now_iso=None):
+    """Prune expired finished-run journal rows by TTL and MAX_EVENTS while preserving active runs."""
+    if not _has_events_table(conn):
+        return 0
+    has_runs = _has_runs_table(conn)
+    active_clause = (
+        "(run_id IS NULL OR run_id NOT IN ("
+        "SELECT id FROM scenario_runs WHERE status IN ('running', 'waiting', 'paused')"
+        "))"
+        if has_runs else ""
+    )
+    active_guard = (" AND " + active_clause) if active_clause else ""
+    deleted = 0
+    ttl = journal_ttl_hours(conn)
+    if ttl > 0 and now_iso:
+        anchor_dt = _parse_iso_utc(now_iso)
+        if anchor_dt is not None:
+            deleted += _delete_events_before(
+                conn,
+                anchor_dt - timedelta(hours=ttl),
+                where_clauses=(active_clause,) if active_clause else (),
+            )
+    span = conn.execute("SELECT max(id) - min(id) FROM scenario_events").fetchone()[0]
+    if (span or 0) >= MAX_EVENTS:
+        cur = conn.execute(
+            "DELETE FROM scenario_events WHERE 1=1" + active_guard + " AND id NOT IN ("
+            "SELECT id FROM scenario_events WHERE 1=1" + active_guard + " ORDER BY id DESC LIMIT ?"
+            ")",
+            (MAX_EVENTS,),
+        )
+        deleted += max(0, cur.rowcount or 0)
+    return deleted
+
+
+def _current_utc_iso(api):
+    now_fn = getattr(api, "now_iso", None)
+    if callable(now_fn):
+        return now_fn()
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+
+def set_journal_ttl(conn, api, ttl_hours):
+    """Persist automatic journal retention TTL in hours (0 disables time expiry; 1..8760 enables it)."""
+    if not isinstance(ttl_hours, int) or isinstance(ttl_hours, bool) or not 0 <= ttl_hours <= MAX_JOURNAL_TTL_HOURS:
+        raise _failure(
+            api,
+            "ttl_hours must be 0 (off) or an integer from 1 to %d" % MAX_JOURNAL_TTL_HOURS,
+            "invalid_request",
+        )
+    conn.execute("DELETE FROM metadata WHERE 1=1 AND key = ?", (_LEGACY_JOURNAL_TTL_KEY,))
+    conn.execute(
+        "INSERT INTO metadata(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        (JOURNAL_TTL_KEY, str(ttl_hours)),
+    )
+    pruned = auto_prune_events(conn, _current_utc_iso(api)) if ttl_hours > 0 else 0
+    return {"status": "updated", "ttl_hours": ttl_hours, "pruned": pruned}
+
+
+def prune_log(conn, api, *, older_than_hours=None, run_id=None, scenario_id=None):
+    """Manually clear scenario journal events (all finished or older than N hours), preserving active runs."""
+    if older_than_hours is not None:
+        if (
+            not isinstance(older_than_hours, int)
+            or isinstance(older_than_hours, bool)
+            or not 1 <= older_than_hours <= MAX_JOURNAL_TTL_HOURS
+        ):
+            raise _failure(
+                api,
+                "older_than_hours must be an integer from 1 to %d" % MAX_JOURNAL_TTL_HOURS,
+                "invalid_request",
+            )
+    if run_id is not None:
+        if not isinstance(run_id, str) or not run_id.strip() or len(run_id.strip()) > 200:
+            raise _failure(api, "Invalid run_id", "invalid_request")
+        run_id = run_id.strip()
+    if scenario_id is not None:
+        if not isinstance(scenario_id, str) or not scenario_format.SCENARIO_ID.fullmatch(scenario_id):
+            raise _failure(api, "Invalid scenario_id", "invalid_request")
+
+    ttl = journal_ttl_hours(conn)
+    if _has_events_table(conn):
+        has_runs = _has_runs_table(conn)
+        if run_id is not None and has_runs:
+            rrow = conn.execute("SELECT status FROM scenario_runs WHERE id = ?", (run_id,)).fetchone()
+            if rrow is not None and rrow[0] in ("running", "waiting", "paused"):
+                raise _failure(
+                    api,
+                    "Cannot clear journal of active run %s while status is %s" % (run_id, rrow[0]),
+                    "conflict",
+                )
+            if rrow is None:
+                has_ev = conn.execute("SELECT 1 FROM scenario_events WHERE run_id = ? LIMIT 1", (run_id,)).fetchone()
+                if has_ev is None:
+                    raise api.NotFoundError("Unknown scenario run: " + run_id)
+
+        scope_clauses, scope_params = [], []
+        if scenario_id is not None:
+            scope_clauses.append("scenario_id = ?")
+            scope_params.append(scenario_id)
+        if run_id is not None:
+            scope_clauses.append("run_id = ?")
+            scope_params.append(run_id)
+
+        protected_active = 0
+        if has_runs and run_id is None:
+            prot_where = "run_id IS NOT NULL AND run_id IN (SELECT id FROM scenario_runs WHERE status IN ('running', 'waiting', 'paused'))"
+            if scenario_id is not None:
+                prot_where += " AND scenario_id = ?"
+                protected_active = conn.execute("SELECT count(*) FROM scenario_events WHERE " + prot_where, (scenario_id,)).fetchone()[0]
+            else:
+                protected_active = conn.execute("SELECT count(*) FROM scenario_events WHERE " + prot_where).fetchone()[0]
+
+        del_clauses = list(scope_clauses)
+        if has_runs:
+            del_clauses.append(
+                "(run_id IS NULL OR run_id NOT IN (SELECT id FROM scenario_runs WHERE status IN ('running', 'waiting', 'paused')))"
+            )
+        del_where = (" WHERE " + " AND ".join(del_clauses)) if del_clauses else ""
+
+        if older_than_hours is None:
+            cur = conn.execute("DELETE FROM scenario_events" + del_where, scope_params)
+            deleted = max(0, cur.rowcount or 0)
+        else:
+            anchor_dt = _parse_iso_utc(_current_utc_iso(api)) or datetime.now(timezone.utc)
+            deleted = _delete_events_before(
+                conn,
+                anchor_dt - timedelta(hours=older_than_hours),
+                where_clauses=del_clauses,
+                where_params=scope_params,
+            )
+
+        rem_where = (" WHERE " + " AND ".join(scope_clauses)) if scope_clauses else ""
+        remaining = conn.execute("SELECT count(*) FROM scenario_events" + rem_where, scope_params).fetchone()[0]
+        return {
+            "status": "cleared",
+            "deleted": deleted,
+            "remaining": remaining,
+            "protected_active": protected_active,
+            "ttl_hours": ttl,
+        }
+
+    if run_id is not None:
+        raise api.NotFoundError("Unknown scenario run: " + run_id)
+    cutoff_dt = None
+    if older_than_hours is not None:
+        anchor_dt = _parse_iso_utc(_current_utc_iso(api)) or datetime.now(timezone.utc)
+        cutoff_dt = anchor_dt - timedelta(hours=older_than_hours)
+    rows = conn.execute(
+        "SELECT key, CAST(value AS BLOB) FROM metadata WHERE 1=1 AND key >= 'scenario-log:' AND key < 'scenario-log;'"
+    ).fetchall()
+    to_delete_keys = []
+    kept_matching = 0
+    for key, raw in rows:
+        text = _text_of(raw)
+        entry = None
+        if text is not None:
+            try:
+                entry = json.loads(text)
+            except (ValueError, RecursionError):
+                entry = None
+        if scenario_id is not None and (not isinstance(entry, dict) or entry.get("id") != scenario_id):
+            continue
+        if cutoff_dt is not None:
+            ev_at = entry.get("at") if isinstance(entry, dict) else key[len(LOG_PREFIX):len(LOG_PREFIX) + 27]
+            parsed = _parse_iso_utc(ev_at)
+            if parsed is None or parsed >= cutoff_dt:
+                kept_matching += 1
+                continue
+        to_delete_keys.append(key)
+    for key in to_delete_keys:
+        conn.execute("DELETE FROM metadata WHERE 1=1 AND key = ?", (key,))
+    return {
+        "status": "cleared",
+        "deleted": len(to_delete_keys),
+        "remaining": kept_matching,
+        "protected_active": 0,
+        "ttl_hours": ttl,
+    }
 
 
 def _compact_step_diff(before, after):
@@ -660,6 +936,7 @@ def _record_log(conn, at, action, scope, project_id, scenario_id, before, after,
             (at, scenario_id, action_name, author.by, author.agent,
              json.dumps(detail, ensure_ascii=False, sort_keys=True, separators=(",", ":"))),
         )
+        auto_prune_events(conn, at)
         return
     scope_key = "global:" + scenario_id if scope == "global" else "project:%d:%s:%s" % (len(project_id), project_id, scenario_id)
     entry = {
@@ -712,15 +989,30 @@ def log(conn, *, scenario_id=None, run_id=None, entries=20):
                 "event_id": row[0], "at": row[1], "scenario_id": row[2], "run_id": row[3],
                 "step_key": row[4], "action": row[5], "by": row[6], "agent": row[7], "detail": detail,
             })
-        return {"view": "scenario-log", "source": "events", "entries": found, "more": more}
+        total = conn.execute("SELECT count(*) FROM scenario_events" + where, params).fetchone()[0]
+        return {
+            "view": "scenario-log",
+            "source": "events",
+            "entries": found,
+            "more": more,
+            "total": total,
+            "ttl_hours": journal_ttl_hours(conn),
+        }
 
     if run_id is not None:
-        return {"view": "scenario-log", "source": "metadata", "entries": [], "more": False}
+        return {
+            "view": "scenario-log",
+            "source": "metadata",
+            "entries": [],
+            "more": False,
+            "total": 0,
+            "ttl_hours": journal_ttl_hours(conn),
+        }
     rows = conn.execute(
         "SELECT CAST(value AS BLOB) FROM metadata WHERE 1=1 AND key >= 'scenario-log:' AND key < 'scenario-log;' "
         "ORDER BY key DESC"
     ).fetchall()
-    found, more = [], False
+    found, total_matched = [], 0
     for (raw,) in rows:
         text = _text_of(raw)
         if text is None:
@@ -730,9 +1022,9 @@ def log(conn, *, scenario_id=None, run_id=None, entries=20):
         except (ValueError, RecursionError):
             continue
         if isinstance(entry, dict) and (scenario_id is None or entry.get("id") == scenario_id):
-            if len(found) == entries:
-                more = True
-                break
+            total_matched += 1
+            if len(found) >= entries:
+                continue
             action = entry.get("action") or ""
             if action and not action.startswith("scenario_"):
                 action = "scenario_" + action
@@ -752,7 +1044,16 @@ def log(conn, *, scenario_id=None, run_id=None, entries=20):
                     "after": entry.get("after"),
                 },
             })
-    return {"view": "scenario-log", "source": "metadata", "entries": found, "more": more, "kept": MAX_LOG}
+    more = total_matched > entries
+    return {
+        "view": "scenario-log",
+        "source": "metadata",
+        "entries": found,
+        "more": more,
+        "kept": MAX_LOG,
+        "total": total_matched,
+        "ttl_hours": journal_ttl_hours(conn),
+    }
 
 
 def read_json_input(path_arg, api, limit=MAX_CHANGE, *, allow_list=False):

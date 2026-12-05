@@ -139,7 +139,9 @@ def _promote(conn, todo, params):
 
     if target:
         task = conn.execute("""SELECT e.kind FROM entries e JOIN entry_projects ep ON ep.entry_id = e.id
-                               WHERE e.id = ? AND ep.project_id = ?""", (target, project)).fetchone()
+                               WHERE e.id = ? AND ep.project_id = ?
+                               AND NOT (CASE WHEN json_valid(e.tags) THEN EXISTS (SELECT 1 FROM json_each(e.tags) WHERE value = 'scenario-run') ELSE 0 END)""",
+                            (target, project)).fetchone()
         if not task or task["kind"] != "task":
             raise memory.NotFoundError("No such task in this project: " + target)
         # Register this specific membership. Its existing entry and history stay intact.
@@ -303,6 +305,8 @@ def list_items(conn, project=None, view="todos", query=None, limit=50, offset=0,
         clauses.append("e.kind = 'task'")
     else:
         clauses.append("(ti.role = 'todo' OR e.kind = 'task')")
+    if view not in TODO_VIEWS:
+        clauses.append("NOT (e.kind = 'task' AND (CASE WHEN json_valid(e.tags) THEN EXISTS (SELECT 1 FROM json_each(e.tags) WHERE value = 'scenario-run') ELSE 0 END))")
     if query is not None and query != "":
         needle = _text(query, "query", 500).casefold()
         conn.create_function("tracker_casefold", 1, str.casefold)

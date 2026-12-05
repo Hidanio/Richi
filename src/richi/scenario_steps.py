@@ -8,7 +8,7 @@ import time
 from types import SimpleNamespace
 import unicodedata
 
-from . import agents, artifact_format, artifact_objects, git_evidence, rules, scenario_findings, scenario_format, scenario_registry, scenarios, templating
+from . import agents, artifact_format, artifact_objects, git_evidence, rules, scenario_compose, scenario_findings, scenario_format, scenario_registry, scenarios, templating
 from .errors import ArtifactError
 
 
@@ -337,6 +337,7 @@ def _record_event(conn, at, scenario_id, run_id, step_key, action, chat, agent, 
         (at, scenario_id, run_id, step_key, action, chat, agent,
          json.dumps(detail or {}, ensure_ascii=False, sort_keys=True, separators=(",", ":"))),
     )
+    scenarios.auto_prune_events(conn, at)
 
 
 def _load_run(conn, run_id, api):
@@ -819,7 +820,7 @@ def _past_runs_summary(conn, scenario_id, project_id, exclude_run_id, limit=3):
         steps = conn.execute(
             "SELECT step_key, status, result_json, reason FROM scenario_steps "
             "WHERE run_id = ? AND status IN ('done', 'failed') "
-            "AND type NOT IN ('memory.recall', 'memory.brief', 'condition', 'memory.record', 'compare') "
+            "AND type NOT IN ('memory.recall', 'memory.brief', 'condition', 'memory.record', 'compare', 'scenario') "
             "ORDER BY position, COALESCE(matrix_index, -1), step_key",
             (rid,),
         ).fetchall()
@@ -892,7 +893,8 @@ def _link_memory_record_to_task(conn, api, run_row, step_id, entry_id):
         target_rec = api.entry_record(conn, entry_id)
         if utask is not None and target_rec is not None:
             both_confirmed = (
-                utask.get("knowledge_state") == "confirmed"
+                (run_row.get("run_kind") or "prod") == "prod"
+                and utask.get("knowledge_state") == "confirmed"
                 and target_rec.get("knowledge_state") == "confirmed"
                 and bool(target_rec.get("verified_at"))
             )
@@ -1207,8 +1209,8 @@ def _collect_fp_created_revs(conn, project_id, *, as_of_dt=None):
 
 
 def _run_richi_step(conn, api, database, run_row, step_spec, ctx, *,
-                    step_rows=None, project_path=None, runtime_io=None, simulate_only=False):
-    """Execute a Richi-owned step (`condition`, `memory.recall`, `memory.brief`, `memory.record`, `compare`).
+                    step_rows=None, project_path=None, runtime_io=None, simulate_only=False, definition=None):
+    """Execute a Richi-owned step (`condition`, `scenario`, `memory.recall`, `memory.brief`, `memory.record`, `compare`).
 
     External HTTP and Git subprocess I/O are unconditionally forbidden here (`B-02` / `A-11`):
     callers that want semantic embeddings, Git diff impact, or Git commit ancestry precompute
@@ -1226,6 +1228,12 @@ def _run_richi_step(conn, api, database, run_row, step_spec, ctx, *,
             "summary": "true" if outcome else "false",
             "data": {"value": bool(outcome)},
         }
+    if kind == "scenario":
+        defn = definition
+        if defn is None:
+            raw_defn = run_row.get("definition_json")
+            defn = json.loads(raw_defn) if raw_defn else {"steps": []}
+        return scenario_compose.aggregate_block_result(step_spec, ctx.get("steps") or {}, defn)
     run_meta = decode_run_meta(run_row) if simulate_only else get_run_meta(conn, run_row["id"])
     if kind == "memory.recall":
         mem_mode = run_meta.get("memory_mode")

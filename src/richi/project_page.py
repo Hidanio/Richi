@@ -12,6 +12,7 @@ _CATALOG = """
            e.kind, e.knowledge_state, e.updated_at, e.work_state
     FROM entry_projects p JOIN entries e ON e.id = p.entry_id
     WHERE p.project_id = :project
+      AND NOT (e.kind = 'task' AND (CASE WHEN json_valid(e.tags) THEN EXISTS (SELECT 1 FROM json_each(e.tags) WHERE value = 'scenario-run') ELSE 0 END))
     UNION ALL
     SELECT CASE e.kind WHEN 'concept' THEN 'concepts' ELSE 'tools' END,
            'entity:' || e.id, e.title, e.summary, e.kind, e.knowledge_state, e.updated_at, NULL
@@ -70,7 +71,8 @@ def read(conn, project, view="overview", category="all", kind="", hypothesis="0"
                        count(CASE WHEN i.role='task' AND (""" + waiting + """) THEN 1 END) AS backlog,
                        """ + board_count + """ AS board
                 FROM tracker_items i JOIN entries e ON e.id=i.entry_id """ + board_join + """
-                WHERE i.project_id=?""", (project,)).fetchone()
+                WHERE i.project_id=?
+                  AND NOT (e.kind='task' AND (CASE WHEN json_valid(e.tags) THEN EXISTS (SELECT 1 FROM json_each(e.tags) WHERE value='scenario-run') ELSE 0 END))""", (project,)).fetchone()
             result["work"] = dict(row)
     return result
 

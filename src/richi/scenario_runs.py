@@ -29,7 +29,7 @@ import re
 import shlex
 import time
 
-from . import agents, git_evidence, rules, scenario_findings, scenario_format, scenario_registry, scenarios, templating
+from . import agents, git_evidence, rules, scenario_findings, scenario_format, scenario_registry, scenario_tasks, scenarios, templating
 from .scenario_steps import (
     ACTIVE_RUN_STATUSES,
     LEASE_SECONDS,
@@ -210,6 +210,7 @@ def _advance(conn, api, database, run_id, *, project_path=None, agent=None, now_
                     res = _run_richi_step(
                         conn, api, database, run_row, spec, ctx,
                         step_rows=step_rows, project_path=project_path, runtime_io=runtime_io,
+                        definition=definition,
                     )
                 except (templating.Unresolved, ValueError, api.MemoryError) as exc:
                     conn.execute(
@@ -219,6 +220,17 @@ def _advance(conn, api, database, run_id, *, project_path=None, agent=None, now_
                     _record_event(conn, at_iso, run_row["scenario_id"], run_id, row["step_key"],
                                   "step_blocked", None, None, {"reason": str(exc)})
                 else:
+                    if res.get("status") == "skipped":
+                        reason_txt = str(res.get("reason") or "all steps in block were skipped")
+                        conn.execute(
+                            "UPDATE scenario_steps SET status = 'skipped', reason = ?, started_at = ?, finished_at = ? "
+                            "WHERE run_id = ? AND step_key = ?",
+                            (reason_txt, at_iso, at_iso, run_id, row["step_key"]),
+                        )
+                        _record_event(conn, at_iso, run_row["scenario_id"], run_row["id"], row["step_key"],
+                                      "step_skipped", None, "richi", {"reason": reason_txt})
+                        progressed = changed = True
+                        continue
                     conn.execute(
                         "UPDATE scenario_steps SET status = 'done', started_at = ?, finished_at = ?, result_json = ? "
                         "WHERE run_id = ? AND step_key = ?",
@@ -385,22 +397,9 @@ def start_run(conn, api, database, scenario_id, *, project_id=None, project_path
     if project_id is not None:
         api.require_project(conn, project_id)
     if task_id is not None:
-        if api.entry_record(conn, task_id) is None:
-            raise api.NotFoundError("Unknown task entry for --task: " + str(task_id))
-        task_projs = [r[0] for r in conn.execute("SELECT project_id FROM entry_projects WHERE entry_id = ? ORDER BY project_id", (task_id,))]
-        if project_id is not None:
-            if task_projs and project_id not in task_projs:
-                raise _failure(
-                    api,
-                    "Task %s belongs to project(s) %s, not %s" % (task_id, ", ".join(task_projs), project_id),
-                    "project_mismatch",
-                )
-        elif task_projs:
-            raise _failure(
-                api,
-                "Workspace-wide scenario run cannot link project-scoped --task %s (%s)" % (task_id, ", ".join(task_projs)),
-                "project_mismatch",
-            )
+        task_id = scenario_tasks.validate_target_task(
+            conn, api, task_id, project_id=project_id, strict_workspace_run=True, flag_name="--task"
+        )["id"]
     try:
         record = scenarios.resolve(conn, scenario_id, project_id, scope=scope)
     except scenario_format.UnsupportedVersion as exc:
@@ -410,7 +409,16 @@ def start_run(conn, api, database, scenario_id, *, project_id=None, project_path
     if record is None:
         raise api.NotFoundError("Unknown scenario: " + scenario_id + "; see scenario list or scenario templates")
 
-    definition = record["definition"]
+    try:
+        definition = scenarios.expand(
+            conn, record["definition"], project_id=project_id, parent_scope=record["scope"]
+        )
+    except LookupError as exc:
+        raise api.NotFoundError(str(exc)) from exc
+    except scenario_format.UnsupportedVersion as exc:
+        raise _failure(api, str(exc), "unsupported_scenario") from exc
+    except (scenario_format.FormatError, ValueError) as exc:
+        raise _failure(api, str(exc), "invalid_scenario") from exc
     # R3-X1: fail fast when starting a workspace-wide run for a scenario with project-bound checks.
     if project_id is None and any(
         c["kind"] in scenario_registry.PROJECT_BOUND_CHECKS
@@ -1772,8 +1780,10 @@ def set_run_state(conn, api, database, run_id, action, *, checked_project=None, 
 
 
 def _format_status(run_row, step_rows, definition, *, view="scenario-status", is_baseline=False, run_meta=None):
+    by_def = _step_by_id_map(definition) if isinstance(definition, dict) and definition.get("steps") else {}
     steps = []
     for row in step_rows:
+        spec = by_def.get(row["step_id"]) or {}
         item = {
             "key": row["step_key"],
             "id": row["step_id"],
@@ -1785,6 +1795,10 @@ def _format_status(run_row, step_rows, definition, *, view="scenario-status", is
             "started_at": row["started_at"],
             "finished_at": row["finished_at"],
         }
+        if spec.get("_block_parent"):
+            item["block_parent"] = spec["_block_parent"]
+        if spec.get("_block_source"):
+            item["block_source"] = spec["_block_source"]
         if row["matrix_json"]:
             item["matrix"] = json.loads(row["matrix_json"])
         if row["claimed_by_chat"] is not None or row["status"] == "claimed":
@@ -1867,10 +1881,13 @@ def run_status(conn, api, run_id, *, checked_project=None, include_findings=Fals
     return out
 
 
-def list_runs(conn, api, *, active=False, chat=None, project_id=None, scenario_id=None, limit=20, now_override=None):
+def list_runs(conn, api, *, active=False, chat=None, project_id=None, scenario_id=None,
+              task_id=None, unlinked=False, limit=20, now_override=None):
     require_scenario_schema(conn, api)
     if project_id is not None:
         api.require_project(conn, project_id)
+    if task_id is not None and unlinked:
+        raise _failure(api, "Cannot combine --task and --unlinked", "usage_error")
     clauses, params = [], []
     if active:
         clauses.append("r.status IN ('running', 'waiting', 'paused')")
@@ -1883,10 +1900,16 @@ def list_runs(conn, api, *, active=False, chat=None, project_id=None, scenario_i
     if scenario_id is not None:
         clauses.append("r.scenario_id = ?")
         params.append(scenario_id)
+    if task_id is not None:
+        clean_tid = scenario_tasks._clean_identifier(api, task_id, "task_id")
+        clauses.append("r.user_task_id = ?")
+        params.append(clean_tid)
+    elif unlinked:
+        clauses.append("r.user_task_id IS NULL AND r.run_kind <> 'eval'")
     where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
     fetch_limit = max(limit * 3, 60) if chat is not None else limit
     raw_rows = conn.execute(
-        "SELECT r.id, r.scenario_id, r.scope, r.project_id, r.scenario_version, r.status, r.task_entry_id, "
+        "SELECT r.id, r.scenario_id, r.scope, r.project_id, r.scenario_version, r.status, r.task_entry_id, r.user_task_id, "
         "r.created_by_chat, r.created_by_agent, r.created_at, r.updated_at, r.revision, r.run_kind, r.origin_unowned "
         "FROM scenario_runs r"
         + where + " ORDER BY r.updated_at DESC, r.id DESC LIMIT ?",

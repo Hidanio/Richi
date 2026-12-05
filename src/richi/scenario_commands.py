@@ -8,11 +8,14 @@ import sqlite3
 import sys
 import tempfile
 
-from . import agents, rules, scenario_eval, scenario_format, scenario_hooks, scenario_registry, scenario_review, scenario_runs, scenarios
+from . import (
+    agents, rules, scenario_eval, scenario_format, scenario_hooks,
+    scenario_registry, scenario_review, scenario_runs, scenario_tasks, scenarios,
+)
 
 
 WRITE_ACTIONS = frozenset({
-    "copy", "apply", "run", "next", "claim", "release", "report", "answer",
+    "copy", "apply", "run", "link-task", "next", "claim", "release", "report", "answer",
     "skip", "retry", "pause", "resume", "cancel", "baseline", "feedback",
     "fork", "import", "golden", "eval",
 })
@@ -126,6 +129,20 @@ def add_commands(commands, api):
                          help="Optional existing task/entry ID to link this run to in the knowledge graph")
     run_cmd.add_argument("--project", metavar="ID", help="Registered project for this run (default: --project-path project)")
 
+    link_cmd = actions.add_parser("link-task", help="Attach a scenario run to a backlog task, create a task for it, or unlink it")
+    link_cmd.add_argument("run_id", metavar="RUN", help="Scenario run ID to link or unlink")
+    link_target = link_cmd.add_mutually_exclusive_group(required=True)
+    link_target.add_argument("--task", dest="task_id", metavar="ENTRY_ID",
+                             help="Existing backlog task entry ID to attach this run to")
+    link_target.add_argument("--new-task", dest="new_task_title", metavar="TITLE",
+                             help="Create a new backlog task with this title and attach the run")
+    link_target.add_argument("--clear", action="store_true",
+                             help="Detach this run from its currently linked backlog task")
+    link_cmd.add_argument("--outcome", dest="new_task_outcome", metavar="TEXT",
+                          help="Expected outcome when creating a new task with --new-task")
+    link_cmd.add_argument("--project", metavar="ID",
+                          help="Registered project for task validation or --new-task creation (default: run or --project-path project)")
+
     next_cmd = actions.add_parser("next", help="Get the next ready step of a run (and optionally claim it)")
     next_cmd.add_argument("run_id", metavar="RUN", help="Run ID from scenario run or scenario runs")
     next_cmd.add_argument("--claim", action="store_true", help="Claim the returned agent step with a 30-minute lease")
@@ -216,6 +233,9 @@ def add_commands(commands, api):
     chat_group.add_argument("--mine", action="store_true", help="Only runs belonging to the current chat identity")
     runs_cmd.add_argument("--project", metavar="ID", help="Only runs of this registered project")
     runs_cmd.add_argument("--scenario", metavar="ID", type=_argument_id, help="Only runs of this scenario ID")
+    runs_task_group = runs_cmd.add_mutually_exclusive_group()
+    runs_task_group.add_argument("--task", dest="task_id", metavar="ENTRY_ID", help="Only runs linked to this backlog task")
+    runs_task_group.add_argument("--unlinked", action="store_true", help="Only non-eval runs not yet linked to any backlog task")
     runs_cmd.add_argument("--limit", type=api.limit, default=20, help="Maximum runs to list, 1-200 (default: %(default)s)")
 
     log_cmd = actions.add_parser("log", help="Show the unified scenario journal of definition changes and run events")
@@ -537,7 +557,7 @@ def _preflight_runtime_io(conn, args, api, *, request=None, project_path=None, d
                 rec = scenarios.resolve(conn, args.id, project_id)
                 if rec is None:
                     return runtime_io
-                definition = rec["definition"]
+                definition = scenarios.expand(conn, rec["definition"], project_id=project_id, parent_scope=rec["scope"])
                 provided = scenarios.parse_input_options(definition, args.inputs, request)
                 raw_sec = _parse_secrets(None, api, getattr(args, "secret_envs", None))
                 if raw_sec:
@@ -549,6 +569,7 @@ def _preflight_runtime_io(conn, args, api, *, request=None, project_path=None, d
                 new_id = scenario_runs._next_run_id(conn, rec["id"], at_dt)
                 runtime_io["new_run_id"] = new_id
                 run_meta = {"kind": "prod"}
+                raw_tid = getattr(args, "task_id", None)
                 sim_run_row = {
                     "id": new_id,
                     "scenario_id": rec["id"],
@@ -557,7 +578,7 @@ def _preflight_runtime_io(conn, args, api, *, request=None, project_path=None, d
                     "run_kind": "prod",
                     "parent_run_id": None,
                     "fork_from": None,
-                    "user_task_id": getattr(args, "task_id", None),
+                    "user_task_id": raw_tid.strip() if isinstance(raw_tid, str) else raw_tid,
                     "task_entry_id": "task:scenario-" + new_id,
                     "inputs_json": json.dumps(redacted_inputs, ensure_ascii=False, separators=(",", ":")),
                     "meta_json": "{}",
@@ -582,7 +603,7 @@ def _preflight_runtime_io(conn, args, api, *, request=None, project_path=None, d
                 rec = scenarios.resolve(conn, args.id, project_id)
                 if rec is None:
                     return runtime_io
-                definition = rec["definition"]
+                definition = scenarios.expand(conn, rec["definition"], project_id=project_id, parent_scope=rec["scope"])
                 declared_inputs = definition.get("inputs") or {}
                 eval_inputs = {}
                 for key, val in (
@@ -651,7 +672,9 @@ def _preflight_runtime_io(conn, args, api, *, request=None, project_path=None, d
                     resolved = scenarios.resolve(conn, src_row["scenario_id"], project_id)
                     if resolved is None:
                         return runtime_io
-                    definition = resolved["definition"]
+                    definition = scenarios.expand(
+                        conn, resolved["definition"], project_id=project_id, parent_scope=resolved["scope"]
+                    )
                     scn_ver = resolved["version"]
                     stored_in = json.loads(src_row["inputs_json"] or "{}")
                     old_specs = src_def.get("inputs") or {}
@@ -674,13 +697,15 @@ def _preflight_runtime_io(conn, args, api, *, request=None, project_path=None, d
                 src_by_sid = {}
                 for r in src_steps:
                     src_by_sid.setdefault(r["step_id"], []).append(r)
+                src_by_def = {s["id"]: s for s in (src_def.get("steps") or ()) if isinstance(s, dict) and "id" in s}
                 base_recompute = {args.from_step}
                 for s in definition["steps"]:
                     sid = s["id"]
                     rlist = src_by_sid.get(sid) or []
                     if (not rlist
                             or not scenario_eval._step_shape_compatible(s, rlist)
-                            or not scenario_eval._step_rows_terminal(s, rlist)):
+                            or not scenario_eval._step_rows_terminal(s, rlist)
+                            or scenario_eval._block_finalizer_changed(s, src_by_def.get(sid))):
                         base_recompute.add(sid)
                 recompute_ids = set(base_recompute)
                 for sid, anc in ancestry.items():
@@ -845,7 +870,7 @@ def _preflight_runtime_io(conn, args, api, *, request=None, project_path=None, d
             if needs_fp_ancestry and repo_root:
                 fp_as_of_dt = None if run_meta.get("current_fp") else as_of_dt
                 fp_revs = scenario_steps._collect_fp_created_revs(conn, project_id, as_of_dt=fp_as_of_dt)
-    except (api.MemoryError, scenario_format.FormatError, ValueError, TypeError, KeyError, sqlite3.Error):
+    except (api.MemoryError, scenario_format.FormatError, LookupError, ValueError, TypeError, KeyError, sqlite3.Error):
         return runtime_io
 
     # Stage 1 (outside SQLite transactions): resolve Git diff spec & FP commit ancestry once up-front!
@@ -967,9 +992,14 @@ def _preflight_runtime_io(conn, args, api, *, request=None, project_path=None, d
                                         conn, api, database, sim_run_row, spec, ctx,
                                         step_rows=sim_steps, project_path=effective_root,
                                         runtime_io=runtime_io, simulate_only=True,
+                                        definition=definition,
                                     )
-                                    row["status"] = "done"
-                                    row["result_json"] = json.dumps(res_step, ensure_ascii=False, separators=(",", ":"))
+                                    if res_step.get("status") == "skipped":
+                                        row["status"] = "skipped"
+                                        row["reason"] = str(res_step.get("reason") or "")
+                                    else:
+                                        row["status"] = "done"
+                                        row["result_json"] = json.dumps(res_step, ensure_ascii=False, separators=(",", ":"))
                                     row["finished_at"] = at_iso
                                 except (templating.Unresolved, ValueError, api.MemoryError):
                                     row["status"] = "blocked"
@@ -1183,6 +1213,17 @@ def run(conn, args, api, database, *, workspace=None, checked_project=None, proj
                                        inputs_json=request, secrets_runtime=secrets_runtime,
                                        task_id=getattr(args, "task_id", None), author=author,
                                        runtime_io=runtime_io)
+    if action == "link-task":
+        return scenario_tasks.link_run_task(
+            conn, api, args.run_id,
+            task_id=args.task_id,
+            new_task_title=args.new_task_title,
+            new_task_outcome=args.new_task_outcome,
+            clear=bool(args.clear),
+            project_id=args.project,
+            checked_project=checked_project,
+            author=author,
+        )
     if action == "baseline":
         return scenario_runs.set_baseline(conn, api, args.run_id, clear=args.clear,
                                           checked_project=checked_project, author=author)
@@ -1347,8 +1388,13 @@ def run(conn, args, api, database, *, workspace=None, checked_project=None, proj
         else:
             chat_filter = args.filter_chat
         project_id = args.project if args.project is not None else checked_project
-        return scenario_runs.list_runs(conn, api, active=args.active, chat=chat_filter,
-                                       project_id=project_id, scenario_id=args.scenario, limit=args.limit)
+        return scenario_runs.list_runs(
+            conn, api, active=args.active, chat=chat_filter,
+            project_id=project_id, scenario_id=args.scenario,
+            task_id=getattr(args, "task_id", None),
+            unlinked=bool(getattr(args, "unlinked", False)),
+            limit=args.limit,
+        )
     raise api.MemoryError("Unknown scenario action: " + str(action))
 
 
@@ -1495,6 +1541,24 @@ def map_snapshot(conn, api, workspace=None, *, run_limit=50, log_limit=100):
                 counts = counts_by_run.get(item["run_id"], {"total": 0})
                 item["step_counts"] = counts
 
+    tasks = scenario_tasks.list_linkable_tasks(conn, limit=150)
+    task_by_id = {t["id"]: t for t in tasks}
+    for item in runs:
+        utid = item.get("user_task_id")
+        if not utid:
+            continue
+        tinfo = task_by_id.get(utid)
+        if tinfo is None:
+            tinfo = scenario_tasks._task_summary_dict(conn, utid)
+            if tinfo is not None:
+                task_by_id[utid] = tinfo
+                if tinfo.get("knowledge_state") != "superseded":
+                    tasks.append(tinfo)
+        if tinfo is not None:
+            item["user_task_title"] = tinfo["title"]
+            item["user_task_stage"] = tinfo.get("board_stage") or tinfo.get("work_state") or tinfo.get("tracker_state")
+            item["user_task_project"] = tinfo.get("project")
+
     journal = scenarios.log(conn, entries=log_limit)
     return {
         "view": "scenario-map",
@@ -1502,6 +1566,7 @@ def map_snapshot(conn, api, workspace=None, *, run_limit=50, log_limit=100):
         "schema_version": schema_version,
         "platform": platform,
         "projects": projects,
+        "tasks": tasks,
         "scenarios": stored,
         "builtin_templates": builtins,
         "invalid_scenarios": invalid,
@@ -1514,6 +1579,8 @@ def map_snapshot(conn, api, workspace=None, *, run_limit=50, log_limit=100):
         "runs_more": runs_total > len(runs),
         "log": journal["entries"],
         "log_more": journal["more"],
+        "log_total": journal.get("total", len(journal["entries"])),
+        "log_ttl_hours": journal.get("ttl_hours", scenarios.DEFAULT_JOURNAL_TTL_HOURS),
         "log_source": journal["source"],
         "limit_bytes": scenario_format.MAX_BYTES,
     }
@@ -1546,9 +1613,14 @@ def map_run_worker(database, run_id, api):
                 step_rows = scenario_runs._load_steps(conn, run_id)
                 repo_path = None
                 if run_dict.get("project_id"):
-                    prow = conn.execute("SELECT repo_path FROM projects WHERE id = ?", (run_dict["project_id"],)).fetchone()
-                    if prow and prow[0]:
-                        repo_path = prow[0]
+                    prow = conn.execute(
+                        "SELECT name, repo_path FROM projects WHERE id = ?", (run_dict["project_id"],)
+                    ).fetchone()
+                    if prow:
+                        run_data["project_name"] = prow[0] or run_dict["project_id"]
+                        if prow[1]:
+                            repo_path = prow[1]
+                            run_data["repo_path"] = repo_path
                 base_ctx = scenario_runs._context(
                     run_dict, step_rows, definition,
                     project_path=repo_path, agent=run_dict.get("created_by_agent"),
@@ -1564,6 +1636,13 @@ def map_run_worker(database, run_id, api):
                         return text[:limit]
 
                 run_data["scenario_title"] = definition.get("title") or run_data["scenario_id"]
+                if run_data.get("user_task_id"):
+                    utask = scenario_tasks._task_summary_dict(conn, run_data["user_task_id"])
+                    if utask is not None:
+                        run_data["user_task"] = utask
+                    run_data["sibling_runs"] = scenario_tasks.sibling_runs_light(
+                        conn, run_data["user_task_id"], current_run_id=run_id, limit=50
+                    )
                 def_steps = [step for step in definition.get("steps", []) if isinstance(step, dict)]
                 run_data["definition_steps"] = [
                     {
@@ -1572,6 +1651,8 @@ def map_run_worker(database, run_id, api):
                         "type": step.get("type", "instruction"),
                         "needs": list(step.get("needs") or []),
                         "subagent": bool((step.get("hints") or {}).get("subagent")),
+                        **({"block_parent": step["_block_parent"]} if step.get("_block_parent") else {}),
+                        **({"block_source": step["_block_source"]} if step.get("_block_source") else {}),
                     }
                     for step in def_steps
                 ]
@@ -1604,8 +1685,33 @@ def map_run_worker(database, run_id, api):
                             else:
                                 rendered_items.append(_try_render(item, step_ctx, line=True, limit=1000))
                         step["checklist"] = {"items": rendered_items}
+                deduped, dmeta = scenario_review._extract_run_findings(definition, step_rows)
+                fb_map = scenario_review.parse_feedback_json(run_dict.get("feedback_json"))
+                run_findings = []
+                for f in deduped[:200]:
+                    raw_fb = fb_map.get(f["finding_id"])
+                    fb = raw_fb if isinstance(raw_fb, dict) else {}
+                    f_item = dict(f)
+                    f_item.update({
+                        "run_id": run_id,
+                        "scenario_id": run_data["scenario_id"],
+                        "scenario_title": run_data["scenario_title"],
+                        "project_id": run_data.get("project_id"),
+                        "verdict": fb.get("verdict"),
+                        "resolution": fb.get("resolution") or ("unreviewed_dismissed" if f.get("status") == "disproved" else "open"),
+                        "note": fb.get("note") or "",
+                        "pattern_entry_id": fb.get("pattern_entry_id"),
+                    })
+                    run_findings.append(f_item)
+                run_data["findings"] = run_findings
+                run_data["findings_meta"] = dmeta
             events = scenarios.log(conn, run_id=run_id, entries=100)
-            payload = {"run": run_data, "log": events["entries"], "log_more": events["more"]}
+            payload = {
+                "run": run_data,
+                "log": events["entries"],
+                "log_more": events["more"],
+                "log_total": events.get("total", len(events["entries"])),
+            }
     except api.NotFoundError as exc:
         print(json.dumps({"error": str(exc), "code": "not_found"}), file=sys.stderr)
         return 1
@@ -1675,6 +1781,99 @@ def map_feedback_worker(database, api):
                     conn, api, body["run_id"], body["items"],
                     author=rules.current_author(), allow_remember_pattern=False,
                 )
+    except api.NotFoundError as exc:
+        print(json.dumps({"error": str(exc), "code": "not_found"}), file=sys.stderr)
+        return 1
+    except api.MemoryError as exc:
+        if api._store_busy(exc):
+            print(json.dumps({"code": "busy"}), file=sys.stderr)
+            return 1
+        code = getattr(exc, "code", None)
+        if code is None or code in ("busy", "unavailable", "workspace_mismatch", "io_error"):
+            print(json.dumps({"code": "busy" if code == "busy" else "unavailable"}), file=sys.stderr)
+        else:
+            print(json.dumps({"error": str(exc), "code": code}), file=sys.stderr)
+        return 1
+    except (OSError, sqlite3.Error) as exc:
+        print(json.dumps({"code": "busy" if api._store_busy(exc) else "unavailable"}), file=sys.stderr)
+        return 1
+    sys.stdout.buffer.write(json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+    return 0
+
+
+def map_link_task_worker(database, api):
+    """Scoped map write for linking backlog tasks or managing scenario journal retention/cleanup."""
+    raw = sys.stdin.buffer.read(scenario_tasks.MAX_LINK_TASK_BYTES + 1)
+    if len(raw) > scenario_tasks.MAX_LINK_TASK_BYTES:
+        print(json.dumps({"error": "Request body is too large", "code": "limit"}), file=sys.stderr)
+        return 1
+    try:
+        body = json.loads(raw.decode("utf-8"))
+    except (ValueError, UnicodeError):
+        print(json.dumps({"error": "Invalid request JSON", "code": "invalid_request"}), file=sys.stderr)
+        return 1
+    if not isinstance(body, dict):
+        print(json.dumps({"error": "Invalid request object", "code": "invalid_request"}), file=sys.stderr)
+        return 1
+    act = body.get("action")
+    if act == "link_task":
+        allowed = {"action", "run_id", "task_id", "new_task_title", "new_task_outcome", "clear", "project", "request_id"}
+        if (
+            not isinstance(body.get("run_id"), str)
+            or set(body) - allowed
+            or not isinstance(body.get("clear", False), bool)
+            or any(
+                body.get(k) is not None and not isinstance(body.get(k), str)
+                for k in ("task_id", "new_task_title", "new_task_outcome", "project", "request_id")
+            )
+        ):
+            print(json.dumps({"error": "Invalid link_task request fields", "code": "invalid_request"}), file=sys.stderr)
+            return 1
+    elif act == "clear_log":
+        allowed = {"action", "older_than_hours", "run_id", "scenario_id"}
+        oth = body.get("older_than_hours")
+        if (
+            set(body) - allowed
+            or (oth is not None and (not isinstance(oth, int) or isinstance(oth, bool)))
+            or any(body.get(k) is not None and not isinstance(body.get(k), str) for k in ("run_id", "scenario_id"))
+        ):
+            print(json.dumps({"error": "Invalid clear_log request fields", "code": "invalid_request"}), file=sys.stderr)
+            return 1
+    elif act == "set_log_ttl":
+        ttl_val = body.get("ttl_hours")
+        if set(body) - {"action", "ttl_hours"} or not isinstance(ttl_val, int) or isinstance(ttl_val, bool):
+            print(json.dumps({"error": "Invalid set_log_ttl request fields", "code": "invalid_request"}), file=sys.stderr)
+            return 1
+    else:
+        print(json.dumps({"error": "Unknown auxiliary scenario action", "code": "invalid_request"}), file=sys.stderr)
+        return 1
+    try:
+        with closing(api.connect_workspace(Path(database), readonly=False, timeout=5)) as conn:
+            with api.transaction(conn, write=True):
+                api.backend(conn)
+                if act == "link_task":
+                    payload = scenario_tasks.link_run_task(
+                        conn,
+                        api,
+                        body["run_id"],
+                        task_id=body.get("task_id"),
+                        new_task_title=body.get("new_task_title"),
+                        new_task_outcome=body.get("new_task_outcome"),
+                        clear=bool(body.get("clear", False)),
+                        project_id=body.get("project"),
+                        request_id=body.get("request_id"),
+                        author=rules.current_author(),
+                    )
+                elif act == "clear_log":
+                    payload = scenarios.prune_log(
+                        conn,
+                        api,
+                        older_than_hours=body.get("older_than_hours"),
+                        run_id=body.get("run_id"),
+                        scenario_id=body.get("scenario_id"),
+                    )
+                else:
+                    payload = scenarios.set_journal_ttl(conn, api, body["ttl_hours"])
     except api.NotFoundError as exc:
         print(json.dumps({"error": str(exc), "code": "not_found"}), file=sys.stderr)
         return 1

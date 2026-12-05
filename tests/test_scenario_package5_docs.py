@@ -357,6 +357,10 @@ class ScenarioPackage5DocsTests(unittest.TestCase):
                 "`--fail-on-reject`",
                 '"report_rejected"',
                 "`active_scenarios.unclaimed_runs`",
+                "`referenced_scenarios`",
+                "`missing_scenarios`",
+                "`block-context-preflight`",
+                "`block-human-signoff`",
                 "`run_id`",
             ):
                 self.assertIn(token, txt, f"Contract token {token!r} missing in {rel}")
@@ -377,6 +381,7 @@ class ScenarioPackage5DocsTests(unittest.TestCase):
                 "`likely_fixed`",
                 "`unmatched_finding_ids`",
                 "`not_found`",
+                "`sub_scenarios`",
                 '"trust_required"',
             ):
                 self.assertIn(token, txt, f"Contract token {token!r} missing in {rel}")
@@ -406,7 +411,8 @@ class ScenarioPackage5DocsTests(unittest.TestCase):
         )
         authorable_blocks = [b for b in cat["step_blocks"] if b["authorable"]]
         planned_blocks = [b for b in cat["step_blocks"] if b.get("status") == "planned" and not b["authorable"]]
-        self.assertEqual(len(authorable_blocks), 10)
+        self.assertEqual(len(authorable_blocks), 11)
+        self.assertIn("scenario", {b["type"] for b in authorable_blocks})
         self.assertEqual({b["type"] for b in planned_blocks}, {"artifact.fetch", "artifact.publish"})
 
         # Terminal-started prod run -> active_scenarios.unclaimed_runs in rules show, unclaimed_runs in session-start

@@ -6,6 +6,7 @@
 <meta name="color-scheme" content="light dark">
 <title>Карта знаний · Project memory</title>
 <link rel="stylesheet" href="/assets/map.css">
+<link rel="stylesheet" href="/assets/scenario_run_window.css">
 <style>
 .project-action,.project-group-link{display:inline-flex;align-items:center;min-height:40px;gap:6px;padding:7px 11px;border:1px solid var(--line);border-radius:8px;text-decoration:none;color:var(--accent);background:var(--panel-soft);font-weight:600}.project-action:hover,.project-group-link:hover,.project-action:focus-visible,.project-group-link:focus-visible{background:var(--accent-soft)}
 .project-action.prominent{background:var(--accent-soft);border-color:var(--accent)}.project-links{display:flex;flex-wrap:wrap;gap:7px;margin:14px 0}.project-groups{display:grid;align-content:center;justify-items:center;gap:16px;position:absolute;inset:62px 12px 75px;text-align:center;overflow:auto}.project-groups[hidden]{display:none}.project-groups h2{margin:0}.project-groups .project-links{justify-content:center;margin:0}
@@ -192,10 +193,14 @@
   <div class="git-footer" id="git-footer">Читаем локальный Git. Изменение кода — повод перепроверить вывод; состояние знаний и дата проверки не меняются.</div>
 </dialog>
 <dialog class="rule-dialog" id="rule-dialog" aria-labelledby="rule-dialog-title"></dialog>
+<dialog class="run-dialog" id="run-dialog" aria-labelledby="run-dialog-title"></dialog>
 <div class="sr-only" id="announcer" aria-live="polite"></div>
 <script defer src="/assets/core.js"></script>
 <script defer src="/assets/rules.js"></script>
 <script defer src="/assets/scenarios.js"></script>
+<script defer src="/assets/scenario_blocks.js"></script>
+<script defer src="/assets/scenario_tasks.js"></script>
+<script defer src="/assets/scenario_run_window.js"></script>
 <script defer src="/assets/boot.js"></script>
 </body>
 </html>

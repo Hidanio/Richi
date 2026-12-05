@@ -144,7 +144,21 @@ class ScenarioPackage6FinalTests(unittest.TestCase):
 
     def test_p6_crit_02_launcher_scenario_hook_unbound_chat_and_uninitialized_workspace_subprocess(self):
         richi_bin = Path(sys.executable).parent / "richi"
-        cmd_prefix = [str(richi_bin)] if richi_bin.exists() else [sys.executable, "-I", "-m", "richi_launcher.cli"]
+        repo_root = Path(__file__).resolve().parents[1]
+        if richi_bin.exists():
+            cmd_prefix = [str(richi_bin)]
+        else:
+            fixed_pkg = self.root / "fixed_pkg"
+            ignored = shutil.ignore_patterns("__pycache__", "*.pyc")
+            shutil.copytree(repo_root / "launcher" / "richi_launcher", fixed_pkg / "richi_launcher", ignore=ignored)
+            shutil.copytree(repo_root / "src" / "richi", fixed_pkg / "richi", ignore=ignored)
+            cmd_prefix = [
+                sys.executable,
+                "-I",
+                "-c",
+                "import sys; sys.path.insert(0, sys.argv[1]); from richi_launcher.cli import main; raise SystemExit(main(sys.argv[2:]))",
+                str(fixed_pkg),
+            ]
 
         sub_root = self.root / "launcher_sub"
         sub_root.mkdir()

@@ -33,12 +33,14 @@ richi --compact-json scenario apply --json change.json
 ```
 
 `scenario catalog` returns `step_blocks` (`type`, `role`, `available`,
-`authorable`, `exposes`: 10 authorable step types plus 2 reserved
+`authorable`, `exposes`: 11 authorable step types plus 2 reserved
 `status: "planned"` `artifact.*` slots), report check schemas,
 `artifact_uri_contract` and domain views. `scenario show` resolves project
 scope, then workspace scope, then built-in templates, reporting
-`resolved_skills` and `missing_skills`. `scenario plan` dry-runs inputs, matrix
-expansion and skills without writing.
+`resolved_skills`, `missing_skills`, `referenced_scenarios` and
+`missing_scenarios`. `scenario plan` dry-runs inputs, nested `scenario` block
+expansion (up to depth 5 and 100 compiled steps), matrix expansion and skills
+without writing.
 
 `scenario apply --json FILE` (`-` for stdin) accepts one JSON object per action:
 
@@ -56,9 +58,19 @@ files, always use `scenario import` rather than `scenario apply`):
 - Add `inputs` only for genuine user choices (do not ask for `branch` or
   `project_path` when the agent can inspect them in chat).
 - Inspect available step blocks and check schemas via `scenario catalog` and
-  concrete step `params` via `scenario show <template>` (10 step types,
+  concrete step `params` via `scenario show <template>` (11 step types,
   `matrix_mode`: `orthogonal` or `replicated`, explicit `needs` arrays; every
   `{{...}}` inside `command.params.command` must end with `| shell`).
+- Tag reusable building blocks with `"block"` (such as built-in
+  `block-context-preflight` and `block-human-signoff`) and embed another
+  scenario as one node with `type: "scenario"` and
+  `params: {"scenario": "<id>", "scope": "project"|"global"|"builtin", "inputs": {...}}`
+  (secret child inputs require `{{inputs.<parent_secret>}}`). At `plan` and
+  `run` time Richi compiles nested blocks into a single flat run DAG (depth <=
+  5, total steps <= 100, cycles rejected) with prefixed inner step IDs and a
+  `<block_id>` finalizer exposing aggregated `summary`, `status`, `data`,
+  `files` and `artifacts` to downstream `{{steps.<block_id>.*}}` and `compare`
+  steps without duplicating review findings.
 - For read-only review steps, add `no_dirty_git` (`mode: "unchanged"`) and
   `findings_grounded` (`path: "findings"`). For independent reviewers or
   critics, set `hints: {"subagent": true}`.
@@ -137,13 +149,20 @@ richi --compact-json scenario claim run-review-20261127-0001 angle.1
 richi --compact-json scenario next run-review-20261127-0001 --step angle.1 --claim --secret-env api_token=API_TOKEN
 richi --compact-json scenario release run-review-20261127-0001 angle.1
 richi --compact-json scenario answer run-review-20261127-0001 approve all --comment 'Accepted'
+richi --compact-json scenario link-task run-review-20261127-0001 --task task:auth-fix
 richi --compact-json scenario runs --active --mine
+richi --compact-json scenario runs --unlinked
 richi --compact-json scenario status run-review-20261127-0001 --findings
 ```
 
 Pass `--findings` to `scenario status` to include canonical finding IDs
-(`f:<12-hex>`) and current feedback for `scenario feedback`. `scenario runs`
-returns each summary with `run_id`; a `prod` run started from a terminal without
+(`f:<12-hex>`) and current feedback for `scenario feedback`. Use
+`scenario link-task` (`--task`, `--new-task` or `--clear`) to attach or detach a
+`prod` or `fork` run from a backlog task after start without bumping `revision`;
+synthetic `scenario-run` technical entries stay out of `tracker list` / `/tracker`
+backlog views while linked runs appear inside their canonical task cards.
+`scenario runs` returns each summary with `run_id` and `user_task_id` (filterable
+by `--task` or `--unlinked`); a `prod` run started from a terminal without
 a chat ID starts unowned, appears in `unclaimed_runs`
 (`active_scenarios.unclaimed_runs` in `rules show`, and `unclaimed_runs` in
 `scenario hook session-start`), and should be claimed only when the user asks or
@@ -184,8 +203,11 @@ as `run_started`, `claimed`, `report_accepted`, `report_rejected`, `answered`,
 
 ## Scenarios in the map
 
-The map's **Scenarios** tab shows Review findings and triage, Runs with task
-graph links and copyable `scenario answer` commands (human gates are read-only
-in the browser), the Scenarios catalog/editor, and the Journal. Pages opened by
-`richi map` save definitions and finding verdicts directly; bookmarked pages
-compose CLI commands instead.
+The map's **Scenarios** tab shows Review findings and triage, Runs grouped by
+backlog task (with 1-click task linking/creation, task graph links and copyable
+`scenario answer` commands; human gates are read-only in the browser), the
+Scenarios catalog/editor, the Blocks (`tags: ["block"]`) library with portable
+JSON export/import, and the Journal. Backlog (`/tracker` and `/board`) task cards
+expand attached scenario runs inline. Pages opened by `richi map` save
+definitions, task links and finding verdicts directly; bookmarked pages compose
+CLI commands instead.

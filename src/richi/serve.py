@@ -41,7 +41,10 @@ from richi_launcher.runtime import (LAUNCHER_ROOT, bootstrap_command, current_ru
                                     resolve_runtime, runtime_command, lease_fds)
 from .map_preflight import check_database, preflight
 from .memory import Parser, MemoryError, SUPPORTED_VERSIONS
-from . import agent_commands, map_access, memory, rules, scenario_commands, scenario_format, scenario_review, scenarios, skill_catalog
+from . import (
+    agent_commands, map_access, memory, rules, scenario_commands,
+    scenario_format, scenario_review, scenario_tasks, scenarios, skill_catalog,
+)
 
 
 BASE = Path(__file__).resolve().parent
@@ -50,6 +53,10 @@ MAP_ASSETS = {
     "core.js": "application/javascript; charset=utf-8",
     "rules.js": "application/javascript; charset=utf-8",
     "scenarios.js": "application/javascript; charset=utf-8",
+    "scenario_blocks.js": "application/javascript; charset=utf-8",
+    "scenario_tasks.js": "application/javascript; charset=utf-8",
+    "scenario_run_window.css": "text/css; charset=utf-8",
+    "scenario_run_window.js": "application/javascript; charset=utf-8",
     "boot.js": "application/javascript; charset=utf-8",
 }
 API_VERSION = 4
@@ -713,11 +720,12 @@ def _run_rules_request(database, operation, runtime, config_file=None, workspace
 
 
 def scenarios_change(body):
-    """The change object `scenario apply` receives from the map UI (stripped source, UTF-8 JSON)."""
+    """The change object `scenario apply` receives from the map UI (sanitized provenance on add/update, UTF-8 JSON)."""
     if isinstance(body, dict):
+        client_source = body.get("source")
         body = {key: value for key, value in body.items() if key != "source"}
-        if body.get("action") == "add":
-            body["source"] = RULES_SOURCE
+        if body.get("action") in ("add", "update"):
+            body["source"] = RULES_SOURCE + ":import" if client_source == "map-import" else RULES_SOURCE
     return json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
 
 
@@ -741,6 +749,10 @@ def _run_scenarios_request(database, mode, runtime, config_file=None, workspace=
         maximum = SCENARIOS_LIST_OUTPUT_LIMIT
     elif mode == "feedback":
         arguments = ["_scenario_feedback", str(database)]
+        action = "serve"
+        maximum = RULES_WORKER_OUTPUT_LIMIT
+    elif mode == "link_task":
+        arguments = ["_scenario_link_task", str(database)]
         action = "serve"
         maximum = RULES_WORKER_OUTPUT_LIMIT
     else:
@@ -1248,13 +1260,15 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
             if path.path == "/api/search-indexes/build":
                 return self.build_index(body)
             agent_request = path.path == "/api/agents"
-            if feedback_request:
+            link_task_request = scenario_request and isinstance(body, dict) and body.get("action") in ("link_task", "clear_log", "set_log_ttl")
+            if feedback_request or link_task_request:
+                max_change = scenario_review.MAX_FEEDBACK_BYTES if feedback_request else scenario_tasks.MAX_LINK_TASK_BYTES
                 try:
                     change = json.dumps(body, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8")
                 except (TypeError, ValueError, UnicodeEncodeError):
-                    return self.send_data(400, {"error": "Invalid feedback payload", "code": "invalid_request"})
-                if len(change) > scenario_review.MAX_FEEDBACK_BYTES:
-                    return self.send_data(413, {"error": "The feedback change is too large", "code": "limit"})
+                    return self.send_data(400, {"error": "Invalid request payload", "code": "invalid_request"})
+                if len(change) > max_change:
+                    return self.send_data(413, {"error": "The scenario change is too large", "code": "limit"})
             elif scenario_request:
                 try:
                     change = scenarios_change(body)
@@ -1279,6 +1293,9 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
                     status, payload = agent_change(body)
                 elif feedback_request:
                     status, payload = _run_scenarios_request(database, "feedback", runtime,
+                                                             config_file, workspace, config_required, stdin=change)
+                elif link_task_request:
+                    status, payload = _run_scenarios_request(database, "link_task", runtime,
                                                              config_file, workspace, config_required, stdin=change)
                 elif scenario_request:
                     status, payload = _run_scenarios_request(database, "apply", runtime,
@@ -1381,6 +1398,10 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
                                     payload["board"] = tracker.board_card(conn, record["native_id"])
                                 if record["kind"] == "task":
                                     payload["stickers"] = tracker.list_items(conn, scope, "all", source_ref=ref, limit=5)
+                                    if not scenario_tasks.is_scenario_run_tags(record.get("tags")):
+                                        runs_bundle = scenario_tasks.runs_for_task(conn, record["native_id"], project_id=scope)
+                                        payload["scenario_runs"] = runs_bundle["runs"]
+                                        payload["scenario_runs_total"] = runs_bundle["total"]
                                     if params.get("thought"):
                                         thought = memory.identifier(params["thought"], "thought")
                                         row = conn.execute("""
@@ -1401,10 +1422,14 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
                                                         limit=2, unselected=True)
                             for page in (*columns.values(), queued):
                                 pages.annotate(conn, page["items"], scope)
+                            scenario_tasks.annotate_tracker_tasks(
+                                conn, [it for page in (*columns.values(), queued) for it in page["items"]], project=scope
+                            )
                             payload = {"columns": columns, "queue": queued}
                         else:
                             payload = tracker.list_items(conn, **params)
                             pages.annotate(conn, payload["items"], params.get("project"))
+                            scenario_tasks.annotate_tracker_tasks(conn, payload["items"], project=params.get("project"))
                         payload.update(editing=editing, workspace=workspace,
                                        board_available=conn.execute("PRAGMA user_version").fetchone()[0] >= 5,
                                        store_id=hashlib.sha256(os.fsencode(database)).hexdigest()[:24],
@@ -1941,6 +1966,8 @@ def main(argv=None):
             return scenario_commands.map_review_worker(argv[1], argv[2] or None, memory)
         if argv and argv[0] == "_scenario_feedback" and len(argv) == 2:
             return scenario_commands.map_feedback_worker(argv[1], memory)
+        if argv and argv[0] == "_scenario_link_task" and len(argv) == 2:
+            return scenario_commands.map_link_task_worker(argv[1], memory)
         return _main(argv) or 0
     except (MemoryError, OSError, ValueError, RuntimeError) as exc:
         print(json.dumps({"error": str(exc)}, ensure_ascii=False), file=sys.stderr)

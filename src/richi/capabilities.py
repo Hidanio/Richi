@@ -104,6 +104,7 @@ COMMANDS = (
     ('scenario apply', 'scenarios', 'write', 'Add, update or remove a stored scenario from one JSON change object.', 'SCENARIOS.md'),
     ('scenario plan', 'scenarios', 'read', 'Dry-run a scenario: resolve inputs, skills and steps without writing.', 'SCENARIOS.md'),
     ('scenario run', 'scenarios', 'write', 'Start a prod scenario run, freeze its snapshot and create its hypothesis task entry.', 'SCENARIOS.md'),
+    ('scenario link-task', 'scenarios', 'write', 'Attach a scenario run to an existing or newly created backlog task, or unlink it.', 'SCENARIOS.md'),
     ('scenario next', 'scenarios', 'write', 'Get the next ready step for this agent and optionally claim a lease.', 'SCENARIOS.md'),
     ('scenario claim', 'scenarios', 'write', 'Claim a specific ready agent step with a 30-minute lease.', 'SCENARIOS.md'),
     ('scenario release', 'scenarios', 'write', 'Release a step lease currently held by this chat.', 'SCENARIOS.md'),
