@@ -87,7 +87,7 @@ one on 1.0.1, therefore reaches the latest protocol-1 release with one
 `richi update apply` (or automatic installation), however many releases it
 skipped. Maintainers: see the [release contract](RELEASING.md#protocol-1-release-contract).
 
-This runtime supports database schemas 1 through 7. New stores use schema 7.
+Richi 1.4.0 supports database schemas 1 through 7. New stores use schema 7.
 Project to-dos and the backlog require schema 4 or later. The board requires schema 5 or later. Artifact reads, exports and full backups support schema 6. Run `richi migrate` to upgrade to schema 7 before using `artifact put`, `link`, `tag`, `unlink`, `reinstate`, `shorten`, `repack` or `artifact show --section task-history`. On schema 6, `entity put` still supports edits to an existing artifact card’s title and tags with `expected_updated_at`. See
 [graph migration](../skills/richi/references/GRAPH.md).
 
