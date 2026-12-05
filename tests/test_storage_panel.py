@@ -2,11 +2,16 @@
 
 import json
 import os
+from pathlib import Path
 import shlex
 import shutil
 import subprocess
+import tempfile
+import time
 import unittest
+from urllib.request import ProxyHandler, build_opener
 
+from cli_environment import cli_environment
 from richi import memory, serve
 
 
@@ -14,6 +19,77 @@ STORAGE_JS = serve.BASE / "storage-panel.js"
 MAP_HTML = serve.BASE / "map.html"
 PURE_BEGIN = "  // storage-pure: begin."
 PURE_END = "  // storage-pure: end."
+
+
+class StoragePanelLayoutTests(unittest.TestCase):
+    def test_mobile_explorer_and_reader_alternate_while_desktop_keeps_both(self):
+        names = (os.environ.get("CHROME_BIN"), "google-chrome", "chromium", "chromium-browser",
+                 "chrome-headless-shell", "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
+        chrome = next((path for name in names if name and (path := shutil.which(name))), None)
+        if not chrome:
+            self.skipTest("Chrome or Chromium is required to exercise the CSS layout")
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            profile = root / "profile"
+            page = root / "layout.html"
+            page.write_text("""<!doctype html><meta charset="utf-8">
+              <iframe style="width:360px" srcdoc='
+                <link rel="stylesheet" href="%s">
+                <main class="st-catalog-grid is-single-pane">
+                  <section class="st-list-col">Explorer</section>
+                  <section class="st-inspector-col">Reader</section>
+                </main>'></iframe>
+              <script>
+                window.onload = () => {
+                  const frame = document.querySelector('iframe');
+                  const grid = frame.contentDocument.querySelector('main');
+                  const panes = () => Array.from(grid.children)
+                    .filter(el => el.getBoundingClientRect().width > 0)
+                    .map(el => el.textContent).join('+');
+                  const explorer = panes();
+                  grid.classList.add('is-mobile-detail');
+                  const reader = panes();
+                  frame.style.width = '1280px';
+                  grid.classList.remove('is-single-pane', 'is-mobile-detail');
+                  document.title = 'panes=' + [explorer, reader, panes()].join(' / ');
+                };
+              </script>""" % (serve.BASE / "storage-panel.css").as_uri(), encoding="utf-8")
+
+            # Chrome exposes the measured page title through its loopback DevTools endpoint.
+            # A fresh profile lets this process allocate a port and keeps other browser tabs out.
+            command = [chrome, "--headless", "--disable-gpu", "--no-first-run", "--use-mock-keychain",
+                       "--disable-background-networking", "--disable-sync", "--remote-debugging-port=0",
+                       "--remote-debugging-address=127.0.0.1", "--window-size=1440,900",
+                       "--user-data-dir=" + str(profile), page.as_uri()]
+            with tempfile.TemporaryFile() as log, subprocess.Popen(
+                command, stdout=subprocess.DEVNULL, stderr=log, env=cli_environment(root),
+            ) as browser:
+                try:
+                    deadline = time.monotonic() + 20
+                    opener = build_opener(ProxyHandler({}))
+                    while browser.poll() is None and time.monotonic() < deadline:
+                        try:
+                            lines = (profile / "DevToolsActivePort").read_text().splitlines()
+                            if lines:
+                                with opener.open("http://127.0.0.1:%s/json/list" % int(lines[0]), timeout=1) as response:
+                                    targets = json.load(response)
+                                for target in targets:
+                                    title = target.get("title", "")
+                                    if target.get("url") == page.as_uri() and title.startswith("panes="):
+                                        self.assertEqual(title, "panes=Explorer / Reader / Explorer+Reader")
+                                        return
+                        except OSError:
+                            pass  # The profile and loopback endpoint appear during startup.
+                        time.sleep(0.05)
+                    log.seek(0)
+                    self.fail("Chrome did not report the pane layout. " + log.read().decode(errors="replace")[-2000:])
+                finally:
+                    if browser.poll() is None:
+                        browser.terminate()
+                        try:
+                            browser.wait(timeout=5)
+                        except subprocess.TimeoutExpired:
+                            browser.kill()
 
 
 @unittest.skipUnless(shutil.which("node"), "Node.js is required for JS logic tests")
@@ -919,8 +995,11 @@ class StoragePanelLogicTests(unittest.TestCase):
             heldSignals.push(init.signal);
             await held;
           }
+          const reversed = q.get('before') === 'ra:222';
           return ok({
-            artifact_id: 'bench', before_uri: v1, after_uri: v2,
+            artifact_id: 'bench', card_title: 'Index benchmark',
+            before_uri: reversed ? v2 : v1, before_version: reversed ? 2 : 1,
+            after_uri: reversed ? v1 : v2, after_version: reversed ? 1 : 2,
             files: cursor ? [] : [{path: 'metrics.json', change: 'changed', before: {}, after: {}}],
             uses: [{change: 'added', target_uri: v2, card_title: 'Workspace source title',
                     external_project: Boolean(project), source_path: cursor ? 'Old page from all projects' : 'report.md'}],
@@ -939,6 +1018,17 @@ class StoragePanelLogicTests(unittest.TestCase):
         await RichiStorage.activate('#storage?tab=diff&project=search&before=ra%3A111&after=ra%3A222');
         assert.match(mount.textContent, /Внешний проект/);
         assert.doesNotMatch(mount.textContent, /Workspace source title/);
+        const label = (side) => findNode(mount, n => n.tag === 'label' && n.attrs.for === 'st-diff-' + side).textContent;
+        assert.match(label('before'), /Index benchmark — v1/);
+        assert.match(label('after'), /Index benchmark — v2/);
+        assert.deepEqual([field('before').value, field('after').value], ['ra:111', 'ra:222']);
+        await button('⇄').dispatchAsync('click');
+        assert.deepEqual([field('before').value, field('after').value], ['ra:222', 'ra:111']);
+        assert.doesNotMatch(label('before'), /Index benchmark/);
+        await findNode(mount, n => n.className === 'st-diff-controls').dispatchAsync('submit', {preventDefault() {}});
+        await new Promise(setImmediate);
+        assert.match(label('before'), /Index benchmark — v2/);
+        assert.match(label('after'), /Index benchmark — v1/);
         await RichiStorage.activate('#storage?tab=diff');
         await RichiStorage.activate('#storage');
         requests.length = 0;
@@ -1037,6 +1127,86 @@ class StoragePanelLogicTests(unittest.TestCase):
         await RichiStorage.activate('#storage?project=search&task=task%3Aunknown');
         const unknownChip = findNode(mount, n => n.className === 'st-facet-chip' && n.attrs.title === 'Сбросить фильтр задачи');
         assert.match(unknownChip.textContent, /Задача: task:unknown/);
+        """)
+
+    def test_diff_source_opens_the_exact_file_from_the_lineage_view(self):
+        self.run_storage_panel_script(r"""
+        const tab = label => findNode(mount, n => n.attrs.role === 'tab' && n.textContent.startsWith(label));
+        await RichiStorage.activate('#storage?project=search');
+        await tab('Развилки и связи').dispatchAsync('click');
+        const originalGraph = location.hash;
+        await findNode(mount, n => n.tag === 'button' && n.textContent.startsWith('Сравнить v1')).dispatchAsync('click');
+        await new Promise(resolve => setImmediate(resolve));
+        const source = findNode(mount, n => n.className === 'st-prov-chip' && n.textContent.includes('metrics.json'));
+        await source.dispatchAsync('click');
+        await new Promise(resolve => setImmediate(resolve));
+        const route = new URLSearchParams(location.hash.split('?')[1]);
+        assert.equal(route.get('uri'), v1);
+        assert.equal(route.get('project'), 'search');
+        assert.equal(route.get('file'), 'metrics.json');
+        assert.equal(tab('Просмотр файла').attrs['aria-selected'], 'true');
+        assert.match(mount.textContent, /9007199254740992/);
+        await RichiStorage.activate(originalGraph);
+        assert.equal(tab('Развилки и связи').attrs['aria-selected'], 'true');
+        assert.equal(new URLSearchParams(location.hash.split('?')[1]).get('uri'), v2);
+        """)
+
+    def test_agent_prompt_uses_verified_file_bytes(self):
+        self.run_storage_panel_script(r"""
+          secretTok = null;
+          let copied, binary = false;
+          Object.defineProperty(globalThis, 'navigator', { configurable: true, value: {
+            clipboard: { writeText: async value => { copied = value; } },
+          } });
+          const previous = fetch;
+          globalThis.fetch = async (url, init) => {
+            const u = new URL(url, 'http://localhost'), section = u.searchParams.get('section');
+            if (u.pathname === '/api/artifacts/show' && !section) {
+              const file = { path: 'analysis.sql', size_bytes: 10, uri: v2 + '/analysis.sql',
+                mime: 'application/octet-stream' };
+              return { ok: true, json: async () => ({ artifact_id: 'bench', version: 2, version_uri: v2,
+                entry_path: file.path, files: [file], card: { title: 'Query', projects: ['search'] } }) };
+            }
+            if (u.pathname === '/api/artifacts/content') {
+              return { ok: true, json: async () => ({ text: binary ? null : 'SELECT 42;', binary, size_bytes: 10 }) };
+            }
+            return previous(url, init);
+          };
+          const route = '#storage?project=search&uri=' + encodeURIComponent(v2);
+          const prompt = () => findNode(mount, n => n.tag === 'button' && n.textContent === 'Промпт');
+          await RichiStorage.activate(route);
+          assert.match(mount.textContent, /SELECT 42;/);
+          await prompt().dispatchAsync('click');
+          assert.match(copied, /artifact cat .*analysis\.sql/);
+          binary = true;
+          await RichiStorage.activate(route);
+          await prompt().dispatchAsync('click');
+          assert.match(copied, /artifact export .*analysis\.sql/);
+        """)
+
+    def test_saving_a_tag_preserves_the_next_draft(self):
+        self.run_storage_panel_script(r"""
+          const previous = fetch;
+          let release;
+          globalThis.fetch = async (url, init) => {
+            if (url === '/api/artifacts/tag' && init.method === 'POST') {
+              await new Promise(resolve => { release = resolve; });
+            }
+            return previous(url, init);
+          };
+          const button = label => findNode(mount, n => n.tag === 'button' && n.textContent.includes(label));
+          const field = () => findNode(mount, n => n.tag === 'input' && n.attrs.placeholder?.includes('Новый тег'));
+          await RichiStorage.activate('#storage?project=search&uri=' + encodeURIComponent(v2));
+          await button('Задачи и теги').dispatchAsync('click');
+          await field().dispatchAsync('input', {target: {value: 'first'}});
+          await field().parentNode.dispatchAsync('submit', {preventDefault() {}});
+          assert.equal(typeof release, 'function');
+          await field().dispatchAsync('input', {target: {value: 'second'}});
+          release();
+          await new Promise(resolve => setImmediate(resolve));
+          assert.ok(RichiStorage.hasUnsavedDraft());
+          assert.equal(field().value, 'second');
+          assert.deepEqual(recordedPosts.filter(x => x.path === '/api/artifacts/tag').map(x => x.body.add), [['first']]);
         """)
 
     def test_file_suggestion_opens_preview_and_tag_suggestion_applies_filter(self):
@@ -1446,7 +1616,26 @@ class StoragePanelLogicTests(unittest.TestCase):
 
         (async () => {
           // Step 1: Execute map.html inline script FIRST while RichiStorage is undefined (real <script defer> order!)
-          eval(inlineMatch[1]);
+          const end = inlineMatch[1].lastIndexOf('})();');
+          const graphProbe = `
+            globalThis.storageLinksForNode = (focus, node) => {
+              const previous = {...state};
+              try {
+                state.mode = 'map';
+                state.focus = focus;
+                renderNodeDetail(node);
+                const links = {};
+                const visit = el => {
+                  if (el.tag === 'a') links[el.textContent] = el.href;
+                  el.childNodes.forEach(visit);
+                };
+                visit($('detail'));
+                return links;
+              } finally { Object.assign(state, previous); }
+            };
+          `;
+          assert.ok(end > 0);
+          eval(inlineMatch[1].slice(0, end) + graphProbe + inlineMatch[1].slice(end));
           assert.equal(docBody.classList.contains('storage-mode'), true, 'Body must get storage-mode class on cold start');
           assert.equal(getOrCreate('storage-panel').hidden, false, 'Storage panel must be visible on cold start');
           assert.equal(overviewCalls, 0, 'RichiStorage has not loaded yet');
@@ -1461,6 +1650,20 @@ class StoragePanelLogicTests(unittest.TestCase):
           assert.ok(overviewCalls >= 1, 'Deferred storage-panel.js must auto-activate via richi-storage-ready without waiting for hashchange');
           assert.match(getOrCreate('storage-panel').textContent, /Панель управления хранилищем/);
           assert.match(getOrCreate('data-note').textContent, /Хранилище/, '#data-note must retain Storage note even after loadGraph resolves');
+          const artifact = {id:'entity:artifact:bench', kind:'artifact', sources:[{type:'artifact', reference:'ra:123'}]};
+          for (const project of ['search', '']) {
+            const focus = project ? 'project:' + project : null;
+            const links = storageLinksForNode(focus, artifact);
+            const query = label => new URLSearchParams(links[label].split('?')[1]);
+            assert.equal(query('Открыть в Хранилище').get('id'), 'bench');
+            assert.equal(query('В Хранилище').get('uri'), 'ra:123');
+            for (const label of ['Открыть в Хранилище','В Хранилище'])
+              assert.equal(query(label).get('project'), project || null);
+            const task = storageLinksForNode(focus, {id:'entry:regression', kind:'task'});
+            const taskRoute = new URLSearchParams(task['Артефакты задачи'].split('?')[1]);
+            assert.equal(taskRoute.get('task'), 'regression');
+            assert.equal(taskRoute.get('project'), project || null);
+          }
         })().catch((err) => { console.error(err); process.exit(1); });
         """
         proc = subprocess.run(

@@ -348,6 +348,28 @@ class StorageMapHTTPTests(unittest.TestCase):
         self.assertEqual(len(tsearch["tasks"]), 1)
         self.assertEqual((tsearch["tasks"][0]["id"], tsearch["tasks"][0]["artifact_count"]), ("task:regression", 1))
 
+    def test_workspace_task_counts_deduplicate_shared_cards(self):
+        settings = self.alpha.settings
+        task = "task:shared-review"
+        self._sqlwrite(settings, "entry", {
+            "id": task, "kind": "task", "project_ids": ["search", "other"],
+            "title": "Shared review", "summary": "Review", "knowledge_state": "confirmed",
+        })
+        self._cli(settings, "artifact", "link", "bench", "--project", "other")
+        for project in ("search", "other"):
+            self._cli(settings, "artifact", "link", self.alpha.bench_v2,
+                      "--project", project, "--task", task, "--role", "used")
+        for scope in ({}, {"project": "search"}, {"project": "other"}):
+            with self.subTest(scope=scope):
+                status, tasks = self.request("GET", "/api/storage/tasks?" + urlencode(dict(scope, q=task)))
+                self.assertEqual(status, 200)
+                row, = tasks["tasks"]
+                status, catalog = self.request("GET", "/api/artifacts/list?" + urlencode(dict(scope, task=task, count=1)))
+                self.assertEqual((status, catalog["count"]), (200, 1))
+                self.assertEqual((row["artifact_count"], row["produced_count"], row["used_count"]), (1, 0, 1))
+                expected = {scope["project"]: 1} if scope else {"search": 1, "other": 1}
+                self.assertEqual(row["project_artifact_counts"], expected)
+
     def test_map_reads_the_long_canonical_file_uri_from_the_manifest(self):
         relative = "/".join(["я" * 80] * 4 + ["замеры.txt"])
         folder = self.root / "long-manifest"
@@ -473,6 +495,8 @@ class StorageMapHTTPTests(unittest.TestCase):
             f"/api/artifacts/diff?before={self.alpha.rep_v1}&after_version={self.alpha.rep_v2}&project=search",
         )
         self.assertEqual(code, 200)
+        self.assertEqual((diff["artifact_id"], diff["card_title"]), ("report", "Отчёт о сравнении индексов"))
+        self.assertEqual((diff["before_version"], diff["after_version"]), (1, 2))
         self.assertEqual(diff["files"], [])
         self.assertEqual(len(diff["uses"]), 2)
         changes = {(u["change"], u["version"]) for u in diff["uses"]}
@@ -578,6 +602,12 @@ class StorageMapHTTPTests(unittest.TestCase):
         self.assertEqual(code, 200)
         short_uri = short_res["short_uri"]
         self.assertTrue(short_uri.startswith("ra:"))
+
+        code, diff = self.request("GET", f"/api/artifacts/diff?before={self.alpha.bench_v2}&after_version={short_uri}&project=search")
+        self.assertEqual(code, 200, diff)
+        self.assertEqual((diff["before_uri"], diff["after_uri"]), (self.alpha.bench_v2, self.alpha.bench_v1))
+        self.assertEqual((diff["before_version"], diff["after_version"]), (2, 1))
+        self.assertEqual(diff["card_title"], "Замеры индексов")
 
         code, shown = self.request("GET", f"/api/artifacts/show?uri={short_uri}&project=search")
         self.assertEqual(code, 200)

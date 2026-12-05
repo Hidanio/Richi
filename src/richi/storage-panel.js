@@ -144,6 +144,7 @@
       role,
       type: params.get('type') || '',
       tag: params.get('tag') || '',
+      detail: ['forks', 'tasks'].includes(params.get('detail')) ? params.get('detail') : 'files',
       id: params.get('id') || '',
       uri: params.get('uri') || '',
       file: params.get('file') || '',
@@ -168,6 +169,7 @@
       if (route.tag) params.set('tag', route.tag);
       if (route.uri) params.set('uri', route.uri);
       if (route.file) params.set('file', route.file);
+      if (route.uri && ['forks', 'tasks'].includes(route.detail)) params.set('detail', route.detail);
     } else if (tab === 'diff') {
       if (route.before) params.set('before', route.before);
       if (route.after) params.set('after', route.after);
@@ -938,6 +940,7 @@
       type: state.typeFilter,
       tag: state.tag,
       uri: withFile ? state.selectedVersionUri : '',
+      detail: state.inspectorSubTab,
       file: withFile ? state.selectedFilePath : '',
       before: state.diffBeforeUri,
       after: state.diffAfterUri,
@@ -1290,6 +1293,7 @@
       let manifestFiles = initial.files;
 
       if (initial.file) {
+        state.inspectorSubTab = 'files';
         targetFile = preferredFilePath || initial.file.path;
         manifestFiles = await fetchVersionSection(versionUri, scopeProj, 'files', ctrl.signal);
         if (ctrl !== detailController) return;
@@ -1966,12 +1970,8 @@
     const canonicalRef = hasFile
       ? buildCanonicalFileUri(d.version_uri, activeFile.path, files)
       : d.version_uri;
-    const isBinary = Boolean(
-      state.fileContent?.binary ||
-        (activeFile?.mime &&
-          !activeFile.mime.startsWith('text/') &&
-          !['application/json', 'application/xml', 'application/javascript', 'image/svg+xml'].includes(activeFile.mime))
-    );
+    // cat classifies actual bytes and provides an export command for binary content.
+    const isBinary = state.fileContent?.fileUri === canonicalRef && state.fileContent.binary;
     const agentWs = state.overview?.agent_workspace || null;
     const prompt = buildAgentArtifactPrompt(
       agentWs || state.overview?.workspace || '',
@@ -2014,6 +2014,8 @@
   async function submitTagChange(addList, removeList) {
     const card = state.showData?.card;
     if (!card) return;
+    const submittedInput = addList.length ? state.newTagInput : null;
+    const sameCard = () => state.showData?.artifact_id === card.artifact_id;
     try {
       await apiPost('/api/artifacts/tag', {
         id: card.artifact_id,
@@ -2022,15 +2024,15 @@
         remove: removeList,
         expected_updated_at: card.updated_at,
       });
-      state.newTagInput = '';
+      if (sameCard() && state.newTagInput === submittedInput) state.newTagInput = '';
       await Promise.all([
-        openUriInternal(state.selectedVersionUri, { pushHistory: false, preferredFilePath: state.selectedFilePath }),
+        sameCard() && openUriInternal(state.selectedVersionUri, { pushHistory: false, preferredFilePath: state.selectedFilePath }),
         loadOverview(false),
         loadCatalogList(false, { keepSelection: true }),
       ]);
       setToast('Теги карточки обновлены');
     } catch (err) {
-      if (err.code === 'version_conflict') {
+      if (err.code === 'version_conflict' && sameCard()) {
         await openUriInternal(state.selectedVersionUri, { pushHistory: false, preferredFilePath: state.selectedFilePath });
         setToast('Карточка обновилась параллельно. Состояние перезагружено — повторите правку.', true);
       } else {
@@ -4469,6 +4471,8 @@
                   'aria-selected': String(state.inspectorSubTab === tid),
                   onClick: async () => {
                     state.inspectorSubTab = tid;
+                    state.mobileDetailOpen = true;
+                    syncUrlHash(false);
                     render();
                     if (tid === 'forks') await loadSelectedGraph();
                     if (tid === 'tasks') await loadVersionTasks(d.version_uri);
@@ -4594,6 +4598,7 @@
       (!state.diffAfterUri || optionUriSet.has(state.diffAfterUri));
     const useSelects = versionOptions.length >= 2 && !state.diffCustomInput && bothInOptions;
     const diff = state.diffData;
+    const comparedTitle = !useSelects && diff && (diff.card_title || diff.artifact_id);
 
     return h(
       'div',
@@ -4643,7 +4648,9 @@
             h(
               'div',
               null,
-              h('label', { className: 'st-field-label', for: 'st-diff-before' }, 'Базовая версия (до)'),
+              h('label', { className: 'st-field-label', for: 'st-diff-before' }, 'Базовая версия (до)',
+                comparedTitle && Number.isInteger(diff.before_version)
+                  ? h('span', { className: 'st-diff-edition' }, `${comparedTitle} — v${diff.before_version}`) : null),
               useSelects
                 ? h('select', { key: 'diff-before-sel', id: 'st-diff-before', required: true, className: 'st-select', value: state.diffBeforeUri, onChange: (e) => setDiffPair(e.target.value, state.diffAfterUri) }, versionOptions.map((o) => h('option', { key: o.uri, value: o.uri }, o.label)))
                 : h('input', { key: 'diff-before-inp', id: 'st-diff-before', required: true, type: 'text', className: 'st-input', placeholder: 'richi://artifact/... или ra:...', value: state.diffBeforeUri, onInput: (e) => setDiffPair(e.target.value, state.diffAfterUri, true) })
@@ -4654,7 +4661,9 @@
             h(
               'div',
               null,
-              h('label', { className: 'st-field-label', for: 'st-diff-after' }, 'Целевая версия (после)'),
+              h('label', { className: 'st-field-label', for: 'st-diff-after' }, 'Целевая версия (после)',
+                comparedTitle && Number.isInteger(diff.after_version)
+                  ? h('span', { className: 'st-diff-edition' }, `${comparedTitle} — v${diff.after_version}`) : null),
               useSelects
                 ? h('select', { key: 'diff-after-sel', id: 'st-diff-after', required: true, className: 'st-select', value: state.diffAfterUri, onChange: (e) => setDiffPair(state.diffBeforeUri, e.target.value) }, versionOptions.map((o) => h('option', { key: o.uri, value: o.uri }, o.label)))
                 : h('input', { key: 'diff-after-inp', id: 'st-diff-after', required: true, type: 'text', className: 'st-input', placeholder: 'richi://artifact/... или ra:...', value: state.diffAfterUri, onInput: (e) => setDiffPair(state.diffBeforeUri, e.target.value, true) })
@@ -5301,7 +5310,7 @@
     const catalogRoute = parsed.tab === 'catalog';
     const explicitSelection = Boolean(targetVersionUri || parsed.id);
     state.mobileDetailOpen = catalogRoute && explicitSelection;
-    if (catalogRoute) state.inspectorSubTab = 'files';
+    if (catalogRoute) state.inspectorSubTab = parsed.detail || 'files';
     const filterKey = JSON.stringify(currentFilterParams());
     if (!state.cardsLoaded || state.listLoading || filterKey !== state.lastFilterKey) {
       await loadCatalogList(false, { keepSelection: explicitSelection || !catalogRoute });

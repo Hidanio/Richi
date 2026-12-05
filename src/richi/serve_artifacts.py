@@ -430,11 +430,13 @@ def _enrich_show_in_tx(conn, catalog, payload):
     return payload
 
 
-def _enrich_diff_in_tx(conn, _catalog, payload):
-    uses = payload.get("uses")
-    if isinstance(uses, list) and uses:
-        store_uuid = artifact_workspace.metadata(conn, "artifact_store_uuid")
-        _enrich_file_links(conn, uses, store_uuid, "target_uri")
+def _enrich_diff_in_tx(conn, catalog, payload):
+    # The comparison has already resolved short links and checked both versions' project.
+    before = {"target_uri": payload["before_uri"]}
+    after = {"target_uri": payload["after_uri"]}
+    _enrich_file_links(conn, [before, after, *payload["uses"]], catalog.uid, "target_uri")
+    payload.update(artifact_id=before["artifact_id"], card_title=before["card_title"],
+                   before_version=before["version"], after_version=after["version"])
     return payload
 
 
@@ -517,33 +519,32 @@ def _norm_fold(value):
     return str(value or "").casefold().replace("ё", "е")
 
 
-def _task_artifact_counts(conn, schema, api):
+def _task_artifact_counts(conn, schema, api, project):
     if schema < 6 or not api.graph.has_artifacts(conn):
         return {}
     active_table = "artifact_active_tasks" if schema >= 7 else "artifact_tasks"
-    counts = {}
-    for row in conn.execute(
-        f"""SELECT t.project_id, t.task_id,
-                   count(DISTINCT t.entity_id) AS artifact_count,
-                   count(DISTINCT CASE WHEN t.role = 'produced' THEN t.entity_id END) AS produced_count,
-                   count(DISTINCT CASE WHEN t.role = 'used' THEN t.entity_id END) AS used_count
-            FROM {active_table} t
-            JOIN artifact_versions v ON v.entity_id = t.entity_id AND v.version_uid = t.version_uid
-            WHERE v.closed = 1
-            GROUP BY t.project_id, t.task_id"""
-    ):
-        counts[(row["project_id"], row["task_id"])] = (
-            row["artifact_count"],
-            row["produced_count"],
-            row["used_count"],
-        )
-    return counts
+    project_scope = " AND t.project_id=?" if project else ""
+    totals = """count(DISTINCT entity_id),
+                count(DISTINCT CASE WHEN role='produced' THEN entity_id END),
+                count(DISTINCT CASE WHEN role='used' THEN entity_id END)"""
+    # A card may be attached to the same task in more than one project.
+    # Count distinct cards again at workspace scope for the task picker.
+    workspace_counts = "" if project else f" UNION ALL SELECT NULL, task_id, {totals} FROM facts GROUP BY task_id"
+    sql = f"""WITH facts AS (
+                  SELECT t.project_id, t.task_id, t.entity_id, t.role
+                  FROM {active_table} t JOIN artifact_versions v
+                  ON v.entity_id=t.entity_id AND v.version_uid=t.version_uid
+                  WHERE v.closed=1{project_scope}
+              )
+              SELECT project_id, task_id, {totals} FROM facts GROUP BY project_id, task_id{workspace_counts}"""
+    return {(pid, tid): (all_cards, produced, used)
+            for pid, tid, all_cards, produced, used in conn.execute(sql, (project,) if project else ())}
 
 
 def _query_tasks(conn, schema, api, *, project=None, query="", with_artifacts=False, limit=40, per_project_cap=None):
     if schema < 1:
         return [], {"total": 0, "with_artifacts": 0}, {}
-    counts = _task_artifact_counts(conn, schema, api)
+    counts = _task_artifact_counts(conn, schema, api, project)
     sql = """SELECT e.id, e.title, e.jira_key, e.work_state, e.updated_at, ep.project_id
              FROM entries e JOIN entry_projects ep ON ep.entry_id = e.id
              WHERE e.kind = 'task' AND e.knowledge_state <> 'superseded'"""
@@ -559,13 +560,14 @@ def _query_tasks(conn, schema, api, *, project=None, query="", with_artifacts=Fa
     for row in conn.execute(sql, params):
         tid = row["id"]
         pid = row["project_id"]
-        ac, pc, uc = counts.get((pid, tid), (0, 0, 0))
+        project_count = counts.get((pid, tid), (0, 0, 0))[0]
         ptot = project_totals.setdefault(pid, {"total": 0, "with_artifacts": 0})
         ptot["total"] += 1
-        if ac > 0:
+        if project_count > 0:
             ptot["with_artifacts"] += 1
         existing = grouped.get(tid)
         if existing is None:
+            ac, pc, uc = counts.get((project, tid), (0, 0, 0))
             grouped[tid] = {
                 "id": tid,
                 "title": row["title"],
@@ -577,16 +579,13 @@ def _query_tasks(conn, schema, api, *, project=None, query="", with_artifacts=Fa
                 "artifact_count": ac,
                 "produced_count": pc,
                 "used_count": uc,
-                "project_artifact_counts": {pid: ac},
+                "project_artifact_counts": {pid: project_count},
             }
             ordered_ids.append(tid)
         else:
             if pid not in existing["projects"]:
                 existing["projects"].append(pid)
-            existing["artifact_count"] += ac
-            existing["produced_count"] += pc
-            existing["used_count"] += uc
-            existing["project_artifact_counts"][pid] = ac
+            existing["project_artifact_counts"][pid] = project_count
 
     tokens = [tok for tok in _norm_fold(query).split() if tok]
     matched = []

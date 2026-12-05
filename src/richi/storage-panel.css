@@ -1739,6 +1739,16 @@ body.st-is-resizing iframe {
   gap: 14px;
 }
 
+.st-diff-edition {
+  display: block;
+  margin-top: 3px;
+  color: var(--st-text);
+  font-size: 13px;
+  text-transform: none;
+  letter-spacing: normal;
+  overflow-wrap: anywhere;
+}
+
 .st-diff-controls {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr) auto;
