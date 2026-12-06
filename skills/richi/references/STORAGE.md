@@ -14,7 +14,9 @@ richi --compact-json storage optimize --apply
 ```
 
 `stats` is read-only. Default counts and page/file sizes are separate;
-`--deep` adds logical text bytes and optional physical page attribution;
+`--deep` adds logical text bytes and optional physical page attribution
+(separating `fts`, rebuildable `derived_indexes`, `secondary_indexes`,
+`current_records`, `history`, `idempotency`, and `metadata_and_links`);
 `--files` inventories bounded known directories without reading content or
 following links. Inspect `coverage`, `budget.omitted_sections` and unavailable
 capabilities. One observation is size, not a growth rate. Filesystem and database

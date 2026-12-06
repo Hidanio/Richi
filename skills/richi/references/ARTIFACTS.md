@@ -4,6 +4,8 @@ English | [Русский](ARTIFACTS.ru.md)
 
 Use the installed CLI in the bound workspace. Run `richi help artifact` for the command tree. You can publish a single file, `-` (stdin with `--name`), or a directory of ordinary files. A report can record an exact input file from an earlier benchmark with `--uses report.md FILE_URI`, and a multi-file version can set its default file with `--entry-path`. Each version URI contains the workspace UUID and an immutable version UUID; copy exact URIs from the command's JSON output. All URIs and UUIDs below are synthetic examples.
 
+When writes are authorized, use the workspace artifact store as the canonical home for engineering plans, review reports, experiment summaries, and reproducible JSON or CSV measurement tables instead of keeping deliverables only in agent-private folders (such as IDE brain or plan directories) or temporary paths. Keep one stable `--id` across revisions of a plan or review (`v1` to `v2` via `--base REF`), pass `--project ID` and `--task TASK` when applicable, and pass `--repo-project REPO_PROJECT --commit SHA` when a report evaluates a specific Git commit. If a host client needs a local copy to render inline previews, treat that file as a secondary mirror of the published workspace artifact.
+
 ```sh
 richi artifact put ./report.md --id demo --base 0 --type report --title Report --project service-example --request-id trial1
 richi artifact receipt trial1

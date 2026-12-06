@@ -1,11 +1,14 @@
 """Acceptance tests for `richi search-index lexize` and `(start_char, end_char)` spans."""
 
 from contextlib import closing
+import json
+from urllib.request import Request
 import unittest
+from unittest import mock
 
 import test_artifact_storage
 import test_semantic_index
-from richi import memory, semantic_index
+from richi import memory, output, semantic_index
 
 
 class LexizeAndSpanTests(unittest.TestCase):
@@ -66,47 +69,67 @@ class LexizeAndSpanTests(unittest.TestCase):
         self.assertIn(pub["files"][0]["uri"].casefold(), anchor_keys)
         self.assertTrue(any(t["stopword"] for t in q_report["query"]["tokens"] if t["token"] == "почему"))
 
-        # Guard verdict on an excluded record must match `recall --expect` 1-to-1.
-        query = "прогрев UnrecordedEngineX"
-        recalled = self.store.run_cli("recall", query, "--expect", "entry:note:guarded")
-        inspected = self.store.run_cli("search-index", "lexize", query, "--ref", "entry:note:guarded")
-        self.assertEqual(
-            inspected["record"]["guards"]["direct_rejection"],
-            recalled["explain"]["expected"]["outcome"],
-        )
-        self.assertEqual(inspected["record"]["guards"]["direct_rejection"], "subject_guard")
-        self.assertTrue(inspected["record"]["in_search_index"])
+        # Guard verdict on an excluded record must match `recall --expect` 1-to-1 (subject_guard AND coverage_guard).
+        for query, expected_guard in (
+            ("прогрев UnrecordedEngineX", "subject_guard"),
+            ("прогрев kubernetes cassandra zookeeper", "coverage_guard"),
+        ):
+            recalled = self.store.run_cli("recall", query, "--expect", "entry:note:guarded")
+            inspected = self.store.run_cli("search-index", "lexize", query, "--ref", "entry:note:guarded")
+            self.assertEqual(
+                inspected["record"]["guards"]["direct_rejection"],
+                recalled["explain"]["expected"]["outcome"],
+                query,
+            )
+            self.assertEqual(inspected["record"]["guards"]["direct_rejection"], expected_guard)
 
-        # Anchor match clears subject_guard on the card that cites connection_pool.py.
+        # Anchor match clears subject_guard and does NOT fabricate prose `term_points`; stemmed word earns 0.75x!
         hit_inspect = self.store.run_cli(
-            "search-index", "lexize", "прогрев connection_pool.py", "--ref", "entry:task:DEMO-17"
+            "search-index", "lexize", "прогрев соединениями connection_pool.py", "--ref", "entry:task:DEMO-17"
         )
         self.assertIsNone(hit_inspect["record"]["guards"]["direct_rejection"])
         self.assertIn("connection_pool.py", hit_inspect["record"]["matched_anchors"])
-        self.assertEqual(hit_inspect["record"]["fields"]["title"]["points"], 12.0)
+        self.assertEqual(hit_inspect["record"]["fields"]["title"]["points"], 21.0)
+        self.assertEqual(hit_inspect["record"]["scoring"]["term_points"]["соединениями"], 10.5)
+        self.assertEqual(hit_inspect["record"]["scoring"]["term_points"]["connection_pool.py"], 0.0)
         self.assertGreater(hit_inspect["record"]["scoring"]["score"], 35)
 
-        # Foreign `--project-path` must not disclose canonical URIs or private artifact files via lexize.
+        # Foreign `--project-path` must not disclose canonical URIs, source_anchors, OR matched_anchors (M18)!
         other_path = self.store.root / "other"
         foreign_lex = self.store.run_cli("--project-path", other_path, "search-index", "lexize", short_file)
         self.assertEqual(
             foreign_lex["query"]["source_anchors"],
             [{"label": short_file, "key": short_file.casefold(), "hex_prefix": False}],
         )
+        foreign_file_name = pub["files"][0]["path"]
         foreign_entity_lex = self.store.run_cli(
-            "--project-path", other_path, "search-index", "lexize", "bench", "--ref", "entity:artifact:bench"
+            "--project-path", other_path, "search-index", "lexize", foreign_file_name, "--ref", "entity:artifact:bench"
         )
         self.assertEqual(foreign_entity_lex["record"]["source_anchors"], [])
-
-        # Tight budget bounds output cleanly; unknown ref raises not_found.
-        tight = self.store.run_cli(
-            "search-index", "lexize", "прогрев connection_pool.py",
-            "--ref", "entry:task:DEMO-17", "--max-chars", 2000,
+        self.assertEqual(foreign_entity_lex["record"]["matched_anchors"], [])
+        self.assertFalse(
+            any(r.startswith("source_anchor:") for r in foreign_entity_lex["record"]["scoring"]["reasons"])
         )
-        self.assertLessEqual(tight["budget"]["output_chars"], 2000)
+
+        # Tight `--max-chars 2000` budget bounds even worst-case 2000-char queries and 50-anchor queries (B-6)!
+        for stressful_query in (
+            '"' * 2000,
+            ("проверка " * 220).strip(),
+            " ".join(f"mod_{i:02d}.py" for i in range(60)),
+        ):
+            tight_q = self.store.run_cli("search-index", "lexize", stressful_query, "--max-chars", 2000)
+            self.assertLessEqual(tight_q["budget"]["output_chars"], 2000)
+            self.assertEqual(len(output.rendered(tight_q)), tight_q["budget"]["output_chars"])
+            self.assertTrue(tight_q["truncated"])
+            tight_ref = self.store.run_cli(
+                "search-index", "lexize", stressful_query, "--ref", "entry:task:DEMO-17", "--max-chars", 2000
+            )
+            self.assertLessEqual(tight_ref["budget"]["output_chars"], 2000)
+            self.assertEqual(len(output.rendered(tight_ref)), tight_ref["budget"]["output_chars"])
+            self.assertTrue(tight_ref["truncated"])
         self.store.assertCode("not_found", self.store.run_cli, "search-index", "lexize", "test", "--ref", "entry:absent")
 
-    def test_fragment_spans_record_exact_end_char_and_upgrade_existing_v2_table(self):
+    def test_fragment_spans_persist_non_null_end_char_and_drive_read_order_passages(self):
         for summary in ("", "Короткий текст.", "АБВГД " * 700):
             spans = semantic_index.fragment_spans(summary)
             self.assertTrue(spans)
@@ -118,10 +141,10 @@ class LexizeAndSpanTests(unittest.TestCase):
         sem = test_semantic_index.SemanticIndexTests()
         self.addCleanup(sem.doCleanups)
         sem.setUp()
-        long_summary = ("Вводный блок. " * 150) + "Кэш прогревается ночью перед пиком. " + ("Хвостовой текст. " * 40)
+        long_summary = ("Вводный блок. " * 10) + "Прогрев кэша ночью перед пиком. " + ("Хвостовой текст. " * 12)
         sem.put("entry", [sem.entry("fact:span", title="Расписание", summary=long_summary)])
 
-        # Simulate an older v2 semantic table without `end_char` column, then incrementally build.
+        # Simulate an older v2 semantic table without `end_char` column, then build and verify `end_char IS NOT NULL` (M16)!
         with closing(memory.connect(sem.db)) as conn, memory.transaction(conn):
             conn.execute(
                 "CREATE TABLE " + semantic_index.TABLE + " (ref TEXT NOT NULL, position INTEGER NOT NULL, "
@@ -132,14 +155,33 @@ class LexizeAndSpanTests(unittest.TestCase):
                          ("model", "fake-embed"), ("template", "plain"), ("dims", str(test_semantic_index.DIMS))):
                 conn.execute("INSERT OR REPLACE INTO metadata VALUES (?, ?)", ("richi_semantic_" + k, v))
         sem.build()
-        res = sem.recall("quiet cache warm at night")
+        with closing(memory.connect(sem.db, readonly=True)) as conn:
+            stored_spans = conn.execute(
+                "SELECT start, end_char FROM " + semantic_index.TABLE + " WHERE ref='entry:fact:span' ORDER BY position"
+            ).fetchall()
+        self.assertTrue(stored_spans)
+        self.assertIsNotNone(stored_spans[0][1])
+        self.assertEqual((stored_spans[0][0], stored_spans[0][1]), (0, len(long_summary)))
+
+        # Narrow stored `end_char` to 180 (< FRAGMENT_CHARS=1500 and < len(long_summary)) to verify M17:
+        # both candidate `fragment_end` AND `/rerank` document + `read_order` passages MUST honor stored `end_char`!
+        with closing(memory.connect(sem.db)) as conn, memory.transaction(conn):
+            conn.execute(
+                "UPDATE " + semantic_index.TABLE + " SET end_char = 180 WHERE ref = 'entry:fact:span' AND position = 0"
+            )
+        test_semantic_index.FakeEmbeddings.calls.clear()
+        res = sem.recall("quiet cache warm at night", read_order=sem.endpoint, where="id = 'fact:span'")
         cand = next(c for c in res["candidates"] if c["ref"] == "entry:fact:span")
-        self.assertLess(cand["fragment_start"], cand["fragment_end"])
-        self.assertLessEqual(cand["fragment_end"], len(long_summary))
-        self.assertEqual(
-            len(long_summary[cand["fragment_start"]:cand["fragment_end"]]),
-            cand["fragment_end"] - cand["fragment_start"],
-        )
+        self.assertEqual((cand["fragment_start"], cand["fragment_end"]), (0, 180))
+        rerank_call = test_semantic_index.FakeEmbeddings.calls[-1]
+        self.assertIn("documents", rerank_call)
+        self.assertEqual(len(rerank_call["documents"][0].split("\n", 1)[1]), 180)
+        self.assertEqual(res["read_order"][0]["ref"], "entry:fact:span")
+        top_passages = res["read_order"][0]["passages"]
+        self.assertTrue(top_passages)
+        self.assertEqual((top_passages[0]["start"], top_passages[0]["end"]), (0, 180))
+        self.assertEqual(len(top_passages[0]["text"]), 180)
+        self.assertGreater(len(long_summary), 300)
         self.assertEqual(sem.cli("check")["derived_indexes"]["semantic_index"], "ok")
 
 

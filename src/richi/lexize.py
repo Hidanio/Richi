@@ -7,7 +7,7 @@ and (when `--ref` is supplied) per-field lexical scores and guard verdicts.
 
 import re
 
-from . import output, recall, search_index, source_anchors, stemming
+from . import compact, output, recall, search_index, source_anchors, stemming
 
 
 def _bound(payload, maximum, api):
@@ -29,18 +29,19 @@ def _bound(payload, maximum, api):
     rec = payload.get("record")
     if rec:
         for limit in (64, 16, 4, 0):
-            for section in ("source_anchors",):
+            for section in ("source_anchors", "matched_anchors"):
                 items = rec.get(section)
                 if isinstance(items, list) and len(items) > limit:
                     rec[section + "_omitted"] = rec.get(section + "_omitted", 0) + (len(items) - limit)
                     rec[section] = items[:limit]
                     payload["truncated"] = True
-            for fname, fval in rec.get("fields", {}).items():
-                stems = fval.get("stems")
-                if isinstance(stems, list) and len(stems) > limit:
-                    fval["stems_omitted"] = fval.get("stems_omitted", 0) + (len(stems) - limit)
-                    fval["stems"] = stems[:limit]
-                    payload["truncated"] = True
+            for fval in rec.get("fields", {}).values():
+                for sub in ("stems", "matched_terms"):
+                    items = fval.get(sub)
+                    if isinstance(items, list) and len(items) > limit:
+                        fval[sub + "_omitted"] = fval.get(sub + "_omitted", 0) + (len(items) - limit)
+                        fval[sub] = items[:limit]
+                        payload["truncated"] = True
             if measure() <= maximum:
                 return payload
         if "fields" in rec:
@@ -49,15 +50,50 @@ def _bound(payload, maximum, api):
             payload["truncated"] = True
             if measure() <= maximum:
                 return payload
-    qtokens = payload["query"].get("tokens")
-    if isinstance(qtokens, list):
-        for limit in (32, 8, 2, 0):
-            if len(qtokens) > limit:
-                payload["query"]["tokens_omitted"] = payload["query"].get("tokens_omitted", 0) + (len(qtokens) - limit)
-                payload["query"]["tokens"] = qtokens[:limit]
+        scoring = rec.get("scoring", {})
+        for limit in (8, 2, 0):
+            reasons = scoring.get("reasons")
+            if isinstance(reasons, list) and len(reasons) > limit:
+                scoring["reasons_omitted"] = scoring.get("reasons_omitted", 0) + (len(reasons) - limit)
+                scoring["reasons"] = reasons[:limit]
                 payload["truncated"] = True
-                if measure() <= maximum:
-                    return payload
+            tpoints = scoring.get("term_points")
+            if isinstance(tpoints, dict) and len(tpoints) > limit:
+                keys_keep = list(tpoints.keys())[:limit]
+                scoring["term_points_omitted"] = scoring.get("term_points_omitted", 0) + (len(tpoints) - limit)
+                scoring["term_points"] = {k: tpoints[k] for k in keys_keep}
+                payload["truncated"] = True
+            if measure() <= maximum:
+                return payload
+    qinfo = payload["query"]
+    for limit in (32, 8, 2, 0):
+        qtokens = qinfo.get("tokens")
+        if isinstance(qtokens, list) and len(qtokens) > limit:
+            qinfo["tokens_omitted"] = qinfo.get("tokens_omitted", 0) + (len(qtokens) - limit)
+            qinfo["tokens"] = qtokens[:limit]
+            payload["truncated"] = True
+            if measure() <= maximum:
+                return payload
+    for limit in (16, 4, 0):
+        for section in ("source_anchors", "terms", "technical_subjects", "short_subjects", "issue_keys"):
+            items = qinfo.get(section)
+            if isinstance(items, list) and len(items) > limit:
+                qinfo[section + "_omitted"] = qinfo.get(section + "_omitted", 0) + (len(items) - limit)
+                qinfo[section] = items[:limit]
+                payload["truncated"] = True
+        if measure() <= maximum:
+            return payload
+    for text_limit in (500, 200, 80, 32):
+        changed = False
+        for tfield in ("phrase", "normalized", "raw"):
+            val = qinfo.get(tfield)
+            if isinstance(val, str) and len(val) > text_limit:
+                qinfo[tfield], _ = compact.excerpt(val, text_limit)
+                qinfo["query_is_excerpt"] = True
+                payload["truncated"] = True
+                changed = True
+        if changed and measure() <= maximum:
+            return payload
     raise api.MemoryError("Lexize output exceeds max_chars; increase --max-chars")
 
 
@@ -85,6 +121,28 @@ def _record_report(conn, family, identity, record, query, terms, keys, subjects,
     rejection = recall.lexical_rejection(
         record, score, reasons, keys, subjects, symbols, matched_anchors=matched_anchors
     )
+    coverage_value = None
+    coverage_rule = None
+    if rejection is None and recall.table_exists(conn, "entries"):
+        has_fts = recall.table_exists(conn, "entries_fts")
+        rec_state = record.get("knowledge_state") or "confirmed"
+        states = list(dict.fromkeys(["confirmed", rec_state]))
+        candidate = {
+            "record": record,
+            "ref": family + ":" + identity,
+            "score": score,
+            "reasons": list(reasons),
+            "fields": fields,
+        }
+        confident, weak, _, coverage_rule = recall.coverage_gate(
+            conn, [candidate], terms, keys, states, has_fts, anchors=anchors
+        )
+        if confident:
+            reasons = confident[0]["reasons"]
+        elif weak:
+            rejection = "coverage_guard"
+            coverage_value = round(weak[0]["coverage"], 3)
+
     field_views = {}
     for name, weight in recall.FIELD_POINTS:
         stems = sorted(recall.word_stems(fields[name]["texts"]))
@@ -134,6 +192,17 @@ def _record_report(conn, family, identity, record, query, terms, keys, subjects,
             is not None
         )
     term_scores = {term: recall.term_points(term, fields) for term in terms}
+    guards = {
+        "matches_key": recall.satisfies_keys(record, keys, matched_anchors),
+        "matches_subject": recall.matches_subject(record, subjects, matched_anchors=matched_anchors),
+        "matches_short_subjects": recall.matches_short_subjects(record, symbols, matched_anchors=matched_anchors),
+        "default_state_filtered": record.get("knowledge_state") != "confirmed",
+        "direct_rejection": rejection,
+    }
+    if coverage_value is not None:
+        guards["coverage"] = coverage_value
+    if coverage_rule is not None:
+        guards["coverage_rule"] = coverage_rule
     return {
         "ref": family + ":" + identity,
         "kind": record.get("kind"),
@@ -145,12 +214,7 @@ def _record_report(conn, family, identity, record, query, terms, keys, subjects,
         "source_anchors": rec_anchors,
         "matched_anchors": matched_anchors,
         "scoring": {"score": score, "reasons": reasons, "term_points": term_scores},
-        "guards": {
-            "matches_key": recall.matches_key(record, keys),
-            "matches_subject": recall.matches_subject(record, subjects, matched_anchors=matched_anchors),
-            "matches_short_subjects": recall.matches_short_subjects(record, symbols, matched_anchors=matched_anchors),
-            "direct_rejection": rejection,
-        },
+        "guards": guards,
     }
 
 

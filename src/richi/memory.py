@@ -268,6 +268,7 @@ def connect(path, create=False, readonly=False, timeout=10):
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
     conn.execute("PRAGMA busy_timeout = %d" % (timeout * 1000))
+    conn.execute("PRAGMA temp_store = MEMORY")
     if readonly:
         conn.execute("PRAGMA query_only = ON")
         try:
@@ -1152,6 +1153,8 @@ def _run_store(args, cli, settings, held_guards):
                 os.chmod(database, 0o600)
             with artifact_workspace.initialization_lock(settings, held_guards):
                 return artifact_workspace.provision(settings, conn, "init", sys.modules[__name__])
+        if args.command == "check":
+            conn.execute("PRAGMA trusted_schema = OFF")
         search_backend = backend(conn)
         if args.command == "migrate":
             return artifact_workspace.provision(settings, conn, "migrate", sys.modules[__name__])
@@ -1312,17 +1315,32 @@ def _run_store(args, cli, settings, held_guards):
             if args.command == "context":
                 return context(conn, args)
             if args.command == "check":
-                from . import index_check
+                import time
+                from . import index_check, storage
 
-                integrity = [row[0] for row in conn.execute("PRAGMA integrity_check")]
-                foreign_keys = [list(row) for row in conn.execute("PRAGMA foreign_key_check")]
-                derived, index_errors = index_check.verify(conn, search_backend, sys.modules[__name__])
+                check_deadline = time.monotonic() + 15.0
+                try:
+                    with storage._deadline(conn, 15.0):
+                        integrity = [row[0] for row in conn.execute("PRAGMA integrity_check")]
+                        foreign_keys = [list(row) for row in conn.execute("PRAGMA foreign_key_check")]
+                        derived, index_errors = index_check.verify(
+                            conn, search_backend, sys.modules[__name__], deadline=check_deadline
+                        )
+                        if graph.has_artifacts(conn):
+                            try:
+                                graph.require_artifact_views(conn, sys.modules[__name__])
+                            except MemoryError as view_exc:
+                                index_errors.append(str(view_exc))
+                                derived["artifact_catalog"] = "error"
+                        schema_ver = conn.execute("PRAGMA user_version").fetchone()[0]
+                except sqlite3.DatabaseError as exc:
+                    raise MemoryError("Database check failed: " + dumps({"sqlite_error": str(exc)})) from exc
                 if integrity != ["ok"] or foreign_keys or index_errors:
                     details = {"integrity": integrity, "foreign_keys": foreign_keys}
                     if index_errors:
                         details["index_errors"] = index_errors
                     raise MemoryError("Database check failed: " + dumps(details))
-                return {"status": "ok", "schema_version": conn.execute("PRAGMA user_version").fetchone()[0],
+                return {"status": "ok", "schema_version": schema_ver,
                         "search_backend": search_backend, "integrity": integrity,
                         "foreign_key_violations": foreign_keys, "derived_indexes": derived}
         raise MemoryError("Unknown command")

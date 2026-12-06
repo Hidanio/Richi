@@ -1,5 +1,6 @@
 """Read-only, bounded composition of question and code-associated knowledge."""
 import copy
+import functools
 from types import SimpleNamespace
 
 from . import compact
@@ -9,6 +10,7 @@ from . import git_impact
 from . import measurements
 from . import recall
 from . import search_index
+from . import source_anchors
 
 
 NOTICE = ("Selection is evidence to read, not a verified answer or causal impact analysis. "
@@ -41,7 +43,9 @@ def _annotation_payloads(conn, states, terms):
             yield family + ":" + identity, raw
 
 
-def _annotation_matches(conn, query, terms, keys, states, project, api, *, decision_terms=None, measured=None):
+def _annotation_matches(
+    conn, query, terms, keys, states, project, api, *, decision_terms=None, measured=None, checked_project=None
+):
     """Search the current structured evidence before ranking and graph expansion."""
     if decision_terms is None:
         decision_terms = [recall.normalize(term) for term in terms if len(term) > 1]
@@ -51,6 +55,7 @@ def _annotation_matches(conn, query, terms, keys, states, project, api, *, decis
     if not probes:
         return
     subjects, symbols = recall.technical_subjects(query), recall.short_subjects(query)
+    anchors = source_anchors.query_anchors(conn, query, project=checked_project)
     checked = set()
     for ref, raw in _annotation_payloads(conn, states, probes):
         if ref in checked:
@@ -62,7 +67,15 @@ def _annotation_matches(conn, query, terms, keys, states, project, api, *, decis
             continue
         checked.add(ref)
         record = recall.load_record(conn, ref, states, api)
-        if record is None or not recall.matches_key(record, keys):
+        if record is None:
+            continue
+        family = ref.partition(":")[0]
+        matched_anchors = (
+            source_anchors.record_matches(conn, family, record, anchors, project=checked_project)
+            if anchors and family in {"entry", "entity"}
+            else []
+        )
+        if not recall.satisfies_keys(record, keys, matched_anchors):
             continue
         decision = record.get("decision_card")
         card_text = recall.normalize(" ".join(decision_cards.search_fields(decision))) if decision else ""
@@ -91,8 +104,10 @@ def _annotation_matches(conn, query, terms, keys, states, project, api, *, decis
         written_units = measured.matched_quantity_units(measurement_hits)
         annotated = dict(record, summary=" ".join((record["summary"], card_text, narrative, *units,
                                                    *measurement_hits, *written_units, *exact_units)))
-        if not keys and (not recall.matches_subject(annotated, subjects)
-                         or not recall.matches_short_subjects(annotated, symbols)):
+        if not (keys and recall.matches_key(record, keys)) and (
+            not recall.matches_subject(annotated, subjects, matched_anchors=matched_anchors)
+            or not recall.matches_short_subjects(annotated, symbols, matched_anchors=matched_anchors)
+        ):
             continue
         score = 2 * len(matched) + 30 * len(matched) / max(len(terms), len(decision_terms), len(matched))
         if exact_units:
@@ -253,7 +268,9 @@ def _bound(response, maximum):
         for index, card in enumerate(value["results"]):
             if card["ref"] in anchors or card["selected_by"] == ["explicit_relation"]:
                 continue
-            if EXACT.intersection(card.get("query_match_reasons", [])):
+            if EXACT.intersection(card.get("query_match_reasons", [])) or any(
+                r.startswith("source_anchor:") for r in card.get("query_match_reasons", [])
+            ):
                 continue
             if any(sum(origin in c["selected_by"] for c in value["results"]) <= 1
                    for origin in card["selected_by"] if origin != "explicit_relation"):
@@ -325,8 +342,13 @@ def brief(conn, args, api, database):
     stage_limit = min(100, max(12, args.limit * 2)) if base else args.limit
     stage_args = SimpleNamespace(**vars(args))
     stage_args.limit, stage_args.max_chars = stage_limit, 100000
-    query, observation_query = recall.recall_with_terms(conn, stage_args, api, bounded=False,
-                                                 additional_matches=_annotation_matches)
+    query, observation_query = recall.recall_with_terms(
+        conn,
+        stage_args,
+        api,
+        bounded=False,
+        additional_matches=functools.partial(_annotation_matches, checked_project=getattr(args, "checked_project", None)),
+    )
     diff = git_impact.impact(conn, stage_args, api, database, bounded=False, states=states) if base else None
     cards, query_order, code_order, related_order = {}, [], [], []
 

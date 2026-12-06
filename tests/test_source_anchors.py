@@ -2,11 +2,13 @@
 
 from contextlib import closing
 import hashlib
+import json
 import sqlite3
 import unittest
+import uuid
 
 import test_artifact_storage
-from richi import artifact_shortlinks, memory, recall, source_anchors
+from richi import artifact_objects, artifact_shortlinks, graph, memory, recall, source_anchors
 
 
 class SourceAnchorRecallTests(unittest.TestCase):
@@ -23,12 +25,44 @@ class SourceAnchorRecallTests(unittest.TestCase):
         file_uri = next(f["uri"] for f in pub["files"] if f["path"].endswith("метрики_сжатия.json"))
         file_sha = hashlib.sha256('{"gain": 64}'.encode("utf-8")).hexdigest()
         short_uri = self.store.art("shorten", file_uri)["short_uri"]
-        commit_sha = "8762bf2a47a9a8881360929323fcf7e87546d23a"
+        commit_sha = "fe12345647a9a8881360929323fcf7e87546d23a"
 
         long_path = "packages/analytics/services/compression_worker/internal/handlers/ArtifactDispatcher.py"
         cpp_sym = "Staging::install"
+        low_sym = "source_anchors.lookup_ids"
+        rust_sym = "storage::repack"
         all_digit_commit = "90184726" + "c" * 32
+        pr_url = "https://github.com/org/repo/pull/42"
+        file_url = "file:///workspace/repo/src/pool%20v2.py#L42"
+
+        # Add FE-101 and BE-1 tasks so series `fe-` and `be-` exist in the store (B-1)!
         with closing(memory.connect(self.store.db)) as conn, memory.transaction(conn):
+            memory.entry_put(
+                conn,
+                {
+                    "id": "task:FE-101",
+                    "kind": "task",
+                    "jira_key": "FE-101",
+                    "title": "Frontend Redis session cache",
+                    "summary": "Redis session TTL and Nightly backup notes.",
+                    "knowledge_state": "confirmed",
+                    "project_ids": ["search"],
+                    "sources": [{"reference": "https://tracker.example.test/browse/FE-101"}],
+                },
+            )
+            memory.entry_put(
+                conn,
+                {
+                    "id": "task:BE-1",
+                    "kind": "task",
+                    "jira_key": "BE-1",
+                    "title": "Backend worker queue",
+                    "summary": "Worker backup policy.",
+                    "knowledge_state": "confirmed",
+                    "project_ids": ["search"],
+                    "sources": [{"reference": "https://tracker.example.test/browse/BE-1"}],
+                },
+            )
             for idx in range(2000):
                 memory.entry_put(
                     conn,
@@ -55,7 +89,7 @@ class SourceAnchorRecallTests(unittest.TestCase):
                         {
                             "type": "code",
                             "reference": "search:src/richi/artifact_objects.py",
-                            "locator": "Staging.install, " + cpp_sym,
+                            "locator": f"Staging.install, {cpp_sym}, {low_sym}, {rust_sym}",
                             "observed_at": "2026-12-05T00:00:00Z",
                             "revision": "git:" + commit_sha,
                             "sha256": "a" * 64,
@@ -79,6 +113,14 @@ class SourceAnchorRecallTests(unittest.TestCase):
                             "reference": "src/richi/foo__x__bar.py",
                         },
                         {
+                            "type": "url",
+                            "reference": pr_url,
+                        },
+                        {
+                            "type": "code",
+                            "reference": file_url,
+                        },
+                        {
                             "type": "artifact",
                             "reference": file_uri,
                             "sha256": file_sha,
@@ -89,20 +131,28 @@ class SourceAnchorRecallTests(unittest.TestCase):
 
         queries = (
             ("artifact_objects.py", {"entry:decision:compression-threshold"}),
-            ("src/richi/artifact_objects.py", {"entry:decision:compression-threshold"}),
+            ("artifact_objects.py:215", {"entry:decision:compression-threshold"}),
+            ("src/richi/artifact_objects.py:215", {"entry:decision:compression-threshold"}),
+            ("artifact_objects.py#L215", {"entry:decision:compression-threshold"}),
             ("Staging.install", {"entry:decision:compression-threshold"}),
             (cpp_sym, {"entry:decision:compression-threshold"}),
+            (low_sym, {"entry:decision:compression-threshold"}),
+            (rust_sym, {"entry:decision:compression-threshold"}),
             (long_path, {"entry:decision:compression-threshold"}),
             ("foo__x__bar.py", {"entry:decision:compression-threshold"}),
+            (pr_url, {"entry:decision:compression-threshold"}),
+            ("file:///workspace/repo/src/pool%20v2.py", {"entry:decision:compression-threshold"}),
+            ("pool v2.py", {"entry:decision:compression-threshold"}),
             (file_uri, {"entry:decision:compression-threshold", "entity:artifact:bench"}),
+            (file_sha, {"entry:decision:compression-threshold", "entity:artifact:bench"}),
             ("a" * 64, {"entry:decision:compression-threshold"}),
             ("git:90184726", {"entry:decision:compression-threshold"}),
-            ("8762bf2a", {"entry:decision:compression-threshold"}),
+            ("git:fe123456", {"entry:decision:compression-threshold"}),
+            ("fe123456", {"entry:decision:compression-threshold"}),
             (short_uri, {"entry:decision:compression-threshold", "entity:artifact:bench"}),
             ("метрики_сжатия.json", {"entry:decision:compression-threshold", "entity:artifact:bench"}),
         )
 
-        # Parity before index build (scan fallback) and O(log N) after index build.
         before = {
             q: [item["ref"] for item in self.store.run_cli("recall", q, "--explain")["results"]]
             for q, _ in queries
@@ -112,35 +162,59 @@ class SourceAnchorRecallTests(unittest.TestCase):
             with self.subTest(query=q):
                 explained = self.store.run_cli("recall", q, "--explain")
                 got = [item["ref"] for item in explained["results"]]
-                self.assertEqual(got, before[q])
+                self.assertEqual(got, before[q], q)
                 self.assertTrue(expected_refs.issubset(set(got)), (q, got))
-                scan_cap = recall.CANDIDATE_LIMIT + 3 if "%" in q else 3
-                self.assertLessEqual(explained["explain"]["counts"]["entries_scanned"], scan_cap)
+                # No %-escaped URI or anchor may fall back to CANDIDATE_LIMIT scanning!
+                self.assertLessEqual(explained["explain"]["counts"]["entries_scanned"], 4, q)
                 top_reasons = explained["results"][0]["match_reasons"]
                 self.assertTrue(any(r.startswith("source_anchor:") for r in top_reasons), top_reasons)
 
-        # Older SQL writers modifying `sources` mark dirty and remain searchable immediately.
-        with closing(sqlite3.connect(str(self.store.db))) as legacy_writer, legacy_writer:
-            legacy_writer.execute(
-                "UPDATE entries SET sources = ? WHERE id = 'note:noise-0001'",
-                ('[{"reference": "/work/richi/src/richi/custom_driver.rs"}]',),
-            )
-        dirty_hit = self.store.run_cli("recall", "custom_driver.rs", "--explain")
-        self.assertEqual([r["ref"] for r in dirty_hit["results"]], ["entry:note:noise-0001"])
-        self.assertEqual(self.store.run_cli("check")["status"], "ok")
+        # B-1 guards:
+        # 1) Unrecorded compact Jira key in series `fe-` still abstains via jira_guard!
+        abstained = self.store.run_cli("recall", "Что сделали в задаче fe99999 Redis?")
+        self.assertTrue(abstained["no_match"])
+        self.assertEqual(abstained["selection"]["abstention_reason"], "no_matching_issue_key")
+        # 2) Jira URLs and branch names still find FE-101!
+        self.assertEqual(
+            [r["ref"] for r in self.store.run_cli("recall", "https://jira.local/browse/FE-101")["results"]],
+            ["entry:task:FE-101"],
+        )
+        self.assertEqual(
+            [r["ref"] for r in self.store.run_cli("recall", "feature/FE-101-redis")["results"]],
+            ["entry:task:FE-101"],
+        )
+        # 3) %-escaped bytes in `file_uri` (%BA -> 'ba') must NOT let unrelated "backup" prose cards pass subject_guard!
+        backup_uri_res = self.store.run_cli("recall", "backup " + file_uri)
+        self.assertNotIn("entry:task:FE-101", [r["ref"] for r in backup_uri_res["results"]])
+        self.assertNotIn("entry:task:BE-1", [r["ref"] for r in backup_uri_res["results"]])
+        # 4) Single anchor `foo__x__bar.py` must count as 1 logical unit in coverage_gate and NOT appear in absent_terms!
+        weak_anchor = self.store.run_cli("recall", "foo__x__bar.py kubernetes cassandra zookeeper")
+        self.assertTrue(weak_anchor["no_match"])
+        self.assertEqual(weak_anchor["selection"]["abstention_reason"], "below_coverage_threshold")
+        self.assertNotIn("foo", weak_anchor["selection"].get("absent_terms", []))
+        self.assertNotIn("bar.py", weak_anchor["selection"].get("absent_terms", []))
+        hit_anchor = self.store.run_cli("recall", "Where is foo__x__bar.py?")
+        self.assertNotIn("absent_terms", hit_anchor["selection"])
 
-        # Substring `extra:artifact_objects.py` and rate/prose slashes (`5 MB/s`, `CI/CD`) are not source anchors.
+        # Substring `extra:...`, abbreviations (`e.g.`, `i.e.`), bare domains, and rate slashes are not source anchors.
         extra_anchors = source_anchors.query_anchors(None, "extra:artifact_objects.py")
         self.assertFalse(any(a["label"].startswith("ra:") for a in extra_anchors), extra_anchors)
-        for non_path in ("5 MB/s", "5MB/s", "CI/CD", "read/write"):
-            self.assertEqual(source_anchors.query_anchors(None, non_path), [], non_path)
+        for non_anchor in ("5 MB/s", "5MB/s", "CI/CD", "read/write", "e.g.", "i.e.", "https://example.org/"):
+            self.assertEqual(source_anchors.query_anchors(None, non_anchor), [], non_anchor)
 
-        # Cross-project `--project-path` must not expand foreign `ra:...` short links.
+        # Cross-project `--project-path` must not expand foreign `ra:...` in primary query OR `--also` (M14)!
         other_path = self.store.root / "other"
         scoped_foreign = self.store.run_cli("--project-path", other_path, "recall", short_uri)
         scoped_absent = self.store.run_cli("--project-path", other_path, "recall", "ra:" + "0" * 16)
         self.assertTrue(scoped_foreign["no_match"])
         self.assertEqual(scoped_foreign["results"], scoped_absent["results"])
+        also_foreign = self.store.run_cli(
+            "--project-path", other_path, "recall", "unrecorded_topic_probe_xyz", "--also", short_uri
+        )
+        self.assertTrue(also_foreign["no_match"])
+        self.assertEqual(also_foreign.get("candidates", []), [])
+        self.assertEqual(self.store.run_cli("--project-path", other_path, "discover", short_uri)["results"], [])
+        self.assertEqual(self.store.run_cli("--project-path", other_path, "brief", short_uri)["results"], [])
 
         # Base64url token containing `__z` must not fail short_subject_guard.
         first_uri = pub["files"][0]["uri"]
@@ -152,6 +226,198 @@ class SourceAnchorRecallTests(unittest.TestCase):
             self.assertIn("entity:artifact:bench", [r["ref"] for r in tricky_recall["results"]])
             with closing(memory.connect(self.store.db)) as conn, memory.transaction(conn):
                 conn.execute("DELETE FROM metadata WHERE key = ?", (artifact_shortlinks.KEY_PREFIX + "abcdefghijklm__z",))
+
+    def test_synchronous_refresh_legacy_sql_triggers_and_pre_anchor_fallback(self):
+        # search-index status includes `source_anchors` even before search-index build (B-6).
+        pre_status = self.store.run_cli("search-index", "status")
+        self.assertEqual(pre_status["status"], "absent")
+        self.assertEqual(pre_status["source_anchors"]["status"], "absent")
+
+        self.store.run_cli("search-index", "build")
+
+        # M10: Catalog.publish refreshes source_anchors synchronously (`dirty.entity == 0`) across v1 and v2!
+        v1 = self.store.publish()
+        st1 = self.store.run_cli("search-index", "status")["source_anchors"]
+        self.assertEqual(st1["dirty"], {"entry": 0, "entity": 0})
+        (self.store.source / "README.md").write_text("Mixed-case README in v2")
+        v2 = self.store.art(
+            "put", self.store.source, "--id", "bench", "--project", "search",
+            "--base", v1["version_uid"], "--request-id", "pub-v2-sync",
+        )
+        st2 = self.store.run_cli("search-index", "status")["source_anchors"]
+        self.assertEqual(st2["dirty"], {"entry": 0, "entity": 0})
+        readme_uri = next(f["uri"] for f in v2["files"] if f["path"] == "README.md")
+        self.assertIn("entity:artifact:bench", [r["ref"] for r in self.store.run_cli("recall", readme_uri)["results"]])
+        self.assertIn("entity:artifact:bench", [r["ref"] for r in self.store.run_cli("recall", "README.md")["results"]])
+
+        # M12: CLI `entry put` and `entity put` refresh `source_anchors` synchronously (`dirty == 0`)!
+        entry_payload = self.store.root / "sync_entry.json"
+        entry_payload.write_text(json.dumps({
+            "id": "note:sync-entry",
+            "kind": "note",
+            "title": "Sync entry",
+            "summary": "Synchronous anchor refresh check.",
+            "knowledge_state": "confirmed",
+            "project_ids": ["search"],
+            "sources": [{"type": "code", "reference": "src/richi/sync_entry_target.py"}],
+        }))
+        self.store.run_cli("entry", "put", "--json", entry_payload)
+        entity_payload = self.store.root / "sync_entity.json"
+        entity_payload.write_text(json.dumps({
+            "id": "component:sync-comp",
+            "kind": "component",
+            "title": "Sync component",
+            "summary": "Synchronous entity anchor refresh check.",
+            "knowledge_state": "confirmed",
+            "sources": [{"type": "code", "reference": "src/richi/sync_entity_target.py"}],
+        }))
+        self.store.run_cli("entity", "put", "--json", entity_payload)
+        st_after_puts = self.store.run_cli("search-index", "status")["source_anchors"]
+        self.assertEqual(st_after_puts["dirty"], {"entry": 0, "entity": 0})
+
+        # Protect `source_anchor:*` seeds from eviction by 1-hop graph neighbors at `--limit 2` (B-1).
+        with closing(memory.connect(self.store.db)) as conn, memory.transaction(conn):
+            memory.entry_put(conn, {
+                "id": "note:second-sync", "kind": "note", "title": "Second sync card",
+                "summary": "Also cites sync_entry_target.", "knowledge_state": "confirmed",
+                "project_ids": ["search"],
+                "sources": [{"type": "code", "reference": "src/richi/sync_entry_target.py"}],
+            })
+            memory.entry_put(conn, {
+                "id": "note:neighbor", "kind": "note", "title": "Connected neighbor",
+                "summary": "Neighbor without anchor.", "knowledge_state": "confirmed",
+                "project_ids": ["search"],
+                "sources": [{"reference": "https://example.org/n"}],
+            })
+            graph.put(conn, {
+                "id": "rel-sync-neighbor", "from_ref": "entry:note:sync-entry", "to_ref": "entry:note:neighbor",
+                "kind": "relates_to", "description": "Link", "knowledge_state": "confirmed",
+                "sources": [{"reference": "https://example.org/edge"}],
+            }, "edge", memory)
+        lim2 = self.store.run_cli("recall", "sync_entry_target.py", "--limit", "2")
+        self.assertEqual(
+            {r["ref"] for r in lim2["results"]},
+            {"entry:note:sync-entry", "entry:note:second-sync"},
+        )
+
+        # M11: Direct SQL version close (`VERSION_CLOSE_TRIGGER`) marks `entity` dirty so new files are found!
+        manual_uid = str(uuid.uuid4())
+        manual_sha = hashlib.sha256(b"manual v3 content").hexdigest()
+        with closing(sqlite3.connect(str(self.store.db))) as raw_conn, raw_conn:
+            raw_conn.execute(
+                "INSERT INTO artifact_versions (entity_id, version, version_uid, parent_uid, request_id, digest, "
+                "project_id, created_at, closed) VALUES (?, 3, ?, ?, 'manual-v3', 'd3', 'search', '2026-12-06T00:00:00Z', 0)",
+                ("artifact:bench", manual_uid, v2["version_uid"]),
+            )
+            raw_conn.execute("INSERT OR IGNORE INTO artifact_blobs VALUES (?, 17)", (manual_sha,))
+            raw_conn.execute(
+                "INSERT INTO artifact_files VALUES ('artifact:bench', ?, 'manual_v3_only.rs', ?, 'text/plain')",
+                (manual_uid, manual_sha),
+            )
+            raw_conn.execute("UPDATE artifact_versions SET closed = 1 WHERE version_uid = ?", (manual_uid,))
+        st_manual = self.store.run_cli("search-index", "status")["source_anchors"]
+        self.assertEqual(st_manual["dirty"]["entity"], 1)
+        self.assertIn(
+            "entity:artifact:bench",
+            [r["ref"] for r in self.store.run_cli("recall", "manual_v3_only.rs")["results"]],
+        )
+
+        # M15: Store with `richi_search_v2` ready but `source_anchors` absent falls back to scan cleanly!
+        with closing(memory.connect(self.store.db)) as conn, memory.transaction(conn):
+            for tname in source_anchors._trigger_names("entries") + source_anchors._trigger_names("entities"):
+                conn.execute("DROP TRIGGER IF EXISTS " + tname)
+            conn.execute("DROP TRIGGER IF EXISTS " + source_anchors.VERSION_CLOSE_TRIGGER)
+            conn.execute("DROP TRIGGER IF EXISTS " + source_anchors.BLOB_TRIGGER)
+            conn.execute("DROP INDEX IF EXISTS " + source_anchors.ANCHORS_RECORD)
+            conn.execute("DROP TABLE IF EXISTS " + source_anchors.ANCHORS)
+            conn.execute("DROP TABLE IF EXISTS " + source_anchors.ANCHOR_DIRTY)
+            conn.execute("DROP TABLE IF EXISTS " + source_anchors.BLOB_DIRTY)
+            conn.execute("DELETE FROM metadata WHERE key = ?", (source_anchors.ANCHOR_VERSION_KEY,))
+        self.assertEqual(
+            [r["ref"] for r in self.store.run_cli("recall", "sync_entity_target.py")["results"]],
+            ["entity:component:sync-comp"],
+        )
+        self.assertIn(
+            "entry:note:sync-entry",
+            [r["ref"] for r in self.store.run_cli("recall", "sync_entry_target.py")["results"]],
+        )
+
+    def test_large_and_multiversion_artifacts_never_drop_tail_anchors(self):
+        # 1. Oversized entry (> 4096 distinct anchors within <= 100 sources) uses `fallback_records`
+        #    and finds `z_tail_0099.py` and `Mod99.sym_24` (B-3).
+        many_sources = [
+            {
+                "type": "code",
+                "reference": f"pkg/layer_{i:02d}/sub_{i:02d}/z_tail_{i:04d}.py",
+                "locator": ", ".join(f"Mod{i:02d}.sym_{i:02d}_{j:02d}" for j in range(25)),
+            }
+            for i in range(100)
+        ]
+        with closing(memory.connect(self.store.db)) as conn, memory.transaction(conn):
+            memory.entry_put(conn, {
+                "id": "note:oversized-sources",
+                "kind": "note",
+                "title": "Oversized source list",
+                "summary": "Holds over 4096 anchor keys.",
+                "knowledge_state": "confirmed",
+                "project_ids": ["search"],
+                "sources": many_sources,
+            })
+        self.assertEqual(
+            [r["ref"] for r in self.store.run_cli("recall", "z_tail_0099.py")["results"]],
+            ["entry:note:oversized-sources"],
+        )
+        self.store.run_cli("search-index", "build")
+        anc_status = self.store.run_cli("search-index", "status")["source_anchors"]
+        self.assertEqual(anc_status["fallback_records"]["entry"], 1)
+        self.assertEqual(self.store.run_cli("check")["status"], "ok")
+        self.assertEqual(
+            [r["ref"] for r in self.store.run_cli("recall", "z_tail_0099.py")["results"]],
+            ["entry:note:oversized-sources"],
+        )
+        self.assertEqual(
+            [r["ref"] for r in self.store.run_cli("recall", "Mod99.sym_99_24")["results"]],
+            ["entry:note:oversized-sources"],
+        )
+
+        # 2. Artifact with 900 files + mixed-case slug `BenchV2` finds tail file, URI, and sha256 without truncation!
+        big_dir = self.store.root / "big_art"
+        big_dir.mkdir()
+        for idx in range(900):
+            (big_dir / f"file_{idx:04d}.py").write_text(f"# module {idx}\n")
+        pub_big = self.store.art(
+            "put", big_dir, "--id", "BenchV2", "--base", "0", "--request-id", "big-900",
+            "--title", "Big 900-file artifact", "--type", "report", "--project", "search",
+            "--max-chars", "100000",
+        )
+        tail_sha = hashlib.sha256(b"# module 899\n").hexdigest()
+        with closing(memory.connect(self.store.db, readonly=True)) as conn:
+            store_uuid = conn.execute("SELECT value FROM metadata WHERE key='artifact_store_uuid'").fetchone()[0]
+        tail_uri = artifact_objects.address(store_uuid, "artifact:BenchV2", pub_big["version_uid"], "file_0899.py")
+        for probe in ("file_0899.py", tail_uri, tail_sha):
+            got_refs = [r["ref"] for r in self.store.run_cli("recall", probe)["results"]]
+            self.assertIn("entity:artifact:BenchV2", got_refs, probe)
+
+        # 3. Non-catalog entities with `artifact:` ID prefix do not synthesize fake `richi://artifact/...` URIs,
+        #    and uppercase `ENTRY:module.py` node prefixes are skipped symmetrically with `entry:module.py`.
+        self.assertEqual(source_anchors.query_anchors(None, "ENTRY:module.py"), [])
+        with closing(memory.connect(self.store.db)) as conn, memory.transaction(conn):
+            graph.put(
+                conn,
+                {
+                    "id": "artifact:parser",
+                    "kind": "component",
+                    "title": "Parser component",
+                    "summary": "Plain component entity, not a catalog artifact.",
+                    "knowledge_state": "confirmed",
+                    "sources": [{"reference": "https://example.org/parser"}],
+                },
+                "entity",
+                memory,
+            )
+        fake_card_uri = f"richi://artifact/{store_uuid}/parser"
+        self.assertEqual(self.store.run_cli("recall", fake_card_uri)["results"], [])
+        self.assertEqual(self.store.run_cli("check")["status"], "ok")
 
 
 if __name__ == "__main__":

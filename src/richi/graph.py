@@ -23,18 +23,17 @@ MAX_EDGES = 10000
 
 # The schema migrate produces; tests require it to equal memory.SCHEMA, so a
 # schema bump cannot ship without extending migrate.
-MIGRATION_TARGET = 7
+MIGRATION_TARGET = artifact_catalog.MIGRATION_TARGET
 TRACKER_SOURCE_INDEX = "tracker_items_source"
-BASE_TABLES = {"projects", "entries", "entry_projects", "relations", "entry_history", "entry_events", "metadata"}
-GRAPH_TABLES = {"entities", "graph_nodes", "graph_edges", "entity_history", "edge_history"}
-TRACKER_TABLES = {"tracker_items", "tracker_receipts", "tracker_links"}
-ARTIFACT_TABLES = {"artifact_catalog", "artifact_versions", "artifact_files", "artifact_blobs",
-                   "artifact_projects", "artifact_tasks", "artifact_file_links"}
-ARTIFACT_VIEWS = {
-    "artifact_legacy_links": ("id", "native_id", "from_ref", "to_ref", "kind", "knowledge_state", "origin"),
-    "artifact_projected_links": ("id", "from_ref", "to_ref", "kind", "knowledge_state", "origin", "project_id"),
-    "graph_links": ("id", "native_id", "from_ref", "to_ref", "kind", "knowledge_state", "origin"),
-}
+BASE_TABLES = artifact_catalog.BASE_TABLES
+GRAPH_TABLES = artifact_catalog.GRAPH_TABLES
+TRACKER_TABLES = artifact_catalog.TRACKER_TABLES
+ARTIFACT_TABLES = artifact_catalog.ARTIFACT_TABLES
+ARTIFACT_VIEWS = artifact_catalog.ARTIFACT_VIEWS
+has_artifact_layout = artifact_catalog.has_artifact_layout
+is_artifact_draft = artifact_catalog.is_artifact_draft
+artifact_task_source = artifact_catalog.artifact_task_source
+has_artifacts = artifact_catalog.has_artifacts
 
 
 def require_link_view(conn, name, api, *, allow_project_id=False):
@@ -134,41 +133,6 @@ def _migrate_entities_v3(conn, api):
         conn.execute(row[0])
 
 
-def has_artifact_layout(conn, version):
-    """Check the application objects and identities required by this snapshot format."""
-    if version not in (4, 6, MIGRATION_TARGET):
-        return False
-    objects = {"table": set(), "view": set()}
-    for kind, name in conn.execute("SELECT type,name FROM sqlite_master WHERE type IN ('table','view')"):
-        objects[kind].add(name)
-    required = BASE_TABLES | GRAPH_TABLES | ARTIFACT_TABLES
-    tracker = TRACKER_TABLES | {"tracker_board"}
-    if version >= 6:
-        required |= tracker
-    elif tracker & (objects["table"] | objects["view"]):
-        return False
-    if version >= 7:
-        required.add("artifact_task_events")
-        if "artifact_active_tasks" not in objects["view"]:
-            return False
-    elif {"artifact_task_events", "artifact_active_tasks"} & (objects["table"] | objects["view"]):
-        return False
-    if not required.issubset(objects["table"]) or not ARTIFACT_VIEWS.keys() <= objects["view"]:
-        return False
-    from .artifact_format import valid_uuid
-
-    if not {"key", "value"}.issubset({row[1] for row in conn.execute("PRAGMA table_info(metadata)")}):
-        return False
-    identities = dict(conn.execute(
-        "SELECT key,value FROM metadata WHERE key IN ('artifact_store_uuid','artifact_generation')"))
-    return all(valid_uuid(identities.get(key)) for key in ("artifact_store_uuid", "artifact_generation"))
-
-
-def is_artifact_draft(conn):
-    """Distinguish the published tracker schema 4 from the pre-release artifact layout."""
-    return conn.execute("PRAGMA user_version").fetchone()[0] == 4 and has_artifact_layout(conn, 4)
-
-
 def _upgrade_tracker(conn, api, prior_version):
     if prior_version < 4:
         api.execute_script(conn, (api.BASE / "tracker_schema.sql").read_text(encoding="utf-8"))
@@ -207,17 +171,27 @@ def _fts_trigger_current(conn, api):
     return row is not None and row[1] == api.FTS_UPDATE_TRIGGER_SQL
 
 
-def upgrade_fts_trigger(conn, api):
+def upgrade_fts_trigger(conn, api, *, allow_drift=False):
     if _fts_trigger_current(conn, api):
-        return
+        return False
     if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='entries_fts'").fetchone():
         raise api.MemoryError("Cannot migrate: entries_fts is missing while search_backend is fts5")
-    conn.execute("INSERT INTO entries_fts(entries_fts, rank) VALUES('integrity-check', 1)")
-    conn.execute("DROP TRIGGER IF EXISTS entries_fts_update")
-    conn.execute(api.FTS_UPDATE_TRIGGER_SQL)
+    conn.execute("SAVEPOINT richi_fts_trigger_upgrade")
+    try:
+        conn.execute("INSERT INTO entries_fts(entries_fts, rank) VALUES('integrity-check', 1)")
+        conn.execute("DROP TRIGGER IF EXISTS entries_fts_update")
+        conn.execute(api.FTS_UPDATE_TRIGGER_SQL)
+        conn.execute("RELEASE richi_fts_trigger_upgrade")
+        return True
+    except sqlite3.DatabaseError as exc:
+        conn.execute("ROLLBACK TO richi_fts_trigger_upgrade")
+        conn.execute("RELEASE richi_fts_trigger_upgrade")
+        if not allow_drift or isinstance(exc, sqlite3.OperationalError):
+            raise
+        return False
 
 
-def upgrade_artifact_schema(conn, api, version):
+def upgrade_artifact_schema(conn, api, version, *, allow_fts_drift=False):
     """Upgrade an existing catalog in place, retaining fact rowids and both store identities."""
     from . import artifact_workspace
 
@@ -229,7 +203,7 @@ def upgrade_artifact_schema(conn, api, version):
     else:
         index_tracker_sources(conn)
     upgrade_artifact_close_trigger(conn, api)
-    upgrade_fts_trigger(conn, api)
+    upgrade_fts_trigger(conn, api, allow_drift=allow_fts_drift)
     triggers = conn.execute("""SELECT sql FROM sqlite_master WHERE type='trigger'
         AND tbl_name='artifact_projected_links' COLLATE NOCASE ORDER BY rowid""").fetchall()
     conn.execute("DROP VIEW artifact_projected_links")
@@ -315,6 +289,7 @@ def migrate(conn, path, api, store_uuid=None):
                 raise api.MemoryError("Cannot back up the store, so migration did not start and nothing changed: " + str(exc)) from exc
             if current == 6 or is_artifact_draft(conn):
                 upgrade_artifact_schema(conn, api, current)
+                conn.execute("PRAGMA user_version = " + str(MIGRATION_TARGET))
             elif current == MIGRATION_TARGET:
                 from . import artifact_workspace
 
@@ -323,7 +298,9 @@ def migrate(conn, path, api, store_uuid=None):
                 upgrade_fts_trigger(conn, api)
                 if not artifact_workspace.has_task_generations(conn):
                     artifact_workspace.install_task_generations(conn, api)
+                conn.execute("PRAGMA user_version = " + str(MIGRATION_TARGET))
             else:
+                from . import source_anchors
                 from .artifact_workspace import install_schema
                 if current == 1:
                     api.execute_script(conn, (api.BASE / "graph_schema.sql").read_text(encoding="utf-8"))
@@ -332,10 +309,8 @@ def migrate(conn, path, api, store_uuid=None):
                 _upgrade_tracker(conn, api, current)
                 install_schema(conn, api, store_uuid)
                 upgrade_fts_trigger(conn, api)
-                from . import source_anchors
-
+                conn.execute("PRAGMA user_version = " + str(MIGRATION_TARGET))
                 source_anchors.install_artifact_hooks(conn)
-            conn.execute("PRAGMA user_version = " + str(MIGRATION_TARGET))
             _check_migration_snapshot(conn, store_uuid, api, changed=True)
         return {"status": "migrated", "from_version": current, "schema_version": MIGRATION_TARGET, "database": str(path),
                 "backup": copy}
@@ -575,18 +550,6 @@ def artifact_projection_sql(memberships="1", tasks="1", *, active=True):
     if active:
         template = template.replace("FROM artifact_tasks f", "FROM artifact_active_tasks f", 1)
     return template.format(memberships=memberships, tasks=tasks)
-
-
-def artifact_task_source(conn):
-    """Choose the projection once per traversal, including before an explicit migration."""
-    version = conn.execute("PRAGMA user_version").fetchone()[0]
-    if 6 <= version <= MIGRATION_TARGET or (version == 4 and is_artifact_draft(conn)):
-        return artifact_catalog.task_table(version >= 7)
-    return None
-
-
-def has_artifacts(conn):
-    return artifact_task_source(conn) is not None
 
 
 def links_at(conn, task_source, start, project, origin=None):

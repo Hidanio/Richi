@@ -160,6 +160,7 @@ def status(conn):
         "keys": {}, "dirty": {}, "fallback_records": {}, "key_bytes": 0,
         "filter_indexes": sorted(name for name in FILTER_INDEXES if objects.get(name) == "index"),
         "dirty_behavior": "Scan dirty records directly, including oversized records.",
+        "source_anchors": source_anchors.status(conn),
     }
     if not ready:
         result["status"] = "absent" if version is None else "unsupported" if version != VERSION else "incomplete"
@@ -176,7 +177,6 @@ def status(conn):
         result["fallback_records"][family] = conn.execute(
             "SELECT count(*) FROM " + DIRTY + " WHERE family = ? AND reason = 'oversized'",
             (family,)).fetchone()[0]
-    result["source_anchors"] = source_anchors.status(conn)
     return result
 
 

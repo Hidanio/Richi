@@ -370,8 +370,15 @@ def marker(conn, entry):
 def restored_receipt(status, entry, conn, api):
     receipt = dict(status=status, bundle_id=entry["bundle_id"], attempt_uuid=entry["attempt_uuid"])
     installed_schema = conn.execute("PRAGMA user_version").fetchone()[0]
-    if installed_schema < api.SCHEMA or (installed_schema == 7 and not ws.has_task_generations(conn)):
-        # An older runtime may have installed its snapshot before stopping.
+    layout_current = (
+        installed_schema == api.SCHEMA
+        and ws.has_task_generations(conn)
+        and api.graph._close_trigger_current(conn, api)
+        and api.graph._fts_trigger_current(conn, api)
+        and api.graph._tracker_source_index_present(conn, api)
+    )
+    if installed_schema < api.SCHEMA or not layout_current:
+        # An older runtime or drifted FTS index may retain a pre-upgrade layout.
         # Finish that exact attempt before offering a separate live migration.
         receipt.update(schema_version=installed_schema, next_command="richi migrate")
     return receipt
@@ -608,12 +615,15 @@ def _restore(settings, args, api):
             )
         with contextlib.closing(sqlite3.connect(staged)) as conn:
             conn.row_factory = sqlite3.Row
+            fts_upgraded = False
+            close_before = api.graph._close_trigger_current(conn, api)
             with api.transaction(conn):
                 task_draft = manifest["database_schema"] == 7 and not ws.has_task_generations(conn)
                 if manifest["database_schema"] != api.SCHEMA:
-                    api.graph.upgrade_artifact_schema(conn, api, manifest["database_schema"])
+                    api.graph.upgrade_artifact_schema(conn, api, manifest["database_schema"], allow_fts_drift=True)
                 else:
                     api.graph.upgrade_artifact_close_trigger(conn, api)
+                    fts_upgraded = bool(api.graph.upgrade_fts_trigger(conn, api, allow_drift=True))
                     if task_draft:
                         ws.install_task_generations(conn, api)
                 conn.executemany(
@@ -624,7 +634,7 @@ def _restore(settings, args, api):
                         ("artifact_generation", entry["attempt_uuid"]),
                     ],
                 )
-            if manifest["database_schema"] != api.SCHEMA or task_draft:
+            if manifest["database_schema"] != api.SCHEMA or task_draft or not close_before or fts_upgraded:
                 validate_db(conn, record["uuid"], api, expected_schema=api.SCHEMA, allow_task_draft=False)
                 closure(conn, manifest)
             # Hash and install the final live database header. The bundle stays standalone.

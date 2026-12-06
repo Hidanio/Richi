@@ -52,7 +52,8 @@ are also different measurements.
 
 `--deep` additionally scans selected text columns for **UTF-8 byte counts** and
 uses the optional `dbstat` virtual table to attribute allocated pages to current
-records, history, FTS, idempotency, secondary indexes, and metadata/links. History
+records, history, FTS, derived rebuildable indexes (`derived_indexes`),
+idempotency, secondary indexes, and metadata/links. History
 attribution includes its indexes. The report names the columns measured: these
 logical text totals exclude some scalar columns and are neither complete row sizes
 nor physical allocation. `dbstat` excludes freelist pages, WAL and external files.

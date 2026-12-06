@@ -645,10 +645,11 @@ class Catalog:
                 "INSERT INTO artifact_file_links VALUES (?,?,?,'uses',?,?,?)",
                 (entity, uid, src, *objects.parse(uri, self.uid)),
             )
-        self.conn.execute("UPDATE artifact_versions SET closed=1 WHERE version_uid=?", (uid,))
         from . import source_anchors
 
-        source_anchors.refresh_record(self.conn, "entities", entity)
+        was_dirty = source_anchors.entity_dirty_state(self.conn, entity) if head else "write"
+        self.conn.execute("UPDATE artifact_versions SET closed=1 WHERE version_uid=?", (uid,))
+        source_anchors.refresh_artifact_publication(self.conn, entity, manifest, prior_dirty=was_dirty)
         self.lookup(objects.address(self.uid, entity, uid))
 
 

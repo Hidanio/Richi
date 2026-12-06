@@ -199,7 +199,7 @@ def _routed_terms(conn, query):
     # An issue key is one routing key, never an OR search for a generic prefix.
     # Only the store can say which tokens are keys; the rest are words.
     text = normalize(query)
-    keys, spans = issue_keys(conn, text)
+    keys, spans = issue_keys(conn, source_anchors.mask_non_issue_identifiers(text))
     if spans:
         # Routing offsets are case-folded (ß -> ss), whereas measurement unit
         # symbols must retain their original spelling after the keys are removed.
@@ -208,9 +208,10 @@ def _routed_terms(conn, query):
             first = bisect.bisect_right(offsets, start) - 1
             last = bisect.bisect_left(offsets, end)
             query = query[:first] + " " + query[last:]
-        text = normalize(query)
+    scrubbed_query = source_anchors.scrub_opaque_uris(query)
+    text = normalize(scrubbed_query)
     words = dict.fromkeys(term for term in WORDS.findall(text) if len(term) > 1 and term not in STOPWORDS)
-    return list(words)[:64], query, keys
+    return list(words)[:64], scrubbed_query, keys
 
 
 def terms_for(conn, query):
@@ -414,11 +415,21 @@ def term_weights(conn, terms, states, has_fts):
     return weights, [term for term in terms if not counts[term]], total
 
 
-def coverage_exempt(item):
-    return any(reason in COVERAGE_EXEMPT or reason.startswith("concept_alias:") for reason in item["reasons"])
+def coverage_exempt(item, keys=()):
+    if any(reason in COVERAGE_EXEMPT or reason.startswith("concept_alias:") for reason in item["reasons"]):
+        return True
+    return bool(keys and matches_key(item["record"], keys))
 
 
-def coverage_gate(conn, direct, terms, keys, states, has_fts, trace=None):
+def _admissible_entry_count(conn, states):
+    states_sql = ",".join("?" for _ in states)
+    return conn.execute(
+        "SELECT count(*) FROM entries e WHERE 1=1 AND e.knowledge_state IN (" + states_sql + ")",
+        states,
+    ).fetchone()[0]
+
+
+def coverage_gate(conn, direct, terms, keys, states, has_fts, trace=None, *, anchors=()):
     """Split ranked direct candidates into confident and weak by IDF-weighted query coverage.
 
     Coverage is the share of the query's informative weight that a card matches.
@@ -429,30 +440,91 @@ def coverage_gate(conn, direct, terms, keys, states, has_fts, trace=None):
     Returns (confident, weak, absent_terms, rule). The rule is absent when
     every candidate bypasses the gate.
     """
-    if keys or not terms or all(coverage_exempt(item) for item in direct):
+    anchor_labels = list(dict.fromkeys(a["label"] for a in (anchors or ())))
+    if (not terms and not anchor_labels) or all(coverage_exempt(item, keys) for item in direct):
         return direct, [], [], None
-    weights, absent, entries = term_weights(conn, terms, states, has_fts)
-    total = sum(weights.values())
-    minimum_terms = 2 if len(terms) >= 3 else 1
+    if terms:
+        weights, absent, entries = term_weights(conn, terms, states, has_fts)
+    else:
+        weights, absent, entries = {}, [], _admissible_entry_count(conn, states)
+    unseen_weight = math.log(1 + (entries + 0.5) / 0.5)
+    if not anchor_labels:
+        total = sum(weights.values())
+        minimum_terms = 2 if len(terms) >= 3 else 1
+        small = entries < COVERAGE_MIN_ENTRIES
+        rule = {"min_matched_terms": minimum_terms} if small else {"threshold": COVERAGE_THRESHOLD}
+        confident, weak = [], []
+        for item in direct:
+            if coverage_exempt(item, keys):
+                confident.append(item)
+                continue
+            fields = item.get("fields") or record_fields(item["record"])
+            matched = [term for term in terms if term_points(term, fields)]
+            value = sum(weights[term] for term in matched) / total if total else 0.0
+            passed = len(matched) >= minimum_terms if small else value >= COVERAGE_THRESHOLD
+            if passed:
+                item["reasons"].append("coverage:%.2f" % value)
+                confident.append(item)
+                continue
+            item.update(coverage=value, matched_terms=matched, unmatched_terms=[term for term in terms if term not in matched])
+            weak.append(item)
+            if trace:
+                trace.direct(item["ref"], "coverage_guard")
+        return confident, weak, absent, rule
+
+    claimed = set()
+    anchor_units = []
+    anchor_term_map = {}
+    for label in anchor_labels:
+        norm_label = normalize(label)
+        label_words = set(WORDS.findall(norm_label))
+        own_terms = tuple(t for t in terms if t not in claimed and (t == norm_label or t in label_words))
+        claimed.update(own_terms)
+        anchor_term_map[label] = own_terms
+        unit_weight = max((weights[t] for t in own_terms), default=unseen_weight)
+        anchor_units.append(("anchor", label, own_terms, unit_weight))
+    units = [("term", term, (term,), weights[term]) for term in terms if term not in claimed] + anchor_units
+    if not terms and len(units) <= 1:
+        return direct, [], [], None
+    matched_labels_anywhere = {
+        hit
+        for item in direct
+        for hit in (item.get("fields") or {}).get("matched_anchors", ())
+    }
+    covered_by_anchor = {t for label in matched_labels_anywhere for t in anchor_term_map.get(label, ())}
+    absent = [term for term in absent if term not in covered_by_anchor]
+    total = sum(unit[3] for unit in units)
+    minimum_terms = 2 if len(units) >= 3 else 1
     small = entries < COVERAGE_MIN_ENTRIES
     rule = {"min_matched_terms": minimum_terms} if small else {"threshold": COVERAGE_THRESHOLD}
     confident, weak = [], []
     for item in direct:
-        if coverage_exempt(item):
+        if coverage_exempt(item, keys):
             confident.append(item)
             continue
         fields = item.get("fields") or record_fields(item["record"])
-        matched = [term for term in terms if term_points(term, fields)]
-        value = sum(weights[term] for term in matched) / total if total else 0.0
-        if small:
-            passed = len(matched) >= minimum_terms
-        else:
-            passed = value >= COVERAGE_THRESHOLD
+        hit_anchors = set(fields.get("matched_anchors", ()))
+        matched, unmatched = [], []
+        matched_weight = 0.0
+        for kind, name, own_terms, unit_weight in units:
+            is_hit = (
+                bool(term_points(name, fields))
+                if kind == "term"
+                else (name in hit_anchors or any(term_points(t, fields) for t in own_terms))
+            )
+            display = own_terms[0] if (kind == "anchor" and len(own_terms) == 1) else name
+            if is_hit:
+                matched.append(display)
+                matched_weight += unit_weight
+            else:
+                unmatched.append(display)
+        value = matched_weight / total if total else 0.0
+        passed = len(matched) >= minimum_terms if small else value >= COVERAGE_THRESHOLD
         if passed:
             item["reasons"].append("coverage:%.2f" % value)
             confident.append(item)
             continue
-        item.update(coverage=value, matched_terms=matched, unmatched_terms=[term for term in terms if term not in matched])
+        item.update(coverage=value, matched_terms=matched, unmatched_terms=unmatched)
         weak.append(item)
         if trace:
             trace.direct(item["ref"], "coverage_guard")
@@ -505,6 +577,18 @@ def matches_key(record, keys):
     return any(holds_key(normalize(text), keys) for text in texts)
 
 
+def satisfies_keys(record, keys, matched_anchors=()):
+    if not keys:
+        return True
+    if matches_key(record, keys):
+        return True
+    if not matched_anchors:
+        return False
+    anchor_tokens = {normalize(str(hit)).removeprefix("git:") for hit in matched_anchors}
+    variants = {variant for key in keys for variant in key_variants(key)}
+    return bool(anchor_tokens & variants)
+
+
 def matches_term(term, text):
     # A meaningful term must start at a lexical boundary. Prefix matching keeps
     # the same recall affordance as FTS without accepting arbitrary infixes.
@@ -525,13 +609,18 @@ def technical_subjects(query):
     # Explicit names/identifiers provide a stronger anchor than question verbs:
     # mixed-case names, acronyms, qualified names and version-bearing tokens.
     # Recognized issue keys need no removal: the subject guard is off with them.
+    scrubbed = source_anchors.scrub_opaque_uris(query)
     result = []
-    for raw in WORDS.findall(query):
+    for raw in WORDS.findall(scrubbed):
         term = normalize(raw)
         if term in STOPWORDS or len(term) < 2 or not re.search(r"[A-Za-z]", raw):
             continue
         if re.search(r"[A-Z0-9_.:/-]", raw) and term not in result:
             result.append(term)
+    for uri in source_anchors.opaque_uri_tokens(query):
+        norm_uri = normalize(uri)
+        if norm_uri and norm_uri not in result:
+            result.append(norm_uri)
     return result
 
 
@@ -688,10 +777,18 @@ def record_fields(record):
 
 def lexical(record, query, terms, keys, family, fields=None, *, conn=None, anchors=None, anchor_project=None):
     reasons, score = [], 0.0
-    if not matches_key(record, keys):
-        return score, reasons
+    if fields is None:
+        fields = record_fields(record)
     if anchors is None:
         anchors = source_anchors.query_anchors(conn, query, project=anchor_project)
+    anchor_hits = (
+        source_anchors.record_matches(conn, family, record, anchors, project=anchor_project)
+        if anchors
+        else []
+    )
+    fields["matched_anchors"] = anchor_hits
+    if not satisfies_keys(record, keys, anchor_hits):
+        return score, reasons
     identity = normalize(record["id"])
     normalized_query = normalize(query).strip()
     if normalized_query in {identity, family + ":" + identity}:
@@ -706,8 +803,6 @@ def lexical(record, query, terms, keys, family, fields=None, *, conn=None, ancho
         if canonical_identity:
             score += 150
             reasons.append("canonical_issue_record")
-    if fields is None:
-        fields = record_fields(record)
     title, summary = fields["title"]["texts"][0], fields["summary"]["texts"][0]
     aliases = fields["aliases"]["texts"]
     query_phrase = phrase(query)
@@ -747,17 +842,10 @@ def lexical(record, query, terms, keys, family, fields=None, *, conn=None, ancho
     if matched:
         score += 30 * len(set(matched)) / max(1, len(terms) + len(keys))
         reasons.append("keywords:" + ",".join(word[:64] for word in matched[:8]))
-    fields["matched_anchors"] = []
-    if anchors:
-        anchor_hits = source_anchors.record_matches(conn, family, record, anchors, project=anchor_project)
-        if anchor_hits:
-            fields["matched_anchors"] = anchor_hits
-            score += 35 * len(anchor_hits)
-            for hit in anchor_hits[:8]:
-                reasons.append("source_anchor:" + hit[:64])
-            for hit in anchor_hits:
-                for token in WORDS.findall(normalize(hit)):
-                    fields["points"][token] = max(fields["points"].get(token, 0.0), 8.0)
+    if anchor_hits:
+        score += 35 * len(anchor_hits)
+        for hit in anchor_hits[:8]:
+            reasons.append("source_anchor:" + hit[:64])
     if score and record.get("kind") == "decision" and re.search(r"\b(?:почему|причин\w*|why|reason\w*)\b", normalized_query):
         score += 18
         reasons.append("decision_question")
@@ -765,11 +853,11 @@ def lexical(record, query, terms, keys, family, fields=None, *, conn=None, ancho
 
 
 def lexical_rejection(record, score, reasons, keys, subjects, symbols, *, matched_anchors=None):
+    if matched_anchors is None:
+        matched_anchors = [reason[len("source_anchor:"):] for reason in reasons if reason.startswith("source_anchor:")]
     if not score:
-        return "jira_guard" if keys and not matches_key(record, keys) else "weak_lexical"
-    if not keys and "exact_id" not in reasons:
-        if matched_anchors is None:
-            matched_anchors = [reason[len("source_anchor:"):] for reason in reasons if reason.startswith("source_anchor:")]
+        return "jira_guard" if keys and not satisfies_keys(record, keys, matched_anchors) else "weak_lexical"
+    if not (keys and matches_key(record, keys)) and "exact_id" not in reasons:
         if not matches_subject(record, subjects, matched_anchors=matched_anchors):
             return "subject_guard"
         if not matches_short_subjects(record, symbols, matched_anchors=matched_anchors):
@@ -1028,6 +1116,8 @@ def graph_candidates(conn, direct, states, api, keys=(), trace=None, selection_f
     for anchor in itertools.islice((item for item in direct if not item["ref"].startswith("edge:")), 3):
         if trace:
             trace.counts["graph_seeds"] += 1
+        seed_record = anchor.get("record")
+        enforce_seed_keys = bool(keys and (seed_record is None or matches_key(seed_record, keys)))
         links = conn.execute("SELECT * FROM graph_edges WHERE 1=1 AND (from_ref = ? OR to_ref = ?) AND knowledge_state IN (" + states_sql + ") AND kind <> 'belongs_to_project' ORDER BY id LIMIT 101",
                              [anchor["ref"], anchor["ref"]] + states).fetchall()
         truncated = truncated or len(links) > 100
@@ -1050,7 +1140,7 @@ def graph_candidates(conn, direct, states, api, keys=(), trace=None, selection_f
                     trace.graph(neighbor, "filtered_where")
                 continue
             record = load_node(conn, neighbor, states, api, counts_only=True)
-            if record is None or not matches_key(record, keys):
+            if record is None or (enforce_seed_keys and not matches_key(record, keys)):
                 if trace:
                     trace.graph(neighbor, "node_unavailable" if record is None else "jira_guard")
                 continue
@@ -1147,8 +1237,12 @@ def evidence_order(direct, ranked):
 def formulation_matches(conn, text, states, project, api, options):
     """Confident lexical matches of another formulation of the question, best first."""
     terms, keys = terms_for(conn, text)
+    anchor_project = options.get("anchor_project")
+    anchors = source_anchors.query_anchors(conn, text, project=anchor_project)
     by_ref, _, backend, _ = candidates(conn, text, terms, keys, states, project, api, None, **options)
-    direct, _, _, _ = coverage_gate(conn, rank(by_ref.values()), terms, keys, states, backend == "fts5")
+    direct, _, _, _ = coverage_gate(
+        conn, rank(by_ref.values()), terms, keys, states, backend == "fts5", anchors=anchors
+    )
     return direct[:FORMULATION_MATCHES]
 
 
@@ -1233,6 +1327,7 @@ def _recall(conn, args, api, *, bounded=True, additional_matches=None):
     terms, question_text, keys = _routed_terms(conn, query)
     observation_query = measurements.MeasurementQuery(question_text) if additional_matches is not None else None
     anchor_project = getattr(args, "checked_project", None)
+    anchors = source_anchors.query_anchors(conn, query, project=anchor_project)
     options = {"selection_filter": selection_filter} if selection_filter else {}
     cand_options = dict(options, anchor_project=anchor_project) if anchor_project is not None else options
     direct_by_ref, fts_truncated, backend, discarded_weak = candidates(
@@ -1248,11 +1343,15 @@ def _recall(conn, args, api, *, bounded=True, additional_matches=None):
                 existing["score"] = max(existing["score"], item["score"])
                 existing["reasons"].extend(reason for reason in item["reasons"] if reason not in existing["reasons"])
     # Weak cards never seed the graph and never count as candidates or answers.
-    direct, weak, absent_terms, coverage_rule = coverage_gate(conn, rank(direct_by_ref.values()), terms, keys, states,
-                                                             backend == "fts5", trace)
+    direct, weak, absent_terms, coverage_rule = coverage_gate(
+        conn, rank(direct_by_ref.values()), terms, keys, states, backend == "fts5", trace, anchors=anchors
+    )
     # Meaning orders what the words found and proposes unverified leads. It is not
-    # consulted when the query names a record exactly or is only an issue key.
-    exact_query = any(reason in EXACT_QUERY_ROUTES for item in direct[:args.limit] for reason in item["reasons"])
+    # consulted when the query names a record exactly, is an opaque anchor, or is only an issue key.
+    exact_query = (
+        any(reason in EXACT_QUERY_ROUTES for item in direct[:args.limit] for reason in item["reasons"])
+        or (not terms and not keys and bool(anchors))
+    )
     # A bare issue key or a short lookup with one is scoped to that issue; a
     # question that merely mentions a key still gets leads beyond its cards.
     wants_leads = not exact_query and (not keys or len(terms) >= EVIDENCE_MIN_TERMS)
@@ -1264,7 +1363,14 @@ def _recall(conn, args, api, *, bounded=True, additional_matches=None):
     graph_by_ref, edges_by_id, graph_truncated = graph_candidates(conn, direct, states, api, keys, trace, **options)
     # Reserve at most two places for connected evidence; keep exact/lexical hits first.
     graph_only = rank(item for node_ref, item in graph_by_ref.items() if node_ref not in {x["ref"] for x in direct[:args.limit]})
-    protected = sum(any(reason in {"exact_id", "exact_jira_key", "exact_alias", "exact_concept_alias"} for reason in item["reasons"]) for item in direct[:args.limit])
+    protected = sum(
+        any(
+            reason in {"exact_id", "exact_jira_key", "exact_alias", "exact_concept_alias"}
+            or reason.startswith("source_anchor:")
+            for reason in item["reasons"]
+        )
+        for item in direct[:args.limit]
+    )
     # A related card is useful only together with its lexical seed and the
     # connecting evidence. Reserving a slot must not evict that same seed.
     additions = []
