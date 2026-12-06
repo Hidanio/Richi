@@ -925,7 +925,7 @@ def _prepare_download_manifest(settings, uri, project, store_args, api):
     args = _command_args("download", uri=uri, project=project)
     with closing(api.connect_workspace(settings.database, readonly=True)) as conn:
         schema = conn.execute("PRAGMA user_version").fetchone()[0]
-        if schema not in (6, api.SCHEMA):
+        if not 6 <= schema <= api.SCHEMA:
             raise ArtifactError("migration_required", "Run explicit richi migrate for artifact storage")
         record = artifact_workspace.registration(settings, conn)
         with api.transaction(conn, write=False):
@@ -1312,7 +1312,7 @@ def handle_get(handler, url, *, settings, database, workspace, store_args, locks
                     citation["sha256"] = _required_str(params["sha256"], "sha256", max_len=64)
                 with closing(api.connect_workspace(database, readonly=True)) as conn, api.transaction(conn, write=False):
                     schema = conn.execute("PRAGMA user_version").fetchone()[0]
-                    if schema not in (6, api.SCHEMA):
+                    if not 6 <= schema <= api.SCHEMA:
                         raise ArtifactError("migration_required", "Unsupported artifact catalog schema")
                     artifact_workspace.registration(settings, conn)
                     if not conn.execute("SELECT 1 FROM projects WHERE id=?", (project,)).fetchone():

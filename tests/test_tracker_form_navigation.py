@@ -26,10 +26,12 @@ const uiTurn=()=>new Promise(setImmediate);
 
     def test_storage_routes_preserve_task_scope_and_exact_source_uri(self):
         page = (serve.BASE / "tracker.html").read_text(encoding="utf-8")
-        detail = page[page.index("function renderDetail()"):page.index("function thoughtSource(")]
+        detail = page[page.index("const expandedTaskRuns="):page.index("function thoughtSource(")]
         self.run_page(detail + """
 const boardFacts=()=>{},backToList=()=>{};
 const route=ref=>new URLSearchParams(new URL(ref,location.href).hash.split('?')[1]);
+const findLink=(el,label)=>el.tagName==='A' && el.textContent===label ? el :
+  (el.children||[]).map(child=>findLink(child,label)).find(Boolean);
 const task=route(storageUrl('alpha',{task:'task:review'}));
 assert.equal(task.get('project'),'alpha');
 assert.equal(task.get('task'),'task:review');
@@ -42,7 +44,13 @@ for(const uri of ['ra:123','richi://artifact/store/bench/versions/v2/dir/report%
   assert.equal(route(sourceLink(uri,'Project report').href).get('project'),'demo');
   data={card:{id:'entry:review',kind:'task',native_id:'review',project_ids:['demo'],
               sources:[{reference:uri,label:'Current report'}]},memberships:[]};
-  const citation=()=>route(renderDetail().children.find(el=>el.textContent==='Current report').href);
+  const detail=renderDetail();
+  assert.deepEqual(Object.fromEntries(route(findLink(detail,'taskArtifacts').href)),{project:'demo',task:'review'});
+  const start=findLink(detail,'scnStartForTask');
+  assert.ok(start.href.startsWith('/#scenarios?'));
+  assert.equal(route(start.href).get('for_task'),'review');
+  assert.equal(route(start.href).get('project'),'demo');
+  const citation=()=>route(findLink(renderDetail(),'Current report').href);
   assert.deepEqual(Object.fromEntries(citation()),{project:'demo',task:'review',uri});
   data.card.sources[0].in_project=true;
   assert.deepEqual(Object.fromEntries(citation()),{project:'demo',task:'review',uri});

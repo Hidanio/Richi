@@ -3,6 +3,8 @@
 import shutil
 import unittest
 
+from richi import memory
+
 try:
     import test_storage_panel as panel
 except ModuleNotFoundError:
@@ -114,7 +116,7 @@ class StorageNavigationTests(unittest.TestCase):
         """)
 
     def test_read_only_task_history_depends_on_schema(self):
-        for schema in (6, 7):
+        for schema in (6, 7, memory.SCHEMA):
             with self.subTest(schema=schema):
                 self.run_storage_panel_script("const schema = " + str(schema) + ";\n" + r"""
                   const base = fetch, sections = [];

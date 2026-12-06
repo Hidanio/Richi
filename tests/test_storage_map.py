@@ -17,8 +17,10 @@ from urllib.parse import urlencode
 import zipfile
 
 try:
+    from artifact_legacy_fixture import previous_artifact_layout
     from cli_environment import cli_environment
 except ModuleNotFoundError:
+    from tests.artifact_legacy_fixture import previous_artifact_layout
     from tests.cli_environment import cli_environment
 from richi import artifact_objects, artifact_workspace, map_access, memory, serve, serve_artifacts
 from richi_launcher import config as launcher_config, workspaces
@@ -273,13 +275,21 @@ class StorageMapHTTPTests(unittest.TestCase):
             return self.request("GET", "/api/storage/citation-membership?" + urlencode(
                 dict(project=project, uri=target, sha256=sha)))
 
-        for target in (uri, alias):
-            self.assertEqual(membership("search", target), (200, {"member": True}))
-            self.assertEqual(membership("other", target), (200, {"member": False}))
-        for target, sha in ((uri, "0" * 64), (uri + ".missing", digest), (self.beta.bench_v1, digest)):
-            status, response = membership("other", target, sha)
-            self.assertEqual((status, response["code"]), (404, "not_found"))
-        self.assertEqual(membership("absent", uri)[0], 404)
+        for schema in (memory.SCHEMA, 7, 6):
+            with self.subTest(schema=schema):
+                if schema != memory.SCHEMA:
+                    with sqlite3.connect(self.alpha.database) as conn:
+                        previous_artifact_layout(conn, schema)
+                for target in (uri, alias):
+                    self.assertEqual(membership("search", target), (200, {"member": True}))
+                    self.assertEqual(membership("other", target), (200, {"member": False}))
+                for target, sha in ((uri, "0" * 64), (uri + ".missing", digest), (self.beta.bench_v1, digest)):
+                    status, response = membership("other", target, sha)
+                    self.assertEqual((status, response["code"]), (404, "not_found"))
+                self.assertEqual(membership("absent", uri)[0], 404)
+                download = "/api/artifacts/download?" + urlencode({"uri": uri, "project": "search"})
+                status, _, content = self.request("GET", download, raw_response=True)
+                self.assertEqual((status, content), (200, b'{"p95_ms": 8.4}\n'))
 
     def test_static_assets_and_loopback_origin_guard(self):
         for asset, mime in (("/storage-panel.css", "text/css"), ("/storage-panel.js", "text/javascript")):
@@ -297,7 +307,7 @@ class StorageMapHTTPTests(unittest.TestCase):
         self.assertEqual(code, 200)
         self.assertFalse(ov_ro["editing"])
         self.assertEqual(ov_ro["store_status"], "ready")
-        self.assertEqual(ov_ro["schema_version"], 7)
+        self.assertEqual(ov_ro["schema_version"], memory.SCHEMA)
         self.assertEqual(ov_ro["counts"], {"cards": 3, "versions": 5})
         self.assertGreater(ov_ro["storage_stats"]["artifact_objects"]["logical_bytes"], 0)
         self.assertIn("artifact_objects", ov_ro["storage_stats"]["files"]["areas"])
@@ -510,8 +520,6 @@ class StorageMapHTTPTests(unittest.TestCase):
         self.assertEqual((status, wrong_version["code"]), (400, "invalid_cursor"))
 
     def test_version_lineage_pages_and_forks_survive_tree_limits_in_each_project(self):
-        from artifact_legacy_fixture import previous_artifact_layout
-
         inputs = self.root / "derived"
         inputs.mkdir()
         target = self.alpha.rep_v1 + "/" + self.alpha.report_name
@@ -526,9 +534,9 @@ class StorageMapHTTPTests(unittest.TestCase):
             return self.request("GET", "/api/artifacts/show?" + urlencode(dict(
                 uri=uri, section=section, project=project, **params)))
 
-        for schema in (7, 6):
+        for schema in (memory.SCHEMA, 7, 6):
             with self.subTest(schema=schema), patch.object(serve_artifacts, "MAX_TREE_LINKS", 0):
-                if schema == 6:
+                if schema != memory.SCHEMA:
                     with sqlite3.connect(self.alpha.database) as conn:
                         previous_artifact_layout(conn, schema)
                 for project, visible in (("other", False), ("search", True)):
@@ -999,7 +1007,7 @@ class StorageMapHTTPTests(unittest.TestCase):
 
         # 4. Schema 6 compatibility mode reports accurate capability flags; custom --db sets agent_workspace=None + RICHI_DATA_DIR.
         with sqlite3.connect(self.beta.database) as conn:
-            conn.execute("PRAGMA user_version = 6")
+            previous_artifact_layout(conn, 6)
         self.handler = serve.handler_for(
             self.beta.database,
             config_file=self.beta.config_file,

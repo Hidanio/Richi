@@ -27,13 +27,29 @@
   function addSection(parent,title){const h=make('h3','',title);parent.append(h);return parent;}
   function addBadge(parent,label,cls=''){parent.append(make('span','badge '+cls,label));}
   function addMeta(parent,label,value){if(!value)return;const row=make('div','meta-row');row.append(make('span','',label),make('code','',value));parent.append(row);}
+  function storageProject(){
+    if(state.mode==='tools' && state.toolProject)return state.toolProject;
+    const projectRef=state.mode==='encyclopedia'?state.conceptProject:
+      state.mode==='tools'?state.toolFilter:state.focus;
+    return projectRef?.startsWith('project:')?projectRef.slice(8):'';
+  }
+  function storageLink(label,fields,classes='small'){
+    const query=new URLSearchParams(fields),project=storageProject();
+    if(project)query.set('project',project);
+    const link=make('a',classes,label);link.href='#storage?'+query;return link;
+  }
   function addSources(parent,sources,owner=null){
     addSection(parent,'Источники');
     if(!list(sources).length){parent.append(make('div','detail-empty','Источники не указаны.'));return;}
     for(const [sourceOffset,item] of sources.entries()){const source=typeof item==='string'?{reference:item}:item;if(!source || !source.reference)continue;
       const block=make('div','source');const main=make('div','source-main');const ref=String(source.reference);const url=safeUrl(ref);
       if(url){const link=make('a','source-ref',source.label || ref);link.href=url;link.target='_blank';link.rel='noopener noreferrer';link.title=ref;main.append(link);}
-      else {const text=make('span','source-ref',source.label?source.label+'\n'+ref:ref);const copy=make('button','small','Копировать');copy.type='button';copy.title='Копировать ссылку или путь';copy.addEventListener('click',async()=>{try{await navigator.clipboard.writeText(ref);copy.textContent='Скопировано';setTimeout(()=>copy.textContent='Копировать',1600);}catch{copy.textContent='Выделите текст';}});main.append(text,copy);}
+      else {const text=make('span','source-ref',source.label?source.label+'\n'+ref:ref);const copy=make('button','small','Копировать');copy.type='button';copy.title='Копировать ссылку или путь';copy.addEventListener('click',async()=>{try{await navigator.clipboard.writeText(ref);copy.textContent='Скопировано';setTimeout(()=>copy.textContent='Копировать',1600);}catch{copy.textContent='Выделите текст';}});main.append(text,copy);
+        if(source.type==='artifact'||ref.startsWith('richi://artifact/')||ref.startsWith('ra:')){
+          const fields={uri:ref};
+          if(storageProject())fields.citation=source.sha256||'';
+          main.append(storageLink('В Хранилище',fields,'small primary'));
+        }}
       block.append(main);const meta=[source.type,source.observed_at?'Проверено: '+dateText(source.observed_at):null].filter(Boolean);if(meta.length)block.append(make('div','source-meta',meta.join(' · ')));addGitSource(block,source,sourceOffset+1,owner);parent.append(block);
     }
   }
@@ -287,11 +303,12 @@
   }
   function renderNodeDetail(node){
     openSidebar();$('detail-label').textContent=kindFor(node)==='concept'?'Определение понятия':'Карточка узла';const d=$('detail');d.replaceChildren();const badges=make('div','badges');addBadge(badges,kindLabel(kindFor(node),true));if(node.knowledge_state)addBadge(badges,stateNames[node.knowledge_state] || node.knowledge_state,node.knowledge_state);if(node.work_state)addBadge(badges,workNames[node.work_state] || node.work_state);d.append(badges,make('h2','',titleFor(node)));
-    const actions=make('div','detail-actions');const focus=make('button','small primary',state.mode==='encyclopedia'?'Открыть на карте':state.focus===node.id?'Фокус на этом узле':'Показать связи узла');focus.type='button';focus.disabled=state.mode==='map'&&state.focus===node.id;focus.addEventListener('click',()=>focusNode(node.id));actions.append(focus);if(kindFor(node)==='tool')actions.append(toolButton('Открыть инструмент',()=>{const id=node.id.replace(/^entity:/,'');state.toolId=id;state.toolProject='';setMode('tools',false);openTool(id);},'small'));d.append(actions);
+    const actions=make('div','detail-actions');const focus=make('button','small primary',state.mode==='encyclopedia'?'Открыть на карте':state.focus===node.id?'Фокус на этом узле':'Показать связи узла');focus.type='button';focus.disabled=state.mode==='map'&&state.focus===node.id;focus.addEventListener('click',()=>focusNode(node.id));actions.append(focus);if(kindFor(node)==='tool')actions.append(toolButton('Открыть инструмент',()=>{const id=node.id.replace(/^entity:/,'');state.toolId=id;state.toolProject='';setMode('tools',false);openTool(id);},'small'));if(kindFor(node)==='artifact')actions.append(storageLink('Открыть в Хранилище',{id:node.id.replace(/^entity:artifact:/,'')}));d.append(actions);
     if(groupFor(node)==='project'){
       $('detail-label').textContent='Карточка проекта';
       const home=projectLink(node.id,'overview','Открыть страницу проекта');home.classList.add('prominent');
-      actions.replaceChildren(home);
+      const artLink=make('a','small','Артефакты проекта');artLink.href='#storage?project='+encodeURIComponent(node.id.slice(8));
+      actions.replaceChildren(home,artLink);
       d.append(...projectPanelSections(node.id));
     }else if(groupFor(node)==='record'){
       const params=new URLSearchParams({view:'todos',source:node.id});
@@ -300,6 +317,8 @@
       if(kindFor(node)==='task'){
         const detail=make('a','project-action','Карточка задачи и мысли'),q=new URLSearchParams({view:'tasks',ref:node.id});
         if(params.has('project'))q.set('project',params.get('project'));detail.href='/tracker?'+q;actions.append(detail);
+        const sq=new URLSearchParams({task:node.id.slice(6)});if(params.has('project'))sq.set('project',params.get('project'));
+        actions.append(storageLink('Артефакты задачи',sq));
       }
       const capture=make('a','small','To-do из этой записи');capture.href='/tracker?'+params;actions.append(capture);
     }
@@ -621,6 +640,7 @@
     }
     else if(location.hash==='#rules'){if(state.mode!=='rules')setMode('rules',false);}
     else if(location.hash==='#agents'){if(state.mode!=='agents')setMode('agents',false);}
+    else if(location.hash==='#storage'||location.hash.startsWith('#storage?')){if(state.mode!=='storage')setMode('storage',false);else activateStorageWhenReady();}
     else if(['#settings','#settings/punisher','#settings/writing','#settings/sanitizer'].includes(location.hash)){
       if(state.mode!=='settings')setMode('settings',false);
       else if($(settingsSection()+'-section').hidden)showSettingsSection();
@@ -632,12 +652,13 @@
     rulesState.outcome='';if(typeof scenariosState!=='undefined')scenariosState.outcome='';
     const queryKey={map:'mapQuery',encyclopedia:'conceptQuery',tools:'toolQuery',scenarios:'scenarioQuery',rules:'ruleQuery',agents:'agentQuery'};
     if(queryKey[state.mode])state[queryKey[state.mode]]=$('search').value;
-    state.mode=mode;const encyclopedia=mode==='encyclopedia',tools=mode==='tools',scenariosMode=mode==='scenarios',rules=mode==='rules',agents=mode==='agents',settings=mode==='settings';hideSearch();
-    $('canvas').hidden=mode!=='map';$('encyclopedia').hidden=!encyclopedia;$('tool-catalog').hidden=!tools;$('scenarios-panel').hidden=!scenariosMode;$('rules-panel').hidden=!rules;$('agents-panel').hidden=!agents;$('settings-panel').hidden=!settings;$('kind-filters').hidden=mode!=='map';document.querySelector('.switches').hidden=scenariosMode||rules||agents;document.querySelector('.project-field').hidden=agents;document.querySelector('.toolbar').hidden=scenariosMode&&typeof scenariosState!=='undefined'&&Boolean(scenariosState.editing);document.querySelector('.workspace').classList.toggle('settings-mode',settings);$('main').classList.toggle('tools-mode',tools||scenariosMode||rules||agents||settings);$('main').classList.remove('tools-reading');
+    state.mode=mode;const encyclopedia=mode==='encyclopedia',tools=mode==='tools',scenariosMode=mode==='scenarios',rules=mode==='rules',agents=mode==='agents',storage=mode==='storage',settings=mode==='settings';hideSearch();
+    $('canvas').hidden=mode!=='map';$('encyclopedia').hidden=!encyclopedia;$('tool-catalog').hidden=!tools;$('scenarios-panel').hidden=!scenariosMode;$('rules-panel').hidden=!rules;$('agents-panel').hidden=!agents;$('storage-panel').hidden=!storage;$('settings-panel').hidden=!settings;$('kind-filters').hidden=mode!=='map';document.querySelector('.switches').hidden=scenariosMode||rules||agents||storage;document.querySelector('.project-field').hidden=agents||storage;document.querySelector('.toolbar').hidden=scenariosMode&&typeof scenariosState!=='undefined'&&Boolean(scenariosState.editing);document.querySelector('.workspace').classList.toggle('settings-mode',settings);document.querySelector('.workspace').classList.toggle('storage-mode',storage);document.body.classList.toggle('storage-mode',storage);$('main').classList.toggle('tools-mode',tools||scenariosMode||rules||agents||settings);$('main').classList.toggle('storage-mode',storage);$('main').classList.remove('tools-reading');
     for(const name of viewModes){const tab=$(name+'-tab');tab.setAttribute('aria-selected',String(name===mode));tab.tabIndex=name===mode?0:-1;}
+    if(!settings)$(mode+'-tab')?.scrollIntoView?.({block:'nearest',inline:'nearest'});
     $('search-label').textContent=agents?'Найти агента':scenariosMode?'Найти сценарий, запуск или событие':rules?'Найти правило':tools?'Найти инструмент':encyclopedia?'Найти понятие':'Найти в памяти';$('project-label').textContent=scenariosMode||rules?'Область':tools?'Применялся в проекте':encyclopedia?'Область применения':'Вокруг проекта';
     $('search').placeholder=agents?'Имя, ID или папка…':scenariosMode?'ID, название, тег или шаг…':rules?'ID, текст или скилл…':tools?'Название, назначение, тема…':encyclopedia?'Термин, синоним, определение…':'Проект, задача, решение, тег…';$('search').value=state[queryKey[mode]]||'';
-    $('view-hint').textContent=agents?'Агент → источники скиллов → правила':scenariosMode?'Перетаскивайте шаги, соединяйте порты мышкой (needs), отслеживайте запуски и журнал':rules?'Агенты загружают правила в начале чата и после сжатия контекста':tools?'Инструмент → проект → задачи':encyclopedia?'Выберите определение, чтобы открыть полную карточку':'Перетаскивайте карту и узлы · колесо — масштаб';$('data-note').textContent=agents?agentsNote():scenariosMode?scenariosNote():rules?rulesNote():state.dataNote||'Локальная память · только чтение';renderProjectOptions();
+    $('view-hint').textContent=storage?'Дерево задач и версий → файлы комплекта → происхождение и проверка SHA-256':agents?'Агент → источники скиллов → правила':scenariosMode?'Перетаскивайте шаги, соединяйте порты мышкой (needs), отслеживайте запуски и журнал':rules?'Агенты загружают правила в начале чата и после сжатия контекста':tools?'Инструмент → проект → задачи':encyclopedia?'Выберите определение, чтобы открыть полную карточку':'Перетаскивайте карту и узлы · колесо — масштаб';$('data-note').textContent=storage?(state.storageNote||'Хранилище · только чтение'):agents?agentsNote():scenariosMode?scenariosNote():rules?rulesNote():state.dataNote||'Локальная память · только чтение';renderProjectOptions();
     if(settings){
       closeToolRecord();
       if(updateLocation)history.pushState({fromRichiView:true},'','#settings');
@@ -648,6 +669,7 @@
     else if(scenariosMode){closeToolRecord();scenariosState.query=$('search').value;renderScenarios();if(!scenariosState.loading)loadScenarios();if(!rulesState.skills&&!rulesState.skillsLoading)loadSkills();if(updateLocation&&!location.hash.startsWith('#scenarios'))history.pushState(null,'','#scenarios');}
     else if(rules){closeToolRecord();rulesState.query=$('search').value;renderRules();if(!rulesState.loading)loadRules();if(updateLocation&&location.hash!=='#rules')history.pushState(null,'','#rules');}
     else if(agents){closeToolRecord();agentsState.query=$('search').value;renderAgents();if(!agentsState.loading)loadAgents();if(!rulesState.data&&!rulesState.loading)loadRules();if(updateLocation&&location.hash!=='#agents')history.pushState(null,'','#agents');}
+    else if(storage){closeToolRecord();if(updateLocation&&location.hash!=='#storage'&&!location.hash.startsWith('#storage?'))history.pushState(null,'','#storage');activateStorageWhenReady();}
     else{
       if(updateLocation&&location.hash!=='#'+mode)history.pushState(null,'','#'+mode);
       if(encyclopedia){renderEncyclopedia();if(state.selection?.type==='node'&&kindFor(state.nodeMap.get(state.selection.id))==='concept')renderNodeDetail(state.nodeMap.get(state.selection.id));else{state.selection=null;showIntro();}}
@@ -655,7 +677,7 @@
     }
     if(!settings)$('settings-link').removeAttribute('aria-current');
     updatePunisherNotice();
-    announce(settings?'Настройки':agents?'Агенты и их скиллы':scenariosMode?'Сценарии и пайплайны':rules?'Правила агентов':tools?'Каталог инструментов':encyclopedia?'Энциклопедия понятий':'Карта знаний');
+    announce(settings?'Настройки':storage?'Хранилище артефактов':agents?'Агенты и их скиллы':scenariosMode?'Сценарии и пайплайны':rules?'Правила агентов':tools?'Каталог инструментов':encyclopedia?'Энциклопедия понятий':'Карта знаний');
   }
 
   async function loadWorkspace(){
@@ -700,7 +722,7 @@
         if(id&&state.nodeMap.has('project:'+id)){state.focus='project:'+id;state.selection={type:'node',id:state.focus};}
       }
       if(state.focus&&!state.nodeMap.has(state.focus))state.focus=null;if(state.selection&&!(state.selection.type==='node'?state.nodeMap:state.edgeMap).has(state.selection.id))state.selection=null;
-      $('updated-at').textContent='Снимок: '+dateText(data.generated_at);state.dataNote=data.truncated?'Локальная память · только чтение · ответ ограничен, показана часть данных':'Локальная память · только чтение';$('data-note').textContent=state.mode==='scenarios'?scenariosNote():state.mode==='rules'?rulesNote():state.mode==='agents'?agentsNote():state.dataNote;renderFilters();renderProjectOptions();renderGraph(true);renderEncyclopedia();if(state.mode==='scenarios'&&!scenariosState.editing)renderScenarios();if(state.mode==='rules')renderRules();if(state.mode==='agents')renderAgents();if(state.mode==='tools'){renderTools();}else if(state.selection?.type==='node')renderNodeDetail(state.nodeMap.get(state.selection.id));else if(state.selection?.type==='edge')renderEdgeDetail(state.edgeMap.get(state.selection.id));else showIntro();if($('search').value&&state.mode!=='tools')runSearch();announce(`Загружено ${state.nodes.length} узлов и ${state.edges.length} связей`);
+      $('updated-at').textContent='Снимок: '+dateText(data.generated_at);state.dataNote=data.truncated?'Локальная память · только чтение · ответ ограничен, показана часть данных':'Локальная память · только чтение';$('data-note').textContent=state.mode==='storage'?(state.storageNote||'Хранилище · только чтение'):state.mode==='scenarios'?scenariosNote():state.mode==='rules'?rulesNote():state.mode==='agents'?agentsNote():state.dataNote;renderFilters();renderProjectOptions();renderGraph(true);renderEncyclopedia();if(state.mode==='scenarios'&&!scenariosState.editing)renderScenarios();if(state.mode==='rules')renderRules();if(state.mode==='agents')renderAgents();if(state.mode==='tools'){renderTools();}else if(state.selection?.type==='node')renderNodeDetail(state.nodeMap.get(state.selection.id));else if(state.selection?.type==='edge')renderEdgeDetail(state.edgeMap.get(state.selection.id));else showIntro();if($('search').value&&state.mode!=='tools')runSearch();announce(`Загружено ${state.nodes.length} узлов и ${state.edges.length} связей`);
     }catch(error){if(request!==state.request)return;state.loading=false;const detail=error.name==='AbortError'?'Сервер не ответил за 20 секунд.':error.message;state.lastError=detail;renderEncyclopedia();if(state.loaded){$('error-banner').textContent='Не удалось обновить: '+detail+' На карте остался предыдущий снимок.';$('error-banner').hidden=false;}else showMessage('Не удалось загрузить карту',detail+' Проверьте, что локальный сервер работает.','retry');announce('Не удалось загрузить карту');}
     finally{clearTimeout(timeout);if(request===state.request){state.loading=false;$('refresh').disabled=false;$('refresh').textContent='↻ Обновить';}}
   }

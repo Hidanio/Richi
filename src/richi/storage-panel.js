@@ -4244,7 +4244,7 @@
             type: 'text',
             className: 'st-input',
             style: { flex: '1 1 200px' },
-            placeholder: writable ? 'Новый тег (например, verified)…' : 'Теги доступны для записи в схеме v7 через richi map',
+            placeholder: writable ? 'Новый тег (например, verified)…' : 'Изменение тегов доступно в режиме редактирования на схеме v7 или новее',
             disabled: !writable,
             value: state.newTagInput,
             onInput: (e) => {

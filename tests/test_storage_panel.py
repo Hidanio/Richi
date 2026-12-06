@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -197,7 +198,8 @@ class StoragePanelLogicTests(unittest.TestCase):
         self.assertIn('id="storage-panel"', html)
         self.assertIn('href="/storage-panel.css"', html)
         self.assertIn('src="/storage-panel.js"', html)
-        self.assertIn("'storage'", html)
+        rules_js = (serve.BASE / "map_assets" / "rules.js").read_text(encoding="utf-8")
+        self.assertRegex(rules_js, r"const viewModes=\[[^\]]*'storage'")
 
         js = STORAGE_JS.read_text(encoding="utf-8")
         # HTML preview iframe must use strict empty sandbox without allow-same-origin or allow-scripts.
@@ -1701,10 +1703,16 @@ class StoragePanelLogicTests(unittest.TestCase):
         """)
 
     def test_map_html_cold_start_defer_order_activates_storage_and_keeps_data_note(self):
-        """Executing map.html inline script BEFORE deferred storage-panel.js on #storage must activate cleanly."""
+        """Open #storage in document order and with the panel arriving after map boot."""
+        sources = re.findall(r'<script defer src="([^"]+)"></script>', MAP_HTML.read_text(encoding="utf-8"))
+        self.assertIn("/storage-panel.js", sources)
+        self.assertIn("/assets/scenarios.js", sources)
+        self.assertEqual(sources[-1], "/assets/boot.js")
+        paths = [serve.BASE / src.lstrip("/").replace("assets/", "map_assets/", 1) for src in sources]
         script = r"""
         const assert = require('node:assert/strict');
         const fs = require('node:fs');
+        const vm = require('node:vm');
 
         class FakeClassList {
           constructor(owner) { this.owner = owner; this.set = new Set(); }
@@ -1740,6 +1748,7 @@ class StoragePanelLogicTests(unittest.TestCase):
             this.listeners = {};
             this._val = '';
           }
+          get children() { return this.childNodes.filter(node => node.tag !== '#text'); }
           get value() { return this._val; }
           set value(v) { this._val = String(v ?? ''); }
           get textContent() {
@@ -1873,7 +1882,7 @@ class StoragePanelLogicTests(unittest.TestCase):
           createElement: (t) => new FakeEl(t),
           createTextNode: (txt) => { const n = new FakeEl('#text'); n.nodeValue = String(txt); return n; },
           getElementById: (id) => getOrCreate(id),
-          querySelector: () => new FakeEl('div'),
+          querySelector: selector => selector === '[data-notification-center]' ? null : new FakeEl('div'),
           querySelectorAll: () => [],
           addEventListener: (e, fn, opts) => docBody.addEventListener(e, fn, opts),
         };
@@ -1882,7 +1891,8 @@ class StoragePanelLogicTests(unittest.TestCase):
         globalThis.localStorage = { getItem: () => null, setItem: () => {}, removeItem: () => {} };
         globalThis.sessionStorage = { getItem: () => null, setItem: () => {}, removeItem: () => {} };
 
-        let overviewCalls = 0;
+        let overviewCalls = 0, releaseGraph;
+        const graphGate = new Promise(resolve => { releaseGraph = resolve; });
         globalThis.fetch = async (url) => {
           const u = new URL(url, 'http://127.0.0.1');
           const p = u.pathname;
@@ -1901,50 +1911,50 @@ class StoragePanelLogicTests(unittest.TestCase):
           }
           if (p === '/api/artifacts/list') return { ok: true, status: 200, json: async () => ({ status: 'ok', rows: [], count: 3, has_more: false }) };
           if (p === '/api/storage/tree') return { ok: true, status: 200, json: async () => ({ status: 'ok', cards: [] }) };
-          if (p === '/api/graph') return { ok: true, status: 200, json: async () => ({ meta: { workspace: 'alpha', editing: false }, nodes: [], edges: [], projects: [], kinds: [] }) };
+          if (p === '/api/graph') {
+            await graphGate;
+            return { ok: true, status: 200, json: async () => ({ nodes: [], edges: [] }) };
+          }
           return { ok: true, status: 200, json: async () => ({ status: 'ok', workspaces: [], current: 'alpha' }) };
         };
 
-        const html = fs.readFileSync(process.env.MAP_HTML_PATH, 'utf8');
-        const inlineMatch = html.match(/<script>([\s\S]*?)<\/script>/);
-        assert.ok(inlineMatch, 'Inline script in map.html must exist');
-
         (async () => {
-          // Step 1: Execute map.html inline script FIRST while RichiStorage is undefined (real <script defer> order!)
-          const end = inlineMatch[1].lastIndexOf('})();');
-          const graphProbe = `
-            globalThis.storageLinksForNode = (focus, node) => {
-              const previous = {...state};
-              try {
-                state.mode = 'map';
-                state.focus = focus;
-                renderNodeDetail(node);
-                const links = {};
-                const visit = el => {
-                  if (el.tag === 'a') links[el.textContent] = el.href;
-                  el.childNodes.forEach(visit);
-                };
-                visit($('detail'));
-                return links;
-              } finally { Object.assign(state, previous); }
-            };
-          `;
-          assert.ok(end > 0);
-          eval(inlineMatch[1].slice(0, end) + graphProbe + inlineMatch[1].slice(end));
-          assert.equal(docBody.classList.contains('storage-mode'), true, 'Body must get storage-mode class on cold start');
-          assert.equal(getOrCreate('storage-panel').hidden, false, 'Storage panel must be visible on cold start');
-          assert.equal(overviewCalls, 0, 'RichiStorage has not loaded yet');
-
-          // Step 2: Now execute deferred storage-panel.js and wait for async activation
-          const storageBundle = fs.readFileSync(process.env.STORAGE_JS_PATH, 'utf8');
-          eval(storageBundle);
+          const delayed = process.env.DELAY_STORAGE === '1';
+          const run = path => vm.runInThisContext(fs.readFileSync(path, 'utf8'), {filename: path});
+          for (const path of process.argv.slice(1)) {
+            if (!delayed || path !== process.env.STORAGE_JS_PATH) run(path);
+          }
+          assert.equal(docBody.classList.contains('storage-mode'), true, 'Storage mode is active at boot');
+          assert.equal(getOrCreate('storage-panel').hidden, false);
+          if (delayed) {
+            assert.equal(overviewCalls, 0, 'Map waits for the storage bundle');
+            run(process.env.STORAGE_JS_PATH);
+          }
+          assert.ok(overviewCalls >= 1, 'Storage must start reading before DOMContentLoaded or hashchange');
           document.readyState = 'complete';
           docBody.dispatch('DOMContentLoaded');
-          await new Promise((r) => setTimeout(r, 40));
-
-          assert.ok(overviewCalls >= 1, 'Deferred storage-panel.js must auto-activate via richi-storage-ready without waiting for hashchange');
+          await new Promise(setImmediate);
           assert.match(getOrCreate('storage-panel').textContent, /Панель управления хранилищем/);
-          assert.match(getOrCreate('data-note').textContent, /Хранилище/, '#data-note must retain Storage note even after loadGraph resolves');
+          releaseGraph();
+          await new Promise(setImmediate);
+          assert.equal(vm.runInThisContext('state.loaded'), true);
+          assert.equal(vm.runInThisContext('state.lastError'), '');
+          assert.match(getOrCreate('data-note').textContent, /Хранилище/, 'Graph load must preserve the Storage note');
+          const storageLinksForNode = vm.runInThisContext(`(focus, node) => {
+            const previous = {...state};
+            try {
+              state.mode = 'map';
+              state.focus = focus;
+              renderNodeDetail(node);
+              const links = {};
+              const visit = el => {
+                if (el.tag === 'a') links[el.textContent] = el.href;
+                el.childNodes.forEach(visit);
+              };
+              visit($('detail'));
+              return links;
+            } finally { Object.assign(state, previous); }
+          }`);
           const artifact = {id:'entity:artifact:bench', kind:'artifact', sources:[{type:'artifact', reference:'ra:123',sha256:'a'.repeat(64)}]};
           for (const project of ['search', '']) {
             const focus = project ? 'project:' + project : null;
@@ -1963,14 +1973,16 @@ class StoragePanelLogicTests(unittest.TestCase):
           }
         })().catch((err) => { console.error(err); process.exit(1); });
         """
-        proc = subprocess.run(
-            [shutil.which("node"), "-e", script],
-            env={**os.environ, "MAP_HTML_PATH": str(MAP_HTML), "STORAGE_JS_PATH": str(STORAGE_JS)},
-            text=True,
-            capture_output=True,
-            timeout=15,
-        )
-        self.assertEqual(proc.returncode, 0, proc.stderr)
+        for delayed in (False, True):
+            with self.subTest(delayed=delayed):
+                proc = subprocess.run(
+                    [shutil.which("node"), "-e", script, *map(str, paths)],
+                    env={**os.environ, "STORAGE_JS_PATH": str(STORAGE_JS), "DELAY_STORAGE": str(int(delayed))},
+                    text=True,
+                    capture_output=True,
+                    timeout=15,
+                )
+                self.assertEqual(proc.returncode, 0, proc.stderr)
 
 
 if __name__ == "__main__":
