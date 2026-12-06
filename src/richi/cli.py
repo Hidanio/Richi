@@ -22,6 +22,7 @@ def run_rules(conn, args, api, workspace=None, checked_project=None, unmatched_p
             result["active_scenarios"] = {
                 "runs": active_scn["active_runs"],
                 "claimed_steps": active_scn["claimed_steps"],
+                "blocked_steps": active_scn["blocked_steps"],
                 "waiting_human": active_scn["waiting_human"],
                 "agent_ready_steps": active_scn["agent_ready_steps"],
                 "unclaimed_runs": active_scn["unclaimed_runs"],

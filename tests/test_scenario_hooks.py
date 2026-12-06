@@ -134,6 +134,25 @@ class ScenarioHooksAndRulesLinkTests(unittest.TestCase):
         self.assertEqual(codex_ss["agent_ready_steps"][0]["step_key"], "s2")
         self.assertIn(rid, codex_ss["context_note"])
 
+    def test_blocked_step_remains_visible_to_its_owner_after_compaction(self):
+        definition = {"format": "richi-scenario", "format_version": 1, "id": "missing-detail", "title": "Read",
+                      "inputs": {"detail": {"type": "string"}},
+                      "steps": [{"id": "read", "type": "instruction", "params": {"text": "Read {{inputs.detail}}"}}]}
+        args = ("--project-path", str(self.repo), "scenario")
+        self.cli(*args, "apply", "--json", "-", stdin_text=json.dumps(
+            {"action": "add", "scope": "project", "definition": definition}))
+        run = self.cli(*args, "run", "missing-detail")["run_id"]
+        blocked = self.cli(*args, "next", run, "--claim")["blocked_step"]
+        for event, note in (("session-start", "context_note"), ("pre-compact", "handoff_summary")):
+            owner = self.cli(*args, "hook", event)
+            self.assertEqual([r["run_id"] for r in owner["active_runs"]], [run])
+            self.assertEqual(owner["blocked_steps"][0]["step_key"], "read")
+            self.assertIn(blocked["reason"], owner[note])
+            other = self.cli(*args, "hook", event, chat="codex:other-chat")
+            self.assertEqual(other["active_runs"], [])
+            self.assertEqual(other["blocked_steps"], [])
+        self.assertEqual(self.cli(*args, "hook", "stop")["decision"], "allow")
+
     def test_rules_scenario_link_add_update_and_clear(self):
         added = self.cli("rules", "add", "pre-merge-review", "--project", "svc",
                          "--text", "Before merging into main, offer to run deep-review.",

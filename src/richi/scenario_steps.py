@@ -10,6 +10,7 @@ import unicodedata
 
 from . import agents, artifact_format, artifact_objects, artifact_shortlinks, git_evidence, rules, scenario_compose, scenario_findings, scenario_format, scenario_registry, scenarios, templating
 from .errors import ArtifactError
+from .scenario_findings import FP_TAG, _parse_fp_summary, _sanitize_untrusted
 
 
 LEASE_SECONDS = 30 * 60
@@ -976,14 +977,6 @@ def _step_data_for_compare(conn, run_id, step_id, *, step_rows=None):
     return merged
 
 
-def _sanitize_untrusted(text):
-    cleaned = "".join(
-        " " if (ord(ch) < 32 or ord(ch) == 127 or unicodedata.category(ch) == "Cf") else ch
-        for ch in str(text or "")
-    )
-    return " ".join(cleaned.replace("]", ")").replace("[", "(").split())
-
-
 def _as_of_where_clause(as_of_dt):
     """Build a query_filters updated_at cutoff padded by +1s (clamped) so julianday rounding never drops exact hits."""
     max_dt = datetime(9999, 12, 31, 23, 59, 59, tzinfo=timezone.utc)
@@ -1023,39 +1016,8 @@ def _project_repo_root(conn, project_id, project_path):
     return None
 
 
-FP_TAG = "false-positive"
 FP_STALE_DAYS = 90
 FP_MAX_INJECT = 5
-
-
-def _parse_fp_summary(summary):
-    """Parse structured FP header fields (first-match-wins before Rationale:)."""
-    scope_paths = None
-    safety_condition = None
-    created_rev = None
-    for line in str(summary or "").splitlines():
-        stripped = line.strip()
-        low = stripped.lower()
-        if low.startswith("rationale:"):
-            break
-        if low.startswith("scope paths:") and scope_paths is None:
-            raw = stripped.split(":", 1)[1].strip()
-            if raw.startswith("["):
-                try:
-                    parsed = json.loads(raw)
-                    if isinstance(parsed, list):
-                        scope_paths = [str(p).strip() for p in parsed if isinstance(p, str) and p.strip()]
-                except (ValueError, TypeError):
-                    scope_paths = None
-            if scope_paths is None:
-                scope_paths = [p.strip() for p in raw.split(",") if p.strip()]
-        elif low.startswith("safety condition:") and safety_condition is None:
-            safety_condition = stripped.split(":", 1)[1].strip()
-        elif low.startswith("created rev:") and created_rev is None:
-            raw_rev = stripped.split(":", 1)[1].strip()
-            cleaned_rev = _sanitize_untrusted(raw_rev)[:120]
-            created_rev = cleaned_rev or None
-    return scope_paths or [], safety_condition or "", created_rev
 
 
 def _is_stale(updated_at, ref_dt):
@@ -1284,6 +1246,10 @@ def _run_richi_step(conn, api, database, run_row, step_spec, ctx, *,
         if as_of_dt is not None:
             where_parts.append(_as_of_where_clause(as_of_dt))
         where = " AND ".join(where_parts) if where_parts else None
+        if as_of_dt is not None:
+            where = scenario_findings.HistoricalCardFilter(
+                where, api, run_row["project_id"], (runtime_io or {}).get("fp_ancestry"),
+            )
         args = SimpleNamespace(
             query=query, project=run_row["project_id"], where=where, limit=fetch_limit,
             max_chars=100000 if as_of_dt is not None else 16000,
@@ -1330,7 +1296,11 @@ def _run_richi_step(conn, api, database, run_row, step_spec, ctx, *,
         if mem_mode != "with_fp_only":
             limit = params.get("limit", 12)
             fetch_limit = min(50, max(limit * 2, 30)) if as_of_dt is not None else min(50, limit)
-            where = _as_of_where_clause(as_of_dt) if as_of_dt is not None else None
+            where = None
+            if as_of_dt is not None:
+                where = scenario_findings.HistoricalCardFilter(
+                    _as_of_where_clause(as_of_dt), api, run_row["project_id"], (runtime_io or {}).get("fp_ancestry"),
+                )
             use_git = (
                 isinstance(git_io, dict)
                 and bool(git_io.get("base"))

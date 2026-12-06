@@ -84,8 +84,11 @@ richi --compact-json scenario fork run-review-20261127-0001 --from merge --use-l
   split with `--dry-run` before writing.
 - Pass `--use-latest` to apply the newest saved scenario definition instead of
   the source run's frozen snapshot. A reused report must satisfy the new
-  required output fields, their types and required files. If a prerequisite
-  fails this check, preview and execution identify the producing step.
+  required output fields, their types and required files. A frozen matrix
+  must contain the same indexed combinations. Richi reuses human approval
+  only when it can verify the same rendered question or checklist and answer
+  rules from frozen inputs and reports. If a prerequisite fails a check,
+  preview and execution identify the producing step.
   Fork from that step to recompute its result.
 - Forking a `prod` run creates an isolated `run_kind='fork'` run with
   `task_entry_id` null (no task entry created, and `memory.record` downgraded to
@@ -163,7 +166,8 @@ richi --compact-json scenario eval bug-hunt --case auth-bug-1 --score run-bug-hu
 Pass `--current-fp` with `as_of_commit` or `with_fp_only` (rejected with
 `clean`) to explicitly evaluate current active false-positive patterns against
 historical golden commits (`current_fp: true` in run and score output).
-This flag lifts the entry date cutoff. A recorded `created_rev` must still
+This flag lifts the entry date cutoff for FP learnings in `memory.brief`.
+Ordinary search results in both steps retain the historical cutoff. A recorded `created_rev` must still
 resolve to the pinned head or an ancestor. Patterns without a recorded
 revision use their entry date under the selected mode.
 Eval runs keep `task_entry_id` null, validate `findings_grounded` against the

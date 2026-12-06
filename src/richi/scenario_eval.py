@@ -12,7 +12,7 @@ from datetime import datetime, timezone
 import json
 import re
 
-from . import rules, scenario_compose, scenario_findings, scenario_format, scenario_registry, scenario_review, scenario_runs, scenarios
+from . import rules, scenario_compose, scenario_findings, scenario_format, scenario_registry, scenario_review, scenario_runs, scenarios, templating
 
 
 TRUST_PREFIX = "scenario-trust:"
@@ -84,6 +84,67 @@ def _frozen_outputs_compatible(spec, rows):
     return True
 
 
+def _approval_contract(step, context):
+    """The question or indexed checklist the human sees, including its answer rules."""
+    def render(text):
+        template = templating.parse_template(text)
+        if any(path.root not in ("inputs", "steps", "matrix") for path in template.paths()):
+            # The original display context (e.g. the active agent or wall clock) was not recorded.
+            raise ValueError("unrecorded approval context")
+        return templating.render(template, context)
+
+    params = step["params"]
+    title = render(step.get("title") or step["id"])
+    if step["type"] == "gate":
+        return title, render(params["question"]), params.get("options", []), params.get("allow_comment", True)
+    return title, [(render(item["text"]), item.get("required", False)) for item in params["items"]]
+
+
+def _admission_conditions(step, context):
+    conditions = []
+    while step:
+        guard = step.get("if")
+        if guard:
+            paths = templating.parse_condition(guard).paths()
+            values = [context["inputs"].get(path.parts[1]) for path in paths if path.root == "inputs"]
+            conditions.append((step["id"], guard, values))
+        step = context["definitions"].get(step.get("_block_parent"))
+    return conditions
+
+
+def _frozen_contract_error(spec, original, rows, contexts):
+    if not _frozen_outputs_compatible(spec, rows):
+        return "its result does not satisfy the latest outputs"
+    if contexts is None or not rows or not original or not _step_shape_compatible(spec, rows):
+        return None
+    if "matrix" not in spec and spec["type"] not in ("gate", "checklist"):
+        return None
+    old_ctx, new_ctx = contexts
+    if (set(spec["needs"]) != set(original["needs"])
+            or _admission_conditions(original, old_ctx) != _admission_conditions(spec, new_ctx)):
+        return "its execution conditions changed"
+    if "matrix" in spec and any(row["matrix_index"] is not None for row in rows):
+        try:
+            expected = scenario_format.expand_matrix(spec, new_ctx)
+            actual = [(row["matrix_index"], json.loads(row["matrix_json"])) for row in rows]
+            if actual != list(enumerate(expected)):
+                return "its frozen instances do not match the latest matrix"
+        except (ValueError, TypeError):
+            return "its latest matrix cannot be established from the frozen inputs and reports"
+    if spec["type"] in ("gate", "checklist") and original["type"] == spec["type"]:
+        # A skipped approval still belongs to the old question and its prerequisites.
+        for row in rows:
+            matrix = json.loads(row["matrix_json"] or "{}")
+            try:
+                previous = _approval_contract(original, dict(old_ctx, matrix=matrix))
+                latest = _approval_contract(spec, dict(new_ctx, matrix=matrix))
+            except ValueError:
+                return "its original and latest approval cannot be verified from frozen data"
+            if previous != latest:
+                return "its approval question, checklist or answer rules changed"
+    return None
+
+
 def _block_finalizer_changed(step_spec, src_spec):
     """Return True when a compiled `type: 'scenario'` finalizer's inner steps or terminal sinks changed."""
     if step_spec.get("type") != "scenario":
@@ -96,7 +157,7 @@ def _block_finalizer_changed(step_spec, src_spec):
     )
 
 
-def fork_partition(definition, src_def, src_steps, source_run_id, from_step_id, api):
+def fork_partition(definition, src_def, src_steps, source_run_id, from_step_id, api, *, fork_inputs=None):
     """Select frozen source rows and the steps to rerun for both preflight and execution."""
     by_def = {s["id"]: s for s in definition["steps"]}
     if from_step_id not in by_def:
@@ -115,10 +176,19 @@ def fork_partition(definition, src_def, src_steps, source_run_id, from_step_id, 
         if sid not in owned:
             owned.add(sid)
             pending.extend(by_def[sid].get("_block_steps", ()))
-    incompatible_outputs = {
-        sid for sid, spec in by_def.items()
-        if not _frozen_outputs_compatible(spec, src_by_step_id.get(sid, ()))
-    }
+    src_by_def = {s["id"]: s for s in src_def["steps"]}
+    contexts = None
+    if fork_inputs is not None:
+        old_inputs, new_inputs = fork_inputs
+        contexts = (
+            {"inputs": old_inputs, "definitions": src_by_def, "steps": scenario_runs._build_steps_context(src_steps, src_def)},
+            {"inputs": new_inputs, "definitions": by_def, "steps": scenario_runs._build_steps_context(src_steps, definition)},
+        )
+    incompatible = {}
+    for sid, spec in by_def.items():
+        reason = _frozen_contract_error(spec, src_by_def.get(sid), src_by_step_id.get(sid, ()), contexts)
+        if reason:
+            incompatible[sid] = reason
     for anc_id in sorted(ancestry[from_step_id] - owned):
         anc_rows = src_by_step_id.get(anc_id) or []
         anc_spec = by_def[anc_id]
@@ -137,22 +207,21 @@ def fork_partition(definition, src_def, src_steps, source_run_id, from_step_id, 
                 api, f"Cannot fork from {from_step_id}: prerequisite step '{anc_id}' is not terminal in source run",
                 "invalid_state",
             )
-        if anc_id in incompatible_outputs:
+        if anc_id in incompatible:
             raise scenario_runs._failure(
-                api, f"Cannot freeze prerequisite '{anc_id}': its result does not satisfy the latest outputs. "
+                api, f"Cannot freeze prerequisite '{anc_id}': {incompatible[anc_id]}. "
                      f"Fork from '{anc_id}' to recompute it.",
                 "invalid_state",
             )
 
     # Determine recompute set: from_step, its descendants, plus any non-terminal / missing / shape-changed siblings
     # and their descendants — so --dry-run and actual execution agree 100% and never create zombie claimed steps!
-    src_by_def = {s["id"]: s for s in (src_def.get("steps") or ()) if isinstance(s, dict) and "id" in s}
     base_recompute = owned
     for s in definition["steps"]:
         sid = s["id"]
         rows = src_by_step_id.get(sid) or []
         if (
-            not rows or sid in incompatible_outputs
+            not rows or sid in incompatible
             or not _step_shape_compatible(s, rows)
             or not _step_rows_terminal(s, rows)
             or _block_finalizer_changed(s, src_by_def.get(sid))
@@ -243,6 +312,7 @@ def fork_run(conn, api, database, source_run_id, from_step_id, *, use_latest=Fal
 
     src_by_step_id, recompute_ids = fork_partition(
         definition, src_def, src_steps, source_run_id, from_step_id, api,
+        fork_inputs=(stored_inputs, redacted_inputs) if use_latest else None,
     )
     frozen_ids = [s["id"] for s in definition["steps"] if s["id"] not in recompute_ids]
     if frozen_ids and src_row["run_kind"] == "eval":

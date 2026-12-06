@@ -171,6 +171,8 @@ class _Parser:
 
 def parse(expression, api):
     """Return a reusable filter; None is a no-op, empty text is an error."""
+    if isinstance(expression, ParsedFilter):
+        return expression
     if expression is None:
         return ParsedFilter(None, api)
     expression = api.string(expression, "where")

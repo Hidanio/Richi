@@ -188,6 +188,9 @@ released or expires before any chat completes a step). For `checklist` steps,
 `scenario answer` accepts `done` / `all` / `ok`, comma-separated 0-based indices
 (`0,2`), or exact item text.
 
+Session start and compaction show the owning chat its blocked steps and the
+reason for each block. Inspect the run with `richi scenario status RUN`.
+
 ## Control runs, recover and inspect the journal
 
 ```sh

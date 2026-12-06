@@ -381,6 +381,8 @@ def link_run_task(
             request_id=request_id,
             run_id=clean_run_id,
         )
+        if not created_new and previous_task_id != resolved_task_id:
+            raise _failure(api, "This request was already applied and the run's task has since changed", "conflict")
         task_info = _task_summary_dict(conn, resolved_task_id)
     else:
         effective_project = run_row["project_id"] or project_id

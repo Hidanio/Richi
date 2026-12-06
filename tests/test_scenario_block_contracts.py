@@ -235,6 +235,21 @@ class BlockContractTests(unittest.TestCase):
         self.cli("scenario", "retry", bad["run_id"], "call__work", agent="claude")
         self.assertIsNone(self.cli("scenario", "next", bad["run_id"], "--claim", agent="claude")["step"])
 
+    def test_latest_fork_reopens_approval_skipped_by_an_enclosing_block(self):
+        self.save(definition("approve", {"id": "sign", "type": "gate", "params": {"question": "Ship?"}}))
+        call = dict(block("call", "approve"), **{"if": "false"})
+        parent = definition("release", call, instruction("finish", ["call"]))
+        saved = self.save(parent)["scenario"]
+        run = self.cli("scenario", "run", "release")["run_id"]
+        call["if"] = "true"
+        self.save(parent, previous=saved)
+        for flags in (("--dry-run",), ()):
+            result = self.cli("scenario", "fork", run, "--from", "finish", "--use-latest", *flags, ok=False)
+            self.assertIn("Fork from 'call__sign'", result["error"])
+        retry = self.cli("scenario", "fork", run, "--from", "call", "--use-latest")
+        statuses = {s["id"]: s["status"] for s in self.cli("scenario", "status", retry["run_id"])["steps"]}
+        self.assertEqual(statuses["call__sign"], "waiting_human")
+
     def test_nested_fork_recomputes_its_subtree_and_preserves_a_completed_sibling(self):
         leaf = definition("leaf", instruction("work"), instruction("disabled", **{"if": "false"}))
         saved = self.save(leaf)["scenario"]

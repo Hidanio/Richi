@@ -84,6 +84,95 @@ class ScenarioCliTests(unittest.TestCase):
                         producer = self.cli("scenario", "fork", original, "--from", "build", "--use-latest", *args)
                         self.assertIn("build", producer["recompute_steps"])
 
+    def test_latest_fork_rechecks_human_approvals_and_matrix_instances(self):
+        for kind in ("gate", "checklist", "instruction"):
+            with self.subTest(kind=kind):
+                if kind == "gate":
+                    original = {"params": {"question": "Approve draft?", "options": ["yes", "no"]}}
+                    changed = [
+                        {"params": {"question": "Approve publication?", "options": ["yes", "no"]}},
+                        {"params": {"question": "Approve draft?", "options": ["publish", "reject"]}},
+                    ]
+                    compatible = original
+                elif kind == "checklist":
+                    original = {"params": {"items": [{"text": "Draft", "required": True}, {"text": "Publish"}]}}
+                    changed = [
+                        {"params": {"items": [{"text": "Publish", "required": True}, {"text": "Draft"}]}},
+                        {"params": {"items": [{"text": "Draft", "required": True}, {"text": "Publish", "required": True}]}},
+                    ]
+                    compatible = original
+                else:
+                    original = {"params": {"text": "Scan {{matrix.os}}"}, "matrix": {"os": ["linux", "mac"]}}
+                    changed = [dict(original, matrix={"os": ["linux", "mac", "windows"]}),
+                               dict(original, matrix={"os": ["linux", "windows"]})]
+                    compatible = dict(original, matrix={"os": "{{inputs.platforms}}"})
+                name = "fork-" + kind
+                step = {"id": "review", "type": kind, "needs": [], **original}
+                definition = {"format": "richi-scenario", "format_version": 1, "id": name, "title": name,
+                              "inputs": {"platforms": {"type": "multiselect", "options": ["linux", "mac"], "default": ["linux", "mac"]}},
+                              "steps": [step, {"id": "finish", "type": "instruction", "needs": ["review"], "params": {"text": "Finish"}},
+                                        {"id": "side", "type": "instruction", "needs": [], "params": {"text": "Side"}}]}
+                change = {"action": "add", "scope": "global", "definition": definition}
+                saved = self.cli("scenario", "apply", "--json", "-", stdin_text=json.dumps(change))["scenario"]
+                run = self.cli("scenario", "run", name)["run_id"]
+                if kind == "instruction":
+                    for index, platform in enumerate(original["matrix"]["os"]):
+                        key = "review." + str(index)
+                        self.cli("scenario", "claim", run, key)
+                        self.cli("scenario", "report", run, key, "--json", "-",
+                                 stdin_text=json.dumps({"status": "done", "summary": "Scanned " + platform}))
+                else:
+                    self.cli("scenario", "answer", run, "review", "yes" if kind == "gate" else "0")
+
+                for version in [*changed, compatible]:
+                    step.update(version)
+                    change.update(action="update", expected_updated_at=saved["updated_at"])
+                    saved = self.cli("scenario", "apply", "--json", "-", stdin_text=json.dumps(change))["scenario"]
+                    for flags in (("--dry-run",), ()):
+                        frozen = self.cli("scenario", "fork", run, "--from", "finish", *flags)
+                        self.assertIn("review", frozen["frozen_steps"])
+                        ok = version == compatible
+                        latest = self.cli("scenario", "fork", run, "--from", "finish", "--use-latest", *flags, ok=ok)
+                        if ok:
+                            self.assertIn("review", latest["frozen_steps"])
+                        else:
+                            self.assertEqual(latest["code"], "invalid_state")
+                            self.assertIn("Fork from 'review'", latest["error"])
+                            sibling = self.cli("scenario", "fork", run, "--from", "side", "--use-latest", *flags)
+                            self.assertIn("review", sibling["recompute_steps"])
+                            self.assertIn("finish", sibling["recompute_steps"])
+                            if not flags:
+                                rows = [s for s in self.cli("scenario", "status", sibling["run_id"])["steps"]
+                                        if s["id"] == "review"]
+                                if kind == "instruction":
+                                    self.assertEqual(len(rows), len(version["matrix"]["os"]))
+                                    self.assertTrue(all(s["status"] == "ready" for s in rows))
+                                else:
+                                    self.assertEqual(rows[0]["status"], "waiting_human")
+
+    def test_latest_fork_compares_rendered_question_and_rejects_unrecorded_context(self):
+        for name, question in (("target", "Deploy {{inputs.target | default('draft')}}?"),
+                               ("actor", "Approve release by {{agent.id}}?")):
+            with self.subTest(name=name):
+                spec = {"type": "string"}
+                definition = {"format": "richi-scenario", "format_version": 1, "id": name, "title": name,
+                              "inputs": {"target": spec}, "steps": [
+                                  {"id": "sign", "type": "gate", "params": {"question": question}},
+                                  {"id": "finish", "type": "instruction", "needs": ["sign"], "params": {"text": "Finish"}}]}
+                change = {"action": "add", "scope": "global", "definition": definition}
+                saved = self.cli("scenario", "apply", "--json", "-", stdin_text=json.dumps(change))["scenario"]
+                run = self.cli("scenario", "run", name)["run_id"]
+                self.cli("scenario", "answer", run, "sign", "yes")
+                # The question template stays byte-for-byte identical in both definitions.
+                spec["default"] = "production"
+                change.update(action="update", expected_updated_at=saved["updated_at"])
+                self.cli("scenario", "apply", "--json", "-", stdin_text=json.dumps(change))
+                for flags in (("--dry-run",), ()):
+                    old = self.cli("scenario", "fork", run, "--from", "finish", *flags)
+                    self.assertIn("sign", old["frozen_steps"])
+                    latest = self.cli("scenario", "fork", run, "--from", "finish", "--use-latest", *flags, ok=False)
+                    self.assertIn("Fork from 'sign'", latest["error"])
+
     def test_plan_and_run_agree_when_a_project_is_required(self):
         plan = self.cli("scenario", "plan", "pre-commit-review")
         self.assertFalse(plan["ready_to_run"])

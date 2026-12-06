@@ -737,6 +737,61 @@ class ScenarioPackage3Tests(unittest.TestCase):
     # ------------------------------------------------------------------
     # 3. B-05 (F-07) + OQ-4 (--current-fp & created_rev ancestry) + T-07 (Cross-project FP isolation)
     # ------------------------------------------------------------------
+    def test_as_of_memory_cards_apply_git_ancestry_before_selection(self):
+        _git(self.repo, "checkout", "-b", "sibling")
+        _git(self.repo, "commit", "--allow-empty", "-m", "sibling")
+        sibling = _git(self.repo, "rev-parse", "HEAD")
+        _git(self.repo, "checkout", "main")
+        _git(self.repo, "commit", "--allow-empty", "-m", "reviewed head")
+        head = _git(self.repo, "rev-parse", "HEAD")
+        case = {"id": "citrine", "project_id": "svc", "base_rev": self.c1, "head_rev": head,
+                "commit_time": "2025-01-01T12:00:00Z",
+                "expected_bugs": [{"id": "example", "file": "src/auth.py", "line_range": [1, 1]}]}
+        self.cli("scenario", "golden", "add", "--json", "-", stdin_text=json.dumps(case))
+        for key, rev in (("sibling", sibling), ("ancestor", self.c1), ("late", head), ("ordinary", None),
+                         ("historical", None), ("neighbor", None)):
+            title = "Independent reference" if key == "neighbor" else "Citrine " + key
+            self.cli("entry", "put", "--json", "-", stdin_text=json.dumps({
+                "id": "fact:" + key, "kind": "fact", "title": title, "project_ids": ["svc"],
+                "summary": ("Created rev: " + rev) if rev else "Ordinary observation",
+                "knowledge_state": "confirmed", "tags": ["false-positive"] if rev else [],
+                "sources": [{"reference": "synthetic:" + key}]}))
+        self.cli("edge", "put", "--json", "-", stdin_text=json.dumps({
+            "id": "sibling-neighbor", "from_ref": "entry:fact:sibling", "to_ref": "entry:fact:neighbor",
+            "kind": "related_to", "description": "Historical relation", "knowledge_state": "confirmed",
+            "sources": [{"reference": "synthetic:relation"}]}))
+        with closing(sqlite3.connect(self.db)) as conn:
+            conn.execute("UPDATE entries SET created_at='2024-01-01T00:00:00Z', updated_at='2024-01-01T00:00:00Z' "
+                         "WHERE id IN ('fact:sibling','fact:ancestor','fact:historical','fact:neighbor')")
+            conn.execute("UPDATE entries SET updated_at='2025-03-01T00:00:00Z' WHERE id IN ('fact:late','fact:ordinary')")
+            conn.execute("UPDATE graph_edges SET created_at='2024-01-01T00:00:00Z', updated_at='2024-01-01T00:00:00Z' "
+                         "WHERE id='sibling-neighbor'")
+            conn.commit()
+        for kind, field in (("memory.recall", "query"), ("memory.brief", "question")):
+            scenario_id = "citrine-" + kind.split(".")[1]
+            definition = {"format": "richi-scenario", "format_version": 1, "id": scenario_id, "title": kind,
+                          "steps": [{"id": "read", "type": kind, "params": {field: "Citrine"}}]}
+            if kind == "memory.brief":
+                definition["steps"][0]["params"]["include_learnings"] = False
+            self.cli("scenario", "apply", "--json", "-", stdin_text=json.dumps({
+                "action": "add", "scope": "project", "project": "svc", "definition": definition}))
+            for flags in ([], ["--current-fp"]):
+                run = self.cli("--project-path", str(self.repo), "scenario", "eval", scenario_id,
+                               "--case", "citrine", "--memory-mode", "as_of_commit", *flags)
+                with closing(sqlite3.connect(self.db)) as conn:
+                    report, = conn.execute("SELECT result_json FROM scenario_steps WHERE run_id=? AND step_key='read'",
+                                           (run["run_id"],)).fetchone()
+                expected = {"entry:fact:ancestor", "entry:fact:historical"}
+                data = json.loads(report)["data"]
+                self.assertEqual(set(data["refs"]), expected, (kind, flags, report))
+                self.assertEqual(data["count"], len(expected))
+                self.assertIn("Citrine ancestor", json.loads(report)["summary"])
+                self.assertNotIn("sibling", report)
+                self.assertNotIn("ordinary", report)
+                if kind == "memory.brief":
+                    eligible = {"fact:ancestor", "fact:late"} if flags else set()
+                    self.assertEqual({fp["entry_id"] for fp in data["learnings"]}, eligible)
+
     def test_historical_pattern_requires_a_resolvable_ancestor_after_branch_rename(self):
         _git(self.repo, "branch", "review-anchor", self.c1)
         patterns = []

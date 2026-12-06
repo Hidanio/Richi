@@ -55,6 +55,7 @@ def _load_active_context(conn, *, chat=None, agent=None, project_id=None, now_dt
     empty = {
         "active_runs": [],
         "claimed_steps": [],
+        "blocked_steps": [],
         "waiting_human": [],
         "agent_ready_steps": [],
         "unclaimed_runs": [],
@@ -161,6 +162,7 @@ def _load_active_context(conn, *, chat=None, agent=None, project_id=None, now_dt
         effective_agents[rid] = owner_agent
 
     claimed_steps = []
+    blocked_steps = []
     waiting_human = []
     agent_ready_steps = []
     unclaimed_by_run = {}
@@ -173,7 +175,7 @@ def _load_active_context(conn, *, chat=None, agent=None, project_id=None, now_dt
         in_exact_project_scope = (run["project_id"] == project_id)
         for s in rsteps:
             eff_status = s["effective_status"]
-            if eff_status not in ("claimed", "waiting_human", "ready"):
+            if eff_status not in ("claimed", "waiting_human", "ready", "blocked"):
                 continue
             title = _step_title(defs_by_id[rid], s["step_id"])
             item = {
@@ -191,6 +193,10 @@ def _load_active_context(conn, *, chat=None, agent=None, project_id=None, now_dt
                 item["lease_until"] = s["lease_until"]
                 item["stop_continuations"] = int(s["stop_continuations"] or 0)
                 claimed_steps.append(item)
+                touched_runs.add(rid)
+            elif eff_status == "blocked" and chat and owner == chat:
+                item["reason"] = " ".join((s["reason"] or "").splitlines())[:240]
+                blocked_steps.append(item)
                 touched_runs.add(rid)
             elif eff_status == "waiting_human":
                 if chat and owner == chat:
@@ -252,6 +258,7 @@ def _load_active_context(conn, *, chat=None, agent=None, project_id=None, now_dt
     return {
         "active_runs": active_runs,
         "claimed_steps": claimed_steps,
+        "blocked_steps": blocked_steps,
         "waiting_human": waiting_human,
         "agent_ready_steps": agent_ready_steps,
         "unclaimed_runs": unclaimed_runs,
@@ -267,6 +274,9 @@ def session_start(conn, api, *, chat=None, agent=None, project_id=None, entries=
     ctx = _load_active_context(conn, chat=chat_id, agent=agent_id, project_id=project_id, now_dt=now_dt)
 
     lines = []
+    if ctx["blocked_steps"]:
+        parts = [f"{s['run_id']} step {s['step_key']} ({s['reason']})" for s in ctx["blocked_steps"][:5]]
+        lines.append("Blocked scenario steps: " + "; ".join(parts) + ". Inspect with `richi scenario status <RUN>`.")
     if ctx["claimed_steps"]:
         parts = [f"{s['run_id']} step {s['step_key']} ({s['title']})" for s in ctx["claimed_steps"][:5]]
         lines.append("Claimed scenario step(s) for this chat: " + "; ".join(parts)
@@ -403,6 +413,7 @@ def pre_compact(conn, api, *, chat=None, agent=None, project_id=None, project_pa
         claimed = [s["step_key"] for s in ctx["claimed_steps"] if s["run_id"] == rid]
         ready = [s["step_key"] for s in ctx["agent_ready_steps"] if s["run_id"] == rid]
         waiting = [s["step_key"] for s in ctx["waiting_human"] if s["run_id"] == rid]
+        blocked = [s for s in ctx["blocked_steps"] if s["run_id"] == rid]
         summary_bits = [f"scenario={run['scenario_id']}", f"status={run['status']}"]
         if claimed:
             summary_bits.append("claimed=" + ",".join(claimed))
@@ -410,10 +421,14 @@ def pre_compact(conn, api, *, chat=None, agent=None, project_id=None, project_pa
             summary_bits.append("ready=" + ",".join(ready))
         if waiting:
             summary_bits.append("waiting_human=" + ",".join(waiting))
+        if blocked:
+            summary_bits.append("blocked=" + ", ".join(f"{s['step_key']} ({s['reason']})" for s in blocked[:5]))
         prefix = (f"richi --project-path {shlex.quote(str(project_path))} "
                   if (project_path and run.get("project_id")) else "richi ")
         if waiting and not claimed and not ready:
             action_hint = f"`{prefix}scenario status {rid}` and `{prefix}scenario answer {rid} {waiting[0]} VALUE`"
+        elif blocked and not claimed and not ready:
+            action_hint = f"`{prefix}scenario status {rid}`"
         else:
             action_hint = f"`{prefix}scenario status {rid}` and `{prefix}scenario next {rid} --claim`"
         lines.append(f"- {rid} ({', '.join(summary_bits)}): resume with {action_hint}.")

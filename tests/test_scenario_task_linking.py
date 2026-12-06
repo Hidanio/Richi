@@ -655,6 +655,21 @@ class ScenarioTaskMapHTTPTests(unittest.TestCase):
         self.assertEqual(st_un, 200, res_un)
         self.assertEqual(res_un["status"], "unlinked")
 
+        events_query = "SELECT COUNT(*) FROM scenario_events WHERE run_id=?"
+        task_query = "SELECT user_task_id FROM scenario_runs WHERE id=?"
+        for current in (None, self.alpha_task):
+            with self.subTest(current=current):
+                if current is not None:
+                    self.assertEqual(self.fetch("POST", "/api/scenarios", valid_body, key=self.key)[0], 200)
+                with closing(memory.connect(self.database)) as conn:
+                    events = conn.execute(events_query, (r_unlinked,)).fetchone()[0]
+                code, error, _ = self.fetch("POST", "/api/scenarios", create_body, key=self.key)
+                self.assertEqual(code, 409, error)
+                self.assertEqual(error["code"], "conflict")
+                with closing(memory.connect(self.database)) as conn:
+                    self.assertEqual(conn.execute(task_query, (r_unlinked,)).fetchone()[0], current)
+                    self.assertEqual(conn.execute(events_query, (r_unlinked,)).fetchone()[0], events)
+
     def test_no_unsafe_dom_sinks_in_html_and_js_assets(self):
         forbidden = re.compile(r"\b(innerHTML|outerHTML|insertAdjacentHTML|document\.write)\b|\beval\s*\(")
         for path in (

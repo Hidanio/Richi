@@ -691,6 +691,7 @@ def _preflight_runtime_io(conn, args, api, *, request=None, project_path=None, d
                     redacted_inputs = json.loads(src_row["inputs_json"] or "{}")
                 src_by_sid, recompute_ids = scenario_eval.fork_partition(
                     definition, src_def, src_steps, args.run_id, args.from_step, api,
+                    fork_inputs=(stored_in, redacted_inputs) if args.use_latest else None,
                 )
                 src_is_eval = (src_row["run_kind"] == "eval") or src_meta.get("kind") == "eval" or src_meta.get("case_id") is not None
                 run_meta = {"kind": "eval" if src_is_eval else "fork", "parent_run_id": args.run_id, "fork_from": args.from_step}
@@ -841,6 +842,8 @@ def _preflight_runtime_io(conn, args, api, *, request=None, project_path=None, d
 
             by_def = {s["id"]: s for s in definition["steps"]}
             mem_mode = run_meta.get("memory_mode")
+            # Ordinary recall and brief cards can also be tagged false-positive.
+            needs_fp_ancestry = mem_mode == "as_of_commit"
             if mem_mode in ("as_of_commit", "with_fp_only") and run_meta.get("commit_time"):
                 as_of_dt = scenario_findings._parse_utc(run_meta.get("commit_time"))
             repo_root = scenario_steps._project_repo_root(conn, project_id, effective_root)
@@ -864,10 +867,20 @@ def _preflight_runtime_io(conn, args, api, *, request=None, project_path=None, d
     # Stage 1 (outside SQLite transactions): resolve Git diff spec & FP commit ancestry once up-front!
     git_spec = None
     if (needs_brief_diff or needs_brief_git_spec or needs_fp_ancestry) and repo_root:
-        if project_id:
+        if project_id and (needs_brief_diff or needs_brief_git_spec):
             git_spec = scenario_findings.resolve_brief_git_spec(repo_root, redacted_inputs, run_meta)
+        if needs_fp_ancestry:
+            target_rev = str(run_meta.get("head_rev") or (git_spec or {}).get("target") or "HEAD")
+            runtime_io["fp_ancestry"] = (
+                scenario_findings.check_git_ancestry(repo_root, fp_revs, target_rev=target_rev)
+                if fp_revs else {}
+            )
         if git_spec and needs_brief_diff and git_spec.get("base") and database is not None:
-            where_imp = scenario_steps._as_of_where_clause(as_of_dt) if (run_meta.get("memory_mode") == "as_of_commit" and as_of_dt is not None) else None
+            where_imp = None
+            if mem_mode == "as_of_commit" and as_of_dt is not None:
+                where_imp = scenario_findings.HistoricalCardFilter(
+                    scenario_steps._as_of_where_clause(as_of_dt), api, project_id, runtime_io.get("fp_ancestry"),
+                )
             imp_args = SimpleNamespace(
                 project=project_id,
                 base=git_spec["base"],
@@ -886,12 +899,6 @@ def _preflight_runtime_io(conn, args, api, *, request=None, project_path=None, d
                 git_spec["diff"] = None
         if needs_brief_diff or needs_brief_git_spec:
             runtime_io["brief_git_io"] = git_spec
-        if needs_fp_ancestry:
-            target_rev = str(run_meta.get("head_rev") or (git_spec or {}).get("target") or "HEAD")
-            runtime_io["fp_ancestry"] = (
-                scenario_findings.check_git_ancestry(repo_root, fp_revs, target_rev=target_rev)
-                if fp_revs else {}
-            )
 
     # Stage 2: exact iterative read-only DAG simulation with semantic embeddings computed outside SQLite tx!
     if sem_settings and mem_mode not in ("clean", "with_fp_only"):
