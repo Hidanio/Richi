@@ -605,3 +605,39 @@ def view(conn, ref, record, found_by, states, score=None, start=0, question=None
     if len(record["title"]) > 200:
         result["title_truncated"] = True
     return result
+
+
+def build_command(body, api):
+    """Translate a map index-build form payload into one fixed CLI operation."""
+    from urllib.parse import urlsplit
+
+    if body == {"index": "search"}:
+        return ["search-index", "build"]
+    if (not isinstance(body, dict) or body.get("index") != "semantic"
+            or set(body) - {"index", "endpoint", "model", "template", "rebuild"}):
+        raise ValueError("Неизвестные параметры индекса.")
+    operation = ["semantic-index", "build"]
+    for field, limit in (("endpoint", 2048), ("model", 512), ("template", 32)):
+        if field not in body:
+            continue
+        value = body[field]
+        if not isinstance(value, str) or not value.strip() or len(value) > limit or not value.isprintable():
+            raise ValueError("Проверьте поле " + field + ".")
+        value = value.strip()
+        if field == "endpoint":
+            try:
+                address = urlsplit(value)
+                if (address.username is not None or address.query or address.fragment or address.port == 0
+                        or "\\" in value or any(c.isspace() for c in value)):
+                    raise ValueError()
+                check_endpoint(value, api)
+            except (ValueError, api.MemoryError):
+                raise ValueError("Укажите локальный HTTP(S)-адрес сервера эмбеддингов, например http://127.0.0.1:1234/v1.")
+        if field == "template" and value not in TEMPLATES:
+            raise ValueError("Неизвестный формат модели.")
+        operation.append("--" + field + "=" + value)
+    if not isinstance(body.get("rebuild", False), bool):
+        raise ValueError("Некорректный режим пересборки.")
+    if body.get("rebuild"):
+        operation.append("--rebuild")
+    return operation

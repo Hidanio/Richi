@@ -7,6 +7,7 @@ import json
 import time
 
 from . import compact
+from . import freshness
 from . import git_evidence
 from . import git_legacy
 from . import git_sources
@@ -227,6 +228,16 @@ def annotate(conn, response, args, api, database):
         if "unavailable" in statuses or checks["not_checked_count"]:
             card["needs_recheck"] = True
             card["recheck_reasons"].append("Some Git evidence was unavailable or not checked; code applicability remains unassessed.")
+        if "freshness" in card and (checks["results"] or checks["not_checked_count"]):
+            git_obs = list(checks["results"]) + (
+                [{"status": "not_checked"}] * checks["not_checked_count"]
+            )
+            base_ev = dict(card["freshness"],
+                           needs_recheck=card["needs_recheck"],
+                           age_days=card["freshness"].get("age_days"),
+                           ttl_days=card["freshness"].get("ttl_days"))
+            merged = freshness.apply_git_checks(base_ev, git_obs)
+            card["freshness"]["status"] = merged["status"]
         for result in checks["results"]:
             coverage["counts"][result["status"]] += 1
     refresh_coverage(response)
