@@ -1756,9 +1756,17 @@
     }
     if(item.builtin&&item.id==='onboarding'){
       const guideTip=make('div','scn-onboard-inline-tip');
+      const tipActions=make('div','rule-actions');
+      const siteLink=make('a','small scn-btn-primary','🌐 Открыть мини-сайт онбординга ↗');
+      siteLink.href='/onboarding';siteLink.target='_blank';siteLink.rel='noopener';
+      siteLink.style.textDecoration='none';
+      tipActions.append(
+        siteLink,
+        toolButton('🧭 Быстрый гид',()=>{dialog.close();openRichiInteractiveGuide(item);},'small')
+      );
       guideTip.append(
-        make('span','','💡 Можно пройти пошаговый квест в чате с ИИ-агентом или прямо сейчас пощёлкать визуальную песочницу в браузере:'),
-        toolButton('🧭 Открыть интерактивный гид',()=>{dialog.close();openRichiInteractiveGuide(item);},'small')
+        make('span','','💡 У онбординга есть отдельный интерактивный мини-сайт (/onboarding) с инфографикой, примерами и живым трекером шагов сценария:'),
+        tipActions
       );
       body.append(guideTip);
     }
@@ -2203,7 +2211,12 @@
     const isHeroOnboarding=Boolean(item.builtin&&item.id==='onboarding');
     footer.append(toolButton(isHeroOnboarding?'▶ Пройти с агентом':'▶ Запустить',()=>openScenarioRunModal(item),'small scn-btn-primary'));
     if(isHeroOnboarding){
-      footer.append(toolButton('🧭 Интерактивный гид',()=>openRichiInteractiveGuide(item),'small'));
+      const landLink=make('a','small','🌐 Мини-сайт / инфографика ↗');
+      landLink.href='/onboarding';landLink.target='_blank';landLink.rel='noopener';
+      landLink.style.textDecoration='none';landLink.style.display='inline-flex';landLink.style.alignItems='center';
+      landLink.style.padding='5px 10px';landLink.style.borderRadius='8px';landLink.style.border='1px solid var(--line)';
+      landLink.style.background='var(--panel-soft)';landLink.style.color='var(--ink)';landLink.style.fontWeight='600';
+      footer.append(landLink);
     }else{
       footer.append(toolButton(item.builtin?'Настроить копию':'Конструктор',openEdit,'small'));
     }
@@ -2211,6 +2224,7 @@
     const moreSum=make('summary','scn-card-more-btn','⋯');moreSum.title='Дополнительные действия';moreSum.setAttribute('aria-label','Дополнительные действия');
     const moreMenu=make('div','scn-card-more-menu');
     if(isHeroOnboarding){
+      moreMenu.append(toolButton('🧭 Быстрый гид-песочница',()=>{more.open=false;openRichiInteractiveGuide(item);},'small'));
       moreMenu.append(toolButton('Настроить копию в конструкторе',()=>{more.open=false;openEdit();},'small'));
     }
     if(typeof openBlockExportDialog==='function'){

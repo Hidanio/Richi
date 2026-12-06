@@ -399,6 +399,17 @@ class ScenarioCategoriesMapHTTPAndUITests(unittest.TestCase):
         st_ro, _ = self.fetch("POST", "/api/scenarios", {"action": "save_category", "id": "sec-ops", "title": "SecOps"})
         self.assertEqual(st_ro, 403)
 
+        # Dedicated `/onboarding` mini-site serves with strict CSP (`script-src 'self'`) and supports `?run=...`
+        with closing(http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)) as client:
+            client.request("GET", "/onboarding?run=run-onboarding-1", headers={"Host": f"127.0.0.1:{self.port}"})
+            ob_resp = client.getresponse()
+            ob_html = ob_resp.read().decode("utf-8")
+            self.assertEqual(ob_resp.status, 200)
+            self.assertEqual(ob_resp.getheader("Content-Type"), "text/html; charset=utf-8")
+            self.assertIn("script-src 'self';", ob_resp.getheader("Content-Security-Policy") or "")
+            self.assertIn('/assets/onboarding.css', ob_html)
+            self.assertIn('/assets/onboarding.js', ob_html)
+
         st_add, added = self.fetch(
             "POST", "/api/scenarios",
             {"action": "save_category", "id": "sec-ops", "title": "SecOps", "description": "Security audits", "mode": "add"},
@@ -650,8 +661,10 @@ assert.equal(vm.runInContext(`prettyStepLabel({title: 'Bug sweep ({{matrix.pass_
 const heroCard = allNodes.find(n => n.tagName === 'ARTICLE' && String(n.className).includes('is-hero'));
 assert.ok(heroCard, 'Hero Richi onboarding card must render first');
 assert.ok(walk(heroCard).some(n => String(n.textContent).includes('Онбординг: интерактивное знакомство с возможностями Richi')));
-const guideBtn = walk(heroCard).find(n => n.tagName === 'BUTTON' && String(n.textContent).includes('Интерактивный гид'));
-assert.ok(guideBtn, 'Hero onboarding card must expose interactive visual guide button');
+const landLink = walk(heroCard).find(n => n.tagName === 'A' && n.href === '/onboarding');
+assert.ok(landLink, 'Hero onboarding card must link directly to /onboarding mini-site');
+const guideBtn = walk(heroCard).find(n => n.tagName === 'BUTTON' && String(n.textContent).includes('Быстрый гид-песочница'));
+assert.ok(guideBtn, 'Hero onboarding card menu must expose quick interactive sandbox guide');
 guideBtn.events.click();
 const dlgNodes = walk(elements.get('rule-dialog'));
 assert.ok(dlgNodes.some(n => String(n.textContent).includes('Один проверенный мозг для всех ваших ИИ-агентов')));
