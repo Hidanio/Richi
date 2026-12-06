@@ -1973,6 +1973,14 @@ class StoragePanelLogicTests(unittest.TestCase):
             assert.equal(taskRoute.get('task'), 'regression');
             assert.equal(taskRoute.get('project'), project || null);
           }
+          const betaArt = storageLinksForNode('project:alpha', {id:'entity:artifact:beta_spec', kind:'artifact', project_ids:['beta']});
+          assert.equal(new URLSearchParams(betaArt['Открыть в Хранилище'].split('?')[1]).get('project'), 'beta');
+          const betaTask = storageLinksForNode('project:alpha', {id:'entry:task:beta', kind:'task', project_ids:['beta']});
+          assert.equal(new URLSearchParams(betaTask['Артефакты задачи'].split('?')[1]).get('project'), 'beta');
+          const sharedFocused = storageLinksForNode('project:alpha', {id:'entry:task:shared', kind:'task', project_ids:['alpha', 'beta']});
+          assert.equal(new URLSearchParams(sharedFocused['Артефакты задачи'].split('?')[1]).get('project'), 'alpha');
+          const sharedUnfocused = storageLinksForNode(null, {id:'entry:task:shared', kind:'task', project_ids:['alpha', 'beta']});
+          assert.equal(new URLSearchParams(sharedUnfocused['Артефакты задачи'].split('?')[1]).get('project'), null);
         })().catch((err) => { console.error(err); process.exit(1); });
         """
         for delayed in (False, True):

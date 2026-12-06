@@ -12,7 +12,10 @@ import time
 import unittest
 from urllib.request import ProxyHandler, build_opener
 
-from cli_environment import cli_environment
+try:
+    from cli_environment import cli_environment
+except ModuleNotFoundError:
+    from tests.cli_environment import cli_environment
 from richi import serve
 
 

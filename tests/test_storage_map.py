@@ -1194,6 +1194,107 @@ class StorageMapHTTPTests(unittest.TestCase):
         self.assertEqual((c_miss, ov_miss["store_status"]), (200, "restore_required"))
         self.assertIn("artifact restore", ov_miss["recovery_command"])
 
+    def test_download_preflight_above_8mib_integrity_and_catalog_lock_key_rotation(self):
+        big_file = self.root / "big-dump.bin"
+        big_file.write_bytes(b"A" * (9 * 1024 * 1024))
+        big_ver = self._cli(
+            self.alpha.settings,
+            "artifact",
+            "put",
+            big_file,
+            "--id",
+            "big-dump",
+            "--base",
+            "0",
+            "--type",
+            "dataset",
+            "--title",
+            "Крупный дамп",
+            "--project",
+            "search",
+            "--request-id",
+            "req-big-dump-1",
+        )
+        big_uri = big_ver["version_uri"]
+        c_ok, ok_chk = self.request("GET", f"/api/artifacts/download?uri={big_uri}&project=search&check=1")
+        self.assertEqual((c_ok, ok_chk["status"], ok_chk["size_bytes"]), (200, "ok", 9 * 1024 * 1024))
+
+        _, shown = self.request("GET", f"/api/artifacts/show?uri={big_uri}&project=search")
+        sha = shown["files"][0]["sha256"]
+        alpha_rec = artifact_workspace.registration(self.alpha.settings)
+        blob_file = artifact_objects.blob_path(artifact_workspace.store_root(alpha_rec), sha)
+        shard_dir = blob_file.parent
+        backup_blob = self.root / "saved-big.blob"
+        shutil.copy2(blob_file, backup_blob)
+        try:
+            # 1. Oversized corrupt blob (> recorded size_bytes) above 8 MiB must fail check=1 with 409 integrity_error.
+            blob_file.write_bytes(b"X" * (9 * 1024 * 1024 + 5))
+            c_over, err_over = self.request("GET", f"/api/artifacts/download?uri={big_uri}&project=search&check=1")
+            self.assertEqual((c_over, err_over["code"]), (409, "integrity_error"))
+
+            # 1b. Non-bzip2 corrupt stream smaller than recorded size_bytes above 8 MiB also fails check=1 with 409 integrity_error.
+            blob_file.write_bytes(b"not-bzip2-header")
+            c_hdr, err_hdr = self.request("GET", f"/api/artifacts/download?uri={big_uri}&project=search&check=1")
+            self.assertEqual((c_hdr, err_hdr["code"]), (409, "integrity_error"))
+
+            # 2. Zero-byte truncated blob for non-empty object must fail check=1 with 409 integrity_error.
+            blob_file.write_bytes(b"")
+            c_zero, err_zero = self.request("GET", f"/api/artifacts/download?uri={big_uri}&project=search&check=1")
+            self.assertEqual((c_zero, err_zero["code"]), (409, "integrity_error"))
+
+            # 3. Symlinked shard directory must fail check=1 with 409 integrity_error (never 200 ok or 503 io_error path leak).
+            shutil.copy2(backup_blob, blob_file)
+            moved_shard = self.root / "moved-shard"
+            shard_dir.rename(moved_shard)
+            try:
+                shard_dir.symlink_to(moved_shard)
+                c_sym, err_sym = self.request("GET", f"/api/artifacts/download?uri={big_uri}&project=search&check=1")
+                self.assertEqual((c_sym, err_sym["code"]), (409, "integrity_error"))
+                self.assertNotIn(str(self.root), err_sym["error"])
+            finally:
+                if shard_dir.is_symlink():
+                    shard_dir.unlink()
+                if moved_shard.exists():
+                    moved_shard.rename(shard_dir)
+        finally:
+            if backup_blob.exists():
+                shutil.copy2(backup_blob, blob_file)
+
+        # 4. Rotating the map edit secret while a POST waits on catalog_write_lock must reject the queued write with 403 not_editing.
+        _, bench_show = self.request("GET", f"/api/artifacts/show?uri={self.alpha.bench_v1}&project=search")
+        updated_at = bench_show["card"]["updated_at"]
+        locks = self.handler.storage_locks
+        self.assertTrue(locks.catalog_write_lock.acquire(blocking=False))
+        queued_result = []
+        started = threading.Event()
+
+        def delayed_tag_post():
+            started.set()
+            queued_result.append(
+                self.request(
+                    "POST",
+                    "/api/artifacts/tag",
+                    {"id": "bench", "project": "search", "add": ["revoked-key-tag"], "expected_updated_at": updated_at},
+                    key=self.secret,
+                )
+            )
+
+        worker = threading.Thread(target=delayed_tag_post)
+        try:
+            worker.start()
+            self.assertTrue(started.wait(timeout=5))
+            # Give worker a moment to pass initial require_edit_key() and block on catalog_write_lock.acquire(timeout=10).
+            threading.Event().wait(0.08)
+            new_secret = map_access.redeem(self.alpha.database, map_access.issue_ticket(self.alpha.database))
+            self.assertNotEqual(new_secret, self.secret)
+        finally:
+            locks.catalog_write_lock.release()
+        worker.join(timeout=5)
+        self.assertEqual(len(queued_result), 1)
+        self.assertEqual((queued_result[0][0], queued_result[0][1]["code"]), (403, "not_editing"))
+        _, bench_after = self.request("GET", f"/api/artifacts/show?uri={self.alpha.bench_v1}&project=search")
+        self.assertNotIn("revoked-key-tag", bench_after["card"]["tags"])
+
 
 if __name__ == "__main__":
     unittest.main()

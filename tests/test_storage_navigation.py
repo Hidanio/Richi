@@ -1699,3 +1699,111 @@ class StorageNavigationTests(unittest.TestCase):
           assert.equal(new URLSearchParams(location.hash.split('?')[1]).get('uri'), v2);
           assert.match(findNode(mount, n => n.className === 'st-code-lines').textContent, /"p95": 7\.9/);
         """)
+
+    def test_modal_dismissal_graph_paging_after_return_quick_compare_and_frozen_draft(self):
+        self.run_storage_panel_script(r"""
+          const baseFetch = globalThis.fetch;
+          const graphReads = [];
+          let failDiff = false;
+          let releaseMembership = null;
+          globalThis.fetch = async (url, init) => {
+            const { pathname, searchParams: q } = new URL(url, 'http://localhost');
+            if (pathname === '/api/storage/tree') {
+              const res = await baseFetch(url, init);
+              const data = await res.json();
+              data.links_truncated = { outgoing: true, incoming: false };
+              return { ok: true, status: 200, json: async () => data };
+            }
+            if (pathname === '/api/artifacts/show' && q.get('section') === 'outgoing' && !q.get('uri').endsWith('.json') && !q.get('uri').endsWith('.html')) {
+              graphReads.push(q.get('uri'));
+              return { ok: true, status: 200, json: async () => ({ outgoing: [{ src_path: 'report.html', target_uri: v1 + '/metrics.json', artifact_id: 'bench', card_title: 'Замеры', version: 1, path: 'metrics.json' }] }) };
+            }
+            if (pathname === '/api/storage/task-membership' && releaseMembership) {
+              await new Promise((r) => { releaseMembership = r; });
+              return { ok: true, status: 200, json: async () => ({ member: false }) };
+            }
+            if (pathname === '/api/artifacts/diff') {
+              if (failDiff) return { ok: false, status: 503, json: async () => ({ error: 'Diff service busy' }) };
+              if (q.get('before') === 'ra:111') {
+                return {
+                  ok: true, status: 200,
+                  json: async () => ({
+                    status: 'ok', artifact_id: 'report', card_title: 'Отчёт индексов',
+                    before_uri: 'richi://artifact/store1/report/versions/r1', before_version: 1,
+                    after_uri: 'richi://artifact/store1/report/versions/r2', after_version: 2,
+                    files: [], uses: [],
+                  }),
+                };
+              }
+            }
+            return baseFetch(url, init);
+          };
+
+          // 1. Navigating away or calling deactivate() closes :modal #st-reason-dialog cleanly
+          await RichiStorage.activate('#storage?project=search&uri=' + encodeURIComponent(v2) + '&detail=tasks');
+          await findNode(mount, (n) => n.tag === 'button' && n.textContent.includes('Восстановить (reinstate)')).dispatchAsync('click', {});
+          const dlg = document.getElementById('st-reason-dialog');
+          assert.ok(dlg && dlg.open, 'Modal reason dialog opens');
+          location.hash = '#storage?tab=admin';
+          await RichiStorage.activate(location.hash);
+          assert.equal(dlg.open, false, 'Route change to admin closes reason modal');
+          assert.equal(document.getElementById('st-reason-dialog'), null);
+
+          await RichiStorage.activate('#storage?project=search&uri=' + encodeURIComponent(v2) + '&detail=tasks');
+          await findNode(mount, (n) => n.tag === 'button' && n.textContent.includes('Восстановить (reinstate)')).dispatchAsync('click', {});
+          const dlg2 = document.getElementById('st-reason-dialog');
+          assert.equal(dlg2.open, true);
+          mount.hidden = true;
+          RichiStorage.deactivate();
+          assert.equal(dlg2.open, false, 'Leaving Storage tab via deactivate() closes reason modal');
+          mount.hidden = false;
+
+          // 2. Returning #storage -> #storage?tab=admin -> #storage keeps graphController functional for loadGraphPage
+          location.hash = '#storage?project=search';
+          await RichiStorage.activate(location.hash);
+          location.hash = '#storage?tab=admin&project=search';
+          await RichiStorage.activate(location.hash);
+          location.hash = '#storage?project=search';
+          await RichiStorage.activate(location.hash);
+          graphReads.length = 0;
+          await findNode(mount, (n) => n.tag === 'button' && n.textContent.includes('Развилки и связи')).dispatchAsync('click', {});
+          assert.deepEqual(graphReads, [v2], 'Graph outgoing section loads cleanly after returning to #storage');
+
+          // 3. Quick-launch Compare button updates diffArtifactId immediately (even on 503) and cancels slow project switch
+          location.hash = '#storage?tab=diff&project=search&before=ra%3A111&after=ra%3A222';
+          await RichiStorage.activate(location.hash);
+          location.hash = '#storage?project=search&task=task%3Aregression&uri=' + encodeURIComponent(v2);
+          await RichiStorage.activate(location.hash);
+          releaseMembership = true;
+          const pendingProjChange = document.getElementById('st-project-select').dispatchAsync('change', { target: { value: 'other' } });
+          await new Promise(setImmediate);
+          failDiff = true;
+          await findNode(mount, (n) => n.tag === 'button' && n.textContent === 'Сравнить').dispatchAsync('click', {});
+          const finishMem = releaseMembership;
+          releaseMembership = null;
+          if (typeof finishMem === 'function') finishMem();
+          await pendingProjChange;
+          assert.match(location.hash, /^#storage\?tab=diff/, 'Late task-membership response must not overwrite quick-launch diff');
+          const diffBeforeSel = document.getElementById('st-diff-before');
+          assert.equal(diffBeforeSel.tag, 'select');
+          assert.ok(diffBeforeSel.childNodes.every((o) => !o.textContent.includes('Отчёт индексов')));
+          failDiff = false;
+
+          // 4. Selecting "Все проекты workspace" from scope=general switches scope to 'all' instead of bouncing back to projects[0]
+          location.hash = '#storage?project=other&scope=general';
+          await RichiStorage.activate(location.hash);
+          await document.getElementById('st-project-select').dispatchAsync('change', { target: { value: '' } });
+          assert.equal(document.getElementById('st-project-select').value, '');
+          assert.equal(location.hash, '#storage');
+
+          // 5. notifyStoreChanged() preserves focusable readOnly input when an unsaved tag draft is present
+          location.hash = '#storage?project=search&uri=' + encodeURIComponent(v2) + '&detail=tasks';
+          await RichiStorage.activate(location.hash);
+          const tagInput = findNode(mount, (n) => n.tag === 'input' && n.attrs.placeholder?.includes('Новый тег'));
+          await tagInput.dispatchAsync('input', { target: { value: 'important-draft' } });
+          assert.equal(RichiStorage.hasUnsavedDraft(), true);
+          RichiStorage.notifyStoreChanged();
+          const frozenTagInput = findNode(mount, (n) => n.tag === 'input' && n.value === 'important-draft');
+          assert.equal(Boolean(frozenTagInput.readOnly), true);
+          assert.equal(Boolean(frozenTagInput.disabled), false);
+        """)

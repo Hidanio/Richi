@@ -870,7 +870,7 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
                 data = (BASE / path).read_bytes()
             except OSError:
                 return self.send_data(503, {"error": unavailable})
-            return self.send_data(200, data, content_type, allow_inline_script=allow_inline_script)
+            return self.send_data(200, data, content_type, **({"allow_inline_script": True} if allow_inline_script else {}))
 
         def allowed_origin(self):
             port = self.server.server_address[1]

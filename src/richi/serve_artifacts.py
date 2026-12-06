@@ -8,7 +8,6 @@ import re
 import shlex
 import socket
 import sqlite3
-import stat
 import tempfile
 import threading
 from types import SimpleNamespace
@@ -287,14 +286,15 @@ def _enrich_task_rows(conn, rows):
     task_ids = list({row["task_id"] for row in rows if isinstance(row.get("task_id"), str)})
     if not task_ids:
         return
-    marks = ",".join("?" for _ in task_ids)
-    titles = {
-        r["id"]: r["title"]
+    titles = {}
+    for start in range(0, len(task_ids), 400):
+        chunk = task_ids[start:start + 400]
+        marks = ",".join("?" for _ in chunk)
         for r in conn.execute(
             f"SELECT id, title FROM entries WHERE id IN ({marks}) AND knowledge_state <> 'superseded'",
-            tuple(task_ids),
-        )
-    }
+            tuple(chunk),
+        ):
+            titles[r["id"]] = r["title"]
     for row in rows:
         tid = row.get("task_id")
         if tid in titles:
@@ -331,16 +331,18 @@ def _enrich_file_links(conn, rows, store_uuid, key_name):
 
     if not parsed_targets:
         return
-    marks = ",".join("?" for _ in version_ids)
-    info_map = {
-        (r["entity_id"], r["version_uid"]): (r["title"], r["version"])
+    version_id_list = list(version_ids)
+    info_map = {}
+    for start in range(0, len(version_id_list), 400):
+        chunk = version_id_list[start:start + 400]
+        marks = ",".join("?" for _ in chunk)
         for r in conn.execute(
             f"""SELECT e.id AS entity_id, v.version_uid, e.title, v.version
                 FROM entities e JOIN artifact_versions v ON v.entity_id = e.id
                 WHERE v.version_uid IN ({marks})""",
-            tuple(version_ids),
-        )
-    }
+            tuple(chunk),
+        ):
+            info_map[(r["entity_id"], r["version_uid"])] = (r["title"], r["version"])
     for row, entity_id, version_uid, path in parsed_targets:
         info = info_map.get((entity_id, version_uid))
         if info is not None:
@@ -964,15 +966,20 @@ def _serve_download(handler, settings, uri, project, check_only, store_args, loc
     if check_only:
         verify_bytes = total_bytes <= 8 * 1024 * 1024
         for row in files:
-            target = artifact_objects.blob_path(catalog.root, row["sha256"])
-            try:
-                st_info = target.lstat()
-            except FileNotFoundError as exc:
-                raise ArtifactError("integrity_error", "Missing object: " + row["sha256"]) from exc
-            if not stat.S_ISREG(st_info.st_mode):
-                raise ArtifactError("integrity_error", "Non-regular object path: " + row["sha256"])
-            if verify_bytes:
-                artifact_objects.verified(target, row["sha256"], row["size_bytes"])
+            sha = row["sha256"]
+            expected = row["size_bytes"]
+            target = artifact_objects.blob_path(catalog.root, sha)
+            with artifact_objects.object_integrity(sha):
+                if verify_bytes:
+                    artifact_objects.verified(target, sha, expected)
+                else:
+                    with artifact_objects.regular(target) as stream:
+                        stored = os.fstat(stream.fileno()).st_size
+                        header = stream.read(4) if 0 < stored < expected else b""
+                    if stored != 0 if expected == 0 else not (0 < stored <= expected):
+                        raise ArtifactError("integrity_error", "Object has an unexpected stored length: " + sha)
+                    if 0 < stored < expected and (len(header) < 4 or header[:3] != b"BZh" or not b"1" <= header[3:4] <= b"9"):
+                        raise ArtifactError("integrity_error", "Invalid compressed object stream: " + sha)
         handler.send_data(
             200,
             {"status": "ok", "filename": filename, "size_bytes": total_bytes, "file_count": len(files)},

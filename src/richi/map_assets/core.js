@@ -33,9 +33,18 @@
       state.mode==='tools'?state.toolFilter:state.focus;
     return projectRef?.startsWith('project:')?projectRef.slice(8):'';
   }
-  function storageLink(label,fields,classes='small'){
-    const query=new URLSearchParams(fields),project=storageProject();
-    if(project)query.set('project',project);
+  function nodeProjectScope(node,current){
+    const edges=list(state.adjacency.get(node?.id)).filter(e=>(e.origin==='entry_project'||e.origin==='artifact_project')&&e.from_ref===node.id).map(e=>e.to_ref.slice(8));
+    if(!Array.isArray(node?.project_ids)&&!edges.length)return current;
+    const ids=Array.isArray(node?.project_ids)?node.project_ids:edges;
+    return current&&ids.includes(current)?current:(ids.length===1?ids[0]:'');
+  }
+  function storageLink(label,fields,classes='small',owner=null){
+    const query=new URLSearchParams(fields);
+    if(!query.has('project')){
+      const current=storageProject(),scope=owner?nodeProjectScope(owner,current):current;
+      if(scope)query.set('project',scope);
+    }
     const link=make('a',classes,label);link.href='#storage?'+query;return link;
   }
   function addSources(parent,sources,owner=null){
@@ -303,7 +312,7 @@
   }
   function renderNodeDetail(node){
     openSidebar();$('detail-label').textContent=kindFor(node)==='concept'?'Определение понятия':'Карточка узла';const d=$('detail');d.replaceChildren();const badges=make('div','badges');addBadge(badges,kindLabel(kindFor(node),true));if(node.knowledge_state)addBadge(badges,stateNames[node.knowledge_state] || node.knowledge_state,node.knowledge_state);if(node.work_state)addBadge(badges,workNames[node.work_state] || node.work_state);d.append(badges,make('h2','',titleFor(node)));
-    const actions=make('div','detail-actions');const focus=make('button','small primary',state.mode==='encyclopedia'?'Открыть на карте':state.focus===node.id?'Фокус на этом узле':'Показать связи узла');focus.type='button';focus.disabled=state.mode==='map'&&state.focus===node.id;focus.addEventListener('click',()=>focusNode(node.id));actions.append(focus);if(kindFor(node)==='tool')actions.append(toolButton('Открыть инструмент',()=>{const id=node.id.replace(/^entity:/,'');state.toolId=id;state.toolProject='';setMode('tools',false);openTool(id);},'small'));if(kindFor(node)==='artifact')actions.append(storageLink('Открыть в Хранилище',{id:node.id.replace(/^entity:artifact:/,'')}));d.append(actions);
+    const actions=make('div','detail-actions');const focus=make('button','small primary',state.mode==='encyclopedia'?'Открыть на карте':state.focus===node.id?'Фокус на этом узле':'Показать связи узла');focus.type='button';focus.disabled=state.mode==='map'&&state.focus===node.id;focus.addEventListener('click',()=>focusNode(node.id));actions.append(focus);if(kindFor(node)==='tool')actions.append(toolButton('Открыть инструмент',()=>{const id=node.id.replace(/^entity:/,'');state.toolId=id;state.toolProject='';setMode('tools',false);openTool(id);},'small'));if(kindFor(node)==='artifact')actions.append(storageLink('Открыть в Хранилище',{id:node.id.replace(/^entity:artifact:/,'')},'small',node));d.append(actions);
     if(groupFor(node)==='project'){
       $('detail-label').textContent='Карточка проекта';
       const home=projectLink(node.id,'overview','Открыть страницу проекта');home.classList.add('prominent');
@@ -317,8 +326,7 @@
       if(kindFor(node)==='task'){
         const detail=make('a','project-action','Карточка задачи и мысли'),q=new URLSearchParams({view:'tasks',ref:node.id});
         if(params.has('project'))q.set('project',params.get('project'));detail.href='/tracker?'+q;actions.append(detail);
-        const sq=new URLSearchParams({task:node.id.slice(6)});if(params.has('project'))sq.set('project',params.get('project'));
-        actions.append(storageLink('Артефакты задачи',sq));
+        actions.append(storageLink('Артефакты задачи',{task:node.id.slice(6)},'small',node));
       }
       const capture=make('a','small','To-do из этой записи');capture.href='/tracker?'+params;actions.append(capture);
     }
@@ -654,6 +662,7 @@
     if(queryKey[state.mode])state[queryKey[state.mode]]=$('search').value;
     state.mode=mode;const encyclopedia=mode==='encyclopedia',tools=mode==='tools',scenariosMode=mode==='scenarios',rules=mode==='rules',agents=mode==='agents',storage=mode==='storage',settings=mode==='settings';hideSearch();
     $('canvas').hidden=mode!=='map';$('encyclopedia').hidden=!encyclopedia;$('tool-catalog').hidden=!tools;$('scenarios-panel').hidden=!scenariosMode;$('rules-panel').hidden=!rules;$('agents-panel').hidden=!agents;$('storage-panel').hidden=!storage;$('settings-panel').hidden=!settings;$('kind-filters').hidden=mode!=='map';document.querySelector('.switches').hidden=scenariosMode||rules||agents||storage;document.querySelector('.project-field').hidden=agents||storage;document.querySelector('.toolbar').hidden=scenariosMode&&typeof scenariosState!=='undefined'&&Boolean(scenariosState.editing);document.querySelector('.workspace').classList.toggle('settings-mode',settings);document.querySelector('.workspace').classList.toggle('storage-mode',storage);document.body.classList.toggle('storage-mode',storage);$('main').classList.toggle('tools-mode',tools||scenariosMode||rules||agents||settings);$('main').classList.toggle('storage-mode',storage);$('main').classList.remove('tools-reading');
+    if(!storage)globalThis.RichiStorage?.deactivate?.();
     for(const name of viewModes){const tab=$(name+'-tab');tab.setAttribute('aria-selected',String(name===mode));tab.tabIndex=name===mode?0:-1;}
     if(!settings)$(mode+'-tab')?.scrollIntoView?.({block:'nearest',inline:'nearest'});
     $('search-label').textContent=agents?'Найти агента':scenariosMode?'Найти сценарий, запуск или событие':rules?'Найти правило':tools?'Найти инструмент':encyclopedia?'Найти понятие':'Найти в памяти';$('project-label').textContent=scenariosMode||rules?'Область':tools?'Применялся в проекте':encyclopedia?'Область применения':'Вокруг проекта';

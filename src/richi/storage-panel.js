@@ -755,6 +755,7 @@
   let listController = null;
   let suggestController = null;
   let detailController = null;
+  let graphController = null;
   let fileController = null;
   let tasksController = null;
   let diffController = null;
@@ -881,6 +882,8 @@
     if (state.reasonModal && !mountRoot.hidden) {
       const dialog = document.getElementById('st-reason-dialog');
       if (dialog && !dialog.open) dialog.showModal();
+    } else if (mountRoot.hidden) {
+      document.getElementById('st-reason-dialog')?.close();
     }
     if (openingReader) document.getElementById('st-explorer-back')?.focus();
 
@@ -1070,12 +1073,20 @@
     }
   }
 
+  function dismissReasonDialog() {
+    const dlg = document.getElementById('st-reason-dialog');
+    if (dlg?.open) dlg.close();
+    if (!state.storeFrozen) state.reasonModal = null;
+  }
+
   function clearSelection() {
+    dismissReasonDialog();
     detailController?.abort();
+    graphController?.abort();
     fileController?.abort();
     tasksController?.abort();
     linkTaskController?.abort();
-    detailController = fileController = tasksController = linkTaskController = null;
+    detailController = graphController = fileController = tasksController = linkTaskController = null;
     Object.assign(state, {
       graphPages: new Map(), showData: null, selectedVersionUri: '', selectedFilePath: '', latestVersionUri: '',
       versionsList: [], fileContent: null, fileError: '', fileLoading: false, fileFindQuery: '',
@@ -1351,7 +1362,11 @@
     failedOpen = null;
     const navigation = activationSeq;
     if (detailController) detailController.abort();
-    if (fileController) fileController.abort();
+    if (fileController) {
+      fileController.abort();
+      fileController = null;
+      state.fileLoading = false;
+    }
     if (tasksController) tasksController.abort();
     const ctrl = new AbortController();
     detailController = ctrl;
@@ -1391,6 +1406,8 @@
       state.expandedTreeNodes.add(`card:${initial.artifact_id}`);
       state.expandedTreeNodes.add(`ver:${versionUri}`);
 
+      graphController?.abort();
+      graphController = new AbortController();
       state.graphPages = new Map();
       state.versionsList = versions;
       state.latestVersionUri = versions.length ? versions[versions.length - 1].version_uri : '';
@@ -2427,10 +2444,12 @@
               tabindex: state.mainTab === id ? '0' : '-1',
               'aria-selected': String(state.mainTab === id),
               onClick: async () => {
+                if (id !== 'catalog' && state.reasonModal && !state.storeFrozen) dismissReasonDialog();
                 state.mainTab = id;
                 ++activationSeq;
                 if (id === 'diff' && state.diffDraftProject !== null && state.diffDraftProject !== state.project) {
-                  setDiffPair('', '', true);
+                  setDiffPair('', '', state.diffCustomInput);
+                  state.diffArtifactId = '';
                 }
                 if (id === 'diff' && state.diffDraftProject === null) {
                   const curUris = new Set(state.versionsList.map((v) => v.version_uri));
@@ -2638,7 +2657,7 @@
               clearTimeout(taskSearchTimer);
               taskSearchController?.abort();
               taskSearchController = null;
-              if (!keepTask) {
+              if (!keepTask || (!project && state.scope === 'general')) {
                 state.scope = 'all';
                 state.task = '';
                 state.role = '';
@@ -4034,9 +4053,22 @@
     return Array.isArray(version?.[section]) && (section === 'tasks' || state.treeLinksTruncated[section] === false);
   }
 
+  function launchCardDiff(artifactId, beforeUri, afterUri) {
+    if (state.reasonModal && !state.storeFrozen) dismissReasonDialog();
+    ++activationSeq;
+    state.mainTab = 'diff';
+    state.diffArtifactId = artifactId || '';
+    setDiffPair(beforeUri, afterUri, false);
+    runDiffComparison();
+    syncUrlHash(true);
+  }
+
   async function loadGraphPage(uri, section) {
-    if (!detailController) return;
-    const { signal } = detailController;
+    if (!state.showData) return;
+    if (!graphController || graphController.signal.aborted) {
+      graphController = new AbortController();
+    }
+    const { signal } = graphController;
     const key = section + ':' + uri;
     let page = state.graphPages.get(key);
     if (!page) {
@@ -4111,14 +4143,12 @@
               {
                 type: 'button',
                 className: 'small primary',
-                onClick: () => {
-                  state.diffCustomInput = false;
-                  state.diffBeforeUri = versions[versions.length - 2].version_uri;
-                  state.diffAfterUri = versions[versions.length - 1].version_uri;
-                  state.mainTab = 'diff';
-                  runDiffComparison();
-                  syncUrlHash(true);
-                },
+                onClick: () =>
+                  launchCardDiff(
+                    d.artifact_id,
+                    versions[versions.length - 2].version_uri,
+                    versions[versions.length - 1].version_uri
+                  ),
               },
               `Сравнить v${versions[versions.length - 2].version} ↔ v${versions[versions.length - 1].version}`
             )
@@ -4168,12 +4198,7 @@
                       className: 'small',
                       onClick: () => {
                         const [first, second] = ver.version < d.version ? [ver.version_uri, d.version_uri] : [d.version_uri, ver.version_uri];
-                        state.diffCustomInput = false;
-                        state.diffBeforeUri = first;
-                        state.diffAfterUri = second;
-                        state.mainTab = 'diff';
-                        runDiffComparison();
-                        syncUrlHash(true);
+                        launchCardDiff(d.artifact_id, first, second);
                       },
                     },
                     `Сравнить с v${d.version}`
@@ -4299,7 +4324,8 @@
             className: 'st-input',
             style: { flex: '1 1 200px' },
             placeholder: writable ? 'Новый тег (например, verified)…' : 'Изменение тегов доступно в режиме редактирования на схеме v7 или новее',
-            disabled: !writable,
+            disabled: !writable && !(state.storeFrozen && state.newTagInput.trim()),
+            readOnly: state.storeFrozen && Boolean(state.newTagInput.trim()),
             value: state.newTagInput,
             onInput: (e) => {
               state.newTagInput = e.target.value;
@@ -4640,12 +4666,7 @@
                     onClick: () => {
                       const prev = state.versionsList.find((v) => v.version === d.version - 1) || state.versionsList[0];
                       const next = d.version_uri === prev.version_uri ? state.versionsList[state.versionsList.length - 1] : d;
-                      state.diffCustomInput = false;
-                      state.diffBeforeUri = prev.version_uri;
-                      state.diffAfterUri = next.version_uri;
-                      state.mainTab = 'diff';
-                      runDiffComparison();
-                      syncUrlHash(true);
+                      launchCardDiff(d.artifact_id, prev.version_uri, next.version_uri);
                     },
                   },
                   'Сравнить'
@@ -4732,14 +4753,7 @@
                 {
                   type: 'button',
                   className: 'small',
-                  onClick: () => {
-                    state.diffCustomInput = false;
-                    state.diffBeforeUri = d.version_uri;
-                    state.diffAfterUri = state.latestVersionUri;
-                    state.mainTab = 'diff';
-                    runDiffComparison();
-                    syncUrlHash(true);
-                  },
+                  onClick: () => launchCardDiff(d.artifact_id, d.version_uri, state.latestVersionUri),
                 },
                 'Сравнить с новой'
               ),
@@ -5606,6 +5620,7 @@
   });
 
   async function activateFromHash(hashString, retry = null) {
+    if (state.reasonModal && !state.storeFrozen) dismissReasonDialog();
     displayedComparison = null;
     const interaction = comparisonInteraction;
     const seq = ++activationSeq;
@@ -5896,8 +5911,21 @@
     render();
   }
 
+  function deactivatePanel() {
+    rememberOutgoingComparison();
+    const hadModal = Boolean(state.reasonModal);
+    dismissReasonDialog();
+    if (!state.storeFrozen) {
+      state.drawerOpen = false;
+      state.suggestOpen = false;
+      state.taskDropdownOpen = false;
+      if (hadModal) render();
+    }
+  }
+
   globalThis.RichiStorage = {
     activate: activateFromHash,
+    deactivate: deactivatePanel,
     refresh: refreshActive,
     hasUnsavedDraft,
     syncAuth,

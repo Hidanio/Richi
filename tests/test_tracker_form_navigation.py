@@ -4,7 +4,10 @@ import shutil
 import unittest
 
 from richi import serve
-import test_tracker_card_sync as fixture
+try:
+    import test_tracker_card_sync as fixture
+except ModuleNotFoundError:
+    from tests import test_tracker_card_sync as fixture
 
 
 @unittest.skipUnless(shutil.which("node"), "Node.js is needed for browser-script regressions")
