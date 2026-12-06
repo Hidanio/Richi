@@ -15,6 +15,127 @@ except ModuleNotFoundError:
 class StorageNavigationTests(unittest.TestCase):
     run_storage_panel_script = panel.StoragePanelLogicTests.run_storage_panel_script
 
+    def test_file_history_restores_each_visits_csv_view_and_scroll(self):
+        self.run_storage_panel_script(r"""
+          const previous = fetch, path = 'metrics.csv', file = {path, uri:v1 + '/' + path};
+          globalThis.fetch = async (url, init) => {
+            const {pathname, searchParams:q} = new URL(url, 'http://localhost');
+            if (pathname === '/api/artifacts/content' && q.get('uri') === file.uri)
+              return {ok:true, json:async()=>({binary:false, text:'id,p95\nfirst,8.4\nsecond,7.9\n'})};
+            const response = await previous(url, init);
+            if (pathname === '/api/artifacts/show' && q.get('uri') === v1 && !q.has('section')) {
+              const details = await response.json();
+              return {ok:true, json:async()=>({...details, entry_path:path, files:[file]})};
+            }
+            return response;
+          };
+          const hash = '#storage?' + new URLSearchParams({uri:v1, file:path});
+          const entries = [];
+          let index;
+          history.replaceState = (state, _title, url) => {
+            entries[index] = {state, url}; history.state = state; location.hash = url;
+          };
+          const visit = async i => {
+            index = i; history.state = entries[i].state; location.hash = entries[i].url;
+            await RichiStorage.activate(location.hash);
+          };
+          const newEntry = async url => { entries.push({url,state:null}); await visit(entries.length - 1); };
+          const button = label => findNode(mount, n => n.tag === 'button' && n.textContent === label);
+          const viewer = cls => findNode(mount, n => n.className === cls);
+          mount.querySelector = selector => viewer(selector.slice(1));
+          const table = () => viewer('st-data-table-wrap'), raw = () => viewer('st-code-scroll');
+          const scroll = async (el, left, top) => {
+            el.scrollLeft = left; el.scrollTop = top; await el.dispatchAsync('scroll', {currentTarget:el});
+          };
+          const coords = el => [el.scrollLeft || 0, el.scrollTop || 0];
+          await newEntry(hash);
+          await button('Исходник').dispatchAsync('click');
+          await scroll(raw(), 53, 121);
+          await newEntry('#storage?tab=admin');
+          await newEntry(hash);
+          assert.ok(table(), 'A second visit to the same file begins in the default view');
+          assert.deepEqual(coords(table()), [0,0]);
+          await scroll(table(), 19, 67);
+          await visit(1); await visit(0);
+          assert.ok(raw(), 'Back returns to the raw CSV viewer of the first visit');
+          assert.deepEqual(coords(raw()), [53,121]);
+          await visit(1); await visit(2);
+          assert.deepEqual(coords(table()), [19,67], 'Forward restores the second visit independently');
+          await button('Исходник').dispatchAsync('click');
+          assert.ok(raw());
+          await visit(1); await visit(2);
+          assert.ok(raw(), 'The view choice is saved even without a scroll event');
+          assert.deepEqual(coords(raw()), [0,0]);
+          await newEntry(hash);
+          assert.deepEqual(coords(table()), [0,0], 'A fresh deep link has its own reading position');
+          RichiStorage.notifyStoreChanged();
+          await visit(0);
+          assert.deepEqual(coords(table()), [0,0], 'A store replacement invalidates the first visit');
+        """)
+
+    def test_refresh_rereads_the_selected_diff_files_and_discards_late_previews(self):
+        self.run_storage_panel_script(r"""
+          const fallback = fetch, reads = [], pages = [];
+          let generation = 0, pauseNextContent = null;
+          diffRetries = 1; // Both pages of the report's source changes are available.
+          globalThis.fetch = async (url, init) => {
+            const {pathname, searchParams} = new URL(url, 'http://localhost');
+            if (pathname === '/api/artifacts/diff') pages.push(searchParams.get('after'));
+            const response = await fallback(url, init);
+            if (pathname !== '/api/artifacts/content') return response;
+            const uri = searchParams.get('uri'), text = 'read ' + generation + ': ' + uri;
+            reads.push(uri);
+            if (pauseNextContent) {
+              const pause = pauseNextContent;
+              pauseNextContent = null;
+              await pause(); // Deliver the response even if navigation aborts its request.
+            }
+            return {ok:true, json:async()=>({binary:false, text})};
+          };
+          const route = extra => '#storage?' + new URLSearchParams({
+            tab:'diff', project:'search', task:'audit', input:'manual', before:'ra:111', after:'ra:222', ...extra
+          });
+          const open = async hash => {
+            location.hash = hash;
+            await RichiStorage.activate(hash);
+          };
+          const preview = () => document.getElementById('st-diff-preview');
+          const file = 'metrics.json', source = {preview:file, source:'bench', via:'report.md'};
+          for (const [choice, versions, cursors] of [
+            [{}, [], [null]],
+            [{preview:file}, [reportV1, reportV2], [null]],
+            [source, [v1, v2], [null, 'more-uses']],
+          ]) {
+            await open(route(choice));
+            const hash = location.hash, uris = versions.map(uri => uri + '/' + file);
+            generation++;
+            reads.length = pages.length = 0;
+            await RichiStorage.refresh();
+            assert.equal(location.hash, hash, 'Refresh preserves the selected comparison address');
+            assert.deepEqual(pages, cursors);
+            assert.deepEqual(reads, uris);
+            if (!uris.length) assert.equal(preview(), null);
+            for (const uri of uris) {
+              assert.ok(findNode(preview(), n => n.tag === 'pre' && n.textContent === 'read ' + generation + ': ' + uri));
+            }
+          }
+
+          for (const destination of ['#storage?tab=admin', route({before:'ra:222', after:'ra:111'})]) {
+            await open(route(source));
+            let release;
+            pauseNextContent = () => new Promise(resolve => { release = resolve; });
+            const refreshing = RichiStorage.refresh();
+            await new Promise(setImmediate);
+            assert.equal(typeof release, 'function', 'A refreshed file request is in flight');
+            await open(destination);
+            const hash = location.hash;
+            release();
+            await refreshing;
+            assert.equal(location.hash, hash);
+            assert.equal(preview(), null);
+          }
+        """)
+
     def test_map_citation_resolves_project_before_reading_exact_file(self):
         self.run_storage_panel_script(r"""
           const original = fetch;
@@ -156,6 +277,32 @@ class StorageNavigationTests(unittest.TestCase):
                   }
                   assert.deepEqual(recordedPosts,[]);
                 """)
+
+    def test_diff_marks_only_delimited_previews_for_wrapping(self):
+        self.run_storage_panel_script(r"""
+          const paths = ['long.CSV', 'nested/rows.tsv', 'metrics.json'];
+          const previous = fetch;
+          globalThis.fetch = async (url, init) => {
+            const {pathname, searchParams} = new URL(url, 'http://localhost');
+            if (pathname === '/api/artifacts/content') {
+              const text = searchParams.get('uri').includes(reportV1) ? 'old' : 'new';
+              return {ok:true, json:async () => ({binary:false, text})};
+            }
+            const response = await previous(url, init);
+            if (pathname !== '/api/artifacts/diff') return response;
+            const data = await response.json();
+            return {...response, json:async () => ({...data, files:paths.map(path => ({path, change:'changed'}))})};
+          };
+          await RichiStorage.activate('#storage?tab=diff&before=ra%3A111&after=ra%3A222');
+          const table = findNode(mount, n => n.tag === 'table' && n.className.split(' ').includes('st-changed-files'));
+          assert.ok(table);
+          for (const path of paths) {
+            await findNode(table, n => n.tag === 'button' && n.textContent === path).dispatchAsync('click');
+            const preview = document.getElementById('st-diff-preview');
+            const split = findNode(preview, n => n.tag === 'div' && n.className?.split(' ').includes('st-diff-split'));
+            assert.equal(split.className.split(' ').includes('is-delimited'), path !== 'metrics.json', path);
+          }
+        """)
 
     def test_diff_file_text_stays_under_its_heading_in_either_response_order(self):
         self.run_storage_panel_script(r"""

@@ -1328,7 +1328,6 @@
     const current = () => ctrl === detailController && navigation === activationSeq && !mountRoot.hidden;
     const scopeProj = explicitProject !== null ? explicitProject : state.project;
     state.fileError = '';
-    state.fileViewRaw = false;
     render();
     try {
       const initial = await apiGet('/api/artifacts/show', { uri, project: scopeProj, limit: 200 }, ctrl.signal);
@@ -1484,6 +1483,7 @@
     fileController?.abort();
     const ctrl = new AbortController();
     fileController = ctrl;
+    state.fileViewRaw = Boolean(readingPosition()?.file?.raw);
     state.fileLoading = true;
     state.fileError = '';
     state.fileContent = null;
@@ -1504,7 +1504,7 @@
         state.fileLoading = false;
         render();
         const saved = readingPosition()?.file;
-        if (saved && !mountRoot.hidden && state.mainTab === 'catalog' && state.fileContent?.fileUri === fileUri &&
+        if (saved?.viewer && !mountRoot.hidden && state.mainTab === 'catalog' && state.fileContent?.fileUri === fileUri &&
             state.selectedVersionUri === versionUri && state.selectedFilePath === filePath) {
           const viewer = mountRoot.querySelector('.' + saved.viewer);
           if (viewer) {
@@ -1629,6 +1629,7 @@
 
   function renderDiffPreview(preview) {
     if (!preview) return null;
+    const delimited = ['csv', 'tsv'].includes(detectFileKind(state.diffPreviewChoice?.previewPath));
     const side = (index) => {
       const file = preview.files[index];
       const content = !file ? 'Файл отсутствует' : file.binary ? 'Бинарный файл' : file.text || 'Пустой файл';
@@ -1640,7 +1641,7 @@
       h('h3', { className: 'st-preview-title' }, preview.title),
       preview.loading ? h('p', { role: 'status' }, 'Читаем обе версии файла…')
         : preview.error ? h('div', { className: 'st-banner is-error', role: 'alert' }, preview.error)
-          : h('div', { className: 'st-diff-split', style: { '--st-diff-left': `${state.diffLeftPct}%` } },
+          : h('div', { className: 'st-diff-split' + (delimited ? ' is-delimited' : ''), style: { '--st-diff-left': `${state.diffLeftPct}%` } },
             side(0), renderDiffSash(), side(1)));
   }
 
@@ -3698,7 +3699,7 @@
     if (mountRoot.hidden || state.mainTab !== 'catalog' || !state.fileContent ||
         route?.uri !== state.selectedVersionUri || route.file !== state.selectedFilePath) return;
     readingPosition(true).file = {
-      viewer: element.className, left: element.scrollLeft, top: element.scrollTop,
+      raw: state.fileViewRaw, viewer: element?.className, left: element?.scrollLeft || 0, top: element?.scrollTop || 0,
     };
   }
 
@@ -3924,6 +3925,7 @@
                       onClick: () => {
                         state.fileViewRaw = !state.fileViewRaw;
                         render();
+                        rememberFilePosition(mountRoot.querySelector('.st-code-scroll') || mountRoot.querySelector('.st-data-table-wrap'));
                       },
                     },
                     state.fileViewRaw
@@ -4967,7 +4969,7 @@
                       { className: 'st-table-wrap' },
                       renderResizableTable({
                         tableKey: `diff-files:${state.diffBeforeUri}:${state.diffAfterUri}`,
-                        className: 'st-table',
+                        className: 'st-table st-changed-files',
                         headers: ['Путь файла', 'Статус', 'Размер'],
                         rows: diff.files.map((f) => {
                           const bSize = f.before?.size_bytes ?? f.before_size ?? null;
@@ -5658,7 +5660,9 @@
     } else if (state.selectedVersionUri && state.mainTab === 'catalog') {
       await openUriInternal(state.selectedVersionUri, { pushHistory: false, preferredFilePath: state.selectedFilePath, routeHash: hash });
     } else if (state.mainTab === 'diff') {
-      await runDiffComparison();
+      const choice = state.diffPreviewChoice;
+      await runDiffComparison(false, choice);
+      if (choice) await restoreDiffPreview(choice, seq);
     }
   }
 

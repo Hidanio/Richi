@@ -2123,6 +2123,16 @@ body.st-is-resizing iframe {
     overflow-wrap: anywhere;
   }
 
+  .st-changed-files th,
+  .st-changed-files td { padding-inline: 4px; }
+  .st-changed-files .st-diff-path { min-inline-size: 12ch; }
+  .st-changed-files .st-change { white-space: nowrap; }
+
+  .st-diff-split.is-delimited pre {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+
   .st-diff-wrap .st-prov-chip {
     display: block;
     min-height: 36px;

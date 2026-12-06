@@ -61,6 +61,13 @@ class StoragePanelLayoutTests(unittest.TestCase):
                       <tr><td>− Убран</td><td>conclusion.md</td><td><button class="st-prov-chip">Замеры поискового индекса FTS5 (fts-benchmark) (v1) · tables/quantiles.csv</button></td></tr>
                     </tbody>
                   </table></div>
+                  <table class="st-table st-changed-files">
+                    <thead><tr><th>Путь файла</th><th>Статус</th><th>Размер</th></tr></thead>
+                    <tbody><tr><td><button class="st-diff-path">metrics.json</button></td>
+                      <td><span class="st-change">Изменён</span></td><td>16 Б → 16 Б<br>0 Б · изменён SHA-256</td></tr></tbody>
+                  </table>
+                  <div class="st-diff-split is-delimited"><section class="st-diff-side"><pre></pre></section>
+                    <div class="st-sash"></div><section class="st-diff-side"><pre></pre></section></div>
                 </article></section>'></iframe>
               <script>
                 window.onload = () => {
@@ -78,7 +85,7 @@ class StoragePanelLayoutTests(unittest.TestCase):
                   grid.classList.remove('is-single-pane', 'is-mobile-detail');
                   const paneResult = [explorer, reader, panes(), readableSource].join(' / ');
                   const measurements = [];
-                  for (const width of [360, 412, 1280]) {
+                  for (const width of [360, 390, 412, 1280]) {
                     frame.style.width = width + 'px';
                     const doc = frame.contentDocument;
                     const view = doc.querySelector('.st-table-wrap');
@@ -94,7 +101,24 @@ class StoragePanelLayoutTests(unittest.TestCase):
                       return fits && label.scrollWidth <= label.clientWidth + 1 &&
                         (width !== 1280 || rects.length === 1);
                     }));
-                    measurements.push(width + ':' + readable);
+                    measurements.push('sources:' + width + ':' + readable);
+                    const path = doc.querySelector('.st-diff-path');
+                    const status = doc.querySelector('.st-change');
+                    const range = doc.createRange();
+                    path.textContent = 'metrics.json';
+                    range.selectNodeContents(path);
+                    const shortFits = range.getClientRects().length === 1;
+                    range.selectNodeContents(status);
+                    measurements.push('file-and-status:' + width + ':' + (shortFits && range.getClientRects().length === 1));
+                    path.textContent = 'архив/' + 'выборка'.repeat(14) + '.json';
+                    measurements.push('long-path:' + width + ':' + (path.scrollWidth <= path.clientWidth + 1 &&
+                      path.getBoundingClientRect().right <= doc.documentElement.clientWidth));
+                    const sides = [...doc.querySelectorAll('.st-diff-side pre')];
+                    const csvFits = sides.every(pre => {
+                      pre.textContent = 'ID-01,' + '1234567890,'.repeat(30) + '8.4';
+                      return (pre.scrollWidth <= pre.clientWidth + 1) === (width < 600);
+                    });
+                    measurements.push('csv:' + width + ':' + csvFits);
                   }
                   document.title = 'panes=' + paneResult + ';diff=' + measurements.join(',');
                 };
@@ -124,9 +148,9 @@ class StoragePanelLayoutTests(unittest.TestCase):
                                         panes, measurements = title.split(";diff=")
                                         self.assertEqual(panes, "panes=Explorer / Reader / Explorer+Reader / true")
                                         for measurement in measurements.split(","):
-                                            width, readable = measurement.split(":")
-                                            with self.subTest(viewport=width):
-                                                self.assertEqual(readable, "true", "Change, report file and source must fit together")
+                                            case, width, readable = measurement.split(":")
+                                            with self.subTest(case=case, viewport=width):
+                                                self.assertEqual(readable, "true")
                                         return
                         except OSError:
                             pass  # The profile and loopback endpoint appear during startup.

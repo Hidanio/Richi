@@ -860,7 +860,17 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
                 self.send_header(header_name, header_value)
             self.end_headers()
             if self.command != "HEAD":
-                shutil.copyfileobj(data, self.wfile, 262144) if stream else self.wfile.write(data)
+                if stream:
+                    shutil.copyfileobj(data, self.wfile, 262144)
+                else:
+                    self.wfile.write(data)
+
+        def send_asset(self, path, content_type, unavailable, *, allow_inline_script=False):
+            try:
+                data = (BASE / path).read_bytes()
+            except OSError:
+                return self.send_data(503, {"error": unavailable})
+            return self.send_data(200, data, content_type, allow_inline_script=allow_inline_script)
 
         def allowed_origin(self):
             port = self.server.server_address[1]
@@ -1084,10 +1094,7 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
                 return self.send_data(403, {"error": "Only same-origin loopback access is allowed"})
             url = urlsplit(self.path)
             if url.path in NOTIFICATION_ASSETS and not url.query:
-                try:
-                    return self.send_data(200, (BASE / url.path[1:]).read_bytes(), NOTIFICATION_ASSETS[url.path])
-                except OSError:
-                    return self.send_data(503, {"error": "Ресурс интерфейса карты недоступен"})
+                return self.send_asset(url.path[1:], NOTIFICATION_ASSETS[url.path], "Ресурс интерфейса карты недоступен")
             if url.path in serve_artifacts.GET_PATHS:
                 return serve_artifacts.handle_get(self, url, settings=settings, database=database, workspace=workspace,
                                                   store_args=store, locks=storage_locks, store_key=punisher_store_key, api=memory)
@@ -1104,25 +1111,15 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
                     self.send_header("Location", url.path + "?" + query)
                     self.send_header("Content-Length", "0")
                     return self.end_headers()
-                try:
-                    return self.send_data(200, (BASE / "map.html").read_bytes(), "text/html; charset=utf-8")
-                except OSError:
-                    return self.send_data(503, {"error": "map.html is unavailable"})
+                return self.send_asset("map.html", "text/html; charset=utf-8", "map.html is unavailable")
             if url.path in {"/tracker", "/board", "/project"}:
-                try:
-                    page = (BASE / "tracker.html").read_bytes()
-                except OSError:
-                    return self.send_data(503, {"error": "Tracker page is unavailable"})
-                return self.send_data(200, page, "text/html; charset=utf-8", allow_inline_script=True)
+                return self.send_asset("tracker.html", "text/html; charset=utf-8", "Tracker page is unavailable", allow_inline_script=True)
             if url.path.startswith("/assets/") and not url.query:
                 asset = url.path[len("/assets/"):]
                 ctype = MAP_ASSETS.get(asset)
                 if ctype is None:
                     return self.send_data(404, {"error": "Unknown map asset"})
-                try:
-                    return self.send_data(200, (BASE / "map_assets" / asset).read_bytes(), ctype)
-                except OSError:
-                    return self.send_data(503, {"error": "map asset is unavailable"})
+                return self.send_asset(Path("map_assets") / asset, ctype, "map asset is unavailable")
             if url.path == "/api/project":
                 return self.tracker_request(query=url.query, project_page=True)
             if url.path == "/api/tracker":
