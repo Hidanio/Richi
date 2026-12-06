@@ -312,7 +312,14 @@ class StorageNavigationTests(unittest.TestCase):
             }
             return fallback(url,init);
           };
-          const open = async hash => { location.hash = hash; await RichiStorage.activate(hash); };
+          const entries = new Map();
+          history.replaceState = (next, _title, hash) => {
+            location.hash = hash; history.state = next; entries.set(hash, next);
+          };
+          history.pushState = history.replaceState;
+          const open = async hash => {
+            location.hash = hash; history.state = entries.get(hash) || null; await RichiStorage.activate(hash);
+          };
           const btn = pred => findNode(mount, n=>n.tag==='button' && pred(n));
           const q = () => new URLSearchParams(location.hash.split('?')[1]);
           const assertScope = () => assert.deepEqual(['project','task','role','type','tag'].map(k=>q().get(k)),
@@ -320,7 +327,9 @@ class StorageNavigationTests(unittest.TestCase):
           const preview = () => document.getElementById('st-diff-preview');
           const source = version => btn(n=>n.className === 'st-prov-chip' && n.textContent.includes('(v'+version+')'));
           const diffPane = () => findNode(mount, n => n.className === 'st-diff-wrap');
-          mount.querySelector = selector => selector === '.st-diff-wrap' ? diffPane() : null;
+          const fileViewer = () => findNode(mount, n => n.className === 'st-code-scroll');
+          mount.querySelector = selector => selector === '.st-diff-wrap' ? diffPane()
+            : selector === '.st-code-scroll' ? fileViewer() : null;
           const originalAll = mount.querySelectorAll.bind(mount);
           mount.querySelectorAll = selector => selector === '#st-diff-preview pre'
             ? ['До','После'].map(label => findNode(preview(), n => n.tag === 'pre' && n.attrs['aria-label'].startsWith(label))).filter(Boolean)
@@ -345,6 +354,9 @@ class StorageNavigationTests(unittest.TestCase):
           const firstSource = location.hash;
           assert.equal(q().get('uri'),v1);
           assertScope();
+          fileViewer().scrollLeft = 71;
+          fileViewer().scrollTop = 13;
+          await fileViewer().dispatchAsync('scroll', {currentTarget: fileViewer()});
           reads.length = 0;
           document.scrollingElement.scrollTop = 12;
           await open(comparison);
@@ -358,11 +370,18 @@ class StorageNavigationTests(unittest.TestCase):
           assert.equal(document.getElementById('st-diff-after').value,reportV2);
           assert.match(document.getElementById('st-diff-before').textContent,/Итоги — v1/);
           assert.ok(preview().textContent.includes(oldText) && preview().textContent.includes(newText));
+          const texts = mount.querySelectorAll('#st-diff-preview pre');
+          texts[0].scrollLeft = 31;
+          texts[1].scrollLeft = 67;
+          await texts[1].dispatchAsync('scroll');
           await open(firstSource);
           assert.equal(q().get('uri'),v1);
+          assert.deepEqual([fileViewer().scrollLeft,fileViewer().scrollTop], [71,13]);
           await open(comparison);
+          assert.deepEqual(positions(), [[31,7],[67,12]]);
           await source(2).dispatchAsync('click');
           assert.equal(q().get('uri'),v2);
+          assert.equal(fileViewer().scrollLeft || 0,0,'The same file in v2 starts at the beginning');
           mount.clientWidth = 390;
           await open(location.hash);
           await document.getElementById('st-explorer-back').dispatchAsync('click');

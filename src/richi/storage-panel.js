@@ -757,6 +757,8 @@
   let diffController = null;
   let diffPreviewController = null;
   let visitedComparison = null;
+  const readingPositions = new Map();
+  let displayedComparison = null;
   let taskSearchController = null;
   let linkTaskController = null;
   let suggestTimer = null;
@@ -979,6 +981,7 @@
       after: state.diffAfterUri,
     });
     if (location.hash === targetHash) return;
+    displayedComparison = null;
     if (push) history.pushState({ richiStorage: true }, '', targetHash);
     else history.replaceState(history.state, '', targetHash);
   }
@@ -1500,6 +1503,15 @@
       if (!ctrl.signal.aborted) {
         state.fileLoading = false;
         render();
+        const saved = readingPosition()?.file;
+        if (saved && !mountRoot.hidden && state.mainTab === 'catalog' && state.fileContent?.fileUri === fileUri &&
+            state.selectedVersionUri === versionUri && state.selectedFilePath === filePath) {
+          const viewer = mountRoot.querySelector('.' + saved.viewer);
+          if (viewer) {
+            viewer.scrollLeft = saved.left;
+            viewer.scrollTop = saved.top;
+          }
+        }
       }
     }
     await links;
@@ -1622,7 +1634,7 @@
       const content = !file ? 'Файл отсутствует' : file.binary ? 'Бинарный файл' : file.text || 'Пустой файл';
       return h('section', { className: 'st-diff-side' },
         h('h4', null, preview.labels[index], file?.truncated ? ' · начало файла' : ''),
-        h('pre', { tabindex: '0', 'aria-label': preview.labels[index] }, content));
+        h('pre', { tabindex: '0', 'aria-label': preview.labels[index], onScroll: updateComparisonPosition }, content));
     };
     return h('section', { key: 'diff-file-preview', className: 'st-card', id: 'st-diff-preview', tabindex: '-1' },
       h('h3', { className: 'st-preview-title' }, preview.title),
@@ -3674,9 +3686,18 @@
       hitCount,
       vnode: h(
         'div',
-        { key: 'viewer-code', className: 'st-code-scroll' },
+        { key: 'viewer-code', className: 'st-code-scroll', onScroll: event => rememberFilePosition(event.currentTarget) },
         h('table', { className: 'st-code-lines' + (state.fileWordWrap ? ' is-wrap' : '') }, h('tbody', null, trs))
       ),
+    };
+  }
+
+  function rememberFilePosition(element) {
+    const route = parseStorageHash(location.hash);
+    if (mountRoot.hidden || state.mainTab !== 'catalog' || !state.fileContent ||
+        route?.uri !== state.selectedVersionUri || route.file !== state.selectedFilePath) return;
+    readingPosition(true).file = {
+      viewer: element.className, left: element.scrollLeft, top: element.scrollTop,
     };
   }
 
@@ -3749,7 +3770,7 @@
       );
       bodyNode = h(
         'div',
-        { key: 'viewer-table', className: 'st-data-table-wrap' },
+        { key: 'viewer-table', className: 'st-data-table-wrap', onScroll: event => rememberFilePosition(event.currentTarget) },
         renderResizableTable({
           tableKey: dataTableKey,
           className: 'st-data-table',
@@ -4758,14 +4779,39 @@
     return selectedVersionOptions();
   }
 
+  function readingPosition(create = false) {
+    const id = history.state?.richiReading;
+    const saved = readingPositions.get(id);
+    if (saved && saved.hash === location.hash && saved.store === state.expectedStoreKey) return saved;
+    if (!create) return null;
+    const key = crypto.randomUUID();
+    const position = { hash: location.hash, store: state.expectedStoreKey };
+    history.replaceState({ ...history.state, richiReading: key }, '', location.hash);
+    readingPositions.set(key, position);
+    return position;
+  }
+
+  function rememberComparisonPanes(position) {
+    const pane = mountRoot.querySelector('.st-diff-wrap');
+    if (!pane) return;
+    position.scrollTop = pane.scrollTop;
+    position.textPositions = Array.from(mountRoot.querySelectorAll('#st-diff-preview pre'), pre => ({
+      left: pre.scrollLeft, top: pre.scrollTop,
+    }));
+  }
+
+  function updateComparisonPosition() {
+    if (displayedComparison && !mountRoot.hidden && state.mainTab === 'diff' &&
+        displayedComparison === readingPosition()?.comparison) rememberComparisonPanes(displayedComparison);
+  }
+
   function openComparedSource(uri) {
+    const position = { pageScrollTop: document.scrollingElement?.scrollTop };
+    rememberComparisonPanes(position);
+    readingPosition(true).comparison = position;
+    displayedComparison = null;
     visitedComparison = { context: state.diffContext, data: state.diffData, versions: state.diffVersions,
-      choice: state.diffPreviewChoice, preview: state.diffFilePreview, hash: location.hash,
-      scrollTop: mountRoot.querySelector('.st-diff-wrap')?.scrollTop,
-      pageScrollTop: document.scrollingElement?.scrollTop,
-      textPositions: Array.from(mountRoot.querySelectorAll('#st-diff-preview pre'), pre => ({
-        left: pre.scrollLeft, top: pre.scrollTop,
-      })) };
+      choice: state.diffPreviewChoice, preview: state.diffFilePreview };
     diffController?.abort();
     diffPreviewController?.abort();
     diffController = diffPreviewController = null;
@@ -4787,7 +4833,7 @@
 
     return h(
       'div',
-      { key: 'view-diff', className: 'st-diff-wrap' },
+      { key: 'view-diff', className: 'st-diff-wrap', onScroll: updateComparisonPosition },
       h(
         'div',
         { className: 'st-diff-inner' },
@@ -5359,6 +5405,19 @@
     );
   }
 
+  // The host can activate the destination on both popstate and hashchange.
+  // Read the outgoing document before native scroll restoration runs.
+  function rememberOutgoingComparison() {
+    if (displayedComparison && !mountRoot.hidden && state.mainTab === 'diff') {
+      displayedComparison.pageScrollTop = document.scrollingElement?.scrollTop;
+      rememberComparisonPanes(displayedComparison);
+    }
+    displayedComparison = null;
+  }
+
+  globalThis.navigation?.addEventListener('navigate', rememberOutgoingComparison);
+  globalThis.addEventListener?.('popstate', rememberOutgoingComparison, true);
+
   document.addEventListener('keydown', (e) => {
     if (mountRoot.hidden || state.reasonModal || e.defaultPrevented) return;
     if (e.key === 'Escape') {
@@ -5394,6 +5453,7 @@
   });
 
   async function activateFromHash(hashString, retry = null) {
+    displayedComparison = null;
     const seq = ++activationSeq;
     const active = () => seq === activationSeq && !mountRoot.hidden;
     failedOpen = null;
@@ -5541,13 +5601,12 @@
       }
     }
     if (!active()) return;
-    let returnPosition = null;
+    const returnPosition = readingPosition()?.comparison;
     if (parsed.tab === 'diff' && parsed.before && parsed.after) {
       const choice = parsed.previewPath ? { previewPath: parsed.previewPath, sourceCard: parsed.sourceCard,
         sourcePath: parsed.sourcePath } : null;
       const saved = visitedComparison?.context === diffContextKey() ? visitedComparison : null;
       if (saved) {
-        if (saved.hash === hash) returnPosition = saved;
         state.diffContext = saved.context;
         state.diffData = saved.data;
         state.diffVersions = saved.versions;
@@ -5563,7 +5622,7 @@
       if (!active()) return;
     }
     render();
-    if (returnPosition && location.hash === returnPosition.hash && !mountRoot.hidden) {
+    if (returnPosition && location.hash === hash && !mountRoot.hidden) {
       const pane = mountRoot.querySelector('.st-diff-wrap');
       if (pane && returnPosition.scrollTop != null) pane.scrollTop = returnPosition.scrollTop;
       mountRoot.querySelectorAll('#st-diff-preview pre').forEach((pre, index) => {
@@ -5576,6 +5635,7 @@
       if (document.scrollingElement && returnPosition.pageScrollTop != null) {
         document.scrollingElement.scrollTop = returnPosition.pageScrollTop;
       }
+      displayedComparison = returnPosition;
     }
   }
 
@@ -5624,6 +5684,7 @@
   }
 
   function notifyStoreChanged() {
+    readingPositions.clear();
     visitedComparison = null;
     state.diffVersions = null;
     clearDiffResult();
