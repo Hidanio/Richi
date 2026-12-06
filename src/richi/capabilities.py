@@ -96,6 +96,7 @@ COMMANDS = (
     ('freshness archive', 'maintenance', 'write', 'Transition a non-tracker draft hypothesis to superseded while keeping history.', 'FRESHNESS.md'),
     ('freshness policy show', 'maintenance', 'read', 'Show effective workspace/project freshness defaults, rules and overrides.', 'FRESHNESS.md'),
     ('freshness policy set', 'maintenance', 'write', 'Change workspace or project freshness defaults and notification thresholds.', 'FRESHNESS.md'),
+    ('freshness policy reset', 'maintenance', 'write', 'Reset workspace or project freshness defaults back to inherited values.', 'FRESHNESS.md'),
     ('freshness policy rule-add', 'maintenance', 'write', 'Create or replace a scoped group freshness rule by path, kind or arch selector.', 'FRESHNESS.md'),
     ('freshness policy rule-remove', 'maintenance', 'write', 'Delete a stored group freshness rule with optimistic concurrency.', 'FRESHNESS.md'),
     ('freshness handoff', 'maintenance', 'read', 'Build a deterministic review prompt and JSON packet for a service chat.', 'FRESHNESS.md'),

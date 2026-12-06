@@ -1572,7 +1572,7 @@ def _recall(conn, args, api, *, bounded=True, additional_matches=None):
     selected = {item["ref"] for item in chosen}
     results = []
     asks_current = bool(CURRENT.search(query))
-    freshness_store = freshness.load_store(conn)
+    freshness_store = freshness.load_store(conn, max_updated_at=max_edge_dt)
     for item in chosen:
         record = item.get("record")
         if record is None:
@@ -1583,9 +1583,11 @@ def _recall(conn, args, api, *, bounded=True, additional_matches=None):
         reasons = list(item["reasons"])
         if item["ref"] in graph_by_ref:
             reasons.extend(reason for reason in graph_by_ref[item["ref"]]["reasons"] if reason not in reasons)
+        f_pids = freshness.freshness_project_ids(conn, item["ref"], record, max_edge_dt=max_edge_dt)
         ev = freshness.evaluate_record(
             record, item["ref"], freshness_store,
             as_of=max_edge_dt.date() if max_edge_dt is not None else None,
+            project_ids=f_pids,
         )
         rechecks = []
         if asks_current:

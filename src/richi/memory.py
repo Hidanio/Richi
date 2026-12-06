@@ -120,6 +120,14 @@ def git_helpers():
     return git_sources, git_legacy
 
 
+def resolve_project_checkout(conn, project_path, expected_id=None):
+    """Return (checked_project_id, checked_checkout_root) for --project-path."""
+    from .projects import checkout_root, ensure_project_match
+    matched = ensure_project_match(conn, project_path, expected_id=expected_id)
+    project = matched["project"]
+    return project["id"], checkout_root(matched, project_path)
+
+
 def string(value, field, nullable=False, empty=False):
     if value is None and nullable:
         return None
@@ -1286,6 +1294,11 @@ def _run_store(args, cli, settings, held_guards):
             # Manages its own transactions: embeddings are computed without holding a write lock.
             from . import semantic_index
             return semantic_index.run(conn, args, sys.modules[__name__])
+        if args.command == "freshness":
+            # Manages its own short read/write transactions so Git subprocesses never hold SQLite locks.
+            from . import freshness_ops
+            return freshness_ops.run_cli(conn, args, sys.modules[__name__], database, settings,
+                                         project_path=project_path)
         writing = getattr(args, "action", None) in {"put", "upsert"}
         items = payload(args.json) if writing else None
         # Like a payload, a rule or scenario change is read before the store is locked: it may wait for stdin.
@@ -1429,69 +1442,6 @@ def _run_store(args, cli, settings, held_guards):
                 if args.command == "punisher":
                     from . import punisher
                     return punisher.punisher(conn, args, sys.modules[__name__])
-                if args.command == "freshness":
-                    from . import freshness_ops
-                    api = sys.modules[__name__]
-                    act = args.action
-                    if act == "status":
-                        return freshness_ops.inspect_status(
-                            conn, api, database, project=args.project, check_git=args.check_git,
-                            group=args.group, limit=args.limit, offset=args.offset,
-                            max_chars=args.max_chars, as_of=args.as_of,
-                        )
-                    if act == "show":
-                        return freshness_ops.show_record(
-                            conn, args.ref, api, database, check_git=args.check_git, as_of=args.as_of,
-                        )
-                    if act == "confirm":
-                        return freshness_ops.confirm_record(
-                            conn, args.ref, api, expected_updated_at=args.expected_updated_at,
-                            verified_at=args.verified_at, reanchor_git=args.reanchor_git,
-                            source_index=args.source, repo_override=args.repo, revision=args.rev,
-                            reason=args.reason, database=database, settings=settings,
-                        )
-                    if act == "set":
-                        return freshness_ops.set_override(
-                            conn, args.ref, api, pin=args.pin, mode=args.mode, ttl_days=args.ttl_days,
-                            git_trigger=args.git_trigger, snooze_days=args.snooze_days,
-                            snooze_until=args.snooze_until, clear=args.clear, reason=args.reason,
-                            also_confirm=args.also_confirm, expected_updated_at=args.expected_updated_at,
-                            database=database, settings=settings,
-                        )
-                    if act == "archive":
-                        return freshness_ops.archive_hypothesis(
-                            conn, args.ref, api, expected_updated_at=args.expected_updated_at,
-                            reason=args.reason, database=database, settings=settings,
-                        )
-                    if act == "policy":
-                        pa = args.policy_action
-                        if pa == "show":
-                            return freshness_ops.policy_show(conn, api, project=args.project)
-                        if pa == "set":
-                            scope = "workspace" if args.policy_workspace else "project"
-                            notify_drift = None if args.notify_drift is None else (args.notify_drift == "on")
-                            return freshness_ops.policy_set(
-                                conn, api, scope=scope, project=args.project,
-                                code_git_mode=args.code_git_mode, external_days=args.external_days,
-                                hypothesis_days=args.hypothesis_days, living_days=args.living_days,
-                                mixed_mode=args.mixed_mode, notify_threshold=args.notify_threshold,
-                                notify_on_decision_git_drift=notify_drift,
-                            )
-                        if pa == "rule-add":
-                            scope = "workspace" if args.policy_workspace else "project"
-                            return freshness_ops.rule_add(
-                                conn, api, args.id, scope=scope, project=args.project,
-                                mode=args.mode, ttl_days=args.ttl_days, path_globs=args.paths,
-                                kinds=args.kinds, source_types=args.source_types,
-                                arch_node_ids=args.arch_nodes, arch_zones=args.arch_zones,
-                                git_trigger=args.git_trigger, priority=args.priority, reason=args.reason,
-                            )
-                        return freshness_ops.rule_remove(conn, args.id, expected_updated_at=args.expected_updated_at)
-                    if act == "handoff":
-                        return freshness_ops.build_handoff(
-                            conn, api, database, project=args.project, refs=args.refs,
-                            as_of=args.as_of, workspace=settings.workspace,
-                        )
                 if args.command == "sources":
                     from . import source_watch
                     if args.action == "snapshot":

@@ -662,8 +662,13 @@ DETAILS = {
         examples=(("", "richi freshness policy show --project service-example"),),
         guide="FRESHNESS.md"),
     "freshness policy set": dict(about="""
-        Updates workspace or project defaults for auto-classes and notification thresholds.""",
+        Updates workspace or project defaults for auto-classes and workspace notification thresholds.""",
         examples=(("", "richi freshness policy set --workspace --external-days 60 --hypothesis-days 14 --notify-threshold 5"),),
+        guide="FRESHNESS.md"),
+    "freshness policy reset": dict(about="""
+        Deletes a stored workspace or project freshness policy row so settings inherit
+        cleanly from workspace or built-in defaults.""",
+        examples=(("", "richi freshness policy reset --project service-example"),),
         guide="FRESHNESS.md"),
     "freshness policy rule-add": dict(about="""
         Adds or replaces a group freshness rule matched by path globs, record kinds,

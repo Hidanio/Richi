@@ -224,6 +224,7 @@
                       <option value="calendar">Только календарь (calendar)</option>
                       <option value="pinned">Закреплено (pinned)</option>
                     </select></label>
+                    <label>TTL для кода в calendar (дн.)<input id="fresh-pol-code-days" type="number" min="1" max="36500" placeholder="180"></label>
                     <label>Внешние источники (дн.)<input id="fresh-pol-external" type="number" min="1" max="36500" required></label>
                     <label>Карантин гипотез (дн.)<input id="fresh-pol-hypothesis" type="number" min="1" max="36500" required></label>
                     <label>Живые подтверждённые (дн.)<input id="fresh-pol-living" type="number" min="1" max="36500" required></label>
@@ -231,10 +232,13 @@
                       <option value="git_only">По Git (git_only)</option>
                       <option value="git_and_calendar">Git + календарь (git_and_calendar)</option>
                     </select></label>
-                    <label>Порог уведомления (записей, 0 — выкл.)<input id="fresh-pol-threshold" type="number" min="0" max="10000" required></label>
+                    <label>Порог уведомления workspace (0 — выкл.)<input id="fresh-pol-threshold" type="number" min="0" max="10000" required></label>
                   </div>
-                  <label><input id="fresh-pol-drift-alert" type="checkbox"> Уведомлять сразу при Git-дрейфе decision или procedure</label>
-                  <div><button type="submit" class="primary" id="fresh-policy-save">Сохранить политики</button></div>
+                  <label><input id="fresh-pol-drift-alert" type="checkbox"> Уведомлять сразу при Git-дрейфе decision или procedure (весь workspace)</label>
+                  <div class="disk-row-actions">
+                    <button type="submit" class="primary" id="fresh-policy-save">Сохранить политики</button>
+                    <button type="button" id="fresh-policy-reset">Сбросить к наследуемым</button>
+                  </div>
                 </fieldset>
               </form>
             </section>

@@ -1,6 +1,7 @@
 'use strict';
 // Memory & Freshness UI (Punisher conditional TTL, Git drift queue, policies & Knowledge Auditor handoff).
-let freshStore = '', freshData = null, freshTab = 'queue', freshGroup = 'all', freshPage = 1, freshProject = '';
+let freshStore = '', freshData = null, freshTab = 'queue', freshGroup = 'all', freshPage = 1;
+let freshProject = '', freshPolicyScope = '';
 let freshReading = false, freshBusy = false, freshProgressTimer = 0, freshAutoChecked = false;
 const freshSelected = new Set();
 const freshClassLabels = {
@@ -8,6 +9,11 @@ const freshClassLabels = {
   external: 'Внешний источник',
   hypothesis_quarantine: 'Карантин гипотез',
   living_confirmed: 'Живое знание',
+  link: 'Связь графа',
+  artifact: 'Артефакт',
+  tracker_task: 'Задача трекера',
+  tracker_todo: 'To-do трекера',
+  historical: 'История',
   exempt: 'Исключение',
 };
 const freshBucketLabels = {
@@ -29,7 +35,10 @@ function readFreshUrlState() {
   if (['queue', 'policies', 'structure'].includes(t)) freshTab = t;
   if (['all', 'git_drift', 'ttl_expired', 'hypothesis_quarantine', 'unverified'].includes(g)) freshGroup = g;
   if (Number.isInteger(p) && p >= 1 && p <= 10000) freshPage = p;
-  if (pr && /^[A-Za-z0-9._:-]{1,100}$/.test(pr)) freshProject = pr;
+  if (pr && /^[A-Za-z0-9._:-]{1,100}$/.test(pr)) {
+    freshProject = pr;
+    if (!freshPolicyScope) freshPolicyScope = pr;
+  }
 }
 
 function syncFreshUrl() {
@@ -73,8 +82,14 @@ function freshEditing() {
   return Boolean(freshData?.editing && ruleSecret);
 }
 
-function openFreshRecordOnMap(item) {
+async function openFreshRecordOnMap(item) {
   setMode('map');
+  if (item.knowledge_state === 'hypothesis' && $('hypotheses') && !$('hypotheses').checked) {
+    $('hypotheses').checked = true;
+    if (typeof loadGraph === 'function') {
+      try { await loadGraph(); } catch {}
+    }
+  }
   if (item.family === 'edge') {
     if (state.edgeMap.has(item.ref)) selectEdge(item.ref);
     return;
@@ -86,9 +101,11 @@ function openFreshRecordOnMap(item) {
 }
 
 function openFreshGitDiff(item, gd, trigger) {
-  const loaded = state.nodeMap.get(item.ref);
+  const loaded = state.nodeMap.get(item.ref) || state.edgeMap.get(item.ref);
   const existing = loaded && Array.isArray(loaded.sources) ? loaded.sources[gd.source_index - 1] : null;
-  const source = existing || { git: { repo_id: gd.repo_id, path: gd.path, commit: gd.captured_commit || '' } };
+  const source = existing || (gd.source_kind === 'legacy_file'
+    ? { reference: 'git:' + (gd.captured_commit || '') + (gd.path ? ':' + gd.path : '') }
+    : { git: { repo_id: gd.repo_id, path: gd.path, commit: gd.captured_commit || '' } });
   openGit(source, gd.source_index, { ref: item.ref, updated_at: item.updated_at, title: item.title }, 'diff', trigger);
 }
 
@@ -124,6 +141,7 @@ async function pollFreshProgress() {
 
 function populateProjectSelect(selectId, projects, selected, allLabel) {
   const sel = $(selectId);
+  if (!sel) return;
   sel.replaceChildren(new Option(allLabel, ''));
   for (const p of list(projects)) {
     sel.append(new Option((p.name && p.name !== p.id ? p.name + ' (' + p.id + ')' : p.id), p.id));
@@ -138,6 +156,58 @@ function updateFreshSelectionBar() {
   $('fresh-select-all').disabled = !items.length;
   $('fresh-selected-count').textContent = freshSelected.size
     ? 'Выбрано карточек: ' + freshSelected.size : 'Выбрано: вся текущая очередь';
+}
+
+function computeScopeEffective(pol, scopeProject) {
+  const base = {
+    code_git: { mode: 'git_only', ttl_days: null },
+    external: { mode: 'calendar', ttl_days: 90 },
+    hypothesis_quarantine: { mode: 'calendar', ttl_days: 14 },
+    living_confirmed: { mode: 'calendar', ttl_days: 180 },
+    mixed_git_and_external: 'git_only',
+    notify_threshold: 5,
+    notify_on_decision_git_drift: true,
+  };
+  const applyLayer = layer => {
+    if (!layer || typeof layer !== 'object') return;
+    const d = layer.defaults || {};
+    for (const cls of ['code_git', 'external', 'hypothesis_quarantine', 'living_confirmed']) {
+      if (d[cls] && typeof d[cls] === 'object') {
+        if (d[cls].mode != null) base[cls].mode = d[cls].mode;
+        if ('ttl_days' in d[cls]) base[cls].ttl_days = d[cls].ttl_days;
+      }
+    }
+    if (layer.mixed_git_and_external != null) base.mixed_git_and_external = layer.mixed_git_and_external;
+    if (layer.notify_threshold != null) base.notify_threshold = layer.notify_threshold;
+    if (layer.notify_on_decision_git_drift != null) base.notify_on_decision_git_drift = layer.notify_on_decision_git_drift;
+  };
+  if (pol && pol.workspace_policy) applyLayer(pol.workspace_policy);
+  else if (pol && pol.effective && !scopeProject) {
+    const eff = pol.effective, d = eff.defaults || {};
+    for (const cls of ['code_git', 'external', 'hypothesis_quarantine', 'living_confirmed']) {
+      if (d[cls]) base[cls] = { ...base[cls], ...d[cls] };
+    }
+    if (eff.mixed_git_and_external != null) base.mixed_git_and_external = eff.mixed_git_and_external;
+    if (eff.notify_threshold != null) base.notify_threshold = eff.notify_threshold;
+    if (eff.notify_on_decision_git_drift != null) base.notify_on_decision_git_drift = eff.notify_on_decision_git_drift;
+  }
+  const wsSnapshot = JSON.parse(JSON.stringify(base));
+  const projPol = scopeProject
+    ? ((pol && pol.project_policies && pol.project_policies[scopeProject])
+      || (pol && pol.project === scopeProject ? pol.project_policy : null))
+    : null;
+  if (projPol) applyLayer(projPol);
+  return { effective: base, workspaceEffective: wsSnapshot, projectPolicy: projPol, workspacePolicy: pol?.workspace_policy || null };
+}
+
+function syncCodeDaysInputState() {
+  const daysInput = $('fresh-pol-code-days');
+  if (!daysInput) return;
+  const mode = $('fresh-pol-code-mode').value;
+  const usesCalendar = mode === 'calendar' || mode === 'git_and_calendar';
+  daysInput.disabled = !usesCalendar;
+  if (!usesCalendar) daysInput.value = '';
+  else if (!daysInput.value) daysInput.value = '180';
 }
 
 function renderFreshQueue(data) {
@@ -163,7 +233,10 @@ function renderFreshQueue(data) {
 
   const total = Number(data.total_items || 0), limit = Number(data.limit || 5);
   const pages = Math.max(1, Math.ceil(total / limit));
-  $('fresh-pager').hidden = total <= limit;
+  if (Number.isInteger(data.page) && data.page >= 1) freshPage = data.page;
+  if (freshPage > pages) freshPage = pages;
+  syncFreshUrl();
+  $('fresh-pager').hidden = total <= limit && freshPage <= 1;
   $('fresh-page-info').textContent = 'Страница ' + freshPage + ' из ' + pages + ' · записей: ' + total;
   $('fresh-prev').disabled = freshPage <= 1 || freshReading;
   $('fresh-next').disabled = freshPage >= pages || freshReading;
@@ -213,6 +286,7 @@ function renderFreshQueue(data) {
 
     const gitRows = list(item.git_details);
     const hasDeleted = gitRows.some(g => g.status === 'deleted');
+    const hasLegacyDrift = Boolean(item.has_legacy_git_drift) || gitRows.some(g => g.source_kind === 'legacy_file' && ['changed', 'deleted'].includes(g.status));
     if (gitRows.length) {
       const glist = make('div', 'fresh-git-list');
       for (const gd of gitRows) {
@@ -221,6 +295,9 @@ function renderFreshQueue(data) {
           make('code', '', gd.path || ('source #' + gd.source_index)),
           make('span', 'fresh-pill' + (gd.status === 'deleted' ? ' drift' : ''), freshGitStatusLabels[gd.status] || gd.status),
         );
+        if (gd.source_kind === 'legacy_file') {
+          row.append(make('span', 'fresh-pill warn', 'legacy git:'));
+        }
         if (gd.diff_stat) {
           const txt = gd.diff_stat.binary ? 'бинарный' : '+' + gd.diff_stat.added + ' / −' + gd.diff_stat.removed;
           row.append(make('span', 'fresh-pill', txt));
@@ -293,6 +370,12 @@ function renderFreshQueue(data) {
       dis.type = 'button';
       dis.disabled = true;
       actions.append(dis);
+    } else if (hasLegacyDrift) {
+      const dis = make('button', 'small', 'Перепривязка недоступна (legacy Git-якорь)');
+      dis.type = 'button';
+      dis.disabled = true;
+      dis.title = 'Для legacy git:<commit>:<path> передайте карточку в сервисный чат для замены через sources capture + put';
+      actions.append(dis);
     }
     if (allowed.includes('pin')) {
       const btn = make('button', 'small', 'Закрепить (Pinned)');
@@ -301,6 +384,16 @@ function renderFreshQueue(data) {
       btn.addEventListener('click', () => runFreshAction(
         { action: 'pin', ref: item.ref, expected_updated_at: item.expected_updated_at },
         'Запись закреплена (Pinned)',
+      ));
+      actions.append(btn);
+    }
+    if (allowed.includes('unpin')) {
+      const btn = make('button', 'small', 'Снять Pinned');
+      btn.type = 'button';
+      btn.disabled = !canEdit;
+      btn.addEventListener('click', () => runFreshAction(
+        { action: 'unpin', ref: item.ref },
+        'Закрепление Pinned снято',
       ));
       actions.append(btn);
     }
@@ -314,6 +407,16 @@ function renderFreshQueue(data) {
       ));
       actions.append(btn);
     }
+    if (allowed.includes('clear_snooze')) {
+      const btn = make('button', 'small', 'Сбросить отсрочку');
+      btn.type = 'button';
+      btn.disabled = !canEdit;
+      btn.addEventListener('click', () => runFreshAction(
+        { action: 'clear_snooze', ref: item.ref },
+        'Отсрочка сброшена',
+      ));
+      actions.append(btn);
+    }
     if (allowed.includes('archive_hypothesis')) {
       const btn = make('button', 'small', 'Архивировать (superseded)');
       btn.type = 'button';
@@ -324,13 +427,15 @@ function renderFreshQueue(data) {
       ));
       actions.append(btn);
     }
-    const chatBtn = make('button', 'small' + ((item.large_diff || hasDeleted) ? ' primary' : ''), 'В сервисный чат');
+    const chatBtn = make('button', 'small' + ((item.large_diff || hasDeleted || hasLegacyDrift) ? ' primary' : ''), 'В сервисный чат');
     chatBtn.type = 'button';
     chatBtn.title = hasDeleted
       ? 'Файл удалён в HEAD — рекомендуем разбор в сервисном чате'
-      : item.large_diff
-        ? 'Большой diff — рекомендуем разбор в сервисном чате'
-        : 'Сформировать промпт Knowledge Auditor для этой записи';
+      : hasLegacyDrift
+        ? 'Legacy Git-якорь изменился — рекомендуем замену через сервисный чат'
+        : item.large_diff
+          ? 'Большой diff — рекомендуем разбор в сервисном чате'
+          : 'Сформировать промпт Knowledge Auditor для этой записи';
     chatBtn.addEventListener('click', () => copyFreshHandoff([item.ref]));
     actions.append(chatBtn);
     card.append(actions, reanchorSlot);
@@ -340,21 +445,43 @@ function renderFreshQueue(data) {
 }
 
 function renderFreshPolicies(data) {
-  const pol = data.policy || {}, eff = pol.effective || {}, defs = eff.defaults || {};
+  const pol = data.policy || {};
   const canEdit = freshEditing() && !freshBusy;
+  if (freshPolicyScope && !list(data.projects).some(p => p.id === freshPolicyScope)) {
+    freshPolicyScope = '';
+  }
+  populateProjectSelect('fresh-policy-scope', data.projects, freshPolicyScope, 'Весь workspace');
+  const { effective: eff, workspaceEffective: wsEff, projectPolicy, workspacePolicy } = computeScopeEffective(pol, freshPolicyScope);
+
   $('fresh-policy-fields').disabled = !canEdit;
   $('fresh-rule-fields').disabled = !canEdit;
-  $('fresh-pol-code-mode').value = (defs.code_git && defs.code_git.mode) || 'git_only';
-  $('fresh-pol-external').value = String((defs.external && defs.external.ttl_days) || 90);
-  $('fresh-pol-hypothesis').value = String((defs.hypothesis_quarantine && defs.hypothesis_quarantine.ttl_days) || 14);
-  $('fresh-pol-living').value = String((defs.living_confirmed && defs.living_confirmed.ttl_days) || 180);
-  $('fresh-pol-mixed').value = eff.mixed_mode || 'git_only';
-  $('fresh-pol-threshold').value = String(eff.notify_threshold ?? 5);
-  $('fresh-pol-drift-alert').checked = eff.notify_on_decision_git_drift !== false;
+  const codeMode = (eff.code_git && eff.code_git.mode) || 'git_only';
+  $('fresh-pol-code-mode').value = codeMode;
+  if ($('fresh-pol-code-days')) {
+    const codeDays = eff.code_git && eff.code_git.ttl_days;
+    $('fresh-pol-code-days').value = (codeMode === 'calendar' || codeMode === 'git_and_calendar')
+      ? String(codeDays || eff.living_confirmed.ttl_days || 180) : '';
+    syncCodeDaysInputState();
+  }
+  $('fresh-pol-external').value = String((eff.external && eff.external.ttl_days) || 90);
+  $('fresh-pol-hypothesis').value = String((eff.hypothesis_quarantine && eff.hypothesis_quarantine.ttl_days) || 14);
+  $('fresh-pol-living').value = String((eff.living_confirmed && eff.living_confirmed.ttl_days) || 180);
+  $('fresh-pol-mixed').value = eff.mixed_git_and_external || 'git_only';
+  $('fresh-pol-threshold').value = String(wsEff.notify_threshold ?? 5);
+  $('fresh-pol-drift-alert').checked = wsEff.notify_on_decision_git_drift !== false;
+  const isProjScope = Boolean(freshPolicyScope);
+  $('fresh-pol-threshold').disabled = !canEdit || isProjScope;
+  $('fresh-pol-drift-alert').disabled = !canEdit || isProjScope;
+  if ($('fresh-policy-reset')) {
+    const hasCustom = isProjScope ? Boolean(projectPolicy) : Boolean(workspacePolicy);
+    $('fresh-policy-reset').disabled = !canEdit || !hasCustom;
+    $('fresh-policy-reset').textContent = isProjScope
+      ? 'Сбросить политику проекта к workspace' : 'Сбросить политику workspace';
+  }
 
   const rulesHost = $('fresh-rules-list');
   rulesHost.replaceChildren();
-  const rules = list(pol.rules);
+  const rules = list(pol.rules).filter(r => !freshPolicyScope || r.scope === 'workspace' || r.project_id === freshPolicyScope);
   if (!rules.length) {
     rulesHost.append(make('p', 'index-detail', 'Групповых правил пока нет. Добавьте правило ниже, если нужно переопределить режим по путям или типам.'));
   } else {
@@ -370,12 +497,15 @@ function renderFreshPolicies(data) {
     for (const rule of rules) {
       const tr = document.createElement('tr');
       const sel = rule.match || {};
+      const rpol = rule.policy || {};
+      const rMode = rpol.mode || rule.mode || '—';
+      const rTtl = rpol.ttl_days ?? rule.ttl_days;
       const selText = [
         list(sel.path_globs).length ? 'пути: ' + sel.path_globs.join(', ') : null,
         list(sel.kinds).length ? 'типы: ' + sel.kinds.join(', ') : null,
         list(sel.source_types).length ? 'источники: ' + sel.source_types.join(', ') : null,
       ].filter(Boolean).join('; ') || 'все';
-      const modeTxt = rule.mode + (rule.ttl_days ? ' (' + rule.ttl_days + ' дн.)' : '');
+      const modeTxt = rMode + (rTtl ? ' (' + rTtl + ' дн.)' : '');
       for (const val of [rule.id, rule.scope === 'project' ? ('проект: ' + rule.project_id) : 'workspace', modeTxt, selText, String(rule.priority || 0)]) {
         const td = document.createElement('td');
         td.textContent = val;
@@ -451,7 +581,6 @@ function renderFreshness(data) {
   }
   $('fresh-check').disabled = !canEdit || freshBusy;
   populateProjectSelect('fresh-project', data.projects, freshProject, 'Все проекты');
-  populateProjectSelect('fresh-policy-scope', data.projects, freshProject, 'Весь workspace');
   renderFreshQueue(data);
   renderFreshPolicies(data);
   $('fresh-load-error').hidden = true;
@@ -484,6 +613,13 @@ async function loadFreshness(force = false) {
   }
 }
 
+function syncCachedPunisherReport() {
+  if (typeof runPunisher === 'function') {
+    try { runPunisher('cached'); } catch {}
+  }
+  globalThis.dispatchEvent?.(new CustomEvent('richi-notifications-source-update'));
+}
+
 async function runFreshCheck() {
   if (!freshEditing() || !freshStore || freshBusy) return;
   freshBusy = true;
@@ -491,6 +627,7 @@ async function runFreshCheck() {
   $('fresh-check').disabled = true;
   $('fresh-check').textContent = 'Проверяем…';
   $('fresh-feedback').textContent = '';
+  if (freshData) renderFreshPolicies(freshData);
   renderFreshProgress({ state: 'running', phase: 'git_checks', done: 0, total: 0 });
   freshProgressTimer = setTimeout(pollFreshProgress, 200);
   try {
@@ -500,7 +637,7 @@ async function runFreshCheck() {
     renderFreshness(data);
     $('fresh-feedback').textContent = data.last_git_scan?.partial
       ? 'Проверка завершена (частичный обход по бюджету).' : 'Проверка свежести и Git завершена.';
-    globalThis.dispatchEvent?.(new CustomEvent('richi-notifications-source-update'));
+    syncCachedPunisherReport();
   } catch (error) {
     if (error.code === 'store_changed') return reconnectPunisher();
     $('fresh-feedback').textContent = editKeyProblem(error)
@@ -515,21 +652,27 @@ async function runFreshCheck() {
 }
 
 async function runFreshAction(payload, okMessage) {
-  if (!freshEditing() || !freshStore || freshBusy) return;
+  if (!freshEditing() || !freshStore || freshBusy) return false;
   freshBusy = true;
   $('fresh-feedback').textContent = 'Сохраняем…';
+  if (freshData) renderFreshPolicies(freshData);
   try {
     const body = { ...payload, view_project: freshProject || null, view_group: freshGroup === 'all' ? null : freshGroup, view_page: freshPage, view_limit: 5 };
     const data = await sendMapChange('/api/freshness/action', body, { 'X-Richi-Freshness-Store': freshStore }, 30000);
-    if (mapStoreChanged) return;
+    if (mapStoreChanged) return false;
     freshSelected.delete(payload.ref);
     renderFreshness(data);
-    $('fresh-feedback').textContent = okMessage + '.';
-    globalThis.dispatchEvent?.(new CustomEvent('richi-notifications-source-update'));
+    $('fresh-feedback').textContent = okMessage + (data.action_result?.git_unverified ? ' (Git-репозиторий локально недоступен).' : '.');
+    syncCachedPunisherReport();
+    return true;
   } catch (error) {
-    if (error.code === 'store_changed') return reconnectPunisher();
+    if (error.code === 'store_changed') {
+      reconnectPunisher();
+      return false;
+    }
     $('fresh-feedback').textContent = editKeyProblem(error)
       || (error.code === 'conflict' ? 'Запись изменилась в другом месте — обновите список и повторите.' : error.message);
+    return false;
   } finally {
     freshBusy = false;
     if (freshData) renderFreshness(freshData);
@@ -537,19 +680,25 @@ async function runFreshAction(payload, okMessage) {
 }
 
 async function runFreshPolicy(payload, okMessage) {
-  if (!freshEditing() || !freshStore || freshBusy) return;
+  if (!freshEditing() || !freshStore || freshBusy) return false;
   freshBusy = true;
   $('fresh-feedback').textContent = 'Сохраняем политику…';
+  if (freshData) renderFreshPolicies(freshData);
   try {
     const body = { ...payload, view_project: freshProject || null, view_group: freshGroup === 'all' ? null : freshGroup, view_page: freshPage, view_limit: 5 };
     const data = await sendMapChange('/api/freshness/policy', body, { 'X-Richi-Freshness-Store': freshStore }, 25000);
-    if (mapStoreChanged) return;
+    if (mapStoreChanged) return false;
     renderFreshness(data);
     $('fresh-feedback').textContent = okMessage + '.';
-    globalThis.dispatchEvent?.(new CustomEvent('richi-notifications-source-update'));
+    syncCachedPunisherReport();
+    return true;
   } catch (error) {
-    if (error.code === 'store_changed') return reconnectPunisher();
+    if (error.code === 'store_changed') {
+      reconnectPunisher();
+      return false;
+    }
     $('fresh-feedback').textContent = editKeyProblem(error) || error.message;
+    return false;
   } finally {
     freshBusy = false;
     if (freshData) renderFreshness(freshData);
@@ -604,11 +753,19 @@ $('fresh-project').addEventListener('change', event => {
   loadFreshness();
 });
 $('fresh-policy-scope').addEventListener('change', event => {
-  freshProject = event.target.value;
-  freshPage = 1;
-  syncFreshUrl();
-  loadFreshness();
+  freshPolicyScope = event.target.value;
+  if (freshData) renderFreshPolicies(freshData);
 });
+$('fresh-pol-code-mode').addEventListener('change', () => syncCodeDaysInputState());
+if ($('fresh-policy-reset')) {
+  $('fresh-policy-reset').addEventListener('click', () => {
+    const scope = freshPolicyScope ? 'project' : 'workspace';
+    runFreshPolicy(
+      { op: 'reset', scope, project: freshPolicyScope || null },
+      scope === 'project' ? 'Политика проекта сброшена к workspace' : 'Политика workspace сброшена к базовой',
+    );
+  });
+}
 $('fresh-prev').addEventListener('click', () => {
   if (freshPage > 1) {
     freshPage--;
@@ -632,33 +789,79 @@ $('fresh-select-all').addEventListener('change', event => {
 $('fresh-copy-handoff').addEventListener('click', () => copyFreshHandoff());
 $('fresh-policy-form').addEventListener('submit', event => {
   event.preventDefault();
-  const scope = freshProject ? 'project' : 'workspace';
-  runFreshPolicy({
-    op: 'set',
-    scope,
-    project: freshProject || null,
-    code_git_mode: $('fresh-pol-code-mode').value,
-    external_days: Number($('fresh-pol-external').value),
-    hypothesis_days: Number($('fresh-pol-hypothesis').value),
-    living_days: Number($('fresh-pol-living').value),
-    mixed_mode: $('fresh-pol-mixed').value,
-    notify_threshold: Number($('fresh-pol-threshold').value),
-    notify_on_decision_git_drift: $('fresh-pol-drift-alert').checked,
-  }, 'Политики свежести сохранены');
+  const scope = freshPolicyScope ? 'project' : 'workspace';
+  const codeMode = $('fresh-pol-code-mode').value;
+  const codeDaysRaw = $('fresh-pol-code-days') ? $('fresh-pol-code-days').value.trim() : '';
+  const codeDays = (codeMode === 'calendar' || codeMode === 'git_and_calendar') && codeDaysRaw ? Number(codeDaysRaw) : null;
+  const externalDays = Number($('fresh-pol-external').value);
+  const hypothesisDays = Number($('fresh-pol-hypothesis').value);
+  const livingDays = Number($('fresh-pol-living').value);
+  const mixedMode = $('fresh-pol-mixed').value;
+
+  if (scope === 'workspace') {
+    runFreshPolicy({
+      op: 'set',
+      scope: 'workspace',
+      project: null,
+      code_git_mode: codeMode,
+      code_git_days: codeDays,
+      external_days: externalDays,
+      hypothesis_days: hypothesisDays,
+      living_days: livingDays,
+      mixed_mode: mixedMode,
+      notify_threshold: Number($('fresh-pol-threshold').value),
+      notify_on_decision_git_drift: $('fresh-pol-drift-alert').checked,
+    }, 'Политики свежести workspace сохранены');
+    return;
+  }
+
+  const { workspaceEffective: wsEff, projectPolicy: projPol } = computeScopeEffective(freshData?.policy || {}, freshPolicyScope);
+  const pdefs = (projPol && projPol.defaults) || {};
+  const payload = { op: 'set', scope: 'project', project: freshPolicyScope };
+  let changedCount = 0;
+  if (codeMode !== wsEff.code_git.mode || pdefs.code_git) {
+    payload.code_git_mode = codeMode;
+    changedCount++;
+  }
+  if (codeDays != null && (codeDays !== (wsEff.code_git.ttl_days || wsEff.living_confirmed.ttl_days || 180) || (pdefs.code_git && pdefs.code_git.ttl_days != null))) {
+    payload.code_git_days = codeDays;
+    changedCount++;
+  }
+  if (externalDays !== wsEff.external.ttl_days || pdefs.external) {
+    payload.external_days = externalDays;
+    changedCount++;
+  }
+  if (hypothesisDays !== wsEff.hypothesis_quarantine.ttl_days || pdefs.hypothesis_quarantine) {
+    payload.hypothesis_days = hypothesisDays;
+    changedCount++;
+  }
+  if (livingDays !== wsEff.living_confirmed.ttl_days || pdefs.living_confirmed) {
+    payload.living_days = livingDays;
+    changedCount++;
+  }
+  if (mixedMode !== wsEff.mixed_git_and_external || (projPol && projPol.mixed_git_and_external != null)) {
+    payload.mixed_mode = mixedMode;
+    changedCount++;
+  }
+  if (!changedCount) {
+    $('fresh-feedback').textContent = 'Все значения совпадают с настройками workspace — проект наследует их автоматически.';
+    return;
+  }
+  runFreshPolicy(payload, 'Политики проекта ' + freshPolicyScope + ' сохранены');
 });
-$('fresh-rule-form').addEventListener('submit', event => {
+$('fresh-rule-form').addEventListener('submit', async event => {
   event.preventDefault();
   const id = $('fresh-rule-id').value.trim();
   const splitCsv = v => v.split(',').map(x => x.trim()).filter(Boolean);
   const paths = splitCsv($('fresh-rule-paths').value);
   const kinds = splitCsv($('fresh-rule-kinds').value);
   const ttlRaw = $('fresh-rule-ttl').value.trim();
-  const scope = freshProject ? 'project' : 'workspace';
-  runFreshPolicy({
+  const scope = freshPolicyScope ? 'project' : 'workspace';
+  const ok = await runFreshPolicy({
     op: 'rule-add',
     id,
     scope,
-    project: freshProject || null,
+    project: freshPolicyScope || null,
     mode: $('fresh-rule-mode').value,
     ttl_days: ttlRaw ? Number(ttlRaw) : null,
     path_globs: paths.length ? paths : null,
@@ -666,5 +869,5 @@ $('fresh-rule-form').addEventListener('submit', event => {
     priority: Number($('fresh-rule-priority').value || 0),
     reason: $('fresh-rule-reason').value.trim() || null,
   }, 'Групповое правило сохранено');
-  $('fresh-rule-form').reset();
+  if (ok) $('fresh-rule-form').reset();
 });

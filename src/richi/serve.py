@@ -940,8 +940,15 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
                 store_key=punisher_store_key, expected_store=self.headers.get("X-Richi-Freshness-Store"),
                 body=body, query=query, editing=editing, progress=freshness_progress,
                 lock=freshness_lock, db_matches=self.notification_database_matches,
-                on_refresh=self.record_notification_report)
+                on_refresh=self.refresh_punisher_from_freshness)
             return self.send_data(status, payload)
+
+        def refresh_punisher_from_freshness(self, report):
+            nonlocal last_punisher_report, punisher_error, punisher_finished, punisher_attempts, punisher_notification_error
+            with punisher_lock:
+                last_punisher_report, punisher_error, punisher_finished = report, None, time.time()
+                punisher_attempts += 1
+                punisher_notification_error = self.record_notification_report(report)
 
         def notification_database_matches(self):
             try:

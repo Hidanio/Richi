@@ -7,6 +7,7 @@ import sys
 import tempfile
 import unittest
 
+from cli_environment import cli_environment
 from richi import git_evidence, memory
 
 
@@ -46,11 +47,7 @@ class FreshnessCliTests(unittest.TestCase):
         if compact:
             cmd.append("--compact-json")
         cmd.extend(args)
-        env = {
-            "PATH": "/usr/bin:/bin:/usr/local/bin",
-            "HOME": str(self.root),
-            "RICHI_DATA_DIR": str(self.root),
-        }
+        env = cli_environment(self.root)
         proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
         if expect_ok:
             self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
@@ -159,6 +156,102 @@ class FreshnessCliTests(unittest.TestCase):
             "--expected-updated-at", rule_res["rule"]["updated_at"],
         )
         self.assertEqual(removed["status"], "removed")
+
+    def test_project_path_isolation_linked_worktree_handoff_format_and_policy_reset(self):
+        repo_b = self.root / "repo_b"
+        _init_repo(repo_b)
+        self.run_cli("project", "add", str(repo_b), "--id", "other", "--name", "Other")
+
+        # Create workspace-wide entry (project_ids=[]) and other-project entry
+        ws_json = self.root / "ws_entry.json"
+        ws_json.write_text(json.dumps({
+            "id": "decision:ws-global", "kind": "decision", "title": "Global rule",
+            "summary": "Applies workspace-wide.", "knowledge_state": "confirmed",
+            "verified_at": "2026-01-01", "sources": [{"reference": "https://example.invalid/ws", "type": "web_page"}],
+            "project_ids": [],
+        }), encoding="utf-8")
+        self.run_cli("entry", "put", "--json", str(ws_json))
+
+        other_json = self.root / "other_entry.json"
+        other_json.write_text(json.dumps({
+            "id": "note:other-hyp", "kind": "note", "title": "Other hyp",
+            "summary": "Belongs to other.", "knowledge_state": "hypothesis",
+            "verified_at": "2026-01-01", "sources": [], "project_ids": ["other"],
+        }), encoding="utf-8")
+        self.run_cli("--project-path", str(repo_b), "entry", "put", "--json", str(other_json))
+
+        # --project-path svc allows mutating workspace-wide card, rejects mutating other-project card & workspace policy
+        pinned_ws = self.run_cli("--project-path", str(self.repo), "freshness", "set", "entry:decision:ws-global", "--pin")
+        self.assertEqual(pinned_ws["override"]["mode"], "pinned")
+        unpinned_ws = self.run_cli("--project-path", str(self.repo), "freshness", "set", "entry:decision:ws-global", "--unpin")
+        self.assertEqual(unpinned_ws["status"], "cleared")
+
+        other_get = self.run_cli("entry", "get", "note:other-hyp")
+        cross_err = self.run_cli(
+            "--project-path", str(self.repo), "freshness", "archive", "entry:note:other-hyp",
+            "--expected-updated-at", other_get["updated_at"], expect_ok=False,
+        )
+        self.assertEqual(cross_err["code"], "project_scope_mismatch")
+
+        ws_pol_err = self.run_cli(
+            "--project-path", str(self.repo), "freshness", "policy", "set", "--workspace", "--external-days", "45",
+            expect_ok=False,
+        )
+        self.assertEqual(ws_pol_err["code"], "project_scope_mismatch")
+
+        # Project policy set + policy reset restores workspace inheritance
+        self.run_cli("--project-path", str(self.repo), "freshness", "policy", "set", "--project", "svc",
+                     "--code-git-mode", "git_and_calendar", "--code-git-days", "45", "--external-days", "30")
+        ps1 = self.run_cli("--project-path", str(self.repo), "freshness", "policy", "show")
+        self.assertEqual(ps1["effective"]["defaults"]["code_git"]["ttl_days"], 45)
+        self.assertEqual(ps1["effective"]["defaults"]["external"]["ttl_days"], 30)
+        rst = self.run_cli("--project-path", str(self.repo), "freshness", "policy", "reset", "--project", "svc")
+        self.assertEqual(rst["status"], "reset")
+        ps2 = self.run_cli("--project-path", str(self.repo), "freshness", "policy", "show")
+        self.assertEqual(ps2["effective"]["defaults"]["external"]["ttl_days"], 90)
+
+        # status --project svc --check-git persists .freshness.json for immediate handoff, and --format prompt vs json works
+        src = git_evidence.capture(self.repo, "svc", "src/app.py", revision="HEAD", worktree=False)
+        self._put_entry({
+            "id": "decision:wt-test", "kind": "decision", "title": "WT test",
+            "summary": "Body.", "knowledge_state": "confirmed", "verified_at": "2026-11-01",
+            "sources": [src], "project_ids": ["svc"],
+        })
+        (self.repo / "src" / "app.py").write_text("X = 10\n", encoding="utf-8")
+        _git(self.repo, "add", "src/app.py")
+        _git(self.repo, "commit", "-q", "-m", "drift in main")
+
+        self.run_cli("freshness", "status", "--project", "svc", "--check-git", "--as-of", "2026-12-05")
+        h_prompt = self.run_cli("freshness", "handoff", "--project", "svc", "--format", "prompt", "--as-of", "2026-12-05")
+        h_json = self.run_cli("freshness", "handoff", "--project", "svc", "--format", "json", "--as-of", "2026-12-05")
+        self.assertEqual(h_prompt["count"], 1)
+        self.assertNotIn("items", h_prompt)
+        self.assertIn("items", h_json)
+
+        # Linked worktree with new branch commit re-anchors cleanly via --project-path <wt>
+        wt = self.root / "wt_feat"
+        _git(self.repo, "worktree", "add", "-q", "-b", "feat_wt", str(wt))
+        (wt / "src" / "wt_only.py").write_text("WT = 1\n", encoding="utf-8")
+        _git(wt, "add", "src/wt_only.py")
+        _git(wt, "commit", "-q", "-m", "add wt_only")
+        cap = self.run_cli("--project-path", str(wt), "sources", "capture", "--project", "svc", "--path", "src/wt_only.py", "--rev", "HEAD")
+        wt_card_path = self.root / "wt_card.json"
+        wt_card_path.write_text(json.dumps({
+            "id": "decision:wt-branch", "kind": "decision", "title": "WT branch",
+            "summary": "In linked worktree.", "knowledge_state": "confirmed", "verified_at": "2026-11-01",
+            "sources": [cap["source"]], "project_ids": ["svc"],
+        }), encoding="utf-8")
+        self.run_cli("--project-path", str(wt), "entry", "put", "--json", str(wt_card_path))
+        (wt / "src" / "wt_only.py").write_text("WT = 2\n", encoding="utf-8")
+        _git(wt, "add", "src/wt_only.py")
+        _git(wt, "commit", "-q", "-m", "edit wt_only")
+        wt_head = _git(wt, "rev-parse", "HEAD")
+        wt_rec = self.run_cli("entry", "get", "decision:wt-branch")
+        reanchored = self.run_cli(
+            "--project-path", str(wt), "freshness", "confirm", "entry:decision:wt-branch",
+            "--expected-updated-at", wt_rec["updated_at"], "--reanchor-git", "--reason", "Verified in linked worktree",
+        )
+        self.assertEqual(reanchored["reanchored"][0]["to_commit"], wt_head)
 
 
 if __name__ == "__main__":

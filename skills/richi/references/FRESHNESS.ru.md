@@ -2,7 +2,7 @@
 
 [English](FRESHNESS.md) | Русский
 
-Richi оценивает свежесть карточек локально за 0 токенов LLM и хранит политики свежести, групповые правила, точечные оверрайды и кольцевой аудит-лог в таблице SQLite `metadata` (работает на схемах 1–7 без миграции, не затрагивает `tags[]` и индекс FTS).
+Richi оценивает свежесть карточек локально за 0 токенов LLM и хранит политики свежести, групповые правила, точечные оверрайды и кольцевой аудит-лог в таблице SQLite `metadata` (работает на схемах 1–8 без миграции, не затрагивает `tags[]` и индекс FTS).
 
 `recall`, `brief` и `punisher` вычисляют свежесть детерминированно внутри read-only транзакции SQLite. Локальные проверки Git-дрейфа сравнивают привязанные якоря `source.git` (и разрешимые legacy-ссылки `git:<commit>:<path>`) с локальным `HEAD` без `checkout`, `fetch` и правок рабочей копии.
 
@@ -11,9 +11,10 @@ Richi оценивает свежесть карточек локально за
 По умолчанию исключены из календарного старения:
 
 - записи в статусе `knowledge_state = 'superseded'` (`class: superseded`);
-- заметки трекера `tracker_items` с `role = 'todo'` в любом состоянии (`class: tracker_todo`);
+- заметки трекера `tracker_items` с `role = 'todo'` (`class: tracker_todo`) и активные черновые задачи доски с `role = 'task'` (`class: tracker_task`);
+- версионируемые сущности `artifact`, управляемые через `richi artifact put`, без явного оверрайда (`class: artifact`);
 - завершённые исторические хроники (`kind` из `task`, `experiment`, `investigation` с `work_state` из `done`, `merged`, `released`) без `pending` `decision_card` и без явного оверрайда (`class: historical`);
-- связи `graph_edges` и `relations` без явного оверрайда (`class: link`, проверяются на целостность и явный `source.git`-дрейф).
+- связи `graph_edges` и `relations` без явного оверрайда (`class: link`, проверяются на ошибки даты и явный Git-дрейф для `edge:<id>`).
 
 Живые записи распределяются по четырём встроенным классам, если правило или оверрайд не задают явный режим:
 
@@ -47,8 +48,8 @@ richi freshness set entry:decision:core-invariant --clear
 richi freshness archive entry:note:stale-hypothesis --expected-updated-at 2026-01-02T03:04:05.000000Z --reason "Гипотеза неактуальна"
 ```
 
-- `richi freshness confirm` обновляет `verified_at` на сегодняшнюю UTC-дату (или `--verified-at`) с проверкой `--expected-updated-at`, сохраняя историю, `measurements` и `decision_card`. При `--reanchor-git` обязателен `--reason`, перепривязка идёт только по чистому коммиту (`HEAD` или `--rev`), а для удалённого в `HEAD` файла возвращается отказ `file_deleted_in_head`.
-- `richi freshness set` управляет точечным оверрайдом карточки (`--pin`, `--mode`, `--ttl-days`, `--snooze-days`, `--snooze-until`, `--clear`). С `--also-confirm --expected-updated-at TIMESTAMP` в той же транзакции заполняет пустой `verified_at`.
+- `richi freshness confirm` обновляет `verified_at` на сегодняшнюю UTC-дату (или `--verified-at`) с проверкой `--expected-updated-at`, сохраняя историю, `reference`, `measurements`, `locator` и `decision_card`. Обычный `confirm` сверяет привязанные Git-якоря с локальным `HEAD` и отклоняет изменённые или удалённые файлы (`git_drift_requires_reanchor`, `file_deleted_in_head`). При `--reanchor-git` обязателен `--reason`, структурированные `source.git` обновляются по чистому коммиту (`HEAD` или `--rev`), а дрейфующие legacy-ссылки `git:<commit>:<path>` заменяются через `richi sources capture` и `put`.
+- `richi freshness set` управляет точечным оверрайдом карточки (`--pin`, `--unpin`, `--mode`, `--ttl-days`, `--snooze-days`, `--snooze-until`, `--clear-snooze`, `--clear`). С `--also-confirm --expected-updated-at TIMESTAMP` в той же транзакции заполняет пустой `verified_at`.
 - `richi freshness archive` переводит черновую внетрекерную `hypothesis` в `superseded`. Подтверждённые записи и элементы трекера отклоняются.
 
 ## Политики и групповые правила
@@ -58,11 +59,13 @@ richi freshness archive entry:note:stale-hypothesis --expected-updated-at 2026-0
 ```sh
 richi freshness policy show --project service-example
 richi freshness policy set --workspace --external-days 60 --hypothesis-days 14 --notify-threshold 5
+richi freshness policy set --project service-example --code-git-mode git_and_calendar --code-git-days 120
+richi freshness policy reset --project service-example
 richi freshness policy rule-add core-schemas --project service-example --mode pinned --path "src/schema*.sql" --kind decision --reason "Инварианты схемы хранения"
 richi freshness policy rule-remove core-schemas --expected-updated-at 2026-01-02T03:04:05.000000Z
 ```
 
-`richi freshness policy show` показывает действующие пороги, правила, оверрайды и неподдерживаемые строки будущих версий (`requires`). `richi freshness policy set`, `richi freshness policy rule-add` и `richi freshness policy rule-remove` пишут в `metadata` и фиксируют аудит в `freshness-log:`.
+`richi freshness policy show` показывает действующие пороги, правила, оверрайды и неподдерживаемые строки будущих версий (`requires`). `richi freshness policy set`, `richi freshness policy reset`, `richi freshness policy rule-add` и `richi freshness policy rule-remove` пишут в `metadata` и фиксируют аудит в `freshness-log:`.
 
 ## Пакет для сервисного чата
 

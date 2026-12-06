@@ -232,8 +232,9 @@ def annotate(conn, response, args, api, database):
             git_obs = list(checks["results"]) + (
                 [{"status": "not_checked"}] * checks["not_checked_count"]
             )
+            pre_status = card["freshness"].get("status")
             base_ev = dict(card["freshness"],
-                           needs_recheck=card["needs_recheck"],
+                           needs_recheck=pre_status in freshness.ACTIONABLE_STATUSES,
                            age_days=card["freshness"].get("age_days"),
                            ttl_days=card["freshness"].get("ttl_days"))
             merged = freshness.apply_git_checks(base_ev, git_obs)

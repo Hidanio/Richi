@@ -89,7 +89,7 @@ Use the exact `id` returned by the list. The map and CLI share read receipts acr
 The diagnostic command is `punisher`.
 
 <a id="map-punisher"></a>
-The map’s **Settings → Maintenance → Punisher** shows the last workspace-wide check, counts by
+The map’s **Settings → Maintenance → Memory & Freshness** (`#settings/punisher`) shows the last workspace-wide check, counts by
 category, a few example IDs and whether the scan covered the full store. The
 first visible visit runs a check. Further checks are due one week after the last
 successful scan by default. Set an interval in minutes, hours, days or weeks

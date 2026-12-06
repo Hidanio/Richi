@@ -296,12 +296,28 @@ WHERE 1=1
     # Sources are parsed before using edges for scope. Malformed/empty evidence
     # cannot silently turn a related entity into this project's own concept.
     scopes = defaultdict(set)
+    tool_scopes = defaultdict(set)
+    entry_proj_map = defaultdict(list)
+    if freshness._table_exists(conn, "entry_projects"):
+        for eid, pid in conn.execute("SELECT entry_id, project_id FROM entry_projects ORDER BY entry_id, project_id"):
+            entry_proj_map[eid].append(pid)
+    artifact_scopes = defaultdict(set)
+    if freshness._table_exists(conn, "artifact_projects"):
+        for ent_id, pid in conn.execute("SELECT entity_id, project_id FROM artifact_projects"):
+            artifact_scopes["entity:" + ent_id].add(pid)
     for edge in raw_edges:
         valid_sources, sources_well_formed = _source_list(edge["sources"])
-        if (edge["kind"] == "used_in" and edge["knowledge_state"] == "confirmed"
-                and valid_sources and sources_well_formed and edge["from_ref"].startswith("entity:")
-                and edge["to_ref"].startswith("project:")):
-            scopes[edge["from_ref"]].add(edge["to_ref"][len("project:"):])
+        if edge["knowledge_state"] == "confirmed" and valid_sources and sources_well_formed:
+            if (edge["kind"] == "used_in" and edge["from_ref"].startswith("entity:")
+                    and edge["to_ref"].startswith("project:")):
+                scopes[edge["from_ref"]].add(edge["to_ref"][len("project:"):])
+            elif (edge["kind"] == "uses_tool" and edge["from_ref"].startswith("entry:")
+                    and edge["to_ref"].startswith("entity:")):
+                from_eid = edge["from_ref"][6:]
+                st_row = conn.execute("SELECT knowledge_state FROM entries WHERE id = ?", (from_eid,)).fetchone()
+                if st_row and st_row[0] == "confirmed":
+                    for pid in entry_proj_map.get(from_eid, ()):
+                        tool_scopes[edge["to_ref"]].add(pid)
     scoped_entities = [record for record in entities if project is None or project in scopes["entity:" + record["id"]]]
     records = []
     for family, members in (("entry", entries), ("entity", scoped_entities)):
@@ -310,15 +326,16 @@ WHERE 1=1
             record["family"] = family
             if family == "entity":
                 record["project_ids"] = sorted(scopes[record["ref"]])
+                kind = record.get("kind")
+                if kind == "artifact":
+                    record["_freshness_pids"] = sorted(artifact_scopes[record["ref"]])
+                elif kind == "tool":
+                    record["_freshness_pids"] = sorted(scopes[record["ref"]] | tool_scopes[record["ref"]])
+                else:
+                    record["_freshness_pids"] = record["project_ids"]
             else:
-                record["project_ids"] = [row[0] for row in conn.execute("""
-SELECT
-    project_id
-FROM entry_projects
-WHERE 1=1
-    AND entry_id = ?
-ORDER BY project_id
-;""", (record["id"],))]
+                record["project_ids"] = list(entry_proj_map.get(record["id"], ()))
+                record["_freshness_pids"] = record["project_ids"]
             records.append(record)
     selected = {record["ref"] for record in records}
     if project is not None:
@@ -368,7 +385,8 @@ ORDER BY project_id
                 knowledge_state=state)
         verified = record.get("verified_at")
         ev = freshness.evaluate_record(
-            record, ref, freshness_store, as_of=as_of, stale_days_override=raw_stale_days
+            record, ref, freshness_store, as_of=as_of, stale_days_override=raw_stale_days,
+            project_ids=record.get("_freshness_pids", record.get("project_ids")),
         )
         status = ev["status"]
         if status == "invalid_date":
@@ -528,9 +546,10 @@ def map_report(conn, api, *, database=None, as_of=None):
     groups = {}
     levels = Counter()
     structural_actionable = 0
-    freshness_stale = 0
-    freshness_quarantine = 0
-    signature = hashlib.sha256()
+    stale_refs = set()
+    quarantine_refs = set()
+    structural_signature = hashlib.sha256()
+    full_signature = hashlib.sha256()
     for finding in report["findings"]:
         level, code, refs = finding["level"], finding["code"], finding["refs"]
         levels[level] += 1
@@ -538,49 +557,59 @@ def map_report(conn, api, *, database=None, as_of=None):
         group["count"] += 1
         group["refs"].extend(refs[:3 - len(group["refs"])])
         if level != "info":
-            if code == "verification_age":
-                freshness_stale += 1
-            elif code == "hypothesis_quarantine_expired":
-                freshness_quarantine += 1
-            else:
-                structural_actionable += 1
-            # Elapsed days change on every check of the same aging card.
             identity = [level, code, refs]
             details = finding.get("details", {})
             identity.extend(details.get(key) for key in ("member_count", "summary_sha256", "count", "endpoints"))
-            signature.update(json.dumps(identity, ensure_ascii=True).encode("ascii"))
+            encoded = json.dumps(identity, ensure_ascii=True).encode("ascii")
+            full_signature.update(encoded)
+            if code == "verification_age":
+                stale_refs.update(refs)
+            elif code == "hypothesis_quarantine_expired":
+                quarantine_refs.update(refs)
+            else:
+                structural_actionable += 1
+                structural_signature.update(encoded)
 
     store = freshness.load_store(conn)
     eff = freshness.effective_workspace_settings(store)
     git_drift = 0
     decision_git_drift = 0
     if database is not None:
-        cache = freshness.load_cache(database)
+        cache = freshness.load_cache(database, conn=conn)
         if cache:
             drift_identities = []
             for ref, cached in sorted(cache.get("records", {}).items()):
-                results = cached.get("results") if isinstance(cached, dict) else None
-                if not results:
-                    continue
-                drifted_paths = sorted({r.get("path") for r in results if r.get("status") in ("changed", "deleted") and r.get("path")})
-                if not drifted_paths:
+                if not isinstance(cached, dict) or not cached.get("results"):
                     continue
                 family, _, ident = ref.partition(":")
-                table = {"entry": "entries", "entity": "entities"}.get(family)
-                if not table:
+                table = {"entry": "entries", "entity": "entities", "edge": "graph_edges"}.get(family)
+                if not table or not freshness._table_exists(conn, table):
                     continue
-                row = conn.execute(
-                    "SELECT updated_at, kind, knowledge_state FROM " + table + " WHERE id = ?", (ident,)
-                ).fetchone()
-                if not row or row[0] != cached.get("updated_at") or row[2] == "superseded":
+                cur = conn.execute("SELECT * FROM " + table + " WHERE id = ?", (ident,))
+                raw_row = cur.fetchone()
+                if not raw_row:
                     continue
+                rec = dict(zip([c[0] for c in cur.description], raw_row))
+                git_res = freshness.cached_git_for(ref, rec, cache)
+                if not git_res:
+                    continue
+                pids = freshness.freshness_project_ids(conn, ref, rec)
+                ev = freshness.evaluate_record(rec, ref, store, as_of=report["as_of"],
+                                               git_results=git_res, project_ids=pids)
+                if ev["status"] != "git_drift":
+                    continue
+                stale_refs.discard(ref)
+                quarantine_refs.discard(ref)
                 git_drift += 1
-                if row[1] in ("decision", "procedure"):
+                if family == "entry" and rec.get("kind") in ("decision", "procedure"):
                     decision_git_drift += 1
+                drifted_paths = (ev.get("git_summary") or {}).get("drifted_paths") or []
                 drift_identities.append([ref, drifted_paths])
             if drift_identities:
-                signature.update(json.dumps(["git_drift", drift_identities], ensure_ascii=True).encode("ascii"))
+                full_signature.update(json.dumps(["git_drift", drift_identities], ensure_ascii=True).encode("ascii"))
 
+    freshness_stale = len(stale_refs)
+    freshness_quarantine = len(quarantine_refs)
     threshold = eff["notify_threshold"]
     notify_drift = eff["notify_on_decision_git_drift"]
     total_freshness = freshness_stale + freshness_quarantine + git_drift
@@ -599,8 +628,11 @@ def map_report(conn, api, *, database=None, as_of=None):
         "notify_on_decision_git_drift": notify_drift,
         "should_notify": freshness_should_notify,
     }
+    full_sig = full_signature.hexdigest()
+    notif_sig = full_sig if freshness_should_notify else structural_signature.hexdigest()
     return {"checked_at": datetime.now(timezone.utc).isoformat(), "as_of": report["as_of"], "coverage": report["coverage"],
             "health": report["health"]["status"], "groups": list(groups.values()),
             "actionable": levels["review"] + levels["error"], "info": levels["info"],
             "freshness_summary": freshness_summary,
-            "signature": signature.hexdigest()}
+            "notification_signature": notif_sig,
+            "signature": full_sig}

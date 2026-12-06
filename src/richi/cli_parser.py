@@ -106,6 +106,8 @@ def add_freshness_commands(commands, limit, positive_int, bounded):
     setter.add_argument("ref", metavar="REF", help="Exact entry:<id>, entity:<id>, or edge:<id> reference")
     setter.add_argument("--pin", action="store_true",
                         help="Disable calendar TTL permanently while keeping Git drift active")
+    setter.add_argument("--unpin", action="store_true",
+                        help="Clear pinned mode while keeping any custom snooze or trigger")
     setter.add_argument("--mode", choices=("pinned", "git_only", "calendar", "git_and_calendar", "inherit"),
                         metavar="MODE",
                         help="Freshness mode override: pinned, git_only, calendar, git_and_calendar, inherit")
@@ -117,6 +119,8 @@ def add_freshness_commands(commands, limit, positive_int, bounded):
                         help="Suppress calendar aging for N days from today (1-3650)")
     setter.add_argument("--snooze-until", metavar="DATE",
                         help="Suppress calendar aging strictly before this UTC ISO date")
+    setter.add_argument("--clear-snooze", action="store_true",
+                        help="Clear snooze_until while keeping pinned or custom TTL mode")
     setter.add_argument("--clear", action="store_true", help="Remove this record's freshness override")
     setter.add_argument("--reason", metavar="TEXT", help="Short rationale stored with the override")
     setter.add_argument("--also-confirm", action="store_true",
@@ -144,6 +148,8 @@ def add_freshness_commands(commands, limit, positive_int, bounded):
     pol_set.add_argument("--code-git-mode", choices=("pinned", "git_only", "calendar", "git_and_calendar"),
                          metavar="MODE",
                          help="Default mode for Git-anchored code records: pinned, git_only, calendar, git_and_calendar")
+    pol_set.add_argument("--code-git-days", type=bounded(1, 36500, "code-git-days"), metavar="N",
+                         help="Default calendar TTL in days when code-git-mode uses calendar, 1-36500 (default: 180)")
     pol_set.add_argument("--external-days", type=bounded(1, 36500, "external-days"), metavar="N",
                          help="Default calendar TTL in days for external sources, 1-36500 (default: 90)")
     pol_set.add_argument("--hypothesis-days", type=bounded(1, 36500, "hypothesis-days"), metavar="N",
@@ -157,6 +163,12 @@ def add_freshness_commands(commands, limit, positive_int, bounded):
     pol_set.add_argument("--notify-on-decision-git-drift", dest="notify_drift",
                          choices=("on", "off"), metavar="on|off",
                          help="Notify in the map on decision or procedure Git drift: on or off (default: on)")
+
+    pol_reset = pol_actions.add_parser("reset", help="Reset workspace or project freshness defaults to inherited values")
+    pol_reset_target = pol_reset.add_mutually_exclusive_group(required=True)
+    pol_reset_target.add_argument("--workspace", dest="policy_workspace", action="store_true",
+                                  help="Reset workspace-wide defaults back to built-in values")
+    pol_reset_target.add_argument("--project", help="Remove project overrides so this project inherits from workspace")
 
     rule_add = pol_actions.add_parser("rule-add", help="Create or update a group freshness rule by path, kind or arch selector")
     rule_add.add_argument("id", metavar="ID", help="Stable rule ID (1-100 letters, digits, '.', '_', ':' or '-')")

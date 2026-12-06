@@ -2,7 +2,7 @@
 
 English | [Русский](FRESHNESS.ru.md)
 
-Richi evaluates record freshness locally with zero LLM calls and stores freshness policies, group rules, per-record overrides and a bounded audit log in the SQLite `metadata` table (compatible with schemas 1–7, without changing `tags[]` or FTS).
+Richi evaluates record freshness locally with zero LLM calls and stores freshness policies, group rules, per-record overrides and a bounded audit log in the SQLite `metadata` table (compatible with schemas 1–8, without changing `tags[]` or FTS).
 
 `recall`, `brief` and `punisher` evaluate SQLite freshness deterministically inside their read transaction. Local Git-drift checks compare captured `source.git` (and resolvable legacy `git:<commit>:<path>`) anchors against local `HEAD` without checkout, fetch or working-tree writes.
 
@@ -11,9 +11,10 @@ Richi evaluates record freshness locally with zero LLM calls and stores freshnes
 Records in these states are exempt from calendar aging by default:
 
 - `knowledge_state = 'superseded'` (`class: superseded`);
-- `tracker_items` entries with `role = 'todo'` in any state (`class: tracker_todo`);
+- `tracker_items` entries with `role = 'todo'` (`class: tracker_todo`) and active `hypothesis` board tasks with `role = 'task'` (`class: tracker_task`);
+- versioned `artifact` entities managed by `richi artifact put` without an explicit override (`class: artifact`);
 - completed historical records (`kind` in `task`, `experiment`, `investigation` with `work_state` in `done`, `merged`, `released`) that have no `pending` `decision_card` and no explicit override (`class: historical`);
-- `graph_edges` and `relations` without an explicit override (`class: link`, checked for integrity and explicit `source.git` drift only).
+- `graph_edges` and `relations` without an explicit override (`class: link`, checked for invalid/future dates and explicit Git-anchor drift on `edge:<id>`).
 
 Live records fall into four built-in classes unless a rule or override sets an explicit mode:
 
@@ -47,8 +48,8 @@ richi freshness set entry:decision:core-invariant --clear
 richi freshness archive entry:note:stale-hypothesis --expected-updated-at 2026-01-02T03:04:05.000000Z --reason "Superseded hypothesis"
 ```
 
-- `richi freshness confirm` updates `verified_at` to today (UTC) or `--verified-at` with optimistic concurrency (`--expected-updated-at`), preserving full history, `measurements` and `decision_card`. With `--reanchor-git`, `--reason` is required, re-anchoring uses clean committed bytes (`HEAD` or `--rev`), and files deleted in `HEAD` are refused (`file_deleted_in_head`).
-- `richi freshness set` manages per-record overrides (`--pin`, `--mode`, `--ttl-days`, `--snooze-days`, `--snooze-until`, `--clear`). Pass `--also-confirm --expected-updated-at TIMESTAMP` to set `verified_at` in the same transaction when empty.
+- `richi freshness confirm` updates `verified_at` to today (UTC) or `--verified-at` with optimistic concurrency (`--expected-updated-at`), preserving full history, `reference`, `measurements`, `locator` and `decision_card`. Plain `confirm` checks attached Git anchors against local `HEAD` and refuses drifted or deleted files (`git_drift_requires_reanchor`, `file_deleted_in_head`). With `--reanchor-git`, `--reason` is required and structured `source.git` anchors are updated to clean committed bytes (`HEAD` or `--rev`); drifted legacy `git:<commit>:<path>` references must be replaced via `richi sources capture` and `put`.
+- `richi freshness set` manages per-record overrides (`--pin`, `--unpin`, `--mode`, `--ttl-days`, `--snooze-days`, `--snooze-until`, `--clear-snooze`, `--clear`). Pass `--also-confirm --expected-updated-at TIMESTAMP` to set `verified_at` in the same transaction when empty.
 - `richi freshness archive` moves a non-tracker draft `hypothesis` to `superseded`. Confirmed records and tracker items are rejected.
 
 ## Manage policies and group rules
@@ -58,11 +59,13 @@ Policies inherit top-down: per-record override → project rule → workspace ru
 ```sh
 richi freshness policy show --project service-example
 richi freshness policy set --workspace --external-days 60 --hypothesis-days 14 --notify-threshold 5
+richi freshness policy set --project service-example --code-git-mode git_and_calendar --code-git-days 120
+richi freshness policy reset --project service-example
 richi freshness policy rule-add core-schemas --project service-example --mode pinned --path "src/schema*.sql" --kind decision --reason "Core storage invariants"
 richi freshness policy rule-remove core-schemas --expected-updated-at 2026-01-02T03:04:05.000000Z
 ```
 
-Use `richi freshness policy show` to inspect effective settings, rules, overrides and any unreadable or future-format (`requires`) rows. `richi freshness policy set`, `richi freshness policy rule-add` and `richi freshness policy rule-remove` write to `metadata` and record the change in `freshness-log:`.
+Use `richi freshness policy show` to inspect effective settings, rules, overrides and any unreadable or future-format (`requires`) rows. `richi freshness policy set`, `richi freshness policy reset`, `richi freshness policy rule-add` and `richi freshness policy rule-remove` write to `metadata` and record the change in `freshness-log:`.
 
 ## Prepare a handoff packet for a service chat
 

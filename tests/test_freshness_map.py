@@ -403,11 +403,20 @@ class FreshnessMapTests(unittest.TestCase):
                 )
                 self.assertEqual(res.returncode, 0, f"{asset}: {res.stderr}")
 
-            # Behavioral DOM test for freshness.js (tabs, read-only vs edit, deleted reanchor, large_diff CTA)
+            # Real backend payload + behavioral DOM tests for freshness.js and rules.js
+            with closing(memory.connect(self.db)) as conn, memory.transaction(conn):
+                freshness_ops.policy_set(conn, memory, scope="workspace", mixed_mode="git_and_calendar", notify_threshold=5)
+                freshness_ops.rule_add(conn, memory, "r1", scope="workspace", mode="calendar", ttl_days=45, kinds=["decision"])
+            st_real, real_status_payload = self.request("GET", "/api/freshness/status", key=self.secret, store=self.store)
+            self.assertEqual(st_real, 200)
+
             js_src = (serve.BASE / "map_assets" / "freshness.js").read_text(encoding="utf-8")
-            script = r"""
+            script = (
+                "const REAL_STATUS = " + json.dumps(real_status_payload) + ";\n"
+                + r"""
 const assert = require('node:assert/strict');
 const elems = new Map();
+let ruleFormResets = 0;
 function makeEl(tag, cls = '', text = '') {
   const el = {
     tagName: tag.toUpperCase(), className: cls, textContent: text, value: '', checked: false,
@@ -415,10 +424,15 @@ function makeEl(tag, cls = '', text = '') {
     setAttribute(k, v) { this.attrs[k] = String(v); },
     removeAttribute(k) { delete this.attrs[k]; },
     addEventListener(ev, fn) { (this.listeners[ev] = this.listeners[ev] || []).push(fn); },
+    trigger(ev, arg = { preventDefault() {}, target: this }) {
+      const fns = this.listeners[ev] || [];
+      return fns.map(fn => fn(arg));
+    },
     append(...xs) { this.children.push(...xs); },
     replaceChildren(...xs) { this.children = [...xs]; },
     get childElementCount() { return this.children.length; },
-    focus() {}, select() {}, reset() {},
+    focus() {}, select() {},
+    reset() { if (this === $('fresh-rule-form')) ruleFormResets++; },
   };
   return el;
 }
@@ -432,81 +446,214 @@ const history = { state: null, replaceState(_s, _t, u) { location.href = u.href;
 const state = { mapStore: ['-w', 'demo'], nodeMap: new Map(), edgeMap: new Map() };
 const editMapCommand = () => 'richi map';
 const RULE_HEADER = 'X-Richi-Map-Secret';
-let ruleSecret = '', ruleKeyVersion = 1, mapStoreChanged = false;
+let ruleSecret = '', ruleKeyVersion = 1, mapStoreChanged = false, failNextChange = false;
 const inPunisher = () => location.hash === '#settings/punisher';
 const setMode = () => {}, focusNode = () => {}, selectNode = () => {}, selectEdge = () => {}, openGit = () => {};
 const reconnectPunisher = () => {}, editKeyProblem = () => '';
 const sent = [];
 const readMapData = async () => ({ state: 'idle' });
-const sendMapChange = async (url, body) => { sent.push([url, body]); return { prompt: 'PROMPT', count: 1 }; };
+const sendMapChange = async (url, body) => {
+  sent.push([url, body]);
+  if (failNextChange) {
+    failNextChange = false;
+    const err = new Error('ttl_days cannot be set when mode is git_only');
+    err.code = 'invalid_request';
+    throw err;
+  }
+  return { ...REAL_STATUS, editing: true, page: 1 };
+};
 const navigator = { clipboard: { writeText: async () => {} } };
 """ + js_src + r"""
-function findButtons(node, out = []) {
+function findNodes(node, pred, out = []) {
   if (!node || typeof node !== 'object') return out;
-  if (node.tagName === 'BUTTON') out.push(node);
-  for (const ch of (node.children || [])) findButtons(ch, out);
+  if (pred(node)) out.push(node);
+  for (const ch of (node.children || [])) findNodes(ch, pred, out);
   return out;
 }
-const sampleData = {
-  as_of: '2026-12-06',
-  editing: false,
-  projects: [{ id: 'demo', name: 'Demo' }],
-  summary: { git_drift: 1, ttl_expired: 1, hypothesis_quarantine: 0, unverified: 0, pinned: 0, actionable: 2 },
-  total_items: 2,
-  limit: 5,
-  items: [
-    {
-      ref: 'entry:del', family: 'entry', kind: 'fact', title: 'Deleted file card',
-      updated_at: '2026-10-01T00:00:00Z', expected_updated_at: '2026-10-01T00:00:00Z',
-      bucket: 'git_drift', large_diff: true, project_ids: ['demo'],
-      freshness: { class: 'code_git', policy_source: 'default', age_days: 5, ttl_days: null },
-      git_details: [{ source_index: 1, path: 'old.py', status: 'deleted', repo_id: 'demo', captured_commit: 'abc' }],
-      allowed_actions: ['confirm', 'pin', 'handoff'],
-    },
-    {
-      ref: 'entry:hyp', family: 'entry', kind: 'note', title: 'Draft hyp',
-      updated_at: '2026-10-01T00:00:00Z', expected_updated_at: '2026-10-01T00:00:00Z',
-      bucket: 'hypothesis_quarantine', large_diff: false, project_ids: ['demo'],
-      freshness: { class: 'hypothesis_quarantine', policy_source: 'default', age_days: 20, ttl_days: 14 },
-      git_details: [],
-      allowed_actions: ['confirm', 'archive_hypothesis', 'handoff'],
-    },
-  ],
-  policy: { effective: { defaults: {}, mixed_mode: 'git_only', notify_threshold: 5, notify_on_decision_git_drift: true }, rules: [], overrides: [] },
-  invalid_policies: [], unsupported_policies: [],
-};
-freshStore = 'store123';
-// Read-only mode: check & policy forms disabled, handoff still enabled
-renderFreshness(sampleData);
-assert.equal($('fresh-access').hidden, false);
-assert.equal($('fresh-check').disabled, true);
-assert.equal($('fresh-policy-fields').disabled, true);
-const cardsRo = $('fresh-items').children;
-assert.equal(cardsRo.length, 2);
-const btns0 = findButtons(cardsRo[0]);
-const reanchorDisabled = btns0.find(b => b.textContent.includes('файл удалён'));
-assert.ok(reanchorDisabled && reanchorDisabled.disabled);
-const chatBtn0 = btns0.find(b => b.textContent === 'В сервисный чат');
-assert.ok(chatBtn0 && chatBtn0.className.includes('primary') && !chatBtn0.disabled);
-const confirmRo = btns0.find(b => b.textContent === 'Актуально');
-assert.equal(confirmRo.disabled, true);
-const btns1 = findButtons(cardsRo[1]);
-assert.ok(btns1.some(b => b.textContent.includes('Архивировать')));
-assert.ok(!btns0.some(b => b.textContent.includes('Архивировать')));
+const findButtons = node => findNodes(node, n => n.tagName === 'BUTTON');
 
-// Editing mode enables buttons and tabs update URL
-ruleSecret = 'secret123';
-renderFreshness({ ...sampleData, editing: true });
-assert.equal($('fresh-access').hidden, true);
-assert.equal($('fresh-check').disabled, false);
-assert.equal($('fresh-policy-fields').disabled, false);
-showFreshTab('policies');
-assert.equal($('fresh-view-policies').hidden, false);
-assert.equal($('fresh-view-queue').hidden, true);
-assert.match(location.search, /k_tab=policies/);
+(async () => {
+  freshStore = 'store123';
+  // 1. Real backend payload renders mixed_git_and_external='git_and_calendar' and rule.policy.mode='calendar (45 дн.)'
+  renderFreshness({ ...REAL_STATUS, editing: false });
+  assert.equal($('fresh-access').hidden, false);
+  assert.equal($('fresh-pol-mixed').value, 'git_and_calendar');
+  const ruleCells = findNodes($('fresh-rules-list'), n => n.tagName === 'TD').map(n => n.textContent);
+  assert.ok(ruleCells.includes('calendar (45 дн.)'), JSON.stringify(ruleCells));
+  assert.ok(!ruleCells.includes('undefined'), JSON.stringify(ruleCells));
+
+  // 2. Editing mode: submitting workspace policy form preserves git_and_calendar (no clobber to git_only)
+  ruleSecret = 'secret123';
+  renderFreshness({ ...REAL_STATUS, editing: true });
+  $('fresh-pol-threshold').value = '3';
+  $('fresh-policy-form').trigger('submit');
+  await new Promise(r => setTimeout(r, 10));
+  const polCall = sent.find(([u]) => u === '/api/freshness/policy');
+  assert.ok(polCall);
+  assert.equal(polCall[1].mixed_mode, 'git_and_calendar');
+  assert.equal(polCall[1].notify_threshold, 3);
+
+  // 3. Rule form error (400) does NOT reset typed user inputs; 200 OK DOES reset
+  $('fresh-rule-id').value = 'bad-rule';
+  $('fresh-rule-mode').value = 'git_only';
+  $('fresh-rule-ttl').value = '30';
+  $('fresh-rule-paths').value = 'src/*.py';
+  failNextChange = true;
+  await Promise.all($('fresh-rule-form').trigger('submit'));
+  assert.equal(ruleFormResets, 0);
+  assert.equal($('fresh-rule-id').value, 'bad-rule');
+  $('fresh-rule-ttl').value = '';
+  await Promise.all($('fresh-rule-form').trigger('submit'));
+  assert.equal(ruleFormResets, 1);
+
+  // 4. Inline confirm_reanchor blocks empty reason (kills M-11) and sends when reason provided
+  const reanchorSample = {
+    ...REAL_STATUS,
+    editing: true,
+    page: 2,
+    total_items: 5,
+    limit: 5,
+    items: [{
+      ref: 'entry:reanc', family: 'entry', kind: 'decision', title: 'Drifted card',
+      updated_at: '2026-10-01T00:00:00Z', expected_updated_at: '2026-10-01T00:00:00Z',
+      bucket: 'git_drift', large_diff: false, project_ids: ['demo'],
+      freshness: { class: 'code_git', policy_source: 'builtin', age_days: 5, ttl_days: null },
+      git_details: [{ source_index: 1, path: 'a.py', status: 'changed', repo_id: 'demo', captured_commit: 'abc' }],
+      allowed_actions: ['show_diff', 'confirm_reanchor', 'handoff'],
+    }],
+  };
+  freshPage = 2;
+  renderFreshness(reanchorSample);
+  // Page 2 with total_items=5 clamps freshPage back to 1!
+  assert.equal(freshPage, 1);
+  const card = $('fresh-items').children[0];
+  const openReanc = findButtons(card).find(b => b.textContent.includes('перепривязать Git'));
+  openReanc.trigger('click');
+  const confirmReanc = findButtons(card).find(b => b.textContent === 'Подтвердить перепривязку');
+  const beforeLen = sent.length;
+  confirmReanc.trigger('click');
+  assert.equal(sent.length, beforeLen);
+  const inp = findNodes(card, n => n.tagName === 'INPUT' && n.placeholder)[0];
+  inp.value = 'Verified comment change';
+  confirmReanc.trigger('click');
+  await new Promise(r => setTimeout(r, 10));
+  assert.equal(sent[sent.length - 1][0], '/api/freshness/action');
+  assert.equal(sent[sent.length - 1][1].action, 'confirm_reanchor');
+  assert.equal(sent[sent.length - 1][1].reason, 'Verified comment change');
+})().catch(err => { console.error(err); process.exit(1); });
 """
+            )
             res = subprocess.run([shutil.which("node"), "-e", script], capture_output=True, text=True, timeout=10)
             self.assertEqual(res.returncode, 0, res.stderr)
+
+    def test_threshold_zero_signature_stability_hybrid_dedup_busy_and_symlink_error(self):
+        import threading
+
+        # 0. Real CLI artifact put creates entity:artifact:* that is exempt (not unverified) in status & map_report
+        parser = memory.parser()
+        art_path = self.root / "spec.md"
+        art_path.write_text("# Spec\n", encoding="utf-8")
+        memory.run(parser.parse_args([
+            "--db", str(self.db), "artifact", "put", str(art_path),
+            "--id", "spec-doc", "--type", "report", "--project", "demo",
+            "--base", "0", "--title", "Spec Doc", "--request-id", "req-art-map",
+        ]), parser)
+        st_art, status_art = self.request("GET", "/api/freshness/status", key=self.secret, store=self.store)
+        self.assertEqual(st_art, 200)
+        self.assertEqual(status_art["summary"]["unverified"], 0)
+
+        # 1. notify_threshold=0 disables threshold alerts completely (kills M-10)
+        with closing(memory.connect(self.db)) as conn, memory.transaction(conn):
+            freshness_ops.policy_set(conn, memory, scope="workspace", notify_threshold=0, notify_on_decision_git_drift=False)
+        with closing(memory.connect(self.db)) as conn:
+            rep0 = punisher.map_report(conn, memory, database=self.db, as_of="2026-12-05")
+        self.assertFalse(rep0["freshness_summary"]["should_notify"])
+
+        # 2. Read structural finding is NOT re-opened when 1 card ages below threshold=5
+        with closing(memory.connect(self.db)) as conn, memory.transaction(conn):
+            freshness_ops.policy_set(conn, memory, scope="workspace", notify_threshold=5, notify_on_decision_git_drift=True)
+            conn.execute(
+                "INSERT INTO entries(id, kind, title, summary, knowledge_state, sources, tags, aliases, created_at, updated_at, verified_at) "
+                "VALUES ('struct-no-src', 'fact', 'No Src', 'Body', 'confirmed', '[]', '[]', '[]', '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z', '2026-12-01')"
+            )
+        with closing(memory.connect(self.db)) as conn:
+            rep1 = punisher.map_report(conn, memory, database=self.db, as_of="2026-12-05")
+        snap1 = notifications.record_punisher(self.settings, rep1, api=memory)
+        nid = [n for n in snap1["active"] if n["source"] == "punisher"][0]["id"]
+        notifications.mark_read(self.settings, notification_ids=[nid], expected_store_key=snap1["store_key"], api=memory)
+        snap_read = notifications.list_notifications(self.settings, api=memory)
+        self.assertIsNotNone([n for n in snap_read["active"] if n["id"] == nid][0]["read_at"])
+
+        # Add 1 aging external card (< threshold 5): notification_signature stays identical, read_at preserved!
+        with closing(memory.connect(self.db)) as conn, memory.transaction(conn):
+            memory.entry_put(conn, {
+                "id": "below-thresh-1", "kind": "fact", "title": "Old web", "summary": "Distinct external web summary",
+                "knowledge_state": "confirmed", "verified_at": "2026-01-01",
+                "sources": [{"reference": "https://example.invalid/w1", "type": "web_page"}],
+                "project_ids": ["demo"],
+            })
+        with closing(memory.connect(self.db)) as conn:
+            rep2 = punisher.map_report(conn, memory, database=self.db, as_of="2026-12-06")
+        self.assertEqual(rep2["notification_signature"], rep1["notification_signature"])
+        snap2 = notifications.record_punisher(self.settings, rep2, api=memory)
+        self.assertIsNotNone([n for n in snap2["active"] if n["id"] == nid][0]["read_at"])
+
+        # 3. Hybrid stale + git_drift card is counted ONCE in punisher.map_report freshness_summary
+        src_svc = self._capture_source("service.py")
+        with closing(memory.connect(self.db)) as conn, memory.transaction(conn):
+            freshness_ops.policy_set(conn, memory, scope="workspace", mixed_mode="git_and_calendar")
+            memory.entry_put(conn, {
+                "id": "hyb-one", "kind": "fact", "title": "Hybrid", "summary": "Distinct hybrid card summary",
+                "knowledge_state": "confirmed", "verified_at": "2025-01-01",
+                "sources": [src_svc, {"reference": "https://example.invalid/hyb", "type": "web_page"}],
+                "project_ids": ["demo"],
+            })
+        (self.repo / "service.py").write_text("VALUE = 999\n", encoding="utf-8")
+        _git(self.repo, "add", "service.py")
+        _git(self.repo, "commit", "-q", "-m", "drift service")
+        with closing(memory.connect(self.db)) as conn:
+            freshness_ops.scan_git_drift(conn, memory, self.db, save=True)
+            rep_hyb = punisher.map_report(conn, memory, database=self.db, as_of="2026-12-06")
+        # 2 aging/drift cards total: below-thresh-1 (stale=1) + hyb-one (git_drift=1, NOT double-counted in stale!)
+        self.assertEqual(rep_hyb["freshness_summary"]["git_drift"], 1)
+        self.assertEqual(rep_hyb["freshness_summary"]["stale"], 1)
+        self.assertEqual(rep_hyb["freshness_summary"]["total"], 2)
+
+        # 4. Held lock returns 503 busy, and symlink target on confirm_reanchor returns 503 git_unavailable (not 500!)
+        held_lock = threading.Lock()
+        held_lock.acquire()
+        try:
+            st_busy, body_busy = freshness_ops.map_freshness_request(
+                "check", api=memory, settings=self.settings, database=self.db,
+                workspace=self.settings.workspace, store_key=self.store, expected_store=self.store,
+                body={}, editing=True, lock=held_lock,
+            )
+            self.assertEqual(st_busy, 503)
+            self.assertEqual(body_busy["code"], "busy")
+        finally:
+            held_lock.release()
+
+        (self.repo / "service.py").unlink()
+        (self.repo / "service.py").symlink_to("obsolete.py")
+        _git(self.repo, "add", "service.py")
+        _git(self.repo, "commit", "-q", "-m", "replace service.py with symlink")
+        with closing(memory.connect(self.db)) as conn:
+            hyb_rec = memory.entry_get(conn, "hyb-one")
+        st_sym, body_sym = self.request(
+            "POST", "/api/freshness/action",
+            {"action": "confirm_reanchor", "ref": "entry:hyb-one", "expected_updated_at": hyb_rec["updated_at"], "reason": "test"},
+            key=self.secret, store=self.store,
+        )
+        self.assertEqual(st_sym, 503)
+        self.assertEqual(body_sym["code"], "git_unavailable")
+
+        # 5. POST /api/freshness/check refreshes serve.py cached GET /api/punisher?cached=1 immediately
+        st_chk, _ = self.request("POST", "/api/freshness/check", {}, key=self.secret, store=self.store)
+        self.assertEqual(st_chk, 200)
+        st_pun, pun_payload = self.request("GET", "/api/punisher?cached=1")
+        self.assertEqual(st_pun, 200)
+        self.assertIsNotNone(pun_payload["report"])
+        self.assertIn("notification_signature", pun_payload["report"])
 
 
 if __name__ == "__main__":

@@ -177,20 +177,26 @@ def _punisher(state, report):
     if isinstance(fs, dict):
         structural = fs.get("structural_actionable", 0)
         fresh_total = fs.get("total", 0)
-        should_alert = structural > 0 or bool(fs.get("should_notify"))
-        if should_alert and (complete or previous is None or previous["signature"] == signature):
+        fresh_notify = bool(fs.get("should_notify"))
+        should_alert = structural > 0 or fresh_notify
+        notif_sig = report.get("notification_signature") or signature
+        if not isinstance(notif_sig, str) or not notif_sig:
+            raise ValueError("Invalid Punisher notification signature")
+        if should_alert and (complete or previous is None or previous["signature"] == notif_sig):
             parts = []
-            if fs.get("git_drift"):
-                parts.append("Git-дрейф: {}".format(fs["git_drift"]))
-            aging = fs.get("stale", 0) + fs.get("quarantine_expired", 0)
-            if aging:
-                parts.append("истёк TTL / карантин: {}".format(aging))
+            if fresh_notify:
+                if fs.get("git_drift"):
+                    parts.append("Git-дрейф: {}".format(fs["git_drift"]))
+                aging = fs.get("stale", 0) + fs.get("quarantine_expired", 0)
+                if aging:
+                    parts.append("истёк TTL / карантин: {}".format(aging))
             if structural:
                 parts.append("структура: {}".format(structural))
-            summary_text = " · ".join(parts) + "." if parts else "Требуют проверки: {}.".format(count)
-            details = dict(signature=signature, actionable_count=structural + fresh_total,
+            shown_count = structural + (fresh_total if fresh_notify else 0)
+            summary_text = " · ".join(parts) + "." if parts else "Требуют проверки: {}.".format(shown_count)
+            details = dict(signature=notif_sig, actionable_count=shown_count,
                            checked_at=stamp, coverage={"complete": complete}, freshness_summary=fs)
-            _observe(state, "punisher", signature, kind="punisher_findings",
+            _observe(state, "punisher", notif_sig, kind="punisher_findings",
                      title="Память и свежесть требуют внимания",
                      message=summary_text, action="punisher", details=details)
         elif complete:

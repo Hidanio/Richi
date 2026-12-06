@@ -395,7 +395,7 @@ def brief(conn, args, api, database):
             diff = None
     else:
         diff = None
-    freshness_store = freshness.load_store(conn)
+    freshness_store = freshness.load_store(conn, max_updated_at=max_edge_dt)
     cards, query_order, code_order, related_order = {}, [], [], []
 
     def ensure(ref, *, enforce_as_of=False):
@@ -413,9 +413,11 @@ def brief(conn, args, api, database):
             cards[ref].update(selected_by=[], connections=[], connections_omitted=0)
             if "decision_card" in record:
                 cards[ref]["decision_card"] = record["decision_card"]
+            f_pids = freshness.freshness_project_ids(conn, ref, record, max_edge_dt=max_edge_dt)
             ev = freshness.evaluate_record(
                 record, ref, freshness_store,
                 as_of=max_edge_dt.date() if max_edge_dt is not None else None,
+                project_ids=f_pids,
             )
             rechecks = []
             if recall.CURRENT.search(args.query):

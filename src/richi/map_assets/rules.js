@@ -775,17 +775,18 @@
   function rememberPunisher(){
     const report=audit.report;
     if(!report)return;
+    const sig=report.notification_signature||report.signature;
     const saved=lastViewedReport();
     if(saved?.at&&(!audit.seen||saved.at>audit.seen.at))audit.seen=saved;
     if(audit.seen?.at>=report.checked_at)return;
-    audit.seen={signature:report.signature,at:report.checked_at};
+    audit.seen={signature:sig,at:report.checked_at};
     saveAuditPreference('seen',JSON.stringify(audit.seen));
   }
   function acknowledgeVisibleReport(){
     if(audit&&!document.hidden&&inPunisher()){
       rememberPunisher();
       if(audit.report)globalThis.dispatchEvent?.(new CustomEvent('richi-punisher-viewed',{detail:{
-        workspace:audit.workspace,signature:audit.report.signature,checkedAt:audit.report.checked_at
+        workspace:audit.workspace,signature:audit.report.notification_signature||audit.report.signature,checkedAt:audit.report.checked_at
       }}));
       if(audit.error)audit.errorSeen=true;
     }
@@ -793,12 +794,15 @@
   function updatePunisherNotice(){
     const report=audit?.report;
     const seen=audit?.seen;
-    const unread=report?.actionable>0&&report.signature!==seen?.signature&&!(seen?.at>report.checked_at);
-    const covered=report?.signature&&document.documentElement?.getAttribute('data-notification-punisher')===report.signature&&report.coverage?.complete!==false;
+    const sig=report?.notification_signature||report?.signature;
+    const fs=report?.freshness_summary;
+    const count=fs?(fs.structural_actionable+(fs.should_notify?fs.total:0)):(report?.actionable||0);
+    const unread=count>0&&sig!==seen?.signature&&!(seen?.at>report.checked_at);
+    const covered=sig&&document.documentElement?.getAttribute('data-notification-punisher')===sig&&report.coverage?.complete!==false;
     const show=audit?.enabled&&!inPunisher()&&((unread&&!covered)||(audit.error&&!audit.errorSeen));
     $('punisher-notice').hidden=!show;
     if(show){
-      const message=unread?'Punisher · требуют разбора: '+report.actionable:'Punisher';
+      const message=unread?'Punisher · требуют разбора: '+count:'Punisher';
       const previous=report?' Последняя проверка: '+new Date(report.checked_at).toLocaleString('ru-RU')+'.':'';
       $('punisher-notice-text').textContent=audit.notificationError?message+'. '+audit.notificationError+previous:
         audit.error?message+'. Проверка недоступна.'+previous:message;
@@ -926,10 +930,12 @@
       const scanned=report.coverage.scanned;
       root.append(make('p','index-detail',(report.coverage.complete?'Проверено':'Частичный обход')+' · записи: '+scanned.entries+', сущности: '+scanned.entities+', рёбра: '+scanned.edges+', отношения: '+scanned.relations+'. SQLite: '+(report.health==='ok'?'в порядке.':'ошибка.')));
       if(!report.coverage.complete)root.append(make('p','tools-warning','Достигнут лимит обхода. Счётчики относятся к проверенной части базы.'));
-      root.append(make('p','',report.actionable?'Требуют разбора: '+report.actionable:'В проверенной части находок для разбора нет.'));
+      const structGroups=report.groups.filter(g=>g.code!=='verification_age'&&g.code!=='hypothesis_quarantine_expired');
+      const structActionable=report.freshness_summary?report.freshness_summary.structural_actionable:report.actionable;
+      root.append(make('p','',structActionable?'Требуют разбора: '+structActionable:'В проверенной части структурных находок нет.'));
       const info=make('details');
       info.append(make('summary','','Справочные сведения · '+report.info));
-      for(const group of report.groups){
+      for(const group of structGroups){
         const row=make('div','punisher-group',reportGroup(group));
         if(group.level==='error')row.prepend(make('strong','','Ошибка · '));
         if(group.refs.length)row.append(make('small','','Примеры: '+group.refs.join(', ')));

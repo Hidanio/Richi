@@ -470,6 +470,344 @@ class FreshnessCoreTests(unittest.TestCase):
         self.assertTrue(b_card["needs_recheck"])
         self.assertEqual(b_card["freshness"]["status"], "git_drift")
 
+        # 4. brief --check-sources with check_limit=1 sets git_unverified on unbudgeted 2nd card without duplicating recheck_reasons.
+        self.add_entry(
+            "rec-code-top", kind="decision", title="Priority widget constant",
+            summary="Priority widget constant VALUE checked first.",
+            sources=[captured_src], verified_at="2025-01-01",
+        )
+        b_skip_args = Namespace(
+            query="Priority Core widget constant VALUE", project="demo", base=None, target=None, worktree=False,
+            repo=None, check_sources=True, check_limit=1, limit=8, max_chars=16000,
+            include_hypotheses=False, include_superseded=False, no_semantic=True,
+        )
+        b_skip = task_brief.brief(self.conn, b_skip_args, memory, self.db)
+        b_skip_card = next(c for c in b_skip["results"] if c["freshness"]["status"] == "git_unverified")
+        self.assertTrue(b_skip_card["needs_recheck"])
+        self.assertEqual(b_skip_card["freshness"]["status"], "git_unverified")
+        self.assertEqual(len(b_skip_card["recheck_reasons"]), len(set(b_skip_card["recheck_reasons"])))
+
+        # 5. Sidecar .freshness.json never leaks into deterministic recall or CLI punisher.
+        freshness_ops.scan_git_drift(self.conn, memory, self.db, save=True)
+        res_code_after_cache = recall.recall(self.conn, args_code, memory)
+        card_code_after = next(c for c in res_code_after_cache["results"] if c["ref"] == "entry:rec-code-fresh")
+        self.assertEqual(card_code_after["freshness"]["status"], "fresh")
+        self.assertFalse(card_code_after["needs_recheck"])
+        p_after = punisher.punisher(self.conn, Namespace(
+            project="demo", limit=50, offset=0, max_chars=16000, stale_days=None, as_of="2026-12-05",
+        ), memory)
+        self.assertFalse(p_after["coverage"]["source_content_checked"])
+
+    def test_confirm_reanchor_preserves_reference_locator_and_decision_card(self):
+        parser = memory.parser()
+        todo = memory.run(parser.parse_args([
+            "--db", str(self.db), "tracker", "capture", "Tracked refactor",
+            "--project", "demo", "--request-id", "req-t1", "--source", "https://example.invalid/issue/1",
+        ]), parser)
+        promoted = memory.run(parser.parse_args([
+            "--db", str(self.db), "tracker", "promote", todo["id"],
+            "--project", "demo", "--request-id", "req-t2", "--outcome", "task",
+        ]), parser)
+        task_id = promoted.get("id") or promoted["item"]["id"]
+        settings = type("S", (), {"database": self.db, "workspace": "default", "data_dir": self.root})()
+
+        with memory.transaction(self.conn, write=True):
+            existing = memory.entry_get(self.conn, task_id)
+            orig_ref = existing["sources"][0]["reference"]
+            git_src = dict(
+                git_evidence.capture(self.repo, "demo", "src/core.py", revision="HEAD", worktree=False),
+                reference=orig_ref,
+                label="Core file",
+                locator="lines 1-5",
+                measurements=[{"metric": "latency_ms", "value": "4.2", "unit": "ms", "sample": "bench"}],
+            )
+            memory.entry_put(self.conn, {
+                "id": task_id, "kind": "task", "title": "Tracked refactor", "summary": "Body",
+                "knowledge_state": "confirmed", "verified_at": "2026-11-01",
+                "project_ids": ["demo"], "sources": [git_src],
+                "decision_card": {
+                    "question": "Keep v1?",
+                    "observations": [],
+                    "decision": {"status": "accepted", "by": "human", "text": "Yes", "reference": "obs://dec"},
+                },
+                "expected_updated_at": existing["updated_at"],
+            }, settings=settings)
+
+        (self.repo / "src" / "core.py").write_text("VALUE = 77\n", encoding="utf-8")
+        _git(self.repo, "add", "src/core.py")
+        _git(self.repo, "commit", "-q", "-m", "edit core 77")
+
+        before = memory.entry_get(self.conn, task_id)
+        with memory.transaction(self.conn, write=True):
+            res = freshness_ops.confirm_record(
+                self.conn, "entry:" + task_id, memory,
+                expected_updated_at=before["updated_at"],
+                reanchor_git=True, reason="Verified refactor", database=self.db, settings=settings,
+            )
+        self.assertEqual(len(res["reanchored"]), 1)
+        after = memory.entry_get(self.conn, task_id)
+        self.assertEqual(after["sources"][0]["reference"], orig_ref)
+        self.assertEqual(after["sources"][0]["locator"], "lines 1-5")
+        self.assertEqual(after["sources"][0]["measurements"][0]["metric"], "latency_ms")
+        self.assertEqual(after["decision_card"]["decision"]["status"], "accepted")
+
+    def test_plain_confirm_tag_edits_revert_and_legacy_git_guards(self):
+        src_core = git_evidence.capture(self.repo, "demo", "src/core.py", revision="HEAD", worktree=False)
+        src_help = git_evidence.capture(self.repo, "demo", "src/old.py", revision="HEAD", worktree=False)
+        self.add_entry("drift-struct", kind="decision", sources=[src_core], verified_at="2026-10-01")
+        self.add_entry("drift-legacy", kind="fact",
+                       sources=[{"reference": f"git:{self.initial_commit}:src/core.py"}], verified_at="2026-10-01")
+        self.add_entry("drift-mixed", kind="decision",
+                       sources=[src_help, {"reference": f"git:{self.initial_commit}:src/core.py"}], verified_at="2026-10-01")
+
+        (self.repo / "src" / "core.py").write_text("VALUE = 123\n", encoding="utf-8")
+        _git(self.repo, "add", "src/core.py")
+        _git(self.repo, "commit", "-q", "-m", "drift core")
+
+        # Before any .freshness.json exists, plain confirm still catches live Git drift!
+        cur = memory.entry_get(self.conn, "drift-struct")
+        with self.assertRaises(memory.MemoryError) as ctx:
+            with memory.transaction(self.conn, write=True):
+                freshness_ops.confirm_record(self.conn, "entry:drift-struct", memory,
+                                             expected_updated_at=cur["updated_at"], reanchor_git=False, database=self.db)
+        self.assertEqual(ctx.exception.code, "git_drift_requires_reanchor")
+
+        # Out-of-band tag/summary edit via entry_put preserves cached git_drift (sources_fingerprint unchanged),
+        # while editing sources invalidates stale cache (kills M-9).
+        freshness_ops.scan_git_drift(self.conn, memory, self.db, save=True)
+        with memory.transaction(self.conn, write=True):
+            memory.entry_put(self.conn, dict(
+                {k: v for k, v in cur.items() if k not in ("created_at", "updated_at", "history")},
+                tags=["reviewed-tag"], expected_updated_at=cur["updated_at"],
+            ))
+        st_after_tag = freshness_ops.inspect_status(self.conn, memory, self.db, as_of="2026-12-05")
+        self.assertIn("entry:drift-struct", [i["ref"] for i in st_after_tag["items"]])
+
+        # Legacy solo and mixed cards hide confirm_reanchor and reject reanchor with legacy_git_drift_requires_upgrade.
+        st_all = freshness_ops.inspect_status(self.conn, memory, self.db, as_of="2026-12-05")
+        by_ref = {i["ref"]: i for i in st_all["items"]}
+        self.assertNotIn("confirm_reanchor", by_ref["entry:drift-legacy"]["allowed_actions"])
+        self.assertNotIn("confirm_reanchor", by_ref["entry:drift-mixed"]["allowed_actions"])
+        for target_id in ("drift-legacy", "drift-mixed"):
+            rec = memory.entry_get(self.conn, target_id)
+            with self.assertRaises(memory.MemoryError) as lctx:
+                with memory.transaction(self.conn, write=True):
+                    freshness_ops.confirm_record(
+                        self.conn, "entry:" + target_id, memory,
+                        expected_updated_at=rec["updated_at"], reanchor_git=True, reason="try", database=self.db,
+                    )
+            self.assertEqual(lctx.exception.code, "legacy_git_drift_requires_upgrade")
+
+        # Reverting src/core.py back to original content allows plain confirm to succeed!
+        (self.repo / "src" / "core.py").write_text("VALUE = 1\n", encoding="utf-8")
+        _git(self.repo, "add", "src/core.py")
+        _git(self.repo, "commit", "-q", "-m", "revert core")
+        cur2 = memory.entry_get(self.conn, "drift-struct")
+        with memory.transaction(self.conn, write=True):
+            ok = freshness_ops.confirm_record(
+                self.conn, "entry:drift-struct", memory,
+                expected_updated_at=cur2["updated_at"], reanchor_git=False, database=self.db, as_of="2026-12-05",
+            )
+        self.assertEqual(ok["status"], "updated")
+        st_clean = freshness_ops.inspect_status(self.conn, memory, self.db, as_of="2026-12-05")
+        self.assertNotIn("entry:drift-struct", [i["ref"] for i in st_clean["items"]])
+
+    def test_scan_budget_rotation_multi_project_merge_and_backup_replace(self):
+        import os as _os
+        import shutil
+        repo2 = self.root / "repo2"
+        _init_git_repo(repo2)
+        with memory.transaction(self.conn, write=True):
+            memory.project_put(self.conn, {"id": "proj2", "name": "Proj2", "repo_path": str(repo2)})
+
+        s1 = git_evidence.capture(self.repo, "demo", "src/core.py", revision="HEAD", worktree=False)
+        s2 = git_evidence.capture(repo2, "proj2", "src/core.py", revision="HEAD", worktree=False)
+        for idx in range(4):
+            self.add_entry(f"clean-{idx}", kind="decision", sources=[s1], verified_at="2026-11-01")
+        self.add_entry("shared-ab", kind="decision", sources=[s1, s2], project_ids=["demo", "proj2"], verified_at="2026-11-01")
+
+        # Partial scan (source_limit=2) never flags clean skipped cards as git_drift and rotates on next scan.
+        scan1 = freshness_ops.scan_git_drift(self.conn, memory, self.db, source_limit=2, save=True)
+        self.assertTrue(scan1["partial"])
+        st1 = freshness_ops.inspect_status(self.conn, memory, self.db, as_of="2026-12-05")
+        self.assertEqual(st1["summary"]["git_drift"], 0)
+        scan2 = freshness_ops.scan_git_drift(self.conn, memory, self.db, source_limit=4, save=True)
+        cache_after = freshness.load_cache(self.db, conn=self.conn)
+        self.assertGreaterEqual(len(cache_after["records"]), 5)
+
+        # Drift repo2 and verify scanning project='demo' preserves proj2's drift on shared-ab!
+        (repo2 / "src" / "core.py").write_text("VALUE = 888\n", encoding="utf-8")
+        _git(repo2, "add", "src/core.py")
+        _git(repo2, "commit", "-q", "-m", "drift repo2")
+        freshness_ops.scan_git_drift(self.conn, memory, self.db, project="proj2", save=True)
+        freshness_ops.scan_git_drift(self.conn, memory, self.db, project="demo", save=True)
+        st_proj2 = freshness_ops.inspect_status(self.conn, memory, self.db, project="proj2", as_of="2026-12-05")
+        self.assertEqual(st_proj2["summary"]["git_drift"], 1)
+
+        # Truncation via tight max_chars=2000
+        for idx in range(15):
+            self.add_entry(f"stale-pad-{idx}", kind="fact", verified_at="2020-01-01",
+                           summary="Long summary padding " * 15,
+                           sources=[{"reference": f"https://example.invalid/{idx}", "type": "web_page"}])
+        trunc = freshness_ops.inspect_status(self.conn, memory, self.db, limit=20, max_chars=2000, as_of="2026-12-05")
+        self.assertTrue(trunc["truncated"])
+        self.assertIsNotNone(trunc["next_offset"])
+
+        # Read-only directory backup copy does not crash inspect_status(check_git=True)
+        ro_dir = self.root / "ro_copy"
+        ro_dir.mkdir()
+        ro_db = ro_dir / "memory.sqlite3"
+        self.conn.execute("VACUUM INTO ?", (str(ro_db),))
+        _os.chmod(ro_dir, 0o555)
+        try:
+            with closing(memory.connect(ro_db, readonly=True)) as ro_conn:
+                ro_res = freshness_ops.inspect_status(ro_conn, memory, ro_db, project="demo", check_git=True, as_of="2026-12-05")
+                self.assertIn("summary", ro_res)
+        finally:
+            _os.chmod(ro_dir, 0o755)
+
+        # os.replace(backup_db, db) invalidates .freshness.json unconditionally on Schema 8
+        bkp = self.root / "flat_backup.sqlite3"
+        shutil.copy2(self.db, bkp)
+        self.assertIsNotNone(freshness.load_cache(self.db, conn=self.conn))
+        self.conn.close()
+        _os.replace(bkp, self.db)
+        self.conn = memory.connect(self.db)
+        self.assertIsNone(freshness.load_cache(self.db, conn=self.conn))
+
+    def test_artifact_tracker_task_edge_git_drift_and_component_scopes(self):
+        from argparse import Namespace
+        from richi import punisher, recall
+
+        # 1. Published artifact entity is exempt (not stuck in unverified) and scoped via artifact_projects.
+        parser = memory.parser()
+        with memory.transaction(self.conn, write=True):
+            self.conn.execute(
+                "INSERT INTO entities(id, kind, title, summary, knowledge_state, sources, aliases, created_at, updated_at, verified_at) "
+                "VALUES ('artifact:spec-doc', 'artifact', 'Spec Doc', 'Managed artifact projection.', 'confirmed', ?, '[]', '2026-11-01T00:00:00Z', '2026-11-01T00:00:00Z', NULL)",
+                (json.dumps([{"reference": "artifact://spec-doc/v1"}]),),
+            )
+            self.conn.execute("INSERT INTO artifact_catalog(entity_id, artifact_type) VALUES ('artifact:spec-doc', 'report')")
+            self.conn.execute("INSERT INTO artifact_projects(entity_id, project_id) VALUES ('artifact:spec-doc', 'demo')")
+        shown_art = freshness_ops.show_record(self.conn, "entity:artifact:spec-doc", memory, self.db, as_of="2026-12-05")
+        self.assertEqual(shown_art["freshness"]["status"], "exempt")
+        self.assertEqual(shown_art["project_ids"], ["demo"])
+        with self.assertRaises(memory.MemoryError) as actx:
+            with memory.transaction(self.conn, write=True):
+                freshness_ops.confirm_record(self.conn, "entity:artifact:spec-doc", memory,
+                                             expected_updated_at=shown_art["updated_at"])
+        self.assertEqual(actx.exception.code, "managed_artifact")
+
+        # 2. Active tracker task (role='task' in hypothesis) is exempt and refuses archive_hypothesis (kills M-13).
+        todo = memory.run(parser.parse_args([
+            "--db", str(self.db), "tracker", "capture", "Board task",
+            "--project", "demo", "--request-id", "req-bt1", "--source", "https://example.invalid/issue/2",
+        ]), parser)
+        prom = memory.run(parser.parse_args([
+            "--db", str(self.db), "tracker", "promote", todo["id"],
+            "--project", "demo", "--request-id", "req-bt2", "--outcome", "task",
+        ]), parser)
+        bt_id = prom.get("id") or prom["item"]["id"]
+        with memory.transaction(self.conn, write=True):
+            self.conn.execute("UPDATE entries SET updated_at = '2025-01-01T00:00:00Z' WHERE id = ?", (bt_id,))
+        bt_show = freshness_ops.show_record(self.conn, "entry:" + bt_id, memory, self.db, as_of="2026-12-05")
+        self.assertEqual(bt_show["freshness"]["status"], "exempt")
+        self.assertEqual(bt_show["freshness"]["class"], "tracker_task")
+        with self.assertRaises(memory.MemoryError) as tctx:
+            with memory.transaction(self.conn, write=True):
+                freshness_ops.archive_hypothesis(self.conn, "entry:" + bt_id, memory,
+                                                 expected_updated_at=bt_show["updated_at"])
+        self.assertEqual(tctx.exception.code, "tracker_task")
+
+        # 3. Component entity with project rule matches in BOTH freshness status AND recall!
+        src_core = git_evidence.capture(self.repo, "demo", "src/core.py", revision="HEAD", worktree=False)
+        with memory.transaction(self.conn, write=True):
+            graph.put(self.conn, {
+                "id": "comp-router", "kind": "component", "title": "Router Component",
+                "summary": "Core HTTP router component.", "knowledge_state": "confirmed",
+                "verified_at": "2024-01-01", "sources": [{"reference": "doc://router"}],
+            }, "entity", memory)
+            # Edge with Git anchor and verified_at=None
+            graph.put(self.conn, {
+                "id": "used-router", "from_ref": "entity:comp-router", "to_ref": "project:demo",
+                "kind": "used_in", "knowledge_state": "confirmed", "sources": [src_core],
+            }, "edge", memory)
+            freshness_ops.rule_add(self.conn, memory, "pin-demo-comp", scope="project", project="demo",
+                                   mode="pinned", kinds=["component"])
+
+        rec_res = recall.recall(self.conn, Namespace(
+            query="Router Component", project=None, limit=8, max_chars=16000,
+            include_hypotheses=False, include_superseded=False, explain=False, expect=None,
+            also=None, read_order=None, rerank_model=None, no_semantic=True, where=None,
+        ), memory)
+        comp_card = next(c for c in rec_res["results"] if c["ref"] == "entity:comp-router")
+        self.assertEqual(comp_card["freshness"]["status"], "pinned")
+        self.assertFalse(comp_card["needs_recheck"])
+
+        # Unchanged edge with verified_at=None is exempt (does not flood unverified), then drifts when code changes!
+        st_before = freshness_ops.inspect_status(self.conn, memory, self.db, project="demo", check_git=True, as_of="2026-12-05")
+        self.assertEqual(st_before["summary"]["unverified"], 0)
+        (self.repo / "src" / "core.py").write_text("VALUE = 555\n", encoding="utf-8")
+        _git(self.repo, "add", "src/core.py")
+        _git(self.repo, "commit", "-q", "-m", "drift edge")
+        st_after = freshness_ops.inspect_status(self.conn, memory, self.db, project="demo", check_git=True, as_of="2026-12-05")
+        self.assertIn("edge:used-router", [i["ref"] for i in st_after["items"]])
+        pmap = punisher.map_report(self.conn, memory, database=self.db, as_of="2026-12-05")
+        self.assertEqual(pmap["freshness_summary"]["git_drift"], 1)
+
+    def test_code_git_calendar_snooze_pin_large_rule_log_and_historical_as_of(self):
+        from datetime import datetime, timezone
+        src_core = git_evidence.capture(self.repo, "demo", "src/core.py", revision="HEAD", worktree=False)
+        self.add_entry("cg-old", kind="decision", sources=[src_core], verified_at="2025-01-01")
+
+        # code_git_mode='calendar' falls back to 180d and skips git_drift
+        with memory.transaction(self.conn, write=True):
+            freshness_ops.policy_set(self.conn, memory, scope="workspace", code_git_mode="calendar")
+        (self.repo / "src" / "core.py").write_text("VALUE = 321\n", encoding="utf-8")
+        _git(self.repo, "add", "src/core.py")
+        _git(self.repo, "commit", "-q", "-m", "drift ignored in calendar-only mode")
+        shown = freshness_ops.show_record(self.conn, "entry:cg-old", memory, self.db, check_git=True, as_of="2026-12-05")
+        self.assertEqual(shown["freshness"]["status"], "stale")
+        self.assertEqual(shown["freshness"]["ttl_days"], 180)
+
+        # Snooze -> Pin evaluates to pinned; same-day hypothesis -> confirmed invalidates snooze (kills M-3)
+        hyp = self.add_entry("hyp-same-day", kind="note", knowledge_state="hypothesis", sources=[], verified_at=None)
+        with memory.transaction(self.conn, write=True):
+            freshness_ops.set_override(self.conn, "entry:hyp-same-day", memory, snooze_days=30, as_of="2026-12-05")
+            freshness_ops.set_override(self.conn, "entry:cg-old", memory, snooze_days=30, as_of="2026-12-05")
+            freshness_ops.set_override(self.conn, "entry:cg-old", memory, pin=True, as_of="2026-12-05")
+        self.assertEqual(freshness_ops.show_record(self.conn, "entry:cg-old", memory, self.db, as_of="2026-12-05")["freshness"]["status"], "pinned")
+
+        # Promote hyp-same-day to confirmed via entry_put on the same day with old external date -> snooze invalidated!
+        with memory.transaction(self.conn, write=True):
+            memory.entry_put(self.conn, {
+                "id": "hyp-same-day", "kind": "fact", "title": "Promoted", "summary": "Body",
+                "knowledge_state": "confirmed", "verified_at": "2026-01-01",
+                "sources": [{"reference": "https://example.invalid/doc", "type": "web_page"}],
+                "project_ids": ["demo"], "expected_updated_at": hyp["updated_at"],
+            })
+        self.assertEqual(
+            freshness_ops.show_record(self.conn, "entry:hyp-same-day", memory, self.db, as_of="2026-12-05")["freshness"]["status"],
+            "stale",
+        )
+
+        # Updating a ~9KB rule succeeds (MAX_LOG_STORED accommodates before + after)
+        globs = [f"src/module_{i:02d}/" + ("sub_" * 35) + "*.py" for i in range(30)]
+        with memory.transaction(self.conn, write=True):
+            r1 = freshness_ops.rule_add(self.conn, memory, "big-rule", scope="workspace", mode="pinned",
+                                        path_globs=globs, reason="x" * 400)
+            r2 = freshness_ops.rule_add(self.conn, memory, "big-rule", scope="workspace", mode="git_only",
+                                        path_globs=globs, reason="y" * 400)
+            rm = freshness_ops.rule_remove(self.conn, "big-rule", expected_updated_at=r2["rule"]["updated_at"],
+                                           actor="antigravity:long-actor-identifier")
+        self.assertEqual(r1["status"], "created")
+        self.assertEqual(r2["status"], "updated")
+        self.assertEqual(rm["status"], "removed")
+
+        # Historical as_of_commit store load excludes future overrides
+        past_store = freshness.load_store(self.conn, max_updated_at=datetime(2020, 6, 1, tzinfo=timezone.utc))
+        self.assertEqual(past_store["overrides"], {})
+
 
 if __name__ == "__main__":
     unittest.main()
