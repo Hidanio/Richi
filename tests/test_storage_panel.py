@@ -381,7 +381,7 @@ class StoragePanelLogicTests(unittest.TestCase):
             """
         )
 
-    def run_storage_panel_script(self, scenario):
+    def run_storage_panel_script(self, scenario, before_load=""):
         script = r"""
         const assert = require('node:assert/strict');
         const fs = require('node:fs');
@@ -674,6 +674,7 @@ class StoragePanelLogicTests(unittest.TestCase):
           return null;
         };
 
+        """ + before_load + r"""
         const bundleCode = fs.readFileSync(process.env.STORAGE_JS_PATH, 'utf8');
         eval(bundleCode);
 

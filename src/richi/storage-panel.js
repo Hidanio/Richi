@@ -1409,9 +1409,9 @@
       if (!current() || err.name === 'AbortError') return;
       if (err.status >= 500 || err instanceof TypeError) {
         if (pushHistory && state.mobileDetailOpen && state.mainTab === 'catalog') {
-          // Keep the failed destination as its own history entry so Refresh can retry it in place.
-          syncUrlHash(true, { project: scopeProj, uri, file: preferredFilePath || '' });
-          failedOpen = { hash: location.hash, uri };
+          // Only an explicitly requested file belongs in the URL until the new manifest confirms a carried path.
+          syncUrlHash(true, { project: scopeProj, uri, file: exactFile ? preferredFilePath : '' });
+          failedOpen = { hash: location.hash, uri, file: preferredFilePath };
         } else if (routeHash) {
           failedOpen = { hash: routeHash, uri, file: preferredFilePath };
         }
@@ -2990,6 +2990,7 @@
                     pushHistory: true,
                     explicitProject: state.project,
                     preferredFilePath: f.path,
+                    exactFile: true,
                   });
                 }
               },
@@ -5567,7 +5568,7 @@
         pushHistory: false,
         explicitProject: state.project,
         preferredFilePath: parsed.file || retry?.file,
-        exactFile: true,
+        exactFile: Boolean(parsed.file),
         routeHash: hash,
       });
     } else if (catalogRoute && parsed.id) {

@@ -320,6 +320,15 @@ class StorageNavigationTests(unittest.TestCase):
           const open = async hash => {
             location.hash = hash; history.state = entries.get(hash) || null; await RichiStorage.activate(hash);
           };
+          const traverse = async (hash, nativeScrollTop) => {
+            location.hash = hash;
+            history.state = entries.get(hash);
+            windowCapture.dispatchEvent(new Event('popstate'));
+            const popstate = RichiStorage.activate(hash);
+            document.scrollingElement.scrollTop = nativeScrollTop;
+            const hashchange = RichiStorage.activate(hash);
+            await Promise.all([popstate, hashchange]);
+          };
           const btn = pred => findNode(mount, n=>n.tag==='button' && pred(n));
           const q = () => new URLSearchParams(location.hash.split('?')[1]);
           const assertScope = () => assert.deepEqual(['project','task','role','type','tag'].map(k=>q().get(k)),
@@ -379,10 +388,25 @@ class StorageNavigationTests(unittest.TestCase):
           assert.deepEqual([fileViewer().scrollLeft,fileViewer().scrollTop], [71,13]);
           await open(comparison);
           assert.deepEqual(positions(), [[31,7],[67,12]]);
+
+          // Traverse before queued scroll events arrive, after reading further on both sides.
+          mount.clientWidth = 390;
+          document.scrollingElement.scrollTop = 482;
+          diffPane().scrollTop = 263;
+          const sides = mount.querySelectorAll('#st-diff-preview pre');
+          sides[0].scrollLeft = 47;
+          sides[1].scrollLeft = 89;
+          await traverse(firstSource, 12);
+          assert.equal(location.hash, firstSource);
+          assert.deepEqual([fileViewer().scrollLeft,fileViewer().scrollTop], [71,13]);
+          await traverse(comparison, 318);
+          assert.equal(location.hash, comparison);
+          assert.equal(document.scrollingElement.scrollTop, 482);
+          assert.equal(diffPane().scrollTop, 263);
+          assert.deepEqual(positions(), [[47,7],[89,12]]);
           await source(2).dispatchAsync('click');
           assert.equal(q().get('uri'),v2);
           assert.equal(fileViewer().scrollLeft || 0,0,'The same file in v2 starts at the beginning');
-          mount.clientWidth = 390;
           await open(location.hash);
           await document.getElementById('st-explorer-back').dispatchAsync('click');
           assertScope();
@@ -393,6 +417,12 @@ class StorageNavigationTests(unittest.TestCase):
           await open('#storage?' + otherChoice);
           assert.equal(diffPane().scrollTop || 0,0);
           assert.equal(document.scrollingElement.scrollTop,0, 'Another preview keeps its own reading position');
+        """, before_load=r"""
+          // The map's regular popstate listener activates the destination after window capture.
+          const windowCapture = new EventTarget();
+          globalThis.addEventListener = (name, listener, options) => {
+            if (options === true || options?.capture) windowCapture.addEventListener(name, listener);
+          };
         """)
 
     def test_scoped_refresh_after_overview_or_list_failure_reselects_the_first_match_once(self):
@@ -577,6 +607,61 @@ class StorageNavigationTests(unittest.TestCase):
           assert.match(viewer.textContent, /"p95": 8\.4/);
           assert.doesNotMatch(mount.textContent, /Manifest temporarily unavailable/);
           assert.deepEqual(recordedPosts, []);
+        """)
+
+    def test_version_switch_retries_the_version_with_its_preferred_file(self):
+        self.run_storage_panel_script(r"""
+          const base = fetch, reads = [], preferred = 'report.html';
+          const scope = { project:'search', task:'task:regression', role:'used' };
+          const route = () => Object.fromEntries(new URLSearchParams(location.hash.split('?')[1]));
+          const open = async (uri, file) => {
+            location.hash = '#storage?' + new URLSearchParams({...scope, uri, file});
+            await RichiStorage.activate(location.hash);
+          };
+          let failures = 0, shared = false;
+          globalThis.fetch = async (url, init) => {
+            const {pathname, searchParams:q} = new URL(url, 'http://localhost');
+            if (pathname === '/api/artifacts/show' && !q.has('section') && q.get('uri') === v1) {
+              if (failures > 0) {
+                failures--;
+                return {ok:false, status:503, json:async()=>({error:'Version busy'})};
+              }
+              if (shared) {
+                const data = await (await base(url, init)).json();
+                data.files.push({path:preferred, uri:v1 + '/' + preferred});
+                return {ok:true, json:async()=>data};
+              }
+            }
+            if (pathname === '/api/artifacts/content') reads.push(q.get('uri'));
+            return base(url, init);
+          };
+          for (shared of [false, true]) {
+            for (const transient of [false, true]) {
+              await open(v2, preferred);
+              reads.length = 0;
+              failures = transient ? 2 : 0;
+              const chooser = findNode(mount, n => n.attrs['aria-label'] === 'Выбор версии артефакта');
+              await chooser.dispatchAsync('change', {target:{value:v1}});
+              if (transient) {
+                assert.match(mount.textContent, /Version busy/);
+                assert.deepEqual(route(), {...scope, uri:v1});
+                await RichiStorage.refresh();
+                assert.match(mount.textContent, /Version busy/);
+                await RichiStorage.refresh();
+              }
+              const file = shared ? preferred : 'metrics.json';
+              assert.deepEqual(reads, [v1 + '/' + file]);
+              assert.deepEqual(route(), {...scope, uri:v1, file});
+            }
+          }
+          shared = false;
+          failures = 1;
+          reads.length = 0;
+          await open(v1, preferred);
+          await RichiStorage.refresh();
+          assert.deepEqual(reads, []);
+          assert.deepEqual(route(), {...scope, uri:v1, file:preferred});
+          assert.match(mount.textContent, /нет файла «report.html»/);
         """)
 
     def test_refresh_after_graph_click_recovers_historical_version_and_back_restores_graph(self):
