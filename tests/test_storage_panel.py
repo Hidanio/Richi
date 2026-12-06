@@ -1348,6 +1348,32 @@ class StoragePanelLogicTests(unittest.TestCase):
         assert.equal(new URLSearchParams(location.hash.split('?')[1]).get('uri'), v2);
         """)
 
+    def test_file_preview_distinguishes_unreadable_responses_from_empty_files(self):
+        self.run_storage_panel_script(r"""
+          const fallback = fetch, route = '#storage?project=search&uri=' + encodeURIComponent(v2);
+          let payload;
+          globalThis.fetch = async (url, init) => {
+            if (new URL(url, 'http://localhost').pathname === '/api/artifacts/content') {
+              return {ok:true, status:200, json:async () => JSON.parse(payload)};
+            }
+            return fallback(url, init);
+          };
+          const viewer = () => findNode(mount, n => n.className === 'st-viewer-card');
+          const copy = () => findNode(viewer(), n => n.tag === 'button' && n.textContent === 'Копировать');
+          for (payload of ['{"text":', 'null', 'service unavailable']) {
+            await RichiStorage.activate(route);
+            assert.match(viewer().textContent, /Ошибка чтения/);
+            assert.equal(copy(), null);
+          }
+          for (const text of ['', 'exact recovered bytes']) {
+            payload = JSON.stringify({binary:false, text, size_bytes:text.length});
+            await RichiStorage.activate(route);
+            assert.doesNotMatch(viewer().textContent, /Ошибка чтения/);
+            assert.ok(copy());
+            assert.ok(viewer().textContent.includes(text));
+          }
+        """)
+
     def test_agent_prompt_uses_verified_file_bytes(self):
         self.run_storage_panel_script(r"""
           secretTok = null;

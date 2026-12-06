@@ -912,6 +912,20 @@
     return String(val || '').toLocaleLowerCase('ru').replace(/ё/g, 'е');
   }
 
+  async function readApiResponse(res) {
+    if (!res.ok) throw handleResponseError(res, await res.json().catch(() => null));
+    let data;
+    try {
+      data = await res.json();
+    } catch (error) {
+      if (error.name === 'AbortError') throw error;
+    }
+    if (!data || typeof data !== 'object' || Array.isArray(data)) {
+      throw new TypeError('Не удалось прочитать ответ сервера.');
+    }
+    return data;
+  }
+
   async function apiGet(path, params = {}, signal = undefined) {
     const qs = new URLSearchParams();
     for (const [k, v] of Object.entries(params)) {
@@ -923,11 +937,7 @@
     if (secret) headers[SECRET_HEADER] = secret;
     if (state.expectedStoreKey) headers[STORE_HEADER] = state.expectedStoreKey;
     const res = await fetch(url, { cache: 'no-store', headers, signal });
-    const data = await res.json().catch(() => null);
-    if (!res.ok) {
-      throw handleResponseError(res, data);
-    }
-    return data;
+    return readApiResponse(res);
   }
 
   async function apiPost(path, body) {
@@ -941,11 +951,7 @@
       headers,
       body: JSON.stringify(body),
     });
-    const data = await res.json().catch(() => null);
-    if (!res.ok) {
-      throw handleResponseError(res, data);
-    }
-    return data;
+    return readApiResponse(res);
   }
 
   function syncUrlHash(push = false, {
