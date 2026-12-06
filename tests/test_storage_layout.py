@@ -53,6 +53,14 @@ class StoragePanelLayoutTests(unittest.TestCase):
                 </main><aside class="st-catalog-grid is-single-pane" style="width:180px">
                   <button class="st-prov-chip">Источник: Замеры поиска (v2) / tables/quantiles.csv</button>
                 </aside>
+                <section class="st-viewer-toolbar" style="margin-inline:21px">
+                  <div class="st-viewer-meta"><strong>report-alpha.md</strong><span>107 Б</span>
+                    <button>URI файла</button><span title="SHA-256: digest">sha256:35c87924ab…</span></div>
+                </section>
+                <section class="st-viewer-toolbar" style="margin-inline:21px">
+                  <div class="st-viewer-meta"><select class="st-file-switcher"><option>metrics.json (16 Б)</option></select>
+                    <span>1/2</span><button>URI файла</button><span title="SHA-256: digest">sha256:35e9c583ea…</span></div>
+                </section>
                 <section class="st-diff-wrap"><article class="st-card">
                   <div class="st-table-wrap"><table class="st-table">
                     <thead><tr><th>Изменение</th><th>Файл отчёта</th><th>Целевой источник</th></tr></thead>
@@ -88,6 +96,30 @@ class StoragePanelLayoutTests(unittest.TestCase):
                   for (const width of [360, 390, 412, 1280]) {
                     frame.style.width = width + 'px';
                     const doc = frame.contentDocument;
+                    const [single, bundle] = doc.querySelectorAll('.st-viewer-meta');
+                    const name = single.querySelector('strong');
+                    name.textContent = 'report-alpha.md';
+                    measurements.push('reader-name:' + width + ':' + (name.scrollWidth <= name.clientWidth + 1));
+                    // Four 254-byte directories and a four-byte filename reach the manifest's 1024-byte limit.
+                    name.textContent = ('x'.repeat(254) + '/').repeat(4) + 'f.md';
+                    const nameRange = doc.createRange();
+                    nameRange.selectNodeContents(name);
+                    const lines = [...nameRange.getClientRects()];
+                    const nameBounds = name.getBoundingClientRect();
+                    const fullPath = lines.length > 1 && lines.every(line => line.left >= nameBounds.left - 1 &&
+                      line.right <= nameBounds.right + 1 && line.bottom <= nameBounds.bottom + 1);
+                    measurements.push('reader-long-name:' + width + ':' + (width === 1280
+                      ? frame.contentWindow.getComputedStyle(name).whiteSpace === 'nowrap' && name.scrollWidth > name.clientWidth
+                      : fullPath));
+                    for (const meta of [single, bundle]) {
+                      const box = meta.getBoundingClientRect();
+                      const controlsFit = [...meta.querySelectorAll('button, select')].every(control => {
+                        const rect = control.getBoundingClientRect();
+                        return rect.width > 0 && rect.left >= box.left - 1 && rect.right <= box.right + 1 &&
+                          rect.top >= box.top - 1 && rect.bottom <= box.bottom + 1;
+                      });
+                      measurements.push((meta === single ? 'reader-uri:' : 'bundle-controls:') + width + ':' + controlsFit);
+                    }
                     const view = doc.querySelector('.st-table-wrap');
                     const bounds = view.getBoundingClientRect();
                     const rows = [...view.querySelectorAll('tbody tr')];

@@ -2116,6 +2116,13 @@ body.st-is-resizing iframe {
   .st-diff-side + .st-sash + .st-diff-side { border-top: 1px solid var(--st-border); }
 }
 @media (max-width: 600px) {
+  .st-viewer-meta:has(> strong) { flex-wrap: wrap; }
+  .st-viewer-meta > strong {
+    max-width: 100%;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
   .st-admin-wrap, .st-diff-wrap { padding: 10px 8px 18px; }
   .st-admin-wrap .st-card, .st-diff-wrap .st-card { padding: 12px; }
 

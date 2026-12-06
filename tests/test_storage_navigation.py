@@ -15,6 +15,119 @@ except ModuleNotFoundError:
 class StorageNavigationTests(unittest.TestCase):
     run_storage_panel_script = panel.StoragePanelLogicTests.run_storage_panel_script
 
+    def test_scoped_refresh_tracks_the_current_task_use_after_revocation(self):
+        self.run_storage_panel_script(r"""
+          const base = fetch, reads = [];
+          const scope = {project:'search',task:'task:regression',role:'used'};
+          const route = '#storage?' + new URLSearchParams(scope);
+          let match = v1;
+          globalThis.fetch = async (url, init) => {
+            const {pathname,searchParams:q} = new URL(url,'http://localhost');
+            if (pathname === '/api/artifacts/list' && !q.has('count')) {
+              for (const [k,v] of Object.entries(scope)) assert.equal(q.get(k),v);
+              return {ok:true,json:async()=>({rows:match ? [{artifact_id:'bench',matched_version_uri:match}] : []})};
+            }
+            if (pathname === '/api/storage/tree' && !match) return {ok:true,json:async()=>({cards:[]})};
+            if (pathname === '/api/artifacts/content') reads.push(q.get('uri'));
+            return base(url,init);
+          };
+          const selected = () => findNode(mount, n=>n.attrs['aria-label']==='Выбор версии артефакта')?.value;
+          location.hash = route;
+          await RichiStorage.activate(route);
+          assert.equal(selected(),v1);
+          match = null;
+          await RichiStorage.refresh();
+          assert.match(mount.textContent,/В этом разделе нет материалов/);
+          assert.equal(selected(),undefined);
+          assert.deepEqual(reads,[v1+'/metrics.json']);
+          match = v2;
+          await RichiStorage.refresh();
+          assert.equal(selected(),v2);
+          assert.deepEqual(reads,[v1+'/metrics.json',v2+'/metrics.json']);
+          assert.equal(location.hash,route);
+          match = v1;
+          await RichiStorage.refresh();
+          assert.equal(selected(),v1,'A changed task use can also arrive without an intervening empty page');
+          match = v2;
+          const exact = route + '&uri=' + encodeURIComponent(v1) + '&file=metrics.json';
+          location.hash = exact;
+          await RichiStorage.activate(exact);
+          await RichiStorage.refresh();
+          assert.equal(selected(),v1,'An explicitly opened historical version remains pinned');
+        """)
+
+    def test_selecting_a_file_during_manifest_refresh_keeps_the_newer_file(self):
+        for control in ('selector', 'tree', 'mobile'):
+            with self.subTest(control=control):
+                self.run_storage_panel_script("const control = " + repr(control) + ";\n" + r"""
+                  const base = fetch, reads = [];
+                  mount.clientWidth = control === 'mobile' ? 360 : 1280;
+                  location.hash = '#storage?' + new URLSearchParams({project:'search',uri:v2,file:'metrics.json'});
+                  await RichiStorage.activate(location.hash);
+                  let release;
+                  globalThis.fetch = async (url, init) => {
+                    const {pathname,searchParams:q} = new URL(url,'http://localhost');
+                    if (pathname === '/api/artifacts/show' && !q.has('section') && q.get('uri') === v2)
+                      await new Promise(resolve=>{ release=resolve; });
+                    if (pathname === '/api/artifacts/content') reads.push(q.get('uri'));
+                    return base(url,init);
+                  };
+                  const refreshing = RichiStorage.refresh();
+                  await new Promise(setImmediate);
+                  assert.equal(typeof release,'function');
+                  const selector = () => findNode(mount,n=>n.className === 'st-file-switcher');
+                  if (control === 'selector') {
+                    await selector().dispatchAsync('change',{target:{value:'report.html'}});
+                  } else {
+                    const button = findNode(mount,n=>n.tag === 'button' && (control === 'mobile'
+                      ? n.className === 'st-file-pill' && n.attrs.title === 'report.html'
+                      : n.className === 'st-tree-main is-leaf' && n.attrs.title?.startsWith('report.html (')));
+                    assert.ok(button,control);
+                    await button.dispatchAsync('click');
+                  }
+                  const chosenHash = location.hash;
+                  assert.equal(new URLSearchParams(chosenHash.split('?')[1]).get('file'),'report.html');
+                  release(); await refreshing;
+                  assert.equal(location.hash,chosenHash);
+                  assert.equal(selector().value,'report.html');
+                  assert.deepEqual(reads,[v2+'/report.html']);
+                """)
+
+    def test_refresh_never_submits_a_later_manual_comparison_draft(self):
+        self.run_storage_panel_script(r"""
+          const base = fetch, pairs = [];
+          let pause;
+          globalThis.fetch = async (url, init) => {
+            const {pathname,searchParams:q} = new URL(url,'http://localhost');
+            if (pathname === '/api/storage/overview' && pause) await pause;
+            if (pathname === '/api/artifacts/diff') pairs.push([q.get('before'),q.get('after_version')]);
+            return base(url,init);
+          };
+          const route = '#storage?' + new URLSearchParams({tab:'diff',project:'search',before:'ra:111',after:'ra:222',input:'manual'});
+          const field = id => document.getElementById('st-diff-' + id);
+          for (const submit of [false,true]) {
+            pairs.length = 0;
+            location.hash = route;
+            await RichiStorage.activate(route);
+            const original = location.hash;
+            let release;
+            pause = new Promise(resolve=>{ release=resolve; });
+            const refreshing = RichiStorage.refresh();
+            await field('before').dispatchAsync('input',{target:{value:'ra:222'}});
+            if (submit) {
+              await field('after').dispatchAsync('input',{target:{value:'ra:111'}});
+              const form = findNode(mount,n=>n.tag==='form' && n.className==='st-diff-controls');
+              await form.dispatchAsync('submit',{preventDefault(){}});
+              await new Promise(setImmediate);
+            }
+            release(); pause = null; await refreshing;
+            assert.deepEqual(pairs,submit ? [['ra:111','ra:222'],['ra:222','ra:111']] : [['ra:111','ra:222']]);
+            assert.equal(field('before').value,'ra:222');
+            assert.equal(field('after').value,submit ? 'ra:111' : 'ra:222');
+            if (!submit) assert.equal(location.hash,original);
+          }
+        """)
+
     def test_cold_comparison_loads_all_card_editions_without_replacing_the_draft_or_result(self):
         self.run_storage_panel_script(r"""
           const fallback = fetch, rep3 = reportV2 + '-v3', uris = [reportV1, reportV2, rep3];

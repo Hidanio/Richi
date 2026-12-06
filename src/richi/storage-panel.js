@@ -1517,6 +1517,19 @@
     await links;
   }
 
+  function selectManifestFile(path) {
+    // A file chosen from the visible manifest supersedes any refresh still reading it.
+    ++activationSeq;
+    failedOpen = null;
+    state.mobileDetailOpen = true;
+    state.inspectorSubTab = 'files';
+    state.selectedFilePath = path;
+    state.fileViewRaw = false;
+    syncUrlHash(true);
+    render();
+    return loadSelectedFileContent(state.selectedVersionUri, path);
+  }
+
   async function readTaskPage(page, allowRestart = true) {
     if (!state.taskPages.includes(page) || !tasksController) return;
     const { signal } = tasksController;
@@ -2984,23 +2997,12 @@
               type: 'button',
               className: 'st-tree-main is-leaf',
               title: `${f.path} (${formatBytes(f.size_bytes)})`,
-              onClick: async () => {
-                state.mobileDetailOpen = true;
-                state.inspectorSubTab = 'files';
+              onClick: () => {
                 if (state.selectedVersionUri === versionObj.version_uri && state.showData) {
-                  state.selectedFilePath = f.path;
-                  state.fileViewRaw = false;
-                  syncUrlHash(true);
-                  render();
-                  await loadSelectedFileContent(versionObj.version_uri, f.path, state.project);
-                } else {
-                  await openUriInternal(versionObj.version_uri, {
-                    pushHistory: true,
-                    explicitProject: state.project,
-                    preferredFilePath: f.path,
-                    exactFile: true,
-                  });
+                  return selectManifestFile(f.path);
                 }
+                state.inspectorSubTab = 'files';
+                return openUriInternal(versionObj.version_uri, { preferredFilePath: f.path, exactFile: true });
               },
             },
             h(
@@ -3815,14 +3817,7 @@
                   title: f.path,
                   tabindex: f.path === state.selectedFilePath ? '0' : '-1',
                   'aria-selected': String(f.path === state.selectedFilePath),
-                  onClick: async () => {
-                    state.mobileDetailOpen = true;
-                    state.selectedFilePath = f.path;
-                    state.fileViewRaw = false;
-                    syncUrlHash(true);
-                    render();
-                    await loadSelectedFileContent(d.version_uri, f.path, state.project);
-                  },
+                  onClick: () => selectManifestFile(f.path),
                 },
                 `${fileIconGlyph(f.path)} ${f.path}`,
                 h('span', { style: { opacity: '0.68', fontSize: '10px' } }, formatBytes(f.size_bytes))
@@ -3844,14 +3839,7 @@
                   'aria-label': 'Переключить файл в комплекте',
                   title: state.selectedFilePath,
                   value: state.selectedFilePath,
-                  onChange: async (e) => {
-                    state.mobileDetailOpen = true;
-                    state.selectedFilePath = e.target.value;
-                    state.fileViewRaw = false;
-                    syncUrlHash(true);
-                    render();
-                    await loadSelectedFileContent(d.version_uri, state.selectedFilePath, state.project);
-                  },
+                  onChange: (e) => selectManifestFile(e.target.value),
                 },
                 files.map((f) => h('option', { key: f.path, value: f.path }, `${fileIconGlyph(f.path)} ${f.path} (${formatBytes(f.size_bytes)})`))
               )
@@ -4761,6 +4749,11 @@
     render();
   }
 
+  function editDiffPair(before, after, customInput) {
+    ++activationSeq;
+    setDiffPair(before, after, customInput);
+  }
+
   function selectedVersionOptions() {
     const title = state.showData?.card?.title || state.showData?.artifact_id || 'Артефакт';
     return state.versionsList.map(v => ({ uri: v.version_uri, label: `${title} — v${v.version}` }));
@@ -4923,6 +4916,7 @@
               className: 'st-diff-controls',
               onSubmit: (e) => {
                 e.preventDefault();
+                ++activationSeq;
                 syncUrlHash(true);
                 runDiffComparison();
               },
@@ -4934,12 +4928,12 @@
                 comparedTitle && Number.isInteger(diff.before_version)
                   ? h('span', { className: 'st-diff-edition' }, `${comparedTitle} — v${diff.before_version}`) : null),
               useSelects
-                ? h('select', { key: 'diff-before-sel', id: 'st-diff-before', required: true, className: 'st-select', value: state.diffBeforeUri, onChange: (e) => setDiffPair(e.target.value, state.diffAfterUri) }, versionOptions.map((o) => h('option', { key: o.uri, value: o.uri }, o.label)))
-                : h('input', { key: 'diff-before-inp', id: 'st-diff-before', required: true, type: 'text', className: 'st-input', placeholder: 'richi://artifact/... или ra:...', value: state.diffBeforeUri, onInput: (e) => setDiffPair(e.target.value, state.diffAfterUri, true) })
+                ? h('select', { key: 'diff-before-sel', id: 'st-diff-before', required: true, className: 'st-select', value: state.diffBeforeUri, onChange: (e) => editDiffPair(e.target.value, state.diffAfterUri) }, versionOptions.map((o) => h('option', { key: o.uri, value: o.uri }, o.label)))
+                : h('input', { key: 'diff-before-inp', id: 'st-diff-before', required: true, type: 'text', className: 'st-input', placeholder: 'richi://artifact/... или ra:...', value: state.diffBeforeUri, onInput: (e) => editDiffPair(e.target.value, state.diffAfterUri, true) })
             ),
             h('button', { type: 'button', className: 'st-diff-swap', title: 'Поменять версии местами',
               'aria-label': 'Поменять версии местами', disabled: !state.diffBeforeUri && !state.diffAfterUri,
-              onClick: () => setDiffPair(state.diffAfterUri, state.diffBeforeUri) }, '⇄'),
+              onClick: () => editDiffPair(state.diffAfterUri, state.diffBeforeUri) }, '⇄'),
             h(
               'div',
               null,
@@ -4947,8 +4941,8 @@
                 comparedTitle && Number.isInteger(diff.after_version)
                   ? h('span', { className: 'st-diff-edition' }, `${comparedTitle} — v${diff.after_version}`) : null),
               useSelects
-                ? h('select', { key: 'diff-after-sel', id: 'st-diff-after', required: true, className: 'st-select', value: state.diffAfterUri, onChange: (e) => setDiffPair(state.diffBeforeUri, e.target.value) }, versionOptions.map((o) => h('option', { key: o.uri, value: o.uri }, o.label)))
-                : h('input', { key: 'diff-after-inp', id: 'st-diff-after', required: true, type: 'text', className: 'st-input', placeholder: 'richi://artifact/... или ra:...', value: state.diffAfterUri, onInput: (e) => setDiffPair(state.diffBeforeUri, e.target.value, true) })
+                ? h('select', { key: 'diff-after-sel', id: 'st-diff-after', required: true, className: 'st-select', value: state.diffAfterUri, onChange: (e) => editDiffPair(state.diffBeforeUri, e.target.value) }, versionOptions.map((o) => h('option', { key: o.uri, value: o.uri }, o.label)))
+                : h('input', { key: 'diff-after-inp', id: 'st-diff-after', required: true, type: 'text', className: 'st-input', placeholder: 'richi://artifact/... или ra:...', value: state.diffAfterUri, onInput: (e) => editDiffPair(state.diffBeforeUri, e.target.value, true) })
             ),
             h('button', { type: 'submit', className: 'primary', disabled: state.diffLoading || !state.diffBeforeUri.trim() || !state.diffAfterUri.trim() }, state.diffLoading && !diff ? 'Сравниваем…' : 'Сравнить')
           )
@@ -5696,6 +5690,7 @@
       state.diffVersions.loaded = false;
     }
     const seq = activationSeq, hash = location.hash;
+    const wasEmpty = state.cardsLoaded && !state.cards.length;
     const current = () => seq === activationSeq && hash === location.hash && !mountRoot.hidden;
     await loadOverview(state.mainTab === 'admin');
     if (!current()) return;
@@ -5708,8 +5703,15 @@
     if (!current()) return;
     if (state.mainTab === 'catalog' && (failedOpen?.hash === hash || (route?.uri && state.selectedVersionUri))) {
       await activateFromHash(hash, failedOpen);
-    } else if (state.selectedVersionUri && state.mainTab === 'catalog') {
-      await openUriInternal(state.selectedVersionUri, { pushHistory: false, preferredFilePath: state.selectedFilePath, routeHash: hash });
+    } else if (state.mainTab === 'catalog' && !route?.uri && !route?.id && !state.listError &&
+        (state.selectedVersionUri || wasEmpty)) {
+      const match = state.cards.find(card => card.artifact_id === state.showData?.artifact_id) || state.cards[0];
+      if (match) {
+        await openUriInternal(match.matched_version_uri, { pushHistory: false, routeHash: hash });
+      } else {
+        clearSelection();
+        render();
+      }
     } else if (state.mainTab === 'diff') {
       const choice = state.diffPreviewChoice;
       await runDiffComparison(false, choice);
