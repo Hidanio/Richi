@@ -72,22 +72,29 @@ def suggest(catalog, args):
     # historical files to build a Bloom filter for the equivalent inner join.
     # An absent path ranks as an empty basename, so only real files can match.
     order = "label IS NULL, score, kind_order, label, uid, path"
+    file_name = "coalesce(f.path, '')" if "/" in prefix else "artifact_basename(f.path)"
+    # In the map, a path retained across editions should occupy just one slot.
+    # With a single max() SQLite takes the UID from that same row. The edition
+    # number is unique within each card, including when a task selects only old editions.
+    group = "GROUP BY kind_order,entity_id,label,path" if filters["all"] else ""
+    edition = "max(version)" if filters["all"] else "version"
     sql = f"""
-        WITH selected AS ({selection} LIMIT -1 OFFSET 0), candidates(kind_order,label,uid,path,score) AS (
-            SELECT 0,s.title,s.version_uid,NULL,artifact_prefix_rank(e.title)
+        WITH selected AS ({selection} LIMIT -1 OFFSET 0), candidates(kind_order,label,uid,path,score,entity_id,version) AS (
+            SELECT 0,s.title,s.version_uid,NULL,artifact_prefix_rank(e.title),s.entity_id,s.version
             FROM selected s CROSS JOIN entities e ON unlikely(e.id=s.entity_id)
             UNION ALL
             SELECT 1,artifact_basename(f.path),s.version_uid,f.path,
-                   artifact_prefix_rank(artifact_basename(f.path))
+                   artifact_prefix_rank({file_name}),s.entity_id,s.version
             FROM selected s LEFT JOIN artifact_files f
                 ON unlikely(f.entity_id=s.entity_id) AND unlikely(f.version_uid=s.version_uid)
             UNION ALL
             SELECT DISTINCT 2,CASE WHEN length(t.value)<=:budget THEN t.value END,NULL,NULL,
-                   artifact_prefix_rank(t.value)
+                   artifact_prefix_rank(t.value),NULL,0
             FROM selected s CROSS JOIN entities e ON unlikely(e.id=s.entity_id)
                             CROSS JOIN json_each(e.tags) t
         ), best AS (
-            SELECT * FROM candidates WHERE score>0 ORDER BY {order} LIMIT :fetch OFFSET :skip
+            SELECT kind_order,label,uid,path,score,{edition} AS edition FROM candidates
+            WHERE score>0 {group} ORDER BY {order} LIMIT :fetch OFFSET :skip
         )
         SELECT b.*,s.entity_id,s.version_uid,s.version,s.title,s.long_title,s.head,s.project_id,s.publication_project,
                coalesce(:task, (SELECT t.task_id FROM {tasks} t

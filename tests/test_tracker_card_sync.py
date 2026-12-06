@@ -20,7 +20,7 @@ const document={hidden:false},location={href:'http://localhost/tracker'};
 const params=new URLSearchParams(),projectViews=['overview','knowledge'],priorUrls=[];
 const history={pushState(_state,_title,url){priorUrls.push(location.href);location.href=url.href},
   replaceState(_state,_title,url){location.href=url.href}};
-const node=(tag,text='')=>({tagName:tag.toUpperCase(),textContent:text,children:[],
+const node=(tag,text='')=>({tagName:tag.toUpperCase(),textContent:text,children:[],dataset:{},
   classList:{toggle(){},add(){}},append(...children){this.children.push(...children)},
   replaceChildren(...children){this.children=children;this.textContent=''},setAttribute(){}});
 const elements=new Map(),$=id=>{

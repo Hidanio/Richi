@@ -8,7 +8,7 @@ import shlex
 import sqlite3
 from urllib.parse import parse_qs
 
-from . import graph, memory, recall, scenario_tasks, tool_catalog, tracker
+from . import artifact_catalog, artifact_shortlinks, graph, memory, recall, scenario_tasks, tool_catalog, tracker
 
 
 CATEGORIES = ("materials", "concepts", "tools")
@@ -31,6 +31,9 @@ _CATALOG = """
             AND g.knowledge_state = 'confirmed' AND json_array_length(g.sources) > 0))
         OR (e.kind = 'tool' AND :project IN (""" + tool_catalog.project_scope_sql("'entity:' || e.id") + """))
 """
+
+
+annotate_artifact_sources = artifact_shortlinks.annotate_sources
 
 
 def read(conn, project, view="overview", category="all", kind="", hypothesis="0",
@@ -62,6 +65,7 @@ def read(conn, project, view="overview", category="all", kind="", hypothesis="0"
                         + source + " ORDER BY updated_at DESC, ref LIMIT :limit OFFSET :offset", params)
     result = dict(tracker._page([dict(row) for row in rows], limit, offset), project_card=meta, counts=counts)
     version = conn.execute("PRAGMA user_version").fetchone()[0]
+    annotate_artifact_sources(conn, meta["sources"], project, version)
     visible_tasks = {row["ref"][6:]: row for row in result["items"] if row["kind"] == "task"}
     if version >= 5 and visible_tasks:
         marks = ",".join("?" for _ in visible_tasks)
@@ -69,6 +73,10 @@ def read(conn, project, view="overview", category="all", kind="", hypothesis="0"
                 "SELECT task_id, stage FROM tracker_board WHERE task_id IN (" + marks + ")", tuple(visible_tasks)):
             visible_tasks[task_id]["board_stage"] = stage
     if view == "overview":
+        if version >= 6:
+            filters = dict(project=project, task=None, role=None, id=None, kind=None, all=False)
+            sql, params = artifact_catalog.count_sql(filters)
+            result["artifact_count"] = conn.execute(sql, params).fetchone()[0]
         if version >= 4 and not graph.is_artifact_draft(conn):
             tracker._require_schema(conn, board=version >= 5)
             board_join = "LEFT JOIN tracker_board b ON b.task_id = i.entry_id" if version >= 5 else ""
@@ -186,6 +194,7 @@ def handle_tracker_http(database, store, workspace, settings, *, query=None, bod
                         raise memory.NotFoundError("No such node in this project: " + ref)
                     payload = {"card": record, "memberships": []}
                     schema = conn.execute("PRAGMA user_version").fetchone()[0]
+                    annotate_artifact_sources(conn, record["sources"], scope, schema)
                     if record["node_type"] == "entry" and schema >= 4 and not graph.is_artifact_draft(conn):
                         membership = conn.execute(
                             "SELECT entry_id AS id, project_id, role, state, source_ref, task_id FROM tracker_items "

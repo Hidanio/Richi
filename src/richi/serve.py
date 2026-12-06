@@ -26,6 +26,7 @@ import re
 import secrets
 import selectors
 import shlex
+import shutil
 import signal
 import socket
 from socketserver import TCPServer
@@ -46,7 +47,7 @@ from .map_preflight import check_database, preflight
 from .memory import Parser, MemoryError, SUPPORTED_VERSIONS
 from . import (
     agent_commands, map_access, memory, rules, scenario_commands,
-    scenario_compose, scenario_format, scenario_http, scenario_review, scenarios, skill_catalog,
+    scenario_compose, scenario_format, scenario_http, scenario_review, scenarios, serve_artifacts, skill_catalog,
 )
 
 
@@ -113,7 +114,7 @@ def handoff_supported():
 CAPABILITIES = (["git_source_viewer", "legacy_git_source_viewer", "standalone_runtime",
                  "runtime_selection", "runtime_reload", "workspace_selection", "tool_catalog", "rules_editor",
                  "agents_editor", "scenarios_editor", "search_index_status", "search_index_build",
-                 "project_tracker", "tracker_board", "project_page", "punisher_report", "sanitizer", "writing_skill", "notifications"]
+                 "project_tracker", "tracker_board", "project_page", "punisher_report", "sanitizer", "writing_skill", "notifications", "artifact_storage"]
                 + ([maps.HANDOFF_CAPABILITY] if handoff_supported() else []))
 
 
@@ -164,6 +165,7 @@ def foreign_answer(port, health):
 NOTIFICATION_ASSETS = {
     "/notification-panel.js": "text/javascript; charset=utf-8",
     "/notification-panel.css": "text/css; charset=utf-8",
+    **serve_artifacts.STATIC_ASSETS,
     **{"/notification-" + name + ".webp": "image/webp"
        for name in ("db", "build", "error", "punisher", "sanitizer")},
 }
@@ -193,7 +195,7 @@ CHANGE_ERROR_STATUS = {
 # How long a request waits for its turn: reading for another reading, a change for another change.
 TURN_TIMEOUT = RULES_WORKER_TIMEOUT + 5
 RULES_SOURCE = "richi map"
-CHANGES_ONLY = "The map changes only notification read state, tracker items, standing rules, scenarios, finding triage feedback, agent settings, the writing skill, sanitizer settings and search indexes"
+CHANGES_ONLY = "The map changes only notification read state, tracker items, standing rules, scenarios, finding triage feedback, agent settings, the writing skill, sanitizer settings, search indexes and artifact storage"
 # What a page that may not edit is told about agent settings that cannot be used: the full text names the file.
 SETTINGS_PROBLEM = "The agent settings cannot be used now"
 # No change the page sends nests deeper; a deeper body is refused before anything else reads it.
@@ -768,29 +770,21 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
     database = Path(database).expanduser().resolve()
     if settings is not None and (settings.database.resolve() != database or settings.workspace != workspace):
         raise ValueError("Notification settings must select the map's workspace and database")
-    database_identity = database.stat() if settings is not None else None
+    storage_locks = serve_artifacts.StorageLocks(database)
+    database_identity = storage_locks.initial_stat() if settings is not None else None
     read_token = secrets.token_urlsafe(32)
     # Without a resolved answer, the file itself is the one selector that cannot name another store.
     store = list(store) if store is not None else store_arguments(database, config_file, None, config_required)
     runtime = runtime or current_runtime()
     # A running map may withdraw a capability it can no longer provide.
     capabilities = list(CAPABILITIES) if capabilities is None else capabilities
-    export_lock = threading.Lock()
-    sanitizer_lock = threading.Lock()
+    export_lock, sanitizer_lock, punisher_lock = threading.Lock(), threading.Lock(), threading.Lock()
+    tools_lock, index_lock, build_lock, git_lock = threading.Lock(), threading.Lock(), threading.Lock(), threading.Lock()
     scan_progress = ScanProgress()
-    punisher_lock = threading.Lock()
     store_identity = json.dumps([workspace, str(database)], ensure_ascii=True, separators=(",", ":"))
     punisher_store_key = hashlib.sha256(store_identity.encode("ascii")).hexdigest()
-    last_punisher_report = None
-    punisher_error = None
-    punisher_finished = None
-    punisher_notification_error = None
-    punisher_attempts = 0
-    tools_lock = threading.Lock()
-    index_lock = threading.Lock()
-    build_lock = threading.Lock()
-    build = {"state": "idle"}
-    git_lock = threading.Lock()
+    last_punisher_report = punisher_error = punisher_finished = punisher_notification_error = None
+    punisher_attempts, build = 0, {"state": "idle"}
     # Readings take turns among themselves and changes among themselves. Any client of the port
     # may read, so a change, which only the user's page makes, never waits behind readings.
     rules_read_lock, rules_lock = threading.Lock(), threading.Lock()
@@ -846,8 +840,9 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
                                      "code": "not_editing"})
             return editing is True
 
-        def send_data(self, status, data, content_type="application/json; charset=utf-8", *, allow_inline_script=False):
-            if not isinstance(data, bytes):
+        def send_data(self, status, data, content_type="application/json; charset=utf-8", extra_headers=(), *, length=None, allow_inline_script=False):
+            stream = hasattr(data, "read")
+            if not stream and not isinstance(data, bytes):
                 # backslashreplace: half of a surrogate pair, which a request may carry and a message
                 # may quote, is not UTF-8; as \udXXX it is still the same JSON string.
                 data = json.dumps(data, ensure_ascii=False).encode("utf-8", "backslashreplace")
@@ -855,15 +850,27 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
             self.answered = True
             self.send_response(status)
             self.send_header("Content-Type", content_type)
-            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Content-Length", str(length if stream else len(data)))
             self.send_header("Cache-Control", "no-store")
             self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header("X-Frame-Options", "DENY")
             self.send_header("Referrer-Policy", "no-referrer")
-            self.send_header("Content-Security-Policy", f"default-src 'self'; {script_src}; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'")
+            self.send_header("Content-Security-Policy", f"default-src 'self'; {script_src}; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; font-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'")
+            for header_name, header_value in extra_headers:
+                self.send_header(header_name, header_value)
             self.end_headers()
             if self.command != "HEAD":
-                self.wfile.write(data)
+                if stream:
+                    shutil.copyfileobj(data, self.wfile, 262144)
+                else:
+                    self.wfile.write(data)
+
+        def send_asset(self, path, content_type, unavailable, *, allow_inline_script=False):
+            try:
+                data = (BASE / path).read_bytes()
+            except OSError:
+                return self.send_data(503, {"error": unavailable})
+            return self.send_data(200, data, content_type, **({"allow_inline_script": True} if allow_inline_script else {}))
 
         def allowed_origin(self):
             port = self.server.server_address[1]
@@ -1087,10 +1094,10 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
                 return self.send_data(403, {"error": "Only same-origin loopback access is allowed"})
             url = urlsplit(self.path)
             if url.path in NOTIFICATION_ASSETS and not url.query:
-                try:
-                    return self.send_data(200, (BASE / url.path[1:]).read_bytes(), NOTIFICATION_ASSETS[url.path])
-                except OSError:
-                    return self.send_data(503, {"error": "Ресурс панели уведомлений недоступен"})
+                return self.send_asset(url.path[1:], NOTIFICATION_ASSETS[url.path], "Ресурс интерфейса карты недоступен")
+            if url.path in serve_artifacts.GET_PATHS:
+                return serve_artifacts.handle_get(self, url, settings=settings, database=database, workspace=workspace,
+                                                  store_args=store, locks=storage_locks, store_key=punisher_store_key, api=memory)
             if url.path == "/api/notifications":
                 if url.query:
                     return self.send_data(400, {"error": "Неизвестный параметр уведомлений", "code": "invalid_request"})
@@ -1104,25 +1111,15 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
                     self.send_header("Location", url.path + "?" + query)
                     self.send_header("Content-Length", "0")
                     return self.end_headers()
-                try:
-                    return self.send_data(200, (BASE / "map.html").read_bytes(), "text/html; charset=utf-8")
-                except OSError:
-                    return self.send_data(503, {"error": "map.html is unavailable"})
+                return self.send_asset("map.html", "text/html; charset=utf-8", "map.html is unavailable")
             if url.path in {"/tracker", "/board", "/project"}:
-                try:
-                    page = (BASE / "tracker.html").read_bytes()
-                except OSError:
-                    return self.send_data(503, {"error": "Tracker page is unavailable"})
-                return self.send_data(200, page, "text/html; charset=utf-8", allow_inline_script=True)
+                return self.send_asset("tracker.html", "text/html; charset=utf-8", "Tracker page is unavailable", allow_inline_script=True)
             if url.path.startswith("/assets/") and not url.query:
                 asset = url.path[len("/assets/"):]
                 ctype = MAP_ASSETS.get(asset)
                 if ctype is None:
                     return self.send_data(404, {"error": "Unknown map asset"})
-                try:
-                    return self.send_data(200, (BASE / "map_assets" / asset).read_bytes(), ctype)
-                except OSError:
-                    return self.send_data(503, {"error": "map asset is unavailable"})
+                return self.send_asset(Path("map_assets") / asset, ctype, "map asset is unavailable")
             if url.path == "/api/project":
                 return self.tracker_request(query=url.query, project_page=True)
             if url.path == "/api/tracker":
@@ -1334,11 +1331,11 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
 
         def post(self):
             path = urlsplit(self.path)
-            if path.path not in {"/api/session", "/api/notifications/read", "/api/rules", "/api/agents",
+            if path.path not in ({"/api/session", "/api/notifications/read", "/api/rules", "/api/agents",
                                  "/api/scenarios", "/api/scenarios/inline", "/api/scenarios/feedback", "/api/scenario-feedback",
                                  "/api/search-indexes/build", "/api/tracker", "/api/writing-skill",
                                  "/api/sanitizer/configure", "/api/sanitizer/check",
-                                 "/api/sanitizer/prepare-delete", "/api/sanitizer/delete", "/api/sanitizer/trash"} or path.query:
+                                 "/api/sanitizer/prepare-delete", "/api/sanitizer/delete", "/api/sanitizer/trash"} | serve_artifacts.POST_PATHS) or path.query:
                 return self.send_data(405, {"error": CHANGES_ONLY})
             scenario_request = path.path == "/api/scenarios"
             feedback_request = path.path in {"/api/scenarios/feedback", "/api/scenario-feedback"}
@@ -1385,6 +1382,9 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
                 return None
             if path.path in {"/api/sanitizer/configure", "/api/sanitizer/check", "/api/sanitizer/prepare-delete", "/api/sanitizer/delete", "/api/sanitizer/trash"}:
                 return self.sanitizer_request(path.path.rsplit("/", 1)[1], body)
+            if path.path in serve_artifacts.POST_PATHS:
+                return serve_artifacts.handle_post(self, path.path, body, settings=settings, database=database, workspace=workspace,
+                                                   locks=storage_locks, store_key=punisher_store_key, api=memory)
 
             if path.path == "/api/writing-skill":
                 return self.writing_preference(body)
@@ -1509,6 +1509,7 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
         do_DELETE = refuse
         do_OPTIONS = refuse
 
+    Handler.storage_locks = storage_locks
     return Handler
 
 

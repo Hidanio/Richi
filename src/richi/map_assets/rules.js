@@ -1,6 +1,6 @@
 'use strict';
   // Standing rules (richi rules): the user's instructions agents load at the start of a chat.
-  const viewModes=['map','encyclopedia','tools','scenarios','rules','agents'];
+  const viewModes=['map','encyclopedia','tools','scenarios','rules','agents','storage'];
   let indexData=null,indexJob=null,indexRequest=0,indexPoll=0,startingIndex=false,modelDraft=false;
   const indexLabels={absent:'Не построен',ready:'Построен',unsupported:'Несовместимая версия',incomplete:'Построен не полностью'};
   const findingLabels={
@@ -18,7 +18,7 @@
   let audit=null,auditTimer,mapStoreChanged=false;
   const inPunisher=()=>state.mode==='settings'&&location.hash==='#settings/punisher';
   const settingsSection=()=>inPunisher()?'punisher':location.hash==='#settings/sanitizer'?'sanitizer':location.hash==='#settings/writing'?'writing':'indexes';
-  $('refresh').addEventListener('click',()=>state.mode==='settings'?showSettingsSection('refresh'):loadGraph());
+  $('refresh').addEventListener('click',()=>state.mode==='settings'?showSettingsSection('refresh'):state.mode==='storage'?(loadWorkspace(),globalThis.RichiStorage?.refresh()):loadGraph());
   function showSettingsSection(punisherMode='cached'){
     const active=settingsSection();
     $('settings-back-label').textContent=history.state?.fromRichiView?'Назад':'К карте';
@@ -813,7 +813,7 @@
     renderPunisher();
     // Every panel belongs to the old store. Leave open forms available to copy.
     const dialog=$('rule-dialog'),runDialog=$('run-dialog');
-    const inlineDraft=modelDraft||Boolean(agentsState.folderDraft)||(typeof scenariosState!=='undefined'&&Boolean(scenariosState.editing?.dirty));
+    const inlineDraft=modelDraft||Boolean(agentsState.folderDraft)||(typeof scenariosState!=='undefined'&&Boolean(scenariosState.editing?.dirty))||Boolean(globalThis.RichiStorage?.hasUnsavedDraft?.());
     if(!dialog.open&&!runDialog?.open&&!inlineDraft){location.reload();return;}
     // Keep the draft in this document without sending requests to the new store.
     const offline=document.createElement('meta');
@@ -822,6 +822,7 @@
     const message='По этому адресу открыто другое пространство. Скопируйте нужные данные из формы.';
     document.addEventListener('submit',event=>{event.preventDefault();event.stopImmediatePropagation();},true);
     for(const button of document.querySelectorAll('button[type="submit"]'))button.disabled=true;
+    globalThis.RichiStorage?.notifyStoreChanged?.();
     if(dialog.open){
       const notice=make('p','rule-unsaved',message+(inlineDraft?'':' После закрытия формы карта перезагрузится.'));
       notice.setAttribute('role','alert');
@@ -1405,7 +1406,7 @@
   const rulesState={data:null,loading:false,error:'',failure:'',outcome:'',editing:false,request:0,query:'',scope:'',skills:null,skillMap:new Map(),skillsLoading:false,notice:''};
   let ruleSecret='',ruleKeyVersion=0,ticketRequest=0,ruleFieldCount=0,rulesController=null;
   try{ruleSecret=sessionStorage.getItem(RULE_SECRET_KEY)||'';}catch{ruleSecret='';}
-  function storeRuleSecret(value){if((value||'')!==ruleSecret)ruleKeyVersion++;ruleSecret=value||'';try{if(ruleSecret)sessionStorage.setItem(RULE_SECRET_KEY,ruleSecret);else sessionStorage.removeItem(RULE_SECRET_KEY);}catch{}}
+  function storeRuleSecret(value){const next=value||'',changed=next!==ruleSecret;if(changed)ruleKeyVersion++;ruleSecret=next;try{if(ruleSecret)sessionStorage.setItem(RULE_SECRET_KEY,ruleSecret);else sessionStorage.removeItem(RULE_SECRET_KEY);}catch{}if(changed)globalThis.RichiStorage?.syncAuth?.(Boolean(ruleSecret));}
   const ruleList=()=>list(rulesState.data?.rules).filter(rule=>rule&&typeof rule.id==='string');
   const ruleLength=value=>Array.from(String(value||'')).length;
   // Rules of a newer format: this version does not serve them, but their text counts toward the limit.
@@ -1482,7 +1483,7 @@
     }catch{if(request===ticketRequest)rulesState.notice='unavailable';}
     finally{
       clearTimeout(timeout);
-      if(request===ticketRequest){if(typeof scenariosState!=='undefined'&&(state.mode==='scenarios'||scenariosState.data))loadScenarios();if(state.mode==='rules'||rulesState.data)loadRules();if(state.mode==='agents'||agentsState.data)loadAgents();if(state.mode==='settings' && settingsSection()!=='punisher')showSettingsSection();}
+      if(request===ticketRequest){if(typeof scenariosState!=='undefined'&&(state.mode==='scenarios'||scenariosState.data))loadScenarios();if(state.mode==='rules'||rulesState.data)loadRules();if(state.mode==='agents'||agentsState.data)loadAgents();if(state.mode==='settings' && settingsSection()!=='punisher')showSettingsSection();if(state.mode==='storage')globalThis.RichiStorage?.refresh();}
     }
   }
   const sendRuleChange=change=>sendMapChange('/api/rules',change);

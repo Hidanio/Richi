@@ -96,12 +96,96 @@ def shorten(conn, canonical_uri):
     digest = _fingerprint(canonical_uri)
     for length in TOKEN_LENGTHS:
         token = digest[:length]
-        existing = _registered(conn, token)
-        if existing is None:
+        existing_uri = _registered(conn, token)
+        if existing_uri is None:
             conn.execute("INSERT INTO metadata(key,value) VALUES (?,?)", (KEY_PREFIX + token, canonical_uri))
             return PREFIX + token
-        if existing == canonical_uri:
+        if existing_uri == canonical_uri:
             return PREFIX + token
-        if _fingerprint(existing) == digest:
+        if _fingerprint(existing_uri) == digest:
             break
     raise ArtifactError("short_link_conflict", "No unique short link for this artifact URI")
+
+
+def existing(conn, canonical_uri):
+    """Return an existing verified short link for canonical_uri without writing."""
+    if not isinstance(canonical_uri, str) or not canonical_uri.startswith("richi://artifact/"):
+        return None
+    digest = _fingerprint(canonical_uri)
+    for length in TOKEN_LENGTHS:
+        token = digest[:length]
+        stored = _registered(conn, token)
+        if stored is None:
+            return None
+        if stored == canonical_uri:
+            return PREFIX + token
+        if _fingerprint(stored) == digest:
+            break
+    return None
+
+
+def existing_many(conn, canonical_uris):
+    """Resolve existing short links for many canonical URIs in batched SQL queries."""
+    unique = []
+    seen = set()
+    for uri in canonical_uris:
+        if isinstance(uri, str) and uri.startswith("richi://artifact/") and uri not in seen:
+            seen.add(uri)
+            unique.append(uri)
+    if not unique:
+        return {}
+    result = {}
+    first_len = TOKEN_LENGTHS[0]
+    for start in range(0, len(unique), 400):
+        chunk = unique[start:start + 400]
+        by_first_key = {}
+        for uri in chunk:
+            digest = _fingerprint(uri)
+            by_first_key.setdefault(KEY_PREFIX + digest[:first_len], []).append(uri)
+        marks = ",".join("?" for _ in by_first_key)
+        rows = {
+            row[0]: row[1]
+            for row in conn.execute(f"SELECT key, value FROM metadata WHERE key IN ({marks})", tuple(by_first_key))
+        }
+        for key, candidates in by_first_key.items():
+            stored = rows.get(key)
+            if stored is None:
+                continue
+            token = key[len(KEY_PREFIX):]
+            if (not isinstance(stored, str) or not stored.startswith("richi://artifact/")
+                    or not _fingerprint(stored).startswith(token)):
+                raise ArtifactError("integrity_error", "Stored short link does not match its target")
+            for uri in candidates:
+                if stored == uri:
+                    result[uri] = PREFIX + token
+                else:
+                    fallback = existing(conn, uri)
+                    if fallback is not None:
+                        result[uri] = fallback
+    return result
+
+
+def annotate_sources(conn, sources, project, schema):
+    """Only an existing citation in this workspace can leave the selected project."""
+    if not project or schema < 6:
+        return
+    citations = [source for source in sources if source["reference"].startswith(("richi://artifact/", PREFIX))]
+    if not citations:
+        return
+    store = metadata(conn, "artifact_store_uuid")
+    for source in citations:
+        try:
+            uri = expand(conn, source["reference"])
+            entity, uid, path = objects.parse(uri, store)
+        except ArtifactError:
+            continue
+        row = conn.execute(
+            """SELECT EXISTS (SELECT 1 FROM artifact_projects p WHERE p.entity_id=v.entity_id AND p.project_id=:project)
+               FROM artifact_versions v LEFT JOIN artifact_files f
+                 ON f.entity_id=v.entity_id AND f.version_uid=v.version_uid AND f.path=:path
+               WHERE v.entity_id=:entity AND v.version_uid=:uid AND v.closed=1
+                 AND (:path IS NULL OR f.path IS NOT NULL) AND (:sha IS NULL OR f.sha256=:sha)""",
+            dict(project=project, entity=entity, uid=uid, path=path, sha=source.get("sha256")),
+        ).fetchone()
+        if row is not None:
+            source["in_project"] = bool(row[0])
