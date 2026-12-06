@@ -6,6 +6,14 @@
   "description": "Seven-stage change review: self-review, independent review, cross-review, code critic, architecture review, architecture critic and multi-agent debate. Uses the active branch and chat context.",
   "when_to_use": "When conducting a thorough multi-stage review of a branch, pull request or large change before merging.",
   "run_title": "Deep review ({{now.date}})",
+  "inputs": {
+    "target": {
+      "type": "string",
+      "title": "Git changes to review",
+      "eval_role": "range",
+      "default": "the current branch or working-tree changes"
+    }
+  },
   "tags": [
     "review",
     "architecture",
@@ -18,7 +26,7 @@
       "title": "Self-review",
       "needs": [],
       "params": {
-        "text": "Perform a thorough self-review of the current branch or working-tree changes. Check logic, edge cases, error handling, backward compatibility and tests. Produce a concrete list of findings with file paths and line numbers."
+        "text": "Perform a thorough self-review of {{inputs.target}}. Check logic, edge cases, error handling, backward compatibility and tests. Produce a concrete list of findings with file paths and line numbers."
       }
     },
     {
@@ -30,7 +38,7 @@
         "subagent": true
       },
       "params": {
-        "text": "Review the changes independently in a fresh context without relying on the author's reasoning. Look for hidden bugs, regressions, security issues and test gaps."
+        "text": "Review target: {{inputs.target}}. Review the changes independently in a fresh context without relying on the author's reasoning. Look for hidden bugs, regressions, security issues and test gaps."
       }
     },
     {
@@ -42,7 +50,7 @@
         "independent_review"
       ],
       "params": {
-        "text": "Compare findings from self-review ({{steps.self_review.summary}}) and independent review ({{steps.independent_review.summary}}). Re-verify each finding against actual code, remove duplicates and clarify disputed items."
+        "text": "Review target: {{inputs.target}}. Compare findings from self-review ({{steps.self_review.summary}}) and independent review ({{steps.independent_review.summary}}). Re-verify each finding against actual code, remove duplicates and clarify disputed items."
       }
     },
     {
@@ -56,7 +64,7 @@
         "subagent": true
       },
       "params": {
-        "text": "Act as a code critic on the cross-review output ({{steps.cross_review.summary}}). Attempt to refute each code finding using repository code and tests, separating verified defects from false positives."
+        "text": "Review target: {{inputs.target}}. Act as a code critic on the cross-review output ({{steps.cross_review.summary}}). Attempt to refute each code finding using repository code and tests, separating verified defects from false positives."
       }
     },
     {
@@ -68,7 +76,7 @@
         "subagent": true
       },
       "params": {
-        "text": "Perform an architectural review of the changes: check module boundaries, coupling, data and API contracts, security, performance and long-term maintainability."
+        "text": "Review target: {{inputs.target}}. Perform an architectural review of the changes: check module boundaries, coupling, data and API contracts, security, performance and long-term maintainability."
       }
     },
     {
@@ -82,7 +90,7 @@
         "subagent": true
       },
       "params": {
-        "text": "Act as a critic on the architecture findings ({{steps.architecture_review.summary}}). Challenge each item to distinguish real architectural risks from premature complexity."
+        "text": "Review target: {{inputs.target}}. Act as a critic on the architecture findings ({{steps.architecture_review.summary}}). Challenge each item to distinguish real architectural risks from premature complexity."
       }
     },
     {
@@ -94,7 +102,7 @@
         "architecture_critic"
       ],
       "params": {
-        "text": "Synthesize positions from the reviewers, architect and critics on code ({{steps.code_critic.summary}}) and architecture ({{steps.architecture_critic.summary}}). Debate disputed items and produce a prioritized decision plan: what to fix now, what to track for follow-up and what to drop."
+        "text": "Review target: {{inputs.target}}. Synthesize positions from the reviewers, architect and critics on code ({{steps.code_critic.summary}}) and architecture ({{steps.architecture_critic.summary}}). Debate disputed items and produce a prioritized decision plan: what to fix now, what to track for follow-up and what to drop."
       }
     }
   ],

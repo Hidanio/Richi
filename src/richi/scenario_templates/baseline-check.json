@@ -11,6 +11,7 @@
     "target": {
       "type": "string",
       "title": "Measurement target",
+      "eval_role": "input",
       "description": "Service, endpoint or test suite to measure",
       "default": "core suite"
     }

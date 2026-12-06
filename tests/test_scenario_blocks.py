@@ -16,6 +16,7 @@ from cli_environment import cli_environment
 from richi import (
     memory,
     rules,
+    scenario_commands,
     scenario_compose,
     scenario_eval,
     scenario_findings,
@@ -375,6 +376,38 @@ class ScenarioBlocksBackendTests(unittest.TestCase):
         with memory.connect(self.db) as conn:
             dump = "\n".join(conn.iterdump())
         self.assertNotIn("sec'ret!42", dump)
+
+    def test_waiting_queue_renders_the_same_block_and_plain_gate_as_next(self):
+        self._add_scenario({
+            "format": "richi-scenario", "format_version": 1, "id": "signoff-queue", "title": "Sign-off",
+            "steps": [
+                {"id": "draft", "type": "instruction", "params": {"text": "Draft the outcome"}},
+                {"id": "signoff", "type": "scenario", "needs": ["draft"], "params": {
+                    "scenario": "block-human-signoff",
+                    "inputs": {"subject": "{{agent.id}}", "summary_text": "{{steps.draft.summary}}"},
+                }},
+                {"id": "plain", "type": "gate", "needs": ["draft"], "params": {
+                    "question": "Publish {{steps.draft.summary}}?", "options": ["yes", "no"],
+                }},
+            ],
+        })
+        run_id = self.cli("scenario", "run", "signoff-queue", env_extra={"CLAUDECODE": "1"})["run_id"]
+        reviewer_env = {"CODEX_THREAD_ID": "reviewer"}
+        self.cli("scenario", "claim", run_id, "draft", chat="codex:reviewer", env_extra=reviewer_env)
+        self.cli("scenario", "report", run_id, "draft", "--json", "-", chat="codex:reviewer",
+                 env_extra=reviewer_env,
+                 stdin_text=json.dumps({"status": "done", "summary": "Revision ready"}))
+
+        with memory.connect(self.db) as conn:
+            queue = scenario_commands.map_snapshot(conn, memory)["waiting_queue"]
+        questions = {item["step_key"]: item["question"] for item in queue}
+        expected = {"signoff__approve": "Confirm outcome for 'codex':\nRevision ready",
+                    "plain": "Publish Revision ready?"}
+        for key, question in expected.items():
+            with self.subTest(step=key):
+                step = self.cli("scenario", "next", run_id, "--step", key)["step"]
+                self.assertEqual(step["question"], question)
+                self.assertEqual(questions[key], step["question"])
 
     def test_project_bound_check_in_nested_block_and_findings_review_hub_eval_invariants(self):
         # Parallel 2-branch review block with repo-bound `findings_grounded` check + numeric metrics

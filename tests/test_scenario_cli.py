@@ -53,6 +53,46 @@ class ScenarioCliTests(unittest.TestCase):
             self.assertNotEqual(code, 0, raw)
         return payload
 
+    def test_map_definition_scope_is_independent_of_the_execution_project(self):
+        from richi import scenario_findings
+
+        scenario_id = "pre-commit-review"
+        for scope in ("global", "project"):
+            change = {"action": "add", "scope": scope, "definition": {
+                "format": "richi-scenario", "format_version": 1, "id": scenario_id, "title": scope,
+                "steps": [{"id": scope, "type": "instruction", "params": {"text": scope}}]}}
+            if scope == "project":
+                change["project"] = "service"
+            self.cli("scenario", "apply", "--json", "-", stdin_text=json.dumps(change))
+
+        prefix = ("--project-path", str(self.repo), "scenario")
+        for scope, first in (("global", "global"), ("project", "project"), ("builtin", "context")):
+            with self.subTest(scope=scope):
+                args = (scenario_id, "--definition-scope", scope)
+                plan = self.cli(*prefix, "plan", *args)
+                self.assertEqual((plan["scenario"]["scope"], plan["steps"][0]["id"]), (scope, first))
+                # Only the built-in starts with memory.brief and needs a Git preflight.
+                with mock.patch.object(scenario_findings, "resolve_brief_git_spec",
+                                       wraps=scenario_findings.resolve_brief_git_spec) as git_spec:
+                    started = self.cli(*prefix, "run", *args)
+                    self.assertEqual(git_spec.called, scope == "builtin")
+                stored = self.cli(*prefix, "status", started["run_id"])
+                self.assertEqual((stored["scope"], stored["project_id"], stored["steps"][0]["id"]),
+                                 (scope, "service", first))
+                fork = (*prefix, "fork", started["run_id"], "--use-latest", "--from", first)
+                self.assertIn(first, self.cli(*fork, "--dry-run")["recompute_steps"])
+                with mock.patch.object(scenario_findings, "resolve_brief_git_spec",
+                                       wraps=scenario_findings.resolve_brief_git_spec) as git_spec:
+                    child = self.cli(*fork)
+                    self.assertEqual(git_spec.called, scope == "builtin")
+                self.assertEqual(child["scope"], scope)
+                second = self.cli(*prefix, "fork", child["run_id"], "--use-latest", "--from", first)
+                self.assertEqual(second["scope"], scope)
+
+        default = self.cli("scenario", "run", scenario_id, "--project", "service")
+        self.assertEqual(default["scope"], "project")
+        self.assertEqual(default["steps"][0]["id"], "project")
+
     def test_latest_fork_rechecks_report_data_and_required_files(self):
         steps = [{"id": name, "type": "instruction", "params": {"text": name}} for name in ("build", "check")]
         steps[1]["needs"] = ["build"]

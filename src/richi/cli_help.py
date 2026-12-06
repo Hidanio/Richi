@@ -887,14 +887,16 @@ DETAILS = {
     "scenario plan": dict(about="""
         Validates supplied inputs, expands nested scenario blocks (up to depth 5
         and 100 compiled steps) and known matrices, resolves skills for the active
-        agent and previews the run title without writing to the store.""",
+        agent and previews the run title without writing to the store.
+        --definition-scope selects the exact project, global or builtin definition.""",
         examples=(("", "richi scenario plan review --input branch=feature_x"),
                   ("", "richi scenario plan review --input branch=feature_x --agent codex"))),
     "scenario run": dict(about="""
         Starts a prod run on schema 8: freezes a definition snapshot, redacts
         secret inputs so raw values are never written to SQLite, creates a
         hypothesis task entry tagged scenario-run (optionally linked to --task),
-        and executes immediately ready Richi steps.""",
+        and executes immediately ready Richi steps. --definition-scope selects the
+        exact definition. Use --project or --project-path for the execution project.""",
         examples=(("", "richi --project-path /path/to/service scenario run review --input branch=feature_x"),
                   ("With JSON inputs", "richi scenario run review --inputs-json inputs.json"))),
     "scenario link-task": dict(about="""

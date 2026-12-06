@@ -404,6 +404,7 @@
     const parts=['richi',...((Array.isArray(storeArgs)?storeArgs:[]).map(scnShellQuote))];
     if(String(repoPath||'').trim())parts.push('--project-path',scnShellQuote(String(repoPath).trim()));
     parts.push('scenario','run',scnShellQuote(scenarioId));
+    if(scope)parts.push('--definition-scope',scnShellQuote(scope));
     if(projectId)parts.push('--project',scnShellQuote(projectId));
     if(String(taskId||'').trim())parts.push('--task',scnShellQuote(String(taskId).trim()));
     for(const [k,v] of Object.entries(inputValues||{})){
@@ -1276,7 +1277,8 @@
       body.append(migBox);
     }
     const chatBox=make('div','scn-chat-prompt');
-    const baseChatPhrase='Запусти сценарий «'+(def.title||item.id)+'» ('+item.id+')';
+    const definitionScope=item.builtin?'builtin':item.scope;
+    const baseChatPhrase='Запусти сценарий «'+(def.title||item.id)+'» ('+item.id+', --definition-scope '+definitionScope+')';
     const chatPre=make('pre','',baseChatPhrase);
     const copyChat=toolButton('Скопировать фразу для чата',async()=>{
       try{await navigator.clipboard.writeText(chatPre.textContent);copyChat.textContent='Скопировано';setTimeout(()=>copyChat.textContent='Скопировать фразу для чата',1600);}
@@ -1453,12 +1455,11 @@
       if(needsProject&&!selectedProject)missing.unshift('Проект (--project)');
       missingReqNote.hidden=!missing.length;
       if(missing.length)missingReqNote.textContent='Для запуска в терминале заполните обязательные параметры: '+missing.join(', ');
-      const scopeArg=item.builtin?null:item.scope;
       const projArg=selectedProject||null;
       const repoArg=projArg?scenarioProjectRepoPath(projArg):'';
       const chosenTask=selectedTaskId?(typeof resolveKnownTask==='function'?resolveKnownTask(selectedTaskId):null):null;
-      chatPre.textContent=baseChatPhrase+(selectedTaskId?(' для задачи «'+(chosenTask?.title||selectedTaskId)+'» (--task '+selectedTaskId+')'):'');
-      let cmd=scenarioRunCommand(item.id,scopeArg,projArg,values,state.mapStore,repoArg,def.inputs||null,selectedTaskId);
+      chatPre.textContent=baseChatPhrase+(projArg?' в проекте '+projArg:'')+(selectedTaskId?(' для задачи «'+(chosenTask?.title||selectedTaskId)+'» (--task '+selectedTaskId+')'):'');
+      let cmd=scenarioRunCommand(item.id,definitionScope,projArg,values,state.mapStore,repoArg,def.inputs||null,selectedTaskId);
       for(const [n,s] of inputs)if(s.type==='secret'&&(s.required||optSecrets[n]))cmd+=' --secret-env '+scnShellQuote(n+'='+n.toUpperCase());
       showCmd(cmd);
     };

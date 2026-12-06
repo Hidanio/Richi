@@ -216,6 +216,104 @@ class ScenarioPhase3Tests(unittest.TestCase):
         rebuilt = self.cli(*prefix, "fork", run["run_id"], "--from", "review", "--use-latest")
         self.assertEqual(self.cli(*args, "--score", rebuilt["run_id"])["result"]["head_rev"], self.head_sha)
 
+    def test_deep_review_gives_each_reviewer_the_golden_range(self):
+        case = self._save_case()
+        prefix = ("--project-path", str(self.repo), "scenario")
+        args = (*prefix, "eval", "deep-review", "--case", case["id"])
+        target = self.base_sha + "..." + self.head_sha
+        (self.repo / "src" / "pay.py").write_text("def fixed():\n    return True\n", encoding="utf-8")
+        prod = self.cli(*prefix, "run", "deep-review")["run_id"]
+        self.assertIn("current branch or working-tree changes", self.cli(*prefix, "next", prod)["step"]["text"])
+        modern = self.cli(*args)["run_id"]
+        for _ in range(7):
+            step = self.cli(*prefix, "next", modern, "--claim")["step"]
+            self.assertIn(target, step["text"])
+            self.assertNotIn("working-tree changes", step["text"])
+            self.cli(*prefix, "report", modern, step["key"], "--json", "-",
+                     stdin_text=json.dumps({"status": "done", "summary": "Inspected the specified commits."}))
+        self.assertNotIn("target_notice", self.cli(*args, "--score", modern)["result"])
+
+        # A legacy run completed its initial self-review before target binding was available.
+        with sqlite3.connect(self.db) as conn:
+            row = conn.execute("SELECT definition_json FROM scenario_runs WHERE id=?", (modern,)).fetchone()
+            old = json.loads(row[0])
+            default_target = old["inputs"].pop("target")["default"]
+            for step in old["steps"]:
+                text = step["params"]["text"].replace("Review target: {{inputs.target}}. ", "")
+                step["params"]["text"] = text.replace("{{inputs.target}}", default_target)
+            conn.execute("UPDATE scenario_runs SET definition_json=?, inputs_json='{}' WHERE id=?",
+                         (json.dumps(old), modern))
+        copied = self.cli(*prefix, "fork", modern, "--from", "independent_review", "--use-latest")
+        self.assertIn("self_review", copied["frozen_steps"])
+        notice = self.cli(*args, "--score", copied["run_id"])["result"]["target_notice"]
+        self.assertIn("self_review", notice)
+        self.assertNotIn("independent_review", notice)
+        rebuilt = self.cli(*prefix, "fork", copied["run_id"], "--from", "self_review")["run_id"]
+        self.assertNotIn("self_review", self.cli(*args, "--score", rebuilt)["result"].get("target_notice", ""))
+        legacy = self.cli(*prefix, "fork", modern, "--from", "self_review")["run_id"]
+        task = self.cli(*prefix, "claim", legacy, "self_review")["step"]["text"]
+        self.assertIn(target, task)
+        self.assertNotIn("working-tree changes", task)
+
+    def test_embedded_review_and_measurement_targets(self):
+        case = self._save_case()
+        prefix = ("--project-path", str(self.repo), "scenario")
+        span = self.base_sha + "..." + self.head_sha
+        definition = {
+            "format": "richi-scenario", "format_version": 1, "id": "review-suite", "title": "Review suite",
+            "inputs": {"suite": {"type": "string", "default": "Billing endpoint"}},
+            "steps": [
+                {"id": "review", "type": "scenario", "needs": [],
+                 "params": {"scope": "builtin", "scenario": "deep-review"}},
+                {"id": "measure", "type": "scenario", "needs": [],
+                 "params": {"scope": "builtin", "scenario": "baseline-check", "inputs": {"target": "{{inputs.suite}}"}}},
+            ],
+        }
+        saved = self.cli(*prefix, "apply", "--json", "-", stdin_text=json.dumps({
+            "action": "add", "scope": "project", "project": "svc", "definition": definition}))
+        args = (*prefix, "eval", "review-suite", "--case", case["id"])
+        rid = self.cli(*args)["run_id"]
+        for key, target in (("review__self_review", span), ("measure__measure", "Billing endpoint")):
+            self.assertIn(target, self.cli(*prefix, "next", rid, "--step", key)["step"]["text"])
+        prod = self.cli(*prefix, "run", "review-suite")["run_id"]
+        self.assertIn("working-tree", self.cli(*prefix, "next", prod, "--step", "review__self_review")["step"]["text"])
+
+        # Older compilers expanded eval blocks using the same target bindings as production.
+        self.cli(*prefix, "claim", rid, "review__self_review")
+        self.cli(*prefix, "report", rid, "review__self_review", "--json", "-",
+                 stdin_text=json.dumps({"status": "done", "summary": "Original review"}))
+        with sqlite3.connect(self.db) as conn:
+            conn.execute("UPDATE scenario_runs SET definition_json=(SELECT definition_json FROM scenario_runs WHERE id=?) "
+                         "WHERE id=?", (prod, rid))
+        self.assertIn("review__self_review", self.cli(*args, "--score", rid)["result"]["target_notice"])
+        pending = self.cli(*prefix, "claim", rid, "review__independent_review")
+        self.assertEqual(pending["status"], "blocked")
+        self.assertIn("no verified historical target", pending["reason"])
+        fresh = self.cli(*prefix, "fork", rid, "--from", "review", "--use-latest")
+        self.assertNotIn("target_notice", self.cli(*args, "--score", fresh["run_id"])["result"])
+        self.assertIn(span, self.cli(*prefix, "next", fresh["run_id"], "--step", "review__self_review")["step"]["text"])
+
+        # A supplied Git argument from the caller is checked before any child can be claimed.
+        definition["steps"][0]["params"]["inputs"] = {"target": "{{inputs.suite}}"}
+        self.cli(*prefix, "apply", "--json", "-", stdin_text=json.dumps({
+            "action": "update", "scope": "project", "project": "svc", "definition": definition,
+            "expected_updated_at": saved["scenario"]["updated_at"]}))
+        bad = self.cli(*args)
+        review_step = next(s for s in bad["steps"] if s["id"] == "review__self_review")
+        self.assertEqual(review_step["status"], "blocked")
+        self.assertIn("golden case requires", review_step["reason"])
+        good = self.cli(*args, "--input", "suite=" + span)
+        self.assertIn(span, self.cli(*prefix, "next", good["run_id"], "--step", "review__self_review")["step"]["text"])
+
+    def test_baseline_check_eval_keeps_the_measurement_target(self):
+        case = self._save_case()
+        prefix = ("--project-path", str(self.repo), "scenario")
+        for value, flags in (("core suite", ()), ("Billing endpoint", ("--input", "target=Billing endpoint"))):
+            run = self.cli(*prefix, "eval", "baseline-check", "--case", case["id"], *flags)
+            self.assertEqual(run["inputs"]["target"], value)
+            self.assertIn("measurement for '" + value + "'", self.cli(*prefix, "next", run["run_id"])["step"]["text"])
+            self.assertEqual((run["base_rev"], run["head_rev"]), (self.base_sha, self.head_sha))
+
     def test_historical_claim_and_score_for_a_frozen_precommit_definition(self):
         case = self._save_case()
         prefix = ("--project-path", str(self.repo), "scenario")
@@ -315,6 +413,15 @@ class ScenarioPhase3Tests(unittest.TestCase):
         ev2 = self.cli("--project-path", str(self.repo), "scenario", "eval", "pre-commit-review",
                        "--case", "auth-pay-golden", "--memory-mode", "clean")
         r2 = ev2["run_id"]
+        score_args = ("--project-path", str(self.repo), "scenario", "eval", "pre-commit-review",
+                      "--case", "auth-pay-golden")
+        incomplete = self.cli(*score_args, "--score", r2)["result"]
+        paired = self.cli(*score_args, "--score", r1, "--compare-run", r2)
+        self.assertEqual(paired["result"]["run_status"], "done")
+        self.assertNotEqual(incomplete["run_status"], "done")
+        self.assertEqual(paired["baseline_run_status"], incomplete["run_status"])
+        self.assertEqual(paired["baseline_warning"], incomplete["warning"])
+        self.assertIn("bug-auth", paired["paired_bug_diff"]["newly_caught"])
         self.cli("--project-path", str(self.repo), "scenario", "next", r2, "--claim")
         self.cli("--project-path", str(self.repo), "scenario", "report", r2, "diff_check", "--json", "-",
                  stdin_text=json.dumps({
@@ -329,6 +436,8 @@ class ScenarioPhase3Tests(unittest.TestCase):
         score2 = self.cli("--project-path", str(self.repo), "scenario", "eval", "pre-commit-review",
                           "--case", "auth-pay-golden", "--score", r2, "--compare-run", r1)
         self.assertEqual(score2["result"]["recall"], 1.0)
+        self.assertEqual(score2["baseline_run_status"], "done")
+        self.assertNotIn("baseline_warning", score2)
         diff = score2["paired_bug_diff"]
         self.assertEqual(diff["newly_caught"], ["bug-pay"])
         self.assertEqual(diff["regressed_missed"], [])

@@ -28,6 +28,8 @@ richi --compact-json scenario list
 richi --compact-json scenario templates
 richi --compact-json scenario show review --agent codex
 richi --compact-json scenario plan review --input branch=feature_x --agent codex
+richi --compact-json --project-path /path/to/service-example scenario plan pre-commit-review --definition-scope builtin
+richi --compact-json --project-path /path/to/service-example scenario run pre-commit-review --definition-scope builtin
 richi --compact-json scenario copy review --project service-example --id service-review
 richi --compact-json scenario apply --json change.json
 ```
@@ -43,6 +45,11 @@ expansion (up to depth 5 and 100 compiled steps), matrix expansion and skills
 without writing. When a saved caller and its target have incompatible input
 definitions, `scenario show` includes `binding_error` in the affected
 `referenced_scenarios` item.
+
+For `plan` and `run`, `--definition-scope project|global|builtin` selects the exact
+definition when IDs coincide. The map includes the selected card's scope in its
+commands. `--project` or `--project-path` selects the project where the scenario runs.
+A fork with `--use-latest` keeps an explicit scope selection.
 
 When saving a scenario, Richi checks the inputs of each block it can resolve.
 A caller can be saved before its target exists. Adding or changing the target,

@@ -416,6 +416,21 @@ def _inputs(value):
             check_input(name, spec, spec["default"], here + ".default")
 
 
+def eval_git_inputs(definition, case):
+    """Values supplied by the golden case to a scenario or embedded block."""
+    if not case.get("base_rev") or not case.get("head_rev"):
+        raise FormatError("missing pinned Git revisions", "eval")
+    roles = {"base": "base", "branch": "head", "target": "range"}
+    values = {"base": case["base_rev"], "head": case["head_rev"],
+              "range": f"{case['base_rev']}...{case['head_rev']}"}
+    pinned = {}
+    for key, spec in (definition.get("inputs") or {}).items():
+        role = spec.get("eval_role", roles.get(key))
+        if spec["type"] in ("string", "text") and role in values:
+            pinned[key] = values[role]
+    return pinned
+
+
 def check_input(name, spec, value, where=None):
     """Raise FormatError unless value fits the input spec; returns the value."""
     where = where or "inputs.%s" % name

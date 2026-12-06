@@ -1,4 +1,4 @@
-"""Scenario run primitives, context rendering, built-in Richi steps, baselines, and execution stats."""
+"""Scenario run primitives, context rendering, built-in Richi steps, baselines and waiting gates."""
 from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
@@ -501,6 +501,45 @@ def _build_steps_context(step_rows, definition):
             "files": files, "artifacts": artifacts,
         }
     return result
+
+
+def legacy_eval_worktree_steps(run_row, definition):
+    """Steps in early built-in review templates that did not declare a Git target."""
+    if run_row["run_kind"] != "eval":
+        return set()
+    steps = definition["steps"]
+    instructions = {step["id"] for step in steps if step["type"] == "instruction"}
+    affected = set()
+    if run_row["scope"] == "builtin" and "target" not in definition.get("inputs", {}):
+        if run_row["scenario_id"] == "pre-commit-review":
+            affected.add("diff_check")
+        elif run_row["scenario_id"] == "deep-review":
+            affected.update(instructions)
+    for block in steps:
+        source = block.get("_block_source", {})
+        if source.get("scope") != "builtin" or source.get("id") not in ("deep-review", "pre-commit-review"):
+            continue
+        if "eval_pin" not in block.get("_block_inputs", {}).get("target", {}):
+            affected.update(instructions.intersection(block["_block_steps"]))
+    return affected
+
+
+def instruction_text(step_spec, run_row, definition):
+    instruction = step_spec["params"]["text"]
+    if step_spec["id"] not in legacy_eval_worktree_steps(run_row, definition):
+        return instruction
+    if step_spec.get("_block_parent"):
+        raise ValueError(f"Frozen block '{step_spec['_block_parent']}' has no verified historical target. "
+                         "Fork from the block with --use-latest or start a new eval.")
+    meta = decode_run_meta(run_row)
+    if not meta.get("base_rev") or not meta.get("head_rev"):
+        raise ValueError("This historical run has no pinned Git revisions")
+    target = f"{meta['base_rev']}...{meta['head_rev']}"
+    if run_row["scenario_id"] == "pre-commit-review":
+        return instruction.replace("the local git diff (staged and unstaged)", target, 1)
+    if step_spec["id"] == "self_review":
+        return instruction.replace("the current branch or working-tree changes", target, 1)
+    return f"Review target: {target}. {instruction}"
 
 
 def _context(run_row, step_rows, definition, *, project_path=None, agent=None, now_dt=None, secrets_runtime=None,
@@ -1635,258 +1674,14 @@ def _run_richi_step(conn, api, database, run_row, step_spec, ctx, *,
         }
     raise ValueError("Unsupported Richi step type: " + kind)
 
-def _duration_sec(start_iso, end_iso):
-    if not start_iso or not end_iso:
-        return None
-    try:
-        dt = (_parse_iso(end_iso) - _parse_iso(start_iso)).total_seconds()
-        return round(max(0.0, dt), 2)
-    except (ValueError, TypeError):
-        return None
-
-
-def _median(values):
-    if not values:
-        return None
-    ordered = sorted(values)
-    mid = len(ordered) // 2
-    if len(ordered) % 2 == 1:
-        return round(float(ordered[mid]), 2)
-    return round((float(ordered[mid - 1]) + float(ordered[mid])) / 2.0, 2)
-
-
-def scenario_stats(conn, api, *, scenario_id=None, project_id=None, version=None, last_n=None, run_kind="prod"):
-    """Aggregate execution metrics across runs, scenarios, and steps (SQL JOIN, p50, run_kind isolation)."""
-    schema_version = conn.execute("PRAGMA user_version").fetchone()[0]
-    empty = {
-        "view": "scenario-stats",
-        "schema_version": schema_version,
-        "run_kind": run_kind,
-        "total_runs": 0,
-        "by_status": {},
-        "completion_rate": None,
-        "abort_rate": None,
-        "first_pass_rate": None,
-        "agent_active_p50_sec": None,
-        "human_wait_p50_sec": None,
-        "per_scenario": [],
-        "per_step": [],
-    }
-    if not scenario_registry.has_scenario_tables(conn):
-        return empty
-    if project_id is not None:
-        api.require_project(conn, project_id)
-    clauses, params = [], []
-    if scenario_id is not None:
-        clauses.append("r.scenario_id = ?")
-        params.append(scenario_id)
-    if project_id is not None:
-        clauses.append("r.project_id = ?")
-        params.append(project_id)
-    if version is not None:
-        clauses.append("r.scenario_version = ?")
-        params.append(int(version))
-    if run_kind and run_kind != "all":
-        clauses.append("r.run_kind = ?")
-        params.append(run_kind)
-    where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
-    limit_sql = ""
-    run_params = list(params)
-    if last_n is not None and int(last_n) > 0:
-        limit_sql = " LIMIT ?"
-        run_params.append(int(last_n))
-    run_rows = conn.execute(
-        "SELECT r.id, r.scenario_id, r.scenario_version, r.project_id, r.status, r.created_at, r.meta_json "
-        "FROM scenario_runs r"
-        + where + " ORDER BY r.created_at DESC, r.id DESC" + limit_sql,
-        run_params,
-    ).fetchall()
-    if not run_rows:
-        return empty
-
-    selected_id_list = [r["id"] for r in run_rows]
-    selected_ids = set(selected_id_list)
-    run_scenario = {r["id"]: r["scenario_id"] for r in run_rows}
-    run_meta = {r["id"]: decode_run_meta(r) for r in run_rows}
-    legacy_events = {rid: [] for rid, meta in run_meta.items() if "failed_retries" not in meta}
-
-    # Chunk IN(...) queries to stay well below SQLITE_MAX_VARIABLE_NUMBER (999) and avoid scanning unselected history.
-    step_rows = []
-    ev_rows = []
-    for offset in range(0, len(selected_id_list), 500):
-        chunk = selected_id_list[offset:offset + 500]
-        ph = ",".join("?" for _ in chunk)
-        step_rows.extend(conn.execute(
-            "SELECT run_id, step_key, step_id, type, executor_role, status, attempts, rejections, reason, started_at, finished_at "
-            f"FROM scenario_steps WHERE run_id IN ({ph})",
-            chunk,
-        ).fetchall())
-        ev_rows.extend(conn.execute(
-            "SELECT run_id, step_key, detail_json "
-            f"FROM scenario_events WHERE run_id IN ({ph}) AND action = 'step_failed'",
-            chunk,
-        ).fetchall())
-        old_ids = [rid for rid in chunk if rid in legacy_events]
-        if old_ids:
-            marks = ",".join("?" for _ in old_ids)
-            for rid, action, key in conn.execute(
-                f"SELECT run_id, action, step_key FROM scenario_events WHERE run_id IN ({marks}) "
-                "AND action IN ('run_started', 'step_failed', 'retried') ORDER BY run_id, id", old_ids,
-            ):
-                legacy_events[rid].append((action, key))
-
-    by_status = {}
-    scn_buckets = {}
-    run_rejections = {rid: 0 for rid in selected_ids}
-    steps_by_run = {rid: [] for rid in selected_ids}
-    run_agent_sec = {rid: 0.0 for rid in selected_ids}
-    run_human_sec = {rid: 0.0 for rid in selected_ids}
-    run_has_agent = set()
-    run_has_human = set()
-    step_buckets = {}
-    step_failed_ev_keys = set()
-
-    for sr in step_rows:
-        rid = sr["run_id"]
-        run_rejections[rid] = run_rejections.get(rid, 0) + int(sr["rejections"] or 0)
-        steps_by_run[rid].append(sr)
-        sid = sr["step_id"]
-        sc_id = run_scenario[rid]
-        sb = step_buckets.setdefault((sc_id, sid), {
-            "scenario_id": sc_id, "step_id": sid, "type": sr["type"], "executions": 0, "done": 0, "failed": 0,
-            "skipped": 0, "blocked": 0, "rejections": 0, "_durs": [], "_reasons": {},
-        })
-        sb["executions"] += 1
-        st = sr["status"]
-        if st in ("done", "failed", "skipped", "blocked"):
-            sb[st] += 1
-        sb["rejections"] += int(sr["rejections"] or 0)
-        dur = _duration_sec(sr["started_at"], sr["finished_at"])
-        if dur is not None:
-            sb["_durs"].append(dur)
-            role = sr["executor_role"]
-            if role == "human":
-                run_human_sec[rid] = run_human_sec.get(rid, 0.0) + dur
-                run_has_human.add(rid)
-            elif role == "agent":
-                run_agent_sec[rid] = run_agent_sec.get(rid, 0.0) + dur
-                run_has_agent.add(rid)
-
-    # Collect step_failed reasons from scenario_events once (survives retries, avoids double-counting).
-    for ev in ev_rows:
-        rid = ev["run_id"]
-        sc_id = run_scenario.get(rid)
-        sk = (ev["step_key"] or "").split(".", 1)[0]
-        bucket = step_buckets.get((sc_id, sk))
-        if bucket is None:
-            continue
-        try:
-            det = json.loads(ev["detail_json"] or "{}")
-        except (ValueError, TypeError):
-            continue
-        reason = det.get("reason")
-        if reason:
-            step_failed_ev_keys.add((rid, ev["step_key"]))
-            key = str(reason)[:120]
-            bucket["_reasons"][key] = bucket["_reasons"].get(key, 0) + 1
-
-    # Add blocked reasons (and fallback failed reasons only when no step_failed event recorded a reason).
-    for sr in step_rows:
-        st = sr["status"]
-        if not sr["reason"]:
-            continue
-        if st == "blocked" or (st == "failed" and (sr["run_id"], sr["step_key"]) not in step_failed_ev_keys):
-            bucket = step_buckets[(run_scenario[sr["run_id"]], sr["step_id"])]
-            key = str(sr["reason"])[:120]
-            bucket["_reasons"][key] = bucket["_reasons"].get(key, 0) + 1
-
-    terminal = 0
-    done_total = 0
-    cancelled_total = 0
-    first_pass_done = 0
-    done_agent_durs = []
-    done_human_durs = []
-    for r in run_rows:
-        st = r["status"]
-        by_status[st] = by_status.get(st, 0) + 1
-        sc = scn_buckets.setdefault(r["scenario_id"], {
-            "scenario_id": r["scenario_id"], "total": 0, "done": 0, "failed": 0,
-            "active": 0, "cancelled": 0, "_durs": [],
-        })
-        sc["total"] += 1
-        if st == "done":
-            sc["done"] += 1
-            done_total += 1
-            terminal += 1
-            meta = run_meta[r["id"]]
-            steps = steps_by_run[r["id"]]
-            retries = failed_retry_counts(conn, r["id"], meta, steps, events=legacy_events.get(r["id"]))
-            if not run_rejections[r["id"]] and not retries:
-                first_pass_done += 1
-            completed_at = meta.get("completed_at")
-            if completed_at is None:
-                # Legacy completed runs retain the scheduler's UTC timestamps on terminal steps.
-                completed_at = max((s["finished_at"] for s in steps if s["finished_at"]), default=None)
-            dur = _duration_sec(r["created_at"], completed_at)
-            if dur is not None:
-                sc["_durs"].append(dur)
-            if r["id"] in run_has_agent:
-                done_agent_durs.append(run_agent_sec[r["id"]])
-            if r["id"] in run_has_human:
-                done_human_durs.append(run_human_sec[r["id"]])
-        elif st == "failed":
-            sc["failed"] += 1
-            terminal += 1
-        elif st == "cancelled":
-            sc["cancelled"] += 1
-            cancelled_total += 1
-            terminal += 1
-        else:
-            sc["active"] += 1
-
-    per_scenario = []
-    for sc in sorted(scn_buckets.values(), key=lambda x: (-x["total"], x["scenario_id"])):
-        durs = sc.pop("_durs")
-        sc["avg_duration_sec"] = round(sum(durs) / len(durs), 2) if durs else None
-        sc["p50_duration_sec"] = _median(durs)
-        per_scenario.append(sc)
-
-    per_step = []
-    for sb in sorted(step_buckets.values(), key=lambda x: (-(x["failed"] + x["rejections"]), -x["executions"], x["scenario_id"], x["step_id"])):
-        durs = sb.pop("_durs")
-        reasons = sb.pop("_reasons")
-        sb["avg_duration_sec"] = round(sum(durs) / len(durs), 2) if durs else None
-        sb["p50_duration_sec"] = _median(durs)
-        sb["top_failure_reasons"] = [
-            {"reason": k, "count": v}
-            for k, v in sorted(reasons.items(), key=lambda kv: (-kv[1], kv[0]))[:3]
-        ]
-        per_step.append(sb)
-
-    return {
-        "view": "scenario-stats",
-        "schema_version": schema_version,
-        "run_kind": run_kind,
-        "total_runs": len(run_rows),
-        "by_status": by_status,
-        "completion_rate": round(done_total / terminal, 4) if terminal else None,
-        "abort_rate": round(cancelled_total / terminal, 4) if terminal else None,
-        "first_pass_rate": round(first_pass_done / done_total, 4) if done_total else None,
-        "agent_active_p50_sec": _median(done_agent_durs),
-        "human_wait_p50_sec": _median(done_human_durs),
-        "per_scenario": per_scenario,
-        "per_step": per_step[:30],
-    }
-
-
 def waiting_gates_queue(conn, *, limit=30):
     """Unified 'Waiting for me' queue of all active human gate/checklist steps across projects (excludes eval runs)."""
     if not scenario_registry.has_scenario_tables(conn):
         return []
     rows = conn.execute(
-        "SELECT s.run_id, s.step_key, s.step_id, s.type, s.matrix_json, s.started_at, "
+        "SELECT r.id, s.step_key, s.step_id, s.type, s.matrix_json, s.started_at, "
         "r.scenario_id, r.project_id, r.definition_json, r.inputs_json, r.created_by_chat, r.created_by_agent, "
-        "r.run_kind "
+        "r.run_kind, r.meta_json "
         "FROM scenario_steps s "
         "JOIN scenario_runs r ON r.id = s.run_id "
         "WHERE r.status IN ('running', 'waiting') AND s.status = 'waiting_human' "
@@ -1900,7 +1695,7 @@ def waiting_gates_queue(conn, *, limit=30):
     steps_cache = {}
     queue = []
     for row in rows:
-        rid = row["run_id"]
+        rid = row["id"]
         try:
             defn = json.loads(row["definition_json"])
         except (ValueError, TypeError):
@@ -1916,8 +1711,7 @@ def waiting_gates_queue(conn, *, limit=30):
             repo_cache[pid] = prow[0] if prow else None
         if rid not in steps_cache:
             steps_cache[rid] = _load_steps(conn, rid)
-        run_stub = {"id": rid, "inputs_json": row["inputs_json"], "project_id": pid}
-        ctx = _context(run_stub, steps_cache[rid], defn, project_path=repo_cache.get(pid),
+        ctx = _context(row, steps_cache[rid], defn, project_path=repo_cache.get(pid),
                        agent=row["created_by_agent"])
         if row["matrix_json"]:
             try:

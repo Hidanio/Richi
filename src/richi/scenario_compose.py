@@ -667,7 +667,7 @@ def _child_sink_ids(steps):
     return sinks or [steps[-1]["id"]]
 
 
-def expand_definition(definition, resolve_scenario, *, parent_scope=None, project_id=None):
+def expand_definition(definition, resolve_scenario, *, parent_scope=None, project_id=None, eval_case=None):
     """Compile nested `type: "scenario"` steps into an expanded, `scenario_format`-validated DAG snapshot.
 
     Raises:
@@ -718,12 +718,22 @@ def expand_definition(definition, resolve_scenario, *, parent_scope=None, projec
                 )
 
             child_def = scenario_format.normalize(child_rec["definition"])
+            pins = scenario_format.eval_git_inputs(child_def, eval_case) if eval_case is not None else {}
+            if pins:
+                # Omitted role inputs inherit the case. Explicit bindings are checked at block entry.
+                supplied = {**pins, **params.get("inputs", {})}
+                step = dict(step, params=dict(params, inputs=supplied))
             bindings = _bind_subscenario_inputs(step, child_def, parent_inputs)
             input_contracts = {
                 name: {key: value for key, value in child_def["inputs"][name].items()
                        if key in ("type", "required", "default", "options")}
-                for name, binding in bindings.items() if binding[0] in ("single_expr", "composite_tpl")
+                for name, binding in bindings.items() if name in pins or binding[0] in ("single_expr", "composite_tpl")
             }
+            for name, pin in pins.items():
+                binding = bindings[name]
+                if binding[0] == "literal" and binding[1] != pin:
+                    raise scenario_format.FormatError(f"golden case requires {pin}", f"steps.{block_id}.params.inputs.{name}")
+                input_contracts[name]["eval_pin"] = pin
             _capture_call_paths(bindings, block_id)
             id_map = {
                 cs["id"]: _make_expanded_step_id(block_id, cs["id"], used_ids)
@@ -824,10 +834,12 @@ def _check_bound_input(block, name, spec, template, ctx):
     try:
         value = templating.value(template, ctx)
     except templating.Unresolved:
-        if spec.get("required"):
+        if spec.get("required") or "eval_pin" in spec:
             raise scenario_format.FormatError("missing required input", where)
         return
     scenario_format.check_input(name, spec, value, where)
+    if "eval_pin" in spec and value != spec["eval_pin"]:
+        raise scenario_format.FormatError("golden case requires " + spec["eval_pin"], where)
     if spec.get("required") and value in ("", []) and value != spec.get("default"):
         raise scenario_format.FormatError("missing required input", where)
 

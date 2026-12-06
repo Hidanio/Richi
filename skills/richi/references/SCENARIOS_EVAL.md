@@ -70,6 +70,12 @@ richi --compact-json scenario review-hub --project service-example --limit 30
   retries after failure. Each granted retry of a failed step consumes one of
   its `retry.max` retries. Lease transfers and recovery of blocked steps
   preserve this budget. Duration ends when the run reaches `done`.
+  For a fork, first-pass rate includes the history of the frozen results it
+  uses. Step executions, report rejections, and working or waiting time belong
+  to the run that performed the work. With `--kind all`, a copied step counts
+  once at its source. Reopening a frozen failure adds a local execution and
+  retains the remaining retry budget. For older forks with a pruned journal,
+  steps or durations whose origin cannot be determined are omitted.
   For older runs Richi uses the last finished step and recovers retries from
   the journal. If the journal was pruned it retains the older claim-based estimate.
 - `scenario review-hub` returns a read-only Review Hub snapshot (`--project ID`
@@ -200,9 +206,21 @@ match the case. Custom definitions can assign a string or text input an
 with a conventional name takes an ordinary user value. The built-in
 `pre-commit-review` instructs the agent to read the historical diff in eval
 and the staged and unstaged diff in an ordinary run.
+In `deep-review`, each reviewer receives the golden range, including agents
+working in an independent chat. When a result from an earlier built-in review
+template may describe the working tree, its score identifies the affected steps
+in `target_notice`. Forks retain the notice for reused results. In
+`baseline-check`, `target` names the service or suite to measure during eval.
+The same input roles apply to embedded blocks. A block with a Git role receives
+the case revision when its caller omits the argument. An explicit argument must
+match that revision before the block can issue work. To rerun an old embedded
+review whose target cannot be established, fork from the block with `--use-latest`.
 
 Both sides of a comparison require an eval run pinned to the same golden case,
 scope and Git revisions. A fork of an eval retains this information. Each
 score response includes `labels_sha256` for the current expected bugs and
 known traps. Updating these labels recalculates the score for existing findings.
 Save the labels with the score when an earlier assessment needs to be reproduced.
+A comparison includes `result.run_status` and `baseline_run_status`. If either
+run is unfinished, its score is provisional. The response includes
+`result.warning` for the current run or `baseline_warning` for the baseline.

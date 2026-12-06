@@ -127,6 +127,93 @@ class ScenarioRunsTests(unittest.TestCase):
                                                      run_kind="fork", last_n=1)
                 self.assertEqual(stats["first_pass_rate"], 1.0 if start == "first" else 0.0)
 
+    def test_fork_stats_attribute_work_once_with_and_without_the_journal(self):
+        self.add_scenario({
+            "format": "richi-scenario", "format_version": 1, "id": "fork-work", "title": "Fork work",
+            "steps": [
+                {"id": "approve", "type": "gate", "params": {"question": "Proceed?", "options": ["yes", "no"]}},
+                {"id": "prep", "type": "instruction", "params": {"text": "Prepare"}},
+                {"id": "ship", "type": "instruction", "params": {"text": "Ship"}},
+            ],
+        })
+        args = self.conn, memory, self.db
+        def at(seconds):
+            return {"author": self.chat_a, "now_override": self.t0 + timedelta(seconds=seconds)}
+
+        with memory.transaction(self.conn):
+            parent = scenario_runs.start_run(*args, "fork-work", **at(0))["run_id"]
+            scenario_runs.answer_step(*args, parent, "approve", "yes", **at(10))
+            scenario_runs.claim_step(*args, parent, "prep", **at(10))
+            rejected = scenario_runs.report_step(*args, parent, "prep", {"status": "done"}, **at(15))
+            self.assertEqual(rejected["status"], "rejected")
+            done = {"status": "done", "summary": "Ready"}
+            scenario_runs.report_step(*args, parent, "prep", done, **at(30))
+            scenario_runs.claim_step(*args, parent, "ship", **at(30))
+            scenario_runs.report_step(*args, parent, "ship", done, **at(35))
+            fork = scenario_eval.fork_run(*args, parent, "ship", **at(40))["run_id"]
+            scenario_runs.claim_step(*args, fork, "ship", **at(44))
+            scenario_runs.report_step(*args, fork, "ship", {"status": "done"}, **at(45))
+            scenario_runs.report_step(*args, fork, "ship", done, **at(50))
+
+            def verify():
+                stats = scenario_runs.scenario_stats(self.conn, memory, scenario_id="fork-work", run_kind="fork")
+                self.assertEqual([(s["step_id"], s["executions"], s["rejections"]) for s in stats["per_step"]],
+                                 [("ship", 1, 1)])
+                self.assertEqual(stats["agent_active_p50_sec"], 6)
+                self.assertIsNone(stats["human_wait_p50_sec"])
+                all_runs = scenario_runs.scenario_stats(self.conn, memory, scenario_id="fork-work", run_kind="all")
+                steps = {s["step_id"]: (s["executions"], s["rejections"]) for s in all_runs["per_step"]}
+                self.assertEqual(steps, {"approve": (1, 0), "prep": (1, 1), "ship": (2, 1)})
+                self.assertEqual(all_runs["human_wait_p50_sec"], 10)
+
+            verify()
+            # Legacy format kept the partition in the fork event only.
+            scenario_runs.set_run_meta(self.conn, fork, {"frozen_steps": None})
+            verify()
+            scenarios.prune_log(self.conn, memory, run_id=fork)
+            verify()
+
+    def test_reopened_frozen_failure_reports_local_work_and_keeps_retry_limit(self):
+        self.add_scenario({
+            "format": "richi-scenario", "format_version": 1, "id": "reopen", "title": "Reopen a sibling",
+            "steps": [
+                {"id": "optional", "type": "instruction", "needs": [], "continue_on_failure": True,
+                 "retry": {"max": 2}, "params": {"text": "Inspect"}},
+                {"id": "again", "type": "instruction", "needs": [], "params": {"text": "Repeat"}},
+            ],
+        })
+        args = self.conn, memory, self.db
+        def at(seconds):
+            return {"author": self.chat_a, "now_override": self.t0 + timedelta(seconds=seconds)}
+
+        with memory.transaction(self.conn):
+            parent = scenario_runs.start_run(*args, "reopen", **at(0))["run_id"]
+            fail = {"status": "failed", "summary": "Failure", "reason": "Source failure"}
+            done = {"status": "done", "summary": "Ready"}
+            scenario_runs.claim_step(*args, parent, "optional", **at(1))
+            scenario_runs.report_step(*args, parent, "optional", {"status": "done"}, **at(2))
+            scenario_runs.report_step(*args, parent, "optional", fail, **at(3))
+            scenario_runs.retry_step(*args, parent, "optional", **at(4))
+            scenario_runs.claim_step(*args, parent, "optional", **at(5))
+            scenario_runs.report_step(*args, parent, "optional", fail, **at(6))
+            fork = scenario_eval.fork_run(*args, parent, "again", **at(10))["run_id"]
+            scenario_runs.retry_step(*args, fork, "optional", **at(11))
+            scenario_runs.claim_step(*args, fork, "optional", **at(20))
+            scenario_runs.report_step(*args, fork, "optional", {"status": "done"}, **at(21))
+            scenario_runs.report_step(*args, fork, "optional", dict(fail, reason="Fork failure"), **at(25))
+            with self.assertRaises(memory.MemoryError) as caught:
+                scenario_runs.retry_step(*args, fork, "optional", **at(26))
+            self.assertEqual(caught.exception.code, "retry_limit")
+            scenario_runs.claim_step(*args, fork, "again", **at(30))
+            scenario_runs.report_step(*args, fork, "again", done, **at(33))
+            scenarios.prune_log(self.conn, memory, run_id=fork)
+            stats = scenario_runs.scenario_stats(self.conn, memory, scenario_id="reopen", run_kind="fork")
+            optional = next(s for s in stats["per_step"] if s["step_id"] == "optional")
+            self.assertEqual((optional["executions"], optional["rejections"], optional["p50_duration_sec"]), (1, 1, 5))
+            self.assertEqual(optional["top_failure_reasons"], [{"reason": "Fork failure", "count": 1}])
+            self.assertEqual(stats["agent_active_p50_sec"], 8)
+            self.assertEqual(stats["first_pass_rate"], 0)
+
     def test_late_task_edits_preserve_duration_after_success_and_retry(self):
         for retried in (False, True):
             name = "timed-retry" if retried else "timed"

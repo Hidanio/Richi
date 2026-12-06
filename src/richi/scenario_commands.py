@@ -128,6 +128,9 @@ def add_commands(commands, api):
     run_cmd.add_argument("--task", dest="task_id", metavar="ENTRY_ID",
                          help="Optional existing task/entry ID to link this run to in the knowledge graph")
     run_cmd.add_argument("--project", metavar="ID", help="Registered project for this run (default: --project-path project)")
+    for action_parser in (plan_cmd, run_cmd):
+        action_parser.add_argument("--definition-scope", choices=("project", "global", "builtin"),
+                                   help="Choose the exact definition scope independently of --project or --project-path")
 
     link_cmd = actions.add_parser("link-task", help="Attach a scenario run to a backlog task, create a task for it, or unlink it")
     link_cmd.add_argument("run_id", metavar="RUN", help="Scenario run ID to link or unlink")
@@ -577,7 +580,7 @@ def _preflight_runtime_io(conn, args, api, *, request=None, project_path=None, d
 
             if action == "run":
                 project_id = args.project if args.project is not None else checked_project
-                rec = scenarios.resolve(conn, args.id, project_id)
+                rec = scenarios.resolve(conn, args.id, project_id, scope=args.definition_scope)
                 if rec is None:
                     return runtime_io
                 definition = scenarios.expand(conn, rec["definition"], project_id=project_id, parent_scope=rec["scope"])
@@ -626,7 +629,8 @@ def _preflight_runtime_io(conn, args, api, *, request=None, project_path=None, d
                 rec = scenarios.resolve(conn, args.id, project_id)
                 if rec is None:
                     return runtime_io
-                definition = scenarios.expand(conn, rec["definition"], project_id=project_id, parent_scope=rec["scope"])
+                definition = scenarios.expand(conn, rec["definition"], project_id=project_id,
+                                              parent_scope=rec["scope"], eval_case=case)
                 provided = scenarios.parse_input_options(definition, args.inputs, request)
                 eval_inputs = scenario_eval.bind_eval_inputs(definition, case, provided)
                 raw_sec = _parse_secrets(None, api, getattr(args, "secret_envs", None))
@@ -681,11 +685,13 @@ def _preflight_runtime_io(conn, args, api, *, request=None, project_path=None, d
                 project_id = src_row["project_id"]
                 scn_ver = src_row["scenario_version"]
                 if args.use_latest:
-                    resolved = scenarios.resolve(conn, src_row["scenario_id"], project_id)
+                    resolved = scenarios.resolve(conn, src_row["scenario_id"], project_id,
+                                                 scope=src_meta.get("definition_scope"))
                     if resolved is None:
                         return runtime_io
                     definition = scenarios.expand(
-                        conn, resolved["definition"], project_id=project_id, parent_scope=resolved["scope"]
+                        conn, resolved["definition"], project_id=project_id, parent_scope=resolved["scope"],
+                        eval_case=src_meta if src_row["run_kind"] == "eval" else None,
                     )
                     scn_ver = resolved["version"]
                     stored_in = json.loads(src_row["inputs_json"] or "{}")
@@ -1189,7 +1195,7 @@ def run(conn, args, api, database, *, workspace=None, checked_project=None, proj
         project_id = args.project if args.project is not None else checked_project
         secrets_runtime = _parse_secrets(None, api, getattr(args, "secret_envs", None))
         return scenarios.plan(conn, api, args.id, project_id=project_id, project_path=project_path,
-                              agent=args.agent, raw_inputs=args.inputs, inputs_json=request,
+                              scope=args.definition_scope, agent=args.agent, raw_inputs=args.inputs, inputs_json=request,
                               secrets_runtime=secrets_runtime, settings=settings)
     if action == "log":
         if args.older_than_hours is not None and not args.clear:
@@ -1230,7 +1236,7 @@ def run(conn, args, api, database, *, workspace=None, checked_project=None, proj
         project_id = args.project if args.project is not None else checked_project
         secrets_runtime = _parse_secrets(None, api, getattr(args, "secret_envs", None))
         return scenario_runs.start_run(conn, api, database, args.id, project_id=project_id,
-                                       project_path=project_path, raw_inputs=args.inputs,
+                                       scope=args.definition_scope, project_path=project_path, raw_inputs=args.inputs,
                                        inputs_json=request, secrets_runtime=secrets_runtime,
                                        task_id=getattr(args, "task_id", None), author=author,
                                        runtime_io=runtime_io)

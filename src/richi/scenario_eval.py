@@ -262,7 +262,8 @@ def fork_partition(definition, src_def, src_steps, source_run, from_step_id, api
                 api, f"Cannot fork from {from_step_id}: prerequisite step '{anc_id}' is not terminal in source run",
                 "invalid_state",
             )
-        if anc_id in incompatible:
+        # A changed block finalizer is rebuilt from its validated children below.
+        if anc_id in incompatible and not _block_finalizer_changed(anc_spec, src_by_def.get(anc_id)):
             raise scenario_runs._failure(
                 api, f"Cannot freeze prerequisite '{anc_id}': {incompatible[anc_id]}. "
                      f"Fork from '{anc_id}' to recompute it.",
@@ -291,6 +292,15 @@ def fork_partition(definition, src_def, src_steps, source_run, from_step_id, api
     return src_by_step_id, recompute_ids
 
 
+def _legacy_target_results(run_row, definition, steps):
+    meta = scenario_runs.decode_run_meta(run_row)
+    affected = set(meta.get("legacy_worktree_steps", ()))
+    if meta.get("legacy_worktree_result"):
+        affected.add("diff_check")
+    affected.update(scenario_runs.legacy_eval_worktree_steps(run_row, definition))
+    return affected.intersection(row["step_id"] for row in steps if row["status"] == "done")
+
+
 def fork_run(conn, api, database, source_run_id, from_step_id, *, use_latest=False, dry_run=False,
              checked_project=None, project_path=None, author=None, now_override=None, runtime_io=None):
     """Fork a scenario run from `from_step_id`, freezing compatible terminal non-descendant steps by DAG `needs`."""
@@ -306,12 +316,14 @@ def fork_run(conn, api, database, source_run_id, from_step_id, *, use_latest=Fal
     src_meta = scenario_runs.decode_run_meta(src_row)
 
     if use_latest:
-        resolved = _resolve_safe(conn, api, src_row["scenario_id"], src_row["project_id"])
+        resolved = _resolve_safe(conn, api, src_row["scenario_id"], src_row["project_id"],
+                                 scope=src_meta.get("definition_scope"))
         if resolved is None:
             raise api.NotFoundError("Cannot resolve latest definition for scenario: " + src_row["scenario_id"])
         try:
             definition = scenarios.expand(
-                conn, resolved["definition"], project_id=src_row["project_id"], parent_scope=resolved["scope"]
+                conn, resolved["definition"], project_id=src_row["project_id"], parent_scope=resolved["scope"],
+                eval_case=src_meta if src_row["run_kind"] == "eval" else None,
             )
         except LookupError as exc:
             raise api.NotFoundError(str(exc)) from exc
@@ -400,16 +412,19 @@ def fork_run(conn, api, database, source_run_id, from_step_id, *, use_latest=Fal
         "fork_from": from_step_id,
         "use_latest": bool(use_latest),
     }
+    if "definition_scope" in src_meta:
+        fork_meta["definition_scope"] = src_meta["definition_scope"]
     source_retries = scenario_runs.failed_retry_counts(conn, source_run_id, src_meta, src_steps)
     frozen_set = set(frozen_ids)
+    fork_meta["frozen_steps"] = frozen_ids
     fork_meta["failed_retries"] = {
         row["step_key"]: source_retries[row["step_key"]]
         for row in src_steps if row["step_id"] in frozen_set and row["step_key"] in source_retries
     }
     fork_meta["block_entries"] = scenario_compose.inherited_entries(src_meta, definition, src_def, frozen_ids)
-    if "diff_check" in frozen_ids and (src_meta.get("legacy_worktree_result")
-                                       or scenario_runs.legacy_eval_worktree_prompt(src_row, src_def)):
-        fork_meta["legacy_worktree_result"] = True
+    inherited_worktree_steps = _legacy_target_results(src_row, src_def, src_steps) & frozen_set
+    if inherited_worktree_steps:
+        fork_meta["legacy_worktree_steps"] = sorted(inherited_worktree_steps)
     # Preserve eval memory isolation and fixed-commit pins if forking from an eval run
     for inherit_key in (
         "memory_mode", "case_id", "case_scope", "case_project_id", "commit_time", "base_rev", "head_rev", "current_fp",
@@ -1482,30 +1497,18 @@ def _score_single_run(conn, api, case, run_id):
         "traps_triggered": traps_triggered,
         "extra_unjudged": extra_unjudged,
     }
-    if run_meta_score.get("legacy_worktree_result") or scenario_runs.legacy_eval_worktree_prompt(run_row, defn):
-        result["target_notice"] = ("The original pre-commit template requested the working-tree diff. "
-                                   "Steps claimed before the historical-target fix may have reviewed that diff.")
+    legacy_steps = _legacy_target_results(run_row, defn, step_rows)
+    if legacy_steps:
+        result["target_notice"] = ("The early built-in template used working-tree context. These results may "
+                                   "predate the historical-target fix: " + ", ".join(sorted(legacy_steps)) + ".")
     if run_row["status"] != "done":
         result["warning"] = f"Run {run_id} has status '{run_row['status']}' (not 'done'); score may be incomplete"
     return result
 
 
-def _eval_git_inputs(definition, case):
-    """Resolve the inputs that the golden case supplies to the scenario."""
-    roles = {"base": "base", "branch": "head", "target": "range"}
-    values = {"base": case["base_rev"], "head": case["head_rev"],
-              "range": f"{case['base_rev']}...{case['head_rev']}"}
-    pinned = {}
-    for key, spec in (definition.get("inputs") or {}).items():
-        role = spec.get("eval_role", roles.get(key))
-        if spec["type"] in ("string", "text") and role in values:
-            pinned[key] = values[role]
-    return pinned
-
-
 def bind_eval_inputs(definition, case, supplied):
     inputs = dict(supplied)
-    for key, value in _eval_git_inputs(definition, case).items():
+    for key, value in scenario_format.eval_git_inputs(definition, case).items():
         if key in supplied and supplied[key] != value:
             raise scenario_format.FormatError(f"golden case requires {value}", "inputs." + key)
         inputs[key] = value
@@ -1525,7 +1528,7 @@ def validate_stored_eval_inputs(run_row, definition, pins, api):
     if not pins.get("base_rev") or not pins.get("head_rev"):
         raise scenario_runs._failure(api, f"Run {run_row['id']} has no pinned Git revisions", "invalid_input")
     stored_inputs = json.loads(run_row["inputs_json"])
-    for key, pinned in _eval_git_inputs(definition, pins).items():
+    for key, pinned in scenario_format.eval_git_inputs(definition, pins).items():
         if stored_inputs.get(key) != pinned:
             raise scenario_runs._failure(
                 api, f"Run {run_row['id']} input '{key}' differs from its golden case revision", "invalid_input",
@@ -1629,7 +1632,10 @@ def eval_score(
         prev_caught = {d["bug_id"] for d in prev["detected"]}
         all_bugs = [b["id"] for b in case["expected_bugs"]]
         out["baseline_run_id"] = compare_run_id
+        out["baseline_run_status"] = prev["run_status"]
         out["baseline_recall"] = prev["recall"]
+        if "warning" in prev:
+            out["baseline_warning"] = prev["warning"]
         if "target_notice" in prev:
             out["baseline_target_notice"] = prev["target_notice"]
         out["paired_bug_diff"] = {

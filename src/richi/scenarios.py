@@ -336,13 +336,14 @@ def _resolve_agent(explicit_agent, settings=None):
     return agents.detect(entries=entries)
 
 
-def expand(conn, definition, *, project_id=None, parent_scope=None):
+def expand(conn, definition, *, project_id=None, parent_scope=None, eval_case=None):
     """Expand nested `type: 'scenario'` building blocks against the workspace/project store."""
     return scenario_compose.expand_definition(
         definition,
         lambda sid, scope=None: resolve(conn, sid, project_id, scope=scope),
         parent_scope=parent_scope,
         project_id=project_id,
+        eval_case=eval_case,
     )
 
 

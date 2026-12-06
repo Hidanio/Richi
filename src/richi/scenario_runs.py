@@ -30,6 +30,7 @@ import shlex
 import time
 
 from . import agents, git_evidence, rules, scenario_compose, scenario_findings, scenario_format, scenario_registry, scenario_tasks, scenarios, templating
+from .scenario_metrics import begin_frozen_step_work, scenario_stats
 from .scenario_steps import (
     ACTIVE_RUN_STATUSES,
     LEASE_SECONDS,
@@ -53,7 +54,6 @@ from .scenario_steps import (
     _decode_baseline_fingerprints,
     _delete_owned_legacy_baselines,
     _dependency_satisfied,
-    _duration_sec,
     _has_interactive_completed_steps,
     _encode_baseline_fingerprints,
     _expire_leases,
@@ -65,7 +65,6 @@ from .scenario_steps import (
     _load_run,
     _load_steps,
     _lookup_dotted,
-    _median,
     _no_nul,
     _now_dt,
     _parse_checklist_answer,
@@ -88,9 +87,10 @@ from .scenario_steps import (
     failed_retry_counts,
     get_baseline_run_id,
     get_run_meta,
+    instruction_text,
+    legacy_eval_worktree_steps,
     require_scenario_schema,
     require_v4,
-    scenario_stats,
     set_baseline,
     set_run_meta,
     split_run_meta,
@@ -416,7 +416,8 @@ def start_run(conn, api, database, scenario_id, *, project_id=None, project_path
 
     try:
         definition = scenarios.expand(
-            conn, record["definition"], project_id=project_id, parent_scope=record["scope"]
+            conn, record["definition"], project_id=project_id, parent_scope=record["scope"],
+            eval_case=initial_run_meta if (initial_run_meta or {}).get("kind") == "eval" else None,
         )
     except LookupError as exc:
         raise api.NotFoundError(str(exc)) from exc
@@ -473,6 +474,8 @@ def start_run(conn, api, database, scenario_id, *, project_id=None, project_path
         run_title = "%s: %s" % (definition["title"], run_id)
 
     run_meta = dict(initial_run_meta) if isinstance(initial_run_meta, dict) else {}
+    if scope is not None:
+        run_meta["definition_scope"] = scope
     run_meta["failed_retries"] = {}
     rk, parent_run_id, fork_from, meta_user_task_id, meta_json_str = split_run_meta(run_meta)
     persisted_user_task_id = task_id if task_id is not None else meta_user_task_id
@@ -533,23 +536,6 @@ def _check_cwd_containment(rendered_cwd, project_path):
     if err:
         raise ValueError("command.cwd: " + err)
     return target
-
-
-def legacy_eval_worktree_prompt(run_row, definition):
-    """The first built-in pre-commit template had a literal working-tree target."""
-    return (run_row["run_kind"] == "eval" and run_row["scope"] == "builtin"
-            and run_row["scenario_id"] == "pre-commit-review" and "target" not in (definition.get("inputs") or {}))
-
-
-def instruction_text(step_spec, run_row, definition):
-    instruction = step_spec["params"]["text"]
-    if step_spec["id"] == "diff_check" and legacy_eval_worktree_prompt(run_row, definition):
-        meta = decode_run_meta(run_row)
-        if not meta.get("base_rev") or not meta.get("head_rev"):
-            raise ValueError("This historical run has no pinned Git revisions")
-        instruction = instruction.replace("the local git diff (staged and unstaged)",
-                                          f"{meta['base_rev']}...{meta['head_rev']}", 1)
-    return instruction
 
 
 def _render_step_payload(run_row, step_row, step_spec, ctx, definition, *, project_path=None, agent=None,
@@ -1634,6 +1620,7 @@ def skip_step(conn, api, database, run_id, step_key, reason, *, checked_project=
                 )
     previous_status = run_row["status"]
     _adopt_unowned_run_if_needed(conn, run_row, author.by, author.agent, pre_steps=step_rows)
+    begin_frozen_step_work(conn, run_row, step)
     conn.execute(
         "UPDATE scenario_steps SET status = 'skipped', claimed_by_chat = NULL, claimed_by_agent = NULL, "
         "lease_until = NULL, stop_continuations = 0, result_json = NULL, reason = ?, finished_at = ? "
@@ -1714,6 +1701,7 @@ def retry_step(conn, api, database, run_id, step_key=None, *, checked_project=No
         set_run_meta(conn, run_id, {"failed_retries": counts})
 
     previous_status = run_row["status"]
+    begin_frozen_step_work(conn, run_row, target)
     reset_status = "pending" if target["status"] == "blocked" and target["matrix_index"] is None else "ready"
     if spec["type"] in ("gate", "checklist") and reset_status == "ready":
         reset_status = "waiting_human"

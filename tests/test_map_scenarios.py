@@ -603,8 +603,10 @@ assert.ok(applyCmd.includes("<<'RICHI_SCENARIO'"));
 
 const runCmdProj = scenarioRunCommand('my-flow', 'project', 'svc', {branch: "feat's $x"}, ['--workspace', 'w']);
 const runCmdGlobal = scenarioRunCommand('my-flow', 'global', null, {branch: 'main'}, ['--workspace', 'w']);
-const runCmdBuiltinProj = scenarioRunCommand('pre-commit-review', null, 'svc', {}, ['--workspace', 'w']);
-assert.ok(!runCmdGlobal.includes('--global'));
+const runCmdBuiltinProj = scenarioRunCommand('pre-commit-review', 'builtin', 'svc', {}, ['--workspace', 'w']);
+assert.ok(runCmdGlobal.includes('--definition-scope global'));
+assert.ok(runCmdProj.includes('--definition-scope project'));
+assert.ok(runCmdBuiltinProj.includes('--definition-scope builtin'));
 assert.ok(runCmdBuiltinProj.includes('--project svc'));
 
 // R5-ARCH-08: unknown step types are preserved verbatim by normalize and flagged by validate + lint

@@ -697,7 +697,7 @@ const assert = require('node:assert/strict');
 
 // 1. scenarioRunCommand with --task
 const runCmd = scenarioRunCommand('pre-commit-review', 'builtin', 'alpha', {branch: 'feat_1'}, ['--workspace', 'richi'], '/repo', null, 'task:123');
-assert.equal(runCmd, "richi --workspace richi --project-path /repo scenario run pre-commit-review --project alpha --task task:123 --input 'branch=feat_1'");
+assert.equal(runCmd, "richi --workspace richi --project-path /repo scenario run pre-commit-review --definition-scope builtin --project alpha --task task:123 --input 'branch=feat_1'");
 
 // 2. scenarioLinkTaskCommand modes & quoting
 assert.equal(
@@ -964,6 +964,7 @@ assert.equal(projSel.value, '');
 taskSel.value = 'task:a1';
 taskSel.trigger('change');
 assert.equal(projSel.value, 'alpha');
+assert.ok(shownCmd.includes('--definition-scope builtin'), shownCmd);
 assert.ok(shownCmd.includes('--project alpha'), shownCmd);
 assert.ok(shownCmd.includes('--task task:a1'), shownCmd);
 // Explicitly resetting `--project` to workspace-wide clears project-scoped `--task`!

@@ -28,6 +28,8 @@ richi --compact-json scenario list
 richi --compact-json scenario templates
 richi --compact-json scenario show review --agent codex
 richi --compact-json scenario plan review --input branch=feature_x --agent codex
+richi --compact-json --project-path /path/to/service-example scenario plan pre-commit-review --definition-scope builtin
+richi --compact-json --project-path /path/to/service-example scenario run pre-commit-review --definition-scope builtin
 richi --compact-json scenario copy review --project service-example --id service-review
 richi --compact-json scenario apply --json change.json
 ```
@@ -43,6 +45,11 @@ richi --compact-json scenario apply --json change.json
 записи в базу. Если у сохранённого сценария и вызываемого блока несовместимы
 входы, `scenario show` указывает `binding_error` в соответствующем элементе
 `referenced_scenarios`.
+
+Для `plan` и `run` параметр `--definition-scope project|global|builtin` указывает,
+какое определение использовать при совпадении ID. Карта включает в команду область
+выбранной карточки. Параметр `--project` или `--project-path` задаёт проект запуска.
+При ответвлении с `--use-latest` явно выбранная область сохраняется.
 
 При сохранении сценария Richi проверяет входы каждого доступного блока.
 Сценарий можно сохранить до создания дочернего блока. Richi отклонит создание
