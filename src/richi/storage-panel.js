@@ -3089,9 +3089,9 @@
     const targetVer = groupVersion ||
       (state.scope !== 'all' && [...versions].reverse().find((v) => v.matched_in_scope)) ||
       versions[versions.length - 1];
-    let badge = `v${card.latest_version || 1}`;
+    let badge = `v${targetVer?.version || card.latest_version || 1}`;
     if (multiVer && groupVersion) badge = `Открыть v${groupVersion.version}`;
-    else if (multiVer) badge = `v1${card.has_forks ? '→' : '..'}v${card.latest_version}`;
+    else if (multiVer) badge = `v${versions[0].version}${card.has_forks ? '→' : '..'}v${versions[versions.length - 1].version}`;
     const cardProj = card.projects?.[0] || '';
     const isCardSelected = state.showData?.artifact_id === card.artifact_id;
 
@@ -3269,6 +3269,22 @@
     });
   }
 
+  function treeCardsForSearch(queryTokens) {
+    const taskFilter = state.scope === 'task' && state.task;
+    if (!queryTokens.length || (!taskFilter && state.scope !== 'general')) {
+      return state.treeCards;
+    }
+    // The tree also carries sibling editions for browsing. Search only their
+    // active task facts in the selected scope, before matching paths or titles.
+    const inScope = version => {
+      const tasks = (version.tasks || []).filter(t => !state.project || t.project_id === state.project);
+      if (state.scope === 'general') return !tasks.some(t => t.role === 'produced');
+      return tasks.some(t => t.task_id === state.task && (!state.role || t.role === state.role));
+    };
+    return state.treeCards.map(card => ({ ...card, versions: card.versions.filter(inScope) }))
+      .filter(card => card.versions.length);
+  }
+
   function filterCatalogCards(cards, queryTokens, matchingIds) {
     if (!queryTokens.length) return cards;
     return cards.filter((card) => {
@@ -3380,7 +3396,7 @@
   function renderMasterExplorer(filtersHidden, autoCompact) {
     const queryTokens = normFold(state.query).split(/\s+/).filter(Boolean);
     const matchingIds = new Set(state.suggestions.map(s => s.artifact_id).filter(Boolean));
-    const filteredTreeCards = filterCatalogCards(state.treeCards, queryTokens, matchingIds);
+    const filteredTreeCards = filterCatalogCards(treeCardsForSearch(queryTokens), queryTokens, matchingIds);
     if (queryTokens.length) {
       for (const card of filteredTreeCards) matchingIds.add(card.artifact_id);
     }

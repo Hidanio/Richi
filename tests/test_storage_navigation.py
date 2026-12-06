@@ -84,7 +84,7 @@ class StorageNavigationTests(unittest.TestCase):
 
     def test_catalog_search_survives_back_from_a_file_suggestion(self):
         self.run_storage_panel_script(r"""
-          const scope = {project:'search', task:'task:regression', role:'used'};
+          const scope = {project:'search', task:'task:regression', role:'produced'};
           const entries = [{url: '#storage?' + new URLSearchParams(scope), state: {host: 'map'}}];
           const fallback = fetch, suggestionScopes = [];
           globalThis.fetch = async (url, init) => {
@@ -139,6 +139,59 @@ class StorageNavigationTests(unittest.TestCase):
           entries.push({url:entries[origin].url, state:null});
           await visit(entries.length - 1);
           assert.equal(search().value, '', 'A copied link starts an independent catalog visit');
+        """)
+
+    def test_cached_file_search_respects_edition_scope_in_both_explorer_modes(self):
+        self.run_storage_panel_script(r"""
+          const base = fetch;
+          const task = 'task:compare';
+          const fact = (role, task_id = task) => ({task_id, project_id:'search', role});
+          const old = 'archive/field-notes.csv', latest = 'current.csv';
+          const usedOnly = 'early-used.csv', generalFile = 'middle-general.csv';
+          const response = data => ({ok:true,json:async()=>data});
+          globalThis.fetch = async (url, init) => {
+            const {pathname,searchParams:q} = new URL(url,'http://localhost');
+            if (pathname === '/api/artifacts/suggest') return response({suggestions:[]});
+            if (pathname === '/api/storage/tree') {
+              const general = q.has('general');
+              const tasks = general ? [[fact('used')],[],[fact('produced')]] :
+                [[fact('produced'),fact('used','another-task')],[fact('produced')],[fact('produced'),fact('used')]];
+              const paths = general ? [usedOnly,generalFile,latest] : [old,old,latest];
+              return response({cards:[{artifact_id:'bench',title:'Field-notes',latest_version:3,latest_version_uri:v2,
+                versions:paths.map((path,i)=>({version:i+1,version_uri:[v1,reportV1,v2][i],tasks:tasks[i],
+                  files:[{path,size_bytes:12}],matched_in_scope:general ? i===1 : i===2 || q.get('role')==='produced'}))}]});
+            }
+            if (pathname === '/api/artifacts/list' && !q.has('count')) return response({rows:[
+              {artifact_id:'bench',title:'Field-notes',matched_version_uri:q.has('general') ? reportV1 : v2}]});
+            return base(url,init);
+          };
+          const button = text=>findNode(mount,n=>n.tag==='button' && n.textContent.includes(text));
+          const walk = n=>[n,...n.childNodes.flatMap(walk)];
+          const check = async (scope, query, paths) => {
+            location.hash='#storage?'+new URLSearchParams(scope);
+            await RichiStorage.activate(location.hash);
+            await button('⑂ Дерево').dispatchAsync('click');
+            await document.getElementById('st-search-input').dispatchAsync('input',{target:{value:query}});
+            if (!query) await button('+ Всё').dispatchAsync('click');
+            const leaves=walk(mount).filter(n=>n.className==='st-tree-main is-leaf').map(n=>n.attrs.title?.split(' (')[0]);
+            await button('☰ Список').dispatchAsync('click');
+            const row = findNode(mount,n=>n.className==='st-card-row');
+            assert.deepEqual({tree:[...new Set(leaves)].sort(),list:Boolean(row)},
+              {tree:[...paths].sort(),list:Boolean(paths.length)},JSON.stringify([scope,query]));
+          };
+          const scoped={project:'search',task,role:'used'};
+          await check(scoped,old,[]);
+          await check(scoped,'Field-notes',[latest]); // Card title and the excluded historical filename both match.
+          await check(scoped,'',[old,latest]);        // Browsing the card still offers its full history.
+          await check({...scoped,role:'produced'},old,[old]);
+          await check({project:'search',task},old,[old]);
+          await check({project:'search'},old,[old]);
+          await check({},old,[old]);
+          const general={project:'search',scope:'general'};
+          await check(general,usedOnly,[usedOnly]);
+          await check(general,generalFile,[generalFile]);
+          await check(general,latest,[]);
+          await check(general,'Field-notes',[usedOnly,generalFile]);
         """)
 
     def test_flat_search_combines_loaded_paths_and_matches_beyond_the_tree(self):
