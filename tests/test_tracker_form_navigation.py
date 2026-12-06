@@ -25,16 +25,29 @@ const uiTurn=()=>new Promise(setImmediate);
         self.run_page(setup + checks)
 
     def test_storage_routes_preserve_task_scope_and_exact_source_uri(self):
-        self.run_page("""
+        page = (serve.BASE / "tracker.html").read_text(encoding="utf-8")
+        detail = page[page.index("function renderDetail()"):page.index("function thoughtSource(")]
+        self.run_page(detail + """
+const boardFacts=()=>{},backToList=()=>{};
 const route=ref=>new URLSearchParams(new URL(ref,location.href).hash.split('?')[1]);
 const task=route(storageUrl('alpha',{task:'task:review'}));
 assert.equal(task.get('project'),'alpha');
 assert.equal(task.get('task'),'task:review');
 for(const uri of ['ra:123','richi://artifact/store/bench/versions/v2/dir/report%20one.csv']){
-  const ref=sourceLink(uri,'Report',false);
+  const ref=sourceLink(uri,'Report',{inProject:false});
   assert.equal(ref.tagName,'A');
   assert.equal(route(ref.href).get('uri'),uri);
   assert.equal(route(ref.href).has('project'),false);
+  project='demo';
+  assert.equal(route(sourceLink(uri,'Project report').href).get('project'),'demo');
+  data={card:{id:'entry:review',kind:'task',native_id:'review',project_ids:['demo'],
+              sources:[{reference:uri,label:'Current report'}]},memberships:[]};
+  const citation=()=>route(renderDetail().children.find(el=>el.textContent==='Current report').href);
+  assert.deepEqual(Object.fromEntries(citation()),{project:'demo',task:'review',uri});
+  project='';
+  assert.deepEqual(Object.fromEntries(citation()),{task:'review',uri});
+  data.card.kind='note';
+  assert.deepEqual(Object.fromEntries(citation()),{uri});
 }
 """)
 
@@ -45,7 +58,7 @@ replies.push(respond(page));events.popstate();await uiTurn();
 $('idea').value='Task-specific draft';$('capture').oninput();
 const destination=cardUrl('entry:other');
 assert.equal(destination.searchParams.get('source'),'entry:origin');
-assert.equal(new URL(sourceLink('entry:outside','Outside',false).href).searchParams.has('source'),false);
+assert.equal(new URL(sourceLink('entry:outside','Outside',{inProject:false}).href).searchParams.has('source'),false);
 draw=()=>{};location.href=destination.href;replies.push(respond(card));events.popstate();await uiTurn();
 replies.push(respond(page));backToList();await uiTurn();
 assert.equal(cardRef,'');assert.equal($('idea').value,'Task-specific draft');assert.equal($('source').value,'entry:origin');

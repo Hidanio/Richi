@@ -13,6 +13,65 @@ except ModuleNotFoundError:
 class StorageNavigationTests(unittest.TestCase):
     run_storage_panel_script = panel.StoragePanelLogicTests.run_storage_panel_script
 
+    def test_diff_file_text_stays_under_its_heading_in_either_response_order(self):
+        self.run_storage_panel_script(r"""
+          const fallback = fetch, file = '/metrics.json';
+          const releases = new Map(), delivered = [];
+          globalThis.fetch = async (url, init) => {
+            const response = await fallback(url, init);
+            const {pathname, searchParams} = new URL(url, 'http://localhost');
+            if (pathname === '/api/artifacts/content') {
+              const uri = searchParams.get('uri');
+              await new Promise(resolve => releases.set(uri, resolve));
+              delivered.push(uri);
+            }
+            return response;
+          };
+          const button = predicate => findNode(mount, n => n.tag === 'button' && predicate(n));
+
+          async function checkPreview(action, sides) {
+            for (const [first, second] of [sides, [...sides].reverse()]) {
+              releases.clear();
+              delivered.length = 0;
+              const reading = action.dispatchAsync('click');
+              await new Promise(setImmediate);
+              assert.deepEqual(new Set(releases.keys()), new Set(sides.map(side => side.uri)));
+              releases.get(first.uri)();
+              await new Promise(setImmediate);
+              assert.deepEqual(delivered, [first.uri]);
+              releases.get(second.uri)();
+              await reading;
+              assert.deepEqual(delivered, [first.uri, second.uri]);
+
+              const preview = document.getElementById('st-diff-preview');
+              for (const {heading, text} of sides) {
+                const title = findNode(preview, n => n.tag === 'h4' && n.textContent === heading);
+                assert.ok(title, heading);
+                const content = findNode(title.parentNode, n => n.tag === 'pre');
+                assert.equal(content.textContent, text, 'File contents under ' + heading);
+              }
+            }
+          }
+
+          const older = {version:1, short:'ra:111', report:reportV1, reportText:oldReportText, source:v1, sourceText:oldText};
+          const newer = {version:2, short:'ra:222', report:reportV2, reportText:newReportText, source:v2, sourceText:newText};
+          for (const [before, after] of [[older, newer], [newer, older]]) {
+            const route = new URLSearchParams({tab:'diff', input:'manual', before:before.short, after:after.short});
+            await RichiStorage.activate('#storage?' + route);
+            await checkPreview(button(n => n.textContent === 'metrics.json'), [
+              {heading:'До', uri:before.report + file, text:before.reportText},
+              {heading:'После', uri:after.report + file, text:after.reportText},
+            ]);
+            await button(n => n.textContent === 'Показать ещё').dispatchAsync('click');
+            const retry = button(n => n.textContent === 'Повторить загрузку');
+            if (retry) await retry.dispatchAsync('click');
+            await checkPreview(button(n => n.className === 'small st-source-compare'), [
+              {heading:'До · v' + before.version, uri:before.source + file, text:before.sourceText},
+              {heading:'После · v' + after.version, uri:after.source + file, text:after.sourceText},
+            ]);
+          }
+        """)
+
     def test_project_change_checks_exact_task_and_retries_without_losing_its_version(self):
         self.run_storage_panel_script(r"""
           const task = 'audit-daily', file = 'metrics.json';
@@ -112,6 +171,96 @@ class StorageNavigationTests(unittest.TestCase):
           assert.match(viewer.textContent, /"p95": 8\.4/);
           assert.doesNotMatch(mount.textContent, /Manifest temporarily unavailable/);
           assert.deepEqual(recordedPosts, []);
+        """)
+
+    def test_refresh_after_graph_click_recovers_historical_version_and_back_restores_graph(self):
+        self.run_storage_panel_script(r"""
+          const base = fetch, manifests = [], content = [], historyEntries = [];
+          const scope = { project: 'search', task: 'task:regression', role: 'used' };
+          const route = () => new URLSearchParams(location.hash.split('?')[1]);
+          const original = '#storage?' + new URLSearchParams({...scope, uri:v2, file:'report.html', detail:'forks'});
+          const push = history.pushState;
+          history.pushState = (...args) => { historyEntries.push(location.hash); push(...args); };
+          let busy = true;
+          globalThis.fetch = async (url, init) => {
+            const {pathname, searchParams:q} = new URL(url, 'http://localhost');
+            if (pathname === '/api/artifacts/show' && !q.has('section')) {
+              manifests.push([q.get('uri'), q.get('project')]);
+              if (busy && q.get('uri') === v1) {
+                return {ok:false, status:503, json:async()=>({error:'Historical manifest busy'})};
+              }
+            }
+            if (pathname === '/api/artifacts/content') content.push([q.get('uri'), q.get('project')]);
+            return base(url, init);
+          };
+          location.hash = original;
+          await RichiStorage.activate(location.hash);
+          await findNode(mount, n => n.tag === 'button' && n.textContent === 'Открыть v1').dispatchAsync('click');
+          assert.match(mount.textContent, /Historical manifest busy/);
+          for (const [k,v] of Object.entries({...scope, uri:v1, detail:'forks'})) assert.equal(route().get(k), v);
+          assert.deepEqual(historyEntries, [original]);
+          assert.deepEqual(content, [[v2 + '/report.html', 'search']]);
+          busy = false;
+          await RichiStorage.refresh();
+          assert.deepEqual(manifests, [[v2,'search'], [v1,'search'], [v1,'search']]);
+          assert.deepEqual(content.at(-1), [v1 + '/metrics.json','search']);
+          assert.equal(route().get('file'), 'metrics.json');
+          assert.doesNotMatch(mount.textContent, /Historical manifest busy/);
+          assert.deepEqual(historyEntries, [original], 'Refresh must reuse the failed click’s history entry');
+          location.hash = historyEntries.pop();
+          await RichiStorage.activate(location.hash);
+          assert.equal(location.hash, original);
+          assert.deepEqual(content.at(-1), [v2 + '/report.html','search']);
+          assert.deepEqual(recordedPosts, []);
+        """)
+
+    def test_back_during_graph_source_retry_keeps_newer_route_and_404_stops_retry(self):
+        self.run_storage_panel_script(r"""
+          const base = fetch, file = v1 + '/metrics.json', requests = [], reads = [];
+          const original = '#storage?' + new URLSearchParams({
+            project:'search', task:'task:regression', role:'used', uri:v2, file:'report.html', detail:'forks',
+          });
+          let release, status = 503;
+          globalThis.fetch = async (url, init) => {
+            const {pathname, searchParams:q} = new URL(url, 'http://localhost'), uri = q.get('uri');
+            if (pathname === '/api/artifacts/show' && q.get('section') === 'outgoing' && uri === v2) {
+              return {ok:true, json:async()=>({outgoing:[{src_path:'report.html', target_uri:file, path:'metrics.json',
+                artifact_id:'bench', card_title:'Audit run', version:1}]})};
+            }
+            if (pathname === '/api/artifacts/show' && !q.has('section') && (uri === file || uri === v1)) {
+              requests.push(uri);
+              if (!status) {
+                await new Promise(resolve => { release = resolve; });
+              } else {
+                return {ok:false, status, json:async()=>({error:'manifest ' + status})};
+              }
+            }
+            if (pathname === '/api/artifacts/content') reads.push(uri);
+            return base(url, init);
+          };
+          const back = async () => { location.hash = original; await RichiStorage.activate(original); };
+          const clickSource = () => findNode(mount, n => n.tag === 'button' && n.textContent.includes('← Источник: Audit run')).dispatchAsync('click');
+          await back();
+          await clickSource();
+          assert.match(mount.textContent, /manifest 503/);
+          assert.equal(new URLSearchParams(location.hash.split('?')[1]).get('uri'), file);
+          status = 0;
+          const retry = RichiStorage.refresh();
+          await new Promise(setImmediate);
+          assert.equal(typeof release, 'function', 'Refresh must request the historical manifest');
+          await back();
+          release();
+          await retry;
+          assert.equal(location.hash, original);
+          assert.deepEqual(requests, [file, v1]);
+          assert.deepEqual(reads, [v2 + '/report.html', v2 + '/report.html']);
+          status = 503;
+          await clickSource();
+          status = 404;
+          await RichiStorage.refresh();
+          assert.match(mount.textContent, /manifest 404/);
+          await RichiStorage.refresh();
+          assert.deepEqual(requests, [file, v1, file, v1]);
         """)
 
     def test_refresh_retries_once_per_action_and_stops_retrying_a_missing_manifest(self):

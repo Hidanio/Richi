@@ -277,6 +277,7 @@
     let row = [];
     let cell = '';
     let inQuotes = false;
+    let rowHasQuotedField = false;
     const src = String(text || '');
     for (let i = 0; i < src.length; i++) {
       const ch = src[i];
@@ -291,6 +292,7 @@
         }
       } else if (ch === '"' && cell === '') {
         inQuotes = true;
+        rowHasQuotedField = true;
       } else if (ch === delimiter) {
         row.push(cell);
         cell = '';
@@ -298,8 +300,9 @@
         if (ch === '\r' && src[i + 1] === '\n') i++;
         row.push(cell);
         cell = '';
-        if (row.length > 1 || row[0] !== '') rows.push(row);
+        if (rowHasQuotedField || row.length > 1 || row[0] !== '') rows.push(row);
         row = [];
+        rowHasQuotedField = false;
         if (rows.length >= 301) {
           for (let rest = i + 1; rest < src.length; rest++) {
             if (src[rest] !== '\r' && src[rest] !== '\n') {
@@ -314,7 +317,7 @@
     }
     let rowsTruncated = false;
     // Only the end of the full file can terminate a record without a newline.
-    if (!truncated && (cell !== '' || row.length > 0)) {
+    if (!truncated && (rowHasQuotedField || cell !== '' || row.length > 0)) {
       row.push(cell);
       if (rows.length < 301) rows.push(row);
       else rowsTruncated = true;
@@ -944,20 +947,22 @@
     return data;
   }
 
-  function syncUrlHash(push = false) {
+  function syncUrlHash(push = false, {
+    project = state.project, uri = state.selectedVersionUri, file = state.selectedFilePath,
+  } = {}) {
     if (mountRoot.hidden) return;
     const withFile = state.mainTab === 'catalog' && state.mobileDetailOpen;
     const targetHash = buildStorageHash({
       tab: state.mainTab,
-      project: state.project,
+      project,
       scope: state.scope,
       task: state.scope === 'task' ? state.task : '',
       role: state.scope === 'task' ? state.role : '',
       type: state.typeFilter,
       tag: state.tag,
-      uri: withFile ? state.selectedVersionUri : '',
+      uri: withFile ? uri : '',
       detail: state.inspectorSubTab,
-      file: withFile ? state.selectedFilePath : '',
+      file: withFile ? file : '',
       inputMode: state.diffCustomInput ? 'manual' : 'card',
       ...(state.diffContext === diffContextKey() ? state.diffPreviewChoice : null),
       before: state.diffBeforeUri,
@@ -1287,15 +1292,17 @@
 
   async function openUriInternal(
     uri,
-    { pushHistory = true, explicitProject = null, preferredFilePath = null, exactFile = false } = {}
+    { pushHistory = true, explicitProject = null, preferredFilePath = null, exactFile = false, routeHash = '' } = {}
   ) {
     if (!uri) return;
     const previousVersion = state.selectedVersionUri;
     if (uri !== previousVersion) clearSelection();
     if (pushHistory) {
       ++activationSeq;
+      failedManifestHash = '';
       state.mobileDetailOpen = true;
     }
+    const navigation = activationSeq;
     if (detailController) detailController.abort();
     if (fileController) fileController.abort();
     if (tasksController) tasksController.abort();
@@ -1382,11 +1389,20 @@
         await loadVersionTasks(versionUri, scopeProj);
       }
     } catch (err) {
-      if (ctrl !== detailController || err.name === 'AbortError') return;
+      if (ctrl !== detailController || navigation !== activationSeq || err.name === 'AbortError') return;
+      if (err.status >= 500 || err instanceof TypeError) {
+        if (pushHistory && !mountRoot.hidden && state.mobileDetailOpen && state.mainTab === 'catalog') {
+          // Keep the failed destination as its own history entry so Refresh can retry it in place.
+          if (splitCanonicalVersionAndFile(uri).filePath) state.inspectorSubTab = 'files';
+          syncUrlHash(true, { project: scopeProj, uri, file: preferredFilePath || '' });
+          failedManifestHash = location.hash;
+        } else if (routeHash) {
+          failedManifestHash = routeHash;
+        }
+      }
       clearSelection();
       state.mobileDetailOpen = false;
       setToast(`Не удалось открыть артефакт: ${err.message}`, true);
-      return err;
     }
   }
 
@@ -5453,15 +5469,13 @@
       if (seq !== activationSeq) return;
     }
     if (catalogRoute && targetVersionUri) {
-      const error = await openUriInternal(targetVersionUri, {
+      await openUriInternal(targetVersionUri, {
         pushHistory: false,
         explicitProject: parsed.project || null,
         preferredFilePath: preferredFile,
         exactFile: true,
+        routeHash: hash,
       });
-      if (seq === activationSeq && (error?.status >= 500 || error instanceof TypeError)) {
-        failedManifestHash = hash;
-      }
     } else if (catalogRoute && parsed.id) {
       clearSelection();
       render();

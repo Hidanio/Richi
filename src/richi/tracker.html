@@ -392,9 +392,12 @@ function storageUrl(scope,extra={}){
   const query=q.toString();
   return '/#storage'+(query?'?'+query:'');
 }
-function sourceLink(ref,label,inProject=false){
+function sourceLink(ref,label,{inProject,task}={}){
   if(ref.startsWith('richi://artifact/')||ref.startsWith('ra:')){
-    const a=link(label||t('openArtifact'),storageUrl(inProject?project:'',{uri:ref}));a.title=ref;return a;
+    const params={uri:ref};
+    if(task)params.task=task;
+    const scope=inProject===false?'':project;
+    const a=link(label||t('openArtifact'),storageUrl(scope,params));a.title=ref;return a;
   }
   if(/^(entry|entity|project):/.test(ref)){
     const link=cardLink(ref,label||ref),url=new URL(link.href);
@@ -805,7 +808,9 @@ function renderDetail(){
   }
   if(sources.size){
     originsZone.append(node('h3',t('sources')));
-    for(const [ref,label] of sources){originsZone.append(sourceLink(ref,label));}
+    for(const [ref,label] of sources){
+      originsZone.append(sourceLink(ref,label,{task:record.kind==='task'?record.native_id:''}));
+    }
     hasOrigins=true;
   }
   const todoMember=data.memberships.find(m=>m.role==='todo');
@@ -842,7 +847,7 @@ function renderDetail(){
 function thoughtSource(item){
   const context=node('div',undefined,'thought-context'),title=item.source_title||item.source_ref;
   const label=item.role==='task'?'relatedTodo':item.source_kind==='task'?'fromTask':'fromSource';
-  const origin=sourceLink(item.source_ref,t(label)+' · '+title,item.source_in_project);
+  const origin=sourceLink(item.source_ref,t(label)+' · '+title,{inProject:item.source_in_project});
   if(item.source_kind==='task'&&origin.tagName==='A'){const url=new URL(origin.href);url.searchParams.set('thought',item.id);origin.href=url;}
   context.append(origin);
   const facts=[item.source_stage?t(item.source_stage):'',item.source_owner].filter(Boolean);

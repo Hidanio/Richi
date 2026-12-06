@@ -55,6 +55,11 @@ class StoragePanelLogicTests(unittest.TestCase):
               }
               assert.deepEqual(read(header + complete, false).rows, expected);
               assert.deepEqual(read('cohort' + delimiter + 'p9', true).headers, []);
+              const samples = 'p95_ms\r\n0\r\n""\r\n\r\n7\r\n""';
+              const observations = [['0'], [''], ['7'], ['']];
+              assert.deepEqual(read(samples, false).rows, observations);
+              assert.deepEqual(read(samples + '\r\n', true).rows, observations);
+              assert.deepEqual(read(samples, true).rows, observations.slice(0, -1));
             }
         ''')
 
