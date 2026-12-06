@@ -7,6 +7,7 @@ from types import SimpleNamespace
 from . import compact
 from . import brief_checks
 from . import decision_cards
+from . import freshness
 from . import git_impact
 from . import measurements
 from . import recall
@@ -257,6 +258,10 @@ def _bound(response, maximum):
             card["connections"] = []
     if measure() <= maximum:
         return finish()
+    for card in value["results"]:
+        card.pop("freshness", None)
+    if measure() <= maximum:
+        return finish()
     # Preserve the best matching complete observation on each card before
     # sacrificing a card. Generic source headers are available via read_more.
     for card in reversed(value["results"]):
@@ -390,6 +395,7 @@ def brief(conn, args, api, database):
             diff = None
     else:
         diff = None
+    freshness_store = freshness.load_store(conn)
     cards, query_order, code_order, related_order = {}, [], [], []
 
     def ensure(ref, *, enforce_as_of=False):
@@ -407,12 +413,17 @@ def brief(conn, args, api, database):
             cards[ref].update(selected_by=[], connections=[], connections_omitted=0)
             if "decision_card" in record:
                 cards[ref]["decision_card"] = record["decision_card"]
+            ev = freshness.evaluate_record(
+                record, ref, freshness_store,
+                as_of=max_edge_dt.date() if max_edge_dt is not None else None,
+            )
             rechecks = []
             if recall.CURRENT.search(args.query):
                 rechecks.append("Question asks about current status; recorded evidence must be checked against its authoritative source.")
-            if not record.get("verified_at"):
-                rechecks.append("No verified_at is recorded.")
-            cards[ref].update(needs_recheck=bool(rechecks), recheck_reasons=rechecks)
+            if ev["needs_recheck"] and ev["recheck_reason"]:
+                rechecks.append(ev["recheck_reason"])
+            cards[ref].update(needs_recheck=bool(rechecks), recheck_reasons=rechecks,
+                              freshness=freshness.compact_card_view(ev))
         return cards[ref]
 
     for item in query["results"]:
@@ -423,6 +434,8 @@ def brief(conn, args, api, database):
         direct = any(not r.startswith("graph:") for r in reasons)
         card.update(query_match_reasons=reasons, needs_recheck=item["needs_recheck"],
                     recheck_reasons=item["recheck_reasons"])
+        if "freshness" in item:
+            card["freshness"] = item["freshness"]
         card["selected_by"].append("query" if direct else "explicit_relation")
         card["connections"] = _connections(item["ref"], query["edges"])
         (query_order if direct else related_order).append(item["ref"])

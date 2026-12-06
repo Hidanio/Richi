@@ -66,6 +66,139 @@ def gb_to_bytes(value):
     return (numerator * 1_000_000_000 + denominator - 1) // denominator
 
 
+def add_freshness_commands(commands, limit, positive_int, bounded):
+    fresh = commands.add_parser("freshness", help="Inspect conditional TTL, check local Git drift and run one-click freshness actions")
+    actions = fresh.add_subparsers(dest="action", required=True)
+
+    status = actions.add_parser("status", help="Show workspace or project freshness counts and actionable records")
+    status.add_argument("--project", help="Inspect strict membership/scope of one registered project")
+    status.add_argument("--check-git", action="store_true",
+                        help="Compare Git anchors with local HEAD without checkout and refresh the cache")
+    status.add_argument("--group", choices=("git_drift", "ttl_expired", "hypothesis_quarantine", "unverified"),
+                        metavar="GROUP",
+                        help="Filter items to one bucket: git_drift, ttl_expired, hypothesis_quarantine, unverified")
+    status.add_argument("--limit", type=limit, default=20)
+    status.add_argument("--offset", type=int, default=0,
+                        help="Start at this zero-based position; use next_offset to continue (default: 0)")
+    status.add_argument("--max-chars", type=compact.max_chars, default=16000)
+    status.add_argument("--as-of", metavar="DATE", help="ISO date for reproducible age checks (default: today in UTC)")
+
+    show = actions.add_parser("show", help="Show full freshness calculation, inheritance source and Git checks for one record")
+    show.add_argument("ref", metavar="REF", help="Exact entry:<id>, entity:<id>, or edge:<id> reference")
+    show.add_argument("--check-git", action="store_true", help="Compare attached Git anchors with local HEAD now")
+    show.add_argument("--as-of", metavar="DATE", help="ISO date for reproducible age checks (default: today in UTC)")
+
+    confirm = actions.add_parser("confirm", help="Update verified_at to today and optionally re-anchor clean committed Git bytes")
+    confirm.add_argument("ref", metavar="REF", help="Exact entry:<id>, entity:<id>, or edge:<id> reference")
+    confirm.add_argument("--expected-updated-at", required=True, metavar="TIMESTAMP",
+                         help="Current updated_at from a fresh read; concurrent changes are rejected")
+    confirm.add_argument("--verified-at", metavar="DATE", help="ISO date or timestamp to store (default: today in UTC)")
+    confirm.add_argument("--reanchor-git", action="store_true",
+                         help="Capture clean committed bytes for source.git anchors; requires --reason")
+    confirm.add_argument("--source", type=positive_int, metavar="N",
+                         help="1-based source index to re-anchor (default: all structured Git anchors)")
+    confirm.add_argument("--repo", metavar="PATH", help="Optional linked worktree of the registered repository")
+    confirm.add_argument("--rev", default="HEAD", help="Clean local commit ref to re-anchor to (default: HEAD)")
+    confirm.add_argument("--reason", metavar="TEXT",
+                         help="Short rationale recorded in the audit log; required with --reanchor-git")
+
+    setter = actions.add_parser("set", help="Pin, snooze, override or clear per-record freshness settings")
+    setter.add_argument("ref", metavar="REF", help="Exact entry:<id>, entity:<id>, or edge:<id> reference")
+    setter.add_argument("--pin", action="store_true",
+                        help="Disable calendar TTL permanently while keeping Git drift active")
+    setter.add_argument("--mode", choices=("pinned", "git_only", "calendar", "git_and_calendar", "inherit"),
+                        metavar="MODE",
+                        help="Freshness mode override: pinned, git_only, calendar, git_and_calendar, inherit")
+    setter.add_argument("--ttl-days", type=bounded(1, 36500, "ttl-days"), metavar="N",
+                        help="Custom calendar TTL in days (1-36500)")
+    setter.add_argument("--git-trigger", choices=("bytes", "contract_hash"), metavar="TRIGGER",
+                        help="Git drift trigger: bytes or contract_hash (falls back to bytes until richi arch)")
+    setter.add_argument("--snooze-days", type=bounded(1, 3650, "snooze-days"), metavar="N",
+                        help="Suppress calendar aging for N days from today (1-3650)")
+    setter.add_argument("--snooze-until", metavar="DATE",
+                        help="Suppress calendar aging strictly before this UTC ISO date")
+    setter.add_argument("--clear", action="store_true", help="Remove this record's freshness override")
+    setter.add_argument("--reason", metavar="TEXT", help="Short rationale stored with the override")
+    setter.add_argument("--also-confirm", action="store_true",
+                        help="Also set verified_at to today when empty; requires --expected-updated-at")
+    setter.add_argument("--expected-updated-at", metavar="TIMESTAMP",
+                        help="Current updated_at required with --also-confirm")
+
+    archive = actions.add_parser("archive", help="Move a non-tracker draft hypothesis to superseded while keeping history")
+    archive.add_argument("ref", metavar="REF", help="Exact entry:<id> or entity:<id> reference in hypothesis state")
+    archive.add_argument("--expected-updated-at", required=True, metavar="TIMESTAMP",
+                         help="Current updated_at from a fresh read; concurrent changes are rejected")
+    archive.add_argument("--reason", metavar="TEXT", help="Short rationale recorded in the audit log")
+
+    policy = actions.add_parser("policy", help="Inspect or manage workspace/project freshness defaults and group rules")
+    pol_actions = policy.add_subparsers(dest="policy_action", required=True)
+
+    pol_show = pol_actions.add_parser("show", help="Show effective defaults, rules, overrides and unreadable policy rows")
+    pol_show.add_argument("--project", help="Show effective settings and rules for this registered project")
+
+    pol_set = pol_actions.add_parser("set", help="Change auto-class TTL defaults or notification thresholds")
+    pol_target = pol_set.add_mutually_exclusive_group(required=True)
+    pol_target.add_argument("--workspace", dest="policy_workspace", action="store_true",
+                            help="Update workspace-wide defaults")
+    pol_target.add_argument("--project", help="Update defaults for this registered project")
+    pol_set.add_argument("--code-git-mode", choices=("pinned", "git_only", "calendar", "git_and_calendar"),
+                         metavar="MODE",
+                         help="Default mode for Git-anchored code records: pinned, git_only, calendar, git_and_calendar")
+    pol_set.add_argument("--external-days", type=bounded(1, 36500, "external-days"), metavar="N",
+                         help="Default calendar TTL in days for external sources, 1-36500 (default: 90)")
+    pol_set.add_argument("--hypothesis-days", type=bounded(1, 36500, "hypothesis-days"), metavar="N",
+                         help="Default quarantine TTL in days for non-tracker hypotheses, 1-36500 (default: 14)")
+    pol_set.add_argument("--living-days", type=bounded(1, 36500, "living-days"), metavar="N",
+                         help="Default calendar TTL in days for other living confirmed records, 1-36500 (default: 180)")
+    pol_set.add_argument("--mixed-mode", choices=("git_only", "git_and_calendar"), metavar="MODE",
+                         help="Policy for records with both Git anchors and external URLs: git_only or git_and_calendar")
+    pol_set.add_argument("--notify-threshold", type=bounded(0, 10000, "notify-threshold"), metavar="N",
+                         help="Aging record count to trigger a map notification, 0-10000 (0 disables; default: 5)")
+    pol_set.add_argument("--notify-on-decision-git-drift", dest="notify_drift",
+                         choices=("on", "off"), metavar="on|off",
+                         help="Notify in the map on decision or procedure Git drift: on or off (default: on)")
+
+    rule_add = pol_actions.add_parser("rule-add", help="Create or update a group freshness rule by path, kind or arch selector")
+    rule_add.add_argument("id", metavar="ID", help="Stable rule ID (1-100 letters, digits, '.', '_', ':' or '-')")
+    rule_scope = rule_add.add_mutually_exclusive_group(required=True)
+    rule_scope.add_argument("--workspace", dest="policy_workspace", action="store_true",
+                            help="Apply rule to all projects in this workspace")
+    rule_scope.add_argument("--project", help="Apply rule only to this registered project")
+    rule_add.add_argument("--mode", required=True, choices=("pinned", "git_only", "calendar", "git_and_calendar"),
+                          metavar="MODE",
+                          help="Freshness mode enforced by this rule: pinned, git_only, calendar, git_and_calendar")
+    rule_add.add_argument("--ttl-days", type=bounded(1, 36500, "ttl-days"), metavar="N",
+                          help="Calendar TTL in days for calendar modes (1-36500)")
+    rule_add.add_argument("--path", dest="paths", action="append",
+                          help="Repository-relative POSIX glob matched against Git anchor paths; repeatable")
+    rule_add.add_argument("--kind", dest="kinds", action="append", metavar="KIND",
+                          help="Entry or entity kind to match; repeatable")
+    rule_add.add_argument("--source-type", dest="source_types", action="append", metavar="TYPE",
+                          help="Source type to match; repeatable")
+    rule_add.add_argument("--arch-node", dest="arch_nodes", action="append", metavar="ID",
+                          help="Reserved richi arch node ID selector; repeatable")
+    rule_add.add_argument("--arch-zone", dest="arch_zones", action="append", metavar="ZONE",
+                          help="Reserved richi arch zone selector; repeatable")
+    rule_add.add_argument("--git-trigger", choices=("bytes", "contract_hash"), metavar="TRIGGER",
+                          help="Git drift trigger: bytes or contract_hash (default: bytes)")
+    rule_add.add_argument("--priority", type=bounded(-1000, 1000, "priority"), default=0, metavar="N",
+                          help="Rule precedence within the same scope, -1000-1000 (default: 0)")
+    rule_add.add_argument("--reason", metavar="TEXT", help="Short explanation for this rule")
+
+    rule_rm = pol_actions.add_parser("rule-remove", help="Delete a stored group freshness rule using its updated_at")
+    rule_rm.add_argument("id", metavar="ID", help="ID of the freshness rule to remove")
+    rule_rm.add_argument("--expected-updated-at", required=True, metavar="TIMESTAMP",
+                         help="Rule updated_at from freshness policy show; conflicts are rejected")
+
+    handoff = actions.add_parser("handoff", help="Build a deterministic review prompt and JSON packet for a service chat")
+    handoff.add_argument("--project", help="Restrict packet to this registered project")
+    handoff.add_argument("--ref", dest="refs", action="append",
+                         help="Exact record ref to include; repeatable (default: actionable queue)")
+    handoff.add_argument("--format", dest="output_format", choices=("prompt", "json"), metavar="FMT", default="prompt",
+                         help="Output emphasis: prompt or json (default: prompt)")
+    handoff.add_argument("--as-of", metavar="DATE", help="ISO date for reproducible evaluation (default: today in UTC)")
+
+
 def add_sanitizer_commands(commands):
     sanitizer = commands.add_parser("sanitizer", help="Monitor free disk space and registered experiment leftovers")
     actions = sanitizer.add_subparsers(dest="action", required=True)
@@ -321,8 +454,8 @@ def build_parser(parser_class, *, limit, positive_int, scan_depth, bounded):
     punisher_cmd.add_argument("--offset", type=int, default=0,
                               help="Start at this zero-based finding position; use next_offset to continue (default: 0)")
     punisher_cmd.add_argument("--max-chars", type=compact.max_chars, default=16000)
-    punisher_cmd.add_argument("--stale-days", type=positive_int, default=180,
-                              help="Report verification dates older than this many days (default: %(default)s)")
+    punisher_cmd.add_argument("--stale-days", type=positive_int, default=None,
+                              help="Override the living_confirmed calendar TTL threshold in days (default: workspace freshness policy, 180)")
     punisher_cmd.add_argument("--summary-warn-chars", type=bounded(1, 1000000, "summary-warn-chars"), default=6000,
                               help="Review summaries longer than this many Unicode characters (1-1000000; default: 6000); a reading heuristic, not a quality limit")
     punisher_cmd.add_argument("--as-of", metavar="DATE", help="ISO date for reproducible age checks (default: today in UTC)")
@@ -403,6 +536,7 @@ def build_parser(parser_class, *, limit, positive_int, scan_depth, bounded):
     add_tracker_commands(commands, limit, positive_int)
     add_cleanup_commands(commands)
     add_sanitizer_commands(commands)
+    add_freshness_commands(commands, limit, positive_int, bounded)
     from . import tool_catalog
     tool_catalog.add_commands(commands, limit)
     # Words after the first one stay words, so `richi help recall --help`

@@ -8,7 +8,7 @@ import json
 import math
 import re
 
-from . import compact, measurements, source_anchors, stemming
+from . import compact, freshness, measurements, source_anchors, stemming
 
 
 STOPWORDS = set("""
@@ -1572,6 +1572,7 @@ def _recall(conn, args, api, *, bounded=True, additional_matches=None):
     selected = {item["ref"] for item in chosen}
     results = []
     asks_current = bool(CURRENT.search(query))
+    freshness_store = freshness.load_store(conn)
     for item in chosen:
         record = item.get("record")
         if record is None:
@@ -1582,13 +1583,18 @@ def _recall(conn, args, api, *, bounded=True, additional_matches=None):
         reasons = list(item["reasons"])
         if item["ref"] in graph_by_ref:
             reasons.extend(reason for reason in graph_by_ref[item["ref"]]["reasons"] if reason not in reasons)
+        ev = freshness.evaluate_record(
+            record, item["ref"], freshness_store,
+            as_of=max_edge_dt.date() if max_edge_dt is not None else None,
+        )
         rechecks = []
         if asks_current:
             rechecks.append("Question asks about current status; recorded evidence must be checked against its authoritative source.")
-        if not record.get("verified_at"):
-            rechecks.append("No verified_at is recorded.")
+        if ev["needs_recheck"] and ev["recheck_reason"]:
+            rechecks.append(ev["recheck_reason"])
         output.update(match_reasons=reasons, retrieval_score=round(item["score"], 3),
-                      needs_recheck=bool(rechecks), recheck_reasons=rechecks)
+                      needs_recheck=bool(rechecks), recheck_reasons=rechecks,
+                      freshness=freshness.compact_card_view(ev))
         results.append(output)
     response = {
         "query": query[:500], "query_is_excerpt": len(query) > 500, "project": project, "results": results,

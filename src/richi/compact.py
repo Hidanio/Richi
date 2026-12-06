@@ -197,6 +197,9 @@ def fit_response(response, maximum):
         value["ambiguity"]["candidates"].pop()
     while measure() > maximum and value.get("edges"):
         value["edges"].pop()
+    if measure() > maximum:
+        for item in cards():
+            item.pop("freshness", None)
     while len(value.get("results", [])) > 1 and measure() > maximum:
         value["results"].pop()
     if value.get("read_order"):

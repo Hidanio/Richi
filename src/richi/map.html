@@ -94,7 +94,7 @@
           <a id="writing-link" href="#settings/writing">Технические тексты</a>
           <div class="settings-maintenance" role="group" aria-labelledby="maintenance-label">
             <strong id="maintenance-label">Обслуживание</strong>
-            <a id="punisher-link" href="#settings/punisher">Punisher — качество памяти</a>
+            <a id="punisher-link" href="#settings/punisher">Память и свежесть</a>
             <a id="sanitizer-link" href="#settings/sanitizer">Санитайзер — место на диске</a>
             <a id="storage-admin-link" href="#storage?tab=admin">Хранилище — объекты и целостность</a>
           </div>
@@ -148,32 +148,153 @@
           <p id="writing-status" class="index-feedback" role="status"></p>
           <button type="button" id="writing-retry" hidden>Повторить загрузку</button>
         </form>
-        <section id="punisher-section" class="tools-panel" aria-labelledby="punisher-heading" hidden>
-          <h3 id="punisher-heading" tabindex="-1">Punisher</h3>
-          <p class="index-detail">Punisher ищет возможные дубли, карточки без источников и записи, которые пора перепроверить. Сама проверка только читает базу.</p>
-          <p class="index-detail">Скопируйте промпт из отчёта в чат с агентом. Он сверит источники и поможет решить, какие карточки обновить или объединить.</p>
-          <div class="punisher-actions">
-            <label><input id="punisher-auto" type="checkbox" checked disabled> Автопроверка, пока карта видна</label>
-            <button type="button" id="punisher-run" disabled>Проверить сейчас</button>
+        <section id="punisher-section" aria-labelledby="punisher-heading" hidden>
+          <div class="disk-top">
+            <h3 id="punisher-heading" tabindex="-1" class="fresh-heading"><img class="fresh-icon" src="/notification-punisher.webp" width="26" height="26" alt="">Память и свежесть</h3>
+            <nav class="disk-nav" aria-label="Разделы памяти и свежести">
+              <button type="button" id="fresh-nav-queue" aria-controls="fresh-view-queue" aria-pressed="true">Очередь разбора</button>
+              <button type="button" id="fresh-nav-policies" aria-controls="fresh-view-policies" aria-pressed="false">Политики TTL</button>
+              <button type="button" id="fresh-nav-structure" aria-controls="fresh-view-structure" aria-pressed="false">Структура</button>
+            </nav>
           </div>
-          <form id="punisher-schedule">
-            <fieldset id="punisher-period" class="punisher-actions" disabled>
-              <legend>Интервал автопроверки</legend>
-              <input id="punisher-count" type="number" aria-label="Количество" min="1" max="52" step="1" value="1" required>
-              <select id="punisher-unit" aria-label="Единица времени">
-                <option value="60">мин.</option><option value="3600">ч.</option>
-                <option value="86400">дн.</option><option value="604800" selected>нед.</option>
-              </select>
-              <button type="submit">Сохранить интервал</button>
-              <output id="punisher-saved" role="status"></output>
-            </fieldset>
-          </form>
-          <p id="punisher-status" class="index-detail" role="status">Подключение к пространству памяти…</p>
-          <p id="punisher-next" class="index-detail" hidden></p>
-          <div id="punisher-results"></div>
-          <div id="punisher-handoff" hidden>
-            <div class="punisher-actions"><button type="button" id="punisher-copy">Скопировать промпт агенту</button><span id="punisher-copied" role="status"></span></div>
-            <details id="punisher-preview"><summary>Текст промпта</summary><textarea id="punisher-prompt" rows="7" aria-label="Промпт агенту" readonly></textarea></details>
+          <p id="fresh-access" class="disk-access" hidden></p>
+          <p id="fresh-feedback" role="status"></p>
+          <p id="fresh-load-error" class="disk-access" role="status" hidden></p>
+          <div id="fresh-view-queue">
+            <div class="disk-heading disk-check">
+              <div>
+                <label for="fresh-project">Проект</label>
+                <select id="fresh-project"><option value="">Все проекты</option></select>
+                <p id="fresh-scan-meta">Загружаем состояние свежести знаний…</p>
+              </div>
+              <button type="button" class="primary" id="fresh-check" disabled>Проверить свежесть и Git</button>
+            </div>
+            <section id="fresh-progress" aria-labelledby="fresh-progress-title" hidden>
+              <div class="disk-progress-line"><strong id="fresh-progress-title" role="status"></strong><span id="fresh-elapsed"></span></div>
+              <progress id="fresh-progress-bar" aria-labelledby="fresh-progress-title" aria-describedby="fresh-progress-counts"></progress>
+              <div id="fresh-progress-counts"></div>
+            </section>
+            <section class="disk-report" aria-labelledby="fresh-queue-heading">
+              <div class="disk-report-title"><h4 id="fresh-queue-heading">Очередь перепроверки</h4><span id="fresh-as-of"></span></div>
+              <dl class="disk-metrics">
+                <div><dt>Git-дрейф</dt><dd id="fresh-kpi-drift">—</dd></div>
+                <div><dt>Истёк TTL</dt><dd id="fresh-kpi-ttl">—</dd></div>
+                <div><dt>Карантин гипотез</dt><dd id="fresh-kpi-hyp">—</dd></div>
+                <div><dt>Закреплено (Pinned)</dt><dd id="fresh-kpi-pinned">—</dd></div>
+              </dl>
+              <div class="fresh-filters" role="group" aria-label="Фильтр очереди свежести">
+                <button id="fresh-filter-all" type="button" aria-pressed="true"><strong>Все <span id="fresh-cnt-all"></span></strong><small>Вся очередь</small></button>
+                <button id="fresh-filter-git_drift" type="button" aria-pressed="false"><strong>Git-дрейф <span id="fresh-cnt-git_drift"></span></strong><small>Изменённые файлы</small></button>
+                <button id="fresh-filter-ttl_expired" type="button" aria-pressed="false"><strong>Истёк TTL <span id="fresh-cnt-ttl_expired"></span></strong><small>Календарный срок</small></button>
+                <button id="fresh-filter-hypothesis_quarantine" type="button" aria-pressed="false"><strong>Карантин гипотез <span id="fresh-cnt-hypothesis_quarantine"></span></strong><small>Нетрекерные черновики</small></button>
+                <button id="fresh-filter-unverified" type="button" aria-pressed="false"><strong>Без даты <span id="fresh-cnt-unverified"></span></strong><small>Нет verified_at</small></button>
+              </div>
+              <div class="disk-actions">
+                <label><input type="checkbox" id="fresh-select-all"> Выбрать страницу</label>
+                <span id="fresh-selected-count" class="disk-note"></span>
+                <button type="button" id="fresh-copy-handoff">Скопировать промпт (Knowledge Auditor)</button>
+                <span id="fresh-handoff-status" role="status" class="disk-note"></span>
+              </div>
+              <details id="fresh-handoff-preview" hidden>
+                <summary>Промпт для сервисного чата</summary>
+                <textarea id="fresh-handoff-prompt" rows="7" aria-label="Промпт Knowledge Auditor" readonly></textarea>
+              </details>
+              <div id="fresh-pager" class="disk-pager" hidden>
+                <span id="fresh-page-info"></span>
+                <button type="button" id="fresh-prev">← Назад</button>
+                <button type="button" id="fresh-next">Вперёд →</button>
+              </div>
+              <p id="fresh-empty" class="index-detail" role="status">Загружаем очередь…</p>
+              <div id="fresh-items"></div>
+            </section>
+          </div>
+          <div id="fresh-view-policies" hidden>
+            <section class="disk-report" aria-labelledby="fresh-pol-heading">
+              <div class="disk-report-title">
+                <h4 id="fresh-pol-heading">Политики по умолчанию</h4>
+                <label>Область <select id="fresh-policy-scope"><option value="">Весь workspace</option></select></label>
+              </div>
+              <p class="index-detail">Исторические задачи (done/merged/released), заменённые записи и трекер исключены из календарного старения. Для кода с Git-якорем по умолчанию отслеживается Git-дрейф без календарного шума.</p>
+              <form id="fresh-policy-form">
+                <fieldset id="fresh-policy-fields" class="index-form" disabled>
+                  <div class="fresh-policy-grid">
+                    <label>Код с Git-якорем<select id="fresh-pol-code-mode">
+                      <option value="git_only">Только Git-дрейф (git_only)</option>
+                      <option value="git_and_calendar">Git + календарь (git_and_calendar)</option>
+                      <option value="calendar">Только календарь (calendar)</option>
+                      <option value="pinned">Закреплено (pinned)</option>
+                    </select></label>
+                    <label>Внешние источники (дн.)<input id="fresh-pol-external" type="number" min="1" max="36500" required></label>
+                    <label>Карантин гипотез (дн.)<input id="fresh-pol-hypothesis" type="number" min="1" max="36500" required></label>
+                    <label>Живые подтверждённые (дн.)<input id="fresh-pol-living" type="number" min="1" max="36500" required></label>
+                    <label>Смешанные (Git + URL)<select id="fresh-pol-mixed">
+                      <option value="git_only">По Git (git_only)</option>
+                      <option value="git_and_calendar">Git + календарь (git_and_calendar)</option>
+                    </select></label>
+                    <label>Порог уведомления (записей, 0 — выкл.)<input id="fresh-pol-threshold" type="number" min="0" max="10000" required></label>
+                  </div>
+                  <label><input id="fresh-pol-drift-alert" type="checkbox"> Уведомлять сразу при Git-дрейфе decision или procedure</label>
+                  <div><button type="submit" class="primary" id="fresh-policy-save">Сохранить политики</button></div>
+                </fieldset>
+              </form>
+            </section>
+            <section class="disk-report" aria-labelledby="fresh-rules-heading">
+              <h4 id="fresh-rules-heading">Групповые правила (по пути и типу)</h4>
+              <div id="fresh-rules-list"></div>
+              <form id="fresh-rule-form">
+                <fieldset id="fresh-rule-fields" class="index-form" disabled>
+                  <div class="fresh-policy-grid">
+                    <label>ID правила<input id="fresh-rule-id" type="text" maxlength="100" required placeholder="core-auth-git"></label>
+                    <label>Режим<select id="fresh-rule-mode">
+                      <option value="git_only">git_only</option>
+                      <option value="git_and_calendar">git_and_calendar</option>
+                      <option value="calendar">calendar</option>
+                      <option value="pinned">pinned</option>
+                    </select></label>
+                    <label>TTL (дн., для calendar)<input id="fresh-rule-ttl" type="number" min="1" max="36500" placeholder="90"></label>
+                    <label>Пути Git (через запятую)<input id="fresh-rule-paths" type="text" placeholder="src/auth/**, api/*.py"></label>
+                    <label>Типы записей (через запятую)<input id="fresh-rule-kinds" type="text" placeholder="decision, procedure"></label>
+                    <label>Приоритет (-1000..1000)<input id="fresh-rule-priority" type="number" min="-1000" max="1000" value="0"></label>
+                    <label>Причина<input id="fresh-rule-reason" type="text" maxlength="200" placeholder="Критичный модуль"></label>
+                  </div>
+                  <button type="submit" id="fresh-rule-add">Добавить / обновить правило</button>
+                </fieldset>
+              </form>
+            </section>
+            <section class="disk-report" aria-labelledby="fresh-overrides-heading">
+              <h4 id="fresh-overrides-heading">Точечные переопределения (Pinned и отложенные)</h4>
+              <div id="fresh-overrides-list"></div>
+            </section>
+            <section id="fresh-policy-warnings" class="disk-report" hidden></section>
+          </div>
+          <div id="fresh-view-structure" hidden>
+            <section class="disk-report">
+              <p class="index-detail">Punisher ищет возможные дубли, карточки без источников и записи, которые пора перепроверить. Сама проверка только читает базу.</p>
+              <p class="index-detail">Скопируйте промпт из отчёта в чат с агентом. Он сверит источники и поможет решить, какие карточки обновить или объединить.</p>
+              <div class="punisher-actions">
+                <label><input id="punisher-auto" type="checkbox" checked disabled> Автопроверка, пока карта видна</label>
+                <button type="button" id="punisher-run" disabled>Проверить сейчас</button>
+              </div>
+              <form id="punisher-schedule">
+                <fieldset id="punisher-period" class="punisher-actions" disabled>
+                  <legend>Интервал автопроверки</legend>
+                  <input id="punisher-count" type="number" aria-label="Количество" min="1" max="52" step="1" value="1" required>
+                  <select id="punisher-unit" aria-label="Единица времени">
+                    <option value="60">мин.</option><option value="3600">ч.</option>
+                    <option value="86400">дн.</option><option value="604800" selected>нед.</option>
+                  </select>
+                  <button type="submit">Сохранить интервал</button>
+                  <output id="punisher-saved" role="status"></output>
+                </fieldset>
+              </form>
+              <p id="punisher-status" class="index-detail" role="status">Подключение к пространству памяти…</p>
+              <p id="punisher-next" class="index-detail" hidden></p>
+              <div id="punisher-results"></div>
+              <div id="punisher-handoff" hidden>
+                <div class="punisher-actions"><button type="button" id="punisher-copy">Скопировать промпт агенту</button><span id="punisher-copied" role="status"></span></div>
+                <details id="punisher-preview"><summary>Текст промпта</summary><textarea id="punisher-prompt" rows="7" aria-label="Промпт агенту" readonly></textarea></details>
+              </div>
+            </section>
           </div>
         </section>
         <section id="sanitizer-section" aria-labelledby="sanitizer-heading" hidden>
@@ -327,6 +448,7 @@
 <script defer src="/assets/scenario_blocks.js"></script>
 <script defer src="/assets/scenario_tasks.js"></script>
 <script defer src="/assets/scenario_run_window.js"></script>
+<script defer src="/assets/freshness.js"></script>
 <script defer src="/assets/boot.js"></script>
 </body>
 </html>

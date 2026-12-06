@@ -707,6 +707,7 @@
       $('workspace-name').textContent='Workspace: '+name;document.title='Карта знаний · '+name;
       connectPunisher(health);
       connectSanitizer(health);
+      if(typeof connectFreshness==='function')connectFreshness(health);
     }
     catch(_error){
       $('workspace-name').textContent='Workspace: недоступен';

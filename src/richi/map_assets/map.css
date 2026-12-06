@@ -253,18 +253,47 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
 #sanitizer-results{padding-left:1.3em;overflow-wrap:anywhere}
 #sanitizer-results li{padding:4px 0}
 #sanitizer-handoff{margin-top:12px}
-/* The disk inventory uses the document's scrollbar and the width available to the map. */
-.workspace.settings-mode:has(#sanitizer-section:not([hidden])){overflow:clip}
-.workspace.settings-mode:has(#sanitizer-section:not([hidden])) .main{display:block;height:auto;min-height:0}
-#settings-panel:has(#sanitizer-section:not([hidden])){min-height:0;overflow:visible;padding:clamp(16px,2.4vw,36px)}
-#settings-panel:has(#sanitizer-section:not([hidden])) .index-settings{max-width:none;min-width:0}
-#settings-panel:has(#sanitizer-section:not([hidden])) .settings-sections{margin-bottom:20px}
-#sanitizer-section{min-width:0;line-height:1.55}
+/* The disk inventory and memory freshness sections use the document's scrollbar and full map width. */
+.workspace.settings-mode:has(#sanitizer-section:not([hidden]),#punisher-section:not([hidden])){overflow:clip}
+.workspace.settings-mode:has(#sanitizer-section:not([hidden]),#punisher-section:not([hidden])) .main{display:block;height:auto;min-height:0}
+#settings-panel:has(#sanitizer-section:not([hidden]),#punisher-section:not([hidden])){min-height:0;overflow:visible;padding:clamp(16px,2.4vw,36px)}
+#settings-panel:has(#sanitizer-section:not([hidden]),#punisher-section:not([hidden])) .index-settings{max-width:none;min-width:0}
+#settings-panel:has(#sanitizer-section:not([hidden]),#punisher-section:not([hidden])) .settings-sections{margin-bottom:20px}
+#sanitizer-section,#punisher-section{min-width:0;line-height:1.55}
 .disk-heading{display:flex;align-items:center;justify-content:space-between;gap:12px 30px}
-#sanitizer-section h3{margin:0 0 4px;font-size:clamp(18px,2vw,25px)}
-#sanitizer-section h4{margin:0;font-size:17px}
-#sanitizer-section h5{margin:0;font-size:15px}
-#sanitizer-section summary{cursor:pointer;color:var(--accent);width:fit-content}
+#sanitizer-section h3,#punisher-section h3{margin:0 0 4px;font-size:clamp(18px,2vw,25px)}
+#sanitizer-section h4,#punisher-section h4{margin:0;font-size:17px}
+#sanitizer-section h5,#punisher-section h5{margin:0;font-size:15px}
+#sanitizer-section summary,#punisher-section summary{cursor:pointer;color:var(--accent);width:fit-content}
+.fresh-heading{display:flex;align-items:center;gap:10px}
+.fresh-icon{width:26px;height:26px;border-radius:6px;object-fit:contain;flex:none}
+#fresh-feedback:not(:empty){margin:12px 0;padding:9px 13px;border-left:3px solid var(--accent);background:var(--accent-soft);overflow-wrap:anywhere}
+.fresh-filters{display:grid;align-items:stretch;grid-template-columns:repeat(5,minmax(0,1fr));gap:10px;margin:14px 0 0;border-bottom:1px solid var(--line)}
+.fresh-filters button{position:relative;display:grid;align-content:start;gap:3px;text-align:left;background:transparent;border:0;border-radius:4px;padding:8px 6px 12px;color:var(--ink)}
+.fresh-filters button small{color:var(--muted);font-size:12px}
+.fresh-filters button[aria-pressed=true]::after{content:"";position:absolute;bottom:-1px;left:4px;right:4px;height:3px;border-radius:2px;background:var(--accent)}
+#fresh-items{display:grid;gap:12px;margin-top:12px}
+.fresh-card{padding:14px 16px;border:1px solid var(--line);border-radius:10px;background:var(--panel-soft);display:grid;gap:8px}
+.fresh-card-head{display:flex;align-items:flex-start;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.fresh-card-title{display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0}
+.fresh-card-title strong{font-size:15px;overflow-wrap:anywhere}
+.fresh-pill{display:inline-block;padding:2px 8px;border-radius:999px;font-size:11.5px;border:1px solid var(--line);background:var(--panel);color:var(--muted)}
+.fresh-pill.drift{border-color:var(--danger);color:var(--danger)}
+.fresh-pill.warn{border-color:var(--entity);color:var(--entity)}
+.fresh-meta{font-size:12.5px;color:var(--muted);display:flex;gap:6px 14px;flex-wrap:wrap;overflow-wrap:anywhere}
+.fresh-git-list{display:grid;gap:6px;margin:2px 0}
+.fresh-git-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:12.5px;padding:6px 10px;border-radius:7px;background:var(--panel);border:1px solid var(--line)}
+.fresh-git-row code{font-size:12px;overflow-wrap:anywhere}
+.fresh-reanchor-box{margin-top:6px;padding:10px 12px;border-radius:8px;border:1px solid var(--line);background:var(--panel);display:grid;gap:8px}
+.fresh-reanchor-box input{width:100%;padding:7px 9px;border:1px solid var(--line);border-radius:7px;background:var(--panel-soft);color:var(--ink);font:inherit;font-size:13px}
+.fresh-policy-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(210px,100%),1fr));gap:12px;margin:12px 0}
+.fresh-policy-grid label{display:grid;gap:5px;font-size:12.5px;color:var(--muted)}
+.fresh-policy-grid input,.fresh-policy-grid select{width:100%;padding:7px 8px;border:1px solid var(--line);border-radius:7px;background:var(--panel);color:var(--ink);font:inherit;font-size:13.5px}
+.fresh-table{width:100%;border-collapse:collapse;margin-top:10px;font-size:13px}
+.fresh-table th,.fresh-table td{text-align:left;padding:8px 10px;border-bottom:1px solid var(--line);vertical-align:top;overflow-wrap:anywhere}
+.fresh-table th{color:var(--muted);font-weight:600;font-size:12px}
+#fresh-handoff-prompt{width:100%;margin-top:8px;padding:8px;border:1px solid var(--line);border-radius:8px;resize:vertical;font:inherit;color:var(--ink);background:var(--panel)}
+@media(max-width:760px){.fresh-filters{grid-template-columns:repeat(2,minmax(0,1fr))}}
 .disk-heading p,.disk-report-title span,#disk-coverage,#disk-choose,#monitor-state{color:var(--muted)}
 .disk-heading button{flex:none;min-height:42px}
 .disk-access,#sanitizer-feedback:not(:empty){margin:12px 0;padding:9px 13px;border-left:3px solid var(--accent);background:var(--accent-soft);overflow-wrap:anywhere}
