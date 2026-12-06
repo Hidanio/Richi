@@ -14,7 +14,9 @@ richi --compact-json storage optimize --apply
 ```
 
 `stats` is read-only. Default counts and page/file sizes are separate;
-`--deep` adds logical text bytes and optional physical page attribution;
+`--deep` adds logical text bytes and optional physical page attribution
+(separating `fts`, rebuildable `derived_indexes`, `secondary_indexes`,
+`current_records`, `history`, `idempotency`, and `metadata_and_links`);
 `--files` inventories bounded known directories without reading content or
 following links. Inspect `coverage`, `budget.omitted_sections` and unavailable
 capabilities. One observation is size, not a growth rate. Filesystem and database
@@ -44,4 +46,6 @@ for restoration. Never manually delete WAL/SHM, prune immutable history or
 idempotency events, or collect Git blobs based only on current records. Historical
 references and capture-before-attach can still require them. A cold archive needs
 a separate reviewed retention and restoration contract. For semantic cleanup use
-[MEMORY_AUDIT.md](MEMORY_AUDIT.md) and [MAINTENANCE.md](MAINTENANCE.md).
+[MEMORY_AUDIT.md](MEMORY_AUDIT.md) and [MAINTENANCE.md](MAINTENANCE.md). For engine
+selection thresholds across local SQLite, optional read-only DuckDB, team PostgreSQL,
+and enterprise SereneDB replicas, see `docs/STORAGE.md#storage-engine-scale-ladder`.

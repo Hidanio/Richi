@@ -5,7 +5,71 @@ from heapq import merge
 from itertools import groupby, islice
 from pathlib import Path
 
+from .artifact_format import valid_uuid
 from .errors import ArtifactError
+
+
+MIGRATION_TARGET = 8
+BASE_TABLES = {"projects", "entries", "entry_projects", "relations", "entry_history", "entry_events", "metadata"}
+GRAPH_TABLES = {"entities", "graph_nodes", "graph_edges", "entity_history", "edge_history"}
+TRACKER_TABLES = {"tracker_items", "tracker_receipts", "tracker_links"}
+ARTIFACT_TABLES = {"artifact_catalog", "artifact_versions", "artifact_files", "artifact_blobs",
+                   "artifact_projects", "artifact_tasks", "artifact_file_links"}
+SCENARIO_TABLES = {"scenario_runs", "scenario_steps", "scenario_events"}
+ARTIFACT_VIEWS = {
+    "artifact_legacy_links": ("id", "native_id", "from_ref", "to_ref", "kind", "knowledge_state", "origin"),
+    "artifact_projected_links": ("id", "from_ref", "to_ref", "kind", "knowledge_state", "origin", "project_id"),
+    "graph_links": ("id", "native_id", "from_ref", "to_ref", "kind", "knowledge_state", "origin"),
+}
+
+
+def has_artifact_layout(conn, version):
+    """Check the application objects and identities required by this snapshot format."""
+    if version not in (4, *range(6, MIGRATION_TARGET + 1)):
+        return False
+    objects = {"table": set(), "view": set()}
+    for kind, name in conn.execute("SELECT type,name FROM sqlite_master WHERE type IN ('table','view')"):
+        objects[kind].add(name)
+    required = BASE_TABLES | GRAPH_TABLES | ARTIFACT_TABLES
+    tracker = TRACKER_TABLES | {"tracker_board"}
+    if version >= 6:
+        required |= tracker
+    elif tracker & (objects["table"] | objects["view"]):
+        return False
+    if version >= 7:
+        required.add("artifact_task_events")
+        if "artifact_active_tasks" not in objects["view"]:
+            return False
+    elif {"artifact_task_events", "artifact_active_tasks"} & (objects["table"] | objects["view"]):
+        return False
+    if version >= 8:
+        required |= SCENARIO_TABLES
+    elif SCENARIO_TABLES & (objects["table"] | objects["view"]):
+        return False
+    if not required.issubset(objects["table"]) or not ARTIFACT_VIEWS.keys() <= objects["view"]:
+        return False
+    if not {"key", "value"}.issubset({row[1] for row in conn.execute("PRAGMA table_info(metadata)")}):
+        return False
+    identities = dict(conn.execute(
+        "SELECT key,value FROM metadata WHERE key IN ('artifact_store_uuid','artifact_generation')"))
+    return all(valid_uuid(identities.get(key)) for key in ("artifact_store_uuid", "artifact_generation"))
+
+
+def is_artifact_draft(conn):
+    """Distinguish the published tracker schema 4 from the pre-release artifact layout."""
+    return conn.execute("PRAGMA user_version").fetchone()[0] == 4 and has_artifact_layout(conn, 4)
+
+
+def artifact_task_source(conn):
+    """Choose the projection once per traversal, including before an explicit migration."""
+    version = conn.execute("PRAGMA user_version").fetchone()[0]
+    if 6 <= version <= MIGRATION_TARGET or (version == 4 and is_artifact_draft(conn)):
+        return task_table(version >= 7)
+    return None
+
+
+def has_artifacts(conn):
+    return artifact_task_source(conn) is not None
 
 
 @lru_cache(maxsize=2)

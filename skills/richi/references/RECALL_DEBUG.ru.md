@@ -13,6 +13,8 @@
 ```sh
 richi --compact-json --project-path /work/example recall 'why pooling was rejected' \
   --project service-example --expect entry:experiment:pooling --limit 8 --max-chars 16000
+richi --compact-json --project-path /work/example search-index lexize 'why pooling was rejected' \
+  --ref entry:experiment:pooling
 ```
 
 `--expect` принимает один полный ref `entry:<id>` или `entity:<id>` и включает
@@ -21,6 +23,13 @@ richi --compact-json --project-path /work/example recall 'why pooling was reject
 отбор кандидатов, ранг/лимит результатов или бюджет вывода. Прямая лексическая
 причина отказа отличается от итогового результата: confirmed-связь графа с источником может добавить
 запись позже. Пустой ограниченный ответ не обязательно означает `no_match`.
+
+Чтобы проверить разбиение на токены, не расходуя символьный бюджет карточек в
+`recall`, выполни `search-index lexize QUERY` (при необходимости с `--ref entry:<id>`
+или `entity:<id>`). Команда показывает нормализованные токены, пометки стоп-слов,
+русские и английские основы из `stemming.py`, суффиксы идентификаторов, распознанные
+`issue_keys`, `technical_subjects`, точные якоря `source_anchors` (включая раскрытие
+`ra:...`), а с `--ref` — покомпонентные баллы полей и вердикты guard-ов.
 
 Диагностика делит `--max-chars` с результатами. Проверяй пропуски, покрытие и
 бюджет; отсутствие подробностей или счётчиков не означает ноль. При сравнении неизменного

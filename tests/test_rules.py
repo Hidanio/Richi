@@ -248,6 +248,8 @@ class RulesTests(unittest.TestCase):
         self.assertEqual([rule["id"] for rule in plain["rules"]], ["alpha-global", "zeta-global"])
         self.assertEqual(plain["project_rules_not_shown"]["projects"], ["service", "tools"])
         self.assertTrue(plain["note"].startswith("Standing rules"))
+        self.assertIn("richi artifact put", plain["note"])
+        self.assertIn("agent-private folders or scratch_dir", plain["note"])
         scoped = self.command("alpha", "--project-path", self.repos["alpha", "service"] / "src", "rules", "show")
         self.assertEqual(scoped["project"], "service")
         self.assertEqual([rule["id"] for rule in scoped["rules"]], ["alpha-global", "zeta-global", "branch-naming"])

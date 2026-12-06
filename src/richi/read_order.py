@@ -41,8 +41,9 @@ def suggest(query, visible, nearest, passages, endpoint, model, limit):
         return [], {"status": "no_indexed_candidates"}
     documents = []
     for ref in pool:
-        title, body, starts = passages[ref]
-        documents.append(title[:1000] + "\n" + body[starts[0]:starts[0] + semantic_index.FRAGMENT_CHARS])
+        title, body, spans = passages[ref]
+        first_start, first_end = spans[0] if isinstance(spans[0], tuple) else (spans[0], min(len(body), spans[0] + semantic_index.FRAGMENT_CHARS))
+        documents.append(title[:1000] + "\n" + body[first_start:first_end])
     info = {"status": "ok", "model": model, "scored": len(pool)}
     try:
         payload = semantic_index.local_request(endpoint, "/rerank",
@@ -53,8 +54,13 @@ def suggest(query, visible, nearest, passages, endpoint, model, limit):
         info.update(status="unavailable", reason=str(exc))
         return [], info
     cards = [{"ref": pool[i], "found_in": sources.get(pool[i], "meaning")} for i in order[:limit]]
-    title, body, starts = passages[cards[0]["ref"]]
+    title, body, spans = passages[cards[0]["ref"]]
     cards[0]["title"] = title[:200]
-    cards[0]["passages"] = [{"start": start, "end": min(len(body), start + semantic_index.FRAGMENT_CHARS),
-                             "text": body[start:start + semantic_index.FRAGMENT_CHARS]} for start in starts]
+    cards[0]["passages"] = [
+        {"start": start, "end": end, "text": body[start:end]}
+        for start, end in (
+            span if isinstance(span, tuple) else (span, min(len(body), span + semantic_index.FRAGMENT_CHARS))
+            for span in spans
+        )
+    ]
     return cards, info

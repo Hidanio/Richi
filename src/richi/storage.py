@@ -23,6 +23,13 @@ LOGICAL_COLUMNS = {
     "scenario_steps": ("result_json", "matrix_json", "baseline_fingerprints_json", "reason"),
     "scenario_events": ("detail_json",),
 }
+DERIVED_INDEX_PREFIXES = (
+    "richi_search_",
+    "richi_source_anchors",
+    "richi_artifact_blob_dirty",
+    "richi_brief_prefixes",
+    "richi_semantic_",
+)
 FILE_AREAS = ("backups", "artifacts/git", "evaluations", "runtime")
 SQL_SECONDS, FILE_SECONDS, FILE_ENTRIES = 5.0, 2.0, 10000
 MAX_DIRECTORY_DEPTH, ANALYSIS_LIMIT = 32, 400
@@ -174,6 +181,8 @@ def _deep(conn, tables):
             kind, table = objects.get(name, (None, None))
             if name.startswith("entries_fts"):
                 category = "fts"
+            elif name.startswith(DERIVED_INDEX_PREFIXES) or (table and table.startswith(DERIVED_INDEX_PREFIXES)):
+                category = "derived_indexes"
             elif table in ("entry_history", "entity_history", "edge_history"):
                 category = "history"
             elif table == "entry_events":

@@ -71,7 +71,8 @@ details and attracts unrelated questions. With fragments, a detail deep in a
 long card can be found, and the candidate shows where it is.
 
 - A card is as similar to the question as its best fragment and appears among
-  the candidates once.
+  the candidates once, reporting exact character boundaries in `fragment_start`
+  and `fragment_end`.
 - Titles and summaries are embedded. Aliases and tags are not: lexical recall
   already matches them exactly.
 - `status` reports `fragments`, the number of stored vectors. On about 300 real

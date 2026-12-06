@@ -247,6 +247,17 @@ class StorageTests(unittest.TestCase):
         self.assertNotIn("entry_history", result["counts"])
         self.assertEqual(self.conn.execute("SELECT count(*) FROM entry_history").fetchone()[0], 6)
 
+    def test_deep_physical_pages_attribute_derived_indexes_separately(self):
+        from richi import search_index
+
+        with memory.transaction(self.conn):
+            search_index.build(self.conn, memory)
+        result = self.invoke(deep=True)
+        phys = result["deep"]["physical_pages"]
+        if phys["status"] == "measured":
+            self.assertIn("derived_indexes", phys["by_category"])
+            self.assertGreater(phys["by_category"]["derived_indexes"]["allocated_bytes"], 0)
+
 
 if __name__ == "__main__":
     unittest.main()

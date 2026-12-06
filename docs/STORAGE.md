@@ -54,8 +54,8 @@ are also different measurements.
 `--deep` additionally scans selected text columns for **UTF-8 byte counts**
 (including `scenario_runs`, `scenario_steps` and `scenario_events` on schema 8)
 and uses the optional `dbstat` virtual table to attribute allocated pages to
-current records, history, FTS, idempotency, scenarios, secondary indexes, and
-metadata/links. History
+current records, history, FTS, derived rebuildable indexes (`derived_indexes`),
+idempotency, scenarios, secondary indexes, and metadata/links. History
 attribution includes its indexes. The report names the columns measured: these
 logical text totals exclude some scalar columns and are neither complete row sizes
 nor physical allocation. `dbstat` excludes freelist pages, WAL and external files.
@@ -134,8 +134,9 @@ are possible and do not by themselves indicate a regression.
 
 This command does **not** run VACUUM, manually checkpoint WAL, delete backups or
 artifacts, drop/rebuild schema, advance verification dates or repair a corrupt
-index. `check` remains the separate SQLite integrity/FK diagnostic; its success
-alone is not a proof of FTS external-content consistency.
+index. `check` verifies SQLite page integrity, foreign keys, external-content FTS5
+postings and docsize rows, and installed derived indexes (`search_index`,
+`source_anchors`, `semantic_index`, and artifact short links) on a read-only snapshot.
 
 SQLite backups do not include `artifacts/git/` or repository objects needed to
 reopen historical code evidence. Keep those with any complete restoration plan.
@@ -163,11 +164,11 @@ that old, long, rarely returned or superseded knowledge can be deleted safely.
 <a id="следующие-изменения-для-оценки"></a>
 ## Next changes to evaluate
 
-The first potential write optimization is skipping FTS reindexing when indexed
-columns are unchanged. The current UPSERT sets every column, so an `UPDATE OF`
-trigger alone is insufficient: a `WHEN` comparison of old/new indexed values is
-needed. Existing stores need an explicit reviewed trigger/schema maintenance
-path. That change is not included in `storage optimize`.
+`entries_fts_update` uses a `WHEN` guard over `(rowid, id, title, summary, jira_key,
+tags, aliases)`, so board transitions (`work_state`), `verified_at` updates and
+`sources` edits do not rewrite FTS5 segments. `richi migrate` upgrades older
+unconditional `entries_fts_update` triggers in place on schema 7 after writing a
+verified SQLite backup.
 
 Longer-term revision payload deduplication or a cold archive needs a separate
 schema design, restore checks, historical source closure and stable ID lookup.
@@ -191,6 +192,37 @@ unchanged retries, unique event IDs, and duplicate/unique evidence bytes. Compar
 current/history/FTS/WAL/file growth, write/read latency and recall correctness,
 including concurrent readers. Fresh-process timing is not necessarily a cold
 filesystem-cache measurement. Public fixtures must contain no personal knowledge.
+
+<a id="storage-engine-scale-ladder"></a>
+<a id="лестница-движков-хранения"></a>
+<a id="лестница-движков-хранения-по-масштабу"></a>
+## Storage engine scale ladder
+
+Richi selects storage engines by measured workload thresholds rather than replacing
+its zero-dependency local core prematurely:
+
+1. **Tier 1 — Local workspace default (Richi 1.x–2.0)**: one single-file SQLite
+   database per workspace, content-addressed SHA-256 artifact blobs (with adaptive
+   `bzip2-9` compression), rebuildable derived indexes (`entries_fts`,
+   `search_index`, `source_anchors`, `semantic_index`), and a single local IPC
+   writer when 16–32 concurrent agents write simultaneously (`p95` 3.6–7.6 ms).
+   Core runtime keeps `dependencies = []` (`py3-none-any.whl`).
+2. **Tier 2 — Optional local analytical plugin (outside the stdlib wheel)**:
+   embedded read-only DuckDB (native on macOS and Linux, no daemon or Docker,
+   reading `memory.sqlite3` and local Parquet directly) — introduced only when a
+   local profiler or trace plugin must aggregate tens of millions of rows beyond
+   SQLite's interactive budget.
+3. **Tier 3 — Shared team cloud (5–200 engineers)**: standard server PostgreSQL
+   (`SERIALIZABLE`, `SELECT ... FOR UPDATE`, row-level security, WAL PITR,
+   `pgvector` and FTS) as the single transactional system of record, paired with
+   S3-compatible object storage for content-addressed artifact blobs.
+4. **Tier 4 — Enterprise search-analytics replica (hundreds of engineers, tens of
+   millions of artifact fragments, scenario logs and telemetry spans)**:
+   SereneDB (Apache 2.0) attached as a dedicated search/OLAP read replica fed by
+   PostgreSQL logical replication and S3/Parquet instead of operating separate
+   Elasticsearch and ClickHouse clusters. External user-managed SereneDB clusters
+   connect earlier through the standard PostgreSQL wire adapter in analytical
+   overlays.
 
 <a id="справочники-sqlite"></a>
 ## SQLite references

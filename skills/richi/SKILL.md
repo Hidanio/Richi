@@ -1,7 +1,7 @@
 ---
 name: richi
 # Previous Richi skill name: project-memory
-description: Richi (formerly project-memory). Find and record prior work, decisions, cross-project dependencies, tools and their use, and scoped technical definitions in local project memory. Capture project to-dos, manage the backlog and claim tasks on the board. Track temporary files and Git worktrees during experiments and report them for cleanup. Use for project continuity and explicitly requested memory cleanup or knowledge consolidation.
+description: Richi (formerly project-memory). Find and record prior work, decisions, cross-project dependencies, tools and their use, and scoped technical definitions in local project memory. Capture project to-dos, manage the backlog and claim tasks on the board. Publish plans, review reports and experiment outputs as versioned workspace artifacts. Track temporary files and Git worktrees during experiments and report them for cleanup. Use for project continuity and explicitly requested memory cleanup or knowledge consolidation.
 ---
 
 # Richi
@@ -184,8 +184,12 @@ worktrees, run `richi cleanup start` in the confirmed workspace. Keep its experi
 ID. Create each worktree or set of temporary files under its own name inside the
 returned `scratch_dir`. Immediately register any temporary paths created elsewhere
 with `richi cleanup track EXPERIMENT PATH --kind temp` or `--kind worktree`.
-Save the final report, results and any unique evidence you need in the normal
-deliverables location outside scratch.
+Keep `scratch_dir` for disposable execution state only (virtual environments, temporary
+databases, intermediate runs). Before reporting cleanup, when writes are authorized on
+schema 6+, publish final reports, reusable measurement tables and unique evidence to the
+bound workspace with `richi artifact put PATH --id ID --base 0 --request-id REQUEST_ID`
+(passing `--project ID` and `--task TASK` when applicable; on schemas 1–5 report that
+`richi migrate` is needed, and on read-only requests do not write).
 
 When the experiment ends or stops, show a cleanup report before your final
 answer. If finishing a tracker task, pass the experiment ID to `richi tracker finish`
@@ -210,6 +214,17 @@ existing matching record; avoid routine activity logs and speculative aliases.
 For a pending or consequential task decision, maintain its `decision_card`
 with sourced observations, an attributed recommendation and the decision
 maker's recorded outcome. Read it with `brief` when resuming the task.
+
+When writes are authorized on an artifact-enabled workspace (schema 6+), publish plans,
+review reports, experiment summaries and reproducible measurements to the workspace store
+with `richi artifact put PATH --id ID --base 0 --request-id REQUEST_ID` (advance revisions
+on the same `--id` with `--base REF`, pass `--project ID` and `--task TASK` when known,
+and cite them in entries or tasks via `richi artifact shorten URI` on schema 7 or full
+`richi://artifact/...` URIs; see [ARTIFACTS.md](references/ARTIFACTS.md)) instead of
+leaving deliverables only in agent-private folders or temporary directories. If a host UI
+requires its own local preview file, mirror it there only alongside the canonical copy in
+Richi. On schemas 1–5 report that artifact publication requires `richi migrate`; for
+read-only requests do not publish.
 
 For creating/updating entries (or drafting the payload), read
 [ENTRY_WRITE.md](references/ENTRY_WRITE.md): complete fields, optimistic
@@ -266,7 +281,7 @@ only when its specific operation or contract is needed.
 | Health, diagnostic counters, source snapshots/checks | [DIAGNOSTICS.md](references/DIAGNOSTICS.md) |
 | Measure storage growth or explicitly maintain indexes | [STORAGE.md](references/STORAGE.md) |
 | Retrieval regression/quality evaluation | [EVALUATION.md](references/EVALUATION.md) |
-| Versioned files, manifests, exact inputs and verified workspace backup | [ARTIFACTS.md](references/ARTIFACTS.md) |
+| Publish plans, reports and versioned files; short links and verified workspace backup | [ARTIFACTS.md](references/ARTIFACTS.md) |
 | Project/relation writes, backups, map or broader CLI | [CLI.md](references/CLI.md) |
 
 Keep databases, backups and captured Git artifacts outside source checkouts.

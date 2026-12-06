@@ -43,6 +43,15 @@ ENTRY_FIELDS = ("id", "kind", "title", "summary", "jira_key", "work_state",
                 "knowledge_state", "sources", "tags", "aliases", "created_at", "updated_at", "verified_at")
 RELATION_FIELDS = ("id", "from_project", "to_project", "kind", "description", "source",
                    "knowledge_state", "verified_at")
+FTS_UPDATE_TRIGGER_SQL = """CREATE TRIGGER entries_fts_update AFTER UPDATE ON entries
+WHEN old.rowid IS NOT new.rowid OR old.id IS NOT new.id OR old.title IS NOT new.title
+    OR old.summary IS NOT new.summary OR old.jira_key IS NOT new.jira_key
+    OR old.tags IS NOT new.tags OR old.aliases IS NOT new.aliases BEGIN
+    INSERT INTO entries_fts(entries_fts, rowid, id, title, summary, jira_key, tags, aliases)
+    VALUES ('delete', old.rowid, old.id, old.title, old.summary, old.jira_key, old.tags, old.aliases);
+    INSERT INTO entries_fts(rowid, id, title, summary, jira_key, tags, aliases)
+    VALUES (new.rowid, new.id, new.title, new.summary, new.jira_key, new.tags, new.aliases);
+END"""
 FTS_SQL = """
 CREATE VIRTUAL TABLE entries_fts USING fts5(
     id, title, summary, jira_key, tags, aliases, content='entries', content_rowid='rowid'
@@ -58,14 +67,7 @@ CREATE TRIGGER entries_fts_delete AFTER DELETE ON entries BEGIN
     VALUES ('delete', old.rowid, old.id, old.title, old.summary, old.jira_key, old.tags, old.aliases);
 END
 ;
-CREATE TRIGGER entries_fts_update AFTER UPDATE ON entries BEGIN
-    INSERT INTO entries_fts(entries_fts, rowid, id, title, summary, jira_key, tags, aliases)
-    VALUES ('delete', old.rowid, old.id, old.title, old.summary, old.jira_key, old.tags, old.aliases);
-    INSERT INTO entries_fts(rowid, id, title, summary, jira_key, tags, aliases)
-    VALUES (new.rowid, new.id, new.title, new.summary, new.jira_key, new.tags, new.aliases);
-END
-;
-"""
+""" + FTS_UPDATE_TRIGGER_SQL + "\n;\n"
 
 
 class NotFoundError(MemoryError):
@@ -266,6 +268,7 @@ def connect(path, create=False, readonly=False, timeout=10):
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
     conn.execute("PRAGMA busy_timeout = %d" % (timeout * 1000))
+    conn.execute("PRAGMA temp_store = MEMORY")
     if readonly:
         conn.execute("PRAGMA query_only = ON")
         try:
@@ -411,8 +414,9 @@ def upsert(conn, table, columns, record):
     conn.execute("INSERT INTO {} ({}) VALUES ({}) ON CONFLICT(id) DO UPDATE SET {}".format(
         table, ", ".join(columns), placeholders, assignments), [record[key] for key in columns])
     if table in {"entries", "entities"}:
-        from . import search_index
+        from . import search_index, source_anchors
         search_index.refresh_record(conn, table, record["id"])
+        source_anchors.refresh_record(conn, table, record["id"], record=record)
 
 
 def project_put(conn, obj):
@@ -1231,6 +1235,8 @@ def _run_store(args, cli, settings, held_guards):
                 os.chmod(database, 0o600)
             with artifact_workspace.initialization_lock(settings, held_guards):
                 return artifact_workspace.provision(settings, conn, "init", sys.modules[__name__])
+        if args.command == "check":
+            conn.execute("PRAGMA trusted_schema = OFF")
         search_backend = backend(conn)
         if args.command == "migrate":
             return artifact_workspace.provision(settings, conn, "migrate", sys.modules[__name__])
@@ -1356,6 +1362,9 @@ def _run_store(args, cli, settings, held_guards):
                     from . import tool_catalog
                     return tool_catalog.run(conn, args, sys.modules[__name__])
                 if args.command == "search-index":
+                    if args.action == "lexize":
+                        from . import lexize
+                        return lexize.inspect(conn, args, sys.modules[__name__], checked_project=checked_project)
                     from . import search_index
                     return search_index.build(conn, sys.modules[__name__]) if building_index else search_index.status(conn)
                 if args.command == "project" and args.action == "check":
@@ -1367,6 +1376,7 @@ def _run_store(args, cli, settings, held_guards):
                     return dict(result, workspace=settings.workspace, database=str(database))
                 if args.command == "brief":
                     from . import task_brief
+                    args.checked_project = checked_project
                     return task_brief.brief(conn, args, sys.modules[__name__], database)
                 if args.command == "sources" and args.action == "impact":
                     from . import git_impact
@@ -1400,9 +1410,11 @@ def _run_store(args, cli, settings, held_guards):
                     return record
                 if args.command == "recall":
                     from . import recall
+                    args.checked_project = checked_project
                     return recall.recall(conn, args, sys.modules[__name__])
                 if args.command in {"discover", "fetch"}:
                     from . import retrieval_tools
+                    args.checked_project = checked_project
                     return retrieval_tools.run(conn, args, sys.modules[__name__])
                 if args.command == "punisher":
                     from . import punisher
@@ -1417,12 +1429,34 @@ def _run_store(args, cli, settings, held_guards):
                 if args.command == "context":
                     return context(conn, args)
                 if args.command == "check":
-                    integrity = [row[0] for row in conn.execute("PRAGMA integrity_check")]
-                    foreign_keys = [list(row) for row in conn.execute("PRAGMA foreign_key_check")]
-                    if integrity != ["ok"] or foreign_keys:
-                        raise MemoryError("Database check failed: " + dumps({"integrity": integrity, "foreign_keys": foreign_keys}))
-                    return {"status": "ok", "schema_version": conn.execute("PRAGMA user_version").fetchone()[0], "search_backend": search_backend,
-                            "integrity": integrity, "foreign_key_violations": foreign_keys}
+                    import time
+                    from . import index_check, storage
+
+                    check_deadline = time.monotonic() + 15.0
+                    try:
+                        with storage._deadline(conn, 15.0):
+                            integrity = [row[0] for row in conn.execute("PRAGMA integrity_check")]
+                            foreign_keys = [list(row) for row in conn.execute("PRAGMA foreign_key_check")]
+                            derived, index_errors = index_check.verify(
+                                conn, search_backend, sys.modules[__name__], deadline=check_deadline
+                            )
+                            if graph.has_artifacts(conn):
+                                try:
+                                    graph.require_artifact_views(conn, sys.modules[__name__])
+                                except MemoryError as view_exc:
+                                    index_errors.append(str(view_exc))
+                                    derived["artifact_catalog"] = "error"
+                            schema_ver = conn.execute("PRAGMA user_version").fetchone()[0]
+                    except sqlite3.DatabaseError as exc:
+                        raise MemoryError("Database check failed: " + dumps({"sqlite_error": str(exc)})) from exc
+                    if integrity != ["ok"] or foreign_keys or index_errors:
+                        details = {"integrity": integrity, "foreign_keys": foreign_keys}
+                        if index_errors:
+                            details["index_errors"] = index_errors
+                        raise MemoryError("Database check failed: " + dumps(details))
+                    return {"status": "ok", "schema_version": schema_ver,
+                            "search_backend": search_backend, "integrity": integrity,
+                            "foreign_key_violations": foreign_keys, "derived_indexes": derived}
         if scenario_post_export is not None:
             return scenario_commands.write_export_file(args, scenario_post_export, sys.modules[__name__], database)
         if scenario_post_reject is not None:
