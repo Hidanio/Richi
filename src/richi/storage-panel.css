@@ -777,6 +777,11 @@ body.st-is-resizing iframe {
   background: var(--st-accent-soft);
 }
 
+.st-suggest-path {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 /* --- Flat Depth-Variable Tree Rows (Edge-to-Edge, Zero Nested Margin Clipping) --- */
 .st-tree-scroll {
   flex: 1 1 auto;
@@ -2040,6 +2045,15 @@ body.st-is-resizing iframe {
 @media (max-width: 860px) {
   .st-diff-split > .st-sash {
     display: none;
+  }
+  .st-diff-split pre {
+    box-sizing: border-box;
+    max-block-size: min(24vh, 14rem);
+    overflow-y: auto;
+  }
+  .st-diff-split pre[role="status"],
+  .st-diff-split pre[aria-hidden="true"] {
+    min-block-size: min(24vh, 14rem);
   }
   .st-diff-controls,
   .st-diff-split {

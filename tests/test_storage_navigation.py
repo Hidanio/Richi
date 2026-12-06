@@ -44,6 +44,11 @@ class StorageNavigationTests(unittest.TestCase):
           assert.equal(search().value, 'report.html', 'Back restores the query of the original catalog visit');
           assert.ok(findNode(mount, n => n.className === 'st-tree-main is-leaf' && n.attrs.title?.includes('report.html')));
           assert.equal(findNode(mount, n => n.className === 'st-tree-main is-leaf' && n.attrs.title?.includes('metrics.json')), null);
+          await findNode(mount, n => n.tag === 'button' && n.textContent.includes('☰ Список')).dispatchAsync('click');
+          await new Promise(resolve => setTimeout(resolve, 150));
+          assert.match(findNode(mount, n => n.className === 'st-card-row')?.textContent || '', /Замеры/,
+            'The flat list also restores a match found only by filename');
+          assert.equal(findNode(mount, n => n.attrs.role === 'option'), null, 'Back keeps the suggestion menu closed');
           assert.equal(history.state.host, 'map');
           assert.ok(!location.hash.includes('report.html'));
           await visit(reader);
@@ -57,6 +62,37 @@ class StorageNavigationTests(unittest.TestCase):
           entries.push({url:entries[origin].url, state:null});
           await visit(entries.length - 1);
           assert.equal(search().value, '', 'A copied link starts an independent catalog visit');
+        """)
+
+    def test_flat_search_combines_loaded_paths_and_matches_beyond_the_tree(self):
+        self.run_storage_panel_script(r"""
+          const base = fetch;
+          let remoteOnly = false;
+          globalThis.fetch = async (url, init) => {
+            const {pathname} = new URL(url, 'http://localhost');
+            if (pathname === '/api/artifacts/suggest' && !remoteOnly) {
+              return {ok:true, json:async () => ({suggestions:[]})};
+            }
+            if (pathname === '/api/storage/tree' && remoteOnly) {
+              return {ok:true, json:async () => ({cards:[], truncated:true})};
+            }
+            return base(url, init);
+          };
+          history.replaceState = (state, _title, url) => {history.state = state; location.hash = url;};
+          const search = () => document.getElementById('st-search-input');
+          await RichiStorage.activate(location.hash);
+          await findNode(mount, n => n.tag === 'button' && n.textContent.includes('☰ Список')).dispatchAsync('click');
+          await search().dispatchAsync('input', {target:{value:'report.html'}});
+          const wait = () => new Promise(resolve => setTimeout(resolve, 150));
+          const row = () => findNode(mount, n => n.className === 'st-card-row')?.textContent || '';
+          await wait();
+          assert.match(row(), /Замеры/, 'A loaded manifest matches even when the suggestion service returns no hits');
+          remoteOnly = true;
+          await RichiStorage.refresh();
+          await RichiStorage.activate(location.hash);
+          await wait();
+          assert.match(row(), /Замеры/, 'Restoring the visit refetches remote hits for cards outside the loaded tree');
+          assert.equal(findNode(mount, n => n.attrs.role === 'option'), null);
         """)
 
     def test_scoped_refresh_tracks_the_current_task_use_after_revocation(self):
@@ -851,7 +887,10 @@ class StorageNavigationTests(unittest.TestCase):
             history.state = entries.get(hash);
             windowCapture.dispatchEvent(new Event('popstate'));
             const popstate = RichiStorage.activate(hash);
+            await Promise.resolve();
+            // The browser applies native scroll restoration after popstate, before hashchange.
             document.scrollingElement.scrollTop = nativeScrollTop;
+            rootScroll.dispatchEvent(new Event('scroll'));
             const hashchange = RichiStorage.activate(hash);
             await Promise.all([popstate, hashchange]);
           };
@@ -945,7 +984,9 @@ class StorageNavigationTests(unittest.TestCase):
           assert.equal(document.scrollingElement.scrollTop,0, 'Another preview keeps its own reading position');
         """, before_load=r"""
           // The map's regular popstate listener activates the destination after window capture.
-          const windowCapture = new EventTarget();
+          const windowCapture = new EventTarget(), rootScroll = new EventTarget();
+          document.addEventListener = (name, fn) => { if (name === 'scroll') rootScroll.addEventListener(name, fn); };
+          globalThis.requestAnimationFrame = fn => setImmediate(fn);
           globalThis.addEventListener = (name, listener, options) => {
             if (options === true || options?.capture) windowCapture.addEventListener(name, listener);
           };

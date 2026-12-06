@@ -53,6 +53,10 @@ class StoragePanelLayoutTests(unittest.TestCase):
                 </main><aside class="st-catalog-grid is-single-pane" style="width:180px">
                   <button class="st-prov-chip">Источник: Замеры поиска (v2) / tables/quantiles.csv</button>
                 </aside>
+                <button id="suggestion" class="st-suggest-item">
+                  <span class="st-nav-item-text st-suggest-path"><strong></strong></span>
+                  <span class="st-file-size">Файл v2</span>
+                </button>
                 <section id="file-tree" class="st-catalog-grid">
                   <div class="st-tree-row" style="--depth:2;box-sizing:border-box">
                     <button class="st-tree-main is-leaf">
@@ -110,6 +114,17 @@ class StoragePanelLayoutTests(unittest.TestCase):
                     const label = leaf.querySelector('.st-tree-text');
                     const leafRange = doc.createRange();
                     const prefix = 'register-of-measurements-for-the-search-index-after-rebuild-in-the-european-region-';
+                    const suggestion = doc.querySelector('#suggestion strong');
+                    for (const region of ['north', 'south']) {
+                      suggestion.textContent = 'regional/' + prefix + region + '.csv';
+                      const suffix = doc.createRange();
+                      suffix.setStart(suggestion.firstChild, suggestion.textContent.length - 9);
+                      suffix.setEndAfter(suggestion.firstChild);
+                      const box = suggestion.parentElement.getBoundingClientRect();
+                      const readable = [...suffix.getClientRects()].every(r => r.left >= box.left - 1 &&
+                        r.right <= box.right + 1 && r.bottom <= box.bottom + 1);
+                      measurements.push('suggestion-' + region + ':' + width + ':' + readable);
+                    }
                     for (const [sample, filename] of Object.entries({
                       short: 'metrics.json', control: prefix + 'control.txt',
                       treatment: prefix + 'treatment.txt', longest: 'x'.repeat(251) + '.txt',
@@ -183,6 +198,20 @@ class StoragePanelLayoutTests(unittest.TestCase):
                       return (pre.scrollWidth <= pre.clientWidth + 1) === (width < 600);
                     });
                     measurements.push('csv:' + width + ':' + csvFits);
+                    if (width < 860) {
+                      frame.style.height = '800px';
+                      for (const pre of sides) {
+                        pre.textContent = Array.from({length:150}, (_, i) => 'north,' + i).join('\\n');
+                      }
+                      sides[0].scrollIntoView({block:'start'});
+                      const starts = sides.map(pre => pre.getBoundingClientRect().top);
+                      const compareBoth = starts.every(top => top >= -1 && top + 32 < frame.contentWindow.innerHeight);
+                      const scrollBoth = sides.every(pre => {
+                        pre.scrollTop = pre.scrollHeight;
+                        return pre.scrollTop > 0 && pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 1;
+                      });
+                      measurements.push('long-csv:' + width + ':' + (compareBoth && scrollBoth));
+                    }
                   }
                   document.title = 'panes=' + paneResult + ';diff=' + measurements.join(',');
                 };

@@ -687,7 +687,8 @@ class StoragePanelLogicTests(unittest.TestCase):
           for (const c of node.childNodes) assertNoDuplicateListeners(c);
         };
         """
-        script += "\n(async () => {\n" + scenario + "\n})().catch(err => { console.error(err); process.exit(1); });"
+        script += "\n(async () => {\n" + scenario + "\n})().then(() => console.log('storage scenario completed'))"
+        script += ".catch(err => { console.error(err); process.exit(1); });"
         proc = subprocess.run(
             [shutil.which("node"), "-e", script],
             env={**os.environ, "STORAGE_JS_PATH": str(STORAGE_JS)},
@@ -696,6 +697,7 @@ class StoragePanelLogicTests(unittest.TestCase):
             timeout=15,
         )
         self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("storage scenario completed", proc.stdout.splitlines(), "Node exited before the scenario completed")
 
     def test_all_materials_count_matches_its_destination(self):
         self.run_storage_panel_script(r"""
@@ -1538,6 +1540,35 @@ class StoragePanelLogicTests(unittest.TestCase):
         await chooseSuggestion('#p95', 'p95');
         assert.equal(new URLSearchParams(location.hash.split('?')[1]).get('tag'), 'p95');
         assert.equal(tab('Задачи и теги').attrs['aria-selected'], 'true');
+        """)
+
+    def test_file_suggestions_distinguish_directories_and_keep_keyboard_choice_in_view(self):
+        self.run_storage_panel_script(r"""
+          const base = fetch;
+          const paths = ['north/summary.csv', 'south/summary.csv'];
+          globalThis.fetch = async (url, init) => new URL(url, 'http://localhost').pathname === '/api/artifacts/suggest'
+            ? {ok: true, json: async () => ({suggestions: paths.map(path => ({
+                kind: 'file', label: 'summary.csv', path, title: 'Regions', version: 2,
+                artifact_id: 'bench', file_uri: v2 + '/' + path, matched_version_uri: v2,
+              }))})}
+            : base(url, init);
+          await RichiStorage.activate('#storage');
+          const input = document.getElementById('st-search-input');
+          await input.dispatchAsync('input', {target: {value: 'summary.csv'}});
+          await new Promise(resolve => setTimeout(resolve, 150));
+          const list = document.getElementById('st-search-options');
+          const options = list.childNodes;
+          assert.deepEqual(options.map(row => findNode(row, node => node.tag === 'strong').textContent), paths);
+          list.scrollTop = 0;
+          list.clientHeight = 75;
+          options.forEach((row, index) => { row.offsetTop = 60 * index; row.offsetHeight = 60; });
+          const press = key => input.dispatchAsync('keydown', {key, preventDefault() {}});
+          await press('ArrowUp');
+          assert.equal(input.attrs['aria-activedescendant'], options[1].attrs.id);
+          assert.equal(list.scrollTop, 45);
+          await press('ArrowDown');
+          assert.equal(input.attrs['aria-activedescendant'], options[0].attrs.id);
+          assert.equal(list.scrollTop, 0);
         """)
 
     def test_file_provenance_preserves_content_and_independent_cursors(self):

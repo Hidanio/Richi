@@ -1267,7 +1267,7 @@
     state.suggestIndex = -1;
   }
 
-  function triggerSuggest(value) {
+  function triggerSuggest(value, openOptions = true) {
     if (state.query !== value) {
       state.query = value;
       const entry = { ...history.state };
@@ -1294,7 +1294,7 @@
         if (ctrl !== suggestController) return;
         const rawSuggestions = Array.isArray(data.suggestions) ? data.suggestions : [];
         state.suggestions = tagOnly ? rawSuggestions.filter((s) => s.kind === 'tag') : rawSuggestions;
-        state.suggestOpen = state.suggestions.length > 0;
+        state.suggestOpen = openOptions && state.suggestions.length > 0;
         state.suggestIndex = -1;
         render();
       } catch (err) {
@@ -3251,12 +3251,12 @@
     });
   }
 
-  function filterTreeCards(cards, queryTokens, suggestedIds) {
+  function filterCatalogCards(cards, queryTokens, matchingIds) {
     if (!queryTokens.length) return cards;
     return cards.filter((card) => {
-      if (suggestedIds.has(card.artifact_id)) return true;
+      if (matchingIds.has(card.artifact_id)) return true;
       const tagHay = (card.tags || []).map((t) => `#${t} ${t}`).join(' ');
-      const baseHay = normFold(`${card.title} ${card.artifact_id} ${card.artifact_type} ${tagHay}`);
+      const baseHay = normFold(`${card.title} ${card.artifact_id} ${card.artifact_type || ''} ${tagHay}`);
       const filePaths = (card.versions || []).flatMap((v) => [
         ...(v.files || []).map((f) => normFold(f.path)),
         ...(v.tasks || []).map((t) => normFold(`${t.task_title || ''} ${t.task_id}`)),
@@ -3361,17 +3361,12 @@
 
   function renderMasterExplorer(filtersHidden, autoCompact) {
     const queryTokens = normFold(state.query).split(/\s+/).filter(Boolean);
-    const suggestedIds = new Set((state.suggestions || []).map((s) => s.artifact_id).filter(Boolean));
-    const filteredTreeCards = filterTreeCards(state.treeCards, queryTokens, suggestedIds);
-
-    const visibleFlatCards = queryTokens.length
-      ? state.cards.filter((c) => {
-          if (suggestedIds.has(c.artifact_id)) return true;
-          const tagHay = (c.tags || []).map((t) => `#${t} ${t}`).join(' ');
-          const hay = normFold(`${c.title} ${c.artifact_id} ${tagHay}`);
-          return queryTokens.every((tok) => hay.includes(tok));
-        })
-      : state.cards;
+    const matchingIds = new Set(state.suggestions.map(s => s.artifact_id).filter(Boolean));
+    const filteredTreeCards = filterCatalogCards(state.treeCards, queryTokens, matchingIds);
+    if (queryTokens.length) {
+      for (const card of filteredTreeCards) matchingIds.add(card.artifact_id);
+    }
+    const visibleFlatCards = filterCatalogCards(state.cards, queryTokens, matchingIds);
 
     const activeFilterCount =
       (state.scope !== 'all' ? 1 : 0) +
@@ -3457,14 +3452,17 @@
                   }
                   return;
                 }
-                if (e.key === 'ArrowDown') {
+                if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
                   e.preventDefault();
-                  state.suggestIndex = (state.suggestIndex + 1) % state.suggestions.length;
+                  const count = state.suggestions.length;
+                  state.suggestIndex = e.key === 'ArrowDown' ? (state.suggestIndex + 1) % count
+                    : (Math.max(0, state.suggestIndex) + count - 1) % count;
                   render();
-                } else if (e.key === 'ArrowUp') {
-                  e.preventDefault();
-                  state.suggestIndex = state.suggestIndex <= 0 ? state.suggestions.length - 1 : state.suggestIndex - 1;
-                  render();
+                  const list = document.getElementById('st-search-options');
+                  const option = document.getElementById(`st-suggestion-${state.suggestIndex}`);
+                  // Keep focus on the input and scroll only the listbox.
+                  const bottom = option.offsetTop + option.offsetHeight;
+                  list.scrollTop = Math.min(option.offsetTop, Math.max(list.scrollTop, bottom - list.clientHeight));
                 } else if (e.key === 'Enter' && state.suggestIndex >= 0) {
                   e.preventDefault();
                   applySuggestion(state.suggestions[state.suggestIndex]);
@@ -3579,8 +3577,8 @@
                   },
                   h(
                     'span',
-                    { className: 'st-nav-item-text' },
-                    h('strong', null, item.kind === 'tag' ? '#' + item.label : item.label),
+                    { className: item.kind === 'file' ? 'st-nav-item-text st-suggest-path' : 'st-nav-item-text' },
+                    h('strong', null, item.path || (item.kind === 'tag' ? '#' + item.label : item.label)),
                     item.path && item.title ? h('span', { style: { color: 'var(--st-muted)', marginLeft: '6px' } }, `· ${item.title}`) : null
                   ),
                   h('span', { className: 'st-file-size' }, `${kindNames[item.kind] || item.kind}${item.version ? ' v' + item.version : ''}`)
@@ -5596,6 +5594,7 @@
     clearSuggestions();
     state.query = parsed.tab === 'catalog' && !state.storeFrozen && search?.hash === hash &&
       search.store === state.expectedStoreKey && typeof search.text === 'string' ? search.text : '';
+    const restoredQuery = state.query;
     if (parsed.tab !== 'catalog') {
       state.drawerOpen = false;
       state.suggestOpen = false;
@@ -5661,6 +5660,8 @@
       await loadCatalogList(false, { keepSelection: true, suggest: false });
       if (!active()) return;
     }
+    // Filename matches in the flat list come from the scoped suggestion service.
+    if (restoredQuery && state.query === restoredQuery) triggerSuggest(restoredQuery, false);
     // A prior successful lookup pins the historical URI, even if the task list changes order.
     const resolvedUri = parsed.uri || retry?.uri;
     if (catalogRoute && resolvedUri && (explicitSelection || state.cards.length)) {
@@ -5723,6 +5724,12 @@
       if (!active()) return;
     }
     render();
+    if (returnPosition && globalThis.requestAnimationFrame) {
+      // A cached comparison can render inside popstate, before the browser restores its own scroll.
+      // Keep scroll events detached from the saved visit until that traversal has finished.
+      await new Promise(resolve => requestAnimationFrame(resolve));
+      if (!active()) return;
+    }
     if (returnPosition && interaction === comparisonInteraction && location.hash === hash && !mountRoot.hidden) {
       const pane = mountRoot.querySelector('.st-diff-wrap');
       if (pane && returnPosition.scrollTop != null) pane.scrollTop = returnPosition.scrollTop;
