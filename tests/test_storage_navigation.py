@@ -376,6 +376,47 @@ class StorageNavigationTests(unittest.TestCase):
           assert.equal(document.scrollingElement.scrollTop,0, 'Another preview keeps its own reading position');
         """)
 
+    def test_scoped_refresh_after_overview_or_list_failure_reselects_the_first_match_once(self):
+        for fault in ('overview', 'list', 'empty'):
+            with self.subTest(fault=fault):
+                self.run_storage_panel_script("const fault = " + repr(fault) + ";\n" + r"""
+                  const base = fetch, lists = [], shows = [], reads = [];
+                  const scope = { project:'search',task:'audit',role:'used' };
+                  const route = '#storage?' + new URLSearchParams(scope);
+                  let unavailable = true, overviews = 0;
+                  const busy = () => ({ok:false,status:503,json:async()=>({error:'First load busy'})});
+                  globalThis.fetch = async (url, init) => {
+                    const {pathname,searchParams:q} = new URL(url,'http://localhost');
+                    if (pathname === '/api/storage/overview') {
+                      overviews++;
+                      if (fault === 'overview' && unavailable) return busy();
+                    }
+                    if (pathname === '/api/artifacts/list' && !q.has('count')) {
+                      lists.push(Object.fromEntries(Object.keys(scope).map(k=>[k,q.get(k)])));
+                      if (fault === 'list' && unavailable) return busy();
+                      return {ok:true,json:async()=>({rows:fault === 'empty' ? [] : [{artifact_id:'bench',matched_version_uri:v1}]})};
+                    }
+                    if (pathname === '/api/artifacts/show' && !q.has('section')) shows.push(q.get('uri'));
+                    if (pathname === '/api/artifacts/content') reads.push(q.get('uri'));
+                    return base(url,init);
+                  };
+                  location.hash=route;
+                  await RichiStorage.activate(route);
+                  await RichiStorage.refresh(); // Still unavailable, one attempt per action.
+                  assert.deepEqual(shows,[]);
+                  assert.equal(overviews,2);
+                  assert.equal(lists.length,fault === 'overview' ? 0 : 2);
+                  unavailable=false;
+                  await RichiStorage.refresh();
+                  assert.equal(overviews,3);
+                  assert.equal(lists.length,fault === 'overview' ? 1 : 3);
+                  for (const filters of lists) assert.deepEqual(filters,scope);
+                  assert.deepEqual(shows,fault === 'empty' ? [] : [v1]);
+                  assert.deepEqual(reads,fault === 'empty' ? [] : [v1+'/metrics.json']);
+                  assert.equal(location.hash,route);
+                  assert.doesNotMatch(mount.textContent,/First load busy/);
+                """)
+
     def test_scoped_retries_use_the_resolved_version_or_repeat_the_exact_id_lookup(self):
         self.run_storage_panel_script(r"""
           const base = fetch;

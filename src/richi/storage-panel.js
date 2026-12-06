@@ -5585,9 +5585,14 @@
     const current = () => seq === activationSeq && hash === location.hash && !mountRoot.hidden;
     await loadOverview(state.mainTab === 'admin');
     if (!current()) return;
+    const route = parseStorageHash(hash);
+    if (state.mainTab === 'catalog' && !route?.uri && !route?.id && !state.cardsLoaded && !failedOpen && state.overview) {
+      // The initial overview or list failed before an automatic selection was available.
+      return activateFromHash(hash);
+    }
     await loadCatalogList(false, { keepSelection: true });
     if (!current()) return;
-    if (state.mainTab === 'catalog' && (failedOpen?.hash === hash || (parseStorageHash(hash)?.uri && state.selectedVersionUri))) {
+    if (state.mainTab === 'catalog' && (failedOpen?.hash === hash || (route?.uri && state.selectedVersionUri))) {
       await activateFromHash(hash, failedOpen);
     } else if (state.selectedVersionUri && state.mainTab === 'catalog') {
       await openUriInternal(state.selectedVersionUri, { pushHistory: false, preferredFilePath: state.selectedFilePath, routeHash: hash });
