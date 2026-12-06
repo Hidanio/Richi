@@ -76,6 +76,9 @@ richi --compact-json scenario review-hub --project service-example --limit 30
   once at its source. Reopening a frozen failure adds a local execution and
   retains the remaining retry budget. For older forks with a pruned journal,
   steps or durations whose origin cannot be determined are omitted.
+  Richi can recover a reopened step's local rejection count from the parent's
+  unchanged failure. When only a lower bound is available, both the step and
+  the stats response include `rejections_incomplete: true`, including for `--kind all`.
   For older runs Richi uses the last finished step and recovers retries from
   the journal. If the journal was pruned it retains the older claim-based estimate.
 - `scenario review-hub` returns a read-only Review Hub snapshot (`--project ID`

@@ -85,19 +85,19 @@ def _fork_activity(conn, run, meta):
             "FROM scenario_events WHERE run_id = ? AND action IN "
             "('retried', 'step_skipped', 'claimed', 'report_rejected') GROUP BY step_key", (run["id"],),
         ):
-            activity[key] = (rejected, started)
+            activity[key] = (rejected, started, False)
     return frozen, meta.get("reopened_rejections", {}), activity, recomputed
 
 
-def _step_work(row, run, fork):
-    """Local rejections and start time, or None for a copied step instance."""
-    local = row["rejections"] or 0, row["started_at"]
+def _step_work(conn, row, run, fork):
+    """Local rejections, start time and whether rejections are a lower bound."""
+    local = row["rejections"] or 0, row["started_at"], False
     if fork is None:
         return local
     frozen, offsets, activity, recomputed = fork
     key = row["step_key"]
     if key in offsets:
-        return local[0] - offsets[key], local[1]
+        return local[0] - offsets[key], local[1], False
     if frozen is not None:
         return activity.get(key) if row["step_id"] in frozen else local
     # Pruned older fork. Timestamps on copied rows may predate the branch. A
@@ -106,10 +106,21 @@ def _step_work(row, run, fork):
     start, finish = row["started_at"], row["finished_at"]
     if row["step_id"] in recomputed or (start and start > created):
         return local
-    if key in activity:
-        return activity[key]
-    if finish and finish > created:
-        return (0, None) if start and start <= created else local
+    observed = activity.get(key)
+    if observed or (finish and finish > created):
+        if start and start <= created:
+            # A copied failure retained the parent's original start. Its
+            # counter at the fork is still known if that failure is intact.
+            source = conn.execute(
+                "SELECT rejections FROM scenario_steps WHERE run_id = ? AND step_key = ? "
+                "AND status = 'failed' AND started_at = ? AND finished_at < ?",
+                (run["parent_run_id"], key, start, created),
+            ).fetchone()
+            confirmed, local_start, _ = observed or (0, None, False)
+            if source and local[0] - source[0] >= confirmed:
+                return local[0] - source[0], local_start, False
+            return confirmed, local_start, confirmed < local[0]
+        return observed or local
     return None
 
 
@@ -212,10 +223,10 @@ def scenario_stats(conn, api, *, scenario_id=None, project_id=None, version=None
         rid = sr["run_id"]
         run_rejections[rid] = run_rejections.get(rid, 0) + int(sr["rejections"] or 0)
         steps_by_run[rid].append(sr)
-        work = _step_work(sr, runs_by_id[rid], forks.get(rid))
+        work = _step_work(conn, sr, runs_by_id[rid], forks.get(rid))
         if work is None:
             continue
-        rejections, started_at = work
+        rejections, started_at, rejections_incomplete = work
         if sr["status"] in ("pending", "ready") and started_at is None:
             continue
         local_rows.append(sr)
@@ -230,6 +241,8 @@ def scenario_stats(conn, api, *, scenario_id=None, project_id=None, version=None
         if st in ("done", "failed", "skipped", "blocked"):
             sb[st] += 1
         sb["rejections"] += rejections
+        if rejections_incomplete:
+            sb["rejections_incomplete"] = True
         dur = _duration_sec(started_at, sr["finished_at"])
         if dur is not None:
             sb["_durs"].append(dur)
@@ -345,4 +358,5 @@ def scenario_stats(conn, api, *, scenario_id=None, project_id=None, version=None
         "human_wait_p50_sec": _median(done_human_durs),
         "per_scenario": per_scenario,
         "per_step": per_step[:30],
+        **({"rejections_incomplete": True} if any(s.get("rejections_incomplete") for s in per_step) else {}),
     }

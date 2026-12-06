@@ -245,6 +245,38 @@ class ScenarioRunsTests(unittest.TestCase):
             self.assertEqual(stats["agent_active_p50_sec"], 8)
             self.assertEqual(stats["first_pass_rate"], 0)
 
+            # Older forks preserved the source start time across retries and did
+            # not store the partition or the rejection count at reopening.
+            scenario_runs.set_run_meta(self.conn, fork, {"frozen_steps": None, "reopened_rejections": None})
+            self.conn.execute(
+                "UPDATE scenario_steps SET started_at = (SELECT started_at FROM scenario_steps "
+                "WHERE run_id = ? AND step_key = 'optional') WHERE run_id = ? AND step_key = 'optional'",
+                (parent, fork),
+            )
+
+            def rejections(kind):
+                result = scenario_runs.scenario_stats(self.conn, memory, scenario_id="reopen", run_kind=kind)
+                step = next(s for s in result["per_step"] if s["step_id"] == "optional")
+                self.assertEqual(step.get("rejections_incomplete"), result.get("rejections_incomplete"))
+                other = next(s for s in result["per_step"] if s["step_id"] == "again")
+                self.assertEqual(other["rejections"], 0)
+                self.assertNotIn("rejections_incomplete", other)
+                return step["rejections"], step.get("rejections_incomplete", False)
+
+            self.assertEqual(rejections("fork"), (1, False))
+            self.assertEqual(rejections("all"), (2, False))
+            # The parent also retries after the fork. Its current counter no
+            # longer establishes the offset that was copied to the child.
+            scenario_runs.retry_step(*args, parent, "optional", **at(40))
+            scenario_runs.claim_step(*args, parent, "optional", **at(41))
+            scenario_runs.report_step(*args, parent, "optional", {"status": "done"}, **at(42))
+            scenario_runs.report_step(*args, parent, "optional", done, **at(43))
+            scenario_runs.claim_step(*args, parent, "again", **at(44))
+            scenario_runs.report_step(*args, parent, "again", done, **at(45))
+            scenarios.prune_log(self.conn, memory, run_id=parent)
+            self.assertEqual(rejections("fork"), (0, True))
+            self.assertEqual(rejections("all"), (2, True))
+
     def test_late_task_edits_preserve_duration_after_success_and_retry(self):
         for retried in (False, True):
             name = "timed-retry" if retried else "timed"
