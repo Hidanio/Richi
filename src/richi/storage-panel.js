@@ -4940,7 +4940,7 @@
                             uris.has(state.diffAfterUri) ? state.diffAfterUri : after);
                         }
                       }
-                      syncUrlHash();
+                      if (state.diffContext === diffContextKey()) syncUrlHash();
                       render();
                     },
                   },

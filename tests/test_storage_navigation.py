@@ -227,6 +227,10 @@ class StorageNavigationTests(unittest.TestCase):
             fail=false; await RichiStorage.refresh();
             assert.deepEqual(calls,[[v1,v2],[v1,v2],[v1,v2]],'Refresh retries the submitted pair after failure');
             await field('before').dispatchAsync(mode==='card'?'change':'input',{target:{value:v2}});
+            const toggle = findNode(mount, n => n.tag === 'button' && n.textContent ===
+              (mode === 'card' ? 'Ввести ссылки' : 'Выбрать версии карточки'));
+            await toggle.dispatchAsync('click');
+            assert.equal(location.hash,address,'Switching input mode cannot publish an unsubmitted pair');
             await RichiStorage.refresh();
             assert.deepEqual(calls,[[v1,v2],[v1,v2],[v1,v2]],'Refresh cannot submit a pre-existing draft');
             assert.equal(location.hash,address);
