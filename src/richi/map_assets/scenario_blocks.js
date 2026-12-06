@@ -279,7 +279,7 @@
     }
     const secrets=Object.entries(def?.inputs||{}).filter(([,s])=>s?.type==='secret').map(([k])=>k);
     const requiresTrust=Boolean(
-      commands.length||skills.length||instructions.length||prompts.length
+      steps.length||commands.length||skills.length||instructions.length||prompts.length
       ||memoryReads.length||memoryRecords.length||subScenarios.length
       ||conditions.length||secrets.length||checks.size||def?.run_title
     );
@@ -463,7 +463,16 @@
     scopeSel.add(new Option('Глобально (весь workspace)','global'));
     for(const [pid,pname] of scenarioProjectNames())scopeSel.add(new Option('Проект · '+pname,'project:'+pid));
     if(scenariosState.scope.startsWith('project:'))scopeSel.value=scenariosState.scope;
-    metaGrid.append(ruleField('ID при сохранении',idInp),ruleField('Область сохранения',scopeSel));
+    const catSel=make('select');
+    const importCats=scenarioResolveCategories(scenariosState.data?.custom_categories,[...list(scenariosState.data?.scenarios),...list(scenariosState.data?.builtin_templates)]);
+    catSel.add(new Option('— Из JSON / без категории —','__auto__'));
+    catSel.add(new Option('Без категории',''));
+    for(const c of importCats.engineering)catSel.add(new Option((c.icon?c.icon+' ':'')+c.title,c.id));
+    if(importCats.system)catSel.add(new Option('⚙ '+importCats.system.title,importCats.system.id));
+    for(const c of importCats.custom)catSel.add(new Option('🏷 '+c.title,c.id));
+    const catFieldWrap=ruleField('Категория сценария',catSel);
+    catFieldWrap.hidden=Boolean(defaultAsBlock);
+    metaGrid.append(ruleField('ID при сохранении',idInp),ruleField('Область сохранения',scopeSel),catFieldWrap);
     body.append(metaGrid);
 
     const blockTagLbl=make('label','check-label'),blockTagCb=make('input');
@@ -500,6 +509,10 @@
       if(targetId)def.id=targetId;
       if(blockTagCb.checked&&!scenarioIsBlock(def))def.tags=['block',...list(def.tags)];
       else if(!blockTagCb.checked&&!scenarioIsBlock(parsedState.definition))def.tags=list(def.tags).filter(t=>String(t).toLowerCase()!=='block');
+      if(!scenarioIsBlock(def)&&catSel.value!=='__auto__'){
+        if(catSel.value)def.category=catSel.value;
+        else delete def.category;
+      }
       return scenarioNormalizeDraft(def);
     };
     const appendSurfaceDetail=(parent,label,items)=>{
@@ -535,9 +548,10 @@
         );
         previewBox.append(head);
         const inKeys=Object.keys(def.inputs||{});
-        if(inKeys.length)previewBox.append(make('div','tools-inline-note','Входные параметры: '+inKeys.join(', ')));
-        if(surf.secrets.length)previewBox.append(make('div','tools-inline-note','Секретные входы: '+surf.secrets.join(', ')));
-        if(surf.checks.length)previewBox.append(make('div','tools-inline-note','Проверки отчётов: '+surf.checks.join(', ')));
+        if(def.category&&!scenarioIsBlock(def))previewBox.append(make('div','scn-muted-note','Категория в JSON: '+def.category));
+        if(inKeys.length)previewBox.append(make('div','scn-muted-note','Входные параметры: '+inKeys.join(', ')));
+        if(surf.secrets.length)previewBox.append(make('div','scn-muted-note','Секретные входы: '+surf.secrets.join(', ')));
+        if(surf.checks.length)previewBox.append(make('div','scn-muted-note','Проверки отчётов: '+surf.checks.join(', ')));
         if(surf.subScenarios.length){
           appendSurfaceDetail(previewBox,'Вложенные кубики / сценарии ('+surf.subScenarios.length+'):',
             surf.subScenarios.map(s=>'['+s.stepId+'] '+s.scenario+(s.scope?' (scope: '+s.scope+')':'')+'\n'+JSON.stringify(s.inputs,null,2)));
@@ -586,7 +600,8 @@
     ta.addEventListener('input',()=>{trustAckCb.checked=false;refreshPreview();});
     idInp.addEventListener('input',()=>{idManuallyEdited=true;refreshPreview();});
     scopeSel.addEventListener('change',refreshPreview);
-    blockTagCb.addEventListener('change',refreshPreview);
+    catSel.addEventListener('change',refreshPreview);
+    blockTagCb.addEventListener('change',()=>{catFieldWrap.hidden=blockTagCb.checked;refreshPreview();});
 
     const cancel=toolButton('Отмена',()=>dialog.close());
     const dlEditedBtn=toolButton('⬇ Скачать JSON',()=>{
@@ -820,20 +835,20 @@
         return;
       }
       for(const item of candidates){
-        const d=item.definition||{},isBlk=scenarioIsBlock(item),stepsCnt=list(d.steps).length;
+        const d=item.definition||{},meta=typeof scenarioDisplayMeta==='function'?scenarioDisplayMeta(item):{title:d.title||item.id,description:d.description||''},isBlk=scenarioIsBlock(item),stepsCnt=list(d.steps).length;
         const card=make('div','scn-block-pick-row');
         const main=make('div','scn-block-pick-main');
         const top=make('div','scn-node-head-left');
         top.append(
           make('span','scn-pill-badge '+(isBlk?'project':'count'),isBlk?'🧩 Кубик':'Сценарий'),
-          make('strong','',d.title||item.id),
+          make('strong','',meta.title||d.title||item.id),
           make('code','scn-card-id',item.id),
-          make('span','tools-inline-note',scenarioScopeText(item)+' · '+plural(stepsCnt,['шаг','шага','шагов']))
+          make('span','scn-muted-note',scenarioScopeText(item)+' · '+plural(stepsCnt,['шаг','шага','шагов']))
         );
         main.append(top);
-        if(d.description)main.append(make('div','tools-inline-note',cut(d.description,140)));
+        if(meta.description)main.append(make('div','scn-muted-note',cut(meta.description,140)));
         const inNames=Object.keys(d.inputs||{});
-        if(inNames.length)main.append(make('div','tools-inline-note','Входы: '+inNames.join(', ')));
+        if(inNames.length)main.append(make('div','scn-muted-note','Входы: '+inNames.join(', ')));
         const acts=make('div','rule-actions');
         acts.append(
           toolButton('Вставить блоком',()=>insertLinked(item),'small scn-btn-primary'),
@@ -1153,11 +1168,13 @@
     box.append(previewCard);
   }
   function renderBlockCard(item){
-    const def=item.definition||{},steps=list(def.steps),card=make('article','scn-card scn-block-card');
+    const def=item.definition||{},steps=list(def.steps),card=make('article','scn-card scn-block-card'+(item.builtin?' is-builtin':''));
+    const meta=typeof scenarioDisplayMeta==='function'?scenarioDisplayMeta(item):{title:def.title||item.id,description:def.description||'',stepTitle:s=>prettyStepLabel(s)};
     const openEdit=()=>item.builtin?openScenarioEditor({copyFrom:item,returnSubtab:'blocks'}):openScenarioEditor({record:item,returnSubtab:'blocks'});
     const preview=make('div','scn-card-preview');
     preview.title='Открыть кубик в визуальном конструкторе';
-    preview.append(renderScenarioMiniSvg(def));
+    preview.tabIndex=0;preview.setAttribute('role','button');
+    preview.append(renderScenarioMiniSvg(def,{stepLabel:meta.stepTitle}));
     const pBadges=make('div','scn-card-preview-badges');
     const scopeCls=item.builtin?'tpl':(item.scope==='project'?'project':'global');
     pBadges.append(
@@ -1166,24 +1183,25 @@
     );
     preview.append(pBadges);
     preview.addEventListener('click',openEdit);
+    preview.addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();openEdit();}});
     card.append(preview);
 
     const body=make('div','scn-card-body');
-    body.append(make('div','scn-card-title',def.title||item.id));
-    if(def.description)body.append(make('div','scn-card-desc',def.description));
+    body.append(make('div','scn-card-title',meta.title||def.title||item.id));
+    if(meta.description)body.append(make('div','scn-card-desc',meta.description));
     const inKeys=Object.keys(def.inputs||{});
     if(inKeys.length){
-      const inRow=make('div','rule-meta');
-      inRow.append(make('span','tools-inline-note','Входы:'));
-      for(const k of inKeys.slice(0,5))inRow.append(make('code','',k));
-      if(inKeys.length>5)inRow.append(make('span','tools-inline-note','+'+(inKeys.length-5)));
+      const inRow=make('div','scn-flow');
+      inRow.append(make('span','scn-muted-note','Входы:'));
+      for(const k of inKeys.slice(0,5))inRow.append(make('code','scn-card-id',k));
+      if(inKeys.length>5)inRow.append(make('span','scn-muted-note','+'+(inKeys.length-5)));
       body.append(inRow);
     }
     const stepBox=make('div','scn-card-steps');
     steps.slice(0,5).forEach((step,idx)=>{
       const role=scenarioStepRole(step.type),row=make('div','scn-card-step');
       row.append(make('span','scn-card-step-num role-'+role,String(idx+1)));
-      row.append(make('span','scn-card-step-name',prettyStepLabel(step).replace(/^\d+\.\s*/,'')));
+      row.append(make('span','scn-card-step-name',meta.stepTitle(step).replace(/^\d+\.\s*/,'')));
       const tag=SCN_STEP_META[step.type]?.label||step.type;
       row.append(make('span','scn-card-step-tag',tag));
       stepBox.append(row);
@@ -1195,20 +1213,27 @@
     const footer=make('div','scn-card-footer');
     footer.append(toolButton(item.builtin?'Настроить копию':'Конструктор',openEdit,'small scn-btn-primary'));
     footer.append(toolButton('⬇ Экспорт JSON',()=>openBlockExportDialog(item),'small'));
-    const extra=make('div','scn-card-footer-extra');
-    if(!item.builtin){
-      extra.append(toolButton('Копия',()=>openScenarioEditor({copyFrom:item,returnSubtab:'blocks'}),'small'));
-      extra.append(toolButton('Удалить',()=>openScenarioRemoval(item),'small danger'));
-    }else if(item.shadowed){
-      extra.append(make('span','scn-card-id','переопределён'));
+    if(item.builtin&&item.shadowed){
+      footer.append(make('span','scn-card-id','есть копия'));
     }
-    footer.append(extra);
+    const more=make('details','scn-card-more');
+    const moreSum=make('summary','scn-card-more-btn','⋯');moreSum.title='Дополнительные действия';moreSum.setAttribute('aria-label','Дополнительные действия');
+    const moreMenu=make('div','scn-card-more-menu');
+    if(!item.builtin){
+      moreMenu.append(toolButton('Дублировать кубик',()=>{more.open=false;openScenarioEditor({copyFrom:item,returnSubtab:'blocks'});},'small'));
+      moreMenu.append(toolButton('Удалить…',()=>{more.open=false;openScenarioRemoval(item);},'small danger'));
+    }else{
+      moreMenu.append(toolButton('Клонировать в мои кубики',()=>{more.open=false;openScenarioEditor({copyFrom:item,returnSubtab:'blocks'});},'small'));
+    }
+    more.append(moreSum,moreMenu);
+    if(typeof bindScenarioMoreMenu==='function')bindScenarioMoreMenu(more,moreSum,moreMenu);
+    footer.append(more);
     card.append(footer);
     return card;
   }
   function renderScenarioBlocksCatalog(root){
-    const storedBlocks=list(scenariosState.data?.scenarios).filter(it=>scenarioIsBlock(it)&&scenarioMatchesFilter(it));
-    const builtinBlocks=list(scenariosState.data?.builtin_templates).filter(it=>scenarioIsBlock(it)&&scenarioMatchesFilter(it));
+    const storedBlocks=list(scenariosState.data?.scenarios).filter(it=>scenarioIsBlock(it)&&scenarioMatchesFilter(it,{ignoreCategory:true}));
+    const builtinBlocks=list(scenariosState.data?.builtin_templates).filter(it=>scenarioIsBlock(it)&&scenarioMatchesFilter(it,{ignoreCategory:true}));
 
     const bar=make('div','scn-catalog-bar');
     bar.append(make('p','','Кубики — переиспользуемые заготовки из одного или нескольких шагов (тег block). Вставляйте их в любой сценарий единым узлом, разворачивайте в шаги на холсте, выгружайте в переносимый JSON и импортируйте готовые блоки из файлов или каталогов.'));

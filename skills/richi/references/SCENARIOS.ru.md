@@ -32,6 +32,7 @@ richi --compact-json scenario category list
 richi --compact-json scenario category add ml-ops --title 'ML Ops' --description 'Пайплайны обучения и оценки моделей'
 richi --compact-json scenario category update ml-ops --title 'ML Platform'
 richi --compact-json scenario category remove ml-ops
+richi --compact-json scenario category remove ml-ops --clear-scenarios
 richi --compact-json scenario show review --agent codex
 richi --compact-json scenario plan review --input branch=feature_x --agent codex
 richi --compact-json --project-path /path/to/service-example scenario plan pre-commit-review --definition-scope builtin
@@ -45,7 +46,7 @@ richi --compact-json scenario apply --json change.json
 зарезервированных слота `artifact.*` со `status: "planned"`), схемы проверок
 отчётов, `builtin_categories` (`onboarding`, `development`, `review`,
 `research`, `system`), `artifact_uri_contract` и предметные разделы. Встроенные
-шаблоны охватывают онбординг (`project-onboarding`), разработку и релизы
+шаблоны охватывают онбординг (`onboarding`, `project-onboarding`), разработку и релизы
 (`feature-development`, `spec-feature`, `pr-ready`, `release-notes`), ревью
 (`architecture-review`, `deep-review`, `review`, `pre-commit-review`,
 `bug-hunt`), исследования (`engineering-research`, `incident-triage`,
@@ -55,7 +56,7 @@ richi --compact-json scenario apply --json change.json
 можно указать необязательное поле `category` (строчный slug `1-48` символов
 латиницы, цифр, `_` или `-`), а группа команд `scenario category` управляет
 пользовательскими категориями workspace в `metadata` без перезаписи сценариев и
-смены их SHA-256 хешей. `scenario show` ищет в
+смены их SHA-256 хешей (если явно не передан флаг `scenario category remove <id> --clear-scenarios`). `scenario show` ищет в
 проекте, затем в workspace, затем среди встроенных шаблонов, возвращая
 `resolved_skills`, `missing_skills`, `referenced_scenarios` и
 `missing_scenarios`. `scenario plan` проверяет входы, развёртку вложенных блоков

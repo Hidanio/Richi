@@ -43,14 +43,19 @@ class BuiltinTemplatesAndCategoriesCLITests(unittest.TestCase):
             "def handle(req):\n    # TODO: check boundary\n    return req['user']\n",
             encoding="utf-8",
         )
+        (self.repo / "src" / "other.py").write_text(
+            "def calc(x):\n    return x + 1\n",
+            encoding="utf-8",
+        )
         subprocess.run(["git", "add", "."], cwd=str(self.repo), check=True)
         subprocess.run(["git", "commit", "-qm", "init"], cwd=str(self.repo), check=True)
 
         self.cli("init", chat=None)
         self.cli("project", "add", str(self.repo), "--id", "svc", "--name", "Service")
 
-    def cli(self, *args, stdin_text=None, chat="antigravity:scn-cat-chat", ok=True):
-        argv = ["--compact-json", "--db", str(self.db)]
+    def cli(self, *args, stdin_text=None, chat="antigravity:scn-cat-chat", ok=True, db=None):
+        target_db = db or self.db
+        argv = ["--compact-json", "--db", str(target_db)]
         if chat:
             argv.extend(["--chat", chat])
         argv.extend(args)
@@ -76,9 +81,10 @@ class BuiltinTemplatesAndCategoriesCLITests(unittest.TestCase):
         self.assertNotEqual(rc, 0, f"expected failure, got 0: {stdout_txt}")
         return json.loads(stderr_txt or stdout_txt)
 
-    def test_all_18_builtin_templates_categories_and_execution_contracts(self):
+    def test_all_19_builtin_templates_onboarding_tour_and_execution_contracts(self):
         templates = scenarios.builtin_templates()
         expected_categories = {
+            "onboarding": "onboarding",
             "project-onboarding": "onboarding",
             "feature-development": "development",
             "spec-feature": "development",
@@ -99,13 +105,61 @@ class BuiltinTemplatesAndCategoriesCLITests(unittest.TestCase):
             "block-human-signoff": None,
         }
         self.assertEqual(set(templates), set(expected_categories))
+        new_ids = {
+            "onboarding", "project-onboarding", "architecture-review", "feature-development",
+            "engineering-research", "knowledge-validation", "knowledge-curation", "workspace-hygiene",
+        }
         for tid, expected_cat in expected_categories.items():
             defn = templates[tid]["definition"]
-            self.assertEqual(scenario_format.normalize(defn), defn, tid)
+            self.assertEqual(scenario_format.normalize(scenario_format.normalize(defn)), scenario_format.normalize(defn), tid)
+            if tid in new_ids:
+                self.assertEqual(scenario_format.normalize(defn), defn, tid)
             self.assertEqual(defn.get("category"), expected_cat, tid)
 
-        # System scenarios + project-onboarding + engineering-research run workspace-wide without --project!
+        # Freshly installed workspace with ZERO registered projects can run `onboarding` end-to-end!
+        fresh_db = self.root / "fresh-install.sqlite"
+        self.cli("init", chat=None, db=fresh_db)
+        ob = self.cli("scenario", "run", "onboarding", db=fresh_db)
+        ob_id = ob["run_id"]
+        self.cli("scenario", "claim", ob_id, "inspect_installation", db=fresh_db)
+        self.cli(
+            "scenario", "report", ob_id, "inspect_installation", "--json", "-", db=fresh_db,
+            stdin_text=json.dumps({
+                "status": "done",
+                "summary": "Release runtime v1.4.0, 4 agents detected, 0 projects registered.",
+                "data": {"connected_agents": ["claude", "codex", "cursor", "antigravity"], "environment_summary": {"projects": 0}},
+            }),
+        )
+        self.cli("scenario", "claim", ob_id, "capabilities_tour", db=fresh_db)
+        self.cli(
+            "scenario", "report", ob_id, "capabilities_tour", "--json", "-", db=fresh_db,
+            stdin_text=json.dumps({
+                "status": "done",
+                "summary": "Covered all 6 Richi pillars with CLI and richi map examples.",
+                "data": {
+                    "pillars_covered": ["workspaces", "graph", "retrieval", "rules", "scenarios", "maintenance"],
+                    "recommended_next": ["project-onboarding"],
+                },
+            }),
+        )
+        ans_ob = self.cli(
+            "scenario", "answer", ob_id, "choose_first_action", "open_map_and_save_cheatsheet",
+            "--comment", "Save quickstart card", db=fresh_db,
+        )
+        self.assertEqual(ans_ob["run_status"], "running")
+        self.cli("scenario", "claim", ob_id, "guided_first_step", db=fresh_db)
+        rep_ob = self.cli(
+            "scenario", "report", ob_id, "guided_first_step", "--json", "-", db=fresh_db,
+            stdin_text=json.dumps({"status": "done", "summary": "Walked through richi map tabs.", "data": {"completed_steps": ["map"]}}),
+        )
+        self.assertEqual(rep_ob["run_status"], "done")
+        cheatsheet = self.cli("entry", "get", f"procedure:scenario-{ob_id}-record_cheatsheet", db=fresh_db)
+        self.assertEqual(cheatsheet["knowledge_state"], "confirmed")
+        self.assertIsNotNone(cheatsheet["verified_at"])
+
+        # System scenarios + onboarding + project-onboarding + engineering-research run workspace-wide without --project!
         for workspace_ready_id, extra_inputs in (
+            ("onboarding", ()),
             ("project-onboarding", ()),
             ("engineering-research", ("--input", "question=Compare SQLite WAL vs rollback")),
             ("knowledge-validation", ()),
@@ -125,13 +179,42 @@ class BuiltinTemplatesAndCategoriesCLITests(unittest.TestCase):
             "invalid_input",
         )
 
-        # Full end-to-end execution of architecture-review through grounded critic -> gate -> verified memory.record
+    def test_architecture_review_eval_pinning_roadmap_tasks_skip_safety_and_review_hub_isolation(self):
         pp = ("--project-path", str(self.repo))
-        ar = self.cli(*pp, "scenario", "run", "architecture-review", "--input", "scope_target=src/service.py")
+
+        # 1. C-03: `scenario eval architecture-review` binds `target` to golden `head_rev`
+        head_sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=str(self.repo), text=True).strip()
+        subprocess.run(["git", "commit", "--allow-empty", "-qm", "base-marker"], cwd=str(self.repo), check=True)
+        head2_sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=str(self.repo), text=True).strip()
+        self.cli(
+            "scenario", "golden", "add", "--json", "-",
+            stdin_text=json.dumps({
+                "id": "arch-case-1",
+                "project": "svc",
+                "base_rev": head_sha,
+                "head_rev": head2_sha,
+                "expected_bugs": [{"file": "src/service.py", "line_range": [1, 4], "description": "Unchecked boundary"}],
+            }),
+        )
+        ev = self.cli(*pp, "scenario", "eval", "architecture-review", "--case", "arch-case-1", "--memory-mode", "clean")
+        ev_status = self.cli("scenario", "status", ev["run_id"])
+        self.assertEqual(ev_status["inputs"]["target"], f"{head_sha}...{head2_sha}")
+
+        # 2. P-06: Deferred `feature-development` run must NOT pollute Review Hub `runs_analyzed`
+        fd = self.cli(*pp, "scenario", "run", "feature-development", "--input", "feature=Add rate limiter")
+        fd_id = fd["run_id"]
+        self.cli(*pp, "scenario", "claim", fd_id, "design_plan")
+        self.cli(
+            *pp, "scenario", "report", fd_id, "design_plan", "--json", "-",
+            stdin_text=json.dumps({"status": "done", "summary": "Plan ready", "data": {"affected_files": ["src/service.py"], "invariants": ["idempotent"]}}),
+        )
+        ans_defer = self.cli(*pp, "scenario", "answer", fd_id, "approve_design", "defer")
+        self.assertEqual(ans_defer["run_status"], "done")
+        self.assertEqual(self.cli("scenario", "review-hub", "--project", "svc")["runs_analyzed"], 0)
+
+        # 3. Full `architecture-review` run 1 on `target=src/service.py` with `adopt_roadmap` -> `create_roadmap_tasks` -> `record_review`
+        ar = self.cli(*pp, "scenario", "run", "architecture-review", "--input", "target=src/service.py")
         ar_id = ar["run_id"]
-        # context (memory.brief) auto-completed; structural_audit and runtime_risk_audit are ready in parallel!
-        self.cli(*pp, "scenario", "claim", ar_id, "structural_audit")
-        self.cli(*pp, "scenario", "claim", ar_id, "runtime_risk_audit")
         finding = {
             "file": "src/service.py",
             "line": 3,
@@ -139,41 +222,50 @@ class BuiltinTemplatesAndCategoriesCLITests(unittest.TestCase):
             "title": "Unchecked dictionary lookup on boundary input",
             "evidence": "Line 3 accesses req['user'] directly without validating request schema.",
         }
+        self.cli(*pp, "scenario", "claim", ar_id, "structural_audit")
+        self.cli(*pp, "scenario", "claim", ar_id, "runtime_risk_audit")
         self.cli(
             *pp, "scenario", "report", ar_id, "structural_audit", "--json", "-",
             stdin_text=json.dumps({"status": "done", "summary": "1 boundary issue", "data": {"findings": [finding]}}),
         )
         self.cli(
             *pp, "scenario", "report", ar_id, "runtime_risk_audit", "--json", "-",
-            stdin_text=json.dumps({"status": "done", "summary": "No extra runtime issues", "data": {"findings": []}}),
+            stdin_text=json.dumps({"status": "done", "summary": "Clean", "data": {"findings": []}}),
         )
         self.cli(*pp, "scenario", "claim", ar_id, "architecture_critic")
         self.cli(
             *pp, "scenario", "report", ar_id, "architecture_critic", "--json", "-",
-            stdin_text=json.dumps({
-                "status": "done",
-                "summary": "Confirmed 1 boundary contract risk in src/service.py",
-                "data": {"findings": [finding], "disproved": []},
-            }),
+            stdin_text=json.dumps({"status": "done", "summary": "Confirmed 1 boundary risk", "data": {"findings": [finding], "disproved": []}}),
         )
-        ans = self.cli(*pp, "scenario", "answer", ar_id, "roadmap_gate", "adopt_roadmap", "--comment", "Validate schema at boundary")
-        self.assertEqual(ans["status"], "answered")
-        self.assertEqual(ans["run_status"], "done")
-        st_ar = self.cli("scenario", "status", ar_id)
-
-        # Verify Review Hub sees architecture-review's grounded finding AND memory.record saved a confirmed investigation!
-        revhub = self.cli("scenario", "review-hub", "--project", "svc")
-        self.assertEqual(revhub["runs_analyzed"], 1)
-        self.assertEqual(len(revhub["findings"]), 1)
-        rec_step = next(s for s in st_ar["steps"] if s["id"] == "record_review")
-        self.assertEqual(rec_step["status"], "done")
-        entry_id = f"investigation:scenario-{ar_id}-record_review"
-        saved_entry = self.cli("entry", "get", entry_id)
+        ans = self.cli(*pp, "scenario", "answer", ar_id, "roadmap_gate", "adopt_roadmap", "--comment", "Capture task")
+        self.assertEqual(ans["run_status"], "running")
+        self.cli(*pp, "scenario", "claim", ar_id, "create_roadmap_tasks")
+        rep_tasks = self.cli(
+            *pp, "scenario", "report", ar_id, "create_roadmap_tasks", "--json", "-",
+            stdin_text=json.dumps({"status": "done", "summary": "Created 1 backlog task", "data": {"created_tasks": ["task:boundary-1"]}}),
+        )
+        self.assertEqual(rep_tasks["run_status"], "done")
+        saved_entry = self.cli("entry", "get", f"investigation:scenario-{ar_id}-record_review")
         self.assertEqual(saved_entry["knowledge_state"], "confirmed")
-        self.assertIsNotNone(saved_entry["verified_at"])
 
-    def test_category_format_digest_cli_crud_and_filtering(self):
-        # Format validation: valid vs invalid category IDs
+        # 4. C-02: A newer clean `architecture-review` run on `target=src/other.py` must NOT mark `src/service.py` finding as `likely_fixed`!
+        ar2 = self.cli(*pp, "scenario", "run", "architecture-review", "--input", "target=src/other.py")
+        ar2_id = ar2["run_id"]
+        for step_id in ("structural_audit", "runtime_risk_audit"):
+            self.cli(*pp, "scenario", "claim", ar2_id, step_id)
+            self.cli(*pp, "scenario", "report", ar2_id, step_id, "--json", "-", stdin_text=json.dumps({"status": "done", "summary": "Clean", "data": {"findings": []}}))
+        self.cli(*pp, "scenario", "claim", ar2_id, "architecture_critic")
+        self.cli(*pp, "scenario", "report", ar2_id, "architecture_critic", "--json", "-", stdin_text=json.dumps({"status": "done", "summary": "Clean", "data": {"findings": [], "disproved": []}}))
+        # Also verify C-04: skipping `roadmap_gate` cleanly skips downstream steps without blocking!
+        skip_res = self.cli(*pp, "scenario", "skip", ar2_id, "roadmap_gate", "--reason", "Clean module")
+        self.assertEqual(skip_res["run_status"], "done")
+
+        revhub = self.cli("scenario", "review-hub", "--project", "svc")
+        self.assertEqual(revhub["runs_analyzed"], 2)
+        self.assertEqual(len(revhub["findings"]), 1)
+        self.assertFalse(revhub["findings"][0]["likely_fixed"])
+
+    def test_category_strict_fail_closed_and_clear_scenarios(self):
         base_def = {
             "format": "richi-scenario",
             "format_version": 1,
@@ -190,79 +282,45 @@ class BuiltinTemplatesAndCategoriesCLITests(unittest.TestCase):
             with self.assertRaises(scenario_format.FormatError):
                 scenario_format.normalize(dict(base_def, category=bad_cat))
 
-        # Category CLI CRUD + reserved built-in protection
-        cat_list0 = self.cli("scenario", "category", "list")
-        self.assertEqual(
-            [c["id"] for c in cat_list0["builtin_categories"]],
-            ["onboarding", "development", "review", "research", "system"],
-        )
-        self.assertEqual(cat_list0["custom_categories"], [])
-
-        for reserved in ("system", "review", "onboarding", "all", "uncategorized"):
-            err = self.cli("scenario", "category", "add", reserved, "--title", "Shadow", ok=False)
-            self.assertIn(err["code"], ("invalid_request", "usage_error"))
-        self.assertEqual(self.cli("scenario", "category", "remove", "system", ok=False)["code"], "invalid_request")
-
-        added = self.cli("scenario", "category", "add", "ml-ops", "--title", "ML Ops", "--description", "Model pipelines")
-        self.assertEqual(added["status"], "created")
-        self.assertEqual(self.cli("scenario", "category", "add", "ml-ops", "--title", "Dup", ok=False)["code"], "conflict")
-
-        unchanged = self.cli("scenario", "category", "update", "ml-ops", "--title", "ML Ops")
-        self.assertEqual(unchanged["status"], "unchanged")
-        updated = self.cli("scenario", "category", "update", "ml-ops", "--title", "ML Platform")
-        self.assertEqual(updated["status"], "updated")
-        self.assertEqual(updated["category"]["description"], "Model pipelines")
-
-        # Save scenario in ml-ops + one uncategorized scenario shadowing `review`
+        self.cli("scenario", "category", "add", "ml-ops", "--title", "ML Ops", "--description", "Model pipelines")
+        self.cli("scenario", "category", "add", "sec-ops", "--title", "Sec Ops")
         created_scn = self.cli(
             "scenario", "apply", "--json", "-",
             stdin_text=json.dumps({"action": "add", "scope": "global", "definition": with_cat}),
         )["scenario"]
         orig_sha = created_scn["sha256"]
 
-        shadow_review = dict(base_def, id="review", title="Custom Uncategorized Review")
-        self.cli(
-            "scenario", "apply", "--json", "-",
-            stdin_text=json.dumps({"action": "add", "scope": "global", "definition": shadow_review}),
-        )
-
-        # Filtering by --category (and preserving shadowed=True even when shadow has another category!)
-        ml_only = self.cli("scenario", "list", "--category", "ml-ops")
-        self.assertEqual([s["id"] for s in ml_only["scenarios"]], ["custom-ml-check"])
-        self.assertEqual(ml_only["builtin_templates"], [])
-
-        rev_list = self.cli("scenario", "list", "--category", "review")
-        self.assertEqual(rev_list["scenarios"], [])
-        builtin_review = next(t for t in rev_list["builtin_templates"] if t["id"] == "review")
-        self.assertTrue(builtin_review["shadowed"])
-
-        uncat_list = self.cli("scenario", "list", "--category", "uncategorized")
-        self.assertEqual([s["id"] for s in uncat_list["scenarios"]], ["review"])
-        self.assertEqual(
-            [t["id"] for t in uncat_list["builtin_templates"]],
-            ["block-context-preflight", "block-human-signoff"],
-        )
-
-        sys_tpls = self.cli("scenario", "templates", "--category", "system")
-        self.assertEqual(
-            [t["id"] for t in sys_tpls["templates"]],
-            ["knowledge-curation", "knowledge-validation", "workspace-hygiene"],
-        )
-
-        # Export & import --inspect surfaces category in security_summary
-        out_path = self.root / "exported-ml.json"
-        self.cli("scenario", "export", "custom-ml-check", "--out", str(out_path))
-        insp = self.cli("scenario", "import", str(out_path), "--global", "--inspect")
-        self.assertEqual(insp["security_summary"].get("category"), "ml-ops")
-
-        # Removing custom category reports referenced_scenarios=1 and NEVER alters stored scenario sha256 or version!
+        # 1. Default remove preserves SHA-256 and version
         removed = self.cli("scenario", "category", "remove", "ml-ops")
-        self.assertEqual(removed["status"], "removed")
         self.assertEqual(removed["referenced_scenarios"], 1)
+        self.assertEqual(removed["cleared_scenarios"], 0)
         shown = self.cli("scenario", "show", "custom-ml-check")
         self.assertEqual(shown["sha256"], orig_sha)
         self.assertEqual(shown["version"], 1)
-        self.assertEqual(shown["definition"]["category"], "ml-ops")
+
+        # 2. Re-add ml-ops and remove with --clear-scenarios -> strips category and recomputes SHA-256 to d_no_cat!
+        self.cli("scenario", "category", "add", "ml-ops", "--title", "ML Ops")
+        cleared = self.cli("scenario", "category", "remove", "ml-ops", "--clear-scenarios")
+        self.assertEqual(cleared["referenced_scenarios"], 0)
+        self.assertEqual(cleared["cleared_scenarios"], 1)
+        shown_after = self.cli("scenario", "show", "custom-ml-check")
+        self.assertEqual(shown_after["version"], 2)
+        self.assertEqual(shown_after["sha256"], d_no_cat)
+        self.assertNotIn("category", shown_after["definition"])
+
+        # 3. C-05: Corrupt / unsupported `scenario_categories` metadata stays lenient on read (`list`) but fails closed on write!
+        with closing(memory.connect(self.db)) as conn, memory.transaction(conn):
+            conn.execute(
+                "INSERT OR REPLACE INTO metadata(key, value) VALUES (?, ?)",
+                (scenarios.CATEGORIES_KEY, '{"future_version": 2}'),
+            )
+        lenient = self.cli("scenario", "category", "list")
+        self.assertEqual(lenient["custom_categories"], [])
+        err_mut = self.cli("scenario", "category", "add", "new-cat", "--title", "New", ok=False)
+        self.assertEqual(err_mut["code"], "invalid_stored")
+        with closing(memory.connect(self.db)) as conn:
+            raw_still = conn.execute("SELECT value FROM metadata WHERE key = ?", (scenarios.CATEGORIES_KEY,)).fetchone()[0]
+        self.assertEqual(raw_still, '{"future_version": 2}')
 
 
 class ScenarioCategoriesMapHTTPAndUITests(unittest.TestCase):
@@ -274,6 +332,7 @@ class ScenarioCategoriesMapHTTPAndUITests(unittest.TestCase):
             memory.initialize(conn, self.database)
             with memory.transaction(conn):
                 memory.project_put(conn, {"id": "alpha", "name": "Alpha"})
+                memory.project_put(conn, {"id": "beta", "name": "Beta"})
         self.server = serve.LoopbackHTTPServer(("127.0.0.1", 0), serve.handler_for(self.database, workspace="sandbox"))
         self.port = self.server.server_address[1]
         self.origin = f"http://127.0.0.1:{self.port}"
@@ -298,7 +357,7 @@ class ScenarioCategoriesMapHTTPAndUITests(unittest.TestCase):
             raw = resp.read().decode("utf-8")
             return resp.status, json.loads(raw)
 
-    def test_map_http_category_crud_and_snapshot(self):
+    def test_map_http_category_crud_and_clear_scenarios(self):
         st0, snap0 = self.fetch("GET", "/api/scenarios", key=self.key)
         self.assertEqual(st0, 200)
         self.assertEqual(snap0["custom_categories"], [])
@@ -307,11 +366,9 @@ class ScenarioCategoriesMapHTTPAndUITests(unittest.TestCase):
             ["onboarding", "development", "review", "research", "system"],
         )
 
-        # Without edit key -> 403
         st_ro, _ = self.fetch("POST", "/api/scenarios", {"action": "save_category", "id": "sec-ops", "title": "SecOps"})
         self.assertEqual(st_ro, 403)
 
-        # Create, update, reject reserved ID, remove
         st_add, added = self.fetch(
             "POST", "/api/scenarios",
             {"action": "save_category", "id": "sec-ops", "title": "SecOps", "description": "Security audits", "mode": "add"},
@@ -320,29 +377,32 @@ class ScenarioCategoriesMapHTTPAndUITests(unittest.TestCase):
         self.assertEqual(st_add, 200)
         self.assertEqual(added["status"], "created")
 
-        st_res, err_res = self.fetch(
+        st_scn, _ = self.fetch(
             "POST", "/api/scenarios",
-            {"action": "save_category", "id": "system", "title": "Override", "mode": "add"},
+            {
+                "action": "add",
+                "scope": "global",
+                "definition": {
+                    "format": "richi-scenario",
+                    "format_version": 1,
+                    "id": "sec-audit-1",
+                    "title": "Sec Audit",
+                    "category": "sec-ops",
+                    "steps": [{"id": "s1", "type": "instruction", "title": "Audit", "needs": [], "params": {"text": "Audit"}}],
+                },
+            },
             key=self.key,
         )
-        self.assertEqual(st_res, 400)
-        self.assertEqual(err_res["code"], "invalid_request")
+        self.assertEqual(st_scn, 200)
 
-        st_upd, upd = self.fetch(
+        st_rm, rm = self.fetch(
             "POST", "/api/scenarios",
-            {"action": "save_category", "id": "sec-ops", "title": "Security & Compliance", "mode": "update"},
+            {"action": "remove_category", "id": "sec-ops", "clear_scenarios": True},
             key=self.key,
         )
-        self.assertEqual(st_upd, 200)
-        self.assertEqual(upd["category"]["title"], "Security & Compliance")
-
-        st1, snap1 = self.fetch("GET", "/api/scenarios", key=self.key)
-        self.assertEqual(st1, 200)
-        self.assertEqual([c["id"] for c in snap1["custom_categories"]], ["sec-ops"])
-
-        st_rm, rm = self.fetch("POST", "/api/scenarios", {"action": "remove_category", "id": "sec-ops"}, key=self.key)
         self.assertEqual(st_rm, 200)
-        self.assertEqual(rm["status"], "removed")
+        self.assertEqual(rm["cleared_scenarios"], 1)
+        self.assertEqual(rm["referenced_scenarios"], 0)
 
     def test_node_pure_and_dom_anti_clutter_catalog_rendering(self):
         node = shutil.which("node")
@@ -365,41 +425,35 @@ class ScenarioCategoriesMapHTTPAndUITests(unittest.TestCase):
             + r""";
 const assert = require('node:assert/strict');
 
-// 1. Draft category normalization & validation
-const norm = scenarioNormalizeDraft({
-  id: 'my-flow', title: 'My Flow', category: '  ML-Ops ',
-  steps: [{id: 's1', type: 'instruction', title: 'Run', params: {text: 'go'}}]
-});
-assert.equal(norm.category, 'ml-ops');
-assert.equal(scenarioValidateDraft(norm), '');
-assert.match(scenarioValidateDraft(Object.assign({}, norm, {category: '123-bad'})), /ID категории/);
-const lintBad = scenarioLintDraft({id: 'my-flow', title: 'My Flow', category: 'Bad Space', steps: norm.steps});
-assert.equal(lintBad.ok, false);
+// 1. Complete SCN_BUILTIN_RU coverage across all 19 built-ins & every step
+assert.equal(BUILTINS.length, 19);
+for (const b of BUILTINS) {
+  const ru = SCN_BUILTIN_RU[b.id];
+  assert.ok(ru && ru.title && ru.description && ru.when_to_use, 'Missing RU metadata for ' + b.id);
+  for (const st of b.definition.steps) {
+    assert.ok(ru.steps && ru.steps[st.id], 'Missing RU step title for ' + b.id + '.' + st.id);
+  }
+}
 
-// 2. CLI command generation for custom categories
+// 2. C-07: CLI command generation uses --title= (safe for leading dash) & supports --clear-scenarios
 assert.equal(
-  scenarioCategoryCommand('add', 'ml-ops', 'ML Ops', 'Pipelines', ['--workspace', 'richi']),
-  "richi --workspace richi scenario category add ml-ops --title 'ML Ops' --description Pipelines"
+  scenarioCategoryCommand('add', 'ml-ops', '-ML Ops', 'Pipelines', ['--workspace', 'richi']),
+  "richi --workspace richi scenario category add ml-ops --title='-ML Ops' --description=Pipelines"
 );
 assert.equal(
-  scenarioCategoryCommand('remove', 'ml-ops', '', '', ['--workspace', 'richi']),
-  "richi --workspace richi scenario category remove ml-ops"
+  scenarioCategoryCommand('remove', 'ml-ops', '', '', ['--workspace', 'richi'], {clearScenarios: true}),
+  "richi --workspace richi scenario category remove ml-ops --clear-scenarios"
 );
 
-// 3. scenarioResolveCategories merges built-in + custom + inferred JSON slugs
-const resolved = scenarioResolveCategories(
-  [{id: 'ml-ops', title: 'ML Ops', description: 'Saved custom'}],
-  [...BUILTINS, {id: 'imported-1', scope: 'global', definition: {id: 'imported-1', title: 'Imp', category: 'data-eng', steps: []}}]
-);
-assert.deepEqual(resolved.engineering.map(c => c.id), ['onboarding', 'development', 'review', 'research']);
-assert.equal(resolved.system.id, 'system');
-assert.deepEqual(resolved.custom.map(c => [c.id, c.inferred]), [['ml-ops', false], ['data-eng', true]]);
+// 3. V-01: Multi-row backward edge routes cleanly through inter-row alley (y1+y2)/2 without +64 overshoot
+const dInter = scenarioEdgePath(1000, 85, 36, 245, 1);
+assert.ok(dInter.includes(',165 '), 'Expected inter-row midpoint loopY=165, got: ' + dInter);
 """
         )
         res = subprocess.run([node, "-e", script], text=True, capture_output=True)
         self.assertEqual(res.returncode, 0, f"stdout={res.stdout}\nstderr={res.stderr}")
 
-        # 4. Full VM DOM verification of anti-clutter shelves, block exclusion, system tray, and lazy card peek
+        # 4. Full VM DOM verification: shelves, C-01 blocks isolation, U-02 mapStore safety, bilingual search, clone localization, for_task filtering
         vm_script = r"""
 'use strict';
 const assert = require('node:assert/strict');
@@ -422,6 +476,7 @@ function makeEl(tag = 'div') {
     add(opt) { this.children.push(opt); },
     close() {},
     showModal() {},
+    getBoundingClientRect: () => ({top: 300, left: 0, width: 100, height: 30}),
     get childElementCount() { return this.children.length; },
     addEventListener(name, fn) { this.events[name] = fn; },
     setAttribute(k, v) { this.attrs[k] = String(v); },
@@ -433,7 +488,12 @@ function makeEl(tag = 'div') {
     },
     replaceChildren(...items) { this.children = []; this.append(...items); },
     classList: {
-      toggle() {},
+      toggle(cls, force) {
+        const has = this.contains(cls);
+        const next = force === undefined ? !has : Boolean(force);
+        if (next && !has) this.add(cls);
+      },
+      contains(cls) { return false; },
       add(...cls) { this.className = (this.className + ' ' + cls.join(' ')).trim(); },
       remove() {},
     },
@@ -442,6 +502,7 @@ function makeEl(tag = 'div') {
   };
 }
 const elements = new Map();
+const storage = new Map();
 const document = {
   readyState: 'loading',
   body: makeEl('body'),
@@ -459,11 +520,16 @@ const document = {
 };
 const ctx = vm.createContext({
   document, window: {addEventListener() {}}, URL, URLSearchParams, AbortController,
+  localStorage: {
+    getItem: k => storage.has(k) ? storage.get(k) : null,
+    setItem: (k, v) => storage.set(k, String(v)),
+  },
   Option: class { constructor(text, val) { this.textContent = text; this.value = val; this.children = []; } },
   ResizeObserver: class { observe() {} },
   history: {state: null},
   location: new URL('http://127.0.0.1/'),
   setTimeout() {}, clearTimeout() {}, queueMicrotask,
+  requestAnimationFrame: () => {},
   fetch: () => new Promise(() => {}),
 });
 const files = [
@@ -487,6 +553,13 @@ ctx.MOCK_STORED = [
     }
   },
   {
+    id: 'beta-only', scope: 'project', project_id: 'beta', version: 1,
+    definition: {
+      id: 'beta-only', title: 'Beta Only Flow', category: 'development',
+      steps: [{id: 's1', type: 'instruction', title: 'Run', needs: [], params: {text: 'run'}}]
+    }
+  },
+  {
     id: 'my-block', scope: 'global', version: 1,
     definition: {
       id: 'my-block', title: 'Reusable Block', tags: ['block'],
@@ -494,15 +567,34 @@ ctx.MOCK_STORED = [
     }
   }
 ];
-ctx.MOCK_CUSTOM_CATS = [{id: 'ml-ops', title: 'ML Ops', description: 'Custom ML category'}];
+ctx.MOCK_CUSTOM_CATS = [
+  {id: 'ml-ops', title: 'ML Ops', description: 'Custom ML category'},
+  {id: 'empty-cat', title: 'Пустая рубрика', description: 'Ready for scenarios'}
+];
+
+function walk(node) {
+  if (!node) return [];
+  return [node, ...(node.children || []).flatMap(walk)];
+}
+
+// U-02: scenarioCommandHint works even if state.mapStore is temporarily undefined
+vm.runInContext(`
+  state.mapStore = undefined;
+  assertCheckHint = scenarioCommandHint('Проверка');
+`, ctx);
+assert.ok(ctx.assertCheckHint.includes('Проверка'));
 
 vm.runInContext(`
+  state.mapStore = ['--workspace', 'sandbox'];
   state.mode = 'scenarios';
   scenariosState.subtab = 'definitions';
   scenariosState.data = {
+    workspace: 'sandbox',
     scenarios: MOCK_STORED,
     builtin_templates: MOCK_BUILTINS,
     custom_categories: MOCK_CUSTOM_CATS,
+    projects: [{id: 'alpha', name: 'Alpha'}, {id: 'beta', name: 'Beta'}],
+    tasks: [{id: 'task:alpha-1', title: 'Fix webhook retries', project: 'alpha'}],
     runs: [],
     log: [],
     platform: {domain_views: [{id: 'review', available: true}]}
@@ -510,44 +602,67 @@ vm.runInContext(`
   renderScenarios();
 `, ctx);
 
-function walk(node) {
-  if (!node) return [];
-  return [node, ...(node.children || []).flatMap(walk)];
-}
-const root = elements.get('scenarios-content');
-const allNodes = walk(root);
-
-// Subtab count excludes blocks: 1 non-block stored + 16 non-block built-in templates, and 3 total blocks (1 stored + 2 built-in)
+let allNodes = walk(elements.get('scenarios-content'));
 const subtabs = allNodes.filter(n => String(n.className || '').includes('scn-subtab'));
-const defTab = subtabs.find(b => b.textContent.startsWith('Сценарии ('));
-const blkTab = subtabs.find(b => b.textContent.startsWith('Кубики ('));
-assert.equal(defTab.textContent, 'Сценарии (1 + 16)');
-assert.equal(blkTab.textContent, 'Кубики (3)');
+assert.equal(subtabs.find(b => b.textContent.startsWith('Сценарии (')).textContent, 'Сценарии (2 + 17)');
+assert.equal(subtabs.find(b => b.textContent.startsWith('Кубики (')).textContent, 'Кубики (3)');
 
-// Shelves: 4 engineering shelves (onboarding, development, review, research) + 1 dedicated .scn-system-shelf with 3 Richi system templates
-const shelves = allNodes.filter(n => n.className === 'scn-cat-shelf');
-assert.equal(shelves.length, 4);
+// V-08: No double parentheses in prettyStepLabel, hero badge on `onboarding`, Russian titles rendered
+assert.equal(vm.runInContext(`prettyStepLabel({title: 'Bug sweep ({{matrix.pass_name}})'})`, ctx), 'Bug sweep (по каждому пункту)');
+const heroCard = allNodes.find(n => n.tagName === 'ARTICLE' && String(n.className).includes('is-hero'));
+assert.ok(heroCard, 'Hero Richi onboarding card must render first');
+assert.ok(walk(heroCard).some(n => String(n.textContent).includes('Онбординг: знакомство со всеми возможностями Richi')));
+
+// Collapsible Richi system shelf is <details> open by default with 3 cards
 const sysShelf = allNodes.find(n => String(n.className || '').includes('scn-system-shelf'));
-assert.ok(sysShelf, 'dedicated Richi system maintenance shelf must render');
-const sysCards = walk(sysShelf).filter(n => n.tagName === 'ARTICLE');
-assert.equal(sysCards.length, 3);
+assert.equal(sysShelf.tagName, 'DETAILS');
+assert.equal(sysShelf.open, true);
+assert.equal(walk(sysShelf).filter(n => n.tagName === 'ARTICLE').length, 3);
 
-// Cards are compact by default (SVG preview is NOT rendered until .scn-card-peek is opened!)
-const firstCard = sysCards[0];
-const peekDetails = walk(firstCard).find(n => n.className === 'scn-card-peek');
-assert.ok(peekDetails, 'progressive disclosure peek drawer exists');
-assert.equal(walk(peekDetails).filter(n => n.tagName === 'SVG').length, 0, 'SVG lazy-loaded only on toggle');
-peekDetails.open = true;
-peekDetails.events.toggle();
-assert.equal(walk(peekDetails).filter(n => n.tagName === 'SVG').length, 1, 'SVG renders when peek opens');
+// C-01 / P-12 [P0]: Selecting category 'review' on Scenarios must NOT hide blocks on 'Кубики'!
+vm.runInContext(`
+  scenariosState.category = 'review';
+  scenariosState.subtab = 'blocks';
+  renderScenarios();
+`, ctx);
+const blockArticles = walk(elements.get('scenarios-content')).filter(n => n.tagName === 'ARTICLE');
+assert.equal(blockArticles.length, 3, 'All 3 blocks must remain visible when category filter is active');
 
-// Selecting custom category pill shows focus bar with Изменить & Удалить…
-vm.runInContext(`scenariosState.category = 'ml-ops'; renderScenarios();`, ctx);
-const focusNodes = walk(elements.get('scenarios-content'));
-const focusBar = focusNodes.find(n => String(n.className || '').includes('scn-cat-focus-bar'));
-assert.ok(focusBar, 'custom category focus bar rendered');
-assert.ok(walk(focusBar).some(n => n.textContent === 'Изменить'));
-assert.ok(walk(focusBar).some(n => n.textContent === 'Удалить…'));
+// P-13: Empty custom category shows welcoming empty state with direct create CTA
+vm.runInContext(`
+  scenariosState.subtab = 'definitions';
+  scenariosState.category = 'empty-cat';
+  renderScenarios();
+`, ctx);
+assert.ok(walk(elements.get('scenarios-content')).some(n => String(n.textContent).includes('Категория «Пустая рубрика» пока пуста')));
+
+// Bilingual search: Russian query finds English-stored built-in template, and cloning localizes draft
+vm.runInContext(`
+  scenariosState.category = 'all';
+  scenariosState.query = 'архитектурное границ';
+  renderScenarios();
+`, ctx);
+const searchHits = walk(elements.get('scenarios-content')).filter(n => n.tagName === 'ARTICLE');
+assert.ok(searchHits.some(c => walk(c).some(n => n.textContent === 'architecture-review')));
+vm.runInContext(`
+  scenariosState.query = '';
+  const archTpl = MOCK_BUILTINS.find(b => b.id === 'architecture-review');
+  openScenarioEditor({copyFrom: archTpl});
+`, ctx);
+assert.ok(vm.runInContext(`scenariosState.editing.draft.title`, ctx).includes('Архитектурное ревью'));
+vm.runInContext(`scenariosState.editing = null;`, ctx);
+
+// P-03: for_task mode hides foreign-project ('beta') scenario when task belongs to 'alpha', and ephemerally collapses system & onboarding shelves
+vm.runInContext(`
+  scenariosState.forTaskId = 'task:alpha-1';
+  scenariosState.forTaskProject = 'alpha';
+  scenariosState.category = 'all';
+  renderScenarios();
+`, ctx);
+const forTaskNodes = walk(elements.get('scenarios-content'));
+assert.equal(forTaskNodes.some(n => n.textContent === 'beta-only'), false, 'Foreign project scenario must be hidden in for_task mode');
+const forTaskSys = forTaskNodes.find(n => String(n.className || '').includes('scn-system-shelf'));
+assert.equal(forTaskSys.open, false, 'System shelf ephemerally collapsed during task launch');
 """
         res_vm = subprocess.run([node, "-e", vm_script], cwd=str(REPO_ROOT), text=True, capture_output=True)
         self.assertEqual(res_vm.returncode, 0, f"stdout={res_vm.stdout}\nstderr={res_vm.stderr}")

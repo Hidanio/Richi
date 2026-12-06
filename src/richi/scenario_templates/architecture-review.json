@@ -5,16 +5,15 @@
   "title": "System architecture review and risk audit",
   "description": "Audit module boundaries, coupling, data ownership, reliability and scaling risks in parallel, refute false alarms with an adversarial critic, and record the verified review.",
   "when_to_use": "When auditing the architecture of a codebase, subsystem or major redesign to surface structural risks and boundary violations.",
-  "run_title": "Architecture Review: {{inputs.scope_target}}",
+  "run_title": "Architecture Review: {{inputs.target}}",
   "category": "review",
   "tags": ["review", "architecture", "audit"],
   "inputs": {
-    "scope_target": {
+    "target": {
       "type": "string",
-      "title": "Subsystem, path or branch",
-      "eval_role": "input",
-      "description": "Repository path, package or subsystem to audit",
-      "default": "entire repository"
+      "title": "Target scope, subsystem or branch",
+      "description": "Repository path, subsystem or Git range to audit (e.g. HEAD or src/payments)",
+      "default": "HEAD"
     },
     "focus_areas": {
       "type": "string",
@@ -30,7 +29,7 @@
       "title": "Load architectural decisions and constraints",
       "needs": [],
       "params": {
-        "question": "architecture boundaries invariants {{inputs.scope_target}}",
+        "question": "architecture boundaries invariants {{inputs.target}}",
         "limit": 15,
         "include_past_runs": true,
         "include_learnings": true
@@ -42,7 +41,7 @@
       "title": "Audit boundaries, coupling and contracts",
       "needs": ["context"],
       "params": {
-        "text": "Perform a read-only structural architecture audit of '{{inputs.scope_target}}' (focus: {{inputs.focus_areas}}; prior memory: {{steps.context.summary}}) without modifying repository files. Inspect module responsibilities, dependency cycles, leaky abstractions, schema/API contract drift and layering violations. Return data.findings (may be empty []), where each object has file (relative POSIX path), line (>= 1), severity (P0|P1|P2|nit), title (3-300 chars) and evidence (>= 10 chars citing exact code)."
+        "text": "Perform a read-only structural architecture audit of '{{inputs.target}}' (focus: {{inputs.focus_areas}}; prior memory: {{steps.context.summary}}) without modifying repository files. Inspect module responsibilities, dependency cycles, leaky abstractions, schema/API contract drift and layering violations. Return data.findings (may be empty []), where each object has file (relative POSIX path), line (>= 1), severity (P0|P1|P2|nit), title (3-300 chars) and evidence (>= 10 chars citing exact code)."
       },
       "outputs": {
         "data": {
@@ -72,7 +71,7 @@
         "subagent": true
       },
       "params": {
-        "text": "In a clean context without modifying repository files, audit runtime and data architecture risks in '{{inputs.scope_target}}' (focus: {{inputs.focus_areas}}; prior memory: {{steps.context.summary}}). Trace state ownership, transaction and lock boundaries, single points of failure, security trust boundaries and O(N)/unbounded growth bottlenecks. Return data.findings (may be empty []) with file, line (>= 1), severity (P0|P1|P2|nit), title (3-300 chars) and evidence (>= 10 chars)."
+        "text": "In a clean context without modifying repository files, audit runtime and data architecture risks in '{{inputs.target}}' (focus: {{inputs.focus_areas}}; prior memory: {{steps.context.summary}}). Trace state ownership, transaction and lock boundaries, single points of failure, security trust boundaries and O(N)/unbounded growth bottlenecks. Return data.findings (may be empty []) with file, line (>= 1), severity (P0|P1|P2|nit), title (3-300 chars) and evidence (>= 10 chars)."
       },
       "outputs": {
         "data": {
@@ -137,21 +136,45 @@
       "title": "Confirm architectural priorities",
       "needs": ["architecture_critic"],
       "params": {
-        "question": "Verified architectural findings & roadmap for '{{inputs.scope_target}}':\n{{steps.architecture_critic.summary}}\n\nHow should we proceed?",
+        "question": "Verified architectural findings & roadmap for '{{inputs.target}}':\n{{steps.architecture_critic.summary}}\n\nHow should we proceed?",
         "options": ["adopt_roadmap", "record_findings_only", "dismiss"],
         "allow_comment": true
       }
     },
     {
+      "id": "create_roadmap_tasks",
+      "type": "instruction",
+      "title": "Capture approved remediation backlog tasks",
+      "needs": ["roadmap_gate"],
+      "if": "steps.roadmap_gate.status == 'done' and steps.roadmap_gate.answer == 'adopt_roadmap'",
+      "params": {
+        "text": "Capture the approved architectural remediation items from {{steps.architecture_critic.summary}} (priorities/notes: {{steps.roadmap_gate.comment}}) into the project backlog via `richi tracker capture` (with exact source provenance and acceptance criteria). Return data.created_tasks (list of task IDs, may be empty [] if no backlog items were selected)."
+      },
+      "outputs": {
+        "data": {
+          "created_tasks": {
+            "type": "list",
+            "required": true
+          }
+        }
+      },
+      "checks": [
+        {
+          "kind": "data_required",
+          "path": "created_tasks"
+        }
+      ]
+    },
+    {
       "id": "record_review",
       "type": "memory.record",
       "title": "Record architecture review in memory",
-      "needs": ["roadmap_gate"],
-      "if": "steps.roadmap_gate.answer != 'dismiss'",
+      "needs": ["roadmap_gate", "create_roadmap_tasks"],
+      "if": "steps.roadmap_gate.status == 'done' and steps.roadmap_gate.answer != 'dismiss'",
       "params": {
         "kind": "investigation",
-        "title": "Architecture review: {{inputs.scope_target}}",
-        "summary": "Scope: {{inputs.scope_target}} ({{inputs.focus_areas}})\nVerified architecture review: {{steps.architecture_critic.summary}}\nDecision ({{steps.roadmap_gate.answer}}): {{steps.roadmap_gate.comment}}",
+        "title": "Architecture review: {{inputs.target}}",
+        "summary": "Scope: {{inputs.target}} ({{inputs.focus_areas}})\nVerified architecture review: {{steps.architecture_critic.summary}}\nDecision ({{steps.roadmap_gate.answer}}): {{steps.roadmap_gate.comment}}",
         "tags": ["architecture", "review"],
         "knowledge_state": "confirmed",
         "verified_by": "roadmap_gate",
@@ -166,7 +189,8 @@
       "runtime_risk_audit": {"x": 352, "y": 168},
       "architecture_critic": {"x": 668, "y": 102},
       "roadmap_gate": {"x": 984, "y": 102},
-      "record_review": {"x": 1300, "y": 102}
+      "create_roadmap_tasks": {"x": 1300, "y": 36},
+      "record_review": {"x": 1300, "y": 168}
     }
   }
 }

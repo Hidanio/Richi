@@ -41,7 +41,7 @@ class ScenariosStoreTests(unittest.TestCase):
                 "architecture-review", "baseline-check", "block-context-preflight", "block-human-signoff",
                 "bug-hunt", "deep-review", "engineering-research", "feature-development",
                 "incident-triage", "knowledge-curation", "knowledge-validation",
-                "pr-ready", "pre-commit-review", "project-onboarding",
+                "onboarding", "pr-ready", "pre-commit-review", "project-onboarding",
                 "release-notes", "review", "spec-feature", "workspace-hygiene",
             ],
         )

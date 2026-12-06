@@ -78,15 +78,24 @@ workflow:
   gates (gates are answered in chat, not in the browser).
 - **Scenarios**: catalog of global, project and built-in definitions grouped by
   category (`onboarding`, `development`, `review`, `research`, custom categories
-  managed via `richi scenario category list` / `add` / `update` / `remove`, and a
-  dedicated `system` maintenance tray for `knowledge-validation`,
-  `knowledge-curation`, and `workspace-hygiene`) plus a visual DAG and list
-  editor (including extracting selected steps into reusable blocks and unpacking
-  a `scenario` block node into editable steps). If another step reads the
-  combined result of a block, edit that reference before unpacking. Dependencies
-  expressed in `needs` carry over to the unpacked steps. A page opened by
-  `richi map` saves definitions and categories directly; a bookmarked page
-  composes `richi scenario apply` and `richi scenario category` commands instead.
+  managed via `richi scenario category list` / `add` / `update` / `remove` with
+  optional `--clear-scenarios`, and a collapsible `system` maintenance tray for
+  `knowledge-validation`, `knowledge-curation`, and `workspace-hygiene`) plus a
+  visual DAG and list editor (including extracting selected steps into reusable
+  blocks and unpacking a `scenario` block node into editable steps). If another
+  step reads the combined result of a block, edit that reference before
+  unpacking. Dependencies expressed in `needs` carry over to the unpacked steps.
+  A page opened by `richi map` saves definitions and categories directly; a
+  bookmarked page composes `richi scenario apply` and `richi scenario category`
+  commands instead.
+
+| Category | Built-in templates | Typical use |
+|---|---|---|
+| `onboarding` | `onboarding`, `project-onboarding` | Interactive tour of all Richi capabilities for new installs, plus repository onboarding & initial knowledge base |
+| `development` | `feature-development`, `spec-feature`, `pr-ready`, `release-notes` | Plan specs, deliver features end to end with review & memory update, verify PRs, draft release notes |
+| `review` | `pre-commit-review`, `review`, `deep-review`, `bug-hunt`, `architecture-review` | Quick pre-commit checks, PR diff reviews, adversarial multi-angle/module bug hunts, and system architecture audits |
+| `research` | `engineering-research`, `incident-triage`, `baseline-check` | Hypotheses & reproducible experiments, production root-cause triage, and regression baseline comparisons |
+| `system` | `knowledge-validation`, `knowledge-curation`, `workspace-hygiene` | Verify stored Richi knowledge against code, deduplicate/curate hypotheses & graph links, and clean workspace storage/worktrees |
 - **Blocks**: library of reusable step sequences (`tags: ["block"]`, including
   built-in starter blocks `block-context-preflight` and `block-human-signoff`),
   block authoring, inserting a block into a scenario as a linked `scenario` step

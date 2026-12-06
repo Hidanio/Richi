@@ -202,6 +202,34 @@ def _matches_category(record, category):
 # ---------------------------------------------------------------- categories
 
 
+def _parse_category_entry(raw_item, seen):
+    if not isinstance(raw_item, dict):
+        return None
+    cid = raw_item.get("id")
+    title = raw_item.get("title")
+    desc = raw_item.get("description", "")
+    updated_at = raw_item.get("updated_at")
+    if (
+        not isinstance(cid, str)
+        or cid in seen
+        or cid in scenario_registry.RESERVED_CATEGORY_IDS
+        or not scenario_format.CATEGORY_ID.fullmatch(cid)
+        or not isinstance(title, str)
+        or not title.strip()
+        or len(title.strip()) > MAX_CATEGORY_TITLE
+        or not isinstance(desc, str)
+        or len(desc) > MAX_CATEGORY_DESC
+    ):
+        return None
+    seen.add(cid)
+    return {
+        "id": cid,
+        "title": title.strip(),
+        "description": desc.strip(),
+        "updated_at": updated_at if _valid_version(updated_at) else None,
+    }
+
+
 def custom_categories(conn):
     """Return validated workspace-defined custom scenario categories sorted by title."""
     row = conn.execute("SELECT CAST(value AS BLOB) FROM metadata WHERE 1=1 AND key = ?", (CATEGORIES_KEY,)).fetchone()
@@ -219,33 +247,36 @@ def custom_categories(conn):
     seen = set()
     items = []
     for raw_item in parsed:
-        if not isinstance(raw_item, dict):
-            continue
-        cid = raw_item.get("id")
-        title = raw_item.get("title")
-        desc = raw_item.get("description", "")
-        updated_at = raw_item.get("updated_at")
-        if (
-            not isinstance(cid, str)
-            or cid in seen
-            or cid in scenario_registry.RESERVED_CATEGORY_IDS
-            or not scenario_format.CATEGORY_ID.fullmatch(cid)
-            or not isinstance(title, str)
-            or not title.strip()
-            or len(title.strip()) > MAX_CATEGORY_TITLE
-            or not isinstance(desc, str)
-            or len(desc) > MAX_CATEGORY_DESC
-        ):
-            continue
-        seen.add(cid)
-        items.append({
-            "id": cid,
-            "title": title.strip(),
-            "description": desc.strip(),
-            "updated_at": updated_at if _valid_version(updated_at) else None,
-        })
+        entry = _parse_category_entry(raw_item, seen)
+        if entry is not None:
+            items.append(entry)
     items.sort(key=lambda item: (item["title"].lower(), item["id"]))
     return items[:MAX_CUSTOM_CATEGORIES]
+
+
+def _load_categories_strict(conn, api):
+    """Load custom categories for mutation, failing closed if stored metadata is corrupt or newer."""
+    row = conn.execute("SELECT CAST(value AS BLOB) FROM metadata WHERE 1=1 AND key = ?", (CATEGORIES_KEY,)).fetchone()
+    if row is None:
+        return []
+    text = _text_of(row[0])
+    if text is None or len(text.encode("utf-8")) > MAX_STORED:
+        raise _failure(api, "Stored scenario categories are unreadable or exceed size limit; run richi check", "invalid_stored")
+    try:
+        parsed = json.loads(text)
+    except (ValueError, TypeError, RecursionError) as exc:
+        raise _failure(api, "Stored scenario categories are malformed JSON; run richi check", "invalid_stored") from exc
+    if not isinstance(parsed, list) or len(parsed) > MAX_CUSTOM_CATEGORIES:
+        raise _failure(api, "Stored scenario categories use an unsupported or oversized format", "invalid_stored")
+    seen = set()
+    items = []
+    for raw_item in parsed:
+        entry = _parse_category_entry(raw_item, seen)
+        if entry is None:
+            raise _failure(api, "Stored scenario categories contain an invalid entry; run richi check", "invalid_stored")
+        items.append(entry)
+    items.sort(key=lambda item: (item["title"].lower(), item["id"]))
+    return items
 
 
 def categories_catalog(conn):
@@ -274,7 +305,7 @@ def save_category(conn, api, category_id, *, title=None, description=None, mode=
     if not scenario_format.CATEGORY_ID.fullmatch(cid):
         raise _failure(api, scenario_format.CATEGORY_ID_HELP, "invalid_request")
 
-    items = custom_categories(conn)
+    items = _load_categories_strict(conn, api)
     by_id = {item["id"]: item for item in items}
     existing = by_id.get(cid)
     if mode == "add" and existing is not None:
@@ -317,8 +348,8 @@ def save_category(conn, api, category_id, *, title=None, description=None, mode=
     return {"status": "created" if existing is None else "updated", "category": entry, "custom_categories": updated}
 
 
-def remove_category(conn, api, category_id):
-    """Remove a workspace custom scenario category without rewriting scenario digests."""
+def remove_category(conn, api, category_id, *, clear_scenarios=False, author=None):
+    """Remove a workspace custom scenario category, optionally detaching stored scenarios."""
     if not isinstance(category_id, str) or not category_id.strip():
         raise _failure(api, scenario_format.CATEGORY_ID_HELP, "invalid_request")
     cid = category_id.strip()
@@ -327,9 +358,17 @@ def remove_category(conn, api, category_id):
     if not scenario_format.CATEGORY_ID.fullmatch(cid):
         raise _failure(api, scenario_format.CATEGORY_ID_HELP, "invalid_request")
 
-    items = custom_categories(conn)
+    items = _load_categories_strict(conn, api)
     if not any(item["id"] == cid for item in items):
         raise api.NotFoundError("Unknown custom category: " + cid)
+    stored, invalid, unsupported = scan(conn)
+    matching = [item for item in stored if item["definition"].get("category") == cid]
+    if clear_scenarios and (invalid or unsupported):
+        raise _failure(
+            api,
+            "Cannot clear category from scenarios while invalid or unsupported scenario records exist; run richi check",
+            "invalid_stored",
+        )
     remaining = [item for item in items if item["id"] != cid]
     if remaining:
         conn.execute(
@@ -338,12 +377,40 @@ def remove_category(conn, api, category_id):
         )
     else:
         conn.execute("DELETE FROM metadata WHERE 1=1 AND key = ?", (CATEGORIES_KEY,))
-    stored, _, _ = scan(conn)
-    referenced = sum(1 for item in stored if item["definition"].get("category") == cid)
+    cleared = 0
+    if clear_scenarios and matching:
+        eff_author = author if author is not None else rules.current_author()
+        for current in matching:
+            new_def = dict(current["definition"])
+            new_def.pop("category", None)
+            new_def = scenario_format.normalize(new_def)
+            key = storage_key(current["scope"], current["id"], current["project_id"])
+            at = _change_time(conn, api, previous=current["updated_at"])
+            updated = {
+                "id": current["id"],
+                "scope": current["scope"],
+                "project_id": current["project_id"],
+                "version": current["version"] + 1,
+                "sha256": scenario_format.digest(new_def),
+                "definition": new_def,
+                "source": current["source"],
+                "changed_by": eff_author.by,
+                "changed_by_agent": eff_author.agent,
+                "created_at": current["created_at"],
+                "updated_at": at,
+            }
+            conn.execute(
+                "UPDATE metadata SET value = ? WHERE 1=1 AND key = ?",
+                (json.dumps(updated, ensure_ascii=False, separators=(",", ":")), key),
+            )
+            _record_log(conn, at, "updated", current["scope"], current["project_id"], current["id"], current, updated, eff_author)
+            cleared += 1
+    referenced = 0 if clear_scenarios else len(matching)
     return {
         "status": "removed",
         "id": cid,
         "referenced_scenarios": referenced,
+        "cleared_scenarios": cleared,
         "custom_categories": remaining,
     }
 

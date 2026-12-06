@@ -966,9 +966,11 @@ DETAILS = {
         keeping its slug ID unchanged across saved scenarios.""",
         examples=(("Rename a custom category", "richi scenario category update ml-ops --title 'ML Platform'"),)),
     "scenario category remove": dict(about="""
-        Removes a custom category from workspace metadata and reports how many
-        stored scenarios still reference its slug ID.""",
-        examples=(("Remove a custom category", "richi scenario category remove ml-ops"),)),
+        Removes a custom category from workspace metadata without rewriting scenario
+        digests by default (reporting referenced_scenarios). Pass --clear-scenarios
+        to also clear category from matching stored scenarios.""",
+        examples=(("Remove a custom category", "richi scenario category remove ml-ops"),
+                  ("Remove and detach matching scenarios", "richi scenario category remove ml-ops --clear-scenarios"))),
     "scenario show": dict(about="""
         Resolves project scope first, then workspace-wide scope, then built-in
         templates, reporting referenced_scenarios and missing_scenarios for nested

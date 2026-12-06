@@ -113,6 +113,8 @@ def add_commands(commands, api):
     cat_upd.add_argument("--description", help="Updated category description (at most 300 characters)")
     cat_rm = cat_sub.add_parser("remove", help="Remove a custom scenario category from this workspace")
     cat_rm.add_argument("category_id", metavar="ID", type=_argument_custom_category, help="Custom category ID to remove")
+    cat_rm.add_argument("--clear-scenarios", action="store_true",
+                        help="Also clear category from stored scenarios that reference this ID (bumps version and sha256)")
 
     show = actions.add_parser("show", help="Show one scenario definition with per-agent skill resolution")
     show.add_argument("id", type=_argument_id, help="Scenario or built-in template ID")
@@ -1227,7 +1229,9 @@ def run(conn, args, api, database, *, workspace=None, checked_project=None, proj
             return scenarios.save_category(
                 conn, api, args.category_id, title=args.title, description=args.description, mode="update",
             )
-        return scenarios.remove_category(conn, api, args.category_id)
+        return scenarios.remove_category(
+            conn, api, args.category_id, clear_scenarios=bool(args.clear_scenarios), author=author,
+        )
     if action == "show":
         # R2-J21: --project resolves project-first and falls back to global/builtin as documented.
         scope = "builtin" if args.builtin else ("global" if args.global_scope else None)
@@ -1894,7 +1898,8 @@ def map_link_task_worker(database, api):
             print(json.dumps({"error": "Invalid save_category request fields", "code": "invalid_request"}), file=sys.stderr)
             return 1
     elif act == "remove_category":
-        if set(body) - {"action", "id"} or not isinstance(body.get("id"), str):
+        if (set(body) - {"action", "id", "clear_scenarios"} or not isinstance(body.get("id"), str)
+                or not isinstance(body.get("clear_scenarios", False), bool)):
             print(json.dumps({"error": "Invalid remove_category request fields", "code": "invalid_request"}), file=sys.stderr)
             return 1
     else:
@@ -1935,7 +1940,10 @@ def map_link_task_worker(database, api):
                         mode=body.get("mode", "upsert"),
                     )
                 elif act == "remove_category":
-                    payload = scenarios.remove_category(conn, api, body["id"])
+                    payload = scenarios.remove_category(
+                        conn, api, body["id"], clear_scenarios=bool(body.get("clear_scenarios", False)),
+                        author=rules.current_author(),
+                    )
                 else:
                     payload = scenarios.set_journal_ttl(conn, api, body["ttl_hours"])
     except api.NotFoundError as exc:

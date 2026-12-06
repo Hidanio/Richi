@@ -387,9 +387,15 @@ def record_feedback(conn, api, run_id, items, *, checked_project=None, author=No
 # ---------------------------------------------------------------- Review Hub Snapshot
 
 
-def _is_review_definition(defn):
+def _is_primary_review_definition(defn):
+    if defn.get("category") == "review":
+        return True
     tags = {str(t).lower() for t in (defn.get("tags") or ())}
-    if tags & REVIEW_TAGS:
+    return bool(tags & REVIEW_TAGS)
+
+
+def _is_review_definition(defn):
+    if _is_primary_review_definition(defn):
         return True
     for step in defn.get("steps") or ():
         for chk in step.get("checks") or ():
@@ -401,16 +407,21 @@ def _is_review_definition(defn):
     return False
 
 
-def _scope_target_key(inputs_json):
+def _scope_target_key(inputs_json, defn=None):
     """Extract normalized branch/target scope for cross-run likely_fixed grouping (ignoring free-text focus)."""
     try:
         inp = json.loads(inputs_json or "{}")
     except (ValueError, TypeError):
-        return (None, None)
+        return None
     if not isinstance(inp, dict):
-        return (None, None)
+        return None
     branch = str(inp.get("branch")).strip() if inp.get("branch") else None
-    target = str(inp.get("target")).strip() if inp.get("target") else None
+    raw_target = inp.get("target") or inp.get("scope_target") or inp.get("feature")
+    target = str(raw_target).strip() if raw_target else None
+    if branch is None and target is None and isinstance(defn, dict):
+        decl_inputs = defn.get("inputs")
+        if isinstance(decl_inputs, dict) and any(k in decl_inputs for k in ("branch", "target", "scope_target", "feature")):
+            return None
     return (branch, target)
 
 
@@ -474,6 +485,7 @@ def review_hub_snapshot(conn, api=None, *, project_id=None, limit=30, strict_cli
     where = " WHERE " + " AND ".join(clauses)
 
     review_runs = []
+    prefetched_steps = {}
     rows = conn.execute(
         "SELECT r.id, r.scenario_id, r.scenario_version, r.project_id, r.status, r.definition_json, "
         "r.inputs_json, r.feedback_json, r.created_at, r.updated_at "
@@ -486,13 +498,23 @@ def review_hub_snapshot(conn, api=None, *, project_id=None, limit=30, strict_cli
             continue
         if not isinstance(defn, dict) or not _is_review_definition(defn):
             continue
+        if not _is_primary_review_definition(defn):
+            cand_steps = conn.execute(
+                "SELECT * FROM scenario_steps WHERE run_id = ? "
+                "ORDER BY position, COALESCE(matrix_index, -1), step_key",
+                (r["id"],),
+            ).fetchall()
+            _, cand_meta = _extract_run_findings(defn, cand_steps)
+            if not cand_meta.get("has_emitting_step"):
+                continue
+            prefetched_steps[r["id"]] = cand_steps
         review_runs.append((r, defn))
         if len(review_runs) >= limit:
             break
 
-    review_run_ids = [r["id"] for r, _ in review_runs]
+    review_run_ids = [r["id"] for r, _ in review_runs if r["id"] not in prefetched_steps]
     fb_map = {r["id"]: parse_feedback_json(r["feedback_json"]) for r, _ in review_runs}
-    steps_by_run = {}
+    steps_by_run = dict(prefetched_steps)
     for i in range(0, len(review_run_ids), 500):
         chunk = review_run_ids[i : i + 500]
         placeholders = ",".join("?" for _ in chunk)
@@ -510,8 +532,10 @@ def review_hub_snapshot(conn, api=None, *, project_id=None, limit=30, strict_cli
         step_rows = steps_by_run.get(r["id"], [])
         deduped, dmeta = _extract_run_findings(defn, step_rows)
         per_run_extracted.append((run_idx, r, defn, deduped, dmeta))
-        group_key = (r["scenario_id"], r["project_id"], _scope_target_key(r["inputs_json"]))
-        if r["status"] == "done" and dmeta.get("has_emitting_step") and group_key not in latest_done_findings:
+        scope_key = _scope_target_key(r["inputs_json"], defn)
+        group_key = (r["scenario_id"], r["project_id"], scope_key) if scope_key is not None else None
+        if (group_key is not None and r["status"] == "done" and dmeta.get("has_emitting_step")
+                and group_key not in latest_done_findings):
             active_in_done = [f for f in deduped if f["status"] != "disproved"]
             latest_done_findings[group_key] = (
                 run_idx,
@@ -532,8 +556,8 @@ def review_hub_snapshot(conn, api=None, *, project_id=None, limit=30, strict_cli
         if dmeta["has_disprove"]:
             disp_cand += dmeta["candidates"]
             disp_rem += dmeta["disproved"]
-        group_key = (r["scenario_id"], r["project_id"], _scope_target_key(r["inputs_json"]))
-        newest_done = latest_done_findings.get(group_key)
+        scope_key = _scope_target_key(r["inputs_json"], defn)
+        newest_done = latest_done_findings.get((r["scenario_id"], r["project_id"], scope_key)) if scope_key is not None else None
 
         for f in deduped:
             fb = run_fb.get(f["finding_id"]) or {}

@@ -82,7 +82,7 @@
       "type": "instruction",
       "title": "Execute reproducible experiment and measurements",
       "needs": ["approve_experiment"],
-      "if": "steps.approve_experiment.answer == 'run_experiments'",
+      "if": "steps.approve_experiment.status == 'done' and steps.approve_experiment.answer == 'run_experiments'",
       "params": {
         "text": "Execute the approved experiment plan ({{steps.formulate_hypotheses.summary}}; notes: {{steps.approve_experiment.comment}}). If creating temporary benchmark folders or linked Git worktrees, start an experiment tracker via `richi cleanup start`, register external paths with `richi cleanup track <EXPERIMENT> <PATH> --kind temp|worktree`, and run `richi cleanup report <EXPERIMENT>` without deleting files yet. Record exact conditions and measurements in data.measurements (list)."
       },
@@ -143,21 +143,45 @@
       "needs": ["evidence_critic"],
       "if": "steps.evidence_critic.status == 'done'",
       "params": {
-        "question": "Evidence critique & options for '{{inputs.question}}':\n{{steps.evidence_critic.summary}}\n\nWhich outcome should be recorded?",
-        "options": ["adopt_recommendation", "record_findings_only", "iterate"],
+        "question": "Evidence critique & options for '{{inputs.question}}':\n{{steps.evidence_critic.summary}}\n\nWhich outcome should be recorded? (Add any approved `cleanup` scratch paths in comment if ready to delete.)",
+        "options": ["adopt_recommendation", "record_experiment_only", "save_followup_hypothesis", "discard"],
         "allow_comment": true
       }
     },
     {
+      "id": "finalize_and_cleanup",
+      "type": "instruction",
+      "title": "Finalize decision card and approved cleanup",
+      "needs": ["decision_gate"],
+      "if": "steps.decision_gate.status == 'done' and steps.decision_gate.answer != 'discard'",
+      "params": {
+        "text": "Finalize outcome '{{steps.decision_gate.answer}}' (notes: {{steps.decision_gate.comment}}) for '{{inputs.question}}': (1) if `adopt_recommendation`, record a separate `decision` entry (including `decision_card.reconsider_when` triggers from {{steps.evidence_critic.summary}}); (2) if `save_followup_hypothesis`, record the next falsifiable hypothesis (`knowledge_state: \"hypothesis\"`) and note `richi scenario fork <run_id> --from run_experiment` for the follow-up pass; (3) if `run_experiment` tracked scratch paths via `richi cleanup` and the user explicitly approved deleting specific paths in `decision_gate.comment`, execute `richi cleanup apply <EXPERIMENT> --proposal <TOKEN> --path <APPROVED_PATH>` (leave any unapproved paths intact). Return data.finalized_items (list)."
+      },
+      "outputs": {
+        "data": {
+          "finalized_items": {
+            "type": "list",
+            "required": true
+          }
+        }
+      },
+      "checks": [
+        {
+          "kind": "data_required",
+          "path": "finalized_items"
+        }
+      ]
+    },
+    {
       "id": "record_research",
       "type": "memory.record",
-      "title": "Record experiment and decision in memory",
-      "needs": ["decision_gate"],
-      "if": "steps.decision_gate.status == 'done' and steps.decision_gate.answer != 'iterate'",
+      "title": "Record experiment evidence in memory",
+      "needs": ["decision_gate", "finalize_and_cleanup"],
+      "if": "steps.decision_gate.status == 'done' and steps.decision_gate.answer != 'discard'",
       "params": {
         "kind": "experiment",
         "title": "Research: {{inputs.question}}",
-        "summary": "Hypotheses & criteria: {{steps.formulate_hypotheses.summary}}\nMeasurements: {{steps.run_experiment.summary}}\nVerified observations & trade-offs: {{steps.evidence_critic.summary}}\nDecision ({{steps.decision_gate.answer}}): {{steps.decision_gate.comment}}",
+        "summary": "Hypotheses & criteria: {{steps.formulate_hypotheses.summary}}\nMeasurements: {{steps.run_experiment.summary}}\nVerified observations & trade-offs: {{steps.evidence_critic.summary}}\nOutcome ({{steps.decision_gate.answer}}): {{steps.decision_gate.comment}}",
         "tags": ["research", "experiment"],
         "knowledge_state": "confirmed",
         "verified_by": "decision_gate",
@@ -171,9 +195,10 @@
       "formulate_hypotheses": {"x": 352, "y": 36},
       "approve_experiment": {"x": 668, "y": 36},
       "run_experiment": {"x": 984, "y": 36},
-      "evidence_critic": {"x": 352, "y": 180},
-      "decision_gate": {"x": 668, "y": 180},
-      "record_research": {"x": 984, "y": 180}
+      "evidence_critic": {"x": 36, "y": 196},
+      "decision_gate": {"x": 352, "y": 196},
+      "finalize_and_cleanup": {"x": 668, "y": 196},
+      "record_research": {"x": 984, "y": 196}
     }
   }
 }

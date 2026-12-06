@@ -260,6 +260,7 @@
         scenariosState.subtab='definitions';
         scenariosState.forTaskId=forTask;
         scenariosState.forTaskProject=proj;
+        scenariosState.category='all';
         scenariosState.scope='';
         if(pf&&state.mode==='scenarios')pf.value='';
         renderScenarios();
@@ -302,7 +303,7 @@
     const copy=make('div','scn-for-task-copy');
     copy.append(
       make('strong','','📋 Запуск для задачи: '+(task?.title||tid)),
-      make('span','tools-inline-note','Нажмите «Запустить в чате» на любом сценарии или шаблоне ниже — параметр --task '+tid+' подставится автоматически.')
+      make('span','scn-muted-note','Нажмите «▶ Запустить» на любом подходящем сценарии или шаблоне ниже — параметр --task '+tid+' и тема задачи подставятся автоматически.')
     );
     const acts=make('div','rule-actions');
     const backHref=trackerTaskHref(tid,scenariosState.forTaskProject||task?.project||'');

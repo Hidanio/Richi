@@ -1955,7 +1955,7 @@
     if(rule.scenario){
       const scnRow=make('div','rule-meta');
       scnRow.append(make('span','','Рекомендуемый сценарий:'),toolButton(rule.scenario,()=>{
-        const openCatalog=()=>{scenariosState.subtab='definitions';scenariosState.scope='';state.scenarioQuery=rule.scenario;setMode('scenarios');};
+        const openCatalog=()=>{scenariosState.subtab='definitions';scenariosState.scope='';scenariosState.category='all';state.scenarioQuery=rule.scenario;setMode('scenarios');};
         if(typeof confirmLeaveScenarioEditor==='function'&&scenariosState?.editing)confirmLeaveScenarioEditor(openCatalog,'перейти к сценарию');
         else openCatalog();
       },'small'));

@@ -19,7 +19,7 @@
     "stale_days": {
       "type": "number",
       "title": "Verification age threshold (days)",
-      "description": "Flag records verified longer ago than this threshold",
+      "description": "Flag records verified longer ago than this threshold (>= 1 day; <= 0 audits all confirmed records)",
       "default": 90
     }
   },
@@ -41,7 +41,7 @@
       "title": "Run Punisher and Git provenance sweep (read-only)",
       "needs": ["prior_audits"],
       "params": {
-        "text": "Audit '{{inputs.scope_hint}}' strictly in read-only mode without modifying Richi records or repository files (prior context: {{steps.prior_audits.summary}}). Run `richi punisher` with `--stale-days {{inputs.stale_days}}` (pass `--project <ID>` when scoped to one project and paginate `--offset` if needed), run `richi sources git-check` (`--project <ID>` or `--ref <REF>`), and inspect `task` records via `richi fetch` / `richi entry get` for `decision_card.reconsider_when` triggers. Return data.candidates (list of flagged refs/reasons) and data.git_drift (list of changed or missing source refs)."
+        "text": "Audit '{{inputs.scope_hint}}' strictly in read-only mode without modifying Richi records or repository files (prior context: {{steps.prior_audits.summary}}). Check `richi status --projects` first for missing or relocated repository paths, run `richi punisher` with `--stale-days <MAX(1, INT({{inputs.stale_days}}))>` (if `{{inputs.stale_days}} <= 0`, also list recently verified confirmed records via `richi query select`), run `richi sources git-check --project <ID>` for the target project (or each registered project from `richi project list` on workspace-wide runs), inspect `decision_card.reconsider_when` triggers, and check aged (>90d) `false-positive` review patterns. Return data.candidates (list of flagged refs/reasons) and data.git_drift (list of changed or missing source refs)."
       },
       "outputs": {
         "data": {
@@ -108,7 +108,7 @@
       "type": "instruction",
       "title": "Apply approved verification updates with CAS",
       "needs": ["approve_updates"],
-      "if": "steps.approve_updates.answer != 'report_only'",
+      "if": "steps.approve_updates.status == 'done' and steps.approve_updates.answer != 'report_only'",
       "params": {
         "text": "Execute '{{steps.approve_updates.answer}}' (notes: {{steps.approve_updates.comment}}) for {{steps.code_reverification.summary}} following MAINTENANCE.md: if editing content or superseding records, run `richi backup` first (omit `--project-path` on `backup`); read each approved record in full (`entry/entity/edge get`), preserve sources and history, and write updates with `expected_updated_at` optimistic concurrency (recording a `supersedes` edge before marking a replaced card `superseded`). Escalate to `richi tracker capture` only when `apply_approved` includes a confirmed broken code contract. Run `richi check` and return data.updated_refs (list)."
       },

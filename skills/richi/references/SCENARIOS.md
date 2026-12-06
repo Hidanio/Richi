@@ -32,6 +32,7 @@ richi --compact-json scenario category list
 richi --compact-json scenario category add ml-ops --title 'ML Ops' --description 'Model training and evaluation flows'
 richi --compact-json scenario category update ml-ops --title 'ML Platform'
 richi --compact-json scenario category remove ml-ops
+richi --compact-json scenario category remove ml-ops --clear-scenarios
 richi --compact-json scenario show review --agent codex
 richi --compact-json scenario plan review --input branch=feature_x --agent codex
 richi --compact-json --project-path /path/to/service-example scenario plan pre-commit-review --definition-scope builtin
@@ -45,7 +46,7 @@ richi --compact-json scenario apply --json change.json
 `status: "planned"` `artifact.*` slots), report check schemas,
 `builtin_categories` (`onboarding`, `development`, `review`, `research`,
 `system`), `artifact_uri_contract` and domain views. Built-in templates cover
-onboarding (`project-onboarding`), delivery (`feature-development`,
+onboarding (`onboarding`, `project-onboarding`), delivery (`feature-development`,
 `spec-feature`, `pr-ready`, `release-notes`), review (`architecture-review`,
 `deep-review`, `review`, `pre-commit-review`, `bug-hunt`), research
 (`engineering-research`, `incident-triage`, `baseline-check`), Richi system
@@ -54,7 +55,8 @@ maintenance (`knowledge-validation`, `knowledge-curation`,
 `block-human-signoff`). Each scenario definition may declare an optional
 lowercase `category` slug (`1-48` ASCII letters, digits, `_` or `-`), and
 `scenario category` manages custom workspace categories in `metadata` without
-rewriting scenario definitions or changing their SHA-256 digests. `scenario show` resolves project
+rewriting scenario definitions or changing their SHA-256 digests unless
+`scenario category remove <id> --clear-scenarios` is explicitly requested. `scenario show` resolves project
 scope, then workspace scope, then built-in templates, reporting
 `resolved_skills`, `missing_skills`, `referenced_scenarios` and
 `missing_scenarios`. `scenario plan` dry-runs inputs, nested `scenario` block
