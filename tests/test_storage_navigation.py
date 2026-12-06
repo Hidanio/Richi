@@ -158,10 +158,19 @@ class StorageNavigationTests(unittest.TestCase):
     def test_diff_file_text_stays_under_its_heading_in_either_response_order(self):
         self.run_storage_panel_script(r"""
           const fallback = fetch, file = '/metrics.json';
+          // Each report cites an independently versioned source (v1 and v2).
+          const reportVersions = new Map([[reportV1, 11], [reportV2, 12]]);
           const releases = new Map(), delivered = [];
           globalThis.fetch = async (url, init) => {
             const response = await fallback(url, init);
             const {pathname, searchParams} = new URL(url, 'http://localhost');
+            if (pathname === '/api/artifacts/diff' && response.ok) {
+              const diff = await response.json();
+              return {...response, json:async () => ({...diff,
+                before_version:reportVersions.get(diff.before_uri),
+                after_version:reportVersions.get(diff.after_uri),
+              })};
+            }
             if (pathname === '/api/artifacts/content') {
               const uri = searchParams.get('uri');
               await new Promise(resolve => releases.set(uri, resolve));
@@ -273,6 +282,98 @@ class StorageNavigationTests(unittest.TestCase):
           assert.equal(current().get('project'),'separate');
           assert.equal(current().get('task'),null);
           assert.match(mount.textContent,/7\.9/);
+        """)
+
+    def test_diff_source_round_trip_restores_task_scopes_preview_and_edition_controls(self):
+        self.run_storage_panel_script(r"""
+          const fallback = fetch, reads = [];
+          const ok = body => ({ ok: true, json: async () => body });
+          const file = 'metrics.json', reportFile = 'conclusion.md';
+          const editions = [reportV1, reportV2].map((version_uri, i) => ({version_uri, version: i + 1}));
+          globalThis.fetch = async (url, init) => {
+            const u = new URL(url, 'http://localhost'), q = u.searchParams;
+            reads.push(u.pathname);
+            if (u.pathname === '/api/artifacts/show' && q.get('uri') === reportV2) {
+              if (q.get('section') === 'versions') return ok({versions: editions});
+              const f = {path: reportFile, uri: reportV2 + '/' + reportFile};
+              return ok({artifact_id:'report', version_uri:reportV2, version:2, entry_path:reportFile, files:[f],
+                         card:{title:'Итоги', projects:['search']}});
+            }
+            if (u.pathname === '/api/artifacts/content' && q.get('uri') === reportV2 + '/' + reportFile) return ok({text:'Итоги'});
+            if (u.pathname === '/api/artifacts/diff') {
+              assert.equal(q.get('project'), 'search');
+              assert.equal(q.get('before'), reportV1);
+              assert.equal(q.get('after_version'), reportV2);
+              return ok({artifact_id:'report', card_title:'Итоги', before_uri:reportV1, after_uri:reportV2,
+                before_version:1, after_version:2, files:[], uses:[v1,v2].map((uri,i)=>({
+                  change:i ? 'added' : 'removed', source_path:reportFile, artifact_id:'bench', path:file,
+                  target_uri:uri + '/' + file, version:i+1, card_title:'Замеры'
+                }))});
+            }
+            return fallback(url,init);
+          };
+          const open = async hash => { location.hash = hash; await RichiStorage.activate(hash); };
+          const btn = pred => findNode(mount, n=>n.tag==='button' && pred(n));
+          const q = () => new URLSearchParams(location.hash.split('?')[1]);
+          const assertScope = () => assert.deepEqual(['project','task','role','type','tag'].map(k=>q().get(k)),
+            ['search','task:compare-indexes','produced','report','audit']);
+          const preview = () => document.getElementById('st-diff-preview');
+          const source = version => btn(n=>n.className === 'st-prov-chip' && n.textContent.includes('(v'+version+')'));
+          const diffPane = () => findNode(mount, n => n.className === 'st-diff-wrap');
+          mount.querySelector = selector => selector === '.st-diff-wrap' ? diffPane() : null;
+          const originalAll = mount.querySelectorAll.bind(mount);
+          mount.querySelectorAll = selector => selector === '#st-diff-preview pre'
+            ? ['До','После'].map(label => findNode(preview(), n => n.tag === 'pre' && n.attrs['aria-label'].startsWith(label))).filter(Boolean)
+            : originalAll(selector);
+          const positions = () => Array.from(mount.querySelectorAll('#st-diff-preview pre'), pre => [pre.scrollLeft, pre.scrollTop]);
+          document.scrollingElement = {scrollTop:0};
+          await open('#storage?project=search&task=task%3Acompare-indexes&role=produced&type=report&tag=audit&uri=' +
+                     encodeURIComponent(reportV2) + '&file=' + reportFile);
+          await btn(n=>n.textContent === 'Сравнить').dispatchAsync('click');
+          await new Promise(setImmediate);
+          await btn(n=>n.className.includes('st-source-compare')).dispatchAsync('click');
+          const comparison = location.hash;
+          assertScope();
+          mount.querySelectorAll('#st-diff-preview pre').forEach((pre,i) => {
+            pre.scrollLeft = 23 + i * 19;
+            pre.scrollTop = 7 + i * 5;
+          });
+          assert.deepEqual(positions(), [[23,7],[42,12]]);
+          diffPane().scrollTop = 237;
+          document.scrollingElement.scrollTop = 318;
+          await source(1).dispatchAsync('click');
+          const firstSource = location.hash;
+          assert.equal(q().get('uri'),v1);
+          assertScope();
+          reads.length = 0;
+          document.scrollingElement.scrollTop = 12;
+          await open(comparison);
+          assert.deepEqual(positions(), [[23,7],[42,12]]);
+          assert.equal(diffPane().scrollTop,237);
+          assert.equal(document.scrollingElement.scrollTop,318);
+          assertScope();
+          assert.deepEqual(reads, [], 'Back to the same comparison reuses its scoped pages and verified bytes');
+          assert.equal(document.getElementById('st-diff-before').tag,'select');
+          assert.equal(document.getElementById('st-diff-before').value,reportV1);
+          assert.equal(document.getElementById('st-diff-after').value,reportV2);
+          assert.match(document.getElementById('st-diff-before').textContent,/Итоги — v1/);
+          assert.ok(preview().textContent.includes(oldText) && preview().textContent.includes(newText));
+          await open(firstSource);
+          assert.equal(q().get('uri'),v1);
+          await open(comparison);
+          await source(2).dispatchAsync('click');
+          assert.equal(q().get('uri'),v2);
+          mount.clientWidth = 390;
+          await open(location.hash);
+          await document.getElementById('st-explorer-back').dispatchAsync('click');
+          assertScope();
+          assert.equal(q().get('uri'),null);
+          const otherChoice = new URLSearchParams(comparison.split('?')[1]);
+          for (const key of ['preview','source','via']) otherChoice.delete(key);
+          document.scrollingElement.scrollTop = 0;
+          await open('#storage?' + otherChoice);
+          assert.equal(diffPane().scrollTop || 0,0);
+          assert.equal(document.scrollingElement.scrollTop,0, 'Another preview keeps its own reading position');
         """)
 
     def test_refresh_recovers_the_requested_file_of_a_historical_version(self):

@@ -94,7 +94,7 @@
       return `Выгрузи проверенный бинарный файл${titlePart}${pathNote}${ws}${customNote} командой: ${cmd}`;
     }
     cmd = shellJoin([...baseArgs, 'cat', fileRef]);
-    return `Прочитай проверенный файл${titlePart}${pathNote}${ws}${customNote} командой: ${cmd}`;
+    return `Проверь и прочитай файл${titlePart}${pathNote}${ws}${customNote} командой: ${cmd}`;
   }
 
   function formatBytes(bytes) {
@@ -3802,6 +3802,8 @@
               ? h('strong', { title: activeFileObj.path, style: { color: 'var(--st-text)' } }, activeFileObj.path)
               : null,
           files.length > 1 ? h('span', null, `${files.findIndex((f) => f.path === state.selectedFilePath) + 1}/${files.length}`) : activeFileObj ? h('span', null, formatBytes(activeFileObj.size_bytes)) : null,
+          activeFileObj ? h('button', { type: 'button', className: 'small', title: 'Скопировать ссылку на выбранный файл',
+            onClick: () => handleCopyShortOrCanonical(buildCanonicalFileUri(d.version_uri, activeFileObj.path, files)) }, 'URI файла') : null,
           activeFileObj?.sha256 ? h('span', { title: `SHA-256: ${activeFileObj.sha256}` }, `sha256:${activeFileObj.sha256.slice(0, 10)}…`) : null,
           tableRowsTruncated ? h('span', { style: { color: 'var(--st-warn)' } }, 'показаны первые 300 строк') : null,
           fc?.truncated ? h('span', { style: { color: 'var(--st-warn)' } },
@@ -4546,7 +4548,7 @@
                   'Сравнить'
                 )
               : null,
-            h('button', { type: 'button', className: 'small', title: 'Скопировать короткую или каноническую ссылку', onClick: () => handleCopyShortOrCanonical(d.version_uri) }, d.short_uri ? d.short_uri : 'URI'),
+            h('button', { type: 'button', className: 'small', title: d.short_uri || 'Скопировать ссылку на эту версию', onClick: () => handleCopyShortOrCanonical(d.version_uri) }, 'URI версии'),
             h('button', { type: 'button', className: 'small', onClick: handleCopyAgentPrompt }, 'Промпт'),
             activeDownloadUri
               ? h('button', { type: 'button', className: 'small primary', onClick: () => triggerDownload(activeDownloadUri) }, 'Скачать')
@@ -4733,7 +4735,10 @@
     visitedComparison = { context: state.diffContext, data: state.diffData, versions: state.diffVersions,
       choice: state.diffPreviewChoice, preview: state.diffFilePreview, hash: location.hash,
       scrollTop: mountRoot.querySelector('.st-diff-wrap')?.scrollTop,
-      pageScrollTop: document.scrollingElement?.scrollTop };
+      pageScrollTop: document.scrollingElement?.scrollTop,
+      textPositions: Array.from(mountRoot.querySelectorAll('#st-diff-preview pre'), pre => ({
+        left: pre.scrollLeft, top: pre.scrollTop,
+      })) };
     diffController?.abort();
     diffPreviewController?.abort();
     diffController = diffPreviewController = null;
@@ -5529,6 +5534,13 @@
     if (returnPosition && location.hash === returnPosition.hash && !mountRoot.hidden) {
       const pane = mountRoot.querySelector('.st-diff-wrap');
       if (pane && returnPosition.scrollTop != null) pane.scrollTop = returnPosition.scrollTop;
+      mountRoot.querySelectorAll('#st-diff-preview pre').forEach((pre, index) => {
+        const saved = returnPosition.textPositions[index];
+        if (saved) {
+          pre.scrollLeft = saved.left;
+          pre.scrollTop = saved.top;
+        }
+      });
       if (document.scrollingElement && returnPosition.pageScrollTop != null) {
         document.scrollingElement.scrollTop = returnPosition.pageScrollTop;
       }

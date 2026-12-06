@@ -1281,87 +1281,6 @@ class StoragePanelLogicTests(unittest.TestCase):
         assert.match(unknownChip.textContent, /Задача: task:unknown/);
         """)
 
-    def test_diff_source_round_trip_restores_task_scopes_preview_and_edition_controls(self):
-        self.run_storage_panel_script(r"""
-          const fallback = fetch, reads = [];
-          const ok = body => ({ ok: true, json: async () => body });
-          const file = 'metrics.json', reportFile = 'conclusion.md';
-          const editions = [reportV1, reportV2].map((version_uri, i) => ({version_uri, version: i + 1}));
-          globalThis.fetch = async (url, init) => {
-            const u = new URL(url, 'http://localhost'), q = u.searchParams;
-            reads.push(u.pathname);
-            if (u.pathname === '/api/artifacts/show' && q.get('uri') === reportV2) {
-              if (q.get('section') === 'versions') return ok({versions: editions});
-              const f = {path: reportFile, uri: reportV2 + '/' + reportFile};
-              return ok({artifact_id:'report', version_uri:reportV2, version:2, entry_path:reportFile, files:[f],
-                         card:{title:'Итоги', projects:['search']}});
-            }
-            if (u.pathname === '/api/artifacts/content' && q.get('uri') === reportV2 + '/' + reportFile) return ok({text:'Итоги'});
-            if (u.pathname === '/api/artifacts/diff') {
-              assert.equal(q.get('project'), 'search');
-              assert.equal(q.get('before'), reportV1);
-              assert.equal(q.get('after_version'), reportV2);
-              return ok({artifact_id:'report', card_title:'Итоги', before_uri:reportV1, after_uri:reportV2,
-                before_version:1, after_version:2, files:[], uses:[v1,v2].map((uri,i)=>({
-                  change:i ? 'added' : 'removed', source_path:reportFile, artifact_id:'bench', path:file,
-                  target_uri:uri + '/' + file, version:i+1, card_title:'Замеры'
-                }))});
-            }
-            return fallback(url,init);
-          };
-          const open = async hash => { location.hash = hash; await RichiStorage.activate(hash); };
-          const btn = pred => findNode(mount, n=>n.tag==='button' && pred(n));
-          const q = () => new URLSearchParams(location.hash.split('?')[1]);
-          const assertScope = () => assert.deepEqual(['project','task','role','type','tag'].map(k=>q().get(k)),
-            ['search','task:compare-indexes','produced','report','audit']);
-          const preview = () => document.getElementById('st-diff-preview');
-          const source = version => btn(n=>n.className === 'st-prov-chip' && n.textContent.includes('(v'+version+')'));
-          const diffPane = () => findNode(mount, n => n.className === 'st-diff-wrap');
-          mount.querySelector = selector => selector === '.st-diff-wrap' ? diffPane() : null;
-          document.scrollingElement = {scrollTop:0};
-          await open('#storage?project=search&task=task%3Acompare-indexes&role=produced&type=report&tag=audit&uri=' +
-                     encodeURIComponent(reportV2) + '&file=' + reportFile);
-          await btn(n=>n.textContent === 'Сравнить').dispatchAsync('click');
-          await new Promise(setImmediate);
-          await btn(n=>n.className.includes('st-source-compare')).dispatchAsync('click');
-          const comparison = location.hash;
-          assertScope();
-          diffPane().scrollTop = 237;
-          document.scrollingElement.scrollTop = 318;
-          await source(1).dispatchAsync('click');
-          const firstSource = location.hash;
-          assert.equal(q().get('uri'),v1);
-          assertScope();
-          reads.length = 0;
-          document.scrollingElement.scrollTop = 12;
-          await open(comparison);
-          assert.equal(diffPane().scrollTop,237);
-          assert.equal(document.scrollingElement.scrollTop,318);
-          assertScope();
-          assert.deepEqual(reads, [], 'Back to the same comparison reuses its scoped pages and verified bytes');
-          assert.equal(document.getElementById('st-diff-before').tag,'select');
-          assert.equal(document.getElementById('st-diff-before').value,reportV1);
-          assert.equal(document.getElementById('st-diff-after').value,reportV2);
-          assert.match(document.getElementById('st-diff-before').textContent,/Итоги — v1/);
-          assert.ok(preview().textContent.includes(oldText) && preview().textContent.includes(newText));
-          await open(firstSource);
-          assert.equal(q().get('uri'),v1);
-          await open(comparison);
-          await source(2).dispatchAsync('click');
-          assert.equal(q().get('uri'),v2);
-          mount.clientWidth = 390;
-          await open(location.hash);
-          await document.getElementById('st-explorer-back').dispatchAsync('click');
-          assertScope();
-          assert.equal(q().get('uri'),null);
-          const otherChoice = new URLSearchParams(comparison.split('?')[1]);
-          for (const key of ['preview','source','via']) otherChoice.delete(key);
-          document.scrollingElement.scrollTop = 0;
-          await open('#storage?' + otherChoice);
-          assert.equal(diffPane().scrollTop || 0,0);
-          assert.equal(document.scrollingElement.scrollTop,0, 'Another preview keeps its own reading position');
-        """)
-
     def test_cold_diff_preview_resumes_after_retry_in_manual_order(self):
         self.run_storage_panel_script(r"""
           const requested = new URLSearchParams({tab:'diff',project:'search',task:'audit',input:'manual',
@@ -1432,7 +1351,7 @@ class StoragePanelLogicTests(unittest.TestCase):
     def test_agent_prompt_uses_verified_file_bytes(self):
         self.run_storage_panel_script(r"""
           secretTok = null;
-          let copied, binary = false;
+          let copied, binary = false, unavailable = false;
           Object.defineProperty(globalThis, 'navigator', { configurable: true, value: {
             clipboard: { writeText: async value => { copied = value; } },
           } });
@@ -1446,6 +1365,7 @@ class StoragePanelLogicTests(unittest.TestCase):
                 entry_path: file.path, files: [file], card: { title: 'Query', projects: ['search'] } }) };
             }
             if (u.pathname === '/api/artifacts/content') {
+              if (unavailable) return { ok: false, status: 503, json: async () => ({error:'Temporarily unavailable'}) };
               return { ok: true, json: async () => ({ text: binary ? null : 'SELECT 42;', binary, size_bytes: 10 }) };
             }
             return previous(url, init);
@@ -1454,12 +1374,23 @@ class StoragePanelLogicTests(unittest.TestCase):
           const prompt = () => findNode(mount, n => n.tag === 'button' && n.textContent === 'Промпт');
           await RichiStorage.activate(route);
           assert.match(mount.textContent, /SELECT 42;/);
+          const copyRef = label => findNode(mount, n => n.tag === 'button' && n.textContent === label).dispatchAsync('click');
+          await copyRef('URI версии');
+          assert.equal(copied, v2);
+          await copyRef('URI файла');
+          assert.equal(copied, v2 + '/analysis.sql');
           await prompt().dispatchAsync('click');
           assert.match(copied, /artifact cat .*analysis\.sql/);
           binary = true;
           await RichiStorage.activate(route);
           await prompt().dispatchAsync('click');
           assert.match(copied, /artifact export .*analysis\.sql/);
+          unavailable = true;
+          await RichiStorage.activate(route);
+          await prompt().dispatchAsync('click');
+          assert.match(copied, /Проверь и прочитай файл/);
+          assert.match(copied, /artifact cat .*analysis\.sql/);
+          assert.doesNotMatch(copied, /проверенный|artifact export/);
         """)
 
     def test_shared_task_requires_a_project_before_linking_the_version(self):
