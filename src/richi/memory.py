@@ -1123,6 +1123,13 @@ def run(args, cli=None):
         return _run_store(args, cli, settings, held_guards)
 
 
+def historical_card_filter(expression, project_id, ancestry):
+    """Select historical evidence using the pinned Git ancestry for false-positive facts."""
+    from . import query_filters, scenario_findings
+    return query_filters.HistoricalCardFilter(expression, sys.modules[__name__], project_id, ancestry,
+                                              scenario_findings.FP_TAG, scenario_findings.fp_created_revision)
+
+
 def recall_cards(conn, args):
     from . import recall
     return recall.recall(conn, args, sys.modules[__name__])

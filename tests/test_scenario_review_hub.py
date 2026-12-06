@@ -126,15 +126,53 @@ class ScenarioReviewHubPhase2Tests(unittest.TestCase):
         fp_f = next(f for f in hub1["findings"] if f["severity"] == "P2")
 
         # Record single feedback + remember scoped FP pattern via CLI
-        res_fp = self.cli(
+        feedback_args = (
             "--project-path", str(self.repo), "scenario", "feedback", r1,
             "--finding", fp_f["finding_id"], "--verdict", "false_positive", "--resolution", "wont_fix",
             "--remember-pattern", "--scope-path", "src/auth.py",
             "--safety-condition", "Callers of verify_token check boolean False safely without expecting exceptions",
         )
+        res_fp = self.cli(*feedback_args, "--rev", "HEAD", "--note", "Initial rationale", "--title", "Reviewed convention")
         self.assertEqual(res_fp["status"], "recorded")
         self.assertEqual(len(res_fp["recorded_patterns"]), 1)
         pat_id = res_fp["recorded_patterns"][0]["entry_id"]
+
+        for source_count in (98, 99):
+            with self.subTest(source_count=source_count):
+                current = self.cli("entry", "get", pat_id)
+                update = {k: v for k, v in current.items() if k not in ("created_at", "updated_at", "history")}
+                update["expected_updated_at"] = current["updated_at"]
+                update["tags"] = sorted(set(current["tags"]) | {"label-%02d" % i for i in range(25)})
+                update["sources"] = [{"reference": "record:%d" % i, "label": "Evidence %d" % i} for i in range(source_count)]
+                self.cli("entry", "put", "--json", "-", stdin_text=json.dumps(update))
+                before = self.cli("entry", "get", pat_id, "--history")
+                if source_count == 98:
+                    self.cli(*feedback_args)
+                    after = self.cli("entry", "get", pat_id)
+                    self.assertEqual(after["sources"][:source_count], before["sources"])
+                    self.assertEqual(len(after["sources"]), 100)
+                    self.assertEqual(after["tags"], before["tags"])
+                    self.assertEqual(after["title"], "Reviewed convention")
+                    self.assertEqual(after["summary"], before["summary"])
+                    self.assertIn("Created rev: HEAD", after["summary"])
+                    self.assertIn("Rationale: Initial rationale", after["summary"])
+                    self.cli(*feedback_args, "--note", "Reviewed again")
+                    changed = self.cli("entry", "get", pat_id)["summary"]
+                    self.assertIn("Created rev: HEAD", changed)
+                    self.assertIn("Rationale: Reviewed again", changed)
+                    revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repo, text=True).strip()
+                    self.cli(*feedback_args, "--rev", revision)
+                    changed = self.cli("entry", "get", pat_id)["summary"]
+                    self.assertIn("Created rev: " + revision, changed)
+                    self.assertIn("Rationale: Reviewed again", changed)
+                else:
+                    with closing(sqlite3.connect(self.db)) as conn:
+                        feedback_query = "SELECT feedback_json, revision FROM scenario_runs WHERE id=?"
+                        feedback_before = conn.execute(feedback_query, (r1,)).fetchone()
+                        error = self.cli(*feedback_args, "--note", "Additional review context", ok=False)
+                        self.assertIn("100", error["error"])
+                        self.assertEqual(conn.execute(feedback_query, (r1,)).fetchone(), feedback_before)
+                    self.assertEqual(self.cli("entry", "get", pat_id, "--history"), before)
 
         # Record batch feedback for the P0 bug
         res_batch = self.cli(

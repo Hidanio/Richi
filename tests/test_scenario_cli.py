@@ -84,6 +84,85 @@ class ScenarioCliTests(unittest.TestCase):
                         producer = self.cli("scenario", "fork", original, "--from", "build", "--use-latest", *args)
                         self.assertIn("build", producer["recompute_steps"])
 
+    def test_latest_fork_reruns_steps_whose_report_checks_changed(self):
+        collect = {"id": "collect", "type": "instruction", "params": {"text": "Collect samples"},
+                   "outputs": {"data": {"samples": {"type": "list", "required": True}}}}
+        definition = {"format": "richi-scenario", "format_version": 1, "id": "collect", "title": "Collect", "steps": [
+            collect, {"id": "finish", "type": "instruction", "needs": ["collect"], "params": {"text": "Finish"}},
+            {"id": "side", "type": "instruction", "needs": [], "params": {"text": "Side"}}]}
+        change = {"action": "add", "scope": "global", "definition": definition}
+        saved = self.cli("scenario", "apply", "--json", "-", stdin_text=json.dumps(change))["scenario"]
+        run = self.cli("scenario", "run", "collect")["run_id"]
+        report = {"status": "done", "summary": "Collected", "data": {"samples": []}}
+        self.cli("scenario", "claim", run, "collect")
+        self.cli("scenario", "report", run, "collect", "--json", "-", stdin_text=json.dumps(report))
+
+        collect["checks"] = [{"kind": "min_items", "path": "samples", "count": 1}]
+        change.update(action="update", expected_updated_at=saved["updated_at"])
+        self.cli("scenario", "apply", "--json", "-", stdin_text=json.dumps(change))
+        for flags in (("--dry-run",), ()):
+            frozen = self.cli("scenario", "fork", run, "--from", "finish", *flags)
+            self.assertIn("collect", frozen["frozen_steps"])
+            fork = ("scenario", "fork", run, "--use-latest", *flags)
+            error = self.cli(*fork, "--from", "finish", ok=False)
+            self.assertEqual(error["code"], "invalid_state")
+            self.assertIn("Fork from 'collect'", error["error"])
+            side = self.cli(*fork, "--from", "side")
+            self.assertEqual(set(side["recompute_steps"]), {"collect", "finish", "side"})
+            producer = self.cli(*fork, "--from", "collect")
+            self.assertIn("collect", producer["recompute_steps"])
+
+        rerun = producer["run_id"]
+        self.cli("scenario", "claim", rerun, "collect")
+        rejected = self.cli("scenario", "report", rerun, "collect", "--json", "-", stdin_text=json.dumps(report))
+        self.assertEqual(rejected["status"], "rejected")
+        self.assertIn("min_items", str(rejected["reasons"]))
+        report["data"]["samples"] = ["sample"]
+        self.cli("scenario", "report", rerun, "collect", "--json", "-", stdin_text=json.dumps(report))
+        for flags in (("--dry-run",), ()):
+            same = self.cli("scenario", "fork", rerun, "--from", "finish", "--use-latest", *flags)
+            self.assertIn("collect", same["frozen_steps"])
+
+    def test_latest_fork_requires_current_work_before_reusing_an_approval(self):
+        for changed in ("if", "needs", "params", "input"):
+            with self.subTest(changed=changed):
+                worker = {"id": "inspect", "type": "instruction", "if": "false" if changed == "if" else "true",
+                          "needs": [], "params": {"text": "Inspect {{inputs.target | default('draft')}}"}}
+                definition = {"format": "richi-scenario", "format_version": 1, "id": "job-" + changed, "title": "Job",
+                              "inputs": {"target": {"type": "string"}}, "steps": [
+                                  {"id": "prepare", "type": "instruction", "params": {"text": "Prepare"}}, worker,
+                                  {"id": "approve", "type": "gate", "needs": ["inspect"], "params": {"question": "Approve?"}},
+                                  {"id": "finish", "type": "instruction", "needs": ["approve"], "params": {"text": "Finish"}},
+                                  {"id": "side", "type": "instruction", "needs": [], "params": {"text": "Side"}}]}
+                change = {"action": "add", "scope": "global", "definition": definition}
+                saved = self.cli("scenario", "apply", "--json", "-", stdin_text=json.dumps(change))["scenario"]
+                run = self.cli("scenario", "run", definition["id"])["run_id"]
+                for sid in (["prepare"] if changed == "if" else ["inspect", "prepare"]):
+                    self.cli("scenario", "claim", run, sid)
+                    self.cli("scenario", "report", run, sid, "--json", "-",
+                             stdin_text=json.dumps({"status": "done", "summary": "Done"}))
+                self.cli("scenario", "answer", run, "approve", "yes")
+                definition["steps"][0]["title"] = "Updated display label"
+                if changed == "input":
+                    definition["inputs"]["target"]["default"] = "production"
+                else:
+                    alternatives = {"if": "true", "needs": ["prepare"], "params": {"text": "Inspect publication"}}
+                    worker[changed] = alternatives[changed]
+                change.update(action="update", expected_updated_at=saved["updated_at"])
+                self.cli("scenario", "apply", "--json", "-", stdin_text=json.dumps(change))
+
+                for flags in (("--dry-run",), ()):
+                    fork = ("scenario", "fork", run, "--use-latest", *flags)
+                    error = self.cli(*fork, "--from", "finish", ok=False)
+                    self.assertIn("Fork from 'inspect'", error["error"])
+                    side = self.cli(*fork, "--from", "side")
+                    self.assertIn("inspect", side["recompute_steps"])
+                    self.assertIn("approve", side["recompute_steps"])
+                    self.assertIn("prepare", side["frozen_steps"])
+                    if not flags:
+                        states = {s["id"]: s["status"] for s in self.cli("scenario", "status", side["run_id"])["steps"]}
+                        self.assertEqual((states["inspect"], states["approve"], states["finish"]), ("ready", "pending", "pending"))
+
     def test_latest_fork_rechecks_human_approvals_and_matrix_instances(self):
         for kind in ("gate", "checklist", "instruction"):
             with self.subTest(kind=kind):

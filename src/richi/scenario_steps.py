@@ -891,6 +891,14 @@ def _safe_link_entries(conn, api, edge_id, from_entry_id, to_entry_id, kind, des
     api.graph.put(conn, edge_item, "edge", api)
 
 
+def merge_entry_evidence(entry, sources, tags):
+    """Keep all prior evidence and let entry_put validate the merged record atomically."""
+    previous = entry["sources"]
+    references = {source["reference"] for source in previous}
+    entry["sources"] = previous + [source for source in sources if source["reference"] not in references]
+    entry["tags"] = list(dict.fromkeys(entry["tags"] + tags))
+
+
 def _link_memory_record_to_task(conn, api, run_row, step_id, entry_id):
     """Link a completed memory.record output entry to `task:scenario-*` (`hypothesis`) and optional `user_task_id`."""
     if not entry_id:
@@ -932,6 +940,22 @@ def _link_memory_record_to_task(conn, api, run_row, step_id, entry_id):
                 knowledge_state="confirmed" if both_confirmed else "hypothesis",
                 verified_at=target_rec["verified_at"] if both_confirmed else None,
             )
+
+
+def _completed_by_cutoff(conn, run_row, cutoff):
+    created = scenario_findings._parse_utc(run_row["created_at"])
+    if created is None or created > cutoff:
+        return False
+    completed = decode_run_meta(run_row).get("completed_at")
+    if completed is None:
+        # Older runs have no completion clock on the run itself. Every terminal
+        # step must be accounted for before its last finish can establish a cutoff.
+        completed = conn.execute(
+            "SELECT CASE WHEN COUNT(*) = COUNT(finished_at) THEN MAX(finished_at) END "
+            "FROM scenario_steps WHERE run_id = ?", (run_row["id"],),
+        ).fetchone()[0]
+    finished = scenario_findings._parse_utc(completed)
+    return finished is not None and created <= finished <= cutoff
 
 
 def _step_data_for_compare(conn, run_id, step_id, *, step_rows=None):
@@ -1247,8 +1271,8 @@ def _run_richi_step(conn, api, database, run_row, step_spec, ctx, *,
             where_parts.append(_as_of_where_clause(as_of_dt))
         where = " AND ".join(where_parts) if where_parts else None
         if as_of_dt is not None:
-            where = scenario_findings.HistoricalCardFilter(
-                where, api, run_row["project_id"], (runtime_io or {}).get("fp_ancestry"),
+            where = api.historical_card_filter(
+                where, run_row["project_id"], (runtime_io or {}).get("fp_ancestry"),
             )
         args = SimpleNamespace(
             query=query, project=run_row["project_id"], where=where, limit=fetch_limit,
@@ -1298,8 +1322,8 @@ def _run_richi_step(conn, api, database, run_row, step_spec, ctx, *,
             fetch_limit = min(50, max(limit * 2, 30)) if as_of_dt is not None else min(50, limit)
             where = None
             if as_of_dt is not None:
-                where = scenario_findings.HistoricalCardFilter(
-                    _as_of_where_clause(as_of_dt), api, run_row["project_id"], (runtime_io or {}).get("fp_ancestry"),
+                where = api.historical_card_filter(
+                    _as_of_where_clause(as_of_dt), run_row["project_id"], (runtime_io or {}).get("fp_ancestry"),
                 )
             use_git = (
                 isinstance(git_io, dict)
@@ -1471,9 +1495,7 @@ def _run_richi_step(conn, api, database, run_row, step_spec, ctx, *,
         if existing is not None and current is not None:
             updated = {k: v for k, v in current.items() if k not in ("created_at", "updated_at", "history")}
             updated["summary"] = (current.get("summary") or "") + "\n\n--- Run %s ---\n%s" % (run_row["id"], body)
-            seen_refs = {s.get("reference") for s in (updated.get("sources") or []) if isinstance(s, dict)}
-            updated["sources"] = list(updated.get("sources") or []) + [s for s in base_sources if s["reference"] not in seen_refs]
-            updated["tags"] = list(dict.fromkeys(list(updated.get("tags") or []) + ["scenario:" + run_row["scenario_id"]] + extra_tags))
+            merge_entry_evidence(updated, base_sources, ["scenario:" + run_row["scenario_id"]] + extra_tags)
             if ks == "confirmed" and current.get("knowledge_state") in ("hypothesis", "confirmed"):
                 updated["knowledge_state"] = "confirmed"
                 if verified_at is not None and (current["knowledge_state"] == "hypothesis" or not current.get("verified_at")):
@@ -1516,31 +1538,24 @@ def _run_richi_step(conn, api, database, run_row, step_spec, ctx, *,
             if as_of_dt is None:
                 raise ValueError("eval memory_mode=as_of_commit requires valid commit_time")
 
-        def _within_as_of(cand_id):
-            if as_of_dt is None:
-                return True
-            ts_row = conn.execute("SELECT created_at, updated_at FROM scenario_runs WHERE id = ?", (cand_id,)).fetchone()
-            if ts_row is None:
-                return False
-            cdt = scenario_findings._parse_utc(ts_row[0])
-            udt = scenario_findings._parse_utc(ts_row[1])
-            return cdt is not None and udt is not None and cdt <= as_of_dt and udt <= as_of_dt
-
         target_step = params["step"]
         current_data = _step_data_for_compare(conn, run_row["id"], target_step, step_rows=step_rows)
         base_run_id = None
         if params.get("baseline_run"):
             cand = _render_field(params["baseline_run"], ctx, line=True, limit=100, field="params.baseline_run", empty=False)
-            if cand != run_row["id"] and conn.execute(
-                "SELECT 1 FROM scenario_runs r "
+            candidate = conn.execute(
+                "SELECT r.id, r.created_at, r.meta_json FROM scenario_runs r "
                 "WHERE r.id = ? AND r.scenario_id = ? AND r.project_id IS ? "
                 "AND r.status = 'done' AND r.run_kind = 'prod'",
                 (cand, run_row["scenario_id"], run_row["project_id"]),
-            ).fetchone() and _within_as_of(cand):
+            ).fetchone()
+            if (candidate and cand != run_row["id"]
+                    and (as_of_dt is None or _completed_by_cutoff(conn, candidate, as_of_dt))):
                 base_run_id = cand
-        if base_run_id is None:
+        # A pin is a live workspace preference. It has no durable historical value.
+        if base_run_id is None and as_of_dt is None:
             pinned = get_baseline_run_id(conn, run_row["scenario_id"], run_row["project_id"])
-            if pinned and pinned != run_row["id"] and _within_as_of(pinned):
+            if pinned and pinned != run_row["id"]:
                 base_run_id = pinned
         if base_run_id is None:
             if as_of_dt is None:
@@ -1554,21 +1569,17 @@ def _run_richi_step(conn, api, database, run_row, step_spec, ctx, *,
                 if cand_row:
                     base_run_id = cand_row[0]
             else:
-                max_dt = datetime(9999, 12, 31, 23, 59, 59, tzinfo=timezone.utc)
-                pad_iso = _format_iso(min(max_dt, as_of_dt + timedelta(seconds=1)))
+                # Coarse SQLite prefilter, then check the exact UTC instant in Python.
                 cursor = conn.execute(
-                    "SELECT r.id, r.created_at, r.updated_at FROM scenario_runs r "
+                    "SELECT r.id, r.created_at, r.meta_json FROM scenario_runs r "
                     "WHERE r.scenario_id = ? AND r.project_id IS ? AND r.id <> ? AND r.status = 'done' "
                     "AND r.run_kind = 'prod' "
-                    "AND (julianday(r.created_at) IS NULL OR julianday(r.created_at) <= julianday(?)) "
-                    "AND (julianday(r.updated_at) IS NULL OR julianday(r.updated_at) <= julianday(?)) "
+                    "AND (julianday(r.created_at) IS NULL OR julianday(r.created_at) <= julianday(?) + 1.0/86400) "
                     "ORDER BY r.created_at DESC, r.id DESC",
-                    (run_row["scenario_id"], run_row["project_id"], run_row["id"], pad_iso, pad_iso),
+                    (run_row["scenario_id"], run_row["project_id"], run_row["id"], _format_iso(as_of_dt)),
                 )
                 for crow in cursor:
-                    cdt = scenario_findings._parse_utc(crow[1])
-                    udt = scenario_findings._parse_utc(crow[2])
-                    if cdt is not None and udt is not None and cdt <= as_of_dt and udt <= as_of_dt:
+                    if _completed_by_cutoff(conn, crow, as_of_dt):
                         base_run_id = crow[0]
                         break
         if base_run_id is None:

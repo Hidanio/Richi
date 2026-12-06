@@ -245,7 +245,7 @@ class BlockContractTests(unittest.TestCase):
         self.save(parent, previous=saved)
         for flags in (("--dry-run",), ()):
             result = self.cli("scenario", "fork", run, "--from", "finish", "--use-latest", *flags, ok=False)
-            self.assertIn("Fork from 'call__sign'", result["error"])
+            self.assertIn("Fork from 'call'", result["error"])
         retry = self.cli("scenario", "fork", run, "--from", "call", "--use-latest")
         statuses = {s["id"]: s["status"] for s in self.cli("scenario", "status", retry["run_id"])["steps"]}
         self.assertEqual(statuses["call__sign"], "waiting_human")

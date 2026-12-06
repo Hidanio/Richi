@@ -105,11 +105,49 @@ def _admission_conditions(step, context):
     while step:
         guard = step.get("if")
         if guard:
-            paths = templating.parse_condition(guard).paths()
-            values = [context["inputs"].get(path.parts[1]) for path in paths if path.root == "inputs"]
-            conditions.append((step["id"], guard, values))
+            condition = templating.parse_condition(guard)
+            if any(path.root not in ("inputs", "steps") for path in condition.paths()):
+                raise ValueError("unrecorded condition context")
+            conditions.append((step["id"], guard, templating.evaluate(condition, context)))
+        if "_block_steps" in step:
+            conditions.append((step["id"], step.get("_block_inputs", {}), _execution_contract(step, context)))
         step = context["definitions"].get(step.get("_block_parent"))
     return conditions
+
+
+def _execution_contract(step, context):
+    """Bind the same parameter and check templates the scenario format validates."""
+    params = dict(step.get("params", {}))
+    if step["type"] == "instruction":
+        params["text"] = scenario_runs.instruction_text(step, context["run_row"], context["definition"])
+    checks = step.get("checks", [])
+    fields = []
+    scenario_format._params(dict(step, params=params), "", fields)
+    scenario_format._checks(checks, ".checks", step, fields)
+    bound = {}
+    for location, kind, parsed in fields:
+        for path in parsed.paths():
+            if path.root not in ("inputs", "steps", "matrix"):
+                raise ValueError("unrecorded execution context")
+            if path.root == "inputs" and context["definition"]["inputs"][path.parts[1]]["type"] == "secret":
+                raise ValueError("runtime-only input")
+        if kind == "condition":
+            bound[location] = templating.evaluate(parsed, context)
+        elif kind == "scenario_input":
+            bound[location] = templating.value(parsed, context)
+        else:
+            bound[location] = templating.render(parsed, context)
+
+    def effective(value, location):
+        if location in bound:
+            return bound[location]
+        if isinstance(value, dict):
+            return {k: effective(v, location + "." + k) for k, v in value.items()}
+        if isinstance(value, list):
+            return [effective(v, "%s[%d]" % (location, i)) for i, v in enumerate(value)]
+        return value
+
+    return scenario_format.canonical_json(effective({"params": params, "checks": checks}, ""))
 
 
 def _frozen_contract_error(spec, original, rows, contexts):
@@ -117,12 +155,18 @@ def _frozen_contract_error(spec, original, rows, contexts):
         return "its result does not satisfy the latest outputs"
     if contexts is None or not rows or not original or not _step_shape_compatible(spec, rows):
         return None
-    if "matrix" not in spec and spec["type"] not in ("gate", "checklist"):
-        return None
+    if spec.get("checks", []) != original.get("checks", []):
+        return "its report checks changed"
     old_ctx, new_ctx = contexts
-    if (set(spec["needs"]) != set(original["needs"])
-            or _admission_conditions(original, old_ctx) != _admission_conditions(spec, new_ctx)):
+    try:
+        admission_changed = _admission_conditions(original, old_ctx) != _admission_conditions(spec, new_ctx)
+    except ValueError:
+        return "its execution conditions cannot be verified from frozen data"
+    if admission_changed or set(spec["needs"]) != set(original["needs"]):
         return "its execution conditions changed"
+    if (scenario_format.executor(spec) != scenario_format.executor(original)
+            or any(spec.get(k) != original.get(k) for k in ("hints", "retry", "continue_on_failure", "matrix_mode"))):
+        return "its execution settings changed"
     if "matrix" in spec and any(row["matrix_index"] is not None for row in rows):
         try:
             expected = scenario_format.expand_matrix(spec, new_ctx)
@@ -131,17 +175,18 @@ def _frozen_contract_error(spec, original, rows, contexts):
                 return "its frozen instances do not match the latest matrix"
         except (ValueError, TypeError):
             return "its latest matrix cannot be established from the frozen inputs and reports"
-    if spec["type"] in ("gate", "checklist") and original["type"] == spec["type"]:
-        # A skipped approval still belongs to the old question and its prerequisites.
-        for row in rows:
-            matrix = json.loads(row["matrix_json"] or "{}")
-            try:
-                previous = _approval_contract(original, dict(old_ctx, matrix=matrix))
-                latest = _approval_contract(spec, dict(new_ctx, matrix=matrix))
-            except ValueError:
-                return "its original and latest approval cannot be verified from frozen data"
-            if previous != latest:
-                return "its approval question, checklist or answer rules changed"
+    compare = _approval_contract if spec["type"] in ("gate", "checklist") else _execution_contract
+    for row in rows:
+        if row["status"] == "skipped" and row["reason"] == "if evaluated to false":
+            continue
+        matrix = json.loads(row["matrix_json"] or "{}")
+        try:
+            previous = compare(original, dict(old_ctx, matrix=matrix))
+            latest = compare(spec, dict(new_ctx, matrix=matrix))
+        except ValueError:
+            return "its original and latest work cannot be verified from frozen data"
+        if previous != latest:
+            return "its work or answer rules changed"
     return None
 
 
@@ -157,8 +202,9 @@ def _block_finalizer_changed(step_spec, src_spec):
     )
 
 
-def fork_partition(definition, src_def, src_steps, source_run_id, from_step_id, api, *, fork_inputs=None):
+def fork_partition(definition, src_def, src_steps, source_run, from_step_id, api, *, fork_inputs=None):
     """Select frozen source rows and the steps to rerun for both preflight and execution."""
+    source_run_id = source_run["id"]
     by_def = {s["id"]: s for s in definition["steps"]}
     if from_step_id not in by_def:
         raise api.NotFoundError(f"Unknown step '{from_step_id}' in scenario {definition['id']}")
@@ -179,17 +225,22 @@ def fork_partition(definition, src_def, src_steps, source_run_id, from_step_id, 
     src_by_def = {s["id"]: s for s in src_def["steps"]}
     contexts = None
     if fork_inputs is not None:
-        old_inputs, new_inputs = fork_inputs
+        old_inputs, new_inputs, latest_scope = fork_inputs
         contexts = (
-            {"inputs": old_inputs, "definitions": src_by_def, "steps": scenario_runs._build_steps_context(src_steps, src_def)},
-            {"inputs": new_inputs, "definitions": by_def, "steps": scenario_runs._build_steps_context(src_steps, definition)},
+            {"inputs": old_inputs, "definition": src_def, "definitions": src_by_def, "run_row": source_run,
+             "steps": scenario_runs._build_steps_context(src_steps, src_def)},
+            {"inputs": new_inputs, "definition": definition, "definitions": by_def, "run_row": dict(source_run, scope=latest_scope),
+             "steps": scenario_runs._build_steps_context(src_steps, definition)},
         )
     incompatible = {}
     for sid, spec in by_def.items():
         reason = _frozen_contract_error(spec, src_by_def.get(sid), src_by_step_id.get(sid, ()), contexts)
         if reason:
             incompatible[sid] = reason
-    for anc_id in sorted(ancestry[from_step_id] - owned):
+    prerequisites = ancestry[from_step_id] - owned
+    if prerequisites and source_run["run_kind"] == "eval":
+        validate_stored_eval_inputs(source_run, src_def, scenario_runs.decode_run_meta(source_run), api)
+    for anc_id in sorted(prerequisites):
         anc_rows = src_by_step_id.get(anc_id) or []
         anc_spec = by_def[anc_id]
         if not anc_rows:
@@ -311,8 +362,8 @@ def fork_run(conn, api, database, source_run_id, from_step_id, *, use_latest=Fal
         inputs_json_str = src_row["inputs_json"]
 
     src_by_step_id, recompute_ids = fork_partition(
-        definition, src_def, src_steps, source_run_id, from_step_id, api,
-        fork_inputs=(stored_inputs, redacted_inputs) if use_latest else None,
+        definition, src_def, src_steps, src_row, from_step_id, api,
+        fork_inputs=(stored_inputs, redacted_inputs, target_scope) if use_latest else None,
     )
     frozen_ids = [s["id"] for s in definition["steps"] if s["id"] not in recompute_ids]
     if frozen_ids and src_row["run_kind"] == "eval":

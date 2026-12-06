@@ -1,5 +1,6 @@
 """Comprehensive regression tests for all 16 Review R6 unanimous consensus clusters."""
 from contextlib import redirect_stderr, redirect_stdout
+from datetime import datetime, timezone
 import io
 import json
 import os
@@ -371,7 +372,9 @@ class ReviewR6RegressionTests(unittest.TestCase):
         self.cli("scenario", "baseline", r_new, "--clear")
         conn = sqlite3.connect(self.db)
         try:
-            conn.execute("UPDATE scenario_runs SET created_at='2025-01-01T00:00:00Z', updated_at='2025-01-01T00:00:00Z' WHERE id=?", (r_old,))
+            # A legacy run has only step finish times to prove its completion.
+            conn.execute("UPDATE scenario_runs SET created_at='2025-01-01T00:00:00Z', meta_json='{}' WHERE id=?", (r_old,))
+            conn.execute("UPDATE scenario_steps SET finished_at='2025-01-01T00:00:00Z' WHERE run_id=?", (r_old,))
             conn.execute("UPDATE scenario_runs SET created_at='2026-06-01T00:00:00Z', updated_at='2026-06-01T00:00:00Z' WHERE id IN (?, ?)", (r_new, r_chk))
             for i in range(55):
                 mid = f"run-cmp-mid-{i:03d}"
@@ -401,6 +404,60 @@ class ReviewR6RegressionTests(unittest.TestCase):
         _, ev_cmp, _ = self.step_result(ev["run_id"], "c")
         self.assertTrue(ev_cmp["data"]["has_baseline"])
         self.assertEqual(ev_cmp["data"]["baseline_run_id"], r_old)
+
+    def test_historical_compare_stays_stable_across_pin_and_task_changes(self):
+        _apply_def(self.cli, {
+            "format": "richi-scenario", "format_version": 1, "id": "measure", "title": "Measure",
+            "inputs": {"baseline": {"type": "string", "default": "automatic"}},
+            "steps": [
+                {"id": "m", "type": "instruction", "title": "Measure", "params": {"text": "Measure"}},
+                {"id": "c", "type": "compare", "title": "Compare", "needs": ["m"],
+                 "params": {"step": "m", "metrics": ["n"], "baseline_run": "{{inputs.baseline}}"}},
+            ],
+        })
+
+        def scenario(*args, **kwargs):
+            return self.cli("--project-path", str(self.repo), "scenario", *args, **kwargs)
+
+        def finish(rid, value):
+            scenario("claim", rid, "m", "--agent", "claude")
+            scenario("report", rid, "m", "--json", "-", stdin_text=json.dumps({
+                "status": "done", "summary": "Sample", "data": {"n": value},
+            }))
+            _, result, _ = self.step_result(rid, "c")
+            return rid, result["data"]
+
+        def measure(value, *args):
+            return finish(scenario(*args)["run_id"], value)
+
+        old, _ = measure(10, "run", "measure")
+        recent, _ = measure(20, "run", "measure")
+        pending = scenario("run", "measure")["run_id"]
+        case = {
+            "id": "compare-at-cutoff", "title": "Historical comparison", "project_id": "svc",
+            "base_rev": self.head_sha, "head_rev": self.head_sha,
+            "commit_time": datetime.now(timezone.utc).isoformat(),
+            "expected_bugs": [{"id": "bug", "file": "src/auth.py", "line_range": [1, 1]}],
+        }
+        scenario("golden", "add", "--json", "-", stdin_text=json.dumps(case))
+        historical = ("eval", "measure", "--case", case["id"], "--memory-mode", "as_of_commit")
+        _, before = measure(30, *historical)
+        self.assertEqual((before["baseline_run_id"], before["diffs"]["n"]["delta"]), (recent, 10))
+
+        scenario("baseline", old)
+        self.assertEqual(measure(30, *historical)[1], before)
+        scenario("link-task", recent, "--new-task", "Review samples")
+        _, live = finish(pending, 30)
+        self.assertEqual((live["baseline_run_id"], live["diffs"]["n"]["delta"]), (old, 20))
+        self.assertEqual(measure(30, *historical)[1], before)
+        _, explicit = measure(30, *historical, "--input", "baseline=" + old)
+        self.assertEqual((explicit["baseline_run_id"], explicit["diffs"]["n"]["delta"]), (old, 20))
+
+        scenario("baseline", pending)
+        scenario("link-task", recent, "--clear")
+        self.assertEqual(measure(30, *historical, "--input", "baseline=" + pending)[1], before)
+        scenario("baseline", pending, "--clear")
+        self.assertEqual(measure(30, *historical)[1], before)
 
     # ---- C4 (R6-IND-03 + R6-CROSS-04): skip_step clears result_json, guards downstream, compare ignores failed scalar
 

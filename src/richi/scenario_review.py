@@ -70,7 +70,6 @@ MAX_FEEDBACK_ITEMS = 250
 MAX_BATCH_ITEMS = 100
 MAX_NOTE_CHARS = 1000
 MAX_SCOPE_PATHS = 10
-MAX_ENTRY_SOURCES = 100
 
 VERDICTS = ("actionable_bug", "valid_nit", "false_positive")
 RESOLUTIONS = ("open", "fixed", "wont_fix", "unreviewed_dismissed")
@@ -124,6 +123,27 @@ def _clean_scope_paths(paths, api):
     return cleaned
 
 
+def _fp_pattern_summary(scope_paths, condition, revision, note, previous):
+    if previous and not revision and not note:
+        return previous
+    lines = previous.splitlines() if previous else [
+        "Scope paths: " + json.dumps(scope_paths, ensure_ascii=False),
+        "Safety condition: " + condition,
+    ]
+    rationale_at = next((i for i, line in enumerate(lines) if line.lstrip().lower().startswith("rationale:")), len(lines))
+    if note:
+        lines[rationale_at:rationale_at + 1] = ["Rationale: " + note]
+    if revision:
+        header = "Created rev: " + revision
+        for i, line in enumerate(lines[:rationale_at]):
+            if line.lstrip().lower().startswith("created rev:"):
+                lines[i] = header
+                break
+        else:
+            lines.insert(rationale_at, header)
+    return "\n".join(lines)
+
+
 def _remember_fp_pattern(conn, api, run_row, item, author, at_iso):
     """Persist a scoped false-positive learning as a confirmed fact entry."""
     scope_paths = _clean_scope_paths(item.get("scope_paths"), api)
@@ -153,16 +173,6 @@ def _remember_fp_pattern(conn, api, run_row, item, author, at_iso):
     )
     entry_id = "fact:fp-" + hashlib.sha256(sig_payload.encode("utf-8")).hexdigest()[:12]
 
-    lines = [
-        "Scope paths: " + json.dumps(scope_paths, ensure_ascii=False),
-        "Safety condition: " + cond,
-    ]
-    if created_rev:
-        lines.append("Created rev: " + created_rev)
-    if note:
-        lines.append("Rationale: " + note[:500])
-    summary = "\n".join(lines)
-
     sources = [
         {"reference": "scenario-run:" + run_row["id"], "type": "scenario-run", "label": run_row["id"]},
         {"reference": "finding:" + fid, "type": "finding", "label": fid},
@@ -172,14 +182,11 @@ def _remember_fp_pattern(conn, api, run_row, item, author, at_iso):
     if existing is not None:
         current = api.entry_get(conn, entry_id, history=False)
         updated = {k: v for k, v in current.items() if k not in ("created_at", "updated_at", "history")}
-        updated["title"] = title
-        updated["summary"] = summary
+        updated["title"] = raw_title or current["title"]
+        updated["summary"] = _fp_pattern_summary(scope_paths, cond, created_rev, note, current["summary"])
         updated["knowledge_state"] = "confirmed"
         updated["verified_at"] = at_iso
-        seen_refs = {s.get("reference") for s in (updated.get("sources") or []) if isinstance(s, dict)}
-        merged_sources = list(updated.get("sources") or []) + [s for s in sources if s["reference"] not in seen_refs]
-        updated["sources"] = merged_sources[-MAX_ENTRY_SOURCES:]
-        updated["tags"] = list(dict.fromkeys(list(updated.get("tags") or []) + tags))[:20]
+        scenario_steps.merge_entry_evidence(updated, sources, tags)
         updated["expected_updated_at"] = current["updated_at"]
         put_res = api.entry_put(conn, updated)
     else:
@@ -187,7 +194,7 @@ def _remember_fp_pattern(conn, api, run_row, item, author, at_iso):
             "id": entry_id,
             "kind": "fact",
             "title": title,
-            "summary": summary,
+            "summary": _fp_pattern_summary(scope_paths, cond, created_rev, note, ""),
             "project_ids": [run_row["project_id"]] if run_row["project_id"] else [],
             "knowledge_state": "confirmed",
             "verified_at": at_iso,

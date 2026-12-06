@@ -690,8 +690,8 @@ def _preflight_runtime_io(conn, args, api, *, request=None, project_path=None, d
                     definition = src_def
                     redacted_inputs = json.loads(src_row["inputs_json"] or "{}")
                 src_by_sid, recompute_ids = scenario_eval.fork_partition(
-                    definition, src_def, src_steps, args.run_id, args.from_step, api,
-                    fork_inputs=(stored_in, redacted_inputs) if args.use_latest else None,
+                    definition, src_def, src_steps, src_row, args.from_step, api,
+                    fork_inputs=(stored_in, redacted_inputs, resolved["scope"]) if args.use_latest else None,
                 )
                 src_is_eval = (src_row["run_kind"] == "eval") or src_meta.get("kind") == "eval" or src_meta.get("case_id") is not None
                 run_meta = {"kind": "eval" if src_is_eval else "fork", "parent_run_id": args.run_id, "fork_from": args.from_step}
@@ -878,8 +878,8 @@ def _preflight_runtime_io(conn, args, api, *, request=None, project_path=None, d
         if git_spec and needs_brief_diff and git_spec.get("base") and database is not None:
             where_imp = None
             if mem_mode == "as_of_commit" and as_of_dt is not None:
-                where_imp = scenario_findings.HistoricalCardFilter(
-                    scenario_steps._as_of_where_clause(as_of_dt), api, project_id, runtime_io.get("fp_ancestry"),
+                where_imp = api.historical_card_filter(
+                    scenario_steps._as_of_where_clause(as_of_dt), project_id, runtime_io.get("fp_ancestry"),
                 )
             imp_args = SimpleNamespace(
                 project=project_id,

@@ -34,6 +34,9 @@ EOF
   (explicitly records `created_rev` for historical eval commit-ancestry checks),
   optional `--title TEXT` (<= 180 chars), and an optional single-line `--note`
   (<= 500 chars; <= 1000 chars without `--remember-pattern`).
+  Confirming the same pattern again retains its sources, tags, and any omitted
+  title, revision or rationale. If the combined evidence exceeds the storage
+  limit, the entire feedback request fails.
 - For plain verdict triage, check the response for `unmatched_finding_ids`
   (unknown or mistyped finding IDs exit 0 without matching extracted findings;
   with `--remember-pattern`, an unknown finding ID exits 1 with `not_found`).
@@ -52,6 +55,11 @@ richi --compact-json scenario review-hub --project service-example --limit 30
 - `scenario baseline` pins (or clears with `--clear`) a completed `prod` run as
   the reference for `compare` steps in the same `(scenario_id, project_id)`
   scope. `eval` and `fork` runs cannot be pinned.
+  An `as_of_commit` comparison uses the step's explicit `baseline_run` if it
+  completed by the cutoff, otherwise the most recently created eligible
+  production run. Live pins and later task links do not change this selection.
+  For older runs, completion is inferred from the finish times of all steps.
+  Runs without enough timing evidence are excluded.
 - `scenario stats` aggregates completion rate, first-pass rate, p50 durations,
   rejection counts, and top failure/blocked reasons across runs (`--kind`:
   `prod`, `eval`, `fork`, or `all`; `--last` 1–200; optional `--version`).
@@ -84,7 +92,10 @@ richi --compact-json scenario fork run-review-20261127-0001 --from merge --use-l
   split with `--dry-run` before writing.
 - Pass `--use-latest` to apply the newest saved scenario definition instead of
   the source run's frozen snapshot. A reused report must satisfy the new
-  required output fields, their types and required files. A frozen matrix
+  required output fields, their types and required files. Richi also compares
+  prerequisites, conditions, executable parameters after substitution, executor
+  settings and report checks. Changed or unverifiable work must run again.
+  A frozen matrix
   must contain the same indexed combinations. Richi reuses human approval
   only when it can verify the same rendered question or checklist and answer
   rules from frozen inputs and reports. If a prerequisite fails a check,

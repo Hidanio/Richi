@@ -18,6 +18,7 @@ confirmed sourced edges; concepts require outgoing used_in, other entity kinds
 accept either direction. No knowledge-state policy is bypassed by this filter.
 """
 
+import json
 import re
 import sqlite3
 
@@ -391,3 +392,38 @@ class ParsedFilter:
         sql, parameters = self.sql(family)
         return conn.execute("SELECT 1 FROM " + table + " AS e WHERE 1=1 AND e.id = ? AND " + sql,
                             [identity] + parameters).fetchone() is not None
+
+
+class HistoricalCardFilter(ParsedFilter):
+    """Apply FP provenance before ranking, graph expansion, and Git impact selection."""
+
+    requires_json = True
+
+    def __init__(self, expression, api, project_id, ancestry, tag, created_revision):
+        super().__init__(parse(expression, api).tree, api)
+        self.project_id = project_id
+        self.tag = tag
+        self.created_revision = created_revision
+        # A pattern without an explicit revision is eligible under the ordinary date cutoff.
+        self.allowed_revisions_json = json.dumps([""] + [rev for rev, ok in (ancestry or {}).items() if ok is True])
+
+    def prepare(self, conn):
+        if conn not in self._prepared:
+            conn.create_function("richi_fp_created_rev", 1, self.created_revision)
+        super().prepare(conn)
+
+    def sql(self, family, alias="e"):
+        clause, args = super().sql(family, alias)
+        if family != "entry":
+            return clause, args
+        unscoped, _ = self._project(family, alias, "is_null", None)
+        scope = unscoped
+        project_args = []
+        if self.project_id:
+            project_clause, project_args = self._project(family, alias, "=", self.project_id)
+            scope = f"({unscoped} OR {project_clause})"
+        # Read the canonical summary, even if the card renderer returns an excerpt.
+        clause += (f" AND CASE WHEN {alias}.kind='fact' AND EXISTS "
+                   f"(SELECT 1 FROM json_each({alias}.tags) WHERE value = ?) THEN {scope} AND "
+                   f"richi_fp_created_rev({alias}.summary) IN (SELECT value FROM json_each(?)) ELSE 1 END")
+        return clause, [*args, self.tag, *project_args, self.allowed_revisions_json]

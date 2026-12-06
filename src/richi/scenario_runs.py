@@ -541,6 +541,17 @@ def legacy_eval_worktree_prompt(run_row, definition):
             and run_row["scenario_id"] == "pre-commit-review" and "target" not in (definition.get("inputs") or {}))
 
 
+def instruction_text(step_spec, run_row, definition):
+    instruction = step_spec["params"]["text"]
+    if step_spec["id"] == "diff_check" and legacy_eval_worktree_prompt(run_row, definition):
+        meta = decode_run_meta(run_row)
+        if not meta.get("base_rev") or not meta.get("head_rev"):
+            raise ValueError("This historical run has no pinned Git revisions")
+        instruction = instruction.replace("the local git diff (staged and unstaged)",
+                                          f"{meta['base_rev']}...{meta['head_rev']}", 1)
+    return instruction
+
+
 def _render_step_payload(run_row, step_row, step_spec, ctx, definition, *, project_path=None, agent=None,
                          secrets_names=None, installed_skills=None):
     """Render a ready/claimed/waiting step for the agent to act on, enforcing C3/K1/I2/R2-J28."""
@@ -575,13 +586,7 @@ def _render_step_payload(run_row, step_row, step_spec, ctx, definition, *, proje
         payload["checks"] = step_spec["checks"]
 
     if kind == "instruction":
-        instruction = params["text"]
-        if step_spec["id"] == "diff_check" and legacy_eval_worktree_prompt(run_row, definition):
-            meta = decode_run_meta(run_row)
-            if not meta.get("base_rev") or not meta.get("head_rev"):
-                raise ValueError("This historical run has no pinned Git revisions")
-            instruction = instruction.replace("the local git diff (staged and unstaged)",
-                                              f"the Git diff {meta['base_rev']}...{meta['head_rev']}", 1)
+        instruction = instruction_text(step_spec, run_row, definition)
         payload["text"] = _render_field(instruction, step_ctx, line=False,
                                         limit=templating.MAX_RENDERED, field="params.text", empty=False)
     elif kind == "skill":

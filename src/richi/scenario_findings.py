@@ -15,7 +15,7 @@ import stat
 import time
 import unicodedata
 
-from . import git_evidence, query_filters, scenario_format
+from . import git_evidence, scenario_format
 
 
 SEVERITIES = ("P0", "P1", "P2", "nit")
@@ -793,37 +793,8 @@ def _parse_fp_summary(summary):
     return scope_paths or [], safety_condition or "", created_rev
 
 
-class HistoricalCardFilter(query_filters.ParsedFilter):
-    """Apply FP provenance before ranking, graph expansion, and Git impact selection."""
-
-    requires_json = True
-
-    def __init__(self, expression, api, project_id, ancestry):
-        super().__init__(query_filters.parse(expression, api).tree, api)
-        self.project_id = project_id
-        # A pattern without an explicit revision is eligible under the ordinary date cutoff.
-        self.allowed_revisions_json = json.dumps([""] + [rev for rev, ok in (ancestry or {}).items() if ok is True])
-
-    def prepare(self, conn):
-        if conn not in self._prepared:
-            conn.create_function("richi_fp_created_rev", 1, lambda summary: _parse_fp_summary(summary)[2] or "")
-        super().prepare(conn)
-
-    def sql(self, family, alias="e"):
-        clause, args = super().sql(family, alias)
-        if family != "entry":
-            return clause, args
-        unscoped, _ = self._project(family, alias, "is_null", None)
-        scope = unscoped
-        project_args = []
-        if self.project_id:
-            project_clause, project_args = self._project(family, alias, "=", self.project_id)
-            scope = f"({unscoped} OR {project_clause})"
-        # Read the canonical summary, even if the card renderer returns an excerpt.
-        clause += (f" AND CASE WHEN {alias}.kind='fact' AND EXISTS "
-                   f"(SELECT 1 FROM json_each({alias}.tags) WHERE value = ?) THEN {scope} AND "
-                   f"richi_fp_created_rev({alias}.summary) IN (SELECT value FROM json_each(?)) ELSE 1 END")
-        return clause, [*args, FP_TAG, *project_args, self.allowed_revisions_json]
+def fp_created_revision(summary):
+    return _parse_fp_summary(summary)[2] or ""
 
 
 def check_git_ancestry(repo_path, created_revs, target_rev="HEAD"):
