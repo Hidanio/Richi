@@ -424,7 +424,7 @@ def review_hub_snapshot(conn, api=None, *, project_id=None, limit=30, strict_cli
             "empty_cta_templates": empty_ctas,
         }
 
-    # Filter prod non-cancelled runs directly on scenario_runs.run_kind and paginate until `limit` review runs.
+    # Classify the frozen definition so later edits cannot change the run's review status.
     clauses = ["r.run_kind = 'prod'", "r.status <> 'cancelled'"]
     params = []
     if project_id is not None:
@@ -433,30 +433,21 @@ def review_hub_snapshot(conn, api=None, *, project_id=None, limit=30, strict_cli
     where = " WHERE " + " AND ".join(clauses)
 
     review_runs = []
-    offset = 0
-    batch_size = max(limit * 3, 60)
-    max_scan = 2000
-    while len(review_runs) < limit and offset < max_scan:
-        rows = conn.execute(
-            "SELECT r.id, r.scenario_id, r.scenario_version, r.project_id, r.status, r.definition_json, "
-            "r.inputs_json, r.feedback_json, r.created_at, r.updated_at "
-            "FROM scenario_runs r"
-            + where + " ORDER BY r.created_at DESC, r.id DESC LIMIT ? OFFSET ?",
-            params + [batch_size, offset],
-        ).fetchall()
-        if not rows:
+    rows = conn.execute(
+        "SELECT r.id, r.scenario_id, r.scenario_version, r.project_id, r.status, r.definition_json, "
+        "r.inputs_json, r.feedback_json, r.created_at, r.updated_at "
+        "FROM scenario_runs r" + where + " ORDER BY r.created_at DESC, r.id DESC", params,
+    )
+    for r in rows:
+        try:
+            defn = json.loads(r["definition_json"])
+        except (ValueError, TypeError):
+            continue
+        if not isinstance(defn, dict) or not _is_review_definition(defn):
+            continue
+        review_runs.append((r, defn))
+        if len(review_runs) >= limit:
             break
-        offset += len(rows)
-        for r in rows:
-            try:
-                defn = json.loads(r["definition_json"])
-            except (ValueError, TypeError):
-                continue
-            if not isinstance(defn, dict) or not _is_review_definition(defn):
-                continue
-            review_runs.append((r, defn))
-            if len(review_runs) >= limit:
-                break
 
     review_run_ids = [r["id"] for r, _ in review_runs]
     fb_map = {r["id"]: parse_feedback_json(r["feedback_json"]) for r, _ in review_runs}

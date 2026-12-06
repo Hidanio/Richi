@@ -105,6 +105,11 @@ PROJECT_BOUND_CHECKS = frozenset(
 )
 
 
+def requires_project(definition):
+    return any(check["kind"] in PROJECT_BOUND_CHECKS
+               for step in definition["steps"] for check in step.get("checks", ()))
+
+
 # Declarative catalog of step blocks (agents and UI read availability directly from here).
 STEP_BLOCK_CATALOG = (
     {

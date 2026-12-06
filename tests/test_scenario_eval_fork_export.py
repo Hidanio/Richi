@@ -163,6 +163,97 @@ class ScenarioPhase3Tests(unittest.TestCase):
         self.assertEqual(imp2["status"], "created")
         self.assertEqual(imp2["sha256"], sha)
 
+    def _save_case(self):
+        case = {
+            "id": "historical-review", "project_id": "svc", "base_rev": self.base_sha, "head_rev": self.head_sha,
+            "expected_bugs": [{"id": "pay", "file": "src/pay.py", "line_range": [3, 4]}],
+        }
+        self.cli("scenario", "golden", "add", "--json", "-", stdin_text=json.dumps(case))
+        return case
+
+    def test_eval_pins_git_inputs_and_preserves_user_parameters(self):
+        case = self._save_case()
+        definition = {
+            "format": "richi-scenario", "format_version": 1, "id": "input-roles", "title": "Input roles",
+            "inputs": {
+                "base": {"type": "string"}, "branch": {"type": "text"},
+                "target": {"type": "string", "eval_role": "input"},
+                "commits": {"type": "text", "eval_role": "range"},
+            },
+            "steps": [{"id": "review", "type": "instruction", "params": {
+                "text": "{{inputs.base}} to {{inputs.branch}}, range {{inputs.commits}}, on {{inputs.target}}",
+            }}, {"id": "finish", "type": "instruction", "needs": ["review"], "params": {"text": "Finish"}}],
+        }
+        self.cli("scenario", "apply", "--json", "-", stdin_text=json.dumps({
+            "action": "add", "scope": "project", "project": "svc", "definition": definition}))
+        prefix = ("--project-path", str(self.repo), "scenario")
+        args = (*prefix, "eval", "input-roles", "--case", case["id"])
+        span = self.base_sha + "..." + self.head_sha
+        for keys in (("--input", "branch=" + self.base_sha), ("--inputs-json", "-")):
+            error = self.cli(*args, *keys, stdin_text=json.dumps({"commits": "HEAD"}), ok=False)
+            self.assertEqual(error["code"], "invalid_input")
+        run = self.cli(*args, "--input", "target=billing", "--input", "commits=" + span)
+        claim = self.cli(*prefix, "next", run["run_id"], "--claim")
+        self.assertEqual(claim["step"]["text"], f"{self.base_sha} to {self.head_sha}, range {span}, on billing")
+        # A previously created run can carry inconsistent inputs even when its metadata has the right pair.
+        with sqlite3.connect(self.db) as conn:
+            conn.execute("UPDATE scenario_runs SET inputs_json=json_set(inputs_json, '$.branch', ?) WHERE id=?",
+                         (self.base_sha, run["run_id"]))
+        self.assertEqual(self.cli(*args, "--score", run["run_id"], ok=False)["code"], "invalid_input")
+
+        # A newer definition can remove that input, but it cannot legitimize a frozen result produced with it.
+        self.cli(*prefix, "report", run["run_id"], "review", "--json", "-",
+                 stdin_text=json.dumps({"status": "done", "summary": "Reviewed"}))
+        del definition["inputs"]["branch"]
+        definition["steps"][0]["params"]["text"] = "Review {{inputs.commits}}"
+        updated_at = self.cli("scenario", "show", "input-roles", "--project", "svc")["updated_at"]
+        self.cli("scenario", "apply", "--json", "-", stdin_text=json.dumps({
+            "action": "update", "scope": "project", "project": "svc", "id": "input-roles",
+            "expected_updated_at": updated_at, "definition": definition}))
+        for flags in ([], ["--dry-run"]):
+            rejected = self.cli(*prefix, "fork", run["run_id"], "--from", "finish", "--use-latest", *flags, ok=False)
+            self.assertEqual(rejected["code"], "invalid_input")
+        rebuilt = self.cli(*prefix, "fork", run["run_id"], "--from", "review", "--use-latest")
+        self.assertEqual(self.cli(*args, "--score", rebuilt["run_id"])["result"]["head_rev"], self.head_sha)
+
+    def test_historical_claim_and_score_for_a_frozen_precommit_definition(self):
+        case = self._save_case()
+        prefix = ("--project-path", str(self.repo), "scenario")
+        args = (*prefix, "eval", "pre-commit-review", "--case", case["id"])
+        modern = self.cli(*args)["run_id"]
+        legacy = self.cli(*args)["run_id"]
+        with sqlite3.connect(self.db) as conn:
+            rows = conn.execute("SELECT definition_json,inputs_json FROM scenario_runs WHERE id=?", (legacy,)).fetchone()
+            frozen, supplied = map(json.loads, rows)
+            default_target = frozen["inputs"].pop("target")["default"]
+            supplied.pop("target")
+            step = next(s for s in frozen["steps"] if s["id"] == "diff_check")
+            step["params"]["text"] = step["params"]["text"].replace("{{inputs.target}}", default_target)
+            serialized = json.dumps(frozen)
+            conn.execute("UPDATE scenario_runs SET definition_json=?,inputs_json=? WHERE id=?",
+                         (serialized, json.dumps(supplied), legacy))
+        for rid, command in ((legacy, ("claim", legacy, "diff_check")), (modern, ("next", modern, "--claim"))):
+            claim = self.cli(*prefix, *command)
+            self.assertIn(self.base_sha + "..." + self.head_sha, claim["step"]["text"])
+            self.assertNotIn("staged and unstaged", claim["step"]["text"])
+            self.cli(*prefix, "report", rid, "diff_check", "--json", "-",
+                     stdin_text=json.dumps({"status": "done", "summary": "Reviewed", "data": {"findings": []}}))
+            self.cli(*prefix, "answer", rid, "decision", "commit_as_is")
+        compared = self.cli(*args, "--score", modern, "--compare-run", legacy)
+        self.assertEqual(compared["paired_bug_diff"]["delta_recall"], 0.0)
+        self.assertEqual(compared["result"]["base_rev"], self.base_sha)
+        self.assertEqual(compared["result"]["head_rev"], self.head_sha)
+        self.assertIn("working-tree", compared["baseline_target_notice"])
+        self.assertNotIn("target_notice", compared["result"])
+        cached = self.cli(*prefix, "fork", legacy, "--from", "decision", "--use-latest")["run_id"]
+        self.assertIn("working-tree", self.cli(*args, "--score", cached)["result"]["target_notice"])
+        rerun = self.cli(*prefix, "fork", cached, "--from", "diff_check", "--use-latest")["run_id"]
+        self.assertIn(self.base_sha + "..." + self.head_sha, self.cli(*prefix, "next", rerun, "--claim")["step"]["text"])
+        self.assertNotIn("target_notice", self.cli(*args, "--score", rerun)["result"])
+        with sqlite3.connect(self.db) as conn:
+            self.assertEqual(conn.execute("SELECT definition_json FROM scenario_runs WHERE id=?", (legacy,)).fetchone()[0],
+                             serialized)
+
     def test_golden_eval_memory_isolation_and_paired_bug_diff(self):
         # Seed a project memory fact to verify memory_mode=clean hides it!
         self.cli("entry", "put", "--json", "-", stdin_text=json.dumps({
@@ -244,6 +335,38 @@ class ScenarioPhase3Tests(unittest.TestCase):
         self.assertEqual(diff["still_caught"], ["bug-auth"])
         self.assertEqual(diff["delta_recall"], 0.5)
         self.assertEqual(diff["delta_traps"], -1)
+
+        reverse = self.cli("--project-path", str(self.repo), "scenario", "eval", "pre-commit-review",
+                           "--case", case["id"], "--score", r1, "--compare-run", r2)["paired_bug_diff"]
+        self.assertEqual(reverse["regressed_missed"], ["bug-pay"])
+        self.assertEqual(reverse["still_missed"], [])
+        self.assertEqual(reverse["delta_recall"], -0.5)
+
+        prefix = ("--project-path", str(self.repo), "scenario")
+        prod = self.cli(*prefix, "run", "pre-commit-review")["run_id"]
+        prod_step = self.cli(*prefix, "next", prod, "--claim")["step"]
+        self.assertIn("staged and unstaged", prod_step["text"])
+        self.assertNotIn(self.head_sha, prod_step["text"])
+        prod_fork = self.cli(*prefix, "fork", prod, "--from", "diff_check")["run_id"]
+        eval_fork = self.cli(*prefix, "fork", r2, "--from", "decision")["run_id"]
+        self.cli(*prefix, "answer", eval_fork, "decision", "fix_blockers")
+        score_args = (*prefix, "eval", "pre-commit-review", "--case", case["id"])
+        for invalid in (prod, prod_fork):
+            self.assertEqual(self.cli(*score_args, "--score", invalid, ok=False)["code"], "invalid_input")
+            self.assertEqual(self.cli(*score_args, "--score", r1, "--compare-run", invalid, ok=False)["code"], "invalid_input")
+        for current, previous in ((r2, eval_fork), (eval_fork, r2)):
+            comparison = self.cli(*score_args, "--score", current, "--compare-run", previous)
+            self.assertEqual(comparison["paired_bug_diff"]["delta_recall"], 0.0)
+            self.assertEqual(comparison["paired_bug_diff"]["still_caught"], ["bug-auth", "bug-pay"])
+
+        # Score always uses the current labels. Restoring those labels restores their digest and score.
+        modified = dict(case, expected_bugs=case["expected_bugs"][1:])
+        self.cli("scenario", "golden", "add", "--json", "-", stdin_text=json.dumps(modified))
+        relabeled = self.cli(*score_args, "--score", r1)
+        self.assertNotEqual(relabeled["labels_sha256"], score1["labels_sha256"])
+        self.assertEqual(relabeled["result"]["recall"], 0.0)
+        self.cli("scenario", "golden", "add", "--json", "-", stdin_text=json.dumps(case))
+        self.assertEqual(self.cli(*score_args, "--score", r1), score1)
 
         # Unscoped remove refuses to delete project-scoped golden case; explicit --project removes it cleanly
         err_rm = self.cli("scenario", "golden", "remove", "auth-pay-golden", ok=False)

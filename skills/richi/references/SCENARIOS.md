@@ -93,7 +93,9 @@ files, always use `scenario import` rather than `scenario apply`):
   unverified `"hypothesis"` step targets an existing `"confirmed"` entry —
   `memory.record` ignores `params.entry_id`, writes a fresh
   `<kind>:scenario-<run_id>-<step_id>` `"hypothesis"` entry, and never modifies
-  existing `false-positive` or out-of-scope entries.
+  existing `false-positive` or out-of-scope entries. When updating a record,
+  Richi preserves its sources and tags. If the combined list exceeds 100 sources
+  or 100 tags, the step becomes blocked and the original record stays intact.
 
 ```sh
 richi --compact-json scenario apply --json - <<'EOF'

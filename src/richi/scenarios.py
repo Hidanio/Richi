@@ -546,7 +546,8 @@ def plan(conn, api, scenario_id, *, project_id=None, project_path=None, scope=No
         "agent": {"id": detected or "<agent>"},
         "now": {"date": now_date},
     }
-    warnings = []
+    binding_errors = scenario_compose.preview_binding_errors(definition, context)
+    warnings = list(binding_errors)
     run_title = definition["title"]
     if "run_title" in definition:
         try:
@@ -558,7 +559,6 @@ def plan(conn, api, scenario_id, *, project_id=None, project_path=None, scope=No
             warnings.append("run_title: " + str(exc))
 
     planned_steps = []
-    needs_project_checks = False
     for step in _topological_steps(definition["steps"]):
         role, pinned_agent = scenario_format.executor(step)
         entry = {
@@ -597,10 +597,9 @@ def plan(conn, api, scenario_id, *, project_id=None, project_path=None, scope=No
             entry["outputs"] = step["outputs"]
         if step.get("checks"):
             entry["checks"] = step["checks"]
-            if any(c["kind"] in scenario_registry.PROJECT_BOUND_CHECKS for c in step["checks"]):
-                needs_project_checks = True
         planned_steps.append(entry)
-    if project_id is None and needs_project_checks:
+    missing_project = project_id is None and scenario_registry.requires_project(definition)
+    if missing_project:
         warnings.append(
             "Scenario uses project-bound checks and requires --project or --project-path to run"
         )
@@ -612,7 +611,7 @@ def plan(conn, api, scenario_id, *, project_id=None, project_path=None, scope=No
         "run_title": run_title,
         "inputs": redacted,
         "missing_required_inputs": missing,
-        "ready_to_run": not missing,
+        "ready_to_run": not missing and not missing_project and not binding_errors,
         "steps": planned_steps,
         "warnings": warnings,
     }

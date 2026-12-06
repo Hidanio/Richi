@@ -69,8 +69,18 @@ def _step_shape_compatible(step_spec, rows):
     if want_matrix and not has_matrix:
         # A conditional matrix step whose `if` evaluated false before expansion stays a single skipped row.
         return len(rows) == 1 and rows[0]["status"] == "skipped" and rows[0]["matrix_index"] is None
-    if not want_matrix and has_matrix:
-        return False
+    return want_matrix == has_matrix
+
+
+def _frozen_outputs_compatible(spec, rows):
+    outputs = spec.get("outputs")
+    if not outputs:
+        return True
+    for row in rows:
+        if row["status"] == "done":
+            report = json.loads(row["result_json"] or "{}")
+            if scenario_runs.output_contract_errors(outputs, report.get("data") or {}, report.get("files") or []):
+                return False
     return True
 
 
@@ -105,6 +115,10 @@ def fork_partition(definition, src_def, src_steps, source_run_id, from_step_id, 
         if sid not in owned:
             owned.add(sid)
             pending.extend(by_def[sid].get("_block_steps", ()))
+    incompatible_outputs = {
+        sid for sid, spec in by_def.items()
+        if not _frozen_outputs_compatible(spec, src_by_step_id.get(sid, ()))
+    }
     for anc_id in sorted(ancestry[from_step_id] - owned):
         anc_rows = src_by_step_id.get(anc_id) or []
         anc_spec = by_def[anc_id]
@@ -123,6 +137,12 @@ def fork_partition(definition, src_def, src_steps, source_run_id, from_step_id, 
                 api, f"Cannot fork from {from_step_id}: prerequisite step '{anc_id}' is not terminal in source run",
                 "invalid_state",
             )
+        if anc_id in incompatible_outputs:
+            raise scenario_runs._failure(
+                api, f"Cannot freeze prerequisite '{anc_id}': its result does not satisfy the latest outputs. "
+                     f"Fork from '{anc_id}' to recompute it.",
+                "invalid_state",
+            )
 
     # Determine recompute set: from_step, its descendants, plus any non-terminal / missing / shape-changed siblings
     # and their descendants — so --dry-run and actual execution agree 100% and never create zombie claimed steps!
@@ -132,7 +152,7 @@ def fork_partition(definition, src_def, src_steps, source_run_id, from_step_id, 
         sid = s["id"]
         rows = src_by_step_id.get(sid) or []
         if (
-            not rows
+            not rows or sid in incompatible_outputs
             or not _step_shape_compatible(s, rows)
             or not _step_rows_terminal(s, rows)
             or _block_finalizer_changed(s, src_by_def.get(sid))
@@ -184,11 +204,7 @@ def fork_run(conn, api, database, source_run_id, from_step_id, *, use_latest=Fal
         target_scope = src_row["scope"]
         scn_sha256 = src_row["scenario_sha256"] or scenario_format.digest(definition)
 
-    if src_row["project_id"] is None and any(
-        c["kind"] in scenario_registry.PROJECT_BOUND_CHECKS
-        for step in definition.get("steps") or []
-        for c in step.get("checks") or []
-    ):
+    if src_row["project_id"] is None and scenario_registry.requires_project(definition):
         raise scenario_runs._failure(
             api,
             f"Scenario {src_row['scenario_id']} uses project-bound checks and requires a project-scoped run",
@@ -212,6 +228,8 @@ def fork_run(conn, api, database, source_run_id, from_step_id, *, use_latest=Fal
                 continue
             cleaned_inputs[k] = v
         try:
+            if src_row["run_kind"] == "eval":
+                cleaned_inputs = bind_fork_eval_inputs(definition, src_meta, cleaned_inputs)
             _, redacted_inputs, missing_inputs, _ = scenarios.resolve_inputs(definition, cleaned_inputs)
         except scenario_format.FormatError as exc:
             raise scenario_runs._failure(api, str(exc), "invalid_input") from exc
@@ -227,6 +245,8 @@ def fork_run(conn, api, database, source_run_id, from_step_id, *, use_latest=Fal
         definition, src_def, src_steps, source_run_id, from_step_id, api,
     )
     frozen_ids = [s["id"] for s in definition["steps"] if s["id"] not in recompute_ids]
+    if frozen_ids and src_row["run_kind"] == "eval":
+        validate_stored_eval_inputs(src_row, src_def, src_meta, api)
     recompute_ordered = [s["id"] for s in definition["steps"] if s["id"] in recompute_ids]
 
     if dry_run:
@@ -255,6 +275,16 @@ def fork_run(conn, api, database, source_run_id, from_step_id, *, use_latest=Fal
         "fork_from": from_step_id,
         "use_latest": bool(use_latest),
     }
+    source_retries = scenario_runs.failed_retry_counts(conn, source_run_id, src_meta, src_steps)
+    frozen_set = set(frozen_ids)
+    fork_meta["failed_retries"] = {
+        row["step_key"]: source_retries[row["step_key"]]
+        for row in src_steps if row["step_id"] in frozen_set and row["step_key"] in source_retries
+    }
+    fork_meta["block_entries"] = scenario_compose.inherited_entries(src_meta, definition, src_def, frozen_ids)
+    if "diff_check" in frozen_ids and (src_meta.get("legacy_worktree_result")
+                                       or scenario_runs.legacy_eval_worktree_prompt(src_row, src_def)):
+        fork_meta["legacy_worktree_result"] = True
     # Preserve eval memory isolation and fixed-commit pins if forking from an eval run
     for inherit_key in (
         "memory_mode", "case_id", "case_scope", "case_project_id", "commit_time", "base_rev", "head_rev", "current_fp",
@@ -279,7 +309,6 @@ def fork_run(conn, api, database, source_run_id, from_step_id, *, use_latest=Fal
         ),
     )
 
-    frozen_set = set(frozen_ids)
     for pos, step in enumerate(definition["steps"]):
         sid = step["id"]
         if sid in frozen_set:
@@ -1313,6 +1342,8 @@ def _score_single_run(conn, api, case, run_id):
         "scenario_id": run_row["scenario_id"],
         "scenario_version": run_row["scenario_version"],
         "run_status": run_row["status"],
+        "base_rev": run_meta_score["base_rev"],
+        "head_rev": run_meta_score["head_rev"],
         "memory_mode": run_meta_score.get("memory_mode"),
         "current_fp": bool(run_meta_score.get("current_fp", False)),
         "expected_total": total_exp,
@@ -1326,9 +1357,54 @@ def _score_single_run(conn, api, case, run_id):
         "traps_triggered": traps_triggered,
         "extra_unjudged": extra_unjudged,
     }
+    if run_meta_score.get("legacy_worktree_result") or scenario_runs.legacy_eval_worktree_prompt(run_row, defn):
+        result["target_notice"] = ("The original pre-commit template requested the working-tree diff. "
+                                   "Steps claimed before the historical-target fix may have reviewed that diff.")
     if run_row["status"] != "done":
         result["warning"] = f"Run {run_id} has status '{run_row['status']}' (not 'done'); score may be incomplete"
     return result
+
+
+def _eval_git_inputs(definition, case):
+    """Resolve the inputs that the golden case supplies to the scenario."""
+    roles = {"base": "base", "branch": "head", "target": "range"}
+    values = {"base": case["base_rev"], "head": case["head_rev"],
+              "range": f"{case['base_rev']}...{case['head_rev']}"}
+    pinned = {}
+    for key, spec in (definition.get("inputs") or {}).items():
+        role = spec.get("eval_role", roles.get(key))
+        if spec["type"] in ("string", "text") and role in values:
+            pinned[key] = values[role]
+    return pinned
+
+
+def bind_eval_inputs(definition, case, supplied):
+    inputs = dict(supplied)
+    for key, value in _eval_git_inputs(definition, case).items():
+        if key in supplied and supplied[key] != value:
+            raise scenario_format.FormatError(f"golden case requires {value}", "inputs." + key)
+        inputs[key] = value
+    focus = (definition.get("inputs") or {}).get("focus", {})
+    if focus.get("type") in ("string", "text") and "eval_role" not in focus:
+        inputs.setdefault("focus", f"eval:{case['id']}")
+    return inputs
+
+
+def bind_fork_eval_inputs(definition, meta, supplied):
+    if not all(meta.get(key) for key in ("case_id", "base_rev", "head_rev")):
+        raise scenario_format.FormatError("missing golden case or pinned Git revisions", "eval")
+    return bind_eval_inputs(definition, dict(meta, id=meta["case_id"]), supplied)
+
+
+def validate_stored_eval_inputs(run_row, definition, pins, api):
+    if not pins.get("base_rev") or not pins.get("head_rev"):
+        raise scenario_runs._failure(api, f"Run {run_row['id']} has no pinned Git revisions", "invalid_input")
+    stored_inputs = json.loads(run_row["inputs_json"])
+    for key, pinned in _eval_git_inputs(definition, pins).items():
+        if stored_inputs.get(key) != pinned:
+            raise scenario_runs._failure(
+                api, f"Run {run_row['id']} input '{key}' differs from its golden case revision", "invalid_input",
+            )
 
 
 def _validate_eval_score_run(conn, api, case_id, case, run_row, *, expected_scenario_id=None, checked_project=None, project_id=None):
@@ -1349,35 +1425,21 @@ def _validate_eval_score_run(conn, api, case_id, case, run_row, *, expected_scen
             api, f"Run {run_row['id']} is for scenario '{run_row['scenario_id']}', not '{expected_scenario_id}'",
             "invalid_input",
         )
-    meta = scenario_runs.get_run_meta(conn, run_row["id"])
-    if meta.get("case_id") and meta["case_id"] != case_id:
+    meta = scenario_runs.decode_run_meta(run_row)
+    if run_row["run_kind"] != "eval" or meta.get("case_id") != case_id:
         raise scenario_runs._failure(
-            api, f"Run {run_row['id']} was evaluated on case '{meta['case_id']}', not '{case_id}'",
-            "invalid_input",
+            api, f"Run {run_row['id']} must be an eval run for golden case '{case_id}'", "invalid_input",
         )
-    expected_case_scope = "project" if case.get("project_id") else "global"
-    if meta.get("case_scope") and meta["case_scope"] != expected_case_scope:
+    expected_scope = "project" if case.get("project_id") else "global"
+    if meta.get("case_scope") != expected_scope or meta.get("case_project_id") != case.get("project_id"):
         raise scenario_runs._failure(
-            api,
-            f"Run {run_row['id']} was evaluated on {meta['case_scope']} golden case '{case_id}', not {expected_case_scope} scope",
-            "project_mismatch",
+            api, f"Run {run_row['id']} has a different or unknown golden case scope", "project_mismatch",
         )
-    if expected_case_scope == "project" and meta.get("case_project_id") and meta["case_project_id"] != case.get("project_id"):
+    if any(meta.get(key) != case[key] for key in ("base_rev", "head_rev")):
         raise scenario_runs._failure(
-            api,
-            f"Run {run_row['id']} was evaluated on project '{meta['case_project_id']}', not '{case.get('project_id')}'",
-            "project_mismatch",
+            api, f"Run {run_row['id']} does not pin the revisions of golden case '{case_id}'", "invalid_input",
         )
-    if meta.get("base_rev") and meta["base_rev"] != case["base_rev"]:
-        raise scenario_runs._failure(
-            api, f"Run {run_row['id']} was evaluated on base_rev {meta['base_rev']}, not {case['base_rev']}",
-            "invalid_input",
-        )
-    if meta.get("head_rev") and meta["head_rev"] != case["head_rev"]:
-        raise scenario_runs._failure(
-            api, f"Run {run_row['id']} was evaluated on head_rev {meta['head_rev']}, not {case['head_rev']}",
-            "invalid_input",
-        )
+    validate_stored_eval_inputs(run_row, json.loads(run_row["definition_json"]), case, api)
     if run_row["status"] in ("failed", "cancelled"):
         raise scenario_runs._failure(
             api, f"Cannot score {run_row['status']} run {run_row['id']}", "invalid_state"
@@ -1423,6 +1485,7 @@ def eval_score(
         "view": "scenario-eval-score",
         "case_id": case_id,
         "case_title": case["title"],
+        "labels_sha256": scenario_format.digest({key: case.get(key, []) for key in ("expected_bugs", "known_traps")}),
         "result": current,
     }
     if compare_run_id:
@@ -1442,6 +1505,8 @@ def eval_score(
         all_bugs = [b["id"] for b in case["expected_bugs"]]
         out["baseline_run_id"] = compare_run_id
         out["baseline_recall"] = prev["recall"]
+        if "target_notice" in prev:
+            out["baseline_target_notice"] = prev["target_notice"]
         out["paired_bug_diff"] = {
             "newly_caught": [b for b in all_bugs if b in cur_caught and b not in prev_caught],
             "regressed_missed": [b for b in all_bugs if b not in cur_caught and b in prev_caught],
@@ -1492,24 +1557,11 @@ def eval_start(conn, api, database, scenario_id, case_id, *, memory_mode="clean"
     resolved = _resolve_safe(conn, api, scenario_id, eff_project)
     if resolved is None:
         raise api.NotFoundError("Unknown scenario: " + scenario_id)
-    declared_inputs = resolved["definition"].get("inputs") or {}
-    eval_inputs = {}
-    defaults_map = {
-        "base": case["base_rev"],
-        "branch": case["head_rev"],
-        "target": f"{case['base_rev']}...{case['head_rev']}",
-        "focus": f"eval:{case_id}",
-    }
-    for key, val in defaults_map.items():
-        spec = declared_inputs.get(key)
-        if isinstance(spec, dict) and spec.get("type") in ("string", "text"):
-            eval_inputs[key] = val
-    if raw_inputs or inputs_json is not None:
-        try:
-            extra = scenarios.parse_input_options(resolved["definition"], raw_inputs, inputs_json)
-        except scenario_format.FormatError as exc:
-            raise scenario_runs._failure(api, str(exc), "invalid_input") from exc
-        eval_inputs.update(extra)
+    try:
+        extra = scenarios.parse_input_options(resolved["definition"], raw_inputs, inputs_json)
+        eval_inputs = bind_eval_inputs(resolved["definition"], case, extra)
+    except scenario_format.FormatError as exc:
+        raise scenario_runs._failure(api, str(exc), "invalid_input") from exc
 
     eval_meta = {
         "kind": "eval",

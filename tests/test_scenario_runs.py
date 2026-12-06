@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from richi import memory, rules, scenario_format, scenario_runs, scenarios
+from richi import memory, rules, scenario_eval, scenario_format, scenario_runs, scenario_tasks, scenarios
 
 
 class ScenarioRunsTests(unittest.TestCase):
@@ -50,6 +50,127 @@ class ScenarioRunsTests(unittest.TestCase):
         with memory.transaction(self.conn):
             return scenarios.change(self.conn, {"action": "add", "scope": "global", "definition": definition},
                                     memory, author=self.chat_a)["scenario"]
+
+    def start_stats_run(self, name):
+        self.add_scenario({
+            "format": "richi-scenario", "format_version": 1, "id": name, "title": name,
+            "steps": [{"id": "work", "type": "instruction", "params": {"text": "Inspect"}, "retry": {"max": 1}}],
+        })
+        with memory.transaction(self.conn):
+            return scenario_runs.start_run(self.conn, memory, self.db, name, project_id="demo",
+                                           author=self.chat_a, now_override=self.t0)["run_id"]
+
+    def test_handoff_and_expired_lease_preserve_first_pass_and_retry_budget(self):
+        for mode in ("release", "expiry"):
+            for fail in (False, True):
+                name = mode + ("-failed" if fail else "-done")
+                with self.subTest(name=name):
+                    rid = self.start_stats_run(name)
+                    args = self.conn, memory, self.db, rid, "work"
+                    later = self.t0 + timedelta(minutes=31)
+                    with memory.transaction(self.conn):
+                        scenario_runs.claim_step(*args, author=self.chat_a, now_override=self.t0)
+                        if mode == "release":
+                            scenario_runs.release_step(self.conn, memory, rid, "work", author=self.chat_a,
+                                                       now_override=self.t0)
+                        scenario_runs.claim_step(*args, author=self.chat_b, now_override=later)
+                        if fail:
+                            scenario_runs.report_step(*args, {"status": "failed", "summary": "First failure"},
+                                                      author=self.chat_b, now_override=later)
+                            scenario_runs.retry_step(*args, author=self.chat_b, now_override=later)
+                            scenario_runs.claim_step(*args, author=self.chat_b, now_override=later)
+                        scenario_runs.report_step(*args, {"status": "done", "summary": "Completed"},
+                                                  author=self.chat_b, now_override=later)
+                        scenarios.prune_log(self.conn, memory, run_id=rid)
+                    step = scenario_runs.run_status(self.conn, memory, rid)["steps"][0]
+                    self.assertEqual(step["attempts"], 3 if fail else 2)
+                    stats = scenario_runs.scenario_stats(self.conn, memory, scenario_id=name)
+                    self.assertEqual(stats["first_pass_rate"], 0.0 if fail else 1.0)
+
+    def test_retry_limit_survives_pruning_after_a_second_failure(self):
+        rid = self.start_stats_run("limited")
+        args = self.conn, memory, self.db, rid, "work"
+        with memory.transaction(self.conn):
+            for attempt in range(2):
+                if attempt:
+                    scenario_runs.retry_step(*args, author=self.chat_a)
+                scenario_runs.claim_step(*args, author=self.chat_a)
+                scenario_runs.report_step(*args, {"status": "failed", "summary": "Failure"}, author=self.chat_a)
+            scenarios.prune_log(self.conn, memory, run_id=rid)
+        with self.assertRaises(memory.MemoryError) as caught, memory.transaction(self.conn):
+            scenario_runs.retry_step(*args, author=self.chat_a)
+        self.assertEqual(caught.exception.code, "retry_limit")
+
+    def test_fork_carries_retries_of_frozen_steps_only(self):
+        steps = [{"id": key, "type": "instruction", "params": {"text": "Inspect " + key}}
+                 for key in ("first", "second")]
+        self.add_scenario({"format": "richi-scenario", "format_version": 1, "id": "fork-stats",
+                           "title": "Fork stats", "steps": steps})
+        with memory.transaction(self.conn):
+            args = self.conn, memory, self.db
+            parent = scenario_runs.start_run(*args, "fork-stats", author=self.chat_a, now_override=self.t0)["run_id"]
+            scenario_runs.claim_step(*args, parent, "first", author=self.chat_a)
+            scenario_runs.report_step(*args, parent, "first", {"status": "failed", "summary": "First failure"},
+                                      author=self.chat_a)
+            scenario_runs.retry_step(*args, parent, "first", author=self.chat_a)
+            done = {"status": "done", "summary": "Complete"}
+            for key in ("first", "second"):
+                scenario_runs.claim_step(*args, parent, key, author=self.chat_a)
+                scenario_runs.report_step(*args, parent, key, done, author=self.chat_a)
+            for offset, start in enumerate(("second", "first"), 1):
+                fork = scenario_eval.fork_run(*args, parent, start, author=self.chat_a,
+                                              now_override=self.t0 + timedelta(days=offset))
+                for key in fork["recompute_steps"]:
+                    scenario_runs.claim_step(*args, fork["run_id"], key, author=self.chat_a)
+                    scenario_runs.report_step(*args, fork["run_id"], key, done, author=self.chat_a)
+                stats = scenario_runs.scenario_stats(self.conn, memory, scenario_id="fork-stats",
+                                                     run_kind="fork", last_n=1)
+                self.assertEqual(stats["first_pass_rate"], 1.0 if start == "first" else 0.0)
+
+    def test_late_task_edits_preserve_duration_after_success_and_retry(self):
+        for retried in (False, True):
+            name = "timed-retry" if retried else "timed"
+            rid = self.start_stats_run(name)
+            args = self.conn, memory, self.db, rid, "work"
+            def stats():
+                return scenario_runs.scenario_stats(self.conn, memory, scenario_id=name)["per_scenario"][0]
+            with self.subTest(name=name), memory.transaction(self.conn):
+                scenario_runs.claim_step(*args, author=self.chat_a, now_override=self.t0)
+                if retried:
+                    scenario_runs.report_step(*args, {"status": "failed", "summary": "Failed"},
+                                              author=self.chat_a, now_override=self.t0)
+                    self.assertIsNone(stats()["p50_duration_sec"])
+                    scenario_runs.retry_step(*args, author=self.chat_a, now_override=self.t0)
+                    scenario_runs.claim_step(*args, author=self.chat_a, now_override=self.t0)
+                scenario_runs.report_step(*args, {"status": "done", "summary": "Completed"}, author=self.chat_a,
+                                          now_override=self.t0 + timedelta(seconds=30))
+                scenarios.prune_log(self.conn, memory, run_id=rid)
+                self.assertEqual(stats()["p50_duration_sec"], 30.0)
+                for day, kwargs in enumerate(({"new_task_title": "Follow up"}, {"clear": True}), 1):
+                    scenario_tasks.link_run_task(self.conn, memory, rid, project_id="demo", author=self.chat_a,
+                                                 now_override=self.t0 + timedelta(days=day), **kwargs)
+                    self.assertEqual(stats()["p50_duration_sec"], 30.0)
+                self.conn.execute("UPDATE scenario_runs SET meta_json='{}' WHERE id=?", (rid,))
+                self.assertEqual(stats()["p50_duration_sec"], 30.0)
+
+    def test_legacy_handoff_uses_journal_and_pruned_budget_is_conservative(self):
+        for prune in (False, True):
+            rid = self.start_stats_run("legacy-pruned" if prune else "legacy")
+            args = self.conn, memory, self.db, rid, "work"
+            with self.subTest(prune=prune), memory.transaction(self.conn):
+                self.conn.execute("UPDATE scenario_runs SET meta_json='{}' WHERE id=?", (rid,))
+                scenario_runs.claim_step(*args, author=self.chat_a, now_override=self.t0)
+                scenario_runs.release_step(self.conn, memory, rid, "work", author=self.chat_a, now_override=self.t0)
+                scenario_runs.claim_step(*args, author=self.chat_b, now_override=self.t0)
+                scenario_runs.report_step(*args, {"status": "failed", "summary": "Failed"},
+                                          author=self.chat_b, now_override=self.t0)
+                if prune:
+                    scenarios.prune_log(self.conn, memory, run_id=rid)
+                    with self.assertRaises(memory.MemoryError) as caught:
+                        scenario_runs.retry_step(*args, author=self.chat_b)
+                    self.assertEqual(caught.exception.code, "retry_limit")
+                else:
+                    self.assertEqual(scenario_runs.retry_step(*args, author=self.chat_b)["status"], "retried")
 
     def test_full_review_walkthrough_with_resume_and_rejected_report(self):
         # Start built-in review scenario in chat A.
@@ -158,6 +279,7 @@ class ScenarioRunsTests(unittest.TestCase):
         # Task entry updated to done; unified journal has full event history.
         final_task = memory.entry_get(self.conn, run["task_entry_id"])
         self.assertEqual(final_task["work_state"], "done")
+        self.assertEqual(scenario_runs.scenario_stats(self.conn, memory, scenario_id="review")["first_pass_rate"], 0.0)
         self.assertIn("✓ approve (done)", final_task["summary"])
         journal = scenarios.log(self.conn, run_id=run_id, entries=50)
         actions = [entry["action"] for entry in journal["entries"]]

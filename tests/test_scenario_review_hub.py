@@ -1,5 +1,5 @@
 """Phase 2 tests: Review Hub KPIs, scenario feedback (single + batch), scoped FP memory, and map security boundary."""
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import closing, redirect_stderr, redirect_stdout
 import io
 import json
 import os
@@ -65,6 +65,30 @@ class ScenarioReviewHubPhase2Tests(unittest.TestCase):
         else:
             self.assertNotEqual(code, 0, raw)
         return payload
+
+    def test_limit_counts_review_snapshots_even_after_many_unrelated_runs(self):
+        definition = {"format": "richi-scenario", "format_version": 1, "id": "daily", "title": "Daily",
+                      "tags": ["review"], "steps": [{"id": "read", "type": "instruction", "params": {"text": "Read"}}]}
+        change = {"action": "add", "scope": "global", "definition": definition}
+        saved = self.cli("scenario", "apply", "--json", "-", stdin_text=json.dumps(change))["scenario"]
+        self.cli("--project-path", str(self.repo), "scenario", "run", "daily")
+        definition["tags"] = []
+        change.update(action="update", expected_updated_at=saved["updated_at"])
+        self.cli("scenario", "apply", "--json", "-", stdin_text=json.dumps(change))
+        ordinary_id = self.cli("--project-path", str(self.repo), "scenario", "run", "daily")["run_id"]
+        with closing(sqlite3.connect(self.db)) as conn:
+            conn.executemany(
+                "INSERT INTO scenario_runs(id, scenario_id, scope, project_id, scenario_version, scenario_sha256, "
+                "definition_json, inputs_json, status, created_at, updated_at) "
+                "SELECT ?, scenario_id, scope, project_id, scenario_version, scenario_sha256, "
+                "definition_json, inputs_json, 'done', '2099-01-01', '2099-01-01' FROM scenario_runs WHERE id = ?",
+                (("daily-%04d" % i, ordinary_id) for i in range(2070)),
+            )
+            conn.commit()
+        for limit in (1, 30):
+            with self.subTest(limit=limit):
+                hub = self.cli("scenario", "review-hub", "--project", "svc", "--limit", str(limit))
+                self.assertEqual(hub["runs_analyzed"], 1)
 
     def test_feedback_fp_memory_injection_review_hub_and_likely_fixed(self):
         # Run 1 of pre-commit-review with 2 grounded findings (one P0 real bug, one P2 FP)

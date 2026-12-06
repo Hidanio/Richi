@@ -300,6 +300,23 @@ def _bind_subscenario_inputs(block_step, child_def, parent_inputs, *, secrets_on
     return bindings
 
 
+def _capture_call_paths(bindings, call_id):
+    """References supplied as block arguments use the caller's context at entry."""
+    def capture(expr):
+        if expr.path.root not in ("agent", "now", "project"):
+            return expr
+        path = _compose_path_text(("run", "block_context", call_id) + expr.path.parts)
+        return expr._replace(path=templating.parse_template("{{" + path + "}}").single.path)
+
+    for name, binding in bindings.items():
+        if binding[0] == "single_expr":
+            bindings[name] = (binding[0], capture(binding[1]), *binding[2:])
+        elif binding[0] == "composite_tpl":
+            tpl = binding[1]
+            parts = tuple(capture(p) if isinstance(p, templating.Expression) else p for p in tpl.parts)
+            bindings[name] = (binding[0], tpl._replace(parts=parts))
+
+
 def _rewrite_condition_node(node, bindings, id_map, where):
     kind = node[0]
     if kind in ("literal", "list"):
@@ -702,6 +719,12 @@ def expand_definition(definition, resolve_scenario, *, parent_scope=None, projec
 
             child_def = scenario_format.normalize(child_rec["definition"])
             bindings = _bind_subscenario_inputs(step, child_def, parent_inputs)
+            input_contracts = {
+                name: {key: value for key, value in child_def["inputs"][name].items()
+                       if key in ("type", "required", "default", "options")}
+                for name, binding in bindings.items() if binding[0] in ("single_expr", "composite_tpl")
+            }
+            _capture_call_paths(bindings, block_id)
             id_map = {
                 cs["id"]: _make_expanded_step_id(block_id, cs["id"], used_ids)
                 for cs in child_def["steps"]
@@ -724,6 +747,7 @@ def expand_definition(definition, resolve_scenario, *, parent_scope=None, projec
             sink_ids = [id_map[sid] for sid in _child_sink_ids(child_def["steps"])]
             finalizer = json.loads(json.dumps(step))
             finalizer["needs"] = sink_ids
+            finalizer["_block_inputs"] = input_contracts
             finalizer["_block_steps"] = [id_map[cs["id"]] for cs in child_def["steps"]]
             finalizer["_block_source"] = {
                 "id": child_rec["id"],
@@ -747,7 +771,167 @@ def expand_definition(definition, resolve_scenario, *, parent_scope=None, projec
         )
     compiled = json.loads(json.dumps(definition))
     compiled["steps"] = expanded_steps
-    return scenario_format.normalize(compiled, _allow_compiled=True)
+    compiled = scenario_format.normalize(compiled, _allow_compiled=True)
+    # The combined guards above also validate statically unreachable descendants. Keep
+    # only each node's own predicate for execution. The parent owns the call decision.
+    original_ifs = {s["id"]: s.get("if") for s in compiled["steps"]}
+    for step in compiled["steps"]:
+        parent_if = original_ifs.get(step.get("_block_parent"))
+        if parent_if:
+            local_if = _local_guard(step.get("if"), parent_if)
+            if local_if:
+                step["if"] = local_if
+            else:
+                step.pop("if", None)
+    return compiled
+
+
+def _local_guard(combined, parent_if):
+    """Split the exact wrapper emitted by the compiler, including equal child predicates."""
+    if combined == parent_if:
+        return None
+    prefix = "(" + parent_if + ") and ("
+    if combined and combined.startswith(prefix) and combined.endswith(")"):
+        return combined[len(prefix):-1]
+    raise ValueError("Cannot recover the local condition from this block snapshot; start a new run")
+
+
+def _own_guard(step, by_id):
+    parent = by_id.get(step.get("_block_parent"))
+    if parent and "_block_inputs" not in parent and parent.get("if"):
+        return _local_guard(step.get("if"), parent["if"])
+    return step.get("if")
+
+
+def _legacy_entry(block, by_id, rows):
+    """Recover an old call decision from issued work, before evaluating any more guards."""
+    owned = set()
+    stack = list(block["_block_steps"])
+    while stack:
+        child = stack.pop()
+        owned.add(child)
+        stack.extend(by_id[child].get("_block_steps", ()))
+    states = [r for r in rows if r["step_id"] in owned]
+    if any(r["status"] in ("ready", "claimed", "done", "failed", "waiting_human") for r in states):
+        return True
+    if any(r["status"] != "pending" for r in states):
+        raise ValueError("Cannot establish entry into legacy block %s; start a new run" % block["id"])
+    return None
+
+
+def _check_bound_input(block, name, spec, template, ctx):
+    where = "steps.%s.params.inputs.%s" % (block["id"], name)
+    try:
+        value = templating.value(template, ctx)
+    except templating.Unresolved:
+        if spec.get("required"):
+            raise scenario_format.FormatError("missing required input", where)
+        return
+    scenario_format.check_input(name, spec, value, where)
+    if spec.get("required") and value in ("", []) and value != spec.get("default"):
+        raise scenario_format.FormatError("missing required input", where)
+
+
+def preview_binding_errors(definition, ctx):
+    """Report only failures knowable from immutable root inputs on a definitely reached call."""
+    errors = []
+    by_id = {s["id"]: s for s in definition["steps"]}
+    for block in by_id.values():
+        if not block.get("_block_inputs"):
+            continue
+        owner = block
+        while owner:
+            guard = owner.get("if")
+            if guard:
+                condition = templating.parse_condition(guard)
+                if any(p.root != "inputs" or p.parts[1] not in ctx["inputs"] for p in condition.paths()):
+                    break
+                try:
+                    if not templating.evaluate(condition, ctx):
+                        break
+                except ValueError:
+                    break
+            owner = by_id.get(owner.get("_block_parent"))
+        else:
+            for name, spec in block["_block_inputs"].items():
+                tpl = templating.parse_template(block["params"]["inputs"][name])
+                if spec["type"] == "secret" or any(p.root != "inputs" for p in tpl.paths()):
+                    continue
+                try:
+                    _check_bound_input(block, name, spec, tpl, ctx)
+                except ValueError as exc:
+                    errors.append(str(exc))
+    return errors
+
+
+def step_enabled(step, by_id, rows, ctx, entries):
+    """Decide block admission once; evaluate a child's own condition when that child is ready."""
+    def enter(block):
+        sid = block["id"]
+        if sid in entries:
+            entry = entries[sid]
+            if isinstance(entry, dict) and "error" in entry:
+                raise ValueError(entry["error"])
+            return entry is not False
+        guard = _own_guard(block, by_id)
+        entered = None
+        if guard and "_block_inputs" not in block:
+            entered = _legacy_entry(block, by_id, rows)
+        if entered is None:
+            entered = not guard or templating.evaluate(templating.parse_condition(guard), ctx)
+        if not entered:
+            entries[sid] = False
+            return False
+
+        call_context = {}
+        try:
+            if "_block_inputs" not in block:
+                for name, raw in block["params"].get("inputs", {}).items():
+                    if isinstance(raw, str) and templating.parse_template(raw).expressions():
+                        raise ValueError(f"Legacy block {sid} has no frozen input contract for {name}; start a new run")
+            for name, spec in block.get("_block_inputs", {}).items():
+                tpl = templating.parse_template(block["params"]["inputs"][name])
+                for path in tpl.paths():
+                    if path.root in ("agent", "now", "project"):
+                        call_context[path.root] = ctx[path.root]
+                _check_bound_input(block, name, spec, tpl, ctx)
+        except ValueError as exc:
+            entries[sid] = {"error": str(exc)}
+            raise
+        entries[sid] = call_context
+        return True
+
+    chain = []
+    node = step
+    if "_block_steps" in node:
+        chain.append(node)
+    while node.get("_block_parent"):
+        node = by_id[node["_block_parent"]]
+        chain.append(node)
+    for block in reversed(chain):
+        if not enter(block):
+            return False
+    if "_block_steps" in step:
+        return True
+    guard = _own_guard(step, by_id)
+    return not guard or templating.evaluate(templating.parse_condition(guard), ctx)
+
+
+def inherited_entries(source_meta, definition, source_definition, frozen_ids):
+    """A fork preserving work inside a block also preserves the decision that admitted it."""
+    entries = source_meta.get("block_entries") or {}
+    by_id = {s["id"]: s for s in definition["steps"]}
+    source_blocks = {s["id"]: s for s in source_definition["steps"] if "_block_steps" in s}
+    inherited = {}
+    for sid in frozen_ids:
+        parent = by_id[sid].get("_block_parent")
+        while parent:
+            original = source_blocks.get(parent, {})
+            if parent in entries and all(by_id[parent].get(key) == original.get(key)
+                                         for key in ("if", "_block_inputs", "params", "_block_parent")):
+                inherited[parent] = entries[parent]
+            parent = by_id[parent].get("_block_parent")
+    return inherited
 
 
 def inline_step(definition, step_id, resolve_scenario, *, project_id=None, hoist_unbound=False):

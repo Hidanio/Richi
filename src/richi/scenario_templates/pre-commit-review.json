@@ -8,6 +8,12 @@
   "run_title": "Pre-commit: {{inputs.focus}}",
   "tags": ["review", "pre-commit"],
   "inputs": {
+    "target": {
+      "type": "string",
+      "title": "Git diff to review",
+      "eval_role": "range",
+      "default": "the local git diff (staged and unstaged)"
+    },
     "focus": {
       "type": "string",
       "title": "Review focus",
@@ -30,10 +36,10 @@
     {
       "id": "diff_check",
       "type": "instruction",
-      "title": "Inspect current diff (read-only)",
+      "title": "Inspect Git diff (read-only)",
       "needs": ["context"],
       "params": {
-        "text": "Inspect the local git diff (staged and unstaged) in read-only mode without modifying repository files. Memory context: {{steps.context.summary}}. Report only real bugs, regressions, leaks, security defects and missing checks. Return data.findings (may be empty [] if clean), where each item has file (relative POSIX path), line (>= 1), severity (P0|P1|P2|nit), title (3-300 chars) and evidence (>= 10 chars citing code or concrete facts)."
+        "text": "Inspect {{inputs.target}} in read-only mode without modifying repository files. Memory context: {{steps.context.summary}}. Report only real bugs, regressions, leaks, security defects and missing checks. Return data.findings (may be empty [] if clean), where each item has file (relative POSIX path), line (>= 1), severity (P0|P1|P2|nit), title (3-300 chars) and evidence (>= 10 chars citing code or concrete facts)."
       },
       "outputs": {
         "data": {

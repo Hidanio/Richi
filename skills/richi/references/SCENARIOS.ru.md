@@ -97,6 +97,9 @@ richi --compact-json scenario apply --json change.json
   `params.entry_id`, создаёт отдельную запись
   `<kind>:scenario-<run_id>-<step_id>` в состоянии `"hypothesis"` и не меняет
   существующие записи `false-positive` или карточки вне области проекта.
+  При дополнении карточки Richi сохраняет её источники и метки. Если после
+  объединения получается больше 100 источников или 100 меток, шаг переходит
+  в `blocked`, а карточка сохраняется в прежнем виде.
 
 ```sh
 richi --compact-json scenario apply --json - <<'EOF'

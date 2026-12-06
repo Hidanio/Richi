@@ -130,6 +130,7 @@
         if(String(spec.description||'').trim())clean.description=String(spec.description).trim();
         if(spec.required)clean.required=true;
         if(spec.picker)clean.picker=String(spec.picker);
+        if((type==='string'||type==='text')&&['input','base','head','range'].includes(spec.eval_role))clean.eval_role=spec.eval_role;
         if(type==='select'||type==='multiselect'){
           const opts=Array.isArray(spec.options)?[...new Set(spec.options.map(v=>String(v||'').trim()).filter(Boolean))]:[];
           if(opts.length)clean.options=opts;

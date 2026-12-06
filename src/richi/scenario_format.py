@@ -85,11 +85,11 @@ TOP_FIELDS = {"format", "format_version", "id", "title", "description", "when_to
 TOP_REQUIRED = ("format", "format_version", "id", "title", "steps")
 STEP_FIELDS = {"id", "type", "title", "params", "needs", "if", "matrix", "matrix_mode", "executor", "hints", "outputs", "checks",
                "retry", "continue_on_failure"}
-COMPILED_STEP_FIELDS = {"_block_parent", "_block_steps", "_block_source"}
+COMPILED_STEP_FIELDS = {"_block_parent", "_block_steps", "_block_source", "_block_inputs"}
 SCENARIO_SCOPES = ("global", "project", "builtin")
 MATRIX_MODES = ("orthogonal", "replicated")
 INPUT_TYPES = ("string", "text", "number", "boolean", "select", "multiselect", "secret")
-INPUT_FIELDS = {"type", "title", "description", "required", "default", "options", "picker"}
+INPUT_FIELDS = {"type", "title", "description", "required", "default", "options", "picker", "eval_role"}
 PICKERS = ("git-branch", "git-revision", "project", "entry", "skill", "file")
 OUTPUT_TYPES = ("string", "number", "boolean", "list", "object")
 HINT_FIELDS = {"subagent": bool, "worktree": bool, "timeout_minutes": int}
@@ -394,6 +394,9 @@ def _inputs(value):
             _prose(spec["description"], here + ".description", 1000)
         if "required" in spec:
             _bool(spec["required"], here + ".required")
+        if "eval_role" in spec:
+            if kind not in ("string", "text") or spec["eval_role"] not in ("input", "base", "head", "range"):
+                raise FormatError("use input, base, head or range on a string or text input", here + ".eval_role")
         if "picker" in spec and spec["picker"] not in PICKERS:
             raise FormatError("picker must be one of " + ", ".join(PICKERS), here + ".picker")
         options = spec.get("options")
@@ -945,7 +948,7 @@ def _check_secret_condition(condition, secret_names, where):
     walk(condition.tree)
 
 
-def _references(definition, found, ancestry):
+def _references(definition, found, ancestry, *, compiled=False):
     inputs = definition.get("inputs", {})
     secret_inputs = {name for name, spec in inputs.items() if spec["type"] == "secret"}
     steps = {step["id"]: step for step in definition["steps"]}
@@ -986,7 +989,9 @@ def _references(definition, found, ancestry):
                 parts = path.parts
                 root = parts[0]
                 if root in ("run", "project", "agent", "now"):
-                    if parts not in SYSTEM_PATHS:
+                    captured = (compiled and len(parts) == 5 and parts[:2] == ("run", "block_context")
+                                and "_block_inputs" in steps.get(parts[2], {}) and parts[3:] in SYSTEM_PATHS)
+                    if parts not in SYSTEM_PATHS and not captured:
                         allowed = ", ".join(".".join(item) for item in sorted(SYSTEM_PATHS))
                         raise FormatError("unknown system value %s; use one of %s" % (path.text, allowed), where)
                 elif root == "inputs":
@@ -1121,7 +1126,7 @@ def normalize(definition, *, _allow_compiled=False):
             step["needs"] = [previous] if previous else []
         previous = step["id"]
     ancestry = _graph(result["steps"])
-    _references(result, [(None, top)] + found, ancestry)
+    _references(result, [(None, top)] + found, ancestry, compiled=_allow_compiled)
     if len(canonical_json(result).encode("utf-8")) > MAX_BYTES:
         raise FormatError("a definition is larger than %d bytes" % MAX_BYTES)
     return result

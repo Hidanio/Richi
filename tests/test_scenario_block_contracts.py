@@ -45,10 +45,12 @@ class BlockContractTests(unittest.TestCase):
             for project_id in ("alpha", "beta"):
                 memory.project_put(conn, {"id": project_id, "name": project_id})
 
-    def cli(self, *args, data=None, ok=True):
+    def cli(self, *args, data=None, ok=True, agent=None):
         out, err = io.StringIO(), io.StringIO()
-        with patch("sys.stdin", io.StringIO(json.dumps(data))), redirect_stdout(out), redirect_stderr(err):
-            code = memory.main(["--db", str(self.db), "--chat", "claude:block-test", *args])
+        env = {"claude": {"CLAUDECODE": "1"}, "codex": {"CODEX_THREAD_ID": "block-test"}}
+        with patch.dict(os.environ, env.get(agent, {})), patch("sys.stdin", io.StringIO(json.dumps(data))), \
+                redirect_stdout(out), redirect_stderr(err):
+            code = memory.main(["--db", str(self.db), "--chat", (agent or "claude") + ":block-test", *args])
         self.assertEqual(code == 0, ok, out.getvalue() + err.getvalue())
         return json.loads(out.getvalue() if ok else err.getvalue())
 
@@ -115,6 +117,123 @@ class BlockContractTests(unittest.TestCase):
         step = self.cli("scenario", "next", run_id, "--claim")["step"]["id"]
         self.cli("scenario", "report", run_id, step, "--json", "-", data={"status": status, "summary": step})
         return step
+
+    def test_block_entry_survives_handoff_and_child_keeps_its_own_condition(self):
+        guard = "agent.id == 'codex'"
+        gate = {"id": "gate", "type": "gate", "needs": ["work"], "params": {"question": "Approve?"}}
+        for name, child_guard in (("required", {}), ("conditional", {"if": guard})):
+            self.save(definition(name, instruction("work"), dict(gate, **child_guard)))
+            self.save(definition("parent-" + name, instruction("prepare"),
+                                 dict(block("call", name, ["prepare"]), **{"if": guard})))
+            run = self.cli("scenario", "run", "parent-" + name, agent="claude")["run_id"]
+            self.cli("scenario", "claim", run, "prepare", agent="codex")
+            self.cli("scenario", "report", run, "prepare", "--json", "-", agent="codex",
+                     data={"status": "done", "summary": "Prepared"})
+            self.cli("scenario", "claim", run, "call__work", agent="claude")
+            self.cli("scenario", "report", run, "call__work", "--json", "-", agent="claude",
+                     data={"status": "done", "summary": "Worked"})
+            result = self.cli("scenario", "status", run)
+            states = {s["id"]: s["status"] for s in result["steps"]}
+            if child_guard:
+                self.assertEqual((states["call__gate"], states["call"], result["status"]), ("skipped", "done", "done"))
+            else:
+                self.assertEqual((states["call__gate"], result["status"]), ("waiting_human", "waiting"))
+                self.assertEqual(self.cli("scenario", "answer", run, "call__gate", "yes")["run_status"], "done")
+                fork = self.cli("scenario", "fork", run, "--from", "call__gate", agent="claude")
+                self.assertIn("call__work", fork["frozen_steps"])
+                states = {s["id"]: s["status"] for s in self.cli("scenario", "status", fork["run_id"])["steps"]}
+                self.assertEqual(states["call__gate"], "waiting_human")
+            # The same parent guard, false when the call becomes reachable.
+            run = self.cli("scenario", "run", "parent-" + name, agent="codex")["run_id"]
+            self.cli("scenario", "claim", run, "prepare", agent="claude")
+            self.cli("scenario", "report", run, "prepare", "--json", "-", agent="claude",
+                     data={"status": "done", "summary": "Prepared"})
+            states = {s["id"]: s["status"] for s in self.cli("scenario", "status", run)["steps"]}
+            self.assertEqual([states[k] for k in ("call__work", "call__gate", "call")], ["skipped"] * 3)
+
+    def test_partially_executed_legacy_block_uses_frozen_guard_structure(self):
+        guard = "agent.id == 'claude'"
+        self.save(definition("legacy-child", instruction("work"),
+                             {"id": "gate", "type": "gate", "needs": ["work"], "params": {"question": "Proceed?"}},
+                             instruction("extra", ["gate"], **{"if": guard})))
+        self.save(definition("legacy-parent", dict(block("call", "legacy-child"), **{"if": guard})))
+        run = self.cli("scenario", "run", "legacy-parent", agent="claude")["run_id"]
+        with closing(memory.connect(self.db)) as conn, memory.transaction(conn):
+            snapshot = json.loads(conn.execute("SELECT definition_json FROM scenario_runs WHERE id=?", (run,)).fetchone()[0])
+            for step in snapshot["steps"]:
+                step.pop("_block_inputs", None)
+                if step.get("_block_parent"):
+                    step["if"] = ("(%s) and (%s)" % (guard, step["if"])) if "if" in step else guard
+            conn.execute("UPDATE scenario_runs SET definition_json=?, meta_json='{}' WHERE id=?",
+                         (json.dumps(snapshot), run))
+        self.cli("scenario", "claim", run, "call__work", agent="codex")
+        self.cli("scenario", "report", run, "call__work", "--json", "-", agent="codex",
+                 data={"status": "done", "summary": "Worked"})
+        result = self.cli("scenario", "status", run)
+        self.assertEqual(result["status"], "waiting")
+        self.cli("scenario", "answer", run, "call__gate", "yes", agent="codex")
+        states = {s["id"]: s["status"] for s in self.cli("scenario", "status", run)["steps"]}
+        self.assertEqual((states["call__extra"], states["call"]), ("skipped", "done"))
+
+    def test_block_input_contract_validates_an_upstream_report_before_child_work(self):
+        self.save(definition("deploy", instruction("work", params={"text": "Use {{inputs.env}}"}),
+                             inputs={"env": {"type": "select", "options": ["stage", "test"], "required": True}}))
+        choose = instruction("choose", outputs={"data": {"env": {"type": "string", "required": True}}})
+        self.save(definition("release", choose, block("deploy", "deploy", ["choose"],
+                                                      inputs={"env": "{{steps.choose.data.env}}"})))
+        self.assertTrue(self.cli("scenario", "plan", "release")["ready_to_run"])
+        for env in ("stage", "prod"):
+            run = self.cli("scenario", "run", "release")["run_id"]
+            self.cli("scenario", "claim", run, "choose")
+            self.cli("scenario", "report", run, "choose", "--json", "-",
+                     data={"status": "done", "summary": "Destination", "data": {"env": env}})
+            nxt = self.cli("scenario", "next", run, "--claim")
+            if env == "stage":
+                self.assertEqual(nxt["step"]["text"], "Use stage")
+            else:
+                self.assertIsNone(nxt["step"])
+                self.assertEqual(nxt["blocked"][0]["key"], "deploy__work")
+                self.assertIn("must be one of", nxt["blocked"][0]["reason"])
+
+    def test_legacy_dynamic_binding_without_frozen_contract_explains_how_to_continue(self):
+        self.save(definition("child", instruction("work"), inputs={"env": {"type": "select", "options": ["stage"]}}))
+        self.save(definition("parent", instruction("prepare"), block("call", "child", ["prepare"],
+                             inputs={"env": "{{inputs.target}}"}), inputs={"target": {"type": "string"}}))
+        run = self.cli("scenario", "run", "parent", "--input", "target=stage")["run_id"]
+        with closing(memory.connect(self.db)) as conn, memory.transaction(conn):
+            snapshot = json.loads(conn.execute("SELECT definition_json FROM scenario_runs WHERE id=?", (run,)).fetchone()[0])
+            next(s for s in snapshot["steps"] if s["id"] == "call").pop("_block_inputs")
+            conn.execute("UPDATE scenario_runs SET definition_json=? WHERE id=?", (json.dumps(snapshot), run))
+        self.assertEqual(self.report(run, "done"), "prepare")
+        result = self.cli("scenario", "next", run, "--claim")
+        self.assertIsNone(result["step"])
+        self.assertIn("no frozen input contract for env", result["blocked"][0]["reason"])
+
+    def test_plan_warns_only_about_reachable_known_invalid_inputs(self):
+        self.save(definition("select-child", instruction("work"),
+                             inputs={"env": {"type": "select", "options": ["stage"], "required": True}}))
+        call = block("child", "select-child", inputs={"env": "{{inputs.target}}"})
+        specs = {"target": {"type": "string"}, "enabled": {"type": "boolean", "default": True}}
+        self.save(definition("select-parent", dict(call, **{"if": "inputs.enabled"}), inputs=specs))
+        for value, enabled, ready in (("stage", "true", True), ("prod", "true", False), ("prod", "false", True)):
+            plan = self.cli("scenario", "plan", "select-parent", "--input", "target=" + value,
+                            "--input", "enabled=" + enabled)
+            self.assertEqual(plan["ready_to_run"], ready, plan)
+        self.save(definition("late-call", dict(call, **{"if": "agent.id == 'codex'"}), inputs=specs))
+        self.assertTrue(self.cli("scenario", "plan", "late-call", "--input", "target=prod")["ready_to_run"])
+
+    def test_dynamic_input_uses_caller_context_after_handoff(self):
+        self.save(definition("agent-task", instruction("work", params={"text": "{{inputs.owner}} / {{agent.id}}"}),
+                             inputs={"owner": {"type": "select", "options": ["claude"]}}))
+        self.save(definition("wrapper", block("call", "agent-task", inputs={"owner": "{{agent.id}}"})))
+        run = self.cli("scenario", "run", "wrapper", agent="claude")["run_id"]
+        step = self.cli("scenario", "next", run, "--claim", agent="codex")["step"]
+        self.assertEqual(step["text"], "claude / codex")
+        bad = self.cli("scenario", "run", "wrapper", agent="codex")
+        self.assertEqual(bad["status"], "waiting")
+        self.assertEqual(bad["steps"][0]["status"], "blocked")
+        self.cli("scenario", "retry", bad["run_id"], "call__work", agent="claude")
+        self.assertIsNone(self.cli("scenario", "next", bad["run_id"], "--claim", agent="claude")["step"])
 
     def test_nested_fork_recomputes_its_subtree_and_preserves_a_completed_sibling(self):
         leaf = definition("leaf", instruction("work"), instruction("disabled", **{"if": "false"}))

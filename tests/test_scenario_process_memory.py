@@ -58,6 +58,38 @@ class ScenarioProcessMemoryTests(unittest.TestCase):
             self.assertNotEqual(code, 0, raw)
         return payload
 
+    def test_record_preserves_searchable_evidence_or_blocks_the_whole_update(self):
+        for count, tag_count, succeeds in ((1, 25, True), (98, 25, True), (99, 25, False),
+                                            (100, 25, False), (1, 100, False)):
+            with self.subTest(sources=count, tags=tag_count):
+                name = "catalog-%d-%d" % (count, tag_count)
+                entry_id = "decision:" + name
+                tags = ["label-%02d" % i for i in range(tag_count)]
+                sources = [{"reference": "synthetic:%d" % i, "label": "Evidence %d" % i} for i in range(count)]
+                entry = {"id": entry_id, "kind": "decision", "title": name, "summary": "Catalog convention",
+                         "tags": tags, "sources": sources, "project_ids": ["svc"], "knowledge_state": "confirmed"}
+                self.cli("entry", "put", "--json", "-", stdin_text=json.dumps(entry))
+                before = self.cli("entry", "get", entry_id, "--history")
+                step = {"id": "record", "type": "memory.record", "params": {
+                    "entry_id": entry_id, "kind": "decision", "title": name, "summary": "New observation",
+                    "knowledge_state": "confirmed"}}
+                definition = {"format": "richi-scenario", "format_version": 1, "id": name, "title": name, "steps": [step]}
+                self.cli("scenario", "apply", "--json", "-", stdin_text=json.dumps(
+                    {"action": "add", "scope": "global", "definition": definition}))
+                run = self.cli("--project-path", str(self.repo), "scenario", "run", name)
+                after = self.cli("entry", "get", entry_id, "--history")
+                if succeeds:
+                    self.assertEqual(run["status"], "done")
+                    self.assertEqual(after["sources"][:count], before["sources"])
+                    self.assertEqual(len(after["sources"]), count + 2)
+                    self.assertTrue(set(tags).issubset(after["tags"]))
+                else:
+                    self.assertEqual(run["steps"][0]["status"], "blocked")
+                    self.assertIn("100", run["steps"][0]["reason"])
+                    self.assertEqual(after, before)
+                hits = self.cli("search", "Catalog", "--project", "svc", "--where", "tags HAS 'label-24'")
+                self.assertIn(entry_id, [item["id"] for item in hits["entries"]])
+
     def test_memory_record_compare_baseline_past_runs_and_task_link(self):
         # Create a target task entry to link runs to.
         target_task = {

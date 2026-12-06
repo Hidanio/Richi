@@ -53,6 +53,46 @@ class ScenarioCliTests(unittest.TestCase):
             self.assertNotEqual(code, 0, raw)
         return payload
 
+    def test_latest_fork_rechecks_report_data_and_required_files(self):
+        steps = [{"id": name, "type": "instruction", "params": {"text": name}} for name in ("build", "check")]
+        steps[1]["needs"] = ["build"]
+        definition = {"format": "richi-scenario", "format_version": 1, "id": "build-job", "title": "Build", "steps": steps}
+        change = {"action": "add", "scope": "global", "definition": definition}
+        saved = self.cli("scenario", "apply", "--json", "-", stdin_text=json.dumps(change))["scenario"]
+        original = self.cli("scenario", "run", "build-job")["run_id"]
+        self.cli("scenario", "claim", original, "build")
+        self.cli("scenario", "report", original, "build", "--json", "-",
+                 stdin_text=json.dumps({"status": "done", "summary": "Built", "data": {"count": 2}}))
+        fork = ("scenario", "fork", original, "--from", "check", "--use-latest")
+        for outputs, compatible in (
+            ({"data": {"size": {"type": "number", "required": True}}}, False),
+            ({"data": {"count": {"type": "boolean"}}}, False),
+            ({"files": {"required": True}}, False),
+            ({"data": {"count": {"type": "number", "required": True}, "size": {"type": "number"}}}, True),
+        ):
+            with self.subTest(outputs=outputs):
+                steps[0]["outputs"] = outputs
+                change.update(action="update", expected_updated_at=saved["updated_at"])
+                saved = self.cli("scenario", "apply", "--json", "-", stdin_text=json.dumps(change))["scenario"]
+                for args in (("--dry-run",), ()):
+                    result = self.cli(*fork, *args, ok=compatible)
+                    if compatible:
+                        self.assertEqual(result["frozen_steps"], ["build"])
+                    else:
+                        self.assertEqual(result["code"], "invalid_state")
+                        self.assertIn("Fork from 'build'", result["error"])
+                        producer = self.cli("scenario", "fork", original, "--from", "build", "--use-latest", *args)
+                        self.assertIn("build", producer["recompute_steps"])
+
+    def test_plan_and_run_agree_when_a_project_is_required(self):
+        plan = self.cli("scenario", "plan", "pre-commit-review")
+        self.assertFalse(plan["ready_to_run"])
+        self.assertEqual(plan["missing_required_inputs"], [])
+        self.assertEqual(self.cli("scenario", "run", "pre-commit-review", ok=False)["code"], "invalid_input")
+        project = ("--project-path", str(self.repo))
+        self.assertTrue(self.cli(*project, "scenario", "plan", "pre-commit-review")["ready_to_run"])
+        self.assertEqual(self.cli(*project, "scenario", "run", "pre-commit-review")["status"], "running")
+
     def test_e2e_review_cli_walkthrough_and_chat_handoff(self):
         # Discover templates, copy, plan, run.
         templates = self.cli("scenario", "templates")

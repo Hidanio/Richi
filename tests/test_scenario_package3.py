@@ -737,6 +737,35 @@ class ScenarioPackage3Tests(unittest.TestCase):
     # ------------------------------------------------------------------
     # 3. B-05 (F-07) + OQ-4 (--current-fp & created_rev ancestry) + T-07 (Cross-project FP isolation)
     # ------------------------------------------------------------------
+    def test_historical_pattern_requires_a_resolvable_ancestor_after_branch_rename(self):
+        _git(self.repo, "branch", "review-anchor", self.c1)
+        patterns = []
+        for key, ref in (("named", "review-anchor"), ("pinned", self.c1), ("undated", None)):
+            summary = "Safety condition: example convention"
+            if ref:
+                summary += "\nCreated rev: " + ref
+            patterns.append({"id": "fact:" + key, "kind": "fact", "title": "Review convention", "summary": summary,
+                             "project_ids": ["svc"], "knowledge_state": "confirmed", "tags": ["false-positive"],
+                             "sources": [{"reference": "synthetic:" + key}]})
+        self.cli("entry", "put", "--json", "-", stdin_text=json.dumps(patterns))
+        self.cli("scenario", "golden", "add", "--json", "-", stdin_text=json.dumps({
+            "id": "anchor-case", "project_id": "svc", "base_rev": self.c1, "head_rev": self.c1,
+            "commit_time": "2099-12-01T12:00:00Z",
+            "expected_bugs": [{"id": "example", "file": "src/auth.py", "line_range": [1, 1]}]}))
+
+        def historical_patterns(mode, *flags):
+            run = self.cli("--project-path", str(self.repo), "scenario", "eval", "pre-commit-review",
+                           "--case", "anchor-case", "--memory-mode", mode, *flags)
+            with closing(sqlite3.connect(self.db)) as conn:
+                report, = conn.execute("SELECT result_json FROM scenario_steps WHERE run_id=? AND step_key='context'",
+                                       (run["run_id"],)).fetchone()
+            return {item["entry_id"] for item in json.loads(report)["data"]["learnings"]}
+
+        self.assertIn("fact:named", historical_patterns("as_of_commit"))
+        _git(self.repo, "branch", "-m", "review-anchor", "renamed-anchor")
+        for mode, flags in (("as_of_commit", ()), ("with_fp_only", ("--current-fp",))):
+            self.assertEqual(historical_patterns(mode, *flags), {"fact:pinned", "fact:undated"})
+
     def test_f07_oq4_and_t07_brief_git_diff_fp_boost_ancestry_current_fp_and_project_isolation(self):
         # Create feature_login branch modifying src/auth.py (branch name has NO path token!)
         _git(self.repo, "checkout", "-b", "feature_login")

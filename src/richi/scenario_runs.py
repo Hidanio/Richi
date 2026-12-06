@@ -29,7 +29,7 @@ import re
 import shlex
 import time
 
-from . import agents, git_evidence, rules, scenario_findings, scenario_format, scenario_registry, scenario_tasks, scenarios, templating
+from . import agents, git_evidence, rules, scenario_compose, scenario_findings, scenario_format, scenario_registry, scenario_tasks, scenarios, templating
 from .scenario_steps import (
     ACTIVE_RUN_STATUSES,
     LEASE_SECONDS,
@@ -85,6 +85,7 @@ from .scenario_steps import (
     normalize_report_artifacts,
     _validate_runtime_secrets,
     decode_run_meta,
+    failed_retry_counts,
     get_baseline_run_id,
     get_run_meta,
     require_scenario_schema,
@@ -129,6 +130,8 @@ def _advance(conn, api, database, run_id, *, project_path=None, agent=None, now_
 
     definition = json.loads(run_row["definition_json"])
     by_def = _step_by_id_map(definition)
+    block_entries = decode_run_meta(run_row).get("block_entries", {})
+    original_entries = len(block_entries)
     prev = previous_status if previous_status is not None else run_row["status"]
     changed = False
 
@@ -140,7 +143,8 @@ def _advance(conn, api, database, run_id, *, project_path=None, agent=None, now_
     for _ in range(scenario_format.MAX_STEPS + 5):
         progressed = False
         step_rows = _load_steps(conn, run_id)
-        ctx = _context(run_row, step_rows, definition, project_path=project_path, agent=agent, now_dt=at_dt)
+        ctx = _context(run_row, step_rows, definition, project_path=project_path, agent=agent, now_dt=at_dt,
+                       block_entries=block_entries)
 
         for row in step_rows:
             if row["status"] != "pending":
@@ -149,28 +153,27 @@ def _advance(conn, api, database, run_id, *, project_path=None, agent=None, now_
             if not all(_dependency_satisfied(dep, step_rows, by_def) for dep in spec["needs"]):
                 continue
 
-            if "if" in spec:
-                try:
-                    should_run = templating.evaluate(templating.parse_condition(spec["if"]), ctx)
-                except ValueError as exc:
-                    conn.execute(
-                        "UPDATE scenario_steps SET status = 'blocked', reason = ? WHERE run_id = ? AND step_key = ?",
-                        ("if condition error: " + str(exc), run_id, row["step_key"]),
-                    )
-                    _record_event(conn, at_iso, run_row["scenario_id"], run_id, row["step_key"],
-                                  "step_blocked", None, None, {"reason": str(exc)})
-                    progressed = changed = True
-                    continue
-                if not should_run:
-                    conn.execute(
-                        "UPDATE scenario_steps SET status = 'skipped', reason = 'if evaluated to false', "
-                        "finished_at = ? WHERE run_id = ? AND step_key = ?",
-                        (at_iso, run_id, row["step_key"]),
-                    )
-                    _record_event(conn, at_iso, run_row["scenario_id"], run_id, row["step_key"],
-                                  "step_skipped", None, None, {"reason": "if evaluated to false"})
-                    progressed = changed = True
-                    continue
+            try:
+                enabled = scenario_compose.step_enabled(spec, by_def, step_rows, ctx, block_entries)
+            except ValueError as exc:
+                conn.execute(
+                    "UPDATE scenario_steps SET status = 'blocked', reason = ? WHERE run_id = ? AND step_key = ?",
+                    (str(exc), run_id, row["step_key"]),
+                )
+                _record_event(conn, at_iso, run_row["scenario_id"], run_id, row["step_key"],
+                              "step_blocked", None, None, {"reason": str(exc)})
+                progressed = changed = True
+                continue
+            if not enabled:
+                conn.execute(
+                    "UPDATE scenario_steps SET status = 'skipped', reason = 'if evaluated to false', "
+                    "finished_at = ? WHERE run_id = ? AND step_key = ?",
+                    (at_iso, run_id, row["step_key"]),
+                )
+                _record_event(conn, at_iso, run_row["scenario_id"], run_id, row["step_key"],
+                              "step_skipped", None, None, {"reason": "if evaluated to false"})
+                progressed = changed = True
+                continue
 
             if "matrix" in spec and row["matrix_index"] is None:
                 try:
@@ -256,6 +259,8 @@ def _advance(conn, api, database, run_id, *, project_path=None, agent=None, now_
             break
 
     step_rows = _load_steps(conn, run_id)
+    if len(block_entries) != original_entries:
+        set_run_meta(conn, run_id, {"block_entries": block_entries})
     new_status = _compute_run_status(run_row, step_rows, by_def)
     if new_status == "failed":
         _release_all_claims(conn, run_id)
@@ -266,6 +271,8 @@ def _advance(conn, api, database, run_id, *, project_path=None, agent=None, now_
             (new_status, at_iso, run_id),
         )
         if new_status != prev:
+            if new_status == "done":
+                set_run_meta(conn, run_id, {"completed_at": at_iso})
             _record_event(conn, at_iso, run_row["scenario_id"], run_id, None,
                           "run_" + new_status, None, None, {"from": prev, "to": new_status})
         run_row = _load_run(conn, run_id, api)
@@ -418,11 +425,7 @@ def start_run(conn, api, database, scenario_id, *, project_id=None, project_path
     except (scenario_format.FormatError, ValueError) as exc:
         raise _failure(api, str(exc), "invalid_scenario") from exc
     # R3-X1: fail fast when starting a workspace-wide run for a scenario with project-bound checks.
-    if project_id is None and any(
-        c["kind"] in scenario_registry.PROJECT_BOUND_CHECKS
-        for step in definition.get("steps") or []
-        for c in step.get("checks") or []
-    ):
+    if project_id is None and scenario_registry.requires_project(definition):
         raise _failure(
             api,
             "Scenario %s uses project-bound checks and requires --project or --project-path"
@@ -469,7 +472,9 @@ def start_run(conn, api, database, scenario_id, *, project_id=None, project_path
     else:
         run_title = "%s: %s" % (definition["title"], run_id)
 
-    rk, parent_run_id, fork_from, meta_user_task_id, meta_json_str = split_run_meta(initial_run_meta)
+    run_meta = dict(initial_run_meta) if isinstance(initial_run_meta, dict) else {}
+    run_meta["failed_retries"] = {}
+    rk, parent_run_id, fork_from, meta_user_task_id, meta_json_str = split_run_meta(run_meta)
     persisted_user_task_id = task_id if task_id is not None else meta_user_task_id
     origin_unowned = 1 if (rk == "prod" and author.by is None) else 0
     initial_chat = None if origin_unowned else author.by
@@ -530,7 +535,13 @@ def _check_cwd_containment(rendered_cwd, project_path):
     return target
 
 
-def _render_step_payload(step_row, step_spec, ctx, definition, *, project_path=None, agent=None,
+def legacy_eval_worktree_prompt(run_row, definition):
+    """The first built-in pre-commit template had a literal working-tree target."""
+    return (run_row["run_kind"] == "eval" and run_row["scope"] == "builtin"
+            and run_row["scenario_id"] == "pre-commit-review" and "target" not in (definition.get("inputs") or {}))
+
+
+def _render_step_payload(run_row, step_row, step_spec, ctx, definition, *, project_path=None, agent=None,
                          secrets_names=None, installed_skills=None):
     """Render a ready/claimed/waiting step for the agent to act on, enforcing C3/K1/I2/R2-J28."""
     step_ctx = dict(ctx)
@@ -564,7 +575,14 @@ def _render_step_payload(step_row, step_spec, ctx, definition, *, project_path=N
         payload["checks"] = step_spec["checks"]
 
     if kind == "instruction":
-        payload["text"] = _render_field(params["text"], step_ctx, line=False,
+        instruction = params["text"]
+        if step_spec["id"] == "diff_check" and legacy_eval_worktree_prompt(run_row, definition):
+            meta = decode_run_meta(run_row)
+            if not meta.get("base_rev") or not meta.get("head_rev"):
+                raise ValueError("This historical run has no pinned Git revisions")
+            instruction = instruction.replace("the local git diff (staged and unstaged)",
+                                              f"the Git diff {meta['base_rev']}...{meta['head_rev']}", 1)
+        payload["text"] = _render_field(instruction, step_ctx, line=False,
                                         limit=templating.MAX_RENDERED, field="params.text", empty=False)
     elif kind == "skill":
         chosen = scenarios.skill_for(params["skill"], agent)
@@ -791,7 +809,7 @@ def next_step(conn, api, database, run_id, *, claim=False, step_key=None, checke
     else:
         installed = None
     try:
-        rendered = _render_step_payload(chosen, spec, ctx, definition, project_path=project_path,
+        rendered = _render_step_payload(run_row, chosen, spec, ctx, definition, project_path=project_path,
                                         agent=active_agent, secrets_names=secret_names, installed_skills=installed)
     except templating.Unresolved as exc:
         if exc.path.startswith("inputs.") and exc.path.split(".", 1)[1] in secret_names:
@@ -934,7 +952,7 @@ def claim_step(conn, api, database, run_id, step_key, *, checked_project=None, p
     else:
         installed = None
     try:
-        rendered = _render_step_payload(step, spec, ctx, definition, project_path=project_path,
+        rendered = _render_step_payload(run_row, step, spec, ctx, definition, project_path=project_path,
                                         agent=active_agent, secrets_names=secret_names, installed_skills=installed)
     except templating.Unresolved as exc:
         if exc.path.startswith("inputs.") and exc.path.split(".", 1)[1] in secret_names:
@@ -1065,6 +1083,20 @@ def _matches_output_type(value, expected):
     if expected == "object":
         return isinstance(value, dict)
     return False
+
+
+def output_contract_errors(outputs, data, files):
+    """Validate the declared outputs for both a submitted report and a reused fork result."""
+    reasons = []
+    for field, spec in (outputs.get("data") or {}).items():
+        if field not in data:
+            if spec.get("required"):
+                reasons.append("missing required data field: " + field)
+        elif not _matches_output_type(data[field], spec["type"]):
+            reasons.append("data.%s must be %s" % (field, spec["type"]))
+    if (outputs.get("files") or {}).get("required") and not files:
+        reasons.append("report.files must list at least one file")
+    return reasons
 
 
 def _verify_file_exists_io(rel_path, project_path):
@@ -1317,15 +1349,7 @@ def _validate_report(report, step_row, step_spec, ctx, project_path, preflight_i
     if status == "failed":
         return reasons
 
-    outputs = step_spec.get("outputs") or {}
-    for field, spec in (outputs.get("data") or {}).items():
-        if field not in data:
-            if spec.get("required"):
-                reasons.append("missing required data field: " + field)
-        elif not _matches_output_type(data[field], spec["type"]):
-            reasons.append("data.%s must be %s" % (field, spec["type"]))
-    if (outputs.get("files") or {}).get("required") and not files:
-        reasons.append("report.files must list at least one file")
+    reasons.extend(output_contract_errors(step_spec.get("outputs") or {}, data, files))
 
     exit_code = report.get("exit_code")
     if exit_code is None and "exit_code" in data:
@@ -1702,12 +1726,15 @@ def retry_step(conn, api, database, run_id, step_key=None, *, checked_project=No
                     % (target["step_key"], row["step_key"], row["status"]),
                     "invalid_state",
                 )
-    retry_cfg = spec.get("retry")
-    if retry_cfg is not None and target["status"] == "failed":
-        max_attempts = 1 + retry_cfg["max"]
-        if target["attempts"] >= max_attempts:
+    if target["status"] == "failed":
+        counts = failed_retry_counts(conn, run_id, decode_run_meta(run_row), step_rows)
+        used = counts.get(target["step_key"], 0)
+        retry_cfg = spec.get("retry")
+        if retry_cfg is not None and used >= retry_cfg["max"]:
             raise _failure(api, "Step %s reached its retry limit (%d retries)" % (
                 target["step_key"], retry_cfg["max"]), "retry_limit")
+        counts[target["step_key"]] = used + 1
+        set_run_meta(conn, run_id, {"failed_retries": counts})
 
     previous_status = run_row["status"]
     reset_status = "pending" if target["status"] == "blocked" and target["matrix_index"] is None else "ready"

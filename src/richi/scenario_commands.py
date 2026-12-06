@@ -9,7 +9,7 @@ import sys
 import tempfile
 
 from . import (
-    agents, rules, scenario_eval, scenario_format, scenario_hooks,
+    agents, rules, scenario_compose, scenario_eval, scenario_format, scenario_hooks,
     scenario_http, scenario_registry, scenario_review, scenario_runs, scenario_tasks, scenarios,
 )
 
@@ -358,9 +358,9 @@ def add_commands(commands, api):
     eval_cmd.add_argument("--current-fp", action="store_true",
                           help="Include false-positive patterns updated after commit_time (requires as_of_commit or with_fp_only)")
     eval_cmd.add_argument("--score", dest="score_run", metavar="RUN",
-                          help="Score an existing eval run instead of starting a new run")
+                          help="Score an eval run against the current golden case labels")
     eval_cmd.add_argument("--compare-run", metavar="PREV",
-                          help="Compare --score RUN against a previous run to show a paired bug diff")
+                          help="Compare --score RUN with another eval of the same golden case and Git revisions")
     eval_scope = eval_cmd.add_mutually_exclusive_group()
     eval_scope.add_argument("--project", metavar="ID", help="Project ID override (default: golden case or --project-path)")
     eval_scope.add_argument("--global", dest="global_scope", action="store_true",
@@ -612,19 +612,8 @@ def _preflight_runtime_io(conn, args, api, *, request=None, project_path=None, d
                 if rec is None:
                     return runtime_io
                 definition = scenarios.expand(conn, rec["definition"], project_id=project_id, parent_scope=rec["scope"])
-                declared_inputs = definition.get("inputs") or {}
-                eval_inputs = {}
-                for key, val in (
-                    ("base", case["base_rev"]),
-                    ("branch", case["head_rev"]),
-                    ("target", f"{case['base_rev']}...{case['head_rev']}"),
-                    ("focus", f"eval:{args.case_id}"),
-                ):
-                    spec_in = declared_inputs.get(key)
-                    if isinstance(spec_in, dict) and spec_in.get("type") in ("string", "text"):
-                        eval_inputs[key] = val
-                if args.inputs or request is not None:
-                    eval_inputs.update(scenarios.parse_input_options(definition, args.inputs, request))
+                provided = scenarios.parse_input_options(definition, args.inputs, request)
+                eval_inputs = scenario_eval.bind_eval_inputs(definition, case, provided)
                 raw_sec = _parse_secrets(None, api, getattr(args, "secret_envs", None))
                 if raw_sec:
                     sim_secrets = scenario_runs._validate_runtime_secrets(raw_sec, definition, api)
@@ -692,6 +681,8 @@ def _preflight_runtime_io(conn, args, api, *, request=None, project_path=None, d
                         if (isinstance(old_specs.get(k), dict) and old_specs[k].get("type") == "secret")
                         == (isinstance(new_specs.get(k), dict) and new_specs[k].get("type") == "secret")
                     }
+                    if src_row["run_kind"] == "eval":
+                        cleaned = scenario_eval.bind_fork_eval_inputs(definition, src_meta, cleaned)
                     _, redacted_inputs, missing, _ = scenarios.resolve_inputs(definition, cleaned)
                     if missing:
                         return runtime_io
@@ -703,6 +694,10 @@ def _preflight_runtime_io(conn, args, api, *, request=None, project_path=None, d
                 )
                 src_is_eval = (src_row["run_kind"] == "eval") or src_meta.get("kind") == "eval" or src_meta.get("case_id") is not None
                 run_meta = {"kind": "eval" if src_is_eval else "fork", "parent_run_id": args.run_id, "fork_from": args.from_step}
+                frozen = [s["id"] for s in definition["steps"] if s["id"] not in recompute_ids]
+                if frozen and src_row["run_kind"] == "eval":
+                    scenario_eval.validate_stored_eval_inputs(src_row, src_def, src_meta, api)
+                run_meta["block_entries"] = scenario_compose.inherited_entries(src_meta, definition, src_def, frozen)
                 for k in ("memory_mode", "case_id", "commit_time", "base_rev", "head_rev", "current_fp"):
                     if src_meta.get(k) is not None:
                         run_meta[k] = src_meta[k]
@@ -905,6 +900,7 @@ def _preflight_runtime_io(conn, args, api, *, request=None, project_path=None, d
         for _ in range(scenario_format.MAX_STEPS + 2):
             pending_embed = []
             sim_steps = [dict(r) for r in base_sim_steps]
+            block_entries = dict(scenario_runs.decode_run_meta(sim_run_row).get("block_entries", {}))
             try:
                 with api.transaction(conn, write=False):
                     for _ in range(scenario_format.MAX_STEPS + 5):
@@ -912,7 +908,7 @@ def _preflight_runtime_io(conn, args, api, *, request=None, project_path=None, d
                         ctx = scenario_runs._context(
                             sim_run_row, sim_steps, definition,
                             project_path=effective_root, agent=active_agent,
-                            now_dt=at_dt, secrets_runtime=sim_secrets,
+                            now_dt=at_dt, secrets_runtime=sim_secrets, block_entries=block_entries,
                         )
                         for idx_r, row in enumerate(list(sim_steps)):
                             if row["status"] != "pending":
@@ -924,19 +920,18 @@ def _preflight_runtime_io(conn, args, api, *, request=None, project_path=None, d
                                 ctx = scenario_runs._context(
                                     sim_run_row, sim_steps, definition,
                                     project_path=effective_root, agent=active_agent,
-                                    now_dt=at_dt, secrets_runtime=sim_secrets,
+                                    now_dt=at_dt, secrets_runtime=sim_secrets, block_entries=block_entries,
                                 )
-                            if "if" in spec:
-                                try:
-                                    should_run = templating.evaluate(templating.parse_condition(spec["if"]), ctx)
-                                except ValueError:
-                                    row["status"] = "blocked"
-                                    progressed = True
-                                    continue
-                                if not should_run:
-                                    row["status"] = "skipped"
-                                    progressed = True
-                                    continue
+                            try:
+                                enabled = scenario_compose.step_enabled(spec, by_def, sim_steps, ctx, block_entries)
+                            except ValueError:
+                                row["status"] = "blocked"
+                                progressed = True
+                                continue
+                            if not enabled:
+                                row["status"] = "skipped"
+                                progressed = True
+                                continue
                             if "matrix" in spec and row["matrix_index"] is None:
                                 try:
                                     combos = scenario_format.expand_matrix(spec, ctx)

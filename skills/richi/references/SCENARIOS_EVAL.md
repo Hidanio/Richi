@@ -55,6 +55,12 @@ richi --compact-json scenario review-hub --project service-example --limit 30
 - `scenario stats` aggregates completion rate, first-pass rate, p50 durations,
   rejection counts, and top failure/blocked reasons across runs (`--kind`:
   `prod`, `eval`, `fork`, or `all`; `--last` 1–200; optional `--version`).
+  A completed run passes on the first try if it had no rejected reports and no
+  retries after failure. Each granted retry of a failed step consumes one of
+  its `retry.max` retries. Lease transfers and recovery of blocked steps
+  preserve this budget. Duration ends when the run reaches `done`.
+  For older runs Richi uses the last finished step and recovers retries from
+  the journal. If the journal was pruned it retains the older claim-based estimate.
 - `scenario review-hub` returns a read-only Review Hub snapshot (`--project ID`
   or global `--project-path PATH`; `--limit` 1–200): `kpis` (signal mix, open
   `P0`/`P1` blockers, per-step signal rates, disprove critic yield, and
@@ -77,7 +83,10 @@ richi --compact-json scenario fork run-review-20261127-0001 --from merge --use-l
   nested blocks. Completed steps before the block stay frozen. Preview the
   split with `--dry-run` before writing.
 - Pass `--use-latest` to apply the newest saved scenario definition instead of
-  the source run's frozen snapshot.
+  the source run's frozen snapshot. A reused report must satisfy the new
+  required output fields, their types and required files. If a prerequisite
+  fails this check, preview and execution identify the producing step.
+  Fork from that step to recompute its result.
 - Forking a `prod` run creates an isolated `run_kind='fork'` run with
   `task_entry_id` null (no task entry created, and `memory.record` downgraded to
   isolated `"hypothesis"` entries without modifying `false-positive` or
@@ -149,13 +158,31 @@ richi --compact-json scenario eval bug-hunt --case auth-bug-1 --score run-bug-hu
 |---|---|
 | `clean` (default) | Memory reads omitted; measures prompt/scenario quality with zero prior memory |
 | `as_of_commit` | Memory entries/edges and FP patterns visible on or before `commit_time` whose `created_rev` is an ancestor of `head_rev` (no future leakage) |
-| `with_fp_only` | Only scoped false-positive learnings (filtered by `commit_time` and `created_rev` ancestry unless `--current-fp` is passed); general recall omitted |
+| `with_fp_only` | Scoped false-positive patterns only. Richi checks the entry date and any recorded Git revision. |
 
 Pass `--current-fp` with `as_of_commit` or `with_fp_only` (rejected with
 `clean`) to explicitly evaluate current active false-positive patterns against
 historical golden commits (`current_fp: true` in run and score output).
+This flag lifts the entry date cutoff. A recorded `created_rev` must still
+resolve to the pinned head or an ancestor. Patterns without a recorded
+revision use their entry date under the selected mode.
 Eval runs keep `task_entry_id` null, validate `findings_grounded` against the
 pinned `head_rev` commit snapshot, run `memory.record` in dry-run mode
 (`simulated_eval`), and score 1-to-1 severity-agnostic matches plus
 `extra_unjudged` and `--compare-run` paired bug diffs (`newly_caught`,
 `regressed_missed`).
+
+
+A golden case supplies its base SHA, head SHA and comparison range to text inputs
+named `base`, `branch` and `target`. An explicit value for one of these inputs must
+match the case. Custom definitions can assign a string or text input an
+`eval_role` of `base`, `head` or `range`. Use `"eval_role": "input"` when a field
+with a conventional name takes an ordinary user value. The built-in
+`pre-commit-review` instructs the agent to read the historical diff in eval
+and the staged and unstaged diff in an ordinary run.
+
+Both sides of a comparison require an eval run pinned to the same golden case,
+scope and Git revisions. A fork of an eval retains this information. Each
+score response includes `labels_sha256` for the current expected bugs and
+known traps. Updating these labels recalculates the score for existing findings.
+Save the labels with the score when an earlier assessment needs to be reproduced.

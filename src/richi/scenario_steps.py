@@ -129,6 +129,32 @@ def get_run_meta(conn, run_id):
     return decode_run_meta(row)
 
 
+def failed_retry_counts(conn, run_id, meta, steps, *, events=None):
+    """Count retries granted after a failed report, per expanded step instance."""
+    if "failed_retries" in meta:
+        return meta["failed_retries"]
+
+    # Older snapshots counted lease grants. Recover retries from an intact journal;
+    # after pruning, retain the previous conservative budget on ambiguous steps.
+    if events is None:
+        events = conn.execute(
+            "SELECT action, step_key FROM scenario_events WHERE run_id = ? "
+            "AND action IN ('run_started', 'step_failed', 'retried') ORDER BY id", (run_id,),
+        )
+    events = iter(events)
+    if next(events, (None, None))[0] != "run_started":
+        return {s["step_key"]: s["attempts"] - 1 for s in steps if s["attempts"] > 1}
+    counts = {}
+    failed = set()
+    for action, key in events:
+        if action == "step_failed":
+            failed.add(key)
+        elif action == "retried" and key in failed:
+            counts[key] = counts.get(key, 0) + 1
+            failed.remove(key)
+    return counts
+
+
 def _decode_baseline_fingerprints(raw):
     if not raw or not isinstance(raw, str):
         return {}
@@ -476,7 +502,8 @@ def _build_steps_context(step_rows, definition):
     return result
 
 
-def _context(run_row, step_rows, definition, *, project_path=None, agent=None, now_dt=None, secrets_runtime=None):
+def _context(run_row, step_rows, definition, *, project_path=None, agent=None, now_dt=None, secrets_runtime=None,
+             block_entries=None):
     stored_inputs = json.loads(run_row["inputs_json"])
     input_specs = definition.get("inputs") or {}
     secret_names = {name for name, spec in input_specs.items() if spec["type"] == "secret"}
@@ -495,10 +522,12 @@ def _context(run_row, step_rows, definition, *, project_path=None, agent=None, n
             if key in secret_names:
                 inputs[key] = val
     now_date = (now_dt or datetime.now(timezone.utc)).strftime("%Y-%m-%d")
+    if block_entries is None:
+        block_entries = decode_run_meta(run_row).get("block_entries", {})
     return {
         "inputs": inputs,
         "steps": _build_steps_context(step_rows, definition),
-        "run": {"id": run_row["id"]},
+        "run": {"id": run_row["id"], "block_context": block_entries},
         "project": {"path": str(project_path) if project_path else ""},
         "agent": {"id": agent or ""},
         "now": {"date": now_date},
@@ -1038,7 +1067,7 @@ def _is_stale(updated_at, ref_dt):
 
 def load_scoped_fp_learnings(conn, project_id=None, *, query="", changed_files=None,
                              now_dt=None, as_of_dt=None, limit=FP_MAX_INJECT, include_all_projects=False,
-                             rev_ancestry=None):
+                             rev_ancestry=None, require_ancestor=False):
     """Load confirmed `false-positive` fact entries scoped to project/query, with staleness, ancestry & as_of cutoff."""
     ref_dt = as_of_dt or now_dt or datetime.now(timezone.utc)
     limit_sql = "" if as_of_dt is not None else " LIMIT 120"
@@ -1090,8 +1119,10 @@ def load_scoped_fp_learnings(conn, project_id=None, *, query="", changed_files=N
         if FP_TAG not in tags:
             continue
         scope_paths, cond, created_rev = _parse_fp_summary(row[2])
-        if created_rev and isinstance(rev_ancestry, dict) and rev_ancestry.get(created_rev) is False:
-            continue
+        if created_rev:
+            ancestor = (rev_ancestry or {}).get(created_rev)
+            if ancestor is False or (require_ancestor and ancestor is not True):
+                continue
         stale = _is_stale(row[3], ref_dt)
         score = 0
         if not stale:
@@ -1352,7 +1383,7 @@ def _run_richi_step(conn, api, database, run_row, step_spec, ctx, *,
             learnings, fp_hints = load_scoped_fp_learnings(
                 conn, project_id=run_row["project_id"], query=question,
                 changed_files=combined_changed or None, as_of_dt=fp_as_of_dt,
-                rev_ancestry=rev_ancestry,
+                rev_ancestry=rev_ancestry, require_ancestor=mem_mode in ("as_of_commit", "with_fp_only"),
             )
         card_part = "; ".join(card_lines)[:900] if card_lines else ""
         fp_part = "; ".join(_sanitize_untrusted(h) for h in fp_hints)[:550] if fp_hints else ""
@@ -1471,10 +1502,8 @@ def _run_richi_step(conn, api, database, run_row, step_spec, ctx, *,
             updated = {k: v for k, v in current.items() if k not in ("created_at", "updated_at", "history")}
             updated["summary"] = (current.get("summary") or "") + "\n\n--- Run %s ---\n%s" % (run_row["id"], body)
             seen_refs = {s.get("reference") for s in (updated.get("sources") or []) if isinstance(s, dict)}
-            merged_sources = list(updated.get("sources") or []) + [s for s in base_sources if s["reference"] not in seen_refs]
-            updated["sources"] = merged_sources[-100:]
-            merged_tags = list(dict.fromkeys(list(updated.get("tags") or []) + ["scenario:" + run_row["scenario_id"]] + extra_tags))
-            updated["tags"] = merged_tags[:20]
+            updated["sources"] = list(updated.get("sources") or []) + [s for s in base_sources if s["reference"] not in seen_refs]
+            updated["tags"] = list(dict.fromkeys(list(updated.get("tags") or []) + ["scenario:" + run_row["scenario_id"]] + extra_tags))
             if ks == "confirmed" and current.get("knowledge_state") in ("hypothesis", "confirmed"):
                 updated["knowledge_state"] = "confirmed"
                 if verified_at is not None and (current["knowledge_state"] == "hypothesis" or not current.get("verified_at")):
@@ -1490,7 +1519,7 @@ def _run_richi_step(conn, api, database, run_row, step_spec, ctx, *,
                 "project_ids": [run_row["project_id"]] if run_row["project_id"] else [],
                 "knowledge_state": ks,
                 "sources": base_sources,
-                "tags": list(dict.fromkeys(["scenario-record", "scenario:" + run_row["scenario_id"]] + extra_tags))[:20],
+                "tags": list(dict.fromkeys(["scenario-record", "scenario:" + run_row["scenario_id"]] + extra_tags)),
                 "expected_updated_at": None,
             }
             if verified_at is not None:
@@ -1684,7 +1713,7 @@ def scenario_stats(conn, api, *, scenario_id=None, project_id=None, version=None
         limit_sql = " LIMIT ?"
         run_params.append(int(last_n))
     run_rows = conn.execute(
-        "SELECT r.id, r.scenario_id, r.scenario_version, r.project_id, r.status, r.created_at, r.updated_at "
+        "SELECT r.id, r.scenario_id, r.scenario_version, r.project_id, r.status, r.created_at, r.meta_json "
         "FROM scenario_runs r"
         + where + " ORDER BY r.created_at DESC, r.id DESC" + limit_sql,
         run_params,
@@ -1695,6 +1724,8 @@ def scenario_stats(conn, api, *, scenario_id=None, project_id=None, version=None
     selected_id_list = [r["id"] for r in run_rows]
     selected_ids = set(selected_id_list)
     run_scenario = {r["id"]: r["scenario_id"] for r in run_rows}
+    run_meta = {r["id"]: decode_run_meta(r) for r in run_rows}
+    legacy_events = {rid: [] for rid, meta in run_meta.items() if "failed_retries" not in meta}
 
     # Chunk IN(...) queries to stay well below SQLITE_MAX_VARIABLE_NUMBER (999) and avoid scanning unselected history.
     step_rows = []
@@ -1712,11 +1743,19 @@ def scenario_stats(conn, api, *, scenario_id=None, project_id=None, version=None
             f"FROM scenario_events WHERE run_id IN ({ph}) AND action = 'step_failed'",
             chunk,
         ).fetchall())
+        old_ids = [rid for rid in chunk if rid in legacy_events]
+        if old_ids:
+            marks = ",".join("?" for _ in old_ids)
+            for rid, action, key in conn.execute(
+                f"SELECT run_id, action, step_key FROM scenario_events WHERE run_id IN ({marks}) "
+                "AND action IN ('run_started', 'step_failed', 'retried') ORDER BY run_id, id", old_ids,
+            ):
+                legacy_events[rid].append((action, key))
 
     by_status = {}
     scn_buckets = {}
     run_rejections = {rid: 0 for rid in selected_ids}
-    run_retries = {rid: 0 for rid in selected_ids}
+    steps_by_run = {rid: [] for rid in selected_ids}
     run_agent_sec = {rid: 0.0 for rid in selected_ids}
     run_human_sec = {rid: 0.0 for rid in selected_ids}
     run_has_agent = set()
@@ -1727,8 +1766,7 @@ def scenario_stats(conn, api, *, scenario_id=None, project_id=None, version=None
     for sr in step_rows:
         rid = sr["run_id"]
         run_rejections[rid] = run_rejections.get(rid, 0) + int(sr["rejections"] or 0)
-        if int(sr["attempts"] or 0) > 1:
-            run_retries[rid] = run_retries.get(rid, 0) + (int(sr["attempts"]) - 1)
+        steps_by_run[rid].append(sr)
         sid = sr["step_id"]
         sc_id = run_scenario[rid]
         sb = step_buckets.setdefault((sc_id, sid), {
@@ -1797,9 +1835,16 @@ def scenario_stats(conn, api, *, scenario_id=None, project_id=None, version=None
             sc["done"] += 1
             done_total += 1
             terminal += 1
-            if run_rejections.get(r["id"], 0) == 0 and run_retries.get(r["id"], 0) == 0:
+            meta = run_meta[r["id"]]
+            steps = steps_by_run[r["id"]]
+            retries = failed_retry_counts(conn, r["id"], meta, steps, events=legacy_events.get(r["id"]))
+            if not run_rejections[r["id"]] and not retries:
                 first_pass_done += 1
-            dur = _duration_sec(r["created_at"], r["updated_at"])
+            completed_at = meta.get("completed_at")
+            if completed_at is None:
+                # Legacy completed runs retain the scheduler's UTC timestamps on terminal steps.
+                completed_at = max((s["finished_at"] for s in steps if s["finished_at"]), default=None)
+            dur = _duration_sec(r["created_at"], completed_at)
             if dur is not None:
                 sc["_durs"].append(dur)
             if r["id"] in run_has_agent:
