@@ -1273,7 +1273,7 @@
     state.suggestIndex = -1;
   }
 
-  function triggerSuggest(value, openOptions = true) {
+  function triggerSuggest(value, openOptions = true, refreshCurrent = null) {
     if (state.query !== value) {
       state.query = value;
       const entry = { ...history.state };
@@ -1288,29 +1288,32 @@
     if (!cleanPrefix || !state.overview || !['ready', 'legacy_schema_6'].includes(state.overview.store_status)) {
       return;
     }
-    suggestTimer = setTimeout(async () => {
+    const readSuggestions = async () => {
       const ctrl = new AbortController();
       suggestController = ctrl;
+      const current = () => ctrl === suggestController && (!refreshCurrent || refreshCurrent());
       try {
         const data = await apiGet(
           '/api/artifacts/suggest',
           { ...currentFilterParams(), prefix: cleanPrefix, all_versions: 1, limit: 8 },
           ctrl.signal
         );
-        if (ctrl !== suggestController) return;
+        if (!current()) return;
         const rawSuggestions = Array.isArray(data.suggestions) ? data.suggestions : [];
         state.suggestions = tagOnly ? rawSuggestions.filter((s) => s.kind === 'tag') : rawSuggestions;
         state.suggestOpen = openOptions && state.suggestions.length > 0;
         state.suggestIndex = -1;
         render();
       } catch (err) {
-        if (ctrl === suggestController && err.name !== 'AbortError') {
+        if (current() && err.name !== 'AbortError') {
           state.suggestions = [];
           state.suggestOpen = false;
           render();
         }
       }
-    }, 90);
+    };
+    if (refreshCurrent) return readSuggestions();
+    suggestTimer = setTimeout(readSuggestions, 90);
   }
 
   function taskMatchesProject(taskObj, proj) {
@@ -5816,9 +5819,15 @@
     const seq = activationSeq, hash = location.hash;
     const wasEmpty = state.cardsLoaded && !state.cards.length;
     const current = () => seq === activationSeq && hash === location.hash && !mountRoot.hidden;
+    const route = parseStorageHash(hash);
+    let suggestions;
+    if (state.mainTab === 'catalog' && state.query) {
+      // Reopening an explicit selection already restores the search from its history entry.
+      if (failedOpen?.hash === hash || (route?.uri && state.selectedVersionUri)) clearSuggestions();
+      else suggestions = triggerSuggest(state.query, state.suggestOpen, current);
+    }
     await loadOverview(state.mainTab === 'admin');
     if (!current()) return;
-    const route = parseStorageHash(hash);
     if (state.mainTab === 'catalog' && !route?.uri && !route?.id && !state.cardsLoaded && !failedOpen && state.overview) {
       // The initial overview or list failed before an automatic selection was available.
       return activateFromHash(hash);
@@ -5841,6 +5850,7 @@
       await runDiffComparison(false, choice);
       if (choice) await restoreDiffPreview(choice, seq);
     }
+    await suggestions;
   }
 
   function hasUnsavedDraft() {

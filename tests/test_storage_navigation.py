@@ -225,6 +225,75 @@ class StorageNavigationTests(unittest.TestCase):
           assert.equal(findNode(mount, n => n.attrs.role === 'option'), null);
         """)
 
+    def test_refresh_rechecks_visible_and_dismissed_suggestions_after_role_revocation(self):
+        self.run_storage_panel_script(r"""
+          const base = fetch, calls = [];
+          const scope = {project:'search',task:'task:regression',role:'used',type:'report'};
+          const path='archive/evidence.csv', newPath='archive/evidence-new.csv';
+          const hit = (path,version)=>{
+            const uri='richi://artifact/store1/archived/versions/uid'+version;
+            return {kind:'file',artifact_id:'archived',title:'Archive',version,path,matched_version_uri:uri,file_uri:uri+'/'+path};
+          };
+          const oldHit=hit(path,1), retained=hit(newPath,2);
+          let hits=[], pending;
+          globalThis.fetch=async (url,init)=>{
+            const {pathname,searchParams:q}=new URL(url,'http://localhost');
+            if(pathname==='/api/storage/tree' && q.get('project')==='search'){
+              const tree=await (await base(url,init)).json();
+              return {ok:true,json:async()=>({...tree,truncated:true})}; // The archived card is outside the tree page.
+            }
+            if(pathname==='/api/artifacts/suggest'){
+              calls.push(Object.fromEntries(q));
+              const results=hits;
+              if(pending){ const pause=pending; pending=null; await pause; } // Ignore abort to exercise late responses.
+              return {ok:true,json:async()=>({suggestions:results})};
+            }
+            return base(url,init);
+          };
+          const route='#storage?'+new URLSearchParams(scope);
+          const wait=()=>new Promise(resolve=>setTimeout(resolve,130));
+          const search=()=>document.getElementById('st-search-input');
+          const input=value=>search().dispatchAsync('input',{target:{value}});
+          const row=name=>findNode(mount,n=>n.tag==='button' && n.className.startsWith('st-suggest-item') && n.textContent.includes(name));
+          location.hash=route;
+          await RichiStorage.activate(route);
+          for(const open of [true,false]){
+            hits=[oldHit,retained];
+            await input('archive/evidence'); await wait();
+            if(!open) await search().dispatchAsync('keydown',{key:'Escape',preventDefault(){}});
+            assert.ok(row(path));
+            const count=calls.length;
+            hits=[retained];
+            await RichiStorage.refresh(); await wait();
+            assert.equal(calls.length,count+1,'Refresh must recheck the scoped prefix');
+            assert.deepEqual(calls.at(-1),{...scope,prefix:'archive/evidence',all_versions:'1',limit:'8'});
+            assert.equal(row(path),null);
+            assert.ok(row(newPath));
+            assert.equal(search().attrs['aria-expanded'],String(open));
+            hits=[];
+            await RichiStorage.refresh(); await wait();
+            assert.equal(row(newPath),null);
+            assert.equal(search().attrs['aria-expanded'],'false');
+          }
+          for(const action of ['edit','navigate']){
+            const count=calls.length;
+            hits=[oldHit];
+            let release;
+            pending=new Promise(resolve=>{release=resolve});
+            const refreshing=RichiStorage.refresh(); await wait();
+            assert.equal(calls.length,count+1);
+            if(action==='edit'){
+              hits=[retained]; await input(newPath); await wait();
+            } else {
+              location.hash='#storage?project=other'; await RichiStorage.activate(location.hash);
+            }
+            release(); await refreshing; await wait();
+            assert.equal(row(path),null);
+            assert.equal(search().value,action==='edit'?newPath:'');
+            assert.equal(Boolean(row(newPath)),action==='edit');
+          }
+        """)
+
     def test_scoped_refresh_tracks_the_current_task_use_after_revocation(self):
         self.run_storage_panel_script(r"""
           const base = fetch, reads = [];
