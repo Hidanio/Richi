@@ -2,7 +2,8 @@
 """Loopback viewer for project memory. Python standard library only.
 
 A page opened by `richi map` (map_access) can update the project tracker,
-build derived indexes and change standing rules, agent settings and the workspace writing skill.
+build derived indexes, and change standing rules, scenario definitions,
+scenario finding triage feedback, agent settings and the workspace writing skill.
 Any same-origin map page can mark workspace notifications as read with a separate token.
 
 Like the knowledge itself, the rules, the agents with their skill folders (as
@@ -43,10 +44,24 @@ from richi_launcher.runtime import (LAUNCHER_ROOT, bootstrap_command, current_ru
 from .sanitizer import ScanProgress
 from .map_preflight import check_database, preflight
 from .memory import Parser, MemoryError, SUPPORTED_VERSIONS
-from . import agent_commands, map_access, rules, skill_catalog
+from . import (
+    agent_commands, map_access, memory, rules, scenario_commands,
+    scenario_compose, scenario_format, scenario_http, scenario_review, scenarios, skill_catalog,
+)
 
 
 BASE = Path(__file__).resolve().parent
+MAP_ASSETS = {
+    "map.css": "text/css; charset=utf-8",
+    "core.js": "application/javascript; charset=utf-8",
+    "rules.js": "application/javascript; charset=utf-8",
+    "scenarios.js": "application/javascript; charset=utf-8",
+    "scenario_blocks.js": "application/javascript; charset=utf-8",
+    "scenario_tasks.js": "application/javascript; charset=utf-8",
+    "scenario_run_window.css": "text/css; charset=utf-8",
+    "scenario_run_window.js": "application/javascript; charset=utf-8",
+    "boot.js": "application/javascript; charset=utf-8",
+}
 API_VERSION = 4
 # The richi_launcher.maps protocol this runtime speaks (maps.API_VERSION).
 MAPS_API = 3
@@ -97,8 +112,8 @@ def handoff_supported():
 # default action of that signal would terminate it.
 CAPABILITIES = (["git_source_viewer", "legacy_git_source_viewer", "standalone_runtime",
                  "runtime_selection", "runtime_reload", "workspace_selection", "tool_catalog", "rules_editor",
-                 "agents_editor", "search_index_status", "search_index_build", "project_tracker", "tracker_board",
-                 "project_page", "punisher_report", "sanitizer", "writing_skill", "notifications"]
+                 "agents_editor", "scenarios_editor", "search_index_status", "search_index_build",
+                 "project_tracker", "tracker_board", "project_page", "punisher_report", "sanitizer", "writing_skill", "notifications"]
                 + ([maps.HANDOFF_CAPABILITY] if handoff_supported() else []))
 
 
@@ -164,20 +179,26 @@ PUNISHER_MAX_INTERVAL = 365 * 24 * 3600
 PUNISHER_RETRY_INTERVAL = 300
 GRAPH_WORKER_OUTPUT_LIMIT = 32 * 1024 * 1024
 RULES_BODY_LIMIT = 64 * 1024
+SCENARIOS_BODY_LIMIT = scenarios.MAX_CHANGE + 16 * 1024
 RULES_WORKER_TIMEOUT = 20
 RULES_WORKER_OUTPUT_LIMIT = 1024 * 1024
+SCENARIOS_LIST_OUTPUT_LIMIT = 8 * 1024 * 1024
 # Reading the whole workspace can legitimately be much larger than applying one change.
 RULES_LIST_OUTPUT_LIMIT = GRAPH_WORKER_OUTPUT_LIMIT
 # Error codes of a refused change and the HTTP status the map answers with; any other code is 400.
-CHANGE_ERROR_STATUS = {"not_found": 404, "conflict": 409, "exists": 409, "settings": 409, "busy": 503}
+CHANGE_ERROR_STATUS = {
+    "not_found": 404, "conflict": 409, "exists": 409, "settings": 409, "busy": 503,
+    "invalid_state": 409, "migration_required": 409, "schema_upgrade_required": 409, "forbidden": 403,
+}
 # How long a request waits for its turn: reading for another reading, a change for another change.
 TURN_TIMEOUT = RULES_WORKER_TIMEOUT + 5
 RULES_SOURCE = "richi map"
-CHANGES_ONLY = "The map changes only notification read state, tracker items, standing rules, agent settings, the writing skill, sanitizer settings and search indexes"
+CHANGES_ONLY = "The map changes only notification read state, tracker items, standing rules, scenarios, finding triage feedback, agent settings, the writing skill, sanitizer settings and search indexes"
 # What a page that may not edit is told about agent settings that cannot be used: the full text names the file.
 SETTINGS_PROBLEM = "The agent settings cannot be used now"
 # No change the page sends nests deeper; a deeper body is refused before anything else reads it.
 BODY_DEPTH = 16
+SCENARIOS_BODY_DEPTH = scenario_format.MAX_DEPTH + 4
 # parse_change's answer for a body it refused, apart from any JSON value (null included).
 INVALID = object()
 
@@ -709,6 +730,25 @@ def _run_rules_request(database, operation, runtime, config_file=None, workspace
     return 200, payload
 
 
+def scenarios_change(body):
+    """The change object `scenario apply` receives from the map UI (sanitized provenance on add/update, UTF-8 JSON)."""
+    return scenario_http.map_scenarios_change(body, rules_source=RULES_SOURCE)
+
+
+def _run_scenarios_request(database, mode, runtime, config_file=None, workspace=None, config_required=False,
+                           *, run_id=None, project_id=None, stdin=None):
+    """Run a scenario list/run-detail/review/feedback/apply worker for the map."""
+    environment = worker_environment(config_file, workspace, config_required)
+    if stdin is not None:
+        environment["RICHI_RULES_ACTOR"] = RULES_SOURCE
+    return scenario_http.run_map_scenarios_request(
+        database, mode, runtime, config_file, workspace, config_required,
+        run_id=run_id, project_id=project_id, stdin=stdin, environment=environment,
+        config_args=config_arguments(config_file, config_required), read_worker_output=_read_worker_output,
+        limit_exc_type=WorkerOutputLimit, change_error_status=CHANGE_ERROR_STATUS,
+        list_limit=SCENARIOS_LIST_OUTPUT_LIMIT, worker_limit=RULES_WORKER_OUTPUT_LIMIT, timeout=RULES_WORKER_TIMEOUT)
+
+
 def compatible_health(health, database, runtime=None, config_file=None):
     return (isinstance(health, dict) and health.get("application") == "project-memory-map"
             and health.get("database") == str(database) and health.get("api_version") == API_VERSION
@@ -754,6 +794,7 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
     # Readings take turns among themselves and changes among themselves. Any client of the port
     # may read, so a change, which only the user's page makes, never waits behind readings.
     rules_read_lock, rules_lock = threading.Lock(), threading.Lock()
+    scenarios_read_lock, scenarios_lock = threading.Lock(), threading.Lock()
     agents_read_lock, agents_lock = threading.Lock(), threading.Lock()
 
     class Handler(BaseHTTPRequestHandler):
@@ -805,11 +846,12 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
                                      "code": "not_editing"})
             return editing is True
 
-        def send_data(self, status, data, content_type="application/json; charset=utf-8"):
+        def send_data(self, status, data, content_type="application/json; charset=utf-8", *, allow_inline_script=False):
             if not isinstance(data, bytes):
                 # backslashreplace: half of a surrogate pair, which a request may carry and a message
                 # may quote, is not UTF-8; as \udXXX it is still the same JSON string.
                 data = json.dumps(data, ensure_ascii=False).encode("utf-8", "backslashreplace")
+            script_src = "script-src 'self' 'unsafe-inline'" if allow_inline_script else "script-src 'self'"
             self.answered = True
             self.send_response(status)
             self.send_header("Content-Type", content_type)
@@ -818,7 +860,7 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
             self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header("X-Frame-Options", "DENY")
             self.send_header("Referrer-Policy", "no-referrer")
-            self.send_header("Content-Security-Policy", "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'")
+            self.send_header("Content-Security-Policy", f"default-src 'self'; {script_src}; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'")
             self.end_headers()
             if self.command != "HEAD":
                 self.wfile.write(data)
@@ -1071,7 +1113,16 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
                     page = (BASE / "tracker.html").read_bytes()
                 except OSError:
                     return self.send_data(503, {"error": "Tracker page is unavailable"})
-                return self.send_data(200, page, "text/html; charset=utf-8")
+                return self.send_data(200, page, "text/html; charset=utf-8", allow_inline_script=True)
+            if url.path.startswith("/assets/") and not url.query:
+                asset = url.path[len("/assets/"):]
+                ctype = MAP_ASSETS.get(asset)
+                if ctype is None:
+                    return self.send_data(404, {"error": "Unknown map asset"})
+                try:
+                    return self.send_data(200, (BASE / "map_assets" / asset).read_bytes(), ctype)
+                except OSError:
+                    return self.send_data(503, {"error": "map asset is unavailable"})
             if url.path == "/api/project":
                 return self.tracker_request(query=url.query, project_page=True)
             if url.path == "/api/tracker":
@@ -1173,6 +1224,19 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
                     if not editing and isinstance(payload.get("agent_settings_problem"), dict):
                         payload["agent_settings_problem"]["error"] = SETTINGS_PROBLEM
                 return self.send_data(status, payload)
+            if url.path == "/api/scenarios" and not url.query:
+                return self.scenario_read("list", with_editing=True)
+            if url.path in {"/api/scenarios/run", "/api/scenario-run"}:
+                err, run_id = scenario_http.parse_scenario_run_query(url.query)
+                return self.send_data(*err) if err else self.scenario_read("run", run_id=run_id)
+            if url.path in {"/api/scenarios/review", "/api/scenario-review"}:
+                editing = self.edit_key()
+                if editing is None:
+                    return None
+                err, project_filter = scenario_http.parse_scenario_review_query(url.query)
+                if err:
+                    return self.send_data(*err)
+                return self.scenario_read("review", editing=editing, project_id=project_filter)
             if url.path in {"/api/agents", "/api/skills", "/api/tracker/agents"} and not url.query:
                 editing = self.edit_key() if url.path == "/api/agents" else False
                 if editing is None:
@@ -1232,7 +1296,7 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
         def do_HEAD(self):
             return self.answer(self.get)
 
-        def read_change(self):
+        def read_change(self, max_bytes=RULES_BODY_LIMIT):
             """The body of a same-origin change request as bytes, or None after answering it."""
             port = self.server.server_address[1]
             if (not self.allowed_origin()
@@ -1247,12 +1311,12 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
                 length = int(self.headers.get("Content-Length", ""))
             except ValueError:
                 length = -1
-            if not 0 <= length <= RULES_BODY_LIMIT:
-                self.send_data(413, {"error": "The request body must have a length of at most %d bytes" % RULES_BODY_LIMIT})
+            if not 0 <= length <= max_bytes:
+                self.send_data(413, {"error": "The request body must have a length of at most %d bytes" % max_bytes})
                 return None
             return self.rfile.read(length)
 
-        def parse_change(self, raw):
+        def parse_change(self, raw, max_depth=BODY_DEPTH):
             """The JSON value of a request body, or INVALID after answering 400; reached only by an entitled request."""
             try:
                 value = json.loads(raw.decode("utf-8"))
@@ -1260,7 +1324,7 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
                 # RecursionError: brackets nested deeper than the parser goes.
                 value = INVALID
             # Some Pythons parse brackets far deeper than they can write back; no change nests that deep.
-            if value is INVALID or not _shallow(value, BODY_DEPTH):
+            if value is INVALID or not _shallow(value, max_depth):
                 self.send_data(400, {"error": "Invalid JSON", "code": "invalid_request"})
                 return INVALID
             return value
@@ -1270,10 +1334,31 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
 
         def post(self):
             path = urlsplit(self.path)
-            if path.path not in {"/api/session", "/api/notifications/read", "/api/rules", "/api/agents", "/api/search-indexes/build", "/api/tracker", "/api/writing-skill",
-                                 "/api/sanitizer/configure", "/api/sanitizer/check", "/api/sanitizer/prepare-delete", "/api/sanitizer/delete", "/api/sanitizer/trash"} or path.query:
+            if path.path not in {"/api/session", "/api/notifications/read", "/api/rules", "/api/agents",
+                                 "/api/scenarios", "/api/scenarios/inline", "/api/scenarios/feedback", "/api/scenario-feedback",
+                                 "/api/search-indexes/build", "/api/tracker", "/api/writing-skill",
+                                 "/api/sanitizer/configure", "/api/sanitizer/check",
+                                 "/api/sanitizer/prepare-delete", "/api/sanitizer/delete", "/api/sanitizer/trash"} or path.query:
                 return self.send_data(405, {"error": CHANGES_ONLY})
-            raw = self.read_change()
+            scenario_request = path.path == "/api/scenarios"
+            feedback_request = path.path in {"/api/scenarios/feedback", "/api/scenario-feedback"}
+            body_limit = (
+                SCENARIOS_BODY_LIMIT if scenario_request
+                else (scenario_review.MAX_FEEDBACK_BYTES + 16 * 1024 if feedback_request else RULES_BODY_LIMIT)
+            )
+            if path.path == "/api/scenarios/inline":
+                raw = self.read_change(max_bytes=2 * SCENARIOS_BODY_LIMIT)
+                if raw is None:
+                    return None
+                body = self.parse_change(raw, max_depth=SCENARIOS_BODY_DEPTH)
+                if body is INVALID:
+                    return None
+                try:
+                    draft = scenario_compose.inline_preview(body)
+                except (ValueError, LookupError) as exc:
+                    return self.send_data(400, {"error": str(exc), "code": "invalid_definition"})
+                return self.send_data(200, {"draft": draft})
+            raw = self.read_change(max_bytes=body_limit)
             if raw is None:
                 return None
             if path.path == "/api/notifications/read":
@@ -1295,7 +1380,7 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
                 return self.send_data(200, {"secret": value})
             if not self.require_edit_key():
                 return None
-            body = self.parse_change(raw)
+            body = self.parse_change(raw, max_depth=SCENARIOS_BODY_DEPTH if scenario_request else BODY_DEPTH)
             if body is INVALID:
                 return None
             if path.path in {"/api/sanitizer/configure", "/api/sanitizer/check", "/api/sanitizer/prepare-delete", "/api/sanitizer/delete", "/api/sanitizer/trash"}:
@@ -1308,14 +1393,21 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
             if path.path == "/api/search-indexes/build":
                 return self.build_index(body)
             agent_request = path.path == "/api/agents"
-            if not agent_request:
+            scenario_mode = None
+            if scenario_request or feedback_request:
+                scenario_mode, change, err = scenario_http.prepare_scenario_post(
+                    body, feedback_request=feedback_request, rules_source=RULES_SOURCE,
+                    feedback_limit=scenario_review.MAX_FEEDBACK_BYTES)
+                if err:
+                    return self.send_data(*err)
+            elif not agent_request:
                 change = rules_change(body)
                 if len(change) > rules.MAX_CHANGE:
                     # Escaping non-ASCII text can exceed what the rules command reads.
                     return self.send_data(413, {"error": "The rule change is too large", "code": "limit"})
-            lock = agents_lock if agent_request else rules_lock
+            lock = agents_lock if agent_request else (scenarios_lock if scenario_mode else rules_lock)
             if not lock.acquire(timeout=TURN_TIMEOUT):
-                subject = "change of the agents" if agent_request else "rule change"
+                subject = "change of the agents" if agent_request else ("scenario change" if scenario_mode else "rule change")
                 return self.send_data(503, {"error": "Another " + subject + " is in progress; try again", "code": "busy"})
             try:
                 # The page may have lost its editing session while waiting behind another save.
@@ -1323,6 +1415,9 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
                     return None
                 if agent_request:
                     status, payload = agent_change(body)
+                elif scenario_mode:
+                    status, payload = _run_scenarios_request(database, scenario_mode, runtime,
+                                                             config_file, workspace, config_required, stdin=change)
                 else:
                     status, payload = _run_rules_request(database, ["rules", "apply", "--json", "-"], runtime,
                                                          config_file, workspace, config_required, stdin=change)
@@ -1330,12 +1425,28 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
                 lock.release()
             return self.send_data(status, payload)
 
+        def scenario_read(self, mode, *, with_editing=False, editing=None, **kw):
+            if with_editing:
+                editing = self.edit_key()
+                if editing is None:
+                    return None
+            if not scenarios_read_lock.acquire(timeout=TURN_TIMEOUT):
+                return self.send_data(503, {"error": "Scenarios are being read; try again", "code": "busy"})
+            try:
+                status, payload = _run_scenarios_request(database, mode, runtime, config_file, workspace,
+                                                         config_required, **kw)
+            finally:
+                scenarios_read_lock.release()
+            if status == 200 and editing is not None:
+                payload["editing"] = editing
+            return self.send_data(status, payload)
+
         def writing_preference(self, body=None):
             from . import memory
 
             writing = self.command == "POST"
-            editing = self.edit_key()
-            if editing is None:
+            editing = self.require_edit_key() if writing else self.edit_key()
+            if editing is None or (writing and not editing):
                 return
             try:
                 with closing(memory.connect_workspace(database, readonly=not writing)) as conn, memory.transaction(conn, write=writing):
@@ -1352,135 +1463,12 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
             return self.send_data(200, {"selected": selected, "editing": editing})
 
         def tracker_request(self, *, query=None, body=None, card=False, board=False, project_page=False):
-            from . import graph, memory, project_page as pages, recall, tracker
+            from . import project_page as pages
 
-            reading = query is not None
-            board_stages = ("planned", "in_progress", "done")
-            if reading:
-                try:
-                    allowed = {"ref", "project", "thought"} if card else {"project", "view", "query", "limit", "offset", "task_id", "source_ref"}
-                    if project_page:
-                        allowed = {"project", "view", "query", "limit", "offset", "category", "kind", "hypothesis"}
-                    if board:
-                        allowed = {"project", "query", "limit", *(stage + "_offset" for stage in board_stages)}
-                    fields = parse_qs(query, keep_blank_values=True, strict_parsing=True,
-                                      max_num_fields=len(allowed)) if query else {}
-                    if (card and "ref" not in fields) or (project_page and "project" not in fields) or fields.keys() - allowed or any(
-                            len(values) != 1 for values in fields.values()):
-                        raise ValueError
-                    params = {key: values[0] for key, values in fields.items()}
-                    for key in params:
-                        if key in {"limit", "offset"} or key.endswith("_offset"):
-                            params[key] = int(params[key])
-                except ValueError:
-                    return self.send_data(400, {"error": "Invalid tracker list parameters", "code": "invalid_request"})
-                editing = self.edit_key()
-                if editing is None:
-                    return
-            else:
-                if not isinstance(body, dict) or not isinstance(body.get("action"), str):
-                    return self.send_data(400, {"error": "Expected a tracker command", "code": "invalid_request"})
-                params = dict(body)
-                action = params.pop("action")
-                if "actor" in params:
-                    return self.send_data(400, {"error": "The map supplies the current actor", "code": "invalid_request"})
-                if action in {"claim", "release", "finish", "requeue"}:
-                    params["actor"] = "human:local"
-            try:
-                experiment = params.pop("experiment", None) if not reading and action == "finish" else None
-                task_files = review_error = None
-                if experiment is not None:
-                    from . import sanitizer_tasks
-                    if settings is None or not isinstance(experiment, str) or not re.fullmatch(r"[a-f0-9]{32}", experiment):
-                        return self.send_data(400, {"error": "Invalid experiment ID", "code": "invalid_request"})
-                    _, task_files, review_error = sanitizer_tasks.finish_review(
-                        settings, experiment, params.get("project"), timeout=8)
-                with closing(memory.connect_workspace(database, readonly=reading)) as conn, memory.transaction(conn, write=not reading):
-                    memory.backend(conn)
-                    if reading:
-                        if (project_page or card) and conn.execute("PRAGMA user_version").fetchone()[0] < 2:
-                            raise tracker.MigrationRequired("Project and node pages require a store with graph support")
-                        if project_page:
-                            payload = pages.read(conn, **params)
-                        elif card:
-                            ref = graph.ref(params["ref"], memory)
-                            scope = params.get("project")
-                            if scope is not None:
-                                memory.require_project(conn, memory.identifier(scope, "project"))
-                            if graph.node_state(conn, ref) is None:
-                                raise memory.NotFoundError("Unknown graph node: " + ref)
-                            record = graph.node(conn, ref, memory, counts_only=True)
-                            if scope is not None and record["node_type"] == "entity":
-                                record["project_ids"] = recall.entity_projects(conn, ref, record["kind"], ["confirmed"])
-                            if scope is not None and scope not in record["project_ids"]:
-                                raise memory.NotFoundError("No such node in this project: " + ref)
-                            # Read the exact canonical card even when a graph export would hide the node.
-                            payload = {"card": record, "memberships": []}
-                            schema = conn.execute("PRAGMA user_version").fetchone()[0]
-                            if record["node_type"] == "entry" and schema >= 4 and not graph.is_artifact_draft(conn):
-                                membership = conn.execute(
-                                    "SELECT entry_id AS id, project_id, role, state, source_ref, task_id FROM tracker_items "
-                                    "WHERE entry_id = ? AND (? IS NULL OR project_id = ?) ORDER BY project_id",
-                                    (record["native_id"], scope, scope))
-                                payload["memberships"] = [dict(row) for row in membership]
-                                pages.annotate(conn, payload["memberships"], scope)
-                                payload["history"] = tracker.history(conn, record["native_id"], project=scope, limit=20)
-                                if record["kind"] == "task" and schema >= 5:
-                                    payload["board"] = tracker.board_card(conn, record["native_id"])
-                                if record["kind"] == "task":
-                                    payload["stickers"] = tracker.list_items(conn, scope, "all", source_ref=ref, limit=5)
-                                    if params.get("thought"):
-                                        thought = memory.identifier(params["thought"], "thought")
-                                        row = conn.execute("""
-                                            SELECT e.id, e.title, i.project_id AS project, i.task_id
-                                            FROM tracker_items i JOIN entries e ON e.id=i.entry_id
-                                            WHERE i.entry_id=? AND i.role='todo' AND i.source_ref=?
-                                            AND (? IS NULL OR i.project_id=?)""", (thought, ref, scope, scope)).fetchone()
-                                        if row:
-                                            payload["stickers"]["focused"] = dict(row)
-                        elif board:
-                            # Every column is read from the same snapshot, even while other clients move tasks.
-                            columns = {}
-                            for stage in board_stages:
-                                columns[stage] = tracker.list_items(conn, project=params.get("project"), view=stage,
-                                    query=params.get("query"), limit=params.get("limit", 15), offset=params.get(stage + "_offset", 0))
-                            scope = params.get("project")
-                            queued = tracker.list_items(conn, scope, "backlog", query=params.get("query"),
-                                                        limit=2, unselected=True)
-                            for page in (*columns.values(), queued):
-                                pages.annotate(conn, page["items"], scope)
-                            payload = {"columns": columns, "queue": queued}
-                        else:
-                            payload = tracker.list_items(conn, **params)
-                            pages.annotate(conn, payload["items"], params.get("project"))
-                        payload.update(editing=editing, workspace=workspace,
-                                       board_available=conn.execute("PRAGMA user_version").fetchone()[0] >= 5,
-                                       store_id=hashlib.sha256(os.fsencode(database)).hexdigest()[:24],
-                                       projects=[dict(row) for row in conn.execute(
-                                           "SELECT id,name FROM projects ORDER BY name COLLATE NOCASE,id")])
-                    else:
-                        # The original edit key may have expired while waiting to acquire the write lock.
-                        if not self.require_edit_key():
-                            return
-                        payload = tracker.command(conn, action, params, experiment=experiment,
-                                                  task_files=task_files, review_error=review_error)
-            except MemoryError as exc:
-                code = exc.code or "invalid_request"
-                status = {"not_found": 404, "conflict": 409, "migration_required": 409}.get(code, 400)
-                problem = {"error": str(exc), "code": code}
-                if code == "conflict":
-                    details = getattr(exc, "details", {}) or {}
-                    for key in ("task_id", "board_stage", "owner", "revision"):
-                        if key in details:
-                            problem[key] = details[key]
-                if code == "migration_required":
-                    problem["migration_command"] = shlex.join(["richi", *store, "migrate"])
-                return self.send_data(status, problem)
-            except (sqlite3.Error, OSError) as exc:
-                busy = memory._store_busy(exc)
-                return self.send_data(503, {"error": "The store is busy" if busy else "The store is unavailable",
-                                             "code": "busy" if busy else "unavailable"})
-            return self.send_data(200, payload)
+            answer = pages.handle_tracker_http(
+                database, store, workspace, settings, query=query, body=body, card=card, board=board,
+                project_page=project_page, edit_key=self.edit_key, require_edit_key=self.require_edit_key)
+            return self.send_data(*answer) if answer is not None else None
 
         def build_index(self, body):
             try:
@@ -1591,7 +1579,7 @@ def source_fingerprint(package=None):
     package = Path(package) if package is not None else BASE
     digest = hashlib.sha256()
     for path in sorted(package.rglob("*")):
-        if path.suffix in {".py", ".sql"} and path.is_file():
+        if path.suffix in {".py", ".sql", ".json"} and path.is_file():
             digest.update(str(path.relative_to(package)).encode("utf-8"))
             digest.update(b"\0")
             digest.update(path.read_bytes())
@@ -1909,8 +1897,8 @@ def _serve_selected(settings, args, parser):
     print("Project memory map: " + address, flush=True)
     if listener is not None:
         print("Took over the listening socket of the previous map process.", flush=True)
-    print("Open a page with richi map to edit tracker items, rules and agent settings or build search indexes. "
-          "Press Ctrl+C to stop.", flush=True)
+    print("Open a page with richi map to edit tracker items, rules, scenarios, finding triage feedback and agent "
+          "settings or build search indexes. Press Ctrl+C to stop.", flush=True)
     if args.open:
         # In a thread: the page can redeem its edit ticket only once the server below answers.
         threading.Thread(target=map_access.open_browser, args=(address, database), daemon=True).start()
@@ -1990,6 +1978,16 @@ def main(argv=None):
             return _report_worker(argv[0], argv[1])
         if argv and argv[0] == "_rules_list" and len(argv) == 3:
             return _rules_list_worker(argv[1], argv[2] or None)
+        if argv and argv[0] == "_scenarios_list" and len(argv) == 3:
+            return scenario_commands.map_list_worker(argv[1], argv[2] or None, memory)
+        if argv and argv[0] == "_scenario_run" and len(argv) == 3:
+            return scenario_commands.map_run_worker(argv[1], argv[2], memory)
+        if argv and argv[0] == "_scenario_review" and len(argv) == 3:
+            return scenario_commands.map_review_worker(argv[1], argv[2] or None, memory)
+        if argv and argv[0] == "_scenario_feedback" and len(argv) == 2:
+            return scenario_commands.map_feedback_worker(argv[1], memory)
+        if argv and argv[0] == "_scenario_link_task" and len(argv) == 2:
+            return scenario_commands.map_link_task_worker(argv[1], memory)
         return _main(argv) or 0
     except (MemoryError, OSError, ValueError, RuntimeError) as exc:
         print(json.dumps({"error": str(exc)}, ensure_ascii=False), file=sys.stderr)

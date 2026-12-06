@@ -238,10 +238,11 @@ def build_parser(parser_class, *, limit, positive_int, scan_depth, bounded):
     commands.add_parser("backup", help="Write a verified copy of the knowledge database").add_argument(
         "--output", metavar="FILE", help="New file for the copy (default: backups/ next to the database)")
     commands.add_parser("check", help="Verify database integrity, schema and foreign keys")
-    from . import retrieval_tools, storage, query_tools, capabilities, rules, agent_commands, preference_review
+    from . import retrieval_tools, storage, query_tools, capabilities, rules, agent_commands, preference_review, scenario_commands
     capabilities.add_commands(commands, argument_types)
     rule_actions = rules.add_commands(commands, argument_types)
     preference_review.add_commands(rule_actions)
+    scenario_commands.add_commands(commands, argument_types)
     agent_commands.add_commands(commands, argument_types)
     query_tools.add_commands(commands, argument_types)
     retrieval_tools.add_commands(commands, argument_types)

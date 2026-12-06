@@ -138,9 +138,12 @@ class MapNotificationTests(unittest.TestCase):
         self.assertNotEqual(before["read_token"], after["read_token"])
 
     def use_schema_seven_draft(self):
+        from artifact_legacy_fixture import previous_artifact_layout
+
         self.cli("migrate")
         fixture = Path(__file__).parent / "fixtures" / "artifact_task_schema_7_draft.sql"
         with closing(memory.connect(self.db)) as conn, memory.transaction(conn):
+            previous_artifact_layout(conn, 7)
             conn.execute("DROP VIEW artifact_projected_links")
             conn.execute("DROP VIEW artifact_active_tasks")
             conn.execute("DROP TABLE artifact_task_events")
@@ -151,7 +154,7 @@ class MapNotificationTests(unittest.TestCase):
         before = self.snapshot()
         storage = before["storage"]
         self.assertEqual((storage["state"], storage["schema_version"], storage["migration_scope"]),
-                         ("ready", 7, "task_corrections"))
+                         ("migration_required", 7, "task_corrections"))
         self.assertTrue(storage["catalog_available"])
         self.assertTrue(storage["can_publish"])
         warning, = before["active"]
@@ -167,13 +170,66 @@ class MapNotificationTests(unittest.TestCase):
         self.assertTrue(self.snapshot()["storage"]["has_artifacts"])
 
         result = self.cli("migrate")
-        self.assertEqual((result["status"], result["from_version"], result["schema_version"]), ("migrated", 7, 7))
+        self.assertEqual((result["status"], result["from_version"], result["schema_version"]), ("migrated", 7, memory.SCHEMA))
         after = self.snapshot()
         self.assertEqual(after["active"], [])
         self.assertEqual(after["history"][0]["id"], warning["id"])
         self.assertNotIn("migration_scope", after["storage"])
         self.assertTrue(after["storage"]["can_publish"])
         self.assertEqual(self.cli("artifact", "list")["rows"][0]["artifact_id"], "result")
+
+    def test_final_schema_seven_can_publish_before_scenario_migration(self):
+        from artifact_legacy_fixture import previous_artifact_layout
+
+        self.cli("migrate")
+        with closing(memory.connect(self.db)) as conn, memory.transaction(conn):
+            previous_artifact_layout(conn, 7)
+        before = self.snapshot()
+        storage = before["storage"]
+        self.assertEqual((storage["state"], storage["schema_version"]), ("migration_required", 7))
+        self.assertNotIn("migration_scope", storage)
+        self.assertTrue(storage["catalog_available"])
+        self.assertTrue(storage["can_publish"])
+        warning, = before["active"]
+        self.assertEqual(warning["action"], "migration")
+        self.assertIn("сценариями", warning["message"])
+        result = self.cli("migrate")
+        self.assertEqual((result["status"], result["from_version"], result["schema_version"]), ("migrated", 7, memory.SCHEMA))
+        self.assertEqual(self.snapshot()["active"], [])
+
+    def test_schema_eight_probe_and_backup_validate_the_same_columns_with_trust_disabled(self):
+        from richi import artifact_backup, artifact_workspace
+        from richi.errors import ArtifactError
+
+        self.cli("migrate")
+        with closing(memory.connect(self.db)) as conn:
+            store = artifact_workspace.metadata(conn, "artifact_store_uuid")
+            original = graph.require_artifact_views
+
+            def check_trust(connection, api):
+                self.assertEqual(connection.execute("PRAGMA trusted_schema").fetchone()[0], 0)
+                return original(connection, api)
+
+            with patch.object(graph, "require_artifact_views", side_effect=check_trust) as check_views:
+                conn.execute("PRAGMA trusted_schema=ON")
+                artifact_backup.validate_db(conn, store, memory)
+                self.assertEqual(conn.execute("PRAGMA trusted_schema").fetchone()[0], 1)
+                self.assertTrue(self.snapshot()["storage"]["can_publish"])
+                self.assertGreaterEqual(check_views.call_count, 2)
+                conn.execute("ALTER TABLE scenario_runs RENAME COLUMN origin_unowned TO missing_origin")
+                with self.assertRaises(ArtifactError):
+                    artifact_backup.validate_db(conn, store, memory)
+                self.assertEqual(conn.execute("PRAGMA trusted_schema").fetchone()[0], 1)
+        self.assertEqual(self.snapshot()["storage"]["code"], "invalid_schema")
+
+    def test_tracker_refuses_a_direct_write_before_opening_the_store(self):
+        from richi import project_page
+
+        with patch.object(memory, "connect_workspace") as connect:
+            response = project_page.handle_tracker_http(self.db, [], "default", self.settings,
+                                                        body={"action": "add"}, require_edit_key=lambda: False)
+        self.assertIsNone(response)
+        connect.assert_not_called()
 
     def test_incomplete_early_schema_seven_reports_a_storage_error(self):
         self.use_schema_seven_draft()

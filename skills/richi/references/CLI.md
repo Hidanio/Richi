@@ -12,7 +12,7 @@ shared synonyms do not merge cards. The catalog, authoring rules and semantic
 variants are described in [ENCYCLOPEDIA.md](ENCYCLOPEDIA.md).
 
 The Tools catalog holds `tool` entities and follows their explicit usage links
-to project tasks and standalone scenarios. Use `tools list` or `tools get ID`;
+to project tasks and standalone procedures. Use `tools list` or `tools get ID`;
 see [TOOLS.md](TOOLS.md) for configuration, runs and scope.
 
 Standing rules are the user's instructions for every chat bound to the workspace
@@ -20,6 +20,10 @@ Standing rules are the user's instructions for every chat bound to the workspace
 by search, and loaded with `rules show`; see [RULES.md](RULES.md). A rule may
 name a skill per agent; `skill-sources list` shows the agents and where each
 finds skills, see [AGENT_SKILLS.md](AGENT_SKILLS.md).
+
+Scenarios are reusable multi-step procedures stored in workspace metadata with
+run state in schema 8 tables. Agents plan, claim and report steps explicitly;
+see [SCENARIOS.md](SCENARIOS.md) and [SCENARIOS_EVAL.md](SCENARIOS_EVAL.md).
 
 The database is stored separately from source code; `richi config show` reports its actual path. Python 3.9 or newer with the standard `sqlite3` module is required; the runtime uses the standard library and requires no cloud service. The interactive map uses an optional local HTTP server on `127.0.0.1`. Calls are explicit: there is no background reading of conversations, Jira or repositories, or updating of knowledge. A source in a record indicates provenance; the existence of a link alone does not prove a claim.
 
@@ -232,13 +236,16 @@ checks are described in [MAINTENANCE.md](MAINTENANCE.md).
 WAL, a lock wait of up to 10 seconds, foreign keys and explicit transactions are used. Competing processes serialize writes; to protect a card from losing concurrent changes, pass `expected_updated_at` from the latest read. Without that field, the new payload replaces the previous one. There is no automatic conflict merging.
 
 `check` verifies schema version, SQLite integrity and foreign keys. New databases
-use schema 7. Core commands support schemas 1 through 7. Graph commands need
-schema 2 or later, tool entities need schema 3 or later, the project tracker needs schema 4 or later, its board needs schema 5 or later, and artifact reads, exports and full backups need schema 6 or later. The `artifact` subcommands `put`, `link`, `tag`, `unlink`, `reinstate`, `shorten` and `repack`, plus `show --section task-history`, require schema 7. On schema 6, `entity put` can still edit an existing artifact card’s title and tags with `expected_updated_at`. For an older store, migration is
+use schema 8. Core commands support schemas 1 through 8. Graph commands need
+schema 2 or later, tool entities need schema 3 or later, the project tracker needs schema 4 or later, its board needs schema 5 or later, and artifact reads, exports and full backups need schema 6 or later. The `artifact` subcommands `put`, `link`, `tag`, `unlink`, `reinstate`, `shorten` and `repack`, plus `show --section task-history`, require schema 7 or later, and scenario runs require schema 8. On schema 6, `entity put` can still edit an existing artifact card’s title and tags with `expected_updated_at`. For an older store, migration is
 explicit. Run `migrate` to back up the store and enable features that require a newer schema. Repeated `init` preserves data and schema. An unknown nonempty database is rejected. Original tables are `projects`, `entries`, `entry_projects`,
 `relations`, `entry_history`, `entry_events`, `metadata` and, where supported,
 `entries_fts`. Schema 2 adds `entities`, `graph_nodes`, `graph_edges`, new object
 histories and the `graph_links` view. Schema 3 extends the entity-kind constraint
-with `tool`, preserving records, links, history and indexes. The map wire format
+with `tool`, preserving records, links, history and indexes. Schemas 4–7 add the
+project tracker, kanban board, versioned artifact catalog and task-use correction history. Schema 8 adds
+`scenario_runs`, `scenario_steps` and `scenario_events` and backfills pre-migration
+scenario definition logs. The map wire format
 stays at version 2. See [GRAPH.md](GRAPH.md) for migration and compatibility.
 
 ```sh
@@ -313,7 +320,7 @@ tell the user's map from a copy; ask the user to run it from a terminal. Details
 
 The initial view shows projects. Map search finds titles, descriptions, tags and aliases of loaded objects; selecting an object reveals its neighborhood within 1–3 hops. Nodes can be dragged, and the mouse changes zoom and position. A node card shows the full summary, work state, verification date and sources. An edge card shows direction, meaning, provenance and evidence. Hypotheses and superseded knowledge are enabled separately. Record membership in a project comes automatically from `project_ids`; it does not prove an effect on service behavior.
 
-The refresh button rereads the database, including records from other tasks. Graph records and relationships are written through the CLI. A map opened with editing access can save standing rules and agent skill sources from the Rules and Agents tabs, and build or refresh search indexes from Settings. The server serves the map, graph data and stored Git sources through bounded APIs; it accepts reads only from loopback and uses no external libraries, analytics or CDN. External sources open only when a link is clicked; a local document path can be copied.
+The refresh button rereads the database, including records from other tasks. Graph records and relationships are written through the CLI. A map opened with editing access can save standing rules, agent skill sources, scenario definitions and review-finding verdicts from the Rules, Agents and Scenarios tabs, and build or refresh search indexes from Settings. The server serves the map, graph data and stored Git sources through bounded APIs; it accepts reads only from loopback and uses no external libraries, analytics or CDN. External sources open only when a link is clicked; a local document path can be copied.
 
 Git sources have **Code**, **History**, **Diff** and **Check** buttons.
 They also work for legacy `git:<full SHA>:<path>` links; whole-commit

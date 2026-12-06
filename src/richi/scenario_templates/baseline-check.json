@@ -1,0 +1,76 @@
+{
+  "format": "richi-scenario",
+  "format_version": 1,
+  "id": "baseline-check",
+  "title": "Baseline metric comparison",
+  "description": "Measure key metrics (latency, bundle size, warning count or test failures) and compare them automatically against a pinned baseline in Richi.",
+  "when_to_use": "Before optimization, migration or release to verify there is no numerical regression.",
+  "run_title": "Baseline: {{inputs.target}}",
+  "tags": ["benchmark", "baseline", "daily"],
+  "inputs": {
+    "target": {
+      "type": "string",
+      "title": "Measurement target",
+      "eval_role": "input",
+      "description": "Service, endpoint or test suite to measure",
+      "default": "core suite"
+    }
+  },
+  "steps": [
+    {
+      "id": "context",
+      "type": "memory.brief",
+      "title": "Load prior measurement history",
+      "params": {
+        "question": "baseline {{inputs.target}}",
+        "limit": 8,
+        "include_past_runs": true
+      }
+    },
+    {
+      "id": "measure",
+      "type": "instruction",
+      "title": "Measure metrics",
+      "needs": ["context"],
+      "params": {
+        "text": "Run the measurement for '{{inputs.target}}' (context: {{steps.context.summary}}). Return numeric values in data.duration_ms (number) and data.warnings_count (number)."
+      },
+      "outputs": {
+        "data": {
+          "duration_ms": {
+            "type": "number",
+            "required": true
+          },
+          "warnings_count": {
+            "type": "number",
+            "required": true
+          }
+        }
+      }
+    },
+    {
+      "id": "compare_base",
+      "type": "compare",
+      "title": "Compare against baseline",
+      "needs": ["measure"],
+      "params": {
+        "step": "measure",
+        "metrics": ["duration_ms", "warnings_count"]
+      }
+    },
+    {
+      "id": "verdict",
+      "type": "gate",
+      "title": "Accept metric delta?",
+      "needs": ["compare_base"],
+      "params": {
+        "question": "Baseline delta: {{steps.compare_base.summary}}. Accept these results?",
+        "options": ["accept", "investigate_regression"],
+        "allow_comment": true
+      }
+    }
+  ],
+  "layout": {
+    "mode": "list"
+  }
+}

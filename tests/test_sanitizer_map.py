@@ -172,11 +172,12 @@ class SanitizerHTTPTests(unittest.TestCase):
 class SanitizerBrowserTests(unittest.TestCase):
     def test_maintenance_navigation_saved_alert_copy_dismiss_and_individual_thresholds(self):
         html = (serve.BASE / "map.html").read_text(encoding="utf-8")
+        rules_js = (serve.BASE / "map_assets" / "rules.js").read_text(encoding="utf-8")
         for text in ('id="maintenance-label">Обслуживание', 'href="#settings/punisher">Punisher — качество памяти',
                      'href="#settings/sanitizer">Санитайзер — место на диске'):
             self.assertIn(text, html)
-        functions = (html[html.index("  const settingsSection="):html.index("  let writingSelection=")]
-                     + html[html.index("  let sanitizerStore="):html.index("  function auditPreference(key){")])
+        functions = (rules_js[rules_js.index("  const settingsSection="):rules_js.index("  let writingSelection=")]
+                     + rules_js[rules_js.index("  let sanitizerStore="):rules_js.index("  function auditPreference(key){")])
         script = """
 const assert=require('node:assert/strict');
 const history={state:null,replaceState(_,title,url){location.href=url.href;location.search=url.search;}};const elems=new Map(),storage=new Map(),calls=[],CHANGE_TIMEOUT=25000;

@@ -85,7 +85,15 @@ if isinstance(roots, list) and len(roots) == 1 and isinstance(roots[0], str) and
 try:
     result = subprocess.run(args + ["rules", "show", "--agent", "cursor"], capture_output=True, text=True, timeout=8)
     if result.returncode == 0:
-        context += "\\nCurrent rules for this session. Follow the rules array. Show preference_review to the user for confirmation.\\n" + result.stdout.strip()
+        out = result.stdout.strip()
+        context += "\\nCurrent rules for this session. Follow the rules array. Show preference_review to the user for confirmation.\\n" + out
+        try:
+            active_scn = json.loads(out).get("active_scenarios")
+            scn_note = (active_scn.get("note") or "").strip() if isinstance(active_scn, dict) else ""
+            if scn_note:
+                context += "\\n" + scn_note
+        except (ValueError, TypeError, AttributeError):
+            pass
 except (OSError, ValueError, subprocess.TimeoutExpired):
     pass  # The instructions above give the CLI fallback.
 print(json.dumps({"env": {"RICHI_CHAT_ID": chat}, "additional_context": context}))

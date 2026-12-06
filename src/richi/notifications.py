@@ -70,6 +70,7 @@ def _probe(settings, api):
         return _storage(api.SCHEMA, "uninitialized"), None
     workspace.check_pending(settings)
     with closing(api.connect(settings.database, readonly=True, timeout=1)) as conn:
+        conn.execute("PRAGMA trusted_schema=OFF")
         with api.transaction(conn, write=False):
             version = conn.execute("PRAGMA user_version").fetchone()[0]
             workspace.check_registered_database(settings.database, conn)
@@ -90,15 +91,16 @@ def _probe(settings, api):
                     published = conn.execute("""SELECT 1 FROM artifact_versions v
                         JOIN artifact_catalog c ON c.entity_id=v.entity_id
                         JOIN entities e ON e.id=c.entity_id WHERE v.closed=1 LIMIT 1""").fetchone()
-                    if version == api.SCHEMA and not workspace.has_task_generations(conn):
-                        # The earlier schema 7 journal supports publication. Confirm its
-                        # layout before offering the migration for task-link corrections.
+                    if version >= 7:
+                        # Schema 7 already supports publication. Confirm the full layout for the
+                        # stored schema before advertising publication or offering migration.
                         artifact_backup.validate_db(conn, registration["uuid"], api, expected_schema=version,
                                                     layout_error="invalid_schema", check_contents=False)
-                        storage["migration_scope"] = "task_corrections"
+                        if version == 7 and not workspace.has_task_generations(conn):
+                            storage["migration_scope"] = "task_corrections"
                     # These are schema capabilities. Publishing checks file permissions,
                     # disk capacity and the supplied artifact at the time of the write.
-                    storage.update(catalog_available=True, can_publish=version == api.SCHEMA,
+                    storage.update(catalog_available=True, can_publish=version >= 7,
                                    has_artifacts=published is not None,
                                    list_command=workspace_command(settings, "artifact", "list"))
             if record and record["state"] != "active":
@@ -132,13 +134,16 @@ def _schema(state, storage, settings):
     version, required = storage["schema_version"], storage["required_schema"]
     kind = storage["state"]
     if storage.get("migration_scope") == "task_corrections":
+        tail = "Номер схемы останется {}.".format(version) if version == required else "Нужна схема {}.".format(required)
         _observe(state, "schema", "task_corrections:" + str(version), kind="migration_required",
                  title="Обновите базу workspace",
-                 message=("Просмотр и сохранение файлов доступны. Чтобы исправлять связи файлов с задачами, "
-                          "обновите базу workspace. Номер схемы останется {}.".format(version)),
+                 message="Просмотр и сохранение файлов доступны. Чтобы исправлять связи файлов с задачами, "
+                         "обновите базу workspace. " + tail,
                  action="migration", details=dict(storage, command=workspace_command(settings, "migrate")))
     elif kind == "migration_required":
-        message = ("Каталог доступен для просмотра. Для сохранения файлов нужна схема {}."
+        message = ("Каталог и сохранение файлов доступны. Для работы со сценариями нужна схема {}."
+                   if storage["can_publish"]
+                   else "Каталог доступен для просмотра. Для сохранения файлов нужна схема {}."
                    if storage["catalog_available"] else "Чтобы открыть каталог и сохранить первый файл, нужна схема {}.")
         details = dict(storage, command=workspace_command(settings, "migrate"))
         _observe(state, "schema", "migration:" + str(required), kind=kind, title="Обновите базу workspace",

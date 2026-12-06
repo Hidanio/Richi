@@ -1,0 +1,57 @@
+{
+  "format": "richi-scenario",
+  "format_version": 1,
+  "id": "block-context-preflight",
+  "title": "Memory brief & read-only preflight",
+  "description": "Reusable building block that loads relevant Richi project memory and performs a read-only risk preflight before main work.",
+  "when_to_use": "Embed at the start of implementation, refactoring, or release scenarios as a reusable preflight block.",
+  "tags": ["block", "preflight", "memory"],
+  "inputs": {
+    "topic": {
+      "type": "string",
+      "title": "Focus topic",
+      "description": "Feature, module, or task area to load context for",
+      "default": "current task"
+    }
+  },
+  "steps": [
+    {
+      "id": "brief",
+      "type": "memory.brief",
+      "title": "Load scoped memory brief",
+      "needs": [],
+      "params": {
+        "question": "{{inputs.topic}}",
+        "limit": 8,
+        "include_past_runs": true,
+        "include_learnings": true
+      }
+    },
+    {
+      "id": "preflight",
+      "type": "instruction",
+      "title": "Read-only risk preflight",
+      "needs": ["brief"],
+      "params": {
+        "text": "Using memory context ({{steps.brief.summary}}) for '{{inputs.topic}}', inspect relevant files in read-only mode without modifying the worktree and list concrete invariants or risks in data.risks."
+      },
+      "outputs": {
+        "data": {
+          "risks": {
+            "type": "list",
+            "required": true
+          }
+        }
+      },
+      "checks": [
+        {
+          "kind": "no_dirty_git",
+          "mode": "unchanged"
+        }
+      ]
+    }
+  ],
+  "layout": {
+    "mode": "graph"
+  }
+}

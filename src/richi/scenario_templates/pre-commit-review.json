@@ -1,0 +1,78 @@
+{
+  "format": "richi-scenario",
+  "format_version": 1,
+  "id": "pre-commit-review",
+  "title": "Pre-commit diff review",
+  "description": "Read-only check of staged and unstaged changes against project memory, verifying file, line and code evidence for each finding.",
+  "when_to_use": "Before git commit or push when a focused read-only diff review is needed.",
+  "run_title": "Pre-commit: {{inputs.focus}}",
+  "tags": ["review", "pre-commit"],
+  "inputs": {
+    "target": {
+      "type": "string",
+      "title": "Git diff to review",
+      "eval_role": "range",
+      "default": "the local git diff (staged and unstaged)"
+    },
+    "focus": {
+      "type": "string",
+      "title": "Review focus",
+      "description": "Short description of the task or change area, such as auth or billing",
+      "default": "current diff"
+    }
+  },
+  "steps": [
+    {
+      "id": "context",
+      "type": "memory.brief",
+      "title": "Load project memory and prior patterns",
+      "params": {
+        "question": "{{inputs.focus}}",
+        "limit": 8,
+        "include_past_runs": true,
+        "include_learnings": true
+      }
+    },
+    {
+      "id": "diff_check",
+      "type": "instruction",
+      "title": "Inspect Git diff (read-only)",
+      "needs": ["context"],
+      "params": {
+        "text": "Inspect {{inputs.target}} in read-only mode without modifying repository files. Memory context: {{steps.context.summary}}. Report only real bugs, regressions, leaks, security defects and missing checks. Return data.findings (may be empty [] if clean), where each item has file (relative POSIX path), line (>= 1), severity (P0|P1|P2|nit), title (3-300 chars) and evidence (>= 10 chars citing code or concrete facts)."
+      },
+      "outputs": {
+        "data": {
+          "findings": {
+            "type": "list",
+            "required": true
+          }
+        }
+      },
+      "checks": [
+        {
+          "kind": "no_dirty_git",
+          "mode": "unchanged"
+        },
+        {
+          "kind": "findings_grounded",
+          "path": "findings"
+        }
+      ]
+    },
+    {
+      "id": "decision",
+      "type": "gate",
+      "title": "Pre-commit decision",
+      "needs": ["diff_check"],
+      "params": {
+        "question": "Review findings ({{steps.diff_check.summary}}). How should we proceed?",
+        "options": ["commit_as_is", "fix_blockers", "abort"],
+        "allow_comment": true
+      }
+    }
+  ],
+  "layout": {
+    "mode": "list"
+  }
+}

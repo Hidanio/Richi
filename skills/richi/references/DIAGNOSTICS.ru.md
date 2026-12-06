@@ -149,7 +149,7 @@ richi punisher --stale-days 180 --as-of 2026-10-01 --offset 20
 
 Punisher ничего не объединяет, не удаляет, не изменяет записи, историю,
 связи, состояния, даты проверки, FTS или schema version. Он поддерживает
-схемы от 1 до 7, не читает entry_history, файлы источников, Git или сеть.
+схемы от 1 до 8, не читает entry_history, файлы источников, Git или сеть.
 Данные другого workspace не используются. Решения по кандидатам — в [MEMORY_AUDIT.md](MEMORY_AUDIT.ru.md);
 процедура изменений — в [MAINTENANCE.md](MAINTENANCE.ru.md).
 

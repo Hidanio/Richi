@@ -1,0 +1,54 @@
+{
+  "format": "richi-scenario",
+  "format_version": 1,
+  "id": "block-human-signoff",
+  "title": "Human sign-off & verified memory record",
+  "description": "Reusable building block that asks the human to confirm an outcome in chat and records a verified decision in Richi memory.",
+  "when_to_use": "Embed at the end of any scenario when results should be confirmed by a human and saved to project memory.",
+  "tags": ["block", "governance", "memory"],
+  "inputs": {
+    "subject": {
+      "type": "string",
+      "title": "Decision title",
+      "description": "Concise title for the recorded decision",
+      "required": true
+    },
+    "summary_text": {
+      "type": "text",
+      "title": "Outcome summary",
+      "description": "Summary of upstream step results to verify and store",
+      "required": true
+    }
+  },
+  "steps": [
+    {
+      "id": "approve",
+      "type": "gate",
+      "title": "Human confirmation",
+      "needs": [],
+      "params": {
+        "question": "Confirm outcome for '{{inputs.subject}}':\n{{inputs.summary_text}}",
+        "options": ["confirm", "hold"],
+        "allow_comment": true
+      }
+    },
+    {
+      "id": "record",
+      "type": "memory.record",
+      "title": "Record verified decision",
+      "needs": ["approve"],
+      "if": "steps.approve.answer == 'confirm'",
+      "params": {
+        "kind": "decision",
+        "knowledge_state": "confirmed",
+        "verified_by": "approve",
+        "title": "{{inputs.subject}}",
+        "summary": "{{inputs.summary_text}}\n\nConfirmed via gate: {{steps.approve.summary}}",
+        "link_task": true
+      }
+    }
+  ],
+  "layout": {
+    "mode": "graph"
+  }
+}

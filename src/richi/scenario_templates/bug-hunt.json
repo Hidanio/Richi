@@ -1,0 +1,124 @@
+{
+  "format": "richi-scenario",
+  "format_version": 1,
+  "id": "bug-hunt",
+  "title": "Bug hunt with adversarial verification",
+  "description": "Independent read-only bug sweeps followed by an adversarial check that tests each candidate finding against repository code and tests.",
+  "when_to_use": "Before a major release, after a complex refactor, or when auditing a critical module.",
+  "run_title": "Bug Hunt: {{inputs.target}}",
+  "tags": ["review", "bug-hunt"],
+  "inputs": {
+    "target": {
+      "type": "string",
+      "title": "Target scope, branch or path",
+      "description": "What to inspect, such as main...HEAD or src/payments",
+      "default": "HEAD"
+    },
+    "passes": {
+      "type": "multiselect",
+      "title": "Independent search passes",
+      "description": "Replicated independent passes for consensus filtering",
+      "options": ["pass-1", "pass-2", "pass-3"],
+      "default": ["pass-1", "pass-2"]
+    }
+  },
+  "steps": [
+    {
+      "id": "context",
+      "type": "memory.brief",
+      "title": "Load memory context and known false-positive patterns",
+      "params": {
+        "question": "{{inputs.target}}",
+        "limit": 12,
+        "include_past_runs": true,
+        "include_learnings": true
+      }
+    },
+    {
+      "id": "sweep",
+      "type": "instruction",
+      "title": "Bug sweep ({{matrix.pass_name}})",
+      "needs": ["context"],
+      "matrix": {
+        "pass_name": "{{inputs.passes}}"
+      },
+      "matrix_mode": "replicated",
+      "hints": {
+        "subagent": true
+      },
+      "params": {
+        "text": "Run an independent read-only bug sweep ({{matrix.pass_name}}) on {{inputs.target}} without modifying repository files. Memory context: {{steps.context.summary}}. Look for logic bugs, race conditions, leaks, edge-case errors and security defects. Return data.findings (may be empty []), where each object contains file (relative path), line (>= 1), severity (P0|P1|P2|nit), title (3-300 chars) and evidence (code citation or proof, >= 10 chars)."
+      },
+      "outputs": {
+        "data": {
+          "findings": {
+            "type": "list",
+            "required": true
+          }
+        }
+      },
+      "checks": [
+        {
+          "kind": "no_dirty_git",
+          "mode": "unchanged"
+        },
+        {
+          "kind": "findings_grounded",
+          "path": "findings"
+        }
+      ]
+    },
+    {
+      "id": "disprove",
+      "type": "instruction",
+      "title": "Adversarial verification (attempt to disprove)",
+      "needs": ["sweep"],
+      "hints": {
+        "subagent": true
+      },
+      "params": {
+        "text": "Perform read-only adversarial verification of candidates from {{steps.sweep.data.findings}} (if empty, return [] for both lists). Memory context: {{steps.context.summary}}. For each candidate, attempt to disprove it as a false positive by checking real code, invariants and tests. Split the result into data.findings (confirmed bugs, status='confirmed') and data.disproved (refuted candidates, status='disproved'). Every object in both lists must include file (relative path), line (>= 1), severity (P0|P1|P2|nit), title (3-300 chars) and evidence (>= 10 chars; for disproved items, why it is a false positive)."
+      },
+      "outputs": {
+        "data": {
+          "findings": {
+            "type": "list",
+            "required": true
+          },
+          "disproved": {
+            "type": "list",
+            "required": true
+          }
+        }
+      },
+      "checks": [
+        {
+          "kind": "no_dirty_git",
+          "mode": "unchanged"
+        },
+        {
+          "kind": "findings_grounded",
+          "path": "findings"
+        },
+        {
+          "kind": "findings_grounded",
+          "path": "disproved"
+        }
+      ]
+    },
+    {
+      "id": "triage",
+      "type": "gate",
+      "title": "Decision on confirmed bugs",
+      "needs": ["disprove"],
+      "params": {
+        "question": "Confirmed bugs: {{steps.disprove.summary}}. How should we proceed?",
+        "options": ["fix_blockers", "record_and_defer", "all_false_positive"],
+        "allow_comment": true
+      }
+    }
+  ],
+  "layout": {
+    "mode": "list"
+  }
+}

@@ -168,6 +168,7 @@ class RuntimeSelectionTests(unittest.TestCase):
                     hashlib.sha256(artifact.read_bytes()).hexdigest())
 
         baseline = snapshot()
+        from richi import memory
         self.assertEqual(baseline[0], memory.SCHEMA)
         for enabled in (True, False):
             if enabled:

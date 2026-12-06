@@ -139,7 +139,9 @@ def _promote(conn, todo, params):
 
     if target:
         task = conn.execute("""SELECT e.kind FROM entries e JOIN entry_projects ep ON ep.entry_id = e.id
-                               WHERE e.id = ? AND ep.project_id = ?""", (target, project)).fetchone()
+                               WHERE e.id = ? AND ep.project_id = ?
+                               AND NOT (CASE WHEN json_valid(e.tags) THEN EXISTS (SELECT 1 FROM json_each(e.tags) WHERE value = 'scenario-run') ELSE 0 END)""",
+                            (target, project)).fetchone()
         if not task or task["kind"] != "task":
             raise memory.NotFoundError("No such task in this project: " + target)
         # Register this specific membership. Its existing entry and history stay intact.
@@ -156,7 +158,13 @@ def _promote(conn, todo, params):
 
 
 def command(conn, action, params, *, experiment=None, task_files=None, review_error=None):
-    """Execute the complete command inside the caller's immediate transaction."""
+    result, _ = command_receipt(conn, action, params, experiment=experiment,
+                                task_files=task_files, review_error=review_error)
+    return result
+
+
+def command_receipt(conn, action, params, *, experiment=None, task_files=None, review_error=None, run_id=None):
+    """Apply the command inside the caller's transaction and flag replay of a saved receipt."""
     board = isinstance(action, str) and action in tracker_board.ACTIONS
     _require_schema(conn, board=board)
     if not conn.in_transaction:
@@ -167,6 +175,8 @@ def command(conn, action, params, *, experiment=None, task_files=None, review_er
     # in the small tracker receipt; the potentially large live inventory can change on retry.
     if experiment is not None:
         values["experiment"] = experiment
+    if run_id is not None:
+        values["run_id"] = run_id
     digest = hashlib.sha256(memory.dumps([action, values]).encode("utf-8")).hexdigest()
     saved = conn.execute("SELECT payload_hash, result_json FROM tracker_receipts WHERE request_id = ?",
                          (request_id,)).fetchone()
@@ -178,7 +188,7 @@ def command(conn, action, params, *, experiment=None, task_files=None, review_er
                 # The stored response may belong to an entirely different run.
                 error.details = tracker_board.card(conn, values["task_id"], project)
             raise error
-        return json.loads(saved["result_json"])
+        return json.loads(saved["result_json"]), True
     if review_error is not None:
         raise review_error
 
@@ -225,7 +235,7 @@ def command(conn, action, params, *, experiment=None, task_files=None, review_er
                     VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
                  (request_id, project, result.get("todo_id"), result.get("task_id"),
                   result["recorded_at"], changed, digest, memory.dumps(result)))
-    return result
+    return result, False
 
 
 def _check_page(limit, offset):
@@ -318,6 +328,8 @@ def list_items(conn, project=None, view="todos", query=None, limit=50, offset=0,
         clauses.append("e.kind = 'task'")
     else:
         clauses.append("(ti.role = 'todo' OR e.kind = 'task')")
+    if view not in TODO_VIEWS:
+        clauses.append("NOT (e.kind = 'task' AND (CASE WHEN json_valid(e.tags) THEN EXISTS (SELECT 1 FROM json_each(e.tags) WHERE value = 'scenario-run') ELSE 0 END))")
     if query is not None and query != "":
         needle = _text(query, "query", 500).casefold()
         conn.create_function("tracker_casefold", 1, str.casefold)

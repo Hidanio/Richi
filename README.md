@@ -24,8 +24,12 @@ that context together with sources and the conditions under which knowledge appl
 - [Standing rules](skills/richi/references/RULES.md) the user sets for a
   workspace or one project; agents load them in every chat and follow them. A
   rule may name the skill to use, for every agent or
-  [one per agent](skills/richi/references/AGENT_SKILLS.md), and the map's
-  Rules and Agents tabs edit rules and the agents' skill sources.
+  [one per agent](skills/richi/references/AGENT_SKILLS.md), or recommend a
+  scenario; the map's Rules and Agents tabs edit rules and the agents' skill
+  sources.
+- [Scenarios](docs/SCENARIOS.md): reusable multi-step agent procedures with
+  verified step reports, human gates, run history, finding triage, and visual
+  editing on the map's Scenarios tab.
 
 The implementation uses SQLite, text search, a relationship graph, an interactive
 map and Git sources with history and revision comparison. Source checks help

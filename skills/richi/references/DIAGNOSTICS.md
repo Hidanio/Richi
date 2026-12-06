@@ -146,7 +146,7 @@ sample. The cursor advances one position. Retry that offset with a larger
 Pagination preserves the scan limits and each group's eight-member sample.
 
 Punisher does not merge, delete or change records, history, links, states,
-verification dates, FTS or the schema version. It supports schemas 1 through 7 and
+verification dates, FTS or the schema version. It supports schemas 1 through 8 and
 does not read entry_history, source files, Git or the network. No data from
 another workspace is used. Candidate decisions are covered in
 [MEMORY_AUDIT.md](MEMORY_AUDIT.md); the change procedure is in

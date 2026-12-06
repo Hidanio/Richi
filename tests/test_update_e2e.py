@@ -19,6 +19,7 @@ import venv
 import zipfile
 
 import richi
+from richi import memory as richi_memory
 import richi_bootstrap
 import richi_launcher
 from richi_launcher import maps
@@ -197,6 +198,9 @@ class UpdateWheelLifecycleTests(unittest.TestCase):
                 memory = memory.replace("        install_schema(conn, sys.modules[__name__], store_uuid)\n", "")
                 memory = memory.replace('artifact_workspace.provision(settings, conn, "init", sys.modules[__name__])',
                                         "initialize(conn, database)")
+            if storage_schema < 8:
+                files.pop("richi/scenario_schema.sql")
+                memory = "\n".join(line for line in memory.split("\n") if 'BASE / "scenario_schema.sql"' not in line)
             files["richi/memory.py"] = memory.encode()
         files["richi_bootstrap.py"] = Path(richi_bootstrap.__file__).read_bytes()
         files.update(extra or {})
@@ -354,6 +358,11 @@ class UpdateWheelLifecycleTests(unittest.TestCase):
             check("richi", "richi")
 
     def test_current_schema_release_installs_in_place_and_blocks_rollback(self):
+        for schema in (2, 7):
+            with self.subTest(schema=schema):
+                self.check_schema_update(schema)
+
+    def check_schema_update(self, schema):
         # The manifest keeps the [1, 2] declaration that 1.0.1 updaters require;
         # the manager learns real support from the release's self-check.
         with tempfile.TemporaryDirectory(prefix="richi-schema-in-place-") as temporary:
@@ -362,7 +371,7 @@ class UpdateWheelLifecycleTests(unittest.TestCase):
             self.environment = cli_environment(self.root, RICHI_PORT=synthetic_port())
             for key in ("PYTHONPATH", "PYTHONHOME", "VIRTUAL_ENV"):
                 self.environment.pop(key, None)
-            older = self.make_wheel("0.1.0", storage_schema=2)
+            older = self.make_wheel("0.1.0", storage_schema=schema)
             latest = self.make_wheel("0.2.0")
             seed = self.root / "seed"
             venv.EnvBuilder(with_pip=True, symlinks=True).create(str(seed))
@@ -376,7 +385,8 @@ class UpdateWheelLifecycleTests(unittest.TestCase):
                              "update_available")
             self.console("workspace", "create", "example")
             self.console("--chat", "example:review", "chat", "bind", "example")
-            self.console("--chat", "example:review", "init")
+            store = self.console_json("--chat", "example:review", "init")
+            self.assertEqual(store["schema_version"], schema)
             preference = self.root / "preference.json"
             preference.write_text(json.dumps({"id": "preference:branch", "kind": "note", "title": "Branch names",
                                               "summary": "Keep branch names short."}), encoding="utf-8")
@@ -384,7 +394,7 @@ class UpdateWheelLifecycleTests(unittest.TestCase):
             updated = json.loads(self.run_process([self.python, "-I", "-B", runner, feed, "--chat", "example:review",
                                                    "update", "apply", "--review-preferences"]).stdout)
             self.assertEqual(updated["current"]["version"], "0.2.0")
-            self.assertEqual(updated["current"]["database_schemas"], [1, 2, 3, 4, 5, 6, 7])
+            self.assertEqual(updated["current"]["database_schemas"], sorted(richi_memory.SUPPORTED_VERSIONS))
             review = updated["preference_review"]
             self.assertEqual(review["workspace"], "example")
             candidate, = review["candidates"]
@@ -396,8 +406,12 @@ class UpdateWheelLifecycleTests(unittest.TestCase):
             self.assertEqual(unbound["preference_review"]["code"], "chat_workspace_required")
             self.assert_public_version("0.2.0")
             refused = self.run_process([self.python, "-I", "-B", runner, feed, "update", "rollback"], ok=False)
-            self.assertIn("drops database schema support for 3", refused.stdout + refused.stderr)
+            self.assertIn("drops database schema support for " + str(schema + 1), refused.stdout + refused.stderr)
             self.assert_public_version("0.2.0")
+            if schema == 7:
+                result = self.console_json("--chat", "example:review", "migrate")
+                self.assertEqual((result["from_version"], result["schema_version"]), (7, 8))
+                self.assertTrue(self.console_json("--chat", "example:review", "scenario", "catalog")["execution_available"])
 
     def test_release_that_does_not_compile_is_refused_without_a_trace(self):
         with tempfile.TemporaryDirectory(prefix="richi-uncompilable-release-") as temporary:
@@ -587,9 +601,7 @@ class UpdateWheelLifecycleTests(unittest.TestCase):
             self.assertEqual(json.loads(self.run_process([self.python, "-I", "-B", offline, self.feed_fixture(
                 newer, "0.2.0"), "update", "apply"]).stdout)["status"], "updated")
             self.console("backup")
-            from richi import memory
-            schema = memory.SCHEMA
-            self.assertEqual(self.console_json("migrate")["schema_version"], schema)
+            self.assertEqual(self.console_json("migrate")["schema_version"], richi_memory.SCHEMA)
             started = self.console_json("map", "--no-open")
             pid = started["pid"]
             log = next(self.root.rglob("runtime/map-server.log"))
@@ -601,8 +613,8 @@ class UpdateWheelLifecycleTests(unittest.TestCase):
                                          text=True, timeout=90)
                 self.assertEqual(swapped.returncode, 0, swapped.stdout + swapped.stderr)
                 self.assertEqual(json.loads(swapped.stdout)["current"]["version"], "0.1.0")
+                refusal = "cannot read database schema %d" % richi_memory.SCHEMA
                 deadline = time.monotonic() + 20
-                refusal = "cannot read database schema %d" % schema
                 while refusal not in log.read_text():
                     self.assertLess(time.monotonic(), deadline, log.read_text())
                     time.sleep(0.1)
