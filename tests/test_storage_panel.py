@@ -1316,6 +1316,9 @@ class StoragePanelLogicTests(unittest.TestCase):
             ['search','task:compare-indexes','produced','report','audit']);
           const preview = () => document.getElementById('st-diff-preview');
           const source = version => btn(n=>n.className === 'st-prov-chip' && n.textContent.includes('(v'+version+')'));
+          const diffPane = () => findNode(mount, n => n.className === 'st-diff-wrap');
+          mount.querySelector = selector => selector === '.st-diff-wrap' ? diffPane() : null;
+          document.scrollingElement = {scrollTop:0};
           await open('#storage?project=search&task=task%3Acompare-indexes&role=produced&type=report&tag=audit&uri=' +
                      encodeURIComponent(reportV2) + '&file=' + reportFile);
           await btn(n=>n.textContent === 'Сравнить').dispatchAsync('click');
@@ -1323,12 +1326,17 @@ class StoragePanelLogicTests(unittest.TestCase):
           await btn(n=>n.className.includes('st-source-compare')).dispatchAsync('click');
           const comparison = location.hash;
           assertScope();
+          diffPane().scrollTop = 237;
+          document.scrollingElement.scrollTop = 318;
           await source(1).dispatchAsync('click');
           const firstSource = location.hash;
           assert.equal(q().get('uri'),v1);
           assertScope();
           reads.length = 0;
+          document.scrollingElement.scrollTop = 12;
           await open(comparison);
+          assert.equal(diffPane().scrollTop,237);
+          assert.equal(document.scrollingElement.scrollTop,318);
           assertScope();
           assert.deepEqual(reads, [], 'Back to the same comparison reuses its scoped pages and verified bytes');
           assert.equal(document.getElementById('st-diff-before').tag,'select');
@@ -1346,6 +1354,12 @@ class StoragePanelLogicTests(unittest.TestCase):
           await document.getElementById('st-explorer-back').dispatchAsync('click');
           assertScope();
           assert.equal(q().get('uri'),null);
+          const otherChoice = new URLSearchParams(comparison.split('?')[1]);
+          for (const key of ['preview','source','via']) otherChoice.delete(key);
+          document.scrollingElement.scrollTop = 0;
+          await open('#storage?' + otherChoice);
+          assert.equal(diffPane().scrollTop || 0,0);
+          assert.equal(document.scrollingElement.scrollTop,0, 'Another preview keeps its own reading position');
         """)
 
     def test_cold_diff_preview_resumes_after_retry_in_manual_order(self):

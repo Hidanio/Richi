@@ -68,6 +68,51 @@ class StorageNavigationTests(unittest.TestCase):
           assert.deepEqual(reads,[['search',v2+'/metrics.json']]);
         """)
 
+    def test_file_route_passes_the_original_citation_to_the_manifest(self):
+        self.run_storage_panel_script(r"""
+          const base = fetch, manifests = [], content = [];
+          const path = 'dir/résumé.txt', uri = v1 + '/dir/r%c3%a9sum%c3%a9.txt';
+          const canonical = v1 + '/dir/r%C3%A9sum%C3%A9.txt', short = 'ra:example';
+          const missing = v1 + '/dir/missing.txt';
+          const file = {path, uri:canonical}, ok = data => ({ok:true, json:async()=>data});
+          globalThis.fetch = async (url, init) => {
+            const {pathname, searchParams:q} = new URL(url, 'http://localhost'), target = q.get('uri');
+            if (pathname === '/api/artifacts/show') {
+              if (!q.has('section')) {
+                manifests.push(target);
+                if (target === missing) return {ok:false,status:404,json:async()=>({error:'Missing source file'})};
+                if ([uri,short].includes(target)) return ok({version_uri:v1,version:1,file,card:{projects:['search']}});
+              }
+              if (q.get('section') === 'files' && target === v1) {
+                return ok({files:[{path:'metrics.json',uri:v1+'/metrics.json'}, file]});
+              }
+            }
+            if (pathname === '/api/artifacts/content') {
+              content.push(target);
+              if (target === canonical) return ok({text:'Historical result', binary:false, size_bytes:17});
+            }
+            return base(url, init);
+          };
+          const open = async uri => {
+            location.hash = '#storage?' + new URLSearchParams({project:'search',uri});
+            await RichiStorage.activate(location.hash);
+          };
+          for (const reference of [uri,short]) {
+            await open(reference);
+            assert.equal(manifests.at(-1),reference);
+            assert.equal(content.at(-1),canonical);
+            assert.match(mount.textContent,/Historical result/);
+            const current = new URLSearchParams(location.hash.split('?')[1]);
+            assert.equal(current.get('uri'),v1);
+            assert.equal(current.get('file'),path);
+          }
+          await open(missing);
+          assert.deepEqual(manifests,[uri,short,missing]);
+          assert.deepEqual(content,[canonical,canonical]);
+          assert.match(mount.textContent,/Missing source file/);
+          assert.equal(new URLSearchParams(location.hash.split('?')[1]).get('uri'),missing);
+        """)
+
     def test_read_only_task_history_depends_on_schema(self):
         for schema in (6, 7):
             with self.subTest(schema=schema):
@@ -349,7 +394,7 @@ class StorageNavigationTests(unittest.TestCase):
           release();
           await retry;
           assert.equal(location.hash, original);
-          assert.deepEqual(requests, [file, v1]);
+          assert.deepEqual(requests, [file, file]);
           assert.deepEqual(reads, [v2 + '/report.html', v2 + '/report.html']);
           status = 503;
           await clickSource();
@@ -357,7 +402,7 @@ class StorageNavigationTests(unittest.TestCase):
           await RichiStorage.refresh();
           assert.match(mount.textContent, /manifest 404/);
           await RichiStorage.refresh();
-          assert.deepEqual(requests, [file, v1, file, v1]);
+          assert.deepEqual(requests, [file, file, file, file]);
         """)
 
     def test_refresh_retries_once_per_action_and_stops_retrying_a_missing_manifest(self):

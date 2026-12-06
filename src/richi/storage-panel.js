@@ -1318,12 +1318,11 @@
       if (ctrl !== detailController) return;
 
       const versionUri = initial.version_uri;
-      let targetFile = preferredFilePath || initial.entry_path || '';
+      const requestedFile = initial.file?.path || preferredFilePath;
       let manifestFiles = initial.files;
 
       if (initial.file) {
         state.inspectorSubTab = 'files';
-        targetFile = preferredFilePath || initial.file.path;
         manifestFiles = await fetchVersionSection(versionUri, scopeProj, 'files', ctrl.signal);
         if (ctrl !== detailController) return;
         initial.files = manifestFiles;
@@ -1356,10 +1355,9 @@
       }
 
       const availablePaths = (manifestFiles || []).map((f) => f.path);
-      if (exactFile && preferredFilePath && !availablePaths.includes(preferredFilePath)) {
-        throw new Error(`В этой версии нет файла «${preferredFilePath}».`);
-      }
-      if (!targetFile || !availablePaths.includes(targetFile)) {
+      let targetFile = requestedFile || initial.entry_path;
+      if (!availablePaths.includes(targetFile)) {
+        if (requestedFile && (initial.file || exactFile)) throw new Error(`В этой версии нет файла «${requestedFile}».`);
         targetFile = initial.entry_path && availablePaths.includes(initial.entry_path) ? initial.entry_path : availablePaths[0] || '';
       }
       state.selectedFilePath = targetFile;
@@ -1394,7 +1392,6 @@
       if (err.status >= 500 || err instanceof TypeError) {
         if (pushHistory && !mountRoot.hidden && state.mobileDetailOpen && state.mainTab === 'catalog') {
           // Keep the failed destination as its own history entry so Refresh can retry it in place.
-          if (splitCanonicalVersionAndFile(uri).filePath) state.inspectorSubTab = 'files';
           syncUrlHash(true, { project: scopeProj, uri, file: preferredFilePath || '' });
           failedManifestHash = location.hash;
         } else if (routeHash) {
@@ -4734,12 +4731,15 @@
 
   function openComparedSource(uri) {
     visitedComparison = { context: state.diffContext, data: state.diffData, versions: state.diffVersions,
-      choice: state.diffPreviewChoice, preview: state.diffFilePreview };
+      choice: state.diffPreviewChoice, preview: state.diffFilePreview, hash: location.hash,
+      scrollTop: mountRoot.querySelector('.st-diff-wrap')?.scrollTop,
+      pageScrollTop: document.scrollingElement?.scrollTop };
     diffController?.abort();
     diffPreviewController?.abort();
     diffController = diffPreviewController = null;
     state.diffLoading = false;
     state.mainTab = 'catalog';
+    state.inspectorSubTab = 'files';
     return openUriInternal(uri);
   }
 
@@ -5361,28 +5361,6 @@
     if (changed) render();
   });
 
-  function splitCanonicalVersionAndFile(uri) {
-    const raw = String(uri || '').trim();
-    if (!raw.startsWith('richi://artifact/')) return { versionUri: raw, filePath: '' };
-    const rest = raw.slice('richi://artifact/'.length);
-    const parts = rest.split('/');
-    // Canonical format: richi://artifact/<store_uuid>/<artifact_id>/versions/<version_uid>[/<path>]
-    if (parts.length < 4 || parts[2] !== 'versions') return { versionUri: raw, filePath: '' };
-    if (parts.length === 4) return { versionUri: raw, filePath: '' };
-    const versionUri = 'richi://artifact/' + parts.slice(0, 4).join('/');
-    const filePath = parts
-      .slice(4)
-      .map((seg) => {
-        try {
-          return decodeURIComponent(seg);
-        } catch {
-          return seg;
-        }
-      })
-      .join('/');
-    return { versionUri, filePath };
-  }
-
   async function activateFromHash(hashString) {
     const seq = ++activationSeq;
     failedManifestHash = '';
@@ -5457,9 +5435,6 @@
       setDiffPair(parsed.before, parsed.after, manual);
     }
 
-    const { versionUri: targetVersionUri, filePath: uriEmbeddedFile } = splitCanonicalVersionAndFile(parsed.uri);
-    const preferredFile = parsed.file || uriEmbeddedFile || '';
-
     const catalogRoute = parsed.tab === 'catalog';
     if (catalogRoute && parsed.uri && parsed.project && parsed.citation != null) {
       // The focused project belongs to the citing page. Resolve the exact cited
@@ -5484,7 +5459,7 @@
         return;
       }
     }
-    const explicitSelection = Boolean(targetVersionUri || parsed.id);
+    const explicitSelection = Boolean(parsed.uri || parsed.id);
     state.mobileDetailOpen = catalogRoute && explicitSelection;
     if (catalogRoute) state.inspectorSubTab = parsed.detail || 'files';
     const filterKey = JSON.stringify(currentFilterParams());
@@ -5492,11 +5467,11 @@
       await loadCatalogList(false, { keepSelection: explicitSelection || !catalogRoute });
       if (seq !== activationSeq) return;
     }
-    if (catalogRoute && targetVersionUri) {
-      await openUriInternal(targetVersionUri, {
+    if (catalogRoute && parsed.uri) {
+      await openUriInternal(parsed.uri, {
         pushHistory: false,
         explicitProject: state.project,
-        preferredFilePath: preferredFile,
+        preferredFilePath: parsed.file,
         exactFile: true,
         routeHash: hash,
       });
@@ -5512,7 +5487,7 @@
         await openUriInternal(hit.matched_version_uri, {
           pushHistory: false,
           explicitProject: parsed.project || null,
-          preferredFilePath: preferredFile,
+          preferredFilePath: parsed.file,
           exactFile: true,
         });
       } catch (err) {
@@ -5529,11 +5504,13 @@
       }
     }
     if (seq !== activationSeq) return;
+    let returnPosition = null;
     if (parsed.tab === 'diff' && parsed.before && parsed.after) {
       const choice = parsed.previewPath ? { previewPath: parsed.previewPath, sourceCard: parsed.sourceCard,
         sourcePath: parsed.sourcePath } : null;
       const saved = visitedComparison?.context === diffContextKey() ? visitedComparison : null;
       if (saved) {
+        if (saved.hash === hash) returnPosition = saved;
         state.diffContext = saved.context;
         state.diffData = saved.data;
         state.diffVersions = saved.versions;
@@ -5549,6 +5526,13 @@
       if (seq !== activationSeq) return;
     }
     render();
+    if (returnPosition && location.hash === returnPosition.hash && !mountRoot.hidden) {
+      const pane = mountRoot.querySelector('.st-diff-wrap');
+      if (pane && returnPosition.scrollTop != null) pane.scrollTop = returnPosition.scrollTop;
+      if (document.scrollingElement && returnPosition.pageScrollTop != null) {
+        document.scrollingElement.scrollTop = returnPosition.pageScrollTop;
+      }
+    }
   }
 
   async function refreshActive() {
