@@ -80,12 +80,20 @@ class StoragePanelLogicTests(unittest.TestCase):
             return response;
           };
           await RichiStorage.activate('#storage?uri=' + encodeURIComponent(v2) + '&file=quantiles.csv');
+          let copied;
+          Object.defineProperty(globalThis, 'navigator', {configurable:true, value:{
+            clipboard:{writeText:async text => { copied = text; }},
+          }});
+          const copyPrefix = () => findNode(mount, n => n.tag === 'button' && n.textContent === 'Копировать фрагмент исходника');
           const table = findNode(mount, n => n.tag === 'table' && n.className === 'st-data-table');
           assert.match(table.textContent, /9\.4/);
           assert.doesNotMatch(table.textContent, /boundary/);
           assert.match(mount.textContent, /только целые строки/);
+          await copyPrefix().dispatchAsync('click');
+          assert.equal(copied, 'cohort,p95_ms\nfirst,9.4\nboundary,7');
           await findNode(mount, n => n.tag === 'button' && n.textContent === 'Исходник').dispatchAsync('click');
           assert.match(mount.textContent, /boundary,7/);
+          assert.ok(copyPrefix());
         """)
 
     def test_hash_routing_and_cli_commands_parse_cleanly(self):
@@ -1357,12 +1365,22 @@ class StoragePanelLogicTests(unittest.TestCase):
           }});
           globalThis.fetch = async (url, init) => {
             if (new URL(url, 'http://localhost').pathname === '/api/artifacts/content') {
+              if (payload === 'offline') throw new TypeError('Failed to fetch');
               return {ok:true, status:200, json:async () => JSON.parse(payload)};
             }
             return fallback(url, init);
           };
           const viewer = () => findNode(mount, n => n.className === 'st-viewer-card');
           const copy = () => findNode(viewer(), n => n.tag === 'button' && n.textContent === 'Копировать');
+          payload = 'offline';
+          await RichiStorage.activate(route);
+          assert.match(viewer().textContent, /Не удалось связаться с сервером карты.*«Обновить»/);
+          assert.equal(copy(), null);
+          payload = JSON.stringify({binary:false, text:'back online'});
+          await RichiStorage.refresh();
+          assert.ok(copy());
+          await copy().dispatchAsync('click');
+          assert.equal(copied,'back online');
           for (payload of ['{"text":', 'null', 'service unavailable', '{}', '{"binary":false}']) {
             await RichiStorage.activate(route);
             assert.match(viewer().textContent, /Ошибка чтения/);

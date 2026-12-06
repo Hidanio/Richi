@@ -936,7 +936,10 @@
     const headers = {};
     if (secret) headers[SECRET_HEADER] = secret;
     if (state.expectedStoreKey) headers[STORE_HEADER] = state.expectedStoreKey;
-    const res = await fetch(url, { cache: 'no-store', headers, signal });
+    const res = await fetch(url, { cache: 'no-store', headers, signal }).catch(error => {
+      if (error.name === 'TypeError') throw new TypeError('Не удалось связаться с сервером карты.');
+      throw error;
+    });
     return readApiResponse(res);
   }
 
@@ -1482,7 +1485,10 @@
       const content = await readFileContent(fileUri, project, ctrl.signal);
       if (!ctrl.signal.aborted) state.fileContent = { ...content, fileUri };
     } catch (err) {
-      if (!ctrl.signal.aborted) state.fileError = err.message;
+      if (!ctrl.signal.aborted) {
+        const retryable = err instanceof TypeError || err.status >= 500;
+        state.fileError = retryable ? err.message + ' Для повтора нажмите «Обновить».' : err.message;
+      }
     } finally {
       if (!ctrl.signal.aborted) {
         state.fileLoading = false;
@@ -3926,7 +3932,7 @@
                   className: 'small',
                   onClick: () => copyToClipboard(fc.text || '', fc.truncated ? 'Фрагмент файла скопирован' : 'Содержимое файла скопировано'),
                 },
-                'Копировать'
+                fc.truncated ? 'Копировать фрагмент исходника' : 'Копировать'
               )
             )
           : null
