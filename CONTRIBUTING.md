@@ -4,7 +4,8 @@ English | [Русский](CONTRIBUTING.ru.md)
 
 We welcome bug fixes, new features, and documentation improvements.
 You can open a pull request directly. We accept contributions under the
-[project license](LICENSE.md).
+[project license](LICENSE.md); its [Contributions](LICENSE.md#contributions)
+section describes the rights you grant.
 
 If you would like feedback on a larger idea before you start, feel free to open an issue.
 

@@ -8,9 +8,9 @@ version = "1.4.0"
 description = "Local engineering memory with evidence, Git history, and a knowledge map"
 readme = "README.md"
 requires-python = ">=3.9"
-license = "LicenseRef-Richi-Community-Use-2.0"
+license = "LicenseRef-Richi-Source-Available-3.0"
 license-files = ["LICENSE.md"]
-authors = [{name = "Richardas Kuchinskas", email = "hidanjkezor@gmail.com"}]
+authors = [{name = "Richardas Kuchinskas"}]
 dependencies = []
 classifiers = [
   "Programming Language :: Python :: 3",

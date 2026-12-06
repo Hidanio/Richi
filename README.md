@@ -183,14 +183,22 @@ original English license is authoritative; its explanatory guide is bilingual.
 <a id="лицензия"></a>
 ## License
 
-Richi is source-available. You can use it for free at home, at work, on a team,
-or in a nonprofit. Employees and contractors can use Richi as an internal tool,
-including when developing a commercial product.
+Richi is source-available under the [Richi Source-Available License 3.0](LICENSE.md).
+Individual developers and specialists can use it for free on their own personal
+or employer-provided machines — for personal projects, study, nonprofit work,
+client consulting, or internal engineering work, including when building
+commercial software. Using Richi with cloud AI agents such as Codex or Claude
+Code is also free. Colleagues at a company may each install Richi independently
+for their own work.
 
-Get written permission before selling Richi or offering it or its features to
-customers as part of a commercial product or service. A company also needs
-permission before it starts a rollout intended for all employees. Employees
-can adopt Richi independently, even if everyone ends up using it.
+A paid plan or prior written permission is required to:
+
+- share a knowledge store in a team or synchronize stores across people;
+- give colleagues access to your Richi through a bot, API, or MCP endpoint;
+- run Richi on a shared server, in CI of a team project, or under a service account;
+- install or administer Richi centrally for a team or company;
+- sell, host, or bundle Richi in a commercial product or service.
+
 See the [license](LICENSE.md) and [examples](LICENSING.md).
 
 <a id="участие"></a>
@@ -202,6 +210,6 @@ an issue to suggest an idea or report a bug. See the [contributor guide](CONTRIB
 <a id="автор-и-контакт"></a>
 ## Author and contact
 
-**Richardas Kuchinskas** — [hidanjkezor@gmail.com](mailto:hidanjkezor@gmail.com).
+**Richardas Kuchinskas** — Telegram [@hidanio](https://t.me/hidanio), [LinkedIn](https://linkedin.com/in/hidanio/).
 
 Copyright © 2026 Richardas Kuchinskas.
