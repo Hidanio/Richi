@@ -116,46 +116,73 @@ class BuiltinTemplatesAndCategoriesCLITests(unittest.TestCase):
                 self.assertEqual(scenario_format.normalize(defn), defn, tid)
             self.assertEqual(defn.get("category"), expected_cat, tid)
 
-        # Freshly installed workspace with ZERO registered projects can run `onboarding` end-to-end!
+        # Freshly installed workspace with ZERO registered projects can run the 9-step interactive `onboarding` quest end-to-end!
         fresh_db = self.root / "fresh-install.sqlite"
         self.cli("init", chat=None, db=fresh_db)
         ob = self.cli("scenario", "run", "onboarding", db=fresh_db)
         ob_id = ob["run_id"]
-        self.cli("scenario", "claim", ob_id, "inspect_installation", db=fresh_db)
+        self.cli("scenario", "claim", ob_id, "welcome_and_live_radar", db=fresh_db)
         self.cli(
-            "scenario", "report", ob_id, "inspect_installation", "--json", "-", db=fresh_db,
+            "scenario", "report", ob_id, "welcome_and_live_radar", "--json", "-", db=fresh_db,
             stdin_text=json.dumps({
                 "status": "done",
-                "summary": "Release runtime v1.4.0, 4 agents detected, 0 projects registered.",
+                "summary": "Release runtime v1.4.0, 4 agents detected, live Map open.",
                 "data": {"connected_agents": ["claude", "codex", "cursor", "antigravity"], "environment_summary": {"projects": 0}},
             }),
         )
-        self.cli("scenario", "claim", ob_id, "capabilities_tour", db=fresh_db)
+        ans_style = self.cli("scenario", "answer", ob_id, "choose_tour_style", "interactive_walkthrough", db=fresh_db)
+        self.assertEqual(ans_style["run_status"], "running")
+        self.cli("scenario", "claim", ob_id, "tour_memory_and_graph", db=fresh_db)
         self.cli(
-            "scenario", "report", ob_id, "capabilities_tour", "--json", "-", db=fresh_db,
+            "scenario", "report", ob_id, "tour_memory_and_graph", "--json", "-", db=fresh_db,
             stdin_text=json.dumps({
                 "status": "done",
-                "summary": "Covered all 6 Richi pillars with CLI and richi map examples.",
+                "summary": "Live recall + hypothesis vs confirmed lifecycle demonstrated.",
+                "data": {"demo_commands_run": ["richi query count", "richi recall architecture"]},
+            }),
+        )
+        ans_mem = self.cli("scenario", "answer", ob_id, "memory_checkpoint", "focus_scenarios_and_review", db=fresh_db)
+        self.assertEqual(ans_mem["run_status"], "running")
+        self.cli("scenario", "claim", ob_id, "tour_workflows_and_hygiene", db=fresh_db)
+        self.cli(
+            "scenario", "report", ob_id, "tour_workflows_and_hygiene", "--json", "-", db=fresh_db,
+            stdin_text=json.dumps({
+                "status": "done",
+                "summary": "Covered rules, backlog/board, DAG scenarios, Review Hub and hygiene.",
                 "data": {
-                    "pillars_covered": ["workspaces", "graph", "retrieval", "rules", "scenarios", "maintenance"],
+                    "covered_contours": ["rules", "scenarios_and_review", "maintenance"],
                     "recommended_next": ["project-onboarding"],
                 },
             }),
         )
-        ans_ob = self.cli(
-            "scenario", "answer", ob_id, "choose_first_action", "open_map_and_save_cheatsheet",
-            "--comment", "Save quickstart card", db=fresh_db,
-        )
+        # Answer without --comment to prove `| default('none')` and `| default('')` never fail with Unresolved!
+        ans_ob = self.cli("scenario", "answer", ob_id, "choose_hands_on", "mini_quest_and_save_card", db=fresh_db)
         self.assertEqual(ans_ob["run_status"], "running")
-        self.cli("scenario", "claim", ob_id, "guided_first_step", db=fresh_db)
+        self.cli("scenario", "claim", ob_id, "execute_hands_on", db=fresh_db)
         rep_ob = self.cli(
-            "scenario", "report", ob_id, "guided_first_step", "--json", "-", db=fresh_db,
-            stdin_text=json.dumps({"status": "done", "summary": "Walked through richi map tabs.", "data": {"completed_steps": ["map"]}}),
+            "scenario", "report", ob_id, "execute_hands_on", "--json", "-", db=fresh_db,
+            stdin_text=json.dumps({"status": "done", "summary": "Completed 3-click live Map quest.", "data": {"completed_steps": ["map"]}}),
         )
         self.assertEqual(rep_ob["run_status"], "done")
         cheatsheet = self.cli("entry", "get", f"procedure:scenario-{ob_id}-record_cheatsheet", db=fresh_db)
         self.assertEqual(cheatsheet["knowledge_state"], "confirmed")
         self.assertIsNotNone(cheatsheet["verified_at"])
+
+        # Fast-track `--input depth=hands_on_setup` skips intermediate gates and saves card cleanly even when tour steps were skipped!
+        ob_fast = self.cli("scenario", "run", "onboarding", "--input", "depth=hands_on_setup", db=fresh_db)
+        ob_fast_id = ob_fast["run_id"]
+        self.cli("scenario", "claim", ob_fast_id, "welcome_and_live_radar", db=fresh_db)
+        rep_radar_fast = self.cli(
+            "scenario", "report", ob_fast_id, "welcome_and_live_radar", "--json", "-", db=fresh_db,
+            stdin_text=json.dumps({
+                "status": "done",
+                "summary": "Fast radar ready.",
+                "data": {"connected_agents": ["antigravity"], "environment_summary": {"projects": 0}},
+            }),
+        )
+        self.assertEqual(rep_radar_fast["run_status"], "waiting")
+        fin_fast = self.cli("scenario", "answer", ob_fast_id, "choose_hands_on", "finish_clean", db=fresh_db)
+        self.assertEqual(fin_fast["run_status"], "done")
 
         # System scenarios + onboarding + project-onboarding + engineering-research run workspace-wide without --project!
         for workspace_ready_id, extra_inputs in (
@@ -622,7 +649,19 @@ assert.equal(subtabs.find(b => b.textContent.startsWith('Кубики (')).textC
 assert.equal(vm.runInContext(`prettyStepLabel({title: 'Bug sweep ({{matrix.pass_name}})'})`, ctx), 'Bug sweep (по каждому пункту)');
 const heroCard = allNodes.find(n => n.tagName === 'ARTICLE' && String(n.className).includes('is-hero'));
 assert.ok(heroCard, 'Hero Richi onboarding card must render first');
-assert.ok(walk(heroCard).some(n => String(n.textContent).includes('Онбординг: знакомство со всеми возможностями Richi')));
+assert.ok(walk(heroCard).some(n => String(n.textContent).includes('Онбординг: интерактивное знакомство с возможностями Richi')));
+const guideBtn = walk(heroCard).find(n => n.tagName === 'BUTTON' && String(n.textContent).includes('Интерактивный гид'));
+assert.ok(guideBtn, 'Hero onboarding card must expose interactive visual guide button');
+guideBtn.events.click();
+const dlgNodes = walk(elements.get('rule-dialog'));
+assert.ok(dlgNodes.some(n => String(n.textContent).includes('Один проверенный мозг для всех ваших ИИ-агентов')));
+// Step through all 6 interactive stages in the guide modal
+for (let s = 0; s < 5; s++) {
+  const nxt = walk(elements.get('rule-dialog')).find(n => n.tagName === 'BUTTON' && n.textContent === 'Дальше →');
+  assert.ok(nxt, 'Missing Next button on stage ' + s);
+  nxt.events.click();
+}
+assert.ok(walk(elements.get('rule-dialog')).some(n => String(n.textContent).includes('Каратель, Санитар и ваш первый практический шаг')));
 
 // Collapsible Richi system shelf is <details> open by default with 3 cards
 const sysShelf = allNodes.find(n => String(n.className || '').includes('scn-system-shelf'));

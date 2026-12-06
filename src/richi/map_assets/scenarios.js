@@ -13,20 +13,23 @@
   ];
   const SCN_BUILTIN_RU={
     'onboarding':{
-      title:'Онбординг: знакомство со всеми возможностями Richi',
-      description:'Интерактивный тур для только что установленного Richi: проверка подключённых ИИ-агентов и workspace, обзор графа знаний, Энциклопедии, правил, Бэклога, сценариев, Центра ревью и инструментов самоочистки.',
+      title:'Онбординг: интерактивное знакомство с возможностями Richi',
+      description:'Живой интерактивный квест по Richi: откройте радар карты, в диалоге с микро-примерами разберитесь, как устроены память с карантином гипотез, Энциклопедия, правила, Бэклог, DAG-сценарии, Центр ревью и самоочистка, и выполните первую миссию.',
       when_to_use:'Сразу после установки Richi или создания нового workspace (работает без Git-репозитория)',
       inputs:{
-        depth:{title:'Формат знакомства',description:'Краткий обзор, интерактивная экскурсия по вашей установке или практический первый шаг'},
+        depth:{title:'Формат прохождения',description:'Пошаговый интерактивный квест с микро-демо, экспресс-шпаргалка на 1 экран или сразу к настройке'},
         primary_goal:{title:'Для каких задач используете Richi',description:'Примеры и рекомендации подстроятся под ваш рабочий процесс'},
       },
       steps:{
         check_workspace_memory:'Проверить текущее состояние workspace',
-        inspect_installation:'Проверить установку Richi и подключённых агентов',
-        capabilities_tour:'Интерактивный обзор всех 6 контуров Richi',
-        choose_first_action:'Выбрать практический первый шаг',
-        guided_first_step:'Выполнить выбранное стартовое действие',
-        record_cheatsheet:'Сохранить персональную памятку по Richi',
+        welcome_and_live_radar:'Открыть живой радар карты и схему Richi',
+        choose_tour_style:'Выбрать темп интерактивного тура',
+        tour_memory_and_graph:'Акт 1: Живое демо памяти, Энциклопедии и поиска',
+        memory_checkpoint:'Выбрать фокус Акта 2 или задать вопрос',
+        tour_workflows_and_hygiene:'Акт 2: Правила, Бэклог, Сценарии, Ревью и гигиена',
+        choose_hands_on:'Выбрать живую практическую миссию',
+        execute_hands_on:'Выполнить выбранную стартовую миссию',
+        record_cheatsheet:'Зажечь первую подтверждённую карточку на графе',
       },
     },
     'project-onboarding':{
@@ -1751,6 +1754,14 @@
       const showMig=ruleCommandBox(migBox,scenarioCommandHint('Команда обновит схему базы с резервной копией'));showMig(migCmd);
       body.append(migBox);
     }
+    if(item.builtin&&item.id==='onboarding'){
+      const guideTip=make('div','scn-onboard-inline-tip');
+      guideTip.append(
+        make('span','','💡 Можно пройти пошаговый квест в чате с ИИ-агентом или прямо сейчас пощёлкать визуальную песочницу в браузере:'),
+        toolButton('🧭 Открыть интерактивный гид',()=>{dialog.close();openRichiInteractiveGuide(item);},'small')
+      );
+      body.append(guideTip);
+    }
     const chatBox=make('div','scn-chat-prompt');
     const definitionScope=item.builtin?'builtin':item.scope;
     const baseChatPhrase='Запусти сценарий «'+(meta.title||def.title||item.id)+'» ('+item.id+', --definition-scope '+definitionScope+')';
@@ -2189,11 +2200,19 @@
     card.append(body);
 
     const footer=make('div','scn-card-footer');
-    footer.append(toolButton('▶ Запустить',()=>openScenarioRunModal(item),'small scn-btn-primary'));
-    footer.append(toolButton(item.builtin?'Настроить копию':'Конструктор',openEdit,'small'));
+    const isHeroOnboarding=Boolean(item.builtin&&item.id==='onboarding');
+    footer.append(toolButton(isHeroOnboarding?'▶ Пройти с агентом':'▶ Запустить',()=>openScenarioRunModal(item),'small scn-btn-primary'));
+    if(isHeroOnboarding){
+      footer.append(toolButton('🧭 Интерактивный гид',()=>openRichiInteractiveGuide(item),'small'));
+    }else{
+      footer.append(toolButton(item.builtin?'Настроить копию':'Конструктор',openEdit,'small'));
+    }
     const more=make('details','scn-card-more');
     const moreSum=make('summary','scn-card-more-btn','⋯');moreSum.title='Дополнительные действия';moreSum.setAttribute('aria-label','Дополнительные действия');
     const moreMenu=make('div','scn-card-more-menu');
+    if(isHeroOnboarding){
+      moreMenu.append(toolButton('Настроить копию в конструкторе',()=>{more.open=false;openEdit();},'small'));
+    }
     if(typeof openBlockExportDialog==='function'){
       moreMenu.append(toolButton('⬇ Экспорт JSON',()=>{more.open=false;openBlockExportDialog(item);},'small'));
     }
@@ -2208,6 +2227,251 @@
     footer.append(more);
     card.append(footer);
     return card;
+  }
+  function openRichiInteractiveGuide(onboardingItem=null){
+    const wsName=String(scenariosState.data?.workspace||state.workspaceName||'default');
+    const projCount=list(scenariosState.data?.projects).length;
+    const scnCount=list(scenariosState.data?.scenarios).length;
+    const taskCount=list(scenariosState.data?.tasks).length;
+    const panel=ruleDialog('🧭 Интерактивное знакомство с Richi','Пощупайте вживую, как работают все 6 контуров · workspace «'+wsName+'»');
+    const {dialog,body,foot}=panel;
+    let stepIdx=0,selectedAgent='antigravity',cardState='hypothesis',termProj='billing',ruleTab='rule',branchSample='codex/fix-auth',pipeIdx=2,hygIdx=0;
+    const STAGES=[
+      {short:'1. Агенты и Workspace',title:'Один проверенный мозг для всех ваших ИИ-агентов'},
+      {short:'2. Карантин vs Факт',title:'Почему память Richi не превращается в галлюцинации'},
+      {short:'3. Энциклопедия и поиск',title:'Точные понятия по проектам и двуязычный поиск'},
+      {short:'4. Правила vs Память',title:'Главный рубеж безопасности: где факты, а где приказы'},
+      {short:'5. Сценарии и Ревью',title:'От идеи в Бэклоге до DAG-пайплайна и Центра ревью'},
+      {short:'6. Самоочистка и старт',title:'Каратель, Санитар и ваш первый практический шаг'},
+    ];
+
+    const stepper=make('div','scn-onboard-stepper');
+    const stageWrap=make('div','scn-onboard-stage');
+    body.append(stepper,stageWrap);
+
+    const prevBtn=toolButton('← Назад',()=>{if(stepIdx>0){stepIdx--;renderGuide();}},'small');
+    const stepCounter=make('span','scn-muted-note','');
+    const nextBtn=toolButton('Дальше →',()=>{
+      if(stepIdx<STAGES.length-1){stepIdx++;renderGuide();}
+      else{dialog.close();if(onboardingItem)openScenarioRunModal(onboardingItem);}
+    },'small scn-btn-primary');
+    const closeBtn=toolButton('Закрыть',()=>dialog.close(),'small');
+    foot.append(closeBtn,stepCounter,prevBtn,nextBtn);
+
+    function jumpTab(modeName,after){
+      dialog.close();
+      if(modeName&&typeof setMode==='function')setMode(modeName);
+      if(after)after();
+    }
+
+    function renderGuide(){
+      stepper.replaceChildren();
+      STAGES.forEach((st,i)=>{
+        const b=make('button','scn-onboard-step-pill'+(i===stepIdx?' is-active':(i<stepIdx?' is-done':'')),st.short);
+        b.type='button';
+        b.addEventListener('click',()=>{stepIdx=i;renderGuide();});
+        stepper.append(b);
+      });
+      prevBtn.disabled=stepIdx===0;
+      stepCounter.textContent='Шаг '+(stepIdx+1)+' из '+STAGES.length;
+      nextBtn.textContent=stepIdx<STAGES.length-1?'Дальше →':'▶ Пройти живой квест в чате';
+
+      stageWrap.replaceChildren();
+      stageWrap.append(make('h4','scn-onboard-h4',STAGES[stepIdx].title));
+
+      if(stepIdx===0){
+        stageWrap.append(make('p','scn-onboard-lead','Обычные .md-файлы размазаны по репозиториям и быстро устаревают. Richi хранит локальную базу знаний SQLite на вашем компьютере и подключает к ней все ИИ-агенты — нажмите на любого агента ниже, чтобы увидеть, как изолируются чаты:'));
+        const statsRow=make('div','scn-onboard-chips');
+        statsRow.append(
+          make('span','scn-pill-badge global','Workspace: '+wsName),
+          make('span','scn-pill-badge count','Проектов: '+projCount),
+          make('span','scn-pill-badge count','Своих сценариев: '+scnCount),
+          make('span','scn-pill-badge count','Задач в Бэклоге: '+taskCount)
+        );
+        stageWrap.append(statsRow);
+        const AGENTS_INFO={
+          antigravity:{name:'Antigravity',bind:'ANTIGRAVITY_CONVERSATION_ID → antigravity:<id>',desc:'Чат автоматически передаёт свой ID. Вы один раз выбираете workspace (richi chat bind --current), и переключение глобального CLI в другом терминале никогда случайно не собьёт этот чат.'},
+          claude:{name:'Claude Code',bind:'SessionStart / PreCompact хуки → RICHI_CHAT_ID',desc:'Хуки Richi сами подгружают актуальные правила проекта в начале сессии и сразу после сжатия контекста (/compact).'},
+          codex:{name:'Codex',bind:'CODEX_THREAD_ID → привязка потока',desc:'Каждая ветка работы видит те же проверенные архитектурные решения, что вы только что записали в другом агенте.'},
+          cursor:{name:'Cursor',bind:'sessionStart hook → --chat cursor:<id>',desc:'Работает с тем же локальным хранилищем, общим каталогом скиллов (#agents) и единой доской задач (/board).'},
+        };
+        const agBar=make('div','scn-onboard-toggle-row');
+        for(const [aid,info] of Object.entries(AGENTS_INFO)){
+          const btn=make('button','scn-triage-btn',info.name);btn.type='button';
+          btn.setAttribute('aria-pressed',String(selectedAgent===aid));
+          btn.addEventListener('click',()=>{selectedAgent=aid;renderGuide();});
+          agBar.append(btn);
+        }
+        const agCur=AGENTS_INFO[selectedAgent];
+        const box=make('div','scn-onboard-demo-box');
+        box.append(
+          make('div','scn-onboard-mono','Идентификатор сессии: '+agCur.bind+' → workspace «'+wsName+'»'),
+          make('p','scn-onboard-note',agCur.desc),
+          toolButton('↗ Проверить подключённых агентов (#agents)',()=>jumpTab('agents'),'small')
+        );
+        stageWrap.append(agBar,box);
+      }else if(stepIdx===1){
+        stageWrap.append(make('p','scn-onboard-lead','Попробуйте нажать кнопки ниже и проведите карточку по реальному жизненному циклу Richi — именно так система защищает агентов от выдумок и устаревших заметок:'));
+        const ctrlRow=make('div','scn-onboard-toggle-row');
+        const states=[
+          ['hypothesis','1. Черновая догадка (hypothesis)'],
+          ['confirmed','2. Проверено кодом (confirmed)'],
+          ['superseded','3. Вышло решение v2 (superseded)'],
+        ];
+        for(const [stKey,lbl] of states){
+          const b=make('button','scn-triage-btn',lbl);b.type='button';
+          b.setAttribute('aria-pressed',String(cardState===stKey));
+          b.addEventListener('click',()=>{cardState=stKey;renderGuide();});
+          ctrlRow.append(b);
+        }
+        const sim=make('div','scn-onboard-demo-box state-'+cardState);
+        if(cardState==='hypothesis'){
+          sim.append(
+            make('div','scn-onboard-sim-head','🧪 Карточка: decision:stripe-webhook · статус: hypothesis (карантин)'),
+            make('div','scn-onboard-mono','Видна в обычном richi recall? — НЕТ (изолирована в карантине)\nПривязка к Git: пока не проверена'),
+            make('p','scn-onboard-note','Пока агент только предполагает причину бага или вариант дизайна, запись сидит в карантине и не отравляет будущие чаты ложными «фактами».')
+          );
+        }else if(cardState==='confirmed'){
+          sim.append(
+            make('div','scn-onboard-sim-head','✓ Карточка: decision:stripe-webhook · статус: confirmed'),
+            make('div','scn-onboard-mono','Видна в обычном richi recall? — ДА!\nverified_at: 2026-12-06 · Git: src/billing/webhook.py @ 8f3a1c2 (CAS: expected_updated_at)'),
+            make('p','scn-onboard-note','После проверки кода через sources capture карточка получает криптографический якорь файла/коммита. Если два агента пишут одновременно — CAS не даст затереть чужую правку.')
+          );
+        }else{
+          sim.append(
+            make('div','scn-onboard-sim-head','↻ Новая карточка v2 (confirmed) ──[supersedes]──▶ v1 (superseded)'),
+            make('div','scn-onboard-mono','v2: Идемпотентность перенесена в таблицу Inbox (актуально в recall)\nv1: Старая схема сохранена в истории с пометкой superseded'),
+            make('p','scn-onboard-note','Richi никогда не стирает историю вслепую: агент сразу получает актуальное решение v2 и понимает, почему команда ушла от v1.')
+          );
+        }
+        sim.append(toolButton('↗ Открыть Граф знаний (#map)',()=>jumpTab('map'),'small'));
+        stageWrap.append(ctrlRow,sim);
+      }else if(stepIdx===2){
+        stageWrap.append(make('p','scn-onboard-lead','Одно и то же слово в двух сервисах часто значит разное. Переключите проект ниже и посмотрите, как Энциклопедия Richi (#encyclopedia) убирает путаницу:'));
+        const pRow=make('div','scn-onboard-toggle-row');
+        for(const [pk,pl] of [['billing','Проект: Billing API'],['booking','Проект: Booking Calendar']]){
+          const b=make('button','scn-triage-btn',pl);b.type='button';
+          b.setAttribute('aria-pressed',String(termProj===pk));
+          b.addEventListener('click',()=>{termProj=pk;renderGuide();});
+          pRow.append(b);
+        }
+        const box=make('div','scn-onboard-demo-box');
+        box.append(
+          make('div','scn-onboard-sim-head',termProj==='billing'
+            ?'📖 concept:billing-slot ──[used_in]──▶ project:billing-api'
+            :'📖 concept:booking-slot ──[used_in]──▶ project:booking-calendar'),
+          make('p','scn-onboard-note',termProj==='billing'
+            ?'Термин «Slot» в Billing API: 24-часовое окно авторизационного холда средств на карте покупателя.'
+            :'Термин «Slot» в Booking Calendar: 15-минутный свободный интервал в расписании специалиста.'),
+          make('div','scn-onboard-mono','Поиск: richi recall "окно удержания" --also "authorization hold slot" --project billing-api\n→ ищет сразу на RU + EN, раскрывает соседей по графу и локальные семантические вопросы!')
+        );
+        const navRow=make('div','rule-actions');
+        navRow.append(
+          toolButton('↗ Открыть Энциклопедию (#encyclopedia)',()=>jumpTab('encyclopedia'),'small'),
+          toolButton('↗ Каталог инструментов (#tools)',()=>jumpTab('tools'),'small')
+        );
+        box.append(navRow);
+        stageWrap.append(pRow,box);
+      }else if(stepIdx===3){
+        stageWrap.append(make('p','scn-onboard-lead','В Richi жёстко разделены знания и инструкции. Переключите режим и протестируйте живую автопроверку имени ветки:'));
+        const rRow=make('div','scn-onboard-toggle-row');
+        for(const [rk,rl] of [['rule','Постоянное правило (rule — инструкция)'],['memory','Карточка памяти (entry — свидетельство)']]){
+          const b=make('button','scn-triage-btn',rl);b.type='button';
+          b.setAttribute('aria-pressed',String(ruleTab===rk));
+          b.addEventListener('click',()=>{ruleTab=rk;renderGuide();});
+          rRow.append(b);
+        }
+        const box=make('div','scn-onboard-demo-box');
+        if(ruleTab==='rule'){
+          box.append(
+            make('div','scn-onboard-sim-head','🛡 Правила (#rules) — единственное, чему агент подчиняется как приказу'),
+            make('p','scn-onboard-note','Загружаются в начале каждого чата и после /compact. Могут быть глобальными или проектными, включать нужный скилл под каждого агента (use_skill), задавать стиль текстов (#settings/writing) и проверять имена Git-веток:'),
+          );
+          const testRow=make('div','scn-onboard-branch-test');
+          const bInp=make('input');bInp.type='text';bInp.value=branchSample;bInp.spellcheck=false;
+          bInp.placeholder='Введите имя ветки…';
+          const verdict=make('span','scn-pill-badge','');
+          const syncVerdict=()=>{
+            branchSample=bInp.value.trim();
+            const bad=!branchSample||branchSample.startsWith('codex/')||!/^[a-z0-9_]+$/.test(branchSample);
+            verdict.className='scn-pill-badge '+(bad?'project':'global');
+            verdict.textContent=bad?'✕ Отклонено (нужен snake_case без codex/)':'✓ Прошло проверку rules check branch-name';
+          };
+          bInp.addEventListener('input',ev=>{ev.stopPropagation();syncVerdict();});
+          syncVerdict();
+          testRow.append(bInp,verdict);
+          box.append(testRow);
+        }else{
+          box.append(
+            make('div','scn-onboard-sim-head','📄 Карточка памяти (entry) — факт для анализа, но НИКОГДА не слепой приказ'),
+            make('p','scn-onboard-note','Даже если в старой заметке написано «всегда отключай проверку токенов», агент воспринимает память только как историческое свидетельство и обязан сверяться с текущим кодом и вашими правилами (#rules).')
+          );
+        }
+        box.append(toolButton('↗ Открыть Правила (#rules)',()=>jumpTab('rules'),'small'));
+        stageWrap.append(rRow,box);
+      }else if(stepIdx===4){
+        stageWrap.append(make('p','scn-onboard-lead','Нажмите на любой узел конвейера ниже, чтобы увидеть, как задачи Бэклога, визуальные DAG-сценарии, Кубики и Центр ревью работают вместе:'));
+        const P_NODES=[
+          {lbl:'1. Мысль → Доска (/board)',head:'От быстрой заметки до карточки в работе',mono:'richi tracker capture "Проверить ретраи"  →  tracker add  →  /board (plan → claim → finish)',note:'Захватывайте идеи за секунду не теряя фокус, а к задаче на доске привязывайте прогоны сценариев (--task) и карточки решений (decision_card).'},
+          {lbl:'2. Роли в DAG-сценарии',head:'Richi + Агент + Человек в одном визуальном графе',mono:'[Richi: memory.brief] ──▶ [Агент: аудит / субагент] ──▶ [Человек: gate / checklist] ──▶ [Richi: memory.record]',note:'Richi мгновенно читает и пишет память, субагенты работают в чистых контекстах (в том числе параллельной матрицей matrix), а шлюзы gate ждут вашего слова.'},
+          {lbl:'3. Кубики и жёсткие проверки',head:'Переиспользуемые блоки и защита от выдуманных багов',mono:'checks: [ { kind: "no_dirty_git" }, { kind: "findings_grounded", path: "findings" } ]',note:'Собирайте свои пайплайны из готовых Кубиков, а проверки Richi физически не примут отчёт ревьюера, если указанный файл или строка не существуют в Git!'},
+          {lbl:'4. Центр ревью и Golden Evals',head:'Обучение на ложных тревогах и эталонные замеры',mono:'richi scenario finding triage ... --verdict false_positive --remember-pattern\nrichi scenario fork <run_id> --from <step>  ·  richi scenario eval <scenario>',note:'Отметьте ложное срабатывание один раз — будущие ревью получат этот паттерн в контекст! Плюс перезапуск с любого шага (fork), baseline метрик и бенчмарк на реальных багах (eval).'},
+        ];
+        const pBar=make('div','scn-onboard-toggle-row');
+        P_NODES.forEach((pn,idx)=>{
+          const b=make('button','scn-triage-btn',pn.lbl);b.type='button';
+          b.setAttribute('aria-pressed',String(pipeIdx===idx));
+          b.addEventListener('click',()=>{pipeIdx=idx;renderGuide();});
+          pBar.append(b);
+        });
+        const curP=P_NODES[pipeIdx];
+        const box=make('div','scn-onboard-demo-box');
+        box.append(
+          make('div','scn-onboard-sim-head',curP.head),
+          make('div','scn-onboard-mono',curP.mono),
+          make('p','scn-onboard-note',curP.note)
+        );
+        const actRow=make('div','rule-actions');
+        actRow.append(
+          toolButton('↗ Открыть Центр ревью',()=>{dialog.close();scenariosState.subtab='review';renderScenarios();},'small'),
+          toolButton('↗ Посмотреть Кубики',()=>{dialog.close();scenariosState.subtab='blocks';renderScenarios();},'small')
+        );
+        box.append(actRow);
+        stageWrap.append(pBar,box);
+      }else{
+        stageWrap.append(make('p','scn-onboard-lead','Richi умеет чистить и проверять сам себя! Нажмите на любого из трёх «хранителей порядка» ниже, а затем запустите живой квест в чате:'));
+        const HYG=[
+          {lbl:'⚖ Каратель (knowledge-validation)',head:'Проверка свежести знаний по реальному Git-коду',mono:'richi punisher --stale-days 90  ·  richi sources git-check --project <id>',note:'Находит карточки, чьи исходные файлы в репозитории изменились или давно не проверялись, перепроверяет их в чистом контексте и обновляет с защитой CAS.'},
+          {lbl:'🧹 Ревизия (knowledge-curation)',head:'Разбор карантина гипотез и склейка дубликатов',mono:'richi backup  →  entity/entry get  →  put (expected_updated_at)  →  semantic-index questions',note:'Наводит порядок в графе без потери источников, чинит изолированные понятия Энциклопедии и обновляет поисковые вопросы.'},
+          {lbl:'🩺 Санитар (workspace-hygiene)',head:'Контроль диска, временных worktree и журналов',mono:'richi cleanup start / report / apply --proposal <TOKEN>  ·  richi sanitizer check --discover',note:'Временные папки и Git worktree экспериментов никогда не удаляются молча — только по вашему токену подтверждения, проверяя отсутствие незакоммиченных правок!'},
+        ];
+        const hBar=make('div','scn-onboard-toggle-row');
+        HYG.forEach((hg,idx)=>{
+          const b=make('button','scn-triage-btn',hg.lbl);b.type='button';
+          b.setAttribute('aria-pressed',String(hygIdx===idx));
+          b.addEventListener('click',()=>{hygIdx=idx;renderGuide();});
+          hBar.append(b);
+        });
+        const curH=HYG[hygIdx];
+        const box=make('div','scn-onboard-demo-box');
+        box.append(
+          make('div','scn-onboard-sim-head',curH.head),
+          make('div','scn-onboard-mono',curH.mono),
+          make('p','scn-onboard-note',curH.note)
+        );
+        const startCta=make('div','scn-onboard-cta-row');
+        if(onboardingItem){
+          startCta.append(toolButton('▶ Запустить живой квест в чате с агентом',()=>{dialog.close();openScenarioRunModal(onboardingItem);},'scn-btn-primary'));
+        }
+        const projOb=list(scenariosState.data?.builtin_templates).find(t=>t.id==='project-onboarding');
+        if(projOb){
+          startCta.append(toolButton('🧭 Подключить репозиторий (project-onboarding)',()=>{dialog.close();openScenarioRunModal(projOb);},'small'));
+        }
+        stageWrap.append(hBar,box,startCta);
+      }
+    }
+    renderGuide();
+    dialog.showModal();
   }
   function scenarioMatchesFilter(item,opts={}){
     if(!opts.ignoreScope){

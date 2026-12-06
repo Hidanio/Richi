@@ -2,25 +2,25 @@
   "format": "richi-scenario",
   "format_version": 1,
   "id": "onboarding",
-  "title": "Welcome to Richi: interactive capabilities tour",
-  "description": "Guided tour for newly installed Richi setups: inspect connected AI agents and workspaces, explore the knowledge graph, Encyclopedia, rules, backlog, scenarios, Review Hub and maintenance tools, and take an optional first action.",
-  "when_to_use": "Right after installing Richi or creating a workspace to learn all Richi capabilities interactively without modifying existing code.",
-  "run_title": "Richi Onboarding ({{inputs.depth}})",
+  "title": "Welcome to Richi: interactive capabilities quest",
+  "description": "Hands-on interactive tour for newly installed Richi setups: open the live Map, see how verified vs quarantined memory, Encyclopedia, rules, backlog, DAG scenarios, Review Hub and self-maintenance work through live micro-demos, and try a starter mission.",
+  "when_to_use": "Right after installing Richi or creating a workspace to learn how Richi works interactively step by step without modifying code.",
+  "run_title": "Richi Interactive Onboarding ({{inputs.depth}})",
   "category": "onboarding",
-  "tags": ["onboarding", "quickstart", "tour", "richi"],
+  "tags": ["onboarding", "quickstart", "interactive", "tour", "richi"],
   "inputs": {
     "depth": {
       "type": "select",
       "title": "Tour mode",
-      "description": "Choose a concise overview, a live interactive walkthrough, or hands-on initial setup",
-      "options": ["quick_overview", "interactive_tour", "hands_on_setup"],
-      "default": "interactive_tour"
+      "description": "Step-by-step interactive quest with live micro-demos, a 1-screen cheat sheet, or jump straight to setup",
+      "options": ["interactive_walkthrough", "quick_cheatsheet", "hands_on_setup"],
+      "default": "interactive_walkthrough"
     },
     "primary_goal": {
       "type": "string",
       "title": "What you want to use Richi for",
       "eval_role": "input",
-      "description": "Your main workflow focus so examples match your needs",
+      "description": "Your workflow focus so live examples and recommendations match your needs",
       "default": "daily coding with AI agents, code review, and long-term project memory"
     }
   },
@@ -36,12 +36,12 @@
       }
     },
     {
-      "id": "inspect_installation",
+      "id": "welcome_and_live_radar",
       "type": "instruction",
-      "title": "Inspect local Richi installation, workspace and agents",
+      "title": "Open live Map radar and 30-second mental model",
       "needs": ["check_workspace_memory"],
       "params": {
-        "text": "Inspect this Richi installation strictly in read-only mode (omit `--project-path` so this works even before any repository is registered; do not modify configuration, rules or memory, and never run bare interactive `richi agents` or `richi setup` without `--status`). Run `richi config show`, `richi workspace list`, `richi agents --status`, `richi status --projects`, `richi skill-sources list`, `richi rules list`, `richi scenario catalog`, `richi semantic-index status`, and `richi storage stats`. Summarize for the user: (1) active workspace, SQLite store health and runtime mode (`release` vs `dev`), (2) connected AI agents (`connection == \"configured\"`) vs detected-but-unconnected agents (`detected == true` and `connection == \"not_configured\"`, noting `richi setup --agent <id> --yes` if they want to connect one), (3) registered projects plus `diagnostics.project` (highlighting if the current directory is an unregistered Git checkout ready for 1-step registration) and existing rules/records ({{steps.check_workspace_memory.summary}}), and (4) active scenario capabilities (`scenarios`, `review_hub`, `process_memory`, `artifacts`). Return data.connected_agents (list) and data.environment_summary (object)."
+        "text": "Run a fast, strictly read-only installation radar (omit `--project-path` so this works with zero registered repos; do not modify config, rules or memory, and never run bare TTY `richi agents` or `richi setup` without `--status`). Execute `richi config show`, `richi workspace list`, `richi agents --status`, `richi status --projects`, `richi storage stats`, and `richi map --no-open` (omit `--project-path` and `--compact-json` on `map`). Greet the user in their chat language with a compact, lively welcome:\n1. **Live Map Mirror**: give the running `richi map` URL and invite them to open `#scenarios` -> `Запуски` (`Runs`) right now so they can watch **this exact `onboarding` DAG** light up live as they answer each step.\n2. **Your Setup Radar**: show active `workspace` (and how `chat bind` isolates workspaces), connected AI agents (`connection == \"configured\"`) vs detected-but-unconnected agents (`detected == true` & `connection == \"not_configured\"` -> `richi setup --agent <id> --yes`), registered projects + `diagnostics.project` (highlighting if cwd is an unregistered Git repo), and existing memory ({{steps.check_workspace_memory.summary}}).\n3. **How Richi Works in 3 Sentences**: (a) *Quarantined vs Verified Knowledge Graph* anchored to Git commits (`hypothesis` vs `confirmed` vs `superseded`), (b) *Shared Standing Rules & Task Board* across Claude Code, Codex, Cursor and Antigravity, and (c) *Visual DAG Scenarios, Reusable Blocks & Self-Maintenance*.\nKeep this turn crisp (~15-20 lines) so the user immediately reaches the interactive choice. Return data.connected_agents (list) and data.environment_summary (object)."
       },
       "outputs": {
         "data": {
@@ -67,16 +67,75 @@
       ]
     },
     {
-      "id": "capabilities_tour",
-      "type": "instruction",
-      "title": "Present tailored tour of all Richi capabilities",
-      "needs": ["inspect_installation"],
+      "id": "choose_tour_style",
+      "type": "gate",
+      "title": "Choose interactive tour pace",
+      "needs": ["welcome_and_live_radar"],
+      "if": "inputs.depth == 'interactive_walkthrough'",
       "params": {
-        "text": "Present a clear, well-structured guide to all Richi capabilities in the user's chat language, tailored to mode '{{inputs.depth}}', goal '{{inputs.primary_goal}}', and their live setup ({{steps.inspect_installation.summary}}). Adapt depth explicitly: for `quick_overview`, give a crisp ~15-line scannable cheat sheet; for `interactive_tour`, open with a 2-sentence plain-language mental model (Richi as local verified engineering memory + multi-step scenario engine shared across AI agents) and tie each pillar to their live installation without internal jargon; for `hands_on_setup`, pair concise explanations with copy-pasteable starter commands for their workspace. Cover all 6 core pillars with both CLI and `richi map` entry points:\n1. **Workspaces, Chat Binding & Agents** (`workspace`, `chat bind`, `agents --status`, `setup --status`, `skill-sources`, Map `#agents`): isolated memory per workspace, explicit per-chat binding across Claude Code, Codex, Cursor and Antigravity, skill discovery, and `SessionStart`/`Stop`/`PreCompact` hooks.\n2. **Verified Knowledge Graph & Git Provenance** (`entry/entity/edge put`, `sources capture/diff/git-check`, Map `#map`, `#encyclopedia`, `#tools`): `confirmed` vs quarantined `hypothesis` vs `superseded` history, `expected_updated_at` CAS safety, Git commit/file anchors viewable in `#map`, project-scoped domain terms (`concept` + `used_in` in `#encyclopedia`), and tool recipes (`#tools`).\n3. **Retrieval & Memory Analytics** (`recall --also`, `discover` + `fetch`, `brief`, `query count/facets/select`, `semantic-index`): fast bilingual RU/EN retrieval with graph expansion, optional local semantic embeddings + question hints, bounded token budgets, and Git impact briefs.\n4. **Standing Rules & Technical Writing** (`rules show/add/check`, `rules review-preferences`, Map `#rules`, `#settings/writing`): persistent global/project rules auto-loaded by agents, per-agent skill bindings (`use_skill`), branch-name checks, recommended scenarios, and the built-in `engineering-writing` skill.\n5. **Backlog, Board & Multi-Step Scenarios** (`tracker`, `/tracker`, `/board`, `scenario`, Map `#scenarios`): capturing ideas (`tracker capture`) and backlog tasks (`tracker add`), board claims (`plan`/`claim`/`finish`), visual DAG scenarios & reusable **Blocks**, human gates, grounded checks (`no_dirty_git`, `findings_grounded`), task-linked run windows, **Review Hub** with false-positive memory (`--remember-pattern`), `fork`, `baseline`, and fixed-commit **Golden Evals** (`scenario eval`).\n6. **Artifacts, Disk Hygiene & Self-Maintenance** (`artifact`, `cleanup`, `punisher`, `sanitizer`, `storage`, `backup`, `system` scenarios): versioned engineering artifacts, tracked experiment scratch dirs & Git worktrees (`cleanup`), automated staleness/disk monitors (`punisher`, `sanitizer`), and built-in Richi maintenance scenarios (`knowledge-validation`, `knowledge-curation`, `workspace-hygiene`).\nEnd with 2-3 tailored next workflows for '{{inputs.primary_goal}}' (highlighting `project-onboarding` to index their first repository). Return data.pillars_covered (list of 6 pillar names) and data.recommended_next (list)."
+        "question": "Your Richi installation radar is ready ({{steps.welcome_and_live_radar.summary}}).\n\nHow should we run the tour? (You can ask any question in the comment at any checkpoint!)",
+        "options": [
+          "interactive_walkthrough",
+          "quick_cheatsheet",
+          "jump_to_practice"
+        ],
+        "allow_comment": true
+      }
+    },
+    {
+      "id": "tour_memory_and_graph",
+      "type": "instruction",
+      "title": "Act 1: Live demo of verified memory, Encyclopedia and search",
+      "needs": ["choose_tour_style"],
+      "if": "steps.choose_tour_style.status == 'done' and steps.choose_tour_style.answer == 'interactive_walkthrough'",
+      "params": {
+        "text": "First answer any question in '{{steps.choose_tour_style.comment | default('')}}'. Then run 3 quick read-only micro-demos on this workspace (omit `--project-path`): `richi query count`, `richi recall \"architecture\" --also \"архитектура\" --limit 3`, and `richi semantic-index status`. Use the live output to interactively show **how Richi's memory works under the hood** (tailored to '{{inputs.primary_goal}}', with a compact visual flow diagram `Agent idea -> [hypothesis: quarantine] -> Code/Human check -> [confirmed + Git anchor] -> [superseded]`):\n1. **Why Richi Doesn't Hallucinate**: unverified ideas stay in `hypothesis` (invisible to normal `recall`); verified facts/decisions become `confirmed` with `verified_at` and Git commit/line anchors (`sources capture / git-check`); obsolete cards become `superseded` via a `supersedes` edge instead of losing history; `expected_updated_at` CAS prevents parallel agents from overwriting each other.\n2. **Graph `#map` vs `#encyclopedia` vs `#tools`**: invite the user to click `#map` (causal graph of decisions, tasks & components), `#encyclopedia` (scoped domain `concept` cards linked via `used_in -> project:<id>` so ambiguous terms never collide across repos), and `#tools` (verified CLI/MCP recipes) in their open browser.\n3. **How Smart Search Works**: show from the live `recall` output how `--also` combines RU+EN morphology + graph neighbors, when agents use `discover` -> `fetch` or Git-impact `brief`, and how optional loopback `semantic-index` + card questions work 100% locally.\nKeep it visual, conversational, and bite-sized. Return data.demo_commands_run (list)."
       },
       "outputs": {
         "data": {
-          "pillars_covered": {
+          "demo_commands_run": {
+            "type": "list",
+            "required": true
+          }
+        }
+      },
+      "checks": [
+        {
+          "kind": "min_items",
+          "path": "demo_commands_run",
+          "count": 2
+        }
+      ]
+    },
+    {
+      "id": "memory_checkpoint",
+      "type": "gate",
+      "title": "Pick Act 2 focus or ask a question",
+      "needs": ["tour_memory_and_graph"],
+      "if": "steps.tour_memory_and_graph.status == 'done'",
+      "params": {
+        "question": "Act 1 complete ({{steps.tour_memory_and_graph.summary}}).\n\nWhat should we zoom into in Act 2 (Rules, Backlog, Scenarios, Review Hub & Self-Maintenance)? Type any question about memory/search in the comment!",
+        "options": [
+          "focus_scenarios_and_review",
+          "focus_rules_and_backlog",
+          "focus_maintenance_and_cleanup",
+          "skip_to_practice"
+        ],
+        "allow_comment": true
+      }
+    },
+    {
+      "id": "tour_workflows_and_hygiene",
+      "type": "instruction",
+      "title": "Act 2: Rules, Backlog, DAG Scenarios, Review Hub and Hygiene",
+      "needs": ["choose_tour_style", "memory_checkpoint"],
+      "if": "inputs.depth == 'quick_cheatsheet' or (steps.choose_tour_style.status == 'done' and steps.choose_tour_style.answer == 'quick_cheatsheet') or (steps.memory_checkpoint.status == 'done' and steps.memory_checkpoint.answer != 'skip_to_practice')",
+      "params": {
+        "text": "First answer any question in '{{steps.memory_checkpoint.comment | default('')}}' or '{{steps.choose_tour_style.comment | default('')}}'. Run read-only workspace checks (omit `--project-path`): `richi rules list`, `richi scenario category list`, and `richi sanitizer status`.\n- If running in quick cheat-sheet mode (`{{inputs.depth}}` == `quick_cheatsheet` or `{{steps.choose_tour_style.answer | default('')}}` == `quick_cheatsheet`), present a crisp, scannable 1-screen visual map of all **6 Richi contours** (1. Workspaces & Agents, 2. Verified Graph & Encyclopedia, 3. Bilingual Recall & Brief, 4. Standing Rules & Writing, 5. Backlog `/tracker` + `/board`, DAG Scenarios, Blocks & Review Hub, 6. Artifacts, Cleanup, Punisher & Sanitizer) with CLI + `richi map` entry points.\n- Otherwise (interactive Act 2), walk through the remaining 3 operational contours with extra depth and a concrete live example on '{{steps.memory_checkpoint.answer | default('focus_scenarios_and_review')}}':\n  1. **Standing Rules vs Memory (`#rules`, `#settings/writing`)**: explain the core safety boundary — memory cards are *evidence*, whereas **only `rules` are obeyed as instructions** on every chat start/compaction (with branch checks `rules check branch-name`, per-agent `use_skill`, and `engineering-writing`).\n  2. **Backlog, Board & DAG Scenarios (`/tracker`, `/board`, `#scenarios`)**: trace `tracker capture` -> `tracker add` -> `/board` (`plan`/`claim`/`finish`) -> task-linked DAG scenarios. Point to **this live `onboarding` run** on `#scenarios` to show how `Richi` + `Agent` + `Human` steps, reusable **Blocks**, grounded checks (`no_dirty_git`, `findings_grounded`), **Review Hub** (`--remember-pattern`), `fork`, `baseline`, and fixed-commit **Golden Evals** work together.\n  3. **Artifacts & Self-Maintenance (`artifact`, `cleanup`, `punisher`, `sanitizer`, `system` shelf)**: show how experiment worktrees/temp dirs require a human proposal token (`cleanup apply`), how **Punisher** spots stale cards and **Sanitizer** watches disk growth, and when to run `knowledge-validation`, `knowledge-curation`, and `workspace-hygiene`.\nEnd with 2-3 tailored workflow picks for '{{inputs.primary_goal}}'. Return data.covered_contours (list, >= 3) and data.recommended_next (list, >= 1)."
+      },
+      "outputs": {
+        "data": {
+          "covered_contours": {
             "type": "list",
             "required": true
           },
@@ -89,8 +148,8 @@
       "checks": [
         {
           "kind": "min_items",
-          "path": "pillars_covered",
-          "count": 6
+          "path": "covered_contours",
+          "count": 3
         },
         {
           "kind": "min_items",
@@ -100,29 +159,31 @@
       ]
     },
     {
-      "id": "choose_first_action",
+      "id": "choose_hands_on",
       "type": "gate",
-      "title": "Choose optional hands-on first step",
-      "needs": ["capabilities_tour"],
+      "title": "Choose a live hands-on mission",
+      "needs": ["welcome_and_live_radar", "choose_tour_style", "memory_checkpoint", "tour_workflows_and_hygiene"],
+      "if": "(inputs.depth != 'interactive_walkthrough' and steps.welcome_and_live_radar.status == 'done') or steps.choose_tour_style.status == 'done'",
       "params": {
-        "question": "Richi tour complete ({{steps.capabilities_tour.summary}}).\n\nWhat would you like to try right now? (You can also ask any question or specify a repo path / rule idea in the comment.)",
+        "question": "Ready for a quick hands-on mission! (Setup: {{steps.welcome_and_live_radar.summary}})\n\nWhich live action would you like to try right now? (Add a repo path, rule text, or any question in the comment.)",
         "options": [
-          "open_map_and_save_cheatsheet",
-          "setup_current_project",
-          "configure_first_rule",
-          "finish_tour"
+          "mini_quest_and_save_card",
+          "connect_current_repo",
+          "create_first_rule_or_task",
+          "connect_agents_and_skills",
+          "finish_clean"
         ],
         "allow_comment": true
       }
     },
     {
-      "id": "guided_first_step",
+      "id": "execute_hands_on",
       "type": "instruction",
-      "title": "Execute chosen hands-on starter step",
-      "needs": ["choose_first_action"],
-      "if": "steps.choose_first_action.status == 'done' and steps.choose_first_action.answer != 'finish_tour'",
+      "title": "Run chosen hands-on starter mission",
+      "needs": ["choose_hands_on"],
+      "if": "steps.choose_hands_on.status == 'done' and steps.choose_hands_on.answer != 'finish_clean'",
       "params": {
-        "text": "Carry out only the starter action '{{steps.choose_first_action.answer}}' (user notes/questions: {{steps.choose_first_action.comment}}):\n- If `open_map_and_save_cheatsheet`: show the user how to run `richi map` in their terminal (or verify a non-opening server check via `richi map --no-open`, omitting `--project-path` and `--compact-json`), walk through `#map`, `#encyclopedia`, `#tools`, `#scenarios`, `#rules`, `#agents`, `#settings`, `/tracker` and `/board`, and answer any question in `comment`.\n- If `setup_current_project`: inspect the target Git checkout (if any), register it via `richi project add` (omit `--project-path` on `project add`) if unregistered and confirmed by the user, verify `richi project check <PATH>` (e.g. `richi project check .`), and give the exact command to run `project-onboarding` next (`richi --project-path <PATH> scenario run project-onboarding`).\n- If `configure_first_rule`: inspect `richi rules list`, formulate the rule requested in `comment` (or propose 2-3 high-value starter rules such as branch naming or PR review with exact `richi rules add <ID> --global --text <TEXT>` or `--project <ID>` syntax), and create a rule only if explicitly requested by the user.\nNote: omit `--project-path` on `scenario report` because this onboarding run is workspace-wide. Return data.completed_steps (list)."
+        "text": "Carry out only the hands-on mission '{{steps.choose_hands_on.answer}}' (user notes/questions: '{{steps.choose_hands_on.comment | default('')}}'):\n- If `mini_quest_and_save_card`: guide a 3-click live mini-quest in their open `richi map` browser ((1) inspect this active run in `#scenarios` -> `Запуски`, (2) open `#rules` or `/board`, (3) refresh `#map` right after this step to see the newly recorded `confirmed` quickstart card light up on the graph!), and answer any question in `comment`.\n- If `connect_current_repo`: inspect the target Git checkout (if any), register it via `richi project add` (omit `--project-path` on `project add`) once confirmed by the user, verify `richi project check <PATH>` (e.g. `richi project check .`), and give the exact command to run `project-onboarding` next (`richi --project-path <PATH> scenario run project-onboarding`).\n- If `create_first_rule_or_task`: help craft either a standing rule (`richi rules add <ID> --global --text <TEXT>` or `--project <ID>`, writing a rule only if explicitly requested by the user) OR a starter backlog task (`richi tracker add <TITLE> --outcome <GOAL>`) visible immediately on `/board`.\n- If `connect_agents_and_skills`: inspect `richi agents --status` and `richi skill-sources list`, explain what connecting each detected agent enables, and run `richi setup --agent <id> --yes` only if explicitly approved by the user.\nNote: omit `--project-path` on `scenario report` because this onboarding run is workspace-wide. Return data.completed_steps (list)."
       },
       "outputs": {
         "data": {
@@ -142,16 +203,16 @@
     {
       "id": "record_cheatsheet",
       "type": "memory.record",
-      "title": "Save personalized Richi quickstart reference",
-      "needs": ["choose_first_action", "guided_first_step"],
-      "if": "steps.choose_first_action.status == 'done' and steps.choose_first_action.answer == 'open_map_and_save_cheatsheet'",
+      "title": "Save first confirmed quickstart card on the graph",
+      "needs": ["choose_hands_on", "execute_hands_on"],
+      "if": "steps.choose_hands_on.status == 'done' and steps.choose_hands_on.answer == 'mini_quest_and_save_card'",
       "params": {
         "kind": "procedure",
         "title": "Richi quickstart and workspace setup guide",
-        "summary": "Environment & connected agents: {{steps.inspect_installation.summary}}\nCore workflows & capabilities for '{{inputs.primary_goal}}': {{steps.capabilities_tour.summary}}\nNotes: {{steps.choose_first_action.comment}}",
+        "summary": "Environment & connected agents: {{steps.welcome_and_live_radar.summary}}\nMemory & graph walkthrough: {{steps.tour_memory_and_graph.summary}}\nWorkflows, scenarios & hygiene: {{steps.tour_workflows_and_hygiene.summary}}\nNotes: {{steps.choose_hands_on.comment | default('none')}}",
         "tags": ["onboarding", "richi", "quickstart"],
         "knowledge_state": "confirmed",
-        "verified_by": "choose_first_action",
+        "verified_by": "choose_hands_on",
         "link_task": true
       }
     }
@@ -159,11 +220,14 @@
   "layout": {
     "positions": {
       "check_workspace_memory": {"x": 36, "y": 36},
-      "inspect_installation": {"x": 352, "y": 36},
-      "capabilities_tour": {"x": 668, "y": 36},
-      "choose_first_action": {"x": 984, "y": 36},
-      "guided_first_step": {"x": 668, "y": 196},
-      "record_cheatsheet": {"x": 984, "y": 196}
+      "welcome_and_live_radar": {"x": 352, "y": 36},
+      "choose_tour_style": {"x": 668, "y": 36},
+      "tour_memory_and_graph": {"x": 984, "y": 36},
+      "memory_checkpoint": {"x": 1300, "y": 36},
+      "tour_workflows_and_hygiene": {"x": 352, "y": 196},
+      "choose_hands_on": {"x": 668, "y": 196},
+      "execute_hands_on": {"x": 984, "y": 196},
+      "record_cheatsheet": {"x": 1300, "y": 196}
     }
   }
 }
