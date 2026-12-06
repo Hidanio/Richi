@@ -1505,7 +1505,7 @@
     const cardProjects = state.showData?.card?.projects || [state.showData?.project_id].filter(Boolean);
     state.taskPagesError = '';
     state.taskPages = [newSectionPage(versionUri, project, 'tasks', 200)];
-    if (state.overview?.store_status !== 'legacy_schema_6') {
+    if (state.overview?.schema_version >= 7) {
       const historyProjects = project ? [project] : cardProjects;
       state.taskPages.push(...historyProjects.map((p) => newSectionPage(versionUri, p, 'task-history', 200)));
     }

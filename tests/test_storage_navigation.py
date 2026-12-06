@@ -73,9 +73,13 @@ class StorageNavigationTests(unittest.TestCase):
             with self.subTest(schema=schema):
                 self.run_storage_panel_script("const schema = " + str(schema) + ";\n" + r"""
                   const base = fetch, sections = [];
+                  let overviewAttempts = 0;
                   globalThis.fetch = async (url, init) => {
                     const {pathname, searchParams} = new URL(url, 'http://localhost');
                     if (pathname === '/api/storage/overview') {
+                      if (++overviewAttempts === 1) {
+                        return {ok:false,status:503,json:async()=>({code:'busy',error:'Overview is busy'})};
+                      }
                       const ov = await (await base(url, init)).json();
                       Object.assign(ov, {schema_version:schema, store_status:schema === 6 ? 'legacy_schema_6' : 'ready',
                         editing:false, writable:false, task_corrections_available:false});
@@ -90,7 +94,11 @@ class StorageNavigationTests(unittest.TestCase):
                     }
                     return base(url, init);
                   };
-                  await RichiStorage.activate('#storage?' + new URLSearchParams({project:'search',uri:v2,detail:'tasks'}));
+                  location.hash = '#storage?' + new URLSearchParams({project:'search',uri:v2,detail:'tasks'});
+                  await RichiStorage.activate(location.hash);
+                  assert.deepEqual(sections,['tasks'], 'History requires a confirmed schema');
+                  sections.length = 0;
+                  await RichiStorage.refresh();
                   assert.match(mount.textContent,/Evidence collection/);
                   assert.deepEqual(sections,schema === 6 ? ['tasks'] : ['tasks','task-history']);
                   if (schema === 6) {
