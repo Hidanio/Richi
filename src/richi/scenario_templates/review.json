@@ -6,6 +6,7 @@
   "description": "Review the full diff of a branch against its target with project memory context and parallel review angles.",
   "when_to_use": "When the user asks to review a branch, diff or pull request.",
   "run_title": "Review: {{inputs.branch}}",
+  "category": "review",
   "tags": ["review"],
   "inputs": {
     "branch": {

@@ -6,6 +6,7 @@
   "description": "Measure key metrics (latency, bundle size, warning count or test failures) and compare them automatically against a pinned baseline in Richi.",
   "when_to_use": "Before optimization, migration or release to verify there is no numerical regression.",
   "run_title": "Baseline: {{inputs.target}}",
+  "category": "research",
   "tags": ["benchmark", "baseline", "daily"],
   "inputs": {
     "target": {

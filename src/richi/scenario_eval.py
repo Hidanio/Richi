@@ -729,6 +729,7 @@ def security_summary(definition):
     desc_txt = str(definition.get("description") or "").strip()
     run_title_txt = str(definition.get("run_title") or "").strip()
     wtu = str(definition.get("when_to_use") or "").strip()
+    category_txt = str(definition.get("category") or "").strip()
     tags_list = [str(t) for t in (definition.get("tags") or ()) if isinstance(t, str) and t.strip()]
     layout_obj = definition.get("layout") if isinstance(definition.get("layout"), dict) and definition.get("layout") else None
     out = {
@@ -760,6 +761,8 @@ def security_summary(definition):
         out["when_to_use"] = wtu[:200]
         out["when_to_use_chars"] = len(wtu)
         out["when_to_use_truncated"] = len(wtu) > 200
+    if category_txt:
+        out["category"] = category_txt[:60]
     if step_titles:
         out["step_titles"] = step_titles
     if step_conditions:

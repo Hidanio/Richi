@@ -219,6 +219,42 @@ DOMAIN_VIEWS = (
 )
 
 
+BUILTIN_CATEGORIES = (
+    {
+        "id": "onboarding",
+        "title": "Project onboarding",
+        "description": "Explore an existing repository, verify entry points and build initial project memory.",
+        "system": False,
+    },
+    {
+        "id": "development",
+        "title": "Feature delivery & releases",
+        "description": "Plan, implement, verify and ship features and releases while keeping project memory current.",
+        "system": False,
+    },
+    {
+        "id": "review",
+        "title": "Code & architecture review",
+        "description": "Review diffs, hunt defects and audit system architecture with grounded code evidence.",
+        "system": False,
+    },
+    {
+        "id": "research",
+        "title": "Engineering research & triage",
+        "description": "Formulate hypotheses, run tracked experiments, compare baselines and isolate incident root causes.",
+        "system": False,
+    },
+    {
+        "id": "system",
+        "title": "Richi maintenance & hygiene",
+        "description": "Validate stored knowledge, curate cards and clean up workspace files, worktrees and journals.",
+        "system": True,
+    },
+)
+BUILTIN_CATEGORY_IDS = frozenset(item["id"] for item in BUILTIN_CATEGORIES)
+RESERVED_CATEGORY_IDS = BUILTIN_CATEGORY_IDS | frozenset({"all", "uncategorized"})
+
+
 def platform_catalog(conn):
     """Build a self-describing platform snapshot for agents (`scenario catalog`) and Map UI."""
     caps = detect_capabilities(conn)
@@ -259,6 +295,7 @@ def platform_catalog(conn):
         "capabilities": caps,
         "step_blocks": blocks,
         "checks": checks,
+        "builtin_categories": [dict(item) for item in BUILTIN_CATEGORIES],
         "domain_views": views,
         "report_artifacts": {"references": ["canonical URI", "ra:<token>"],
                              "items": ["reference", {"uri": "reference", "kind": "optional", "title": "optional"}]},

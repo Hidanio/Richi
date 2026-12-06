@@ -2,7 +2,17 @@
   // scenarios-pure: begin. No DOM here: tests/test_map_scenarios.py runs these lines under Node.
   const SCN_ID_RE=/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,99}$/;
   const SCN_STEP_ID_RE=/^[a-z][a-z0-9_-]{0,47}$/;
+  const SCN_CATEGORY_ID_RE=/^[a-z][a-z0-9_-]{0,47}$/;
   const SCN_INPUT_NAME_RE=/^[a-z][a-z0-9_]{0,47}$/;
+  const SCN_BUILTIN_CATEGORIES=[
+    {id:'onboarding',title:'Онбординг проекта',short:'Онбординг',icon:'🧭',description:'Изучение репозитория, точек входа и формирование первоначальной базы знаний',system:false,builtin:true},
+    {id:'development',title:'Разработка и релизы',short:'Разработка',icon:'🚀',description:'Полный цикл планирования, реализации, проверки и выпуска функциональности с обновлением знаний',system:false,builtin:true},
+    {id:'review',title:'Ревью кода и архитектуры',short:'Ревью',icon:'🔎',description:'Многоэтапное код-ревью, поиск дефектов и исследование системной архитектуры',system:false,builtin:true},
+    {id:'research',title:'Исследования и инциденты',short:'Исследования',icon:'🧪',description:'Формирование гипотез, воспроизводимые эксперименты, сравнение baseline и разбор сбоев',system:false,builtin:true},
+    {id:'system',title:'Обслуживание и чистка Richi',short:'Обслуживание Richi',icon:'⚙',description:'Системные сценарии актуализации знаний, ревизии карточек и очистки рабочих папок и журналов Richi',system:true,builtin:true},
+  ];
+  const SCN_BUILTIN_CATEGORY_MAP=Object.fromEntries(SCN_BUILTIN_CATEGORIES.map(item=>[item.id,item]));
+  const SCN_RESERVED_CATEGORY_IDS=new Set([...SCN_BUILTIN_CATEGORIES.map(item=>item.id),'all','uncategorized']);
   const SCN_NODE_W=224,SCN_NODE_H=98,SCN_COL_GAP=92,SCN_ROW_GAP=34,SCN_PAD=36;
   const SCN_STEP_TYPES=[
     {id:'instruction',label:'Инструкция',role:'agent',desc:'Свободная инструкция агенту'},
@@ -117,6 +127,7 @@
     if(String(src.description||'').trim())out.description=String(src.description).trim();
     if(String(src.when_to_use||'').trim())out.when_to_use=String(src.when_to_use).trim();
     if(String(src.run_title||'').trim())out.run_title=String(src.run_title).trim();
+    if(String(src.category||'').trim())out.category=String(src.category).trim().toLowerCase();
     const tags=Array.isArray(src.tags)?src.tags.map(t=>String(t||'').trim()).filter(Boolean):[];
     if(tags.length)out.tags=[...new Set(tags)];
     const inputs={};
@@ -296,6 +307,7 @@
     if(!def||typeof def!=='object')return 'Определение сценария должно быть объектом.';
     if(!SCN_ID_RE.test(def.id||''))return 'ID сценария: 1–100 символов (латиница, цифры, «.», «_», «:», «-»), начиная с буквы или цифры.';
     if(!String(def.title||'').trim())return 'Укажите название сценария.';
+    if(def.category!==undefined&&def.category!==''&&!SCN_CATEGORY_ID_RE.test(def.category))return 'ID категории «'+def.category+'»: 1–48 строчных латинских букв, цифр, «_» или «-», начиная с буквы.';
     if(def.inputs&&typeof def.inputs==='object'){
       for(const [name,spec] of Object.entries(def.inputs)){
         if(!SCN_INPUT_NAME_RE.test(name))return 'Имя параметра «'+name+'»: строчная латиница, цифры и «_», начиная с буквы.';
@@ -423,6 +435,50 @@
       parts.push('--input',scnShellQuote(k+'='+text));
     }
     return parts.join(' ');
+  }
+  function scenarioCategoryCommand(action,catId,title='',description='',storeArgs=[]){
+    const parts=['richi',...((Array.isArray(storeArgs)?storeArgs:[]).map(scnShellQuote)),'scenario','category',action,scnShellQuote(catId)];
+    if(action==='add'||action==='update'){
+      if(String(title||'').trim())parts.push('--title',scnShellQuote(String(title).trim()));
+      if(action==='update'||String(description||'').trim())parts.push('--description',scnShellQuote(String(description||'').trim()));
+    }
+    return parts.join(' ');
+  }
+  function scenarioItemCategory(item){
+    const raw=item?.definition&&typeof item.definition==='object'?item.definition.category:item?.category;
+    const slug=String(raw||'').trim().toLowerCase();
+    return slug||'uncategorized';
+  }
+  function scenarioResolveCategories(customCategories=[],items=[]){
+    const byId=new Map();
+    const engineering=[],custom=[];
+    let system=null;
+    for(const b of SCN_BUILTIN_CATEGORIES){
+      const copy=Object.assign({},b);
+      byId.set(copy.id,copy);
+      if(copy.system)system=copy;else engineering.push(copy);
+    }
+    for(const raw of Array.isArray(customCategories)?customCategories:[]){
+      const id=String(raw?.id||'').trim().toLowerCase();
+      const title=String(raw?.title||'').trim();
+      if(!id||!title||byId.has(id)||SCN_RESERVED_CATEGORY_IDS.has(id)||!SCN_CATEGORY_ID_RE.test(id))continue;
+      const entry={id,title,short:title,icon:'🏷',description:String(raw?.description||'').trim(),system:false,builtin:false,custom:true,inferred:false};
+      byId.set(id,entry);
+      custom.push(entry);
+    }
+    let hasUncategorized=false;
+    for(const it of Array.isArray(items)?items:[]){
+      const slug=scenarioItemCategory(it);
+      if(slug==='uncategorized'){hasUncategorized=true;continue;}
+      if(!byId.has(slug)&&SCN_CATEGORY_ID_RE.test(slug)){
+        const entry={id:slug,title:slug,short:slug,icon:'🏷',description:'Категория указана в определении сценария (можно сохранить в реестр workspace)',system:false,builtin:false,custom:true,inferred:true};
+        byId.set(slug,entry);
+        custom.push(entry);
+      }
+    }
+    const uncat={id:'uncategorized',title:'Без категории',short:'Без категории',icon:'📁',description:'Сценарии, для которых пока не выбрана категория',system:false,builtin:false,custom:false,inferred:false};
+    byId.set('uncategorized',uncat);
+    return {all:[...engineering,...custom,...(system?[system]:[])],byId,engineering,custom,system,uncat,hasUncategorized};
   }
   function scenarioAnswerCommand(runId,stepKey,value,comment='',storeArgs=[]){
     const parts=['richi',...((Array.isArray(storeArgs)?storeArgs:[]).map(scnShellQuote)),'scenario','answer',scnShellQuote(runId),scnShellQuote(stepKey)];
@@ -598,6 +654,9 @@
     };
     if(!SCN_ID_RE.test(def.id||''))push(null,'err','Неверный ID сценария (нужны латиница, цифры, «.», «_», «:», «-»).');
     if(!String(def.title||'').trim())push(null,'err','Не указано название сценария.');
+    if(rawDef?.category!==undefined&&String(rawDef.category).trim()!==''&&!SCN_CATEGORY_ID_RE.test(String(rawDef.category).trim().toLowerCase())){
+      push(null,'err','Неверный ID категории (нужны строчные латинские буквы, цифры, «_» или «-», начиная с буквы).');
+    }
     if(!Array.isArray(def.steps)||!def.steps.length){push(null,'err','Добавьте хотя бы один шаг.');return {ok:false,issues,byStep};}
     for(const rs of rawSteps){
       const sid=String(rs?.id||'').trim();
@@ -920,7 +979,7 @@
 
   const scenariosState={
     data:null,loading:false,error:'',request:0,
-    subtab:'definitions',scope:'',query:'',
+    subtab:'definitions',scope:'',query:'',category:'all',collapsedCats:new Set(),
     editing:null,selectedStepId:'',viewMode:'graph',showJson:false,metaOpen:false,advOpen:false,
     camera:{x:20,y:20,k:1},cameraFitNeeded:true,lintResult:null,
     busy:false,saveError:'',outcome:'',commandText:'',
@@ -1133,6 +1192,8 @@
           {id:'human_confirm',type:'gate',title:'3. Подтверждение результата',needs:['execute_task'],params:{question:'Проверь итог работы: {{steps.execute_task.summary}}. Продолжаем?',options:['Подтвердить','Доработать'],allow_comment:true}},
         ],
       };
+      const initCat=options.category||(scenariosState.category&&!['all','uncategorized'].includes(scenariosState.category)?scenariosState.category:'');
+      if(initCat&&SCN_CATEGORY_ID_RE.test(initCat))def.category=initCat;
     }
     if(!def.inputs||typeof def.inputs!=='object')def.inputs={};
     if(!Array.isArray(def.tags))def.tags=[];
@@ -1588,67 +1649,237 @@
     });
     return svg;
   }
-  function renderScenarioCard(item){
+  function renderScenarioCard(item,catMetaMap=null){
     const isBlock=typeof scenarioIsBlock==='function'&&scenarioIsBlock(item);
-    const def=item.definition||{},steps=list(def.steps),card=make('article','scn-card'+(item.builtin?' is-builtin':'')+(isBlock?' is-block':''));
+    const catSlug=scenarioItemCategory(item);
+    const catInfo=(catMetaMap&&catMetaMap.get(catSlug))||SCN_BUILTIN_CATEGORY_MAP[catSlug]||(catSlug!=='uncategorized'?{id:catSlug,short:catSlug,title:catSlug,icon:'🏷',system:false}:null);
+    const isSys=Boolean(catInfo?.system||catSlug==='system');
+    const def=item.definition||{},steps=list(def.steps);
+    const card=make('article','scn-card'+(item.builtin?' is-builtin':'')+(isBlock?' is-block':'')+(isSys?' is-system':''));
     const openEdit=()=>item.builtin?openScenarioEditor({copyFrom:item}):openScenarioEditor({record:item});
-    const preview=make('div','scn-card-preview');
-    preview.title='Открыть пайплайн в визуальном конструкторе';
-    preview.append(renderScenarioMiniSvg(def));
-    const pBadges=make('div','scn-card-preview-badges');
-    const scopeCls=item.builtin?'tpl':(item.scope==='project'?'project':'global');
-    if(typeof scenarioIsBlock==='function'&&scenarioIsBlock(item)){
-      pBadges.append(make('span','scn-pill-badge project','🧩 Кубик'));
+
+    const top=make('div','scn-card-top');
+    const leftBadges=make('div','scn-card-top-left');
+    if(isBlock){
+      leftBadges.append(make('span','scn-pill-badge project','🧩 Кубик'));
+    }else if(catInfo){
+      const catBtn=make('button','scn-cat-badge'+(isSys?' is-system':''));catBtn.type='button';
+      catBtn.textContent=(catInfo.icon?catInfo.icon+' ':'')+(catInfo.short||catInfo.title);
+      catBtn.title='Показать категорию «'+(catInfo.title||catInfo.id)+'»';
+      catBtn.addEventListener('click',e=>{e.stopPropagation();scenariosState.category=catInfo.id;renderScenarios();});
+      leftBadges.append(catBtn);
     }
-    pBadges.append(
-      make('span','scn-pill-badge '+scopeCls,item.builtin?'Готовый шаблон':scenarioScopeText(item)),
-      make('span','scn-pill-badge count',plural(steps.length,['этап','этапа','этапов'])+(!item.builtin&&item.version?' · v'+item.version:''))
-    );
-    preview.append(pBadges);
-    preview.addEventListener('click',openEdit);
-    card.append(preview);
+    const rightBadges=make('div','scn-card-top-right');
+    const scopeCls=item.builtin?'tpl':(item.scope==='project'?'project':'global');
+    rightBadges.append(make('span','scn-pill-badge '+scopeCls,item.builtin?'Шаблон':scenarioScopeText(item)));
+    if(item.builtin&&item.shadowed)rightBadges.append(make('span','scn-pill-badge count','есть копия'));
+    top.append(leftBadges,rightBadges);
+    card.append(top);
 
     const body=make('div','scn-card-body');
-    body.append(make('div','scn-card-title',def.title||item.id));
-    if(def.description)body.append(make('div','scn-card-desc',def.description));
-    const stepBox=make('div','scn-card-steps');
-    steps.slice(0,7).forEach((step,idx)=>{
-      const role=scenarioStepRole(step.type),row=make('div','scn-card-step');
-      row.append(make('span','scn-card-step-num role-'+role,String(idx+1)));
-      row.append(make('span','scn-card-step-name',prettyStepLabel(step).replace(/^\d+\.\s*/,'')));
-      const tag=step.hints?.subagent?'субагент':(step.type==='instruction'?'':(SCN_STEP_META[step.type]?.label||''));
-      if(tag)row.append(make('span','scn-card-step-tag',tag));
-      stepBox.append(row);
-    });
-    if(steps.length>7)stepBox.append(make('div','scn-card-id','+ ещё '+plural(steps.length-7,['этап','этапа','этапов'])));
-    body.append(stepBox);
+    const titleEl=make('button','scn-card-title-btn',def.title||item.id);titleEl.type='button';
+    titleEl.title=item.builtin?'Открыть копию шаблона в конструкторе':'Открыть сценарий в конструкторе';
+    titleEl.addEventListener('click',openEdit);
+    body.append(titleEl);
+    if(def.description){
+      const descEl=make('div','scn-card-desc',def.description);
+      if(def.when_to_use)descEl.title='Когда запускать: '+def.when_to_use;
+      body.append(descEl);
+    }
+
+    const subCount=steps.filter(s=>s.hints?.subagent).length;
+    const humanCount=steps.filter(s=>scenarioStepRole(s.type)==='human').length;
+    const memCount=steps.filter(s=>String(s.type||'').startsWith('memory.')).length;
+    const metaStrip=make('div','scn-card-meta-strip');
+    metaStrip.append(make('code','scn-card-id',item.id));
+    const statsParts=[plural(steps.length,['этап','этапа','этапов'])];
+    if(subCount)statsParts.push(plural(subCount,['субагент','субагента','субагентов']));
+    if(humanCount)statsParts.push('контроль');
+    if(memCount)statsParts.push('память');
+    if(!item.builtin&&item.version)statsParts.push('v'+item.version);
+    metaStrip.append(make('span','scn-card-stats',statsParts.join(' · ')));
+    body.append(metaStrip);
+
+    if(steps.length){
+      const flow=make('div','scn-flow');
+      const previewSteps=steps.slice(0,3);
+      previewSteps.forEach((step,idx)=>{
+        if(idx>0)flow.append(make('span','scn-flow-arrow','→'));
+        const role=scenarioStepRole(step.type);
+        const pill=make('span','scn-step-pill role-'+role,'#'+(idx+1)+' '+cut(prettyStepLabel(step).replace(/^\d+\.\s*/,''),18));
+        pill.title='#'+(idx+1)+' '+prettyStepLabel(step)+' ('+(SCN_STEP_META[step.type]?.label||step.type)+(step.hints?.subagent?', субагент':'')+')';
+        flow.append(pill);
+      });
+      if(steps.length>3)flow.append(make('span','scn-flow-more','+'+(steps.length-3)));
+      body.append(flow);
+
+      const peek=make('details','scn-card-peek');
+      peek.append(make('summary','','Схема и все этапы ('+steps.length+')'));
+      let peekRendered=false;
+      peek.addEventListener('toggle',()=>{
+        if(!peek.open||peekRendered)return;
+        peekRendered=true;
+        const peekBody=make('div','scn-card-peek-body');
+        const miniPreview=make('div','scn-card-preview is-compact');
+        miniPreview.title='Открыть в визуальном конструкторе';
+        miniPreview.append(renderScenarioMiniSvg(def));
+        miniPreview.addEventListener('click',openEdit);
+        peekBody.append(miniPreview);
+        const stepBox=make('div','scn-card-steps');
+        steps.forEach((step,idx)=>{
+          const role=scenarioStepRole(step.type),row=make('div','scn-card-step');
+          row.append(make('span','scn-card-step-num role-'+role,String(idx+1)));
+          row.append(make('span','scn-card-step-name',prettyStepLabel(step).replace(/^\d+\.\s*/,'')));
+          const tag=step.hints?.subagent?'субагент':(step.type==='instruction'?'':(SCN_STEP_META[step.type]?.label||''));
+          if(tag)row.append(make('span','scn-card-step-tag',tag));
+          stepBox.append(row);
+        });
+        peekBody.append(stepBox);
+        if(def.when_to_use)peekBody.append(make('div','tools-inline-note','Когда применять: '+def.when_to_use));
+        peek.append(peekBody);
+      });
+      body.append(peek);
+    }
     card.append(body);
 
     const footer=make('div','scn-card-footer');
-    footer.append(toolButton(item.builtin?'Открыть и настроить':'Открыть конструктор',openEdit,'small primary'));
-    footer.append(toolButton('Запустить в чате',()=>openScenarioRunModal(item),'small'));
-    const extra=make('div','scn-card-footer-extra');
+    footer.append(toolButton('▶ Запустить',()=>openScenarioRunModal(item),'small scn-btn-primary'));
+    footer.append(toolButton(item.builtin?'Настроить копию':'Конструктор',openEdit,'small'));
+    const more=make('details','scn-card-more');
+    const moreSum=make('summary','scn-card-more-btn','⋯');moreSum.title='Дополнительные действия';
+    const moreMenu=make('div','scn-card-more-menu');
     if(typeof openBlockExportDialog==='function'){
-      extra.append(toolButton('⬇ JSON',()=>openBlockExportDialog(item),'small'));
+      moreMenu.append(toolButton('⬇ Экспорт JSON',()=>{more.open=false;openBlockExportDialog(item);},'small'));
     }
     if(!item.builtin){
-      extra.append(toolButton('Копия',()=>openScenarioEditor({copyFrom:item}),'small'));
-      extra.append(toolButton('Удалить',()=>openScenarioRemoval(item),'small danger'));
-    }else if(item.shadowed){
-      extra.append(make('span','scn-card-id','есть копия'));
+      moreMenu.append(toolButton('Дублировать',()=>{more.open=false;openScenarioEditor({copyFrom:item});},'small'));
+      moreMenu.append(toolButton('Удалить…',()=>{more.open=false;openScenarioRemoval(item);},'small danger'));
+    }else{
+      moreMenu.append(toolButton('Клонировать в мои сценарии',()=>{more.open=false;openScenarioEditor({copyFrom:item});},'small'));
     }
-    footer.append(extra);
+    more.append(moreSum,moreMenu);
+    footer.append(more);
     card.append(footer);
     return card;
   }
-  function scenarioMatchesFilter(item){
-    if(scenariosState.scope==='global'&&(item.builtin||item.scope!=='global'))return false;
-    if(scenariosState.scope==='builtin'&&!item.builtin)return false;
-    if(scenariosState.scope.startsWith('project:')&&(item.builtin||item.scope!=='project'||item.project_id!==scenariosState.scope.slice(8)))return false;
+  function scenarioMatchesFilter(item,opts={}){
+    if(!opts.ignoreScope){
+      if(scenariosState.scope==='global'&&(item.builtin||item.scope!=='global'))return false;
+      if(scenariosState.scope==='builtin'&&!item.builtin)return false;
+      if(scenariosState.scope.startsWith('project:')&&(item.builtin||item.scope!=='project'||item.project_id!==scenariosState.scope.slice(8)))return false;
+    }
+    if(!opts.ignoreCategory&&scenariosState.category&&scenariosState.category!=='all'){
+      if(scenarioItemCategory(item)!==scenariosState.category)return false;
+    }
     const q=normalized(scenariosState.query);if(!q)return true;
     const def=item.definition||{};
-    const hay=[item.id,def.title,def.description,def.when_to_use,...list(def.tags),...list(def.steps).flatMap(s=>[s.id,s.title,s.type])].map(normalized).join(' ');
+    const catSlug=scenarioItemCategory(item);
+    const catMeta=SCN_BUILTIN_CATEGORY_MAP[catSlug]||list(scenariosState.data?.custom_categories).find(c=>c&&c.id===catSlug);
+    const hay=[item.id,def.title,def.description,def.when_to_use,catSlug,catMeta?.title,...list(def.tags),...list(def.steps).flatMap(s=>[s.id,s.title,s.type])].map(normalized).join(' ');
     return q.split(/\s+/).filter(Boolean).every(w=>hay.includes(w));
+  }
+  function openScenarioCategoryDialog(existing=null,onSaved=null){
+    const isUpdate=Boolean(existing&&!existing.inferred);
+    const panel=ruleDialog(
+      isUpdate?'Изменить категорию':'Новая категория сценариев',
+      isUpdate?('Категория · '+existing.id):'Создайте свою рубрику для удобной группировки сценариев в этом workspace'
+    );
+    const {dialog,form,body,foot}=panel;
+    const titleInp=make('input');titleInp.type='text';titleInp.maxLength=80;titleInp.required=true;
+    titleInp.value=existing&&!existing.inferred?(existing.title||''):(existing?.inferred?existing.id:'');
+    titleInp.placeholder='Например: ML-пайплайны, Безопасность, Деплой';
+    const idInp=make('input');idInp.type='text';idInp.maxLength=48;idInp.spellcheck=false;idInp.autocomplete='off';
+    idInp.value=existing?.id||'';idInp.disabled=isUpdate;
+    idInp.placeholder='ml-pipelines';
+    let idTouched=Boolean(existing?.id);
+    titleInp.addEventListener('input',()=>{
+      if(isUpdate||idTouched)return;
+      const raw=typeof ruleSlug==='function'?ruleSlug(titleInp.value):titleInp.value.toLowerCase().replace(/[^a-z0-9_-]+/g,'-');
+      const cleaned=String(raw||'').toLowerCase().replace(/[^a-z0-9_-]+/g,'-').replace(/^[^a-z]+/,'').slice(0,48);
+      if(cleaned)idInp.value=cleaned;
+    });
+    idInp.addEventListener('input',()=>{idTouched=true;});
+    const descInp=make('input');descInp.type='text';descInp.maxLength=300;
+    descInp.value=existing&&!existing.inferred?(existing.description||''):'';
+    descInp.placeholder='Краткое пояснение, какие сценарии живут в этой категории (необязательно)';
+
+    body.append(
+      ruleField('Название категории *',titleInp),
+      ruleField('Технический ID (slug) *',idInp,isUpdate?'ID остаётся неизменным, поэтому переименование не затрагивает SHA-256 сохранённых сценариев.':'Строчные латинские буквы, цифры, «_» или «-» (например: ml-ops).'),
+      ruleField('Описание',descInp)
+    );
+    const problem=ruleProblem(body),showCmd=ruleCommandBox(body,scenarioCommandHint('Команда сохраняет категорию сценариев'));
+    const cancel=toolButton('Отмена',()=>dialog.close());
+    const submit=make('button','scn-btn-primary',rulesState.editing?(isUpdate?'Сохранить':'Создать категорию'):'Показать команду');
+    submit.type='submit';
+    foot.append(cancel,submit);
+
+    form.addEventListener('submit',async event=>{
+      event.preventDefault();problem('');
+      const cid=idInp.value.trim().toLowerCase();
+      const ctitle=titleInp.value.trim();
+      const cdesc=descInp.value.trim();
+      if(!ctitle){problem('Укажите название категории.');titleInp.focus();return;}
+      if(!SCN_CATEGORY_ID_RE.test(cid)){problem('ID категории: 1–48 строчных латинских букв, цифр, «_» или «-», начиная с буквы.');idInp.focus();return;}
+      if(!isUpdate&&SCN_RESERVED_CATEGORY_IDS.has(cid)){problem('ID «'+cid+'» зарезервирован встроенной категорией Richi — выберите другой ID.');idInp.focus();return;}
+      const cliCmd=scenarioCategoryCommand(isUpdate?'update':'add',cid,ctitle,cdesc,state.mapStore);
+      if(!rulesState.editing){showCmd(cliCmd);return;}
+      const req={action:'save_category',id:cid,title:ctitle,description:cdesc,mode:isUpdate?'update':'add'};
+      await saveFromForm(panel,submit,{
+        busy:'Сохраняем…',
+        send:()=>sendScenarioChange(req),
+        explain:err=>editKeyProblem(err)||err.message,
+        problem,
+        saved:async res=>{
+          const savedCat=res?.category||{id:cid,title:ctitle,description:cdesc};
+          if(onSaved){
+            await loadScenarios();
+            onSaved(savedCat);
+          }else{
+            scenariosState.category=cid;
+            scenariosState.outcome=isUpdate?('Категория «'+ctitle+'» обновлена.'):('Категория «'+ctitle+'» создана.');
+            announce(scenariosState.outcome);
+            await loadScenarios();
+          }
+        },
+        lost:msg=>{scenariosState.error=msg;renderScenarios();},
+        commands:()=>{submit.className='primary';showCmd(cliCmd);renderScenarios();},
+        label:()=>{submit.textContent=rulesState.editing?(isUpdate?'Сохранить':'Создать категорию'):'Показать команду';},
+      });
+    });
+    dialog.showModal();titleInp.focus();
+  }
+  function openScenarioCategoryRemoval(cat,refCount=0){
+    const panel=ruleDialog('Удалить категорию «'+(cat.title||cat.id)+'»?',cat.id);
+    const {dialog,form,body,foot}=panel;
+    body.append(make('p','rule-confirm',refCount>0
+      ?('Эту категорию сейчас используют '+plural(refCount,['сохранённый сценарий','сохранённых сценария','сохранённых сценариев'])+'. Сами сценарии и их SHA-256 не изменятся — поле category («'+cat.id+'») останется в их JSON, пока вы не выберете другую категорию в конструкторе.')
+      :'Категория будет удалена из списка пользовательских категорий этого workspace.'));
+    const problem=ruleProblem(body),showCmd=ruleCommandBox(body,scenarioCommandHint('Команда удаляет пользовательскую категорию'));
+    const cancel=toolButton('Отмена',()=>dialog.close());
+    const submit=make('button',rulesState.editing?'danger solid':'primary',rulesState.editing?'Удалить категорию':'Показать команду');
+    submit.type='submit';foot.append(cancel,submit);
+    const cliCmd=scenarioCategoryCommand('remove',cat.id,'','',state.mapStore);
+    form.addEventListener('submit',async event=>{
+      event.preventDefault();problem('');
+      if(!rulesState.editing){showCmd(cliCmd);return;}
+      await saveFromForm(panel,submit,{
+        busy:'Удаляем…',
+        send:()=>sendScenarioChange({action:'remove_category',id:cat.id}),
+        explain:err=>editKeyProblem(err)||err.message,
+        problem,
+        saved:()=>{
+          if(scenariosState.category===cat.id)scenariosState.category='all';
+          scenariosState.outcome='Категория «'+(cat.title||cat.id)+'» удалена.';
+          announce('Категория удалена');
+          loadScenarios();
+        },
+        lost:msg=>{scenariosState.error=msg;renderScenarios();},
+        commands:()=>{submit.className='primary';showCmd(cliCmd);renderScenarios();},
+        label:()=>{submit.textContent=rulesState.editing?'Удалить категорию':'Показать команду';},
+      });
+    });
+    dialog.showModal();cancel.focus();
   }
   function openAgentAuthorDialog(){
     const panel=ruleDialog('Собрать сценарий с помощью агента','Опишите процесс простыми словами — агент создаст валидный сценарий прямо в Richi');
@@ -1801,6 +2032,9 @@
     }else if(stepCount(beforeRec)!==stepCount(afterRec)){
       lines.push('~ Число шагов: '+stepCount(beforeRec)+' → '+stepCount(afterRec));
     }
+    const bCat=beforeDef?.category??beforeRec.category??'';
+    const aCat=afterDef?.category??afterRec?.category??'';
+    if(bCat!==aCat)lines.push('~ Категория: «'+(bCat||'без категории')+'» → «'+(aCat||'без категории')+'»');
     const bInputs=Array.isArray(beforeRec.inputs)?beforeRec.inputs:Object.keys(beforeDef?.inputs||{});
     const aInputs=Array.isArray(afterRec?.inputs)?afterRec.inputs:Object.keys(afterDef?.inputs||{});
     if(JSON.stringify(bInputs)!==JSON.stringify(aInputs))lines.push('~ Входные параметры: ['+bInputs.join(', ')+'] → ['+aInputs.join(', ')+']');
@@ -1851,37 +2085,186 @@
     dialog.showModal();
   }
   function renderScenarioCatalog(root){
-    const stored=list(scenariosState.data?.scenarios).filter(scenarioMatchesFilter);
-    const builtins=list(scenariosState.data?.builtin_templates).filter(scenarioMatchesFilter);
+    const isBlk=it=>typeof scenarioIsBlock==='function'&&scenarioIsBlock(it);
+    const allStored=list(scenariosState.data?.scenarios).filter(it=>!isBlk(it));
+    const allBuiltins=list(scenariosState.data?.builtin_templates).filter(it=>!isBlk(it));
+    const catBundle=scenarioResolveCategories(scenariosState.data?.custom_categories,[...allStored,...allBuiltins]);
+    const catMap=catBundle.byId;
+    if(scenariosState.category!=='all'&&!catMap.has(scenariosState.category))scenariosState.category='all';
+
+    const scopeQueryStored=allStored.filter(it=>scenarioMatchesFilter(it,{ignoreCategory:true}));
+    const scopeQueryBuiltins=allBuiltins.filter(it=>scenarioMatchesFilter(it,{ignoreCategory:true}));
+    const scopeQueryAll=[...scopeQueryStored,...scopeQueryBuiltins];
+    const countByCat=new Map();
+    for(const it of scopeQueryAll){
+      const cid=scenarioItemCategory(it);
+      countByCat.set(cid,(countByCat.get(cid)||0)+1);
+    }
+
+    const stored=scopeQueryStored.filter(it=>scenariosState.category==='all'||scenarioItemCategory(it)===scenariosState.category);
+    const builtins=scopeQueryBuiltins.filter(it=>scenariosState.category==='all'||scenarioItemCategory(it)===scenariosState.category);
+
     for(const inv of list(scenariosState.data?.invalid_scenarios))toolWarning(root,'Повреждённое определение сценария: '+(inv.id||inv.key)+' — '+(inv.error||'некорректный JSON'));
     for(const uns of list(scenariosState.data?.unsupported_scenarios))toolWarning(root,'Сценарий «'+(uns.id||uns.key)+'» требует более новую версию формата Richi.');
+
     const bar=make('div','scn-catalog-bar');
-    bar.append(make('p','','Собирайте повторяемые пайплайны для агентов на визуальном холсте, клонируйте готовые шаблоны или попросите агента в чате создать сценарий через richi scenario apply.'));
+    bar.append(make('p','',allStored.length
+      ?'Собирайте повторяемые пайплайны на холсте, запускайте готовые шаблоны или группируйте сценарии по своим категориям.'
+      :'Своих сценариев пока нет — запустите любой готовый шаблон ниже в 1 клик, настройте копию под проект или создайте новый пайплайн.'));
     const barActs=make('div','rule-actions');
     if(typeof openBlockImportDialog==='function')barActs.append(toolButton('⬆ Импорт JSON',()=>openBlockImportDialog(false),'small'));
     barActs.append(toolButton('✨ Собрать с агентом',openAgentAuthorDialog,'small'),keyed(toolButton('+ Новый сценарий',()=>openScenarioEditor(),'scn-btn-primary'),'scn-add'));
     bar.append(barActs);
     root.append(bar);
-    if(scenariosState.scope!=='builtin'){
+
+    // Category filter strip: engineering + custom categories on the left, Richi system contour + "+ Категория" on the right
+    const catToolbar=make('div','scn-cat-toolbar');
+    const mainPills=make('div','scn-filter-pills');
+    const mkCatPill=(cid,label,cnt,extraCls='',tip='')=>{
+      const btn=toolButton(label+' ('+cnt+')',()=>{scenariosState.category=cid;renderScenarios();},'scn-filter-pill'+(extraCls?' '+extraCls:'')+(cnt===0&&cid!=='all'?' is-zero':''));
+      btn.setAttribute('aria-pressed',String(scenariosState.category===cid));
+      if(tip)btn.title=tip;
+      return btn;
+    };
+    mainPills.append(mkCatPill('all','Все',scopeQueryAll.length,'','Все категории сценариев'));
+    for(const c of catBundle.engineering){
+      mainPills.append(mkCatPill(c.id,(c.icon?c.icon+' ':'')+(c.short||c.title),countByCat.get(c.id)||0,'',c.description||''));
+    }
+    for(const c of catBundle.custom){
+      mainPills.append(mkCatPill(c.id,'🏷 '+(c.short||c.title),countByCat.get(c.id)||0,'is-custom',c.description||('Пользовательская категория '+c.id)));
+    }
+    if(catBundle.hasUncategorized||scenariosState.category==='uncategorized'){
+      mainPills.append(mkCatPill('uncategorized','📁 Без категории',countByCat.get('uncategorized')||0,'',catBundle.uncat.description));
+    }
+    const rightPills=make('div','scn-cat-toolbar-right');
+    if(catBundle.system){
+      const sys=catBundle.system;
+      rightPills.append(mkCatPill(sys.id,'⚙ '+(sys.short||sys.title),countByCat.get(sys.id)||0,'is-system',sys.description));
+    }
+    rightPills.append(toolButton('+ Категория',()=>openScenarioCategoryDialog(),'small'));
+    catToolbar.append(mainPills,rightPills);
+    root.append(catToolbar);
+
+    // Contextual header bar when a custom or system category is focused
+    const activeCat=scenariosState.category!=='all'?catMap.get(scenariosState.category):null;
+    if(activeCat&&(activeCat.custom||activeCat.system)){
+      const focusBar=make('div','scn-cat-focus-bar'+(activeCat.system?' is-system':''));
+      const fInfo=make('div','scn-cat-focus-info');
+      const fHead=make('div','scn-node-head-left');
+      fHead.append(make('strong','',(activeCat.icon?activeCat.icon+' ':'')+activeCat.title),make('code','scn-card-id',activeCat.id));
+      if(activeCat.inferred)fHead.append(make('span','scn-pill-badge count','из JSON сценария'));
+      fInfo.append(fHead);
+      if(activeCat.description)fInfo.append(make('div','tools-inline-note',activeCat.description));
+      focusBar.append(fInfo);
+      if(activeCat.custom){
+        const fActs=make('div','rule-actions');
+        if(activeCat.inferred){
+          fActs.append(toolButton('Сохранить категорию в workspace…',()=>openScenarioCategoryDialog(activeCat),'small scn-btn-primary'));
+        }else{
+          const totalRef=allStored.filter(it=>scenarioItemCategory(it)===activeCat.id).length;
+          fActs.append(
+            toolButton('Изменить',()=>openScenarioCategoryDialog(activeCat),'small'),
+            toolButton('Удалить…',()=>openScenarioCategoryRemoval(activeCat,totalRef),'small danger')
+          );
+        }
+        focusBar.append(fActs);
+      }
+      root.append(focusBar);
+    }
+
+    // Empty state across both stored and built-in for active filters
+    if(!stored.length&&!builtins.length){
+      const empty=make('div','tools-empty');
+      empty.append(ruleMark('rule'),make('h3','','Подходящих сценариев не найдено'));
+      const anyOtherScope=[...allStored,...allBuiltins].filter(it=>scenarioMatchesFilter(it,{ignoreScope:true})).length;
+      if(scenariosState.category!=='all'&&scopeQueryAll.length>0){
+        empty.append(make('p','','В выбранной категории совпадений нет, но в других категориях найдено '+plural(scopeQueryAll.length,['сценарий','сценария','сценариев'])+'.'));
+        empty.append(toolButton('Показать во всех категориях ('+scopeQueryAll.length+')',()=>{scenariosState.category='all';renderScenarios();},'scn-btn-primary'));
+      }else if(scenariosState.scope&&anyOtherScope>0){
+        empty.append(make('p','','В выбранной области хранения сценариев нет, но во всём каталоге доступно '+plural(anyOtherScope,['сценарий','сценария','сценариев'])+'.'));
+        empty.append(toolButton('Показать все области (включая шаблоны)',()=>{
+          scenariosState.scope='';
+          const pf=$('project-filter');if(pf)pf.value='';
+          renderScenarios();
+        },'scn-btn-primary'));
+      }else{
+        empty.append(make('p','','Сбросьте поисковый запрос или создайте новый сценарий в этой категории.'));
+        empty.append(toolButton('+ Создать сценарий',()=>openScenarioEditor(),'scn-btn-primary'));
+      }
+      root.append(empty);
+      return;
+    }
+
+    // Zone 1: User-owned scenarios (always pinned first when present so custom workflows never drown)
+    if(stored.length){
       const userZone=make('section','scn-catalog-zone');
       toolSection(userZone,'Ваши сценарии',stored.length);
-      if(!stored.length){
-        const empty=make('div','tools-empty');
-        empty.append(ruleMark('rule'),make('h3','',list(scenariosState.data?.scenarios).length?'Подходящих сценариев нет':'Своих сценариев пока нет'),make('p','',list(scenariosState.data?.scenarios).length?'Измените поиск или фильтр области.':'Создайте новый сценарий с нуля или откройте готовый шаблон «Глубокое ревью в 7 этапов» ниже.'));
-        empty.append(toolButton('+ Создать сценарий',()=>openScenarioEditor(),'scn-btn-primary'));
-        userZone.append(empty);
-      }else{
-        const grid=make('div','scn-cards-grid');stored.forEach(item=>grid.append(renderScenarioCard(item)));userZone.append(grid);
-      }
+      const grid=make('div','scn-cards-grid');
+      stored.forEach(item=>grid.append(renderScenarioCard(item,catMap)));
+      userZone.append(grid);
       root.append(userZone);
     }
-    if(builtins.length||scenariosState.scope===''||scenariosState.scope==='builtin'){
-      const tplZone=make('section','scn-catalog-zone is-templates');
-      toolSection(tplZone,'Готовые шаблоны',builtins.length);
-      if(builtins.length){
-        const grid=make('div','scn-cards-grid');builtins.forEach(item=>grid.append(renderScenarioCard(item)));tplZone.append(grid);
+
+    // Zone 2 & Zone 3: Built-in templates grouped into scannable category shelves + dedicated Richi System tray
+    if(builtins.length){
+      if(scenariosState.category!=='all'){
+        const tplZone=make('section','scn-catalog-zone is-templates');
+        toolSection(tplZone,activeCat?.system?'Системные шаблоны обслуживания Richi':'Готовые шаблоны категории',builtins.length);
+        const grid=make('div','scn-cards-grid');
+        builtins.forEach(item=>grid.append(renderScenarioCard(item,catMap)));
+        tplZone.append(grid);
+        root.append(tplZone);
+      }else{
+        const regularBuiltins=builtins.filter(it=>scenarioItemCategory(it)!=='system');
+        const systemBuiltins=builtins.filter(it=>scenarioItemCategory(it)==='system');
+
+        if(regularBuiltins.length){
+          const tplZone=make('section','scn-catalog-zone is-templates');
+          toolSection(tplZone,'Библиотека готовых сценариев',regularBuiltins.length);
+          const shelfOrder=[...catBundle.engineering,...catBundle.custom,catBundle.uncat];
+          for(const cat of shelfOrder){
+            const group=regularBuiltins.filter(it=>scenarioItemCategory(it)===cat.id);
+            if(!group.length)continue;
+            const shelf=make('details','scn-cat-shelf');
+            shelf.open=!scenariosState.collapsedCats.has(cat.id);
+            shelf.addEventListener('toggle',()=>{
+              if(shelf.open)scenariosState.collapsedCats.delete(cat.id);
+              else scenariosState.collapsedCats.add(cat.id);
+            });
+            const sum=make('summary','scn-cat-shelf-head');
+            const sLeft=make('div','scn-cat-shelf-title');
+            sLeft.append(
+              make('span','scn-cat-shelf-icon',cat.icon||'📁'),
+              make('strong','',cat.title),
+              make('span','scn-pill-badge count',String(group.length))
+            );
+            sum.append(sLeft);
+            if(cat.description)sum.append(make('span','scn-cat-shelf-desc',cat.description));
+            shelf.append(sum);
+            const grid=make('div','scn-cards-grid scn-cat-shelf-grid');
+            group.forEach(item=>grid.append(renderScenarioCard(item,catMap)));
+            shelf.append(grid);
+            tplZone.append(shelf);
+          }
+          root.append(tplZone);
+        }
+
+        if(systemBuiltins.length){
+          const sysZone=make('section','scn-catalog-zone scn-system-shelf');
+          const sysHead=make('div','scn-system-shelf-head');
+          const sysTitleWrap=make('div');
+          const sysEye=make('div','scn-system-eyebrow','⚙ Системный контур · Обслуживание самого Richi');
+          const sysH=make('h3','',catBundle.system?.title||'Обслуживание и чистка Richi');
+          const sysP=make('p','','Актуализация знаний по текущему коду и Git-источникам, разбор карантина гипотез и дубликатов карточек, а также безопасная очистка диска, старых worktree и журналов.');
+          sysTitleWrap.append(sysEye,sysH,sysP);
+          sysHead.append(sysTitleWrap,make('span','scn-pill-badge global',plural(systemBuiltins.length,['сценарий','сценария','сценариев'])));
+          sysZone.append(sysHead);
+          const sysGrid=make('div','scn-cards-grid');
+          systemBuiltins.forEach(item=>sysGrid.append(renderScenarioCard(item,catMap)));
+          sysZone.append(sysGrid);
+          root.append(sysZone);
+        }
       }
-      root.append(tplZone);
     }
   }
   function pruneStepInvalidFields(ed,stepId){
@@ -3552,6 +3935,36 @@
     });
     idInp.addEventListener('input',()=>{ensureIdUndo();ed.idTouched=true;def.id=idInp.value.trim();markScenarioDirty(ed);});
     metaGrid.append(ruleField('Название сценария',titleInp));
+    const catSel=make('select');
+    const editorCats=scenarioResolveCategories(scenariosState.data?.custom_categories,[
+      ...list(scenariosState.data?.scenarios),
+      ...list(scenariosState.data?.builtin_templates),
+      {definition:def},
+    ]);
+    catSel.add(new Option('— Без категории —',''));
+    for(const c of editorCats.engineering)catSel.add(new Option((c.icon?c.icon+' ':'')+c.title,c.id));
+    if(editorCats.system)catSel.add(new Option('⚙ '+editorCats.system.title,editorCats.system.id));
+    for(const c of editorCats.custom)catSel.add(new Option('🏷 '+c.title+(c.inferred?' (из JSON)':''),c.id));
+    catSel.add(new Option('+ Создать свою категорию…','__new__'));
+    catSel.value=def.category||'';
+    catSel.addEventListener('change',()=>{
+      if(catSel.value==='__new__'){
+        catSel.value=def.category||'';
+        openScenarioCategoryDialog(null,savedCat=>{
+          if(savedCat?.id){
+            pushScenarioUndo(ed);
+            def.category=savedCat.id;
+            markScenarioDirty(ed);
+          }
+          renderScenarios();
+        });
+        return;
+      }
+      pushScenarioUndo(ed);
+      if(catSel.value)def.category=catSel.value;else delete def.category;
+      markScenarioDirty(ed);
+    });
+    metaGrid.append(ruleField('Категория',catSel));
     const scopeSel=make('select');scopeSel.disabled=ed.mode==='update';
     scopeSel.add(new Option('Весь workspace (глобальный)','global'));
     for(const [pid,pname] of scenarioProjectNames())scopeSel.add(new Option('Только проект · '+pname,'project:'+pid));
@@ -4414,9 +4827,15 @@
     const blocksCount=typeof scenarioIsBlock==='function'
       ?(list(scenariosState.data.scenarios).filter(scenarioIsBlock).length+list(scenariosState.data.builtin_templates).filter(scenarioIsBlock).length)
       :0;
+    const nonBlockStored=typeof scenarioIsBlock==='function'
+      ?list(scenariosState.data.scenarios).filter(it=>!scenarioIsBlock(it)).length
+      :list(scenariosState.data.scenarios).length;
+    const nonBlockBuiltins=typeof scenarioIsBlock==='function'
+      ?list(scenariosState.data.builtin_templates).filter(it=>!scenarioIsBlock(it)).length
+      :list(scenariosState.data.builtin_templates).length;
     tabs.push(
       ['runs','Запуски ('+runsTotal+(waitingCount?' · '+waitingCount+' ждут':'')+')'],
-      ['definitions','Сценарии ('+list(scenariosState.data.scenarios).length+' + '+list(scenariosState.data.builtin_templates).length+')'],
+      ['definitions','Сценарии ('+nonBlockStored+' + '+nonBlockBuiltins+')'],
       ['blocks','Кубики ('+blocksCount+')'],
       ['log','Журнал ('+(Number.isFinite(scenariosState.data.log_total)?scenariosState.data.log_total:(list(scenariosState.data.log).length+(scenariosState.data.log_more?'+':'')))+')'],
     );

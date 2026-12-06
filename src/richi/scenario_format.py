@@ -77,11 +77,13 @@ SCENARIO_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,99}\Z")
 SCENARIO_ID_HELP = "Scenario ID: 1-100 letters, digits, '.', '_', ':' or '-', starting with a letter or digit"
 STEP_ID = re.compile(r"[a-z][a-z0-9_-]{0,47}\Z")
 STEP_ID_HELP = "Step ID: 1-48 lowercase letters, digits, '_' or '-', starting with a letter"
+CATEGORY_ID = re.compile(r"[a-z][a-z0-9_-]{0,47}\Z")
+CATEGORY_ID_HELP = "Category ID: 1-48 lowercase letters, digits, '_' or '-', starting with a letter"
 INPUT_NAME = re.compile(r"[a-z][a-z0-9_]{0,47}\Z")
 INPUT_NAME_HELP = "Input name: 1-48 lowercase letters, digits or '_', starting with a letter"
 
-TOP_FIELDS = {"format", "format_version", "id", "title", "description", "when_to_use", "run_title", "tags",
-              "inputs", "steps", "layout"}
+TOP_FIELDS = {"format", "format_version", "id", "title", "description", "when_to_use", "run_title", "category",
+              "tags", "inputs", "steps", "layout"}
 TOP_REQUIRED = ("format", "format_version", "id", "title", "steps")
 STEP_FIELDS = {"id", "type", "title", "params", "needs", "if", "matrix", "matrix_mode", "executor", "hints", "outputs", "checks",
                "retry", "continue_on_failure"}
@@ -1136,6 +1138,9 @@ def normalize(definition, *, _allow_compiled=False):
         _prose(definition["when_to_use"], "when_to_use", 1000)
     if "run_title" in definition:
         top.append(("run_title", "run_title", _template(definition["run_title"], "run_title", MAX_TITLE, line=True, empty=False)))
+    if "category" in definition:
+        if not isinstance(definition["category"], str) or not CATEGORY_ID.fullmatch(definition["category"]):
+            raise FormatError(CATEGORY_ID_HELP, "category")
     if "tags" in definition:
         _list(definition["tags"], "tags", MAX_TAGS)
         for index, tag in enumerate(definition["tags"]):

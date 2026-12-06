@@ -6,6 +6,7 @@
   "description": "Check prior incidents in memory, reproduce and isolate the root cause, agree on mitigation and record the investigation.",
   "when_to_use": "When investigating an incident, alert or defect where proven root cause must stay separate from hypotheses.",
   "run_title": "Incident: {{inputs.symptom}}",
+  "category": "research",
   "tags": ["incident", "debug", "daily"],
   "inputs": {
     "symptom": {

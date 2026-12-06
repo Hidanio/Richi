@@ -1,0 +1,135 @@
+{
+  "format": "richi-scenario",
+  "format_version": 1,
+  "id": "workspace-hygiene",
+  "title": "Workspace storage, worktree and journal cleanup",
+  "description": "Inspect SQLite storage footprint, experiment scratch folders, linked Git worktrees and scenario journals, then run only human-approved cleanup actions.",
+  "when_to_use": "When disk usage grows, old experiment worktrees or scratch directories accumulate, or Richi indexes and scenario journals need maintenance.",
+  "run_title": "Workspace Hygiene ({{now.date}})",
+  "category": "system",
+  "tags": ["system", "maintenance", "cleanup", "storage", "richi"],
+  "inputs": {
+    "discover_disk": {
+      "type": "boolean",
+      "title": "Scan temporary agent folders (--discover)",
+      "description": "Include known agent folders and temporary clones in Sanitizer discovery",
+      "default": true
+    },
+    "journal_keep_hours": {
+      "type": "number",
+      "title": "Scenario journal retention (hours)",
+      "description": "Clear finished-run scenario events older than this window",
+      "default": 72
+    }
+  },
+  "steps": [
+    {
+      "id": "inspect_footprint",
+      "type": "instruction",
+      "title": "Measure storage, Sanitizer leftovers and journal size",
+      "needs": [],
+      "params": {
+        "text": "Run a strictly read-only workspace storage and disk audit (do not delete any files, WAL/SHM, history or Git blobs). Run `richi storage stats --deep --files --max-chars 8000`, `richi storage optimize` (read-only plan), `richi sanitizer status`, and `richi sanitizer check` (add `--discover` when {{inputs.discover_disk}} is true; always omit `--project-path` on `sanitizer` commands). For each registered experiment ID listed in Sanitizer (`last_check.items` / `task_files`), run `richi cleanup report <EXPERIMENT>`. Also inspect `richi scenario log --entries 20` and `richi check`. Return data.reclaimable_items (list), data.review_only_items (list) and data.index_plan (object)."
+      },
+      "outputs": {
+        "data": {
+          "reclaimable_items": {
+            "type": "list",
+            "required": true
+          },
+          "review_only_items": {
+            "type": "list",
+            "required": true
+          },
+          "index_plan": {
+            "type": "object",
+            "required": true
+          }
+        }
+      },
+      "checks": [
+        {
+          "kind": "data_required",
+          "path": "reclaimable_items"
+        },
+        {
+          "kind": "data_required",
+          "path": "review_only_items"
+        },
+        {
+          "kind": "data_required",
+          "path": "index_plan"
+        }
+      ]
+    },
+    {
+      "id": "classify_safety",
+      "type": "instruction",
+      "title": "Audit worktree and file deletion safety",
+      "needs": ["inspect_footprint"],
+      "hints": {
+        "subagent": true
+      },
+      "params": {
+        "text": "In a clean context, review the storage and disk findings ({{steps.inspect_footprint.summary}}; reclaimable: {{steps.inspect_footprint.data.reclaimable_items}}; review-only: {{steps.inspect_footprint.data.review_only_items}}) using CLEANUP.md, SANITIZER.md and STORAGE.md. Flag any repository or worktree with uncommitted edits, stashes, unmerged commits, active processes or unique unsaved outputs as keep/manual-review. Group safe actions into: (1) database/journal maintenance (`storage optimize --apply`, `scenario log --clear --older-than-hours {{inputs.journal_keep_hours}}`), and (2) exact `cleanup apply <EXPERIMENT> --proposal <TOKEN> --path <PATH>` commands with estimated space. Return data.safe_commands (list)."
+      },
+      "outputs": {
+        "data": {
+          "safe_commands": {
+            "type": "list",
+            "required": true
+          }
+        }
+      },
+      "checks": [
+        {
+          "kind": "data_required",
+          "path": "safe_commands"
+        }
+      ]
+    },
+    {
+      "id": "approve_cleanup",
+      "type": "gate",
+      "title": "Approve workspace cleanup scope",
+      "needs": ["classify_safety"],
+      "params": {
+        "question": "Workspace hygiene summary:\n{{steps.classify_safety.summary}}\n\nWhich cleanup actions do you approve?",
+        "options": ["db_and_journal_only", "all_approved_items", "none"],
+        "allow_comment": true
+      }
+    },
+    {
+      "id": "execute_cleanup",
+      "type": "instruction",
+      "title": "Execute approved cleanup and verify store health",
+      "needs": ["approve_cleanup"],
+      "if": "steps.approve_cleanup.answer != 'none'",
+      "params": {
+        "text": "Execute only the actions approved by '{{steps.approve_cleanup.answer}}' (notes: {{steps.approve_cleanup.comment}}) from {{steps.classify_safety.data.safe_commands}}: prune old finished-run events via `richi scenario log --clear --older-than-hours {{inputs.journal_keep_hours}}`, run `richi storage optimize --apply` if recommended (omit `--project-path`; Richi backs up SQLite automatically), and — only when `steps.approve_cleanup.answer == 'all_approved_items'` — run `richi cleanup apply <EXPERIMENT> --proposal <TOKEN> --path <APPROVED_PATH>` for explicitly approved experiment items. Never manually delete WAL/SHM, Git blobs or unapproved paths. Re-run `richi check` and `richi storage stats` and return data.completed_actions (list)."
+      },
+      "outputs": {
+        "data": {
+          "completed_actions": {
+            "type": "list",
+            "required": true
+          }
+        }
+      },
+      "checks": [
+        {
+          "kind": "data_required",
+          "path": "completed_actions"
+        }
+      ]
+    }
+  ],
+  "layout": {
+    "positions": {
+      "inspect_footprint": {"x": 36, "y": 80},
+      "classify_safety": {"x": 352, "y": 80},
+      "approve_cleanup": {"x": 668, "y": 80},
+      "execute_cleanup": {"x": 984, "y": 80}
+    }
+  }
+}
