@@ -386,7 +386,7 @@ class StorageMapHTTPTests(unittest.TestCase):
         (source / path).write_text("latency,71.4\n")
         artifact = self._cli(self.alpha.settings, "artifact", "put", source, "--id", "large-probe",
                              "--type", "report", "--title", "Large probe", "--project", "search",
-                             "--base", "0", "--request-id", "nested-manifest")
+                             "--task", "task:compare", "--base", "0", "--request-id", "nested-manifest")
         status, tree = self.request("GET", "/api/storage/tree?project=search")
         self.assertEqual(status, 200)
         card = next(card for card in tree["cards"] if card["artifact_id"] == "large-probe")
@@ -397,6 +397,35 @@ class StorageMapHTTPTests(unittest.TestCase):
             self.assertEqual(status, 200, result)
             self.assertEqual([(hit["path"], hit["file_uri"]) for hit in result["suggestions"]],
                              [(path, artifact["version_uri"] + "/" + path)])
+
+        # A renamed directory leaves the original full path only in the older task edition.
+        (source / "zone-31").rename(source / "zone-32")
+        current = self._cli(self.alpha.settings, "artifact", "put", source, "--id", "large-probe",
+                            "--project", "search", "--task", "task:compare", "--base", artifact["version_uid"],
+                            "--request-id", "renamed-directory")
+        self._cli(self.alpha.settings, "artifact", "link", current["version_uri"], "--project", "search",
+                  "--task", "task:compare", "--role", "used")
+        first, second = artifact["version_uri"], current["version_uri"]
+
+        def hits(prefix, project="search", **scope):
+            query = urlencode(dict(project=project, prefix=prefix, **scope))
+            code, page = self.request("GET", "/api/artifacts/suggest?" + query)
+            self.assertEqual(code, 200, page)
+            return sorted(item["file_uri"] for item in page["suggestions"])
+
+        produced = dict(task="task:compare", role="produced", all_versions=1)
+        used = dict(produced, role="used")
+        new_path = "zone-32/control.csv"
+        self.assertEqual(hits(path, all_versions=1), [first + "/" + path])
+        self.assertEqual(hits(path, **produced), [first + "/" + path])
+        self.assertEqual(hits(path, project="other", **produced), [])
+        self.assertEqual(hits(path, general=1, all_versions=1), [])
+        self.assertEqual(hits("control.csv", **produced), sorted([first + "/" + path, second + "/" + new_path]))
+        self.assertEqual(hits("control.csv", **used), [second + "/" + new_path])
+        self.assertEqual(hits("000.txt", **produced), [second + "/000.txt"])
+        self.assertEqual(hits(path), [])
+        cli = self._cli(self.alpha.settings, "artifact", "suggest", path, "--project", "search")
+        self.assertEqual(cli["suggestions"], [])
 
     def test_cli_tags_round_trip_through_map_filters_suggestions_and_edits(self):
         project = "search"

@@ -198,6 +198,18 @@ class StoragePanelLayoutTests(unittest.TestCase):
                       return (pre.scrollWidth <= pre.clientWidth + 1) === (width < 600);
                     });
                     measurements.push('csv:' + width + ':' + csvFits);
+                    if (width < 600) {
+                      const split = doc.querySelector('.st-diff-split');
+                      split.classList.add('is-unwrapped');
+                      const intact = sides.every(pre => {
+                        pre.textContent = ['status', 'northwest', 'checked'].join('\\t').repeat(12);
+                        pre.scrollLeft = pre.scrollWidth;
+                        return pre.scrollWidth > pre.clientWidth && pre.scrollLeft > 0 &&
+                          pre.getBoundingClientRect().right <= doc.documentElement.clientWidth;
+                      });
+                      measurements.push('unwrapped-tsv:' + width + ':' + intact);
+                      split.classList.remove('is-unwrapped');
+                    }
                     if (width < 860) {
                       frame.style.height = '800px';
                       for (const pre of sides) {

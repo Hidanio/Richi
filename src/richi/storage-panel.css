@@ -1792,6 +1792,8 @@ body.st-is-resizing iframe {
   font: 600 14px var(--st-mono);
 }
 
+.st-diff-wrap-option { display: none; }
+
 .st-diff-path {
   display: block;
   min-height: 36px;
@@ -2154,7 +2156,15 @@ body.st-is-resizing iframe {
   .st-changed-files .st-diff-path { min-inline-size: 12ch; }
   .st-changed-files .st-change { white-space: nowrap; }
 
-  .st-diff-split.is-delimited pre {
+  .st-diff-wrap-option {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-height: 36px;
+    cursor: pointer;
+  }
+
+  .st-diff-split.is-delimited:not(.is-unwrapped) pre {
     white-space: pre-wrap;
     overflow-wrap: anywhere;
   }

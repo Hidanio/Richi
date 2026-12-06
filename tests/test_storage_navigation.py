@@ -44,9 +44,56 @@ class StorageNavigationTests(unittest.TestCase):
           assert.equal(list.scrollTop, 0);
         """)
 
+    def test_search_return_keeps_a_historical_hit_outside_the_loaded_cards(self):
+        self.run_storage_panel_script(r"""
+          const base = fetch;
+          const target = v1 + '/metrics.json';
+          globalThis.fetch = async (url, init) => {
+            const {pathname,searchParams:q} = new URL(url,'http://localhost');
+            if (pathname === '/api/storage/tree') return {ok:true,json:async()=>({cards:[],truncated:true})};
+            if (pathname === '/api/artifacts/list') return {ok:true,json:async()=>q.has('count')?{count:70}:{
+              rows:[{artifact_id:'report',title:'Report',matched_version_uri:reportV2}],has_more:true}};
+            if (pathname === '/api/artifacts/suggest') {
+              assert.equal(q.get('all_versions'),'1');
+              return {ok:true,json:async()=>({suggestions:[{kind:'file',artifact_id:'bench',path:'metrics.json',
+                title:'Bench',version:1,matched_version_uri:v1,file_uri:target}]})};
+            }
+            return base(url,init);
+          };
+          history.replaceState = history.pushState = (s,_title,url)=>{history.state=s;location.hash=url;};
+          await RichiStorage.activate(location.hash);
+          await document.getElementById('st-search-input').dispatchAsync('input',{target:{value:'metrics'}});
+          const wait = ()=>new Promise(resolve=>setTimeout(resolve,150));
+          await wait();
+          const origin = {url:location.hash,state:history.state};
+          assert.ok(!mount.textContent.includes('Совпадений нет'));
+          await findNode(mount,n=>n.attrs.role==='option' && n.textContent.includes('metrics.json')).dispatchAsync('click');
+          const reader = location.hash;
+          history.replaceState(origin.state,'',origin.url);
+          await RichiStorage.activate(location.hash);
+          await wait();
+          assert.equal(document.getElementById('st-search-options'),null);
+          const hit = ()=>findNode(mount,n=>n.tag==='button' && n.textContent.includes('metrics.json') && n.textContent.includes('v1'));
+          assert.ok(hit());
+          await findNode(mount,n=>n.tag==='button' && n.textContent.includes('☰ Список')).dispatchAsync('click');
+          assert.ok(!mount.textContent.includes('Совпадений нет'));
+          await hit().dispatchAsync('click');
+          assert.equal(location.hash,reader);
+          assert.equal(new URLSearchParams(location.hash.split('?')[1]).get('uri'),v1);
+        """)
+
     def test_catalog_search_survives_back_from_a_file_suggestion(self):
         self.run_storage_panel_script(r"""
-          const entries = [{url: '#storage', state: {host: 'map'}}];
+          const scope = {project:'search', task:'task:regression', role:'used'};
+          const entries = [{url: '#storage?' + new URLSearchParams(scope), state: {host: 'map'}}];
+          const fallback = fetch, suggestionScopes = [];
+          globalThis.fetch = async (url, init) => {
+            const {pathname,searchParams} = new URL(url, 'http://localhost');
+            if (pathname === '/api/artifacts/suggest') {
+              suggestionScopes.push(Object.fromEntries(Object.keys(scope).map(key => [key,searchParams.get(key)])));
+            }
+            return fallback(url, init);
+          };
           let index = 0;
           history.replaceState = (state, _title, url) => {
             entries[index] = {state, url}; history.state = state; location.hash = url;
@@ -64,6 +111,7 @@ class StorageNavigationTests(unittest.TestCase):
           await new Promise(resolve => setTimeout(resolve, 150));
           const option = findNode(mount, n => n.attrs.role === 'option' && n.textContent.includes('report.html'));
           assert.ok(option);
+          assert.deepEqual(suggestionScopes, [scope], 'Suggestions use the same project, task and role as the catalog');
           const origin = index;
           await option.dispatchAsync('click');
           const reader = index;
@@ -201,6 +249,75 @@ class StorageNavigationTests(unittest.TestCase):
                   assert.equal(selector().value,'report.html');
                   assert.deepEqual(reads,[v2+'/report.html']);
                 """)
+
+    def test_switching_comparison_controls_preserves_references_and_scoped_edition_labels(self):
+        self.run_storage_panel_script(r"""
+          const fallback=fetch, calls=[], next=()=>new Promise(setImmediate);
+          const aliases={'ra:111':v1,'ra:222':v2};
+          globalThis.fetch=async (url,init)=>{
+            const {pathname,searchParams:q}=new URL(url,'http://localhost');
+            if(pathname!=='/api/artifacts/diff') return fallback(url,init);
+            const before=q.get('before'), after=q.get('after_version');
+            calls.push([before,after]);
+            const left=aliases[before]||before, right=aliases[after]||after;
+            return {ok:true,json:async()=>({artifact_id:'bench',card_title:'Bench',before_uri:left,after_uri:right,
+              before_version:left===v1?1:2,after_version:right===v1?1:2,files:[],uses:[]})};
+          };
+          const field=side=>document.getElementById('st-diff-'+side);
+          const values=()=>[field('before').value,field('after').value];
+          const click=text=>findNode(mount,n=>n.tag==='button' && n.textContent===text).dispatchAsync('click');
+          const edit=(side,value)=>field(side).dispatchAsync(field(side).tag==='select'?'change':'input',{target:{value}});
+          const label=side=>findNode(mount,n=>n.tag==='label' && n.attrs.for==='st-diff-'+side).textContent;
+          const open=async hash=>{location.hash=hash;await RichiStorage.activate(hash);await next();};
+          await open('#storage?'+new URLSearchParams({tab:'diff',project:'search',before:'ra:111',after:'ra:222',input:'card'}));
+          await click('Ввести ссылки');await click('⇄');
+          assert.match(label('before'),/v2/);assert.match(label('after'),/v1/);
+          await edit('before','ra:222'); await edit('after','ra:111');
+          await click('Выбрать версии карточки');
+          assert.deepEqual(values(),[v2,v1],'Selectors resolve the edited direction');
+          await click('Ввести ссылки');
+          assert.deepEqual(values(),['ra:222','ra:111'],'Changing representation keeps the exact typed references');
+          assert.match(label('before'),/v2/);assert.match(label('after'),/v1/);
+          await edit('after','ra:unknown');assert.doesNotMatch(label('after'),/v[0-9]/);
+          await click('Выбрать версии карточки');assert.deepEqual(values(),[v2,'ra:unknown']);
+          await click('Ввести ссылки');assert.deepEqual(values(),['ra:222','ra:unknown']);
+          await edit('after','ra:111');await click('Выбрать версии карточки');
+          await edit('before',v1);await click('Ввести ссылки');
+          assert.deepEqual(values(),[v1,'ra:111'],'A real selector change edits only the chosen side');
+          assert.equal(calls.length,1);
+        """)
+
+    def test_tab_reentry_shares_only_the_submitted_comparison_and_never_a_local_draft(self):
+        self.run_storage_panel_script(r"""
+          const fallback=fetch, calls=[], next=()=>new Promise(setImmediate);
+          globalThis.fetch=async (url,init)=>{
+            const {pathname,searchParams:q}=new URL(url,'http://localhost');
+            if(pathname==='/api/artifacts/diff') calls.push([q.get('before'),q.get('after_version')]);
+            return fallback(url,init);
+          };
+          const field=side=>document.getElementById('st-diff-'+side);
+          const edit=(side,value)=>field(side).dispatchAsync('input',{target:{value}});
+          const values=()=>[field('before').value,field('after').value];
+          const open=async hash=>{location.hash=hash;await RichiStorage.activate(hash);await next();};
+          const tab=async text=>{
+            await findNode(mount,n=>n.attrs.role==='tab' && n.textContent.startsWith(text)).dispatchAsync('click');
+            await next();
+          };
+          const address=()=>{const q=new URLSearchParams(location.hash.split('?')[1]);return [q.get('before'),q.get('after')];};
+          await open('#storage?'+new URLSearchParams({tab:'diff',project:'search',before:'ra:111',after:'ra:222',input:'manual'}));
+          await edit('before','ra:222');await edit('after','ra:111');
+          await tab('Проводник');await tab('Сравнение');
+          assert.deepEqual(values(),['ra:222','ra:111']);
+          assert.deepEqual(address(),['ra:111','ra:222'],'A tab switch must not publish the draft');
+          assert.equal(calls.length,1);
+          await open(location.hash);
+          assert.deepEqual(calls[1],['ra:111','ra:222'],'Reopening the address reads only the confirmed pair');
+          await open('#storage?tab=diff&input=manual');
+          await edit('before','ra:222');await edit('after','');
+          await tab('Проводник');await tab('Сравнение');
+          assert.deepEqual(address(),[null,null]);assert.deepEqual(values(),['ra:222','']);
+          await open(location.hash);assert.deepEqual(values(),['','']);assert.equal(calls.length,2);
+        """)
 
     def test_refresh_preserves_an_existing_comparison_draft_until_submit(self):
         self.run_storage_panel_script(r"""
@@ -700,6 +817,14 @@ class StorageNavigationTests(unittest.TestCase):
             const preview = document.getElementById('st-diff-preview');
             const split = findNode(preview, n => n.tag === 'div' && n.className?.split(' ').includes('st-diff-split'));
             assert.equal(split.className.split(' ').includes('is-delimited'), path !== 'metrics.json', path);
+            const wrap = findNode(preview, n => n.tag === 'input' && n.attrs.type === 'checkbox');
+            if (path === 'metrics.json') assert.equal(wrap, null);
+            else {
+              await wrap.dispatchAsync('change', {target:{checked:false}});
+              assert.ok(findNode(preview, n => n.className?.includes('is-unwrapped')));
+              await wrap.dispatchAsync('change', {target:{checked:true}});
+              assert.equal(findNode(preview, n => n.className?.includes('is-unwrapped')), null);
+            }
           }
         """)
 

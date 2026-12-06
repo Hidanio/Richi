@@ -1375,9 +1375,9 @@ def handle_get(handler, url, *, settings, database, workspace, store_args, locks
             if path == "/api/artifacts/suggest":
                 params = _parse_query(
                     url.query,
-                    {"prefix", "project", "task", "role", "type", "tag", "general", "limit"},
+                    {"prefix", "project", "task", "role", "type", "tag", "general", "all_versions", "limit"},
                     ints=("limit",),
-                    bools=("general",),
+                    bools=("general", "all_versions"),
                 )
                 prefix = api.string(params.get("prefix"), "prefix")
                 role = _optional_str(params.get("role"), "role", max_len=16)
@@ -1392,6 +1392,7 @@ def handle_get(handler, url, *, settings, database, workspace, store_args, locks
                     type=_optional_str(params.get("type"), "type", max_len=64),
                     tag=params.get("tag") or None,
                     general=params.get("general", False),
+                    all_versions=params.get("all_versions", False),
                     limit=_bounded_int(params.get("limit", 10), 1, 50, "limit"),
                 )
                 handler.send_data(200, artifact_commands.run(settings, args, api))
