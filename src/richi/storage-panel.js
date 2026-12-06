@@ -1588,6 +1588,7 @@
         ...page, files: [...previous.files, ...page.files], uses: [...previous.uses, ...page.uses],
       } : page;
       state.diffArtifactId = page.artifact_id || state.showData?.artifact_id || '';
+      if (!state.diffCustomInput) useComparedEditionUris(page);
       if (!append) rememberComparedVersions(page);
       syncUrlHash(false);
     } catch (err) {
@@ -1611,7 +1612,11 @@
     state.diffPreviewChoice = choice;
     syncUrlHash();
     render();
-    if (focus) document.getElementById('st-diff-preview')?.focus();
+    if (focus) {
+      const card = document.getElementById('st-diff-preview');
+      card?.focus({ preventScroll: true });
+      card?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+    }
     let result;
     try {
       const files = await Promise.all([beforeUri, afterUri].map((uri) =>
@@ -1631,18 +1636,20 @@
     if (!preview) return null;
     const delimited = ['csv', 'tsv'].includes(detectFileKind(state.diffPreviewChoice?.previewPath));
     const side = (index) => {
-      const file = preview.files[index];
+      const file = preview.files?.[index];
       const content = !file ? 'Файл отсутствует' : file.binary ? 'Бинарный файл' : file.text || 'Пустой файл';
       return h('section', { className: 'st-diff-side' },
         h('h4', null, preview.labels[index], file?.truncated ? ' · начало файла' : ''),
-        h('pre', { tabindex: '0', 'aria-label': preview.labels[index], onScroll: updateComparisonPosition }, content));
+        preview.loading
+          ? h('pre', index === 0 ? { role: 'status' } : { 'aria-hidden': 'true' }, index === 0 ? 'Читаем обе версии файла…' : '…')
+          : h('pre', { tabindex: '0', 'aria-label': preview.labels[index], onScroll: updateComparisonPosition }, content));
     };
     return h('section', { key: 'diff-file-preview', className: 'st-card', id: 'st-diff-preview', tabindex: '-1' },
       h('h3', { className: 'st-preview-title' }, preview.title),
-      preview.loading ? h('p', { role: 'status' }, 'Читаем обе версии файла…')
-        : preview.error ? h('div', { className: 'st-banner is-error', role: 'alert' }, preview.error)
-          : h('div', { className: 'st-diff-split' + (delimited ? ' is-delimited' : ''), style: { '--st-diff-left': `${state.diffLeftPct}%` } },
-            side(0), renderDiffSash(), side(1)));
+      preview.error ? h('div', { className: 'st-banner is-error', role: 'alert' }, preview.error)
+        : h('div', { className: 'st-diff-split' + (delimited ? ' is-delimited' : ''),
+            style: { '--st-diff-left': `${state.diffLeftPct}%` } },
+          side(0), preview.loading ? h('div', { className: 'st-sash', 'aria-hidden': 'true' }) : renderDiffSash(), side(1)));
   }
 
   function sourceCardLabel(source) {
@@ -4755,21 +4762,49 @@
     return state.versionsList.map(v => ({ uri: v.version_uri, label: `${title} — v${v.version}` }));
   }
 
-  function rememberComparedVersions(page) {
-    const card = state.diffArtifactId;
-    const saved = state.diffVersions;
-    let options;
-    if (card && card === state.showData?.artifact_id) {
-      options = selectedVersionOptions();
-    } else if (saved?.card === card && saved.project === state.project && saved.storeKey === state.expectedStoreKey) {
-      options = saved.options;
-    } else {
-      const title = page.card_title || card;
-      options = [...new Map([[page.before_uri, page.before_version], [page.after_uri, page.after_version]])]
-        .filter(([uri, version]) => uri && Number.isInteger(version))
-        .map(([uri, version]) => ({ uri, label: `${title} — v${version}` }));
+  function useComparedEditionUris(page) {
+    state.diffBeforeUri = page.before_uri;
+    state.diffAfterUri = page.after_uri;
+    state.diffContext = diffContextKey();
+  }
+
+  async function rememberComparedVersions(page) {
+    const card = state.diffArtifactId, project = state.project, storeKey = state.expectedStoreKey;
+    let versions = state.diffVersions;
+    if (!versions || versions.card !== card || versions.project !== project || versions.storeKey !== storeKey) {
+      versions?.request?.abort();
+      versions = state.diffVersions = { card, project, storeKey, options: [] };
     }
-    state.diffVersions = { card, project: state.project, storeKey: state.expectedStoreKey, options };
+    // The comparison can be read and edited while the card's editions load.
+    const title = page.card_title || card;
+    const options = new Map(versions.options.map(option => [option.uri, option]));
+    if (card && card === state.showData?.artifact_id) {
+      for (const option of selectedVersionOptions()) options.set(option.uri, option);
+    }
+    const knownPair = options.has(page.before_uri) && options.has(page.after_uri);
+    for (const [uri, edition] of [[page.before_uri, page.before_version], [page.after_uri, page.after_version]]) {
+      if (uri && Number.isInteger(edition)) options.set(uri, { uri, label: `${title} — v${edition}` });
+    }
+    versions.options = [...options.values()];
+    if (knownPair && (versions.loaded || (versions.request && !versions.request.signal.aborted))) return;
+    versions.request?.abort();
+    versions.loaded = false;
+    const request = new AbortController();
+    versions.request = request;
+    try {
+      const rows = await fetchVersionSection(page.before_uri, project, 'versions', request.signal);
+      if (request.signal.aborted || versions !== state.diffVersions) return;
+      const uris = new Set(rows.map(row => row.version_uri));
+      if (uris.has(page.before_uri) && uris.has(page.after_uri) && versions.options.every(option => uris.has(option.uri))) {
+        versions.options = rows.map(row => ({ uri: row.version_uri, label: `${title} — v${row.version}` }));
+        versions.loaded = true;
+      }
+    } catch {
+      // Keep the compared editions if their catalog is temporarily unavailable.
+    } finally {
+      if (versions.request === request) versions.request = null;
+      if (versions === state.diffVersions && state.mainTab === 'diff' && !mountRoot.hidden) render();
+    }
   }
 
   function comparisonVersionOptions() {
@@ -4857,7 +4892,9 @@
                       state.diffCustomInput = useSelects;
                       if (!state.diffCustomInput) {
                         const uris = new Set(versionOptions.map((o) => o.uri));
-                        if (!uris.has(state.diffBeforeUri) || !uris.has(state.diffAfterUri)) {
+                        if (diff && uris.has(diff.before_uri) && uris.has(diff.after_uri)) {
+                          useComparedEditionUris(diff);
+                        } else if (!uris.has(state.diffBeforeUri) || !uris.has(state.diffAfterUri)) {
                           setDiffPair(versionOptions[versionOptions.length - 2].uri, versionOptions[versionOptions.length - 1].uri);
                         }
                       }
@@ -5644,6 +5681,10 @@
 
   async function refreshActive() {
     visitedComparison = null;
+    if (state.mainTab === 'diff' && state.diffVersions) {
+      state.diffVersions.request?.abort();
+      state.diffVersions.loaded = false;
+    }
     const seq = activationSeq, hash = location.hash;
     const current = () => seq === activationSeq && hash === location.hash && !mountRoot.hidden;
     await loadOverview(state.mainTab === 'admin');
@@ -5691,6 +5732,7 @@
   function notifyStoreChanged() {
     readingPositions.clear();
     visitedComparison = null;
+    state.diffVersions?.request?.abort();
     state.diffVersions = null;
     clearDiffResult();
     state.storeFrozen = true;

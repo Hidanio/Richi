@@ -15,6 +15,138 @@ except ModuleNotFoundError:
 class StorageNavigationTests(unittest.TestCase):
     run_storage_panel_script = panel.StoragePanelLogicTests.run_storage_panel_script
 
+    def test_cold_comparison_loads_all_card_editions_without_replacing_the_draft_or_result(self):
+        self.run_storage_panel_script(r"""
+          const fallback = fetch, rep3 = reportV2 + '-v3', uris = [reportV1, reportV2, rep3];
+          const response = body => ({ok:true, json:async()=>body});
+          const row = uri => ({version_uri:uri, version:uris.indexOf(uri)+1});
+          const pages = [], comparisons = [];
+          let release, blocked = new Promise(resolve => { release = resolve; }), fail = false;
+          globalThis.fetch = async (url, init) => {
+            const {pathname, searchParams:q} = new URL(url, 'http://localhost');
+            if (pathname === '/api/artifacts/show' && q.get('section') === 'versions') {
+              pages.push([q.get('project'), q.get('uri'), q.get('after')]);
+              if (fail) return {ok:false,status:503,json:async()=>({error:'Versions unavailable'})};
+              if (!q.has('after')) return response({versions:uris.slice(0,2).map(row),has_more:true,next_after:'third'});
+              await blocked;
+              return response({versions:[row(rep3)],has_more:false});
+            }
+            if (pathname === '/api/artifacts/diff') {
+              const before=q.get('before'), after=q.get('after_version');
+              comparisons.push([before,after]);
+              return response({artifact_id:'report',card_title:'Editions',before_uri:before,after_uri:after,
+                before_version:row(before).version,after_version:row(after).version,has_more:false,uses:[],
+                files:before===after?[]:[{path:'metrics.json',change:'changed',before:{},after:{}}]});
+            }
+            return fallback(url,init);
+          };
+          const open = async (project,before,after,input='card') => {
+            location.hash = '#storage?' + new URLSearchParams({tab:'diff',project,before,after,input});
+            await RichiStorage.activate(location.hash);
+          };
+          const field = side => document.getElementById('st-diff-' + side);
+          const btn = text => findNode(mount, n=>n.tag==='button' && n.textContent===text);
+          const next = () => new Promise(setImmediate);
+          const choices = side => field(side).childNodes.map(option => option.value);
+
+          await open('search',reportV1,reportV2);
+          assert.ok(btn('metrics.json'), 'Comparison renders while the list is still loading');
+          await btn('⇄').dispatchAsync('click');
+          release(); await next();
+          assert.deepEqual(pages,[['search',reportV1,null],['search',reportV1,'third']]);
+          assert.deepEqual(choices('before'),uris);
+          assert.deepEqual(choices('after'),uris);
+          assert.deepEqual([field('before').value,field('after').value],[reportV2,reportV1]);
+          assert.deepEqual(comparisons,[[reportV1,reportV2]], 'Completing the list does not submit the edited pair');
+          await field('after').dispatchAsync('change',{target:{value:rep3}});
+          assert.equal(field('after').value,rep3);
+
+          await open('other',reportV2,reportV2);
+          await next();
+          assert.deepEqual(choices('before'),uris);
+          assert.equal(field('after').value,reportV2);
+          assert.match(mount.textContent,/0 файловых изменений/);
+
+          fail = true;
+          await open('search',reportV1,reportV2,'manual'); await next();
+          assert.equal(field('before').tag,'input');
+          await btn('metrics.json').dispatchAsync('click');
+          assert.match(document.getElementById('st-diff-preview').textContent,/metrics.json/);
+          assert.equal(field('before').value,reportV1);
+          fail = false;
+          await RichiStorage.refresh(); await next();
+          assert.equal(field('before').tag,'input','A recovered edition list preserves manual entry');
+          assert.ok(document.getElementById('st-diff-preview'));
+          await btn('Выбрать версии карточки').dispatchAsync('click');
+          assert.deepEqual(choices('after'),uris);
+        """)
+
+    def test_comparison_refreshes_warm_editions_and_discards_late_project_or_store_reads(self):
+        self.run_storage_panel_script(r"""
+          const fallback = fetch, v3=v2+'-v3', v4=v2+'-v4', all=[v1,v2,v3,v4];
+          const response = body => ({ok:true,json:async()=>body});
+          const row = uri => ({version_uri:uri,version:all.indexOf(uri)+1});
+          let visible=[v1,v2,v3], hold=null;
+          globalThis.fetch = async (url,init) => {
+            const {pathname,searchParams:q}=new URL(url,'http://localhost');
+            if (pathname==='/api/artifacts/show' && q.get('section')==='versions') {
+              const captured = visible.slice();
+              if (hold) { const wait=hold; hold=null; await wait; }
+              return response({versions:captured.map(row)});
+            }
+            if (pathname==='/api/artifacts/diff') {
+              const canonical=uri=>({'ra:old':v1,'ra:new':v2})[uri] || uri;
+              const before=canonical(q.get('before')), after=canonical(q.get('after_version'));
+              return response({artifact_id:'bench',card_title:'Bench',before_uri:before,after_uri:after,
+                before_version:row(before).version,after_version:row(after).version,files:[],uses:[]});
+            }
+            return fallback(url,init);
+          };
+          const open=async fields=>{
+            location.hash='#storage?'+new URLSearchParams(fields);
+            await RichiStorage.activate(location.hash);
+          };
+          const route=(project,input)=>({tab:'diff',project,input,before:'ra:new',after:'ra:old'});
+          const field=side=>document.getElementById('st-diff-'+side);
+          const choices=()=>field('after').childNodes.map(option=>option.value);
+          const next=()=>new Promise(setImmediate);
+          const switcher=()=>findNode(mount,n=>n.tag==='button' && n.textContent==='Выбрать версии карточки');
+          await open(route('search','manual')); await next();
+          assert.deepEqual([field('before').value,field('after').value],['ra:new','ra:old']);
+          await switcher().dispatchAsync('click');
+          assert.deepEqual([field('before').value,field('after').value],[v2,v1]);
+          assert.deepEqual(choices(),[v1,v2,v3]);
+
+          await open({project:'search',uri:v2,file:'metrics.json'});
+          await open(route('search','card')); await next();
+          assert.deepEqual(choices(),[v1,v2,v3]);
+          assert.deepEqual([field('before').value,field('after').value],[v2,v1]);
+          visible=[...all];
+          await RichiStorage.refresh(); await next();
+          assert.deepEqual(choices(),all,'Refresh discovers v4 even after the inspector loaded this card');
+
+          let release;
+          hold=new Promise(resolve=>{release=resolve;});
+          await RichiStorage.refresh();
+          visible=[v1,v2];
+          await open(route('other','card')); await next();
+          release(); await next();
+          assert.deepEqual(choices(),[v1,v2],'A delayed response from search cannot replace options in other');
+          hold=new Promise(resolve=>{release=resolve;});
+          await RichiStorage.refresh();
+          visible=[...all];
+          await open({...route('other','card'),before:v1,after:v3}); await next();
+          assert.deepEqual(choices(),all,'A newly confirmed v3 starts a fresh list and finds v4 as well');
+          release(); await next();
+          assert.deepEqual(choices(),all,'An older list of the same card cannot roll back its confirmed editions');
+          assert.equal(field('after').value,v3);
+          hold=new Promise(resolve=>{release=resolve;});
+          await RichiStorage.refresh();
+          RichiStorage.notifyStoreChanged();
+          release(); await next();
+          assert.ok(!choices().includes(v2),'Replacing the store discards outstanding reads of the old card');
+        """)
+
     def test_file_history_restores_each_visits_csv_view_and_scroll(self):
         self.run_storage_panel_script(r"""
           const previous = fetch, path = 'metrics.csv', file = {path, uri:v1 + '/' + path};
@@ -307,6 +439,16 @@ class StorageNavigationTests(unittest.TestCase):
     def test_diff_file_text_stays_under_its_heading_in_either_response_order(self):
         self.run_storage_panel_script(r"""
           const fallback = fetch, file = '/metrics.json';
+          const revealed = [];
+          FakeEl.prototype.scrollIntoView = function(options) {
+            assert.deepEqual(options, {block:'nearest', inline:'nearest'});
+            const split = findNode(this, el => el.className?.split(' ').includes('st-diff-split'));
+            const placeholders = split.childNodes.filter(el => el.className === 'st-diff-side')
+              .map(side => findNode(side, el => el.tag === 'pre'));
+            assert.equal(placeholders.filter(el => el.attrs.role === 'status').length, 1);
+            assert.ok(placeholders.every(el => !('tabindex' in el.attrs)));
+            revealed.push(placeholders.map(el => el.textContent));
+          };
           // Each report cites an independently versioned source (v1 and v2).
           const reportVersions = new Map([[reportV1, 11], [reportV2, 12]]);
           const releases = new Map(), delivered = [];
@@ -333,8 +475,10 @@ class StorageNavigationTests(unittest.TestCase):
             for (const [first, second] of [sides, [...sides].reverse()]) {
               releases.clear();
               delivered.length = 0;
+              revealed.length = 0;
               const reading = action.dispatchAsync('click');
               await new Promise(setImmediate);
+              assert.deepEqual(revealed, [['Читаем обе версии файла…', '…']], 'Both sides are in place upon selection');
               assert.deepEqual(new Set(releases.keys()), new Set(sides.map(side => side.uri)));
               releases.get(first.uri)();
               await new Promise(setImmediate);
@@ -342,6 +486,7 @@ class StorageNavigationTests(unittest.TestCase):
               releases.get(second.uri)();
               await reading;
               assert.deepEqual(delivered, [first.uri, second.uri]);
+              assert.equal(revealed.length, 1, 'Arrival of file contents preserves subsequent user scrolling');
 
               const preview = document.getElementById('st-diff-preview');
               for (const {heading, text} of sides) {
