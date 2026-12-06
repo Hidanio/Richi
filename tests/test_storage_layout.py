@@ -1,5 +1,7 @@
 """Verify the mobile explorer and reader with the system browser's CSS engine."""
 
+from contextlib import contextmanager
+import errno
 import json
 import os
 from pathlib import Path
@@ -14,6 +16,24 @@ from cli_environment import cli_environment
 from richi import serve
 
 
+@contextmanager
+def browser_directory():
+    directory = tempfile.TemporaryDirectory()
+    try:
+        yield Path(directory.name)
+    finally:
+        # Chrome helpers can finish writing the profile after the browser process exits.
+        deadline = time.monotonic() + 5
+        while True:
+            try:
+                directory.cleanup()
+                break
+            except OSError as err:
+                if err.errno != errno.ENOTEMPTY or time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.05)
+
+
 class StoragePanelLayoutTests(unittest.TestCase):
     def test_responsive_explorer_reader_and_comparison(self):
         names = (os.environ.get("CHROME_BIN"), "google-chrome", "chromium", "chromium-browser",
@@ -21,8 +41,7 @@ class StoragePanelLayoutTests(unittest.TestCase):
         chrome = next((path for name in names if name and (path := shutil.which(name))), None)
         if not chrome:
             self.skipTest("Chrome or Chromium is required to exercise the CSS layout")
-        with tempfile.TemporaryDirectory() as temp_dir:
-            root = Path(temp_dir)
+        with browser_directory() as root:
             profile = root / "profile"
             page = root / "layout.html"
             page.write_text("""<!doctype html><meta charset="utf-8">
