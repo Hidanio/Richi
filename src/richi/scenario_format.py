@@ -630,6 +630,34 @@ def _hints(value, where):
                 _integer(value[name], where + "." + name, 1, 1440)
 
 
+def _matches_output_type(value, expected):
+    if expected == "string":
+        return isinstance(value, str)
+    if expected == "boolean":
+        return isinstance(value, bool)
+    if expected == "number":
+        return isinstance(value, (int, float)) and not isinstance(value, bool)
+    if expected == "list":
+        return isinstance(value, list)
+    if expected == "object":
+        return isinstance(value, dict)
+    return False
+
+
+def output_contract_errors(outputs, data, files):
+    """Validate the declared outputs for both a submitted report and a reused fork result."""
+    reasons = []
+    for field, spec in (outputs.get("data") or {}).items():
+        if field not in data:
+            if spec.get("required"):
+                reasons.append("missing required data field: " + field)
+        elif not _matches_output_type(data[field], spec["type"]):
+            reasons.append("data.%s must be %s" % (field, spec["type"]))
+    if (outputs.get("files") or {}).get("required") and not files:
+        reasons.append("report.files must list at least one file")
+    return reasons
+
+
 def _outputs(value, where):
     _object(value, where, {"data", "files"})
     if "data" in value:

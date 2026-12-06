@@ -79,7 +79,7 @@ def _frozen_outputs_compatible(spec, rows):
     for row in rows:
         if row["status"] == "done":
             report = json.loads(row["result_json"] or "{}")
-            if scenario_runs.output_contract_errors(outputs, report.get("data") or {}, report.get("files") or []):
+            if scenario_format.output_contract_errors(outputs, report.get("data") or {}, report.get("files") or []):
                 return False
     return True
 

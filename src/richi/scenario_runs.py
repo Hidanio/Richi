@@ -1071,34 +1071,6 @@ def release_step(conn, api, run_id, step_key, *, checked_project=None, project_p
 # ---------------------------------------------------------------- report validation
 
 
-def _matches_output_type(value, expected):
-    if expected == "string":
-        return isinstance(value, str)
-    if expected == "boolean":
-        return isinstance(value, bool)
-    if expected == "number":
-        return isinstance(value, (int, float)) and not isinstance(value, bool)
-    if expected == "list":
-        return isinstance(value, list)
-    if expected == "object":
-        return isinstance(value, dict)
-    return False
-
-
-def output_contract_errors(outputs, data, files):
-    """Validate the declared outputs for both a submitted report and a reused fork result."""
-    reasons = []
-    for field, spec in (outputs.get("data") or {}).items():
-        if field not in data:
-            if spec.get("required"):
-                reasons.append("missing required data field: " + field)
-        elif not _matches_output_type(data[field], spec["type"]):
-            reasons.append("data.%s must be %s" % (field, spec["type"]))
-    if (outputs.get("files") or {}).get("required") and not files:
-        reasons.append("report.files must list at least one file")
-    return reasons
-
-
 def _verify_file_exists_io(rel_path, project_path):
     """Read-only filesystem verification for file_exists (anchored O_NOFOLLOW + .git-safe inside project_path)."""
     clean, err = scenario_findings._safe_rel_repo_path(rel_path)
@@ -1349,7 +1321,7 @@ def _validate_report(report, step_row, step_spec, ctx, project_path, preflight_i
     if status == "failed":
         return reasons
 
-    reasons.extend(output_contract_errors(step_spec.get("outputs") or {}, data, files))
+    reasons.extend(scenario_format.output_contract_errors(step_spec.get("outputs") or {}, data, files))
 
     exit_code = report.get("exit_code")
     if exit_code is None and "exit_code" in data:
