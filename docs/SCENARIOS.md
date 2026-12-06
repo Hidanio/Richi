@@ -76,13 +76,17 @@ workflow:
   inside `/tracker` and `/board` task cards, links to the run's `task` node on
   the graph, and copyable `richi scenario answer` commands for waiting human
   gates (gates are answered in chat, not in the browser).
-- **Scenarios**: catalog of global, project and built-in definitions plus a
-  visual DAG and list editor (including extracting selected steps into reusable
-  blocks and unpacking a `scenario` block node into editable steps). If another
-  step reads the combined result of a block, edit that reference before unpacking.
-  Dependencies expressed in `needs` carry over to the unpacked steps. A page
-  opened by `richi map` saves definitions directly; a bookmarked page composes a
-  `richi scenario apply` command instead.
+- **Scenarios**: catalog of global, project and built-in definitions grouped by
+  category (`onboarding`, `development`, `review`, `research`, custom categories
+  managed via `richi scenario category list` / `add` / `update` / `remove`, and a
+  dedicated `system` maintenance tray for `knowledge-validation`,
+  `knowledge-curation`, and `workspace-hygiene`) plus a visual DAG and list
+  editor (including extracting selected steps into reusable blocks and unpacking
+  a `scenario` block node into editable steps). If another step reads the
+  combined result of a block, edit that reference before unpacking. Dependencies
+  expressed in `needs` carry over to the unpacked steps. A page opened by
+  `richi map` saves definitions and categories directly; a bookmarked page
+  composes `richi scenario apply` and `richi scenario category` commands instead.
 - **Blocks**: library of reusable step sequences (`tags: ["block"]`, including
   built-in starter blocks `block-context-preflight` and `block-human-signoff`),
   block authoring, inserting a block into a scenario as a linked `scenario` step

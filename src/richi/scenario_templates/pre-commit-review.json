@@ -6,6 +6,7 @@
   "description": "Read-only check of staged and unstaged changes against project memory, verifying file, line and code evidence for each finding.",
   "when_to_use": "Before git commit or push when a focused read-only diff review is needed.",
   "run_title": "Pre-commit: {{inputs.focus}}",
+  "category": "review",
   "tags": ["review", "pre-commit"],
   "inputs": {
     "target": {

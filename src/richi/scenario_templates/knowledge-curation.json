@@ -1,0 +1,132 @@
+{
+  "format": "richi-scenario",
+  "format_version": 1,
+  "id": "knowledge-curation",
+  "title": "Knowledge curation, deduplication and graph hygiene",
+  "description": "Review quarantined hypotheses, plan safe deduplication without losing provenance, repair missing scoped graph links, and refresh semantic question hints.",
+  "when_to_use": "When curating Richi cards: cleaning up duplicate notes, triaging accumulated hypotheses, linking isolated concepts, or improving recall coverage.",
+  "run_title": "Knowledge Curation: {{inputs.scope_hint}}",
+  "category": "system",
+  "tags": ["system", "maintenance", "curation", "richi"],
+  "inputs": {
+    "scope_hint": {
+      "type": "string",
+      "title": "Workspace or project scope",
+      "eval_role": "input",
+      "description": "Project ID or topic slice to curate",
+      "default": "current workspace"
+    }
+  },
+  "steps": [
+    {
+      "id": "inventory",
+      "type": "instruction",
+      "title": "Inventory hypothesis quarantine, duplicates and graph gaps",
+      "needs": [],
+      "params": {
+        "text": "Inspect knowledge hygiene in '{{inputs.scope_hint}}' strictly in read-only mode (do not modify any records). Run `richi query facets --family all --by knowledge_state --include-hypotheses`, `richi query select --family all --where \"knowledge_state = 'hypothesis'\" --include-hypotheses`, and `richi punisher --limit 20` (scoped with `--project <ID>` when applicable). Read full candidate records (`entry/entity/edge get` and `graph neighbors`) to inspect duplicate text, shared aliases, isolated entities and `concept` cards missing `used_in -> project:<id>` edges. Return data.quarantine_items (list), data.consolidation_groups (list) and data.graph_gaps (list)."
+      },
+      "outputs": {
+        "data": {
+          "quarantine_items": {
+            "type": "list",
+            "required": true
+          },
+          "consolidation_groups": {
+            "type": "list",
+            "required": true
+          },
+          "graph_gaps": {
+            "type": "list",
+            "required": true
+          }
+        }
+      },
+      "checks": [
+        {
+          "kind": "data_required",
+          "path": "quarantine_items"
+        },
+        {
+          "kind": "data_required",
+          "path": "consolidation_groups"
+        },
+        {
+          "kind": "data_required",
+          "path": "graph_gaps"
+        }
+      ]
+    },
+    {
+      "id": "curation_plan",
+      "type": "instruction",
+      "title": "Challenge merges and prepare safe maintenance plan",
+      "needs": ["inventory"],
+      "hints": {
+        "subagent": true
+      },
+      "params": {
+        "text": "In a clean context, apply MEMORY_AUDIT.md and ENCYCLOPEDIA.md rules to the inventory ({{steps.inventory.summary}}). Reject unsafe merges: keep different versions, failed experiments, distinct contracts and Jira tasks separate; never promote `hypothesis` to `confirmed` without verified source content. Draft an exact reversible plan covering: (1) true duplicates to consolidate with full claim/source preservation and `supersedes` edges, (2) verified `used_in` or semantic edges to add, (3) hypotheses to keep quarantined vs promote, and (4) bilingual `semantic-index questions` hints for consolidated cards. Return data.planned_actions (list)."
+      },
+      "outputs": {
+        "data": {
+          "planned_actions": {
+            "type": "list",
+            "required": true
+          }
+        }
+      },
+      "checks": [
+        {
+          "kind": "data_required",
+          "path": "planned_actions"
+        }
+      ]
+    },
+    {
+      "id": "curation_checklist",
+      "type": "checklist",
+      "title": "Confirm knowledge curation safety checks",
+      "needs": ["curation_plan"],
+      "params": {
+        "items": [
+          {"text": "Proposed merges preserve all unique claims, numbers, rejected approaches and sources", "required": true},
+          {"text": "No hypothesis card is promoted to confirmed without verified source content", "required": true},
+          {"text": "A fresh SQLite backup will be created before applying record updates", "required": true}
+        ]
+      }
+    },
+    {
+      "id": "apply_curation",
+      "type": "instruction",
+      "title": "Backup store, apply CAS updates and refresh question hints",
+      "needs": ["curation_checklist"],
+      "if": "steps.curation_checklist.status == 'done'",
+      "params": {
+        "text": "Apply the approved curation plan ({{steps.curation_plan.summary}}) following MAINTENANCE.md: run `richi backup` first (omit `--project-path`), snapshot sources via `richi sources snapshot` before consolidating records, execute `entry/entity/edge put` using fresh `get` payloads and `expected_updated_at` optimistic concurrency (creating `supersedes` edges before setting `knowledge_state: \"superseded\"`), update bilingual question hints via `richi semantic-index questions --json -` (omit `--project-path`), and verify integrity with `richi check` and `richi sources check` (plus `richi semantic-index status`, running `semantic-index build` only if an embedding endpoint is configured and reachable). Return data.applied_actions (list)."
+      },
+      "outputs": {
+        "data": {
+          "applied_actions": {
+            "type": "list",
+            "required": true
+          }
+        }
+      },
+      "checks": [
+        {
+          "kind": "data_required",
+          "path": "applied_actions"
+        }
+      ]
+    }
+  ],
+  "layout": {
+    "positions": {
+      "inventory": {"x": 36, "y": 80},
+      "curation_plan": {"x": 352, "y": 80},
+      "curation_checklist": {"x": 668, "y": 80},
+      "apply_curation": {"x": 984, "y": 80}
+    }
+  }
+}

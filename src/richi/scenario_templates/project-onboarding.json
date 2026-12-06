@@ -1,0 +1,171 @@
+{
+  "format": "richi-scenario",
+  "format_version": 1,
+  "id": "project-onboarding",
+  "title": "Project onboarding and initial knowledge base",
+  "description": "Explore an existing repository, map entry points and module boundaries, verify build and test commands, and record approved foundational knowledge in Richi.",
+  "when_to_use": "When onboarding an existing repository into Richi or building the initial architecture and concept base for a project.",
+  "run_title": "Onboarding: {{inputs.repo_target}}",
+  "category": "onboarding",
+  "tags": ["onboarding", "discovery", "knowledge"],
+  "inputs": {
+    "repo_target": {
+      "type": "string",
+      "title": "Repository or project target",
+      "eval_role": "input",
+      "description": "Repository path, project name or subsystem to onboard",
+      "default": "current repository"
+    },
+    "focus": {
+      "type": "string",
+      "title": "Discovery focus",
+      "description": "Key areas to emphasize during initial discovery",
+      "default": "architecture, module boundaries, data stores, build and test workflows"
+    }
+  },
+  "steps": [
+    {
+      "id": "existing_memory",
+      "type": "memory.recall",
+      "title": "Check existing workspace memory",
+      "needs": [],
+      "params": {
+        "query": "{{inputs.repo_target}} architecture components rules",
+        "limit": 12
+      }
+    },
+    {
+      "id": "structure_and_commands",
+      "type": "instruction",
+      "title": "Map entry points, build and test commands",
+      "needs": ["existing_memory"],
+      "params": {
+        "text": "Inspect '{{inputs.repo_target}}' in read-only mode (do not modify repository files). Check `richi project list` and `richi project check` to see whether this checkout is already registered, inspect manifests/Makefiles/CI configs, and identify canonical build, lint and test entry points (existing context: {{steps.existing_memory.summary}}). Return data.entry_points (list of key files/services) and data.commands (list of verified or documented developer commands)."
+      },
+      "outputs": {
+        "data": {
+          "entry_points": {
+            "type": "list",
+            "required": true
+          },
+          "commands": {
+            "type": "list",
+            "required": true
+          }
+        }
+      },
+      "checks": [
+        {
+          "kind": "data_required",
+          "path": "entry_points"
+        },
+        {
+          "kind": "data_required",
+          "path": "commands"
+        }
+      ]
+    },
+    {
+      "id": "architecture_and_concepts",
+      "type": "instruction",
+      "title": "Trace module boundaries and domain concepts",
+      "needs": ["existing_memory"],
+      "hints": {
+        "subagent": true
+      },
+      "params": {
+        "text": "In a clean context without modifying repository files, trace the architecture of '{{inputs.repo_target}}' focusing on '{{inputs.focus}}'. Identify core modules/subsystems, data ownership and storage boundaries, external dependencies, and ambiguous domain terms that warrant scoped Encyclopedia `concept` cards. Return data.modules (list) and data.concepts (list)."
+      },
+      "outputs": {
+        "data": {
+          "modules": {
+            "type": "list",
+            "required": true
+          },
+          "concepts": {
+            "type": "list",
+            "required": true
+          }
+        }
+      },
+      "checks": [
+        {
+          "kind": "data_required",
+          "path": "modules"
+        },
+        {
+          "kind": "data_required",
+          "path": "concepts"
+        }
+      ]
+    },
+    {
+      "id": "synthesize_plan",
+      "type": "instruction",
+      "title": "Draft initial knowledge base plan",
+      "needs": ["structure_and_commands", "architecture_and_concepts"],
+      "params": {
+        "text": "Combine structure/commands ({{steps.structure_and_commands.summary}}) and architecture/concepts ({{steps.architecture_and_concepts.summary}}) with prior memory ({{steps.existing_memory.summary}}). Propose a concise initial knowledge plan: (1) project registration (`richi project add` without `--project-path` if unregistered), (2) verified component/tool/concept entities (with `used_in -> project:<id>` edges), (3) foundational architecture `fact`/`decision` entries backed by exact source files, and (4) candidate standing rules or open questions to keep as `hypothesis`. Return data.proposed_records (list)."
+      },
+      "outputs": {
+        "data": {
+          "proposed_records": {
+            "type": "list",
+            "required": true
+          }
+        }
+      },
+      "checks": [
+        {
+          "kind": "data_required",
+          "path": "proposed_records"
+        }
+      ]
+    },
+    {
+      "id": "approve_onboarding",
+      "type": "gate",
+      "title": "Review proposed knowledge base",
+      "needs": ["synthesize_plan"],
+      "params": {
+        "question": "Proposed initial knowledge map for '{{inputs.repo_target}}':\n{{steps.synthesize_plan.summary}}\n\nWhich items should be saved to Richi?",
+        "options": ["save_approved", "report_only"],
+        "allow_comment": true
+      }
+    },
+    {
+      "id": "persist_knowledge",
+      "type": "instruction",
+      "title": "Register project and save verified records",
+      "needs": ["approve_onboarding"],
+      "if": "steps.approve_onboarding.answer == 'save_approved'",
+      "params": {
+        "text": "Apply the approved onboarding plan ({{steps.synthesize_plan.summary}}; user notes: {{steps.approve_onboarding.comment}}): register the repository via `richi project add` if not yet registered (omit `--project-path` on `project add`/`project scan`), capture verified Git source evidence via `richi --project-path <PATH> sources capture`, create approved `entity` and `entry` records with `expected_updated_at: null` (linking `concept` cards via confirmed sourced `used_in -> project:<id>` edges), and keep any unverified assumptions in `knowledge_state: \"hypothesis\"`. Return data.saved_refs (list of created Richi refs)."
+      },
+      "outputs": {
+        "data": {
+          "saved_refs": {
+            "type": "list",
+            "required": true
+          }
+        }
+      },
+      "checks": [
+        {
+          "kind": "data_required",
+          "path": "saved_refs"
+        }
+      ]
+    }
+  ],
+  "layout": {
+    "positions": {
+      "existing_memory": {"x": 36, "y": 102},
+      "structure_and_commands": {"x": 352, "y": 36},
+      "architecture_and_concepts": {"x": 352, "y": 168},
+      "synthesize_plan": {"x": 668, "y": 102},
+      "approve_onboarding": {"x": 984, "y": 102},
+      "persist_knowledge": {"x": 1300, "y": 102}
+    }
+  }
+}

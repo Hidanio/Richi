@@ -47,6 +47,10 @@ JOURNAL_TTL_KEY = "scenario_journal_ttl_hours"
 _LEGACY_JOURNAL_TTL_KEY = "scenario:journal_ttl_hours"
 DEFAULT_JOURNAL_TTL_HOURS = 72
 MAX_JOURNAL_TTL_HOURS = 8760
+CATEGORIES_KEY = "scenario_categories"
+MAX_CUSTOM_CATEGORIES = 50
+MAX_CATEGORY_TITLE = 80
+MAX_CATEGORY_DESC = 300
 MAX_NAMED = 200
 MAX_SOURCE = 500
 CHANGE_FIELDS = {
@@ -174,6 +178,7 @@ def _summary(record):
         "title": definition["title"],
         "description": definition.get("description", ""),
         "when_to_use": definition.get("when_to_use", ""),
+        "category": definition.get("category"),
         "tags": definition.get("tags", []),
         "scope": record["scope"],
         "project_id": record["project_id"],
@@ -182,6 +187,164 @@ def _summary(record):
         "steps": len(definition["steps"]),
         "inputs": list((definition.get("inputs") or {}).keys()),
         "updated_at": record.get("updated_at"),
+    }
+
+
+def _matches_category(record, category):
+    if category is None:
+        return True
+    cat = record["definition"].get("category") or ""
+    if category == "uncategorized":
+        return not cat
+    return cat == category
+
+
+# ---------------------------------------------------------------- categories
+
+
+def custom_categories(conn):
+    """Return validated workspace-defined custom scenario categories sorted by title."""
+    row = conn.execute("SELECT CAST(value AS BLOB) FROM metadata WHERE 1=1 AND key = ?", (CATEGORIES_KEY,)).fetchone()
+    if row is None:
+        return []
+    text = _text_of(row[0])
+    if text is None or len(text.encode("utf-8")) > MAX_STORED:
+        return []
+    try:
+        parsed = json.loads(text)
+    except (ValueError, TypeError, RecursionError):
+        return []
+    if not isinstance(parsed, list):
+        return []
+    seen = set()
+    items = []
+    for raw_item in parsed:
+        if not isinstance(raw_item, dict):
+            continue
+        cid = raw_item.get("id")
+        title = raw_item.get("title")
+        desc = raw_item.get("description", "")
+        updated_at = raw_item.get("updated_at")
+        if (
+            not isinstance(cid, str)
+            or cid in seen
+            or cid in scenario_registry.RESERVED_CATEGORY_IDS
+            or not scenario_format.CATEGORY_ID.fullmatch(cid)
+            or not isinstance(title, str)
+            or not title.strip()
+            or len(title.strip()) > MAX_CATEGORY_TITLE
+            or not isinstance(desc, str)
+            or len(desc) > MAX_CATEGORY_DESC
+        ):
+            continue
+        seen.add(cid)
+        items.append({
+            "id": cid,
+            "title": title.strip(),
+            "description": desc.strip(),
+            "updated_at": updated_at if _valid_version(updated_at) else None,
+        })
+    items.sort(key=lambda item: (item["title"].lower(), item["id"]))
+    return items[:MAX_CUSTOM_CATEGORIES]
+
+
+def categories_catalog(conn):
+    return {
+        "view": "scenario-categories",
+        "builtin_categories": [dict(item) for item in scenario_registry.BUILTIN_CATEGORIES],
+        "custom_categories": custom_categories(conn),
+    }
+
+
+def _clean_category_text(value, field_name, limit, *, empty, api):
+    try:
+        cleaned = scenario_format._line(value, field_name, limit=limit, empty=empty, strict_format=True)
+    except scenario_format.FormatError as exc:
+        raise _failure(api, str(exc), "invalid_request") from exc
+    return cleaned.strip()
+
+
+def save_category(conn, api, category_id, *, title=None, description=None, mode="upsert"):
+    """Create or update a workspace custom scenario category in metadata."""
+    if not isinstance(category_id, str) or not category_id.strip():
+        raise _failure(api, scenario_format.CATEGORY_ID_HELP, "invalid_request")
+    cid = category_id.strip()
+    if cid in scenario_registry.RESERVED_CATEGORY_IDS:
+        raise _failure(api, "Category %r is reserved and cannot be redefined" % cid, "invalid_request")
+    if not scenario_format.CATEGORY_ID.fullmatch(cid):
+        raise _failure(api, scenario_format.CATEGORY_ID_HELP, "invalid_request")
+
+    items = custom_categories(conn)
+    by_id = {item["id"]: item for item in items}
+    existing = by_id.get(cid)
+    if mode == "add" and existing is not None:
+        raise _failure(api, "Category %s already exists" % cid, "conflict")
+    if mode == "update" and existing is None:
+        raise api.NotFoundError("Unknown custom category: " + cid)
+
+    if existing is None:
+        if title is None:
+            raise _failure(api, "Category title is required", "invalid_request")
+        if len(by_id) >= MAX_CUSTOM_CATEGORIES:
+            raise _failure(api, "At most %d custom categories are allowed" % MAX_CUSTOM_CATEGORIES, "limit")
+        next_title = _clean_category_text(title, "title", MAX_CATEGORY_TITLE, empty=False, api=api)
+        next_desc = (
+            _clean_category_text(description, "description", MAX_CATEGORY_DESC, empty=True, api=api)
+            if description is not None else ""
+        )
+    else:
+        if title is None and description is None:
+            raise _failure(api, "Pass --title and/or --description to update a category", "usage_error")
+        next_title = (
+            _clean_category_text(title, "title", MAX_CATEGORY_TITLE, empty=False, api=api)
+            if title is not None else existing["title"]
+        )
+        next_desc = (
+            _clean_category_text(description, "description", MAX_CATEGORY_DESC, empty=True, api=api)
+            if description is not None else existing["description"]
+        )
+        if next_title == existing["title"] and next_desc == existing["description"]:
+            return {"status": "unchanged", "category": existing, "custom_categories": items}
+
+    now_iso = _current_utc_iso(api)
+    entry = {"id": cid, "title": next_title, "description": next_desc, "updated_at": now_iso}
+    by_id[cid] = entry
+    updated = sorted(by_id.values(), key=lambda item: (item["title"].lower(), item["id"]))
+    conn.execute(
+        "INSERT INTO metadata(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        (CATEGORIES_KEY, json.dumps(updated, ensure_ascii=False, separators=(",", ":"))),
+    )
+    return {"status": "created" if existing is None else "updated", "category": entry, "custom_categories": updated}
+
+
+def remove_category(conn, api, category_id):
+    """Remove a workspace custom scenario category without rewriting scenario digests."""
+    if not isinstance(category_id, str) or not category_id.strip():
+        raise _failure(api, scenario_format.CATEGORY_ID_HELP, "invalid_request")
+    cid = category_id.strip()
+    if cid in scenario_registry.RESERVED_CATEGORY_IDS:
+        raise _failure(api, "Built-in category %r cannot be removed" % cid, "invalid_request")
+    if not scenario_format.CATEGORY_ID.fullmatch(cid):
+        raise _failure(api, scenario_format.CATEGORY_ID_HELP, "invalid_request")
+
+    items = custom_categories(conn)
+    if not any(item["id"] == cid for item in items):
+        raise api.NotFoundError("Unknown custom category: " + cid)
+    remaining = [item for item in items if item["id"] != cid]
+    if remaining:
+        conn.execute(
+            "INSERT INTO metadata(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            (CATEGORIES_KEY, json.dumps(remaining, ensure_ascii=False, separators=(",", ":"))),
+        )
+    else:
+        conn.execute("DELETE FROM metadata WHERE 1=1 AND key = ?", (CATEGORIES_KEY,))
+    stored, _, _ = scan(conn)
+    referenced = sum(1 for item in stored if item["definition"].get("category") == cid)
+    return {
+        "status": "removed",
+        "id": cid,
+        "referenced_scenarios": referenced,
+        "custom_categories": remaining,
     }
 
 
@@ -211,9 +374,10 @@ def builtin_templates():
     return found
 
 
-def list_templates():
+def list_templates(*, category=None):
     templates = builtin_templates()
-    return {"view": "scenario-templates", "templates": [_summary(item) for item in templates.values()]}
+    items = [_summary(item) for item in templates.values() if _matches_category(item, category)]
+    return {"view": "scenario-templates", "templates": items}
 
 
 # ---------------------------------------------------------------- store scan and resolve
@@ -268,24 +432,28 @@ def resolve(conn, scenario_id, project_id=None, *, scope=None, include_builtin=T
     return None
 
 
-def listing(conn, api, workspace=None, *, global_scope=False, project=None, include_builtin=True):
+def listing(conn, api, workspace=None, *, global_scope=False, project=None, include_builtin=True, category=None):
     if project is not None:
         api.require_project(conn, project)
     valid, invalid, unsupported = scan(conn)
+    all_stored_ids = {item["id"] for item in valid}
     if global_scope:
         valid = [item for item in valid if item["scope"] == "global"]
     elif project is not None:
         valid = [item for item in valid if item["scope"] == "project" and item["project_id"] == project]
+    if category is not None:
+        valid = [item for item in valid if _matches_category(item, category)]
     result = {
         "view": "scenarios",
         "workspace": workspace,
         "scenarios": [_summary(item) for item in valid],
+        "custom_categories": custom_categories(conn),
     }
     if include_builtin and not global_scope and project is None:
-        stored_ids = {item["id"] for item in valid}
         result["builtin_templates"] = [
-            dict(_summary(item), shadowed=item["id"] in stored_ids)
+            dict(_summary(item), shadowed=item["id"] in all_stored_ids)
             for item in builtin_templates().values()
+            if _matches_category(item, category)
         ]
     if invalid:
         result["invalid_scenarios"] = invalid

@@ -1,0 +1,194 @@
+{
+  "format": "richi-scenario",
+  "format_version": 1,
+  "id": "feature-development",
+  "title": "End-to-end feature development with memory update",
+  "description": "Full engineering lifecycle: load memory context, design and approve contracts, implement with tests, run an independent grounded diff review, and update project memory.",
+  "when_to_use": "When delivering a feature end to end from design and implementation through verification, independent review and knowledge recording.",
+  "run_title": "Feature Delivery: {{inputs.feature}}",
+  "category": "development",
+  "tags": ["feature", "development", "review", "daily"],
+  "inputs": {
+    "feature": {
+      "type": "string",
+      "title": "Feature or task goal",
+      "description": "Concise description of the capability to build",
+      "required": true
+    },
+    "test_cmd": {
+      "type": "string",
+      "title": "Verification test command",
+      "description": "Command used to run automated tests",
+      "default": "python3 -m unittest"
+    }
+  },
+  "steps": [
+    {
+      "id": "context",
+      "type": "memory.brief",
+      "title": "Load project context, rules and prior decisions",
+      "needs": [],
+      "params": {
+        "question": "{{inputs.feature}}",
+        "limit": 12,
+        "include_past_runs": true,
+        "include_learnings": true
+      }
+    },
+    {
+      "id": "design_plan",
+      "type": "instruction",
+      "title": "Impact analysis and technical design",
+      "needs": ["context"],
+      "params": {
+        "text": "Analyze '{{inputs.feature}}' in read-only mode without modifying repository files, using memory context ({{steps.context.summary}}). Identify affected modules, data/API contracts, backward-compatibility invariants, edge cases and the test plan. Return data.affected_files (list) and data.invariants (list)."
+      },
+      "outputs": {
+        "data": {
+          "affected_files": {
+            "type": "list",
+            "required": true
+          },
+          "invariants": {
+            "type": "list",
+            "required": true
+          }
+        }
+      },
+      "checks": [
+        {
+          "kind": "no_dirty_git",
+          "mode": "unchanged"
+        },
+        {
+          "kind": "data_required",
+          "path": "affected_files"
+        }
+      ]
+    },
+    {
+      "id": "approve_design",
+      "type": "gate",
+      "title": "Approve feature design",
+      "needs": ["design_plan"],
+      "params": {
+        "question": "Technical plan for '{{inputs.feature}}':\n{{steps.design_plan.summary}}\n\nProceed to implementation?",
+        "options": ["implement", "defer"],
+        "allow_comment": true
+      }
+    },
+    {
+      "id": "implement",
+      "type": "instruction",
+      "title": "Implement feature and automated tests",
+      "needs": ["approve_design"],
+      "if": "steps.approve_design.answer == 'implement'",
+      "params": {
+        "text": "Implement '{{inputs.feature}}' according to the approved design ({{steps.design_plan.summary}}; notes: {{steps.approve_design.comment}}). Add unit and edge-case tests covering happy paths, error paths and invariants. Return data.changed_files (list)."
+      },
+      "outputs": {
+        "data": {
+          "changed_files": {
+            "type": "list",
+            "required": true
+          }
+        }
+      },
+      "checks": [
+        {
+          "kind": "data_required",
+          "path": "changed_files"
+        }
+      ]
+    },
+    {
+      "id": "verify_tests",
+      "type": "instruction",
+      "title": "Run test suite and linters",
+      "needs": ["implement"],
+      "if": "steps.implement.status == 'done'",
+      "params": {
+        "text": "Run `{{inputs.test_cmd}}` (and applicable project linters) on the changes from {{steps.implement.summary}}, resolve any failures introduced by the feature, and report data.tests_passed (boolean)."
+      },
+      "outputs": {
+        "data": {
+          "tests_passed": {
+            "type": "boolean",
+            "required": true
+          }
+        }
+      }
+    },
+    {
+      "id": "independent_review",
+      "type": "instruction",
+      "title": "Independent diff and contract review",
+      "needs": ["verify_tests"],
+      "if": "steps.verify_tests.status == 'done'",
+      "hints": {
+        "subagent": true
+      },
+      "params": {
+        "text": "In a clean context without modifying repository files, review the full diff for '{{inputs.feature}}' against design invariants ({{steps.design_plan.summary}}) and project memory ({{steps.context.summary}}). Return data.findings (may be empty []) with file (relative POSIX path), line (>= 1), severity (P0|P1|P2|nit), title (3-300 chars) and evidence (>= 10 chars)."
+      },
+      "outputs": {
+        "data": {
+          "findings": {
+            "type": "list",
+            "required": true
+          }
+        }
+      },
+      "checks": [
+        {
+          "kind": "no_dirty_git",
+          "mode": "unchanged"
+        },
+        {
+          "kind": "findings_grounded",
+          "path": "findings"
+        }
+      ]
+    },
+    {
+      "id": "signoff",
+      "type": "gate",
+      "title": "Final sign-off and memory update",
+      "needs": ["independent_review"],
+      "if": "steps.independent_review.status == 'done'",
+      "params": {
+        "question": "Tests: {{steps.verify_tests.summary}}\nIndependent review: {{steps.independent_review.summary}}\n\nConfirm completion and save architectural outcomes to Richi memory?",
+        "options": ["confirm", "hold"],
+        "allow_comment": true
+      }
+    },
+    {
+      "id": "record_outcome",
+      "type": "memory.record",
+      "title": "Record feature decision and contracts",
+      "needs": ["signoff"],
+      "if": "steps.signoff.answer == 'confirm'",
+      "params": {
+        "kind": "decision",
+        "title": "Feature: {{inputs.feature}}",
+        "summary": "Design & invariants: {{steps.design_plan.summary}}\nImplementation: {{steps.implement.summary}}\nVerification: {{steps.verify_tests.summary}}\nSign-off notes: {{steps.signoff.comment}}",
+        "tags": ["feature", "implementation"],
+        "knowledge_state": "confirmed",
+        "verified_by": "signoff",
+        "link_task": true
+      }
+    }
+  ],
+  "layout": {
+    "positions": {
+      "context": {"x": 36, "y": 36},
+      "design_plan": {"x": 352, "y": 36},
+      "approve_design": {"x": 668, "y": 36},
+      "implement": {"x": 984, "y": 36},
+      "verify_tests": {"x": 352, "y": 180},
+      "independent_review": {"x": 668, "y": 180},
+      "signoff": {"x": 984, "y": 180},
+      "record_outcome": {"x": 1300, "y": 180}
+    }
+  }
+}

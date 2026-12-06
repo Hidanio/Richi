@@ -25,7 +25,13 @@ For review feedback, baselines, forks, repository sharing and golden evals, see
 ```sh
 richi --compact-json scenario catalog
 richi --compact-json scenario list
+richi --compact-json scenario list --category system
 richi --compact-json scenario templates
+richi --compact-json scenario templates --category onboarding
+richi --compact-json scenario category list
+richi --compact-json scenario category add ml-ops --title 'ML Ops' --description 'Model training and evaluation flows'
+richi --compact-json scenario category update ml-ops --title 'ML Platform'
+richi --compact-json scenario category remove ml-ops
 richi --compact-json scenario show review --agent codex
 richi --compact-json scenario plan review --input branch=feature_x --agent codex
 richi --compact-json --project-path /path/to/service-example scenario plan pre-commit-review --definition-scope builtin
@@ -37,7 +43,18 @@ richi --compact-json scenario apply --json change.json
 `scenario catalog` returns `step_blocks` (`type`, `role`, `available`,
 `authorable`, `exposes`: 11 authorable step types plus 2 reserved
 `status: "planned"` `artifact.*` slots), report check schemas,
-`artifact_uri_contract` and domain views. `scenario show` resolves project
+`builtin_categories` (`onboarding`, `development`, `review`, `research`,
+`system`), `artifact_uri_contract` and domain views. Built-in templates cover
+onboarding (`project-onboarding`), delivery (`feature-development`,
+`spec-feature`, `pr-ready`, `release-notes`), review (`architecture-review`,
+`deep-review`, `review`, `pre-commit-review`, `bug-hunt`), research
+(`engineering-research`, `incident-triage`, `baseline-check`), Richi system
+maintenance (`knowledge-validation`, `knowledge-curation`,
+`workspace-hygiene`), and composable blocks (`block-context-preflight`,
+`block-human-signoff`). Each scenario definition may declare an optional
+lowercase `category` slug (`1-48` ASCII letters, digits, `_` or `-`), and
+`scenario category` manages custom workspace categories in `metadata` without
+rewriting scenario definitions or changing their SHA-256 digests. `scenario show` resolves project
 scope, then workspace scope, then built-in templates, reporting
 `resolved_skills`, `missing_skills`, `referenced_scenarios` and
 `missing_scenarios`. `scenario plan` dry-runs inputs, nested `scenario` block

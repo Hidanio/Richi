@@ -1,0 +1,172 @@
+{
+  "format": "richi-scenario",
+  "format_version": 1,
+  "id": "architecture-review",
+  "title": "System architecture review and risk audit",
+  "description": "Audit module boundaries, coupling, data ownership, reliability and scaling risks in parallel, refute false alarms with an adversarial critic, and record the verified review.",
+  "when_to_use": "When auditing the architecture of a codebase, subsystem or major redesign to surface structural risks and boundary violations.",
+  "run_title": "Architecture Review: {{inputs.scope_target}}",
+  "category": "review",
+  "tags": ["review", "architecture", "audit"],
+  "inputs": {
+    "scope_target": {
+      "type": "string",
+      "title": "Subsystem, path or branch",
+      "eval_role": "input",
+      "description": "Repository path, package or subsystem to audit",
+      "default": "entire repository"
+    },
+    "focus_areas": {
+      "type": "string",
+      "title": "Quality attributes",
+      "description": "Architectural concerns to prioritize",
+      "default": "boundaries, coupling, data ownership, concurrency, security, scalability"
+    }
+  },
+  "steps": [
+    {
+      "id": "context",
+      "type": "memory.brief",
+      "title": "Load architectural decisions and constraints",
+      "needs": [],
+      "params": {
+        "question": "architecture boundaries invariants {{inputs.scope_target}}",
+        "limit": 15,
+        "include_past_runs": true,
+        "include_learnings": true
+      }
+    },
+    {
+      "id": "structural_audit",
+      "type": "instruction",
+      "title": "Audit boundaries, coupling and contracts",
+      "needs": ["context"],
+      "params": {
+        "text": "Perform a read-only structural architecture audit of '{{inputs.scope_target}}' (focus: {{inputs.focus_areas}}; prior memory: {{steps.context.summary}}) without modifying repository files. Inspect module responsibilities, dependency cycles, leaky abstractions, schema/API contract drift and layering violations. Return data.findings (may be empty []), where each object has file (relative POSIX path), line (>= 1), severity (P0|P1|P2|nit), title (3-300 chars) and evidence (>= 10 chars citing exact code)."
+      },
+      "outputs": {
+        "data": {
+          "findings": {
+            "type": "list",
+            "required": true
+          }
+        }
+      },
+      "checks": [
+        {
+          "kind": "no_dirty_git",
+          "mode": "unchanged"
+        },
+        {
+          "kind": "findings_grounded",
+          "path": "findings"
+        }
+      ]
+    },
+    {
+      "id": "runtime_risk_audit",
+      "type": "instruction",
+      "title": "Audit data ownership, reliability and scale",
+      "needs": ["context"],
+      "hints": {
+        "subagent": true
+      },
+      "params": {
+        "text": "In a clean context without modifying repository files, audit runtime and data architecture risks in '{{inputs.scope_target}}' (focus: {{inputs.focus_areas}}; prior memory: {{steps.context.summary}}). Trace state ownership, transaction and lock boundaries, single points of failure, security trust boundaries and O(N)/unbounded growth bottlenecks. Return data.findings (may be empty []) with file, line (>= 1), severity (P0|P1|P2|nit), title (3-300 chars) and evidence (>= 10 chars)."
+      },
+      "outputs": {
+        "data": {
+          "findings": {
+            "type": "list",
+            "required": true
+          }
+        }
+      },
+      "checks": [
+        {
+          "kind": "no_dirty_git",
+          "mode": "unchanged"
+        },
+        {
+          "kind": "findings_grounded",
+          "path": "findings"
+        }
+      ]
+    },
+    {
+      "id": "architecture_critic",
+      "type": "instruction",
+      "title": "Adversarial architecture critic",
+      "needs": ["structural_audit", "runtime_risk_audit"],
+      "hints": {
+        "subagent": true
+      },
+      "params": {
+        "text": "Act as a skeptical principal architect in read-only mode (do not modify repository files). Challenge every candidate finding from structural audit ({{steps.structural_audit.data.findings}}) and runtime audit ({{steps.runtime_risk_audit.data.findings}}) against actual code, tests and recorded trade-offs ({{steps.context.summary}}). Separate proven architectural problems in data.findings (status='confirmed') from intentional trade-offs or speculative over-engineering in data.disproved (status='disproved'), and summarize a prioritized remediation roadmap."
+      },
+      "outputs": {
+        "data": {
+          "findings": {
+            "type": "list",
+            "required": true
+          },
+          "disproved": {
+            "type": "list",
+            "required": true
+          }
+        }
+      },
+      "checks": [
+        {
+          "kind": "no_dirty_git",
+          "mode": "unchanged"
+        },
+        {
+          "kind": "findings_grounded",
+          "path": "findings"
+        },
+        {
+          "kind": "findings_grounded",
+          "path": "disproved"
+        }
+      ]
+    },
+    {
+      "id": "roadmap_gate",
+      "type": "gate",
+      "title": "Confirm architectural priorities",
+      "needs": ["architecture_critic"],
+      "params": {
+        "question": "Verified architectural findings & roadmap for '{{inputs.scope_target}}':\n{{steps.architecture_critic.summary}}\n\nHow should we proceed?",
+        "options": ["adopt_roadmap", "record_findings_only", "dismiss"],
+        "allow_comment": true
+      }
+    },
+    {
+      "id": "record_review",
+      "type": "memory.record",
+      "title": "Record architecture review in memory",
+      "needs": ["roadmap_gate"],
+      "if": "steps.roadmap_gate.answer != 'dismiss'",
+      "params": {
+        "kind": "investigation",
+        "title": "Architecture review: {{inputs.scope_target}}",
+        "summary": "Scope: {{inputs.scope_target}} ({{inputs.focus_areas}})\nVerified architecture review: {{steps.architecture_critic.summary}}\nDecision ({{steps.roadmap_gate.answer}}): {{steps.roadmap_gate.comment}}",
+        "tags": ["architecture", "review"],
+        "knowledge_state": "confirmed",
+        "verified_by": "roadmap_gate",
+        "link_task": true
+      }
+    }
+  ],
+  "layout": {
+    "positions": {
+      "context": {"x": 36, "y": 102},
+      "structural_audit": {"x": 352, "y": 36},
+      "runtime_risk_audit": {"x": 352, "y": 168},
+      "architecture_critic": {"x": 668, "y": 102},
+      "roadmap_gate": {"x": 984, "y": 102},
+      "record_review": {"x": 1300, "y": 102}
+    }
+  }
+}

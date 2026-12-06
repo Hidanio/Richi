@@ -6,6 +6,7 @@
   "description": "Load project memory, run local tests, perform a read-only diff review with file-backed findings, and confirm readiness before opening a pull request.",
   "when_to_use": "When a branch is ready for a pull request and you want to verify passing tests and check the diff for blockers.",
   "run_title": "PR Ready: {{inputs.branch}}",
+  "category": "development",
   "tags": ["review", "pr", "daily"],
   "inputs": {
     "branch": {

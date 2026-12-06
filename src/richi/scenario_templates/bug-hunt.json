@@ -6,6 +6,7 @@
   "description": "Independent read-only bug sweeps followed by an adversarial check that tests each candidate finding against repository code and tests.",
   "when_to_use": "Before a major release, after a complex refactor, or when auditing a critical module.",
   "run_title": "Bug Hunt: {{inputs.target}}",
+  "category": "review",
   "tags": ["review", "bug-hunt"],
   "inputs": {
     "target": {

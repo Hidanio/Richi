@@ -6,6 +6,7 @@
   "description": "Seven-stage change review: self-review, independent review, cross-review, code critic, architecture review, architecture critic and multi-agent debate. Uses the active branch and chat context.",
   "when_to_use": "When conducting a thorough multi-stage review of a branch, pull request or large change before merging.",
   "run_title": "Deep review ({{now.date}})",
+  "category": "review",
   "inputs": {
     "target": {
       "type": "string",
