@@ -126,16 +126,39 @@ class ScenarioReviewHubPhase2Tests(unittest.TestCase):
         fp_f = next(f for f in hub1["findings"] if f["severity"] == "P2")
 
         # Record single feedback + remember scoped FP pattern via CLI
+        safety_condition = "Callers of verify_token check boolean False safely without expecting exceptions"
         feedback_args = (
             "--project-path", str(self.repo), "scenario", "feedback", r1,
             "--finding", fp_f["finding_id"], "--verdict", "false_positive", "--resolution", "wont_fix",
             "--remember-pattern", "--scope-path", "src/auth.py",
-            "--safety-condition", "Callers of verify_token check boolean False safely without expecting exceptions",
+            "--safety-condition", safety_condition,
         )
         res_fp = self.cli(*feedback_args, "--rev", "HEAD", "--note", "Initial rationale", "--title", "Reviewed convention")
         self.assertEqual(res_fp["status"], "recorded")
         self.assertEqual(len(res_fp["recorded_patterns"]), 1)
         pat_id = res_fp["recorded_patterns"][0]["entry_id"]
+        revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repo, text=True).strip()
+        self.assertIn("Created rev: " + revision, self.cli("entry", "get", pat_id)["summary"])
+        worktree = self.root / "feedback-worktree"
+        other_revision = subprocess.check_output(["git", "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "Review"],
+                                                 cwd=self.repo, text=True).strip()
+        subprocess.run(["git", "worktree", "add", "-q", "--detach", str(worktree), other_revision], cwd=self.repo, check=True)
+        self.cli("--project-path", str(worktree), *feedback_args[2:], "--rev", "HEAD")
+        self.assertIn("Created rev: " + other_revision, self.cli("entry", "get", pat_id)["summary"])
+        batch_item = {"finding_id": fp_f["finding_id"], "verdict": "false_positive", "remember_pattern": True,
+                      "scope_paths": ["src/auth.py"], "safety_condition": safety_condition}
+        before = self.cli("entry", "get", pat_id, "--history")
+        response = self.cli("scenario", "feedback", r1, "--batch", "-", ok=False,
+                            stdin_text=json.dumps([dict(batch_item, created_rev=revision[:10]),
+                                                   dict(batch_item, created_rev="missing-test-branch")]))
+        self.assertEqual(response["code"], "invalid_input")
+        self.assertEqual(self.cli("entry", "get", pat_id, "--history"), before)
+        # A supplied full ID can name a commit not yet available in this checkout.
+        self.cli("scenario", "feedback", r1, "--batch", "-", stdin_text=json.dumps([dict(batch_item, created_rev="a" * 40)]))
+        self.assertIn("Created rev: " + "a" * 40, self.cli("entry", "get", pat_id)["summary"])
+        self.cli("scenario", "feedback", r1, "--batch", "-",
+                 stdin_text=json.dumps({"items": [dict(batch_item, created_rev=revision[:10])]}))
+        self.assertIn("Created rev: " + revision, self.cli("entry", "get", pat_id)["summary"])
 
         for source_count in (98, 99):
             with self.subTest(source_count=source_count):
@@ -154,13 +177,12 @@ class ScenarioReviewHubPhase2Tests(unittest.TestCase):
                     self.assertEqual(after["tags"], before["tags"])
                     self.assertEqual(after["title"], "Reviewed convention")
                     self.assertEqual(after["summary"], before["summary"])
-                    self.assertIn("Created rev: HEAD", after["summary"])
+                    self.assertIn("Created rev: " + revision, after["summary"])
                     self.assertIn("Rationale: Initial rationale", after["summary"])
                     self.cli(*feedback_args, "--note", "Reviewed again")
                     changed = self.cli("entry", "get", pat_id)["summary"]
-                    self.assertIn("Created rev: HEAD", changed)
+                    self.assertIn("Created rev: " + revision, changed)
                     self.assertIn("Rationale: Reviewed again", changed)
-                    revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repo, text=True).strip()
                     self.cli(*feedback_args, "--rev", revision)
                     changed = self.cli("entry", "get", pat_id)["summary"]
                     self.assertIn("Created rev: " + revision, changed)

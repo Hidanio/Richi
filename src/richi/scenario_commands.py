@@ -500,8 +500,23 @@ def read_request(args, api):
     if args.action == "feedback":
         _validate_feedback_args(args, api)
         if getattr(args, "batch", None) is not None:
-            return scenarios.read_json_input(args.batch, api, limit=scenario_review.MAX_FEEDBACK_BYTES, allow_list=True)
-        return None
+            batch = scenarios.read_json_input(args.batch, api, limit=scenario_review.MAX_FEEDBACK_BYTES, allow_list=True)
+            items = batch.get("items") if isinstance(batch, dict) else batch
+            if not isinstance(items, list):
+                raise scenario_runs._failure(api, "--batch JSON must be a list of items or an object with 'items'", "invalid_input")
+            return items
+        item = {"finding_id": args.finding}
+        for field in ("verdict", "resolution", "note"):
+            value = getattr(args, field)
+            if value is not None:
+                item[field] = value
+        if args.remember_pattern:
+            item.update(remember_pattern=True, scope_paths=args.scope_paths or [], safety_condition=args.safety_condition)
+            if args.rev:
+                item["created_rev"] = args.rev
+            if args.title:
+                item["title"] = args.title
+        return [item]
     if args.action == "import":
         if getattr(args, "inspect", False) and (getattr(args, "trust_sha256", None) is not None or getattr(args, "replace", False)):
             err = api.MemoryError("--inspect cannot be combined with --trust-sha256 or --replace")
@@ -871,9 +886,8 @@ def _preflight_runtime_io(conn, args, api, *, request=None, project_path=None, d
             git_spec = scenario_findings.resolve_brief_git_spec(repo_root, redacted_inputs, run_meta)
         if needs_fp_ancestry:
             target_rev = str(run_meta.get("head_rev") or (git_spec or {}).get("target") or "HEAD")
-            runtime_io["fp_ancestry"] = (
-                scenario_findings.check_git_ancestry(repo_root, fp_revs, target_rev=target_rev)
-                if fp_revs else {}
+            runtime_io["fp_ancestry"] = scenario_findings.check_git_ancestry(
+                repo_root, fp_revs, target_rev=target_rev, require_commit_id=mem_mode in ("as_of_commit", "with_fp_only"),
             )
         if git_spec and needs_brief_diff and git_spec.get("base") and database is not None:
             where_imp = None
@@ -1023,6 +1037,9 @@ def preflight(conn, args, api, *, request=None, project_path=None, database=None
     settings = agents.read_settings()
     author = rules.current_author(entries=settings.entries)
     out = {"settings": settings, "author": author}
+    if args.action == "feedback":
+        out["feedback_items"] = scenario_review.pin_feedback_revisions(conn, api, args.run_id, request, project_path)
+        return out
     if args.action in ("next", "claim"):
         active_agent = getattr(args, "agent", None) or author.agent
         out["installed_skills"] = scenarios.installed_skills(active_agent, settings)
@@ -1247,32 +1264,8 @@ def run(conn, args, api, database, *, workspace=None, checked_project=None, proj
             strict_cli=True, checked_project=checked_project,
         )
     if action == "feedback":
-        _validate_feedback_args(args, api)
-        if getattr(args, "batch", None) is not None:
-            items = request.get("items") if isinstance(request, dict) else request
-            if not isinstance(items, list):
-                err = api.MemoryError("--batch JSON must be a list of items or an object with 'items'")
-                err.code = "invalid_input"
-                raise err
-        else:
-            item = {"finding_id": args.finding}
-            if args.verdict is not None:
-                item["verdict"] = args.verdict
-            if args.resolution is not None:
-                item["resolution"] = args.resolution
-            if args.note is not None:
-                item["note"] = args.note
-            if args.remember_pattern:
-                item["remember_pattern"] = True
-                item["scope_paths"] = args.scope_paths or []
-                item["safety_condition"] = args.safety_condition
-                if args.rev:
-                    item["created_rev"] = args.rev
-                if args.title:
-                    item["title"] = args.title
-            items = [item]
         return scenario_review.record_feedback(
-            conn, api, args.run_id, items,
+            conn, api, args.run_id, pf.get("feedback_items", request),
             checked_project=checked_project, author=author, allow_remember_pattern=True,
         )
     if action == "fork":

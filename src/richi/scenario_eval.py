@@ -102,17 +102,20 @@ def _approval_contract(step, context):
 
 def _admission_conditions(step, context):
     conditions = []
+    enabled = True
     while step:
         guard = step.get("if")
         if guard:
             condition = templating.parse_condition(guard)
             if any(path.root not in ("inputs", "steps") for path in condition.paths()):
                 raise ValueError("unrecorded condition context")
-            conditions.append((step["id"], guard, templating.evaluate(condition, context)))
+            passed = templating.evaluate(condition, context)
+            conditions.append((step["id"], guard, passed))
+            enabled = enabled and passed
         if "_block_steps" in step:
             conditions.append((step["id"], step.get("_block_inputs", {}), _execution_contract(step, context)))
         step = context["definitions"].get(step.get("_block_parent"))
-    return conditions
+    return conditions, enabled
 
 
 def _execution_contract(step, context):
@@ -159,10 +162,11 @@ def _frozen_contract_error(spec, original, rows, contexts):
         return "its report checks changed"
     old_ctx, new_ctx = contexts
     try:
-        admission_changed = _admission_conditions(original, old_ctx) != _admission_conditions(spec, new_ctx)
+        old_conditions, enabled = _admission_conditions(original, old_ctx)
+        new_conditions, _ = _admission_conditions(spec, new_ctx)
     except ValueError:
         return "its execution conditions cannot be verified from frozen data"
-    if admission_changed or set(spec["needs"]) != set(original["needs"]):
+    if old_conditions != new_conditions or set(spec["needs"]) != set(original["needs"]):
         return "its execution conditions changed"
     if (scenario_format.executor(spec) != scenario_format.executor(original)
             or any(spec.get(k) != original.get(k) for k in ("hints", "retry", "continue_on_failure", "matrix_mode"))):
@@ -177,7 +181,7 @@ def _frozen_contract_error(spec, original, rows, contexts):
             return "its latest matrix cannot be established from the frozen inputs and reports"
     compare = _approval_contract if spec["type"] in ("gate", "checklist") else _execution_contract
     for row in rows:
-        if row["status"] == "skipped" and row["reason"] == "if evaluated to false":
+        if row["status"] == "skipped" and not enabled:
             continue
         matrix = json.loads(row["matrix_json"] or "{}")
         try:

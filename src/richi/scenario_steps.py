@@ -582,7 +582,7 @@ def _has_interactive_completed_steps(step_rows, *, conn=None, run_id=None, owner
                         continue
                     return True
             return True
-        if st == "skipped" and r.get("reason") != "if evaluated to false":
+        if st == "skipped":
             if conn is not None and rid:
                 ev = conn.execute(
                     "SELECT chat FROM scenario_events "
@@ -596,7 +596,9 @@ def _has_interactive_completed_steps(step_rows, *, conn=None, run_id=None, owner
                     if owner_chat is not None and ev[0] != owner_chat:
                         continue
                     return True
-            return True
+            # Legacy rows without an event have no recorded author for the skip.
+            if r.get("reason") != "if evaluated to false":
+                return True
     return False
 
 

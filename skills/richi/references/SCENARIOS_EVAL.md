@@ -31,9 +31,12 @@ EOF
   confirmed `fact` entry for future `memory.brief` (`include_learnings: true`)
   steps. It requires `--verdict false_positive`, 1–10 `--scope-path` relative
   prefixes, `--safety-condition` (10–500 chars), optional `--rev REV`
-  (explicitly records `created_rev` for historical eval commit-ancestry checks),
+  (records the commit where the pattern was verified),
   optional `--title TEXT` (<= 180 chars), and an optional single-line `--note`
   (<= 500 chars; <= 1000 chars without `--remember-pattern`).
+  Richi resolves branch names, expressions such as `HEAD~1`, and short SHAs
+  when you submit feedback. A full commit ID may refer to a commit
+  outside the local clone.
   Confirming the same pattern again retains its sources, tags, and any omitted
   title, revision or rationale. If the combined evidence exceeds the storage
   limit, the entire feedback request fails.
@@ -180,7 +183,9 @@ historical golden commits (`current_fp: true` in run and score output).
 This flag lifts the entry date cutoff for FP learnings in `memory.brief`.
 Ordinary search results in both steps retain the historical cutoff. A recorded `created_rev` must still
 resolve to the pinned head or an ancestor. Patterns without a recorded
-revision use their entry date under the selected mode.
+revision use their entry date under the selected mode. Historical evaluations
+exclude older patterns whose recorded revision is a symbolic name or short SHA.
+To include one, confirm the pattern again with the original commit ID.
 Eval runs keep `task_entry_id` null, validate `findings_grounded` against the
 pinned `head_rev` commit snapshot, run `memory.record` in dry-run mode
 (`simulated_eval`), and score 1-to-1 severity-agnostic matches plus

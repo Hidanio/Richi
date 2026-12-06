@@ -163,6 +163,41 @@ class ScenarioCliTests(unittest.TestCase):
                         states = {s["id"]: s["status"] for s in self.cli("scenario", "status", side["run_id"])["steps"]}
                         self.assertEqual((states["inspect"], states["approve"], states["finish"]), ("ready", "pending", "pending"))
 
+    def test_manual_skip_keeps_its_author_and_requires_review_of_changed_work(self):
+        for enabled in (True, False):
+            with self.subTest(enabled=enabled):
+                name = "manual-skip" if enabled else "conditional-skip"
+                inspect = {"id": "inspect", "type": "instruction", "if": "true" if enabled else "false",
+                           "params": {"text": "Check the draft"}}
+                definition = {"format": "richi-scenario", "format_version": 1, "id": name, "title": name,
+                              "steps": [inspect, {"id": "approve", "type": "gate", "needs": ["inspect"],
+                                                  "params": {"question": "Publish?"}},
+                                        {"id": "finish", "type": "instruction", "needs": ["approve"],
+                                         "params": {"text": "Finish"}},
+                                        {"id": "side", "type": "instruction", "needs": [], "params": {"text": "Side"}}]}
+                change = {"action": "add", "scope": "global", "definition": definition}
+                saved = self.cli("scenario", "apply", "--json", "-", stdin_text=json.dumps(change))["scenario"]
+                rid = self.cli("scenario", "run", name, chat=None)["run_id"]
+                if enabled:
+                    self.cli("scenario", "skip", rid, "inspect", "--reason", "if evaluated to false")
+                self.cli("scenario", "claim", rid, "side")
+                self.cli("scenario", "release", rid, "side")
+                owner = self.cli("scenario", "status", rid)["created_by_chat"]
+                self.assertEqual(owner, "claude:chat-1" if enabled else None)
+                self.cli("scenario", "answer", rid, "approve", "yes")
+
+                inspect["params"]["text"] = "Check the publication"
+                change.update(action="update", expected_updated_at=saved["updated_at"])
+                self.cli("scenario", "apply", "--json", "-", stdin_text=json.dumps(change))
+                for flags in (("--dry-run",), ()):
+                    fork = self.cli("scenario", "fork", rid, "--from", "finish", "--use-latest", *flags, ok=not enabled)
+                    if enabled:
+                        self.assertEqual(fork["code"], "invalid_state")
+                        self.assertIn("Fork from 'inspect'", fork["error"])
+                    else:
+                        self.assertIn("inspect", fork["frozen_steps"])
+                        self.assertIn("approve", fork["frozen_steps"])
+
     def test_latest_fork_rechecks_human_approvals_and_matrix_instances(self):
         for kind in ("gate", "checklist", "instruction"):
             with self.subTest(kind=kind):

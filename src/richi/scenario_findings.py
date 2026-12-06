@@ -797,7 +797,7 @@ def fp_created_revision(summary):
     return _parse_fp_summary(summary)[2] or ""
 
 
-def check_git_ancestry(repo_path, created_revs, target_rev="HEAD"):
+def check_git_ancestry(repo_path, created_revs, target_rev="HEAD", *, require_commit_id=False):
     """Check whether each `created_rev` is an ancestor of `target_rev` (`True`, `False`, or `None` if unresolvable).
 
     Fail-closed on timeout, `GitEvidenceError`, unresolvable `target_rev`, or overflow past `MAX_ANCESTRY_REVS`:
@@ -806,6 +806,9 @@ def check_git_ancestry(repo_path, created_revs, target_rev="HEAD"):
     if repo_path is None or not created_revs:
         return {}
     unique_revs = [r for r in dict.fromkeys(created_revs) if isinstance(r, str) and r.strip()]
+    if require_commit_id:
+        # A legacy branch or abbreviated revision does not identify what it pointed to when recorded.
+        unique_revs = [rev for rev in unique_revs if git_evidence.OID.fullmatch(rev.lower())]
     if not unique_revs:
         return {}
     root = Path(repo_path).resolve()
@@ -822,7 +825,7 @@ def check_git_ancestry(repo_path, created_revs, target_rev="HEAD"):
                 if time.monotonic() > deadline:
                     break
                 rev_sha = _resolve_commit_quiet(root, raw_rev)
-                if not rev_sha:
+                if not rev_sha or (require_commit_id and rev_sha != raw_rev.lower()):
                     out[raw_rev] = None
                     continue
                 _, rc = git_evidence._git(root, ["merge-base", "--is-ancestor", rev_sha, target_sha], allowed=(0, 1))

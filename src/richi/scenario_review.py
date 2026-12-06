@@ -9,8 +9,9 @@ from datetime import datetime, timezone
 import hashlib
 import json
 import re
+import time
 
-from . import rules, scenario_findings, scenario_format, scenario_registry, scenario_runs, scenario_steps
+from . import git_evidence, rules, scenario_findings, scenario_format, scenario_registry, scenario_runs, scenario_steps
 from .scenario_findings import _extract_run_findings, _parse_utc, parse_feedback_json
 from .scenario_steps import (
     FP_MAX_INJECT,
@@ -144,6 +145,43 @@ def _fp_pattern_summary(scope_paths, condition, revision, note, previous):
     return "\n".join(lines)
 
 
+def pin_feedback_revisions(conn, api, run_id, items, project_path):
+    """Resolve revision names once in the run's checkout before taking the write lock."""
+    if len(items) > MAX_BATCH_ITEMS:
+        raise scenario_runs._failure(api, f"At most {MAX_BATCH_ITEMS} feedback items per request", "invalid_input")
+    pending = {}
+    prepared = list(items)
+    for index, item in enumerate(items):
+        if not isinstance(item, dict) or not item.get("remember_pattern") or item.get("created_rev") is None:
+            continue
+        rev = _clean_single_line(item["created_rev"], "created_rev", api, max_len=120)
+        if not rev or git_evidence.OID.fullmatch(rev.lower()):
+            continue
+        if rev.startswith("-") or ".." in rev or not re.fullmatch(r"[A-Za-z0-9._/~^-]+", rev):
+            raise scenario_runs._failure(api, "Invalid created_rev: must be a valid Git revision specifier", "invalid_input")
+        pending.setdefault(rev, []).append(index)
+    if not pending:
+        return prepared
+    with api.transaction(conn, write=False):
+        scenario_runs.require_scenario_schema(conn, api)
+        run = scenario_runs._load_run(conn, run_id, api)
+        if project_path is not None:
+            project, project_path = api.match_project_checkout(conn, project_path)
+            scenario_runs._check_run_project(run, project, api)
+        root = scenario_steps._project_repo_root(conn, run["project_id"], project_path)
+    if not root:
+        raise scenario_runs._failure(api, "Resolving created_rev requires a project checkout or a full commit ID", "invalid_input")
+    with git_evidence.operation_deadline(time.monotonic() + scenario_findings.MAX_IO_SECONDS):
+        for rev, indexes in pending.items():
+            try:
+                commit = git_evidence._resolve(root, rev)
+            except (git_evidence.GitEvidenceError, OSError) as exc:
+                raise scenario_runs._failure(api, f"Cannot resolve created_rev {rev!r} to a commit", "invalid_input") from exc
+            for index in indexes:
+                prepared[index] = dict(items[index], created_rev=commit)
+    return prepared
+
+
 def _remember_fp_pattern(conn, api, run_row, item, author, at_iso):
     """Persist a scoped false-positive learning as a confirmed fact entry."""
     scope_paths = _clean_scope_paths(item.get("scope_paths"), api)
@@ -152,13 +190,9 @@ def _remember_fp_pattern(conn, api, run_row, item, author, at_iso):
     )
     created_rev = item.get("created_rev")
     if created_rev is not None:
-        created_rev = _clean_single_line(created_rev, "created_rev", api, min_len=0, max_len=120) or None
-        if created_rev is not None and (
-            created_rev.startswith("-")
-            or ".." in created_rev
-            or not re.fullmatch(r"[A-Za-z0-9._/~^-]{1,120}", created_rev)
-        ):
-            raise scenario_runs._failure(api, "Invalid created_rev: must be a valid Git revision specifier", "invalid_input")
+        created_rev = _clean_single_line(created_rev, "created_rev", api, max_len=120).lower() or None
+        if created_rev and not git_evidence.OID.fullmatch(created_rev):
+            raise scenario_runs._failure(api, "Invalid created_rev: expected a full commit ID", "invalid_input")
     fid = item["finding_id"]
     raw_title = item.get("title")
     if raw_title is not None:

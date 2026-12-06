@@ -795,7 +795,8 @@ class ScenarioPackage3Tests(unittest.TestCase):
     def test_historical_pattern_requires_a_resolvable_ancestor_after_branch_rename(self):
         _git(self.repo, "branch", "review-anchor", self.c1)
         patterns = []
-        for key, ref in (("named", "review-anchor"), ("pinned", self.c1), ("undated", None)):
+        for key, ref in (("named", "review-anchor"), ("head", "HEAD"), ("short", self.c1[:10]),
+                         ("pinned", self.c1), ("undated", None)):
             summary = "Safety condition: example convention"
             if ref:
                 summary += "\nCreated rev: " + ref
@@ -808,18 +809,25 @@ class ScenarioPackage3Tests(unittest.TestCase):
             "commit_time": "2099-12-01T12:00:00Z",
             "expected_bugs": [{"id": "example", "file": "src/auth.py", "line_range": [1, 1]}]}))
 
-        def historical_patterns(mode, *flags):
-            run = self.cli("--project-path", str(self.repo), "scenario", "eval", "pre-commit-review",
-                           "--case", "anchor-case", "--memory-mode", mode, *flags)
+        def pattern_data(*args):
+            run = self.cli("--project-path", str(self.repo), "scenario", *args, "--input", "focus=Review convention")
             with closing(sqlite3.connect(self.db)) as conn:
                 report, = conn.execute("SELECT result_json FROM scenario_steps WHERE run_id=? AND step_key='context'",
                                        (run["run_id"],)).fetchone()
-            return {item["entry_id"] for item in json.loads(report)["data"]["learnings"]}
+            return json.loads(report)["data"]
 
-        self.assertIn("fact:named", historical_patterns("as_of_commit"))
+        ordinary = pattern_data("run", "pre-commit-review")
+        self.assertEqual({item["entry_id"] for item in ordinary["learnings"]}, {item["id"] for item in patterns})
+        def verify_historical():
+            for mode, flags in (("as_of_commit", ()), ("with_fp_only", ("--current-fp",))):
+                data = pattern_data("eval", "pre-commit-review", "--case", "anchor-case", "--memory-mode", mode, *flags)
+                self.assertEqual({item["entry_id"] for item in data["learnings"]}, {"fact:pinned", "fact:undated"})
+                if mode == "as_of_commit":
+                    self.assertEqual(set(data["refs"]), {"entry:fact:pinned", "entry:fact:undated"})
+
+        verify_historical()
         _git(self.repo, "branch", "-m", "review-anchor", "renamed-anchor")
-        for mode, flags in (("as_of_commit", ()), ("with_fp_only", ("--current-fp",))):
-            self.assertEqual(historical_patterns(mode, *flags), {"fact:pinned", "fact:undated"})
+        verify_historical()
 
     def test_f07_oq4_and_t07_brief_git_diff_fp_boost_ancestry_current_fp_and_project_isolation(self):
         # Create feature_login branch modifying src/auth.py (branch name has NO path token!)
