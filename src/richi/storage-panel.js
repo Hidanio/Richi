@@ -147,6 +147,7 @@
       detail: ['forks', 'tasks'].includes(params.get('detail')) ? params.get('detail') : 'files',
       id: params.get('id') || '',
       uri: params.get('uri') || '',
+      citation: params.get('citation'),
       file: params.get('file') || '',
       inputMode: params.get('input') || '',
       previewPath: params.get('preview') || '',
@@ -1502,12 +1503,12 @@
     tasksController?.abort();
     tasksController = new AbortController();
     const cardProjects = state.showData?.card?.projects || [state.showData?.project_id].filter(Boolean);
-    const historyProjects = project ? [project] : cardProjects;
     state.taskPagesError = '';
-    state.taskPages = [
-      newSectionPage(versionUri, project, 'tasks', 200),
-      ...historyProjects.map((p) => newSectionPage(versionUri, p, 'task-history', 200)),
-    ];
+    state.taskPages = [newSectionPage(versionUri, project, 'tasks', 200)];
+    if (state.overview?.store_status !== 'legacy_schema_6') {
+      const historyProjects = project ? [project] : cardProjects;
+      state.taskPages.push(...historyProjects.map((p) => newSectionPage(versionUri, p, 'task-history', 200)));
+    }
     await Promise.all(state.taskPages.map((page) => readTaskPage(page, allowRestart)));
   }
 
@@ -4609,7 +4610,7 @@
               'span',
               null,
               ov?.store_status === 'legacy_schema_6'
-                ? `База открыта в режиме совместимости со схемой v6 (только чтение). Для правки тегов и ревизий связей выполните: ${ov?.recovery_command || (ov?.cli_prefix || 'richi') + ' migrate'}`
+                ? `В схеме v6 доступны текущие связи. Журнал ревизий и редактирование появятся после миграции. Выполните ${ov?.recovery_command || (ov?.cli_prefix || 'richi') + ' migrate'}`
                 : 'Таблица ревизий связей задач недоступна в этой базе: изменение связей с задачами отключено.'
             )
           )
@@ -5460,6 +5461,29 @@
     const preferredFile = parsed.file || uriEmbeddedFile || '';
 
     const catalogRoute = parsed.tab === 'catalog';
+    if (catalogRoute && parsed.uri && parsed.project && parsed.citation != null) {
+      // The focused project belongs to the citing page. Resolve the exact cited
+      // artifact before deciding which project to use for its manifest and bytes.
+      listController?.abort();
+      listController = null;
+      state.listLoading = false;
+      clearSelection();
+      const current = () => seq === activationSeq && !mountRoot.hidden && location.hash === hash;
+      try {
+        const result = await apiGet('/api/storage/citation-membership', {
+          project: parsed.project, uri: parsed.uri, sha256: parsed.citation,
+        });
+        if (!current()) return;
+        if (typeof result?.member !== 'boolean') throw new Error('Сервер не подтвердил область источника.');
+        if (!result.member) state.project = '';
+      } catch (err) {
+        if (!current()) return;
+        if (err.status >= 500 || err instanceof TypeError) failedManifestHash = hash;
+        state.mobileDetailOpen = false;
+        setToast(`Не удалось открыть источник: ${err.message}`, true);
+        return;
+      }
+    }
     const explicitSelection = Boolean(targetVersionUri || parsed.id);
     state.mobileDetailOpen = catalogRoute && explicitSelection;
     if (catalogRoute) state.inspectorSubTab = parsed.detail || 'files';
@@ -5471,7 +5495,7 @@
     if (catalogRoute && targetVersionUri) {
       await openUriInternal(targetVersionUri, {
         pushHistory: false,
-        explicitProject: parsed.project || null,
+        explicitProject: state.project,
         preferredFilePath: preferredFile,
         exactFile: true,
         routeHash: hash,

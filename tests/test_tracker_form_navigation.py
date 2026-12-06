@@ -44,10 +44,30 @@ for(const uri of ['ra:123','richi://artifact/store/bench/versions/v2/dir/report%
               sources:[{reference:uri,label:'Current report'}]},memberships:[]};
   const citation=()=>route(renderDetail().children.find(el=>el.textContent==='Current report').href);
   assert.deepEqual(Object.fromEntries(citation()),{project:'demo',task:'review',uri});
+  data.card.sources[0].in_project=true;
+  assert.deepEqual(Object.fromEntries(citation()),{project:'demo',task:'review',uri});
+  data.card.sources[0].in_project=false;
+  assert.deepEqual(Object.fromEntries(citation()),{task:'review',uri});
   project='';
   assert.deepEqual(Object.fromEntries(citation()),{task:'review',uri});
   data.card.kind='note';
   assert.deepEqual(Object.fromEntries(citation()),{uri});
+}
+""")
+
+    def test_project_overview_uses_the_cited_files_project_membership(self):
+        page = (serve.BASE / "tracker.html").read_text(encoding="utf-8")
+        overview = page[page.index("function overview()"):page.index("function verificationDate(")]
+        self.run_page(overview + """
+const icon=()=>node('i'),knowledgeList=()=>node('div'),catalogKinds={};
+const uri='richi://artifact/store/report/versions/historical/results.csv';
+const anchor=el=>el?.tagName==='A' && el.textContent==='Results' ? el :
+  (el?.children||[]).map(anchor).find(Boolean);
+for(const [source,scope] of [[{},'demo'],[{in_project:true},'demo'],[{in_project:false},null]]){
+  data={project_card:{id:'demo',sources:[{...source,reference:uri,label:'Results'}]},counts:{},items:[]};
+  const link=anchor(overview()), params=new URLSearchParams(new URL(link.href,location.href).hash.slice(9));
+  assert.equal(params.get('uri'),uri);
+  assert.equal(params.get('project'),scope);
 }
 """)
 

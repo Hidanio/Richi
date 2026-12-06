@@ -8,7 +8,8 @@ import shlex
 import sqlite3
 from urllib.parse import parse_qs
 
-from . import artifact_catalog, graph, memory, recall, scenario_tasks, tool_catalog, tracker
+from . import artifact_catalog, artifact_objects, artifact_shortlinks, artifact_workspace, graph, memory, recall, scenario_tasks, tool_catalog, tracker
+from .errors import ArtifactError
 
 
 CATEGORIES = ("materials", "concepts", "tools")
@@ -31,6 +32,31 @@ _CATALOG = """
             AND g.knowledge_state = 'confirmed' AND json_array_length(g.sources) > 0))
         OR (e.kind = 'tool' AND :project IN (""" + tool_catalog.project_scope_sql("'entity:' || e.id") + """))
 """
+
+
+def annotate_artifact_sources(conn, sources, project, schema):
+    """Only an existing citation in this workspace can leave the selected project."""
+    if not project or schema < 6:
+        return
+    citations = [source for source in sources if source["reference"].startswith(("richi://artifact/", "ra:"))]
+    if not citations:
+        return
+    store = artifact_workspace.metadata(conn, "artifact_store_uuid")
+    for source in citations:
+        try:
+            uri = artifact_shortlinks.expand(conn, source["reference"])
+            entity, uid, path = artifact_objects.parse(uri, store)
+        except ArtifactError:
+            continue
+        row = conn.execute("""
+            SELECT EXISTS (SELECT 1 FROM artifact_projects p WHERE p.entity_id=v.entity_id AND p.project_id=:project)
+            FROM artifact_versions v LEFT JOIN artifact_files f
+              ON f.entity_id=v.entity_id AND f.version_uid=v.version_uid AND f.path=:path
+            WHERE v.entity_id=:entity AND v.version_uid=:uid AND v.closed=1
+              AND (:path IS NULL OR f.path IS NOT NULL) AND (:sha IS NULL OR f.sha256=:sha)
+        """, dict(project=project, entity=entity, uid=uid, path=path, sha=source.get("sha256"))).fetchone()
+        if row is not None:
+            source["in_project"] = bool(row[0])
 
 
 def read(conn, project, view="overview", category="all", kind="", hypothesis="0",
@@ -62,6 +88,7 @@ def read(conn, project, view="overview", category="all", kind="", hypothesis="0"
                         + source + " ORDER BY updated_at DESC, ref LIMIT :limit OFFSET :offset", params)
     result = dict(tracker._page([dict(row) for row in rows], limit, offset), project_card=meta, counts=counts)
     version = conn.execute("PRAGMA user_version").fetchone()[0]
+    annotate_artifact_sources(conn, meta["sources"], project, version)
     visible_tasks = {row["ref"][6:]: row for row in result["items"] if row["kind"] == "task"}
     if version >= 5 and visible_tasks:
         marks = ",".join("?" for _ in visible_tasks)
@@ -190,6 +217,7 @@ def handle_tracker_http(database, store, workspace, settings, *, query=None, bod
                         raise memory.NotFoundError("No such node in this project: " + ref)
                     payload = {"card": record, "memberships": []}
                     schema = conn.execute("PRAGMA user_version").fetchone()[0]
+                    annotate_artifact_sources(conn, record["sources"], scope, schema)
                     if record["node_type"] == "entry" and schema >= 4 and not graph.is_artifact_draft(conn):
                         membership = conn.execute(
                             "SELECT entry_id AS id, project_id, role, state, source_ref, task_id FROM tracker_items "

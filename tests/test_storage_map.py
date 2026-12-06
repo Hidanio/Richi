@@ -263,6 +263,24 @@ class StorageMapHTTPTests(unittest.TestCase):
             return code, resp_headers, payload
         return code, json.loads(payload.decode("utf-8"))
 
+    def test_map_citation_membership_checks_the_exact_file_in_the_current_workspace(self):
+        uri = self.alpha.bench_v1 + "/metrics.json"
+        _, manifest = self.request("GET", "/api/artifacts/show?" + urlencode({"uri": uri}))
+        digest = manifest["file"]["sha256"]
+        alias = self._cli(self.alpha.settings, "artifact", "shorten", uri)["short_uri"]
+
+        def membership(project, target, sha=digest):
+            return self.request("GET", "/api/storage/citation-membership?" + urlencode(
+                dict(project=project, uri=target, sha256=sha)))
+
+        for target in (uri, alias):
+            self.assertEqual(membership("search", target), (200, {"member": True}))
+            self.assertEqual(membership("other", target), (200, {"member": False}))
+        for target, sha in ((uri, "0" * 64), (uri + ".missing", digest), (self.beta.bench_v1, digest)):
+            status, response = membership("other", target, sha)
+            self.assertEqual((status, response["code"]), (404, "not_found"))
+        self.assertEqual(membership("absent", uri)[0], 404)
+
     def test_static_assets_and_loopback_origin_guard(self):
         for asset, mime in (("/storage-panel.css", "text/css"), ("/storage-panel.js", "text/javascript")):
             code, headers, content = self.request("GET", asset, raw_response=True)
@@ -347,6 +365,48 @@ class StorageMapHTTPTests(unittest.TestCase):
         self.assertEqual(code, 200)
         self.assertEqual(len(tsearch["tasks"]), 1)
         self.assertEqual((tsearch["tasks"][0]["id"], tsearch["tasks"][0]["artifact_count"]), ("task:regression", 1))
+
+    def test_tracker_and_project_classify_the_exact_cited_artifact_in_their_project(self):
+        settings = self.alpha.settings
+        report = self.alpha.rep_v1 + "/" + self.alpha.report_name
+        digest = self._cli(settings, "artifact", "show", report)["file"]["sha256"]
+        self._cli(settings, "artifact", "link", "bench", "--project", "other")
+        self._sqlwrite(settings, "entry", {
+            "id": "shared", "kind": "task", "title": "Shared", "summary": "Read both reports",
+            "knowledge_state": "confirmed", "project_ids": ["search", "other"],
+            "sources": [{"reference": report, "type": "artifact", "sha256": digest},
+                        {"reference": self.alpha.bench_v1, "type": "artifact"},
+                        {"reference": "https://reports.example/run"}],
+        })
+        other = self.root / "other-alpha"
+
+        def project_source(reference):
+            self._sqlwrite(settings, "project", {"id": "other", "name": "Other", "repo_path": str(other),
+                                                "source": reference})
+            status, page = self.request("GET", "/api/project?project=other")
+            self.assertEqual(status, 200)
+            return page["project_card"]["sources"][0]
+
+        for project, expected in (("other", [False, True, None]), ("search", [True, True, None]), ("", [None]*3)):
+            status, card = self.request("GET", "/api/tracker/card?" + urlencode(
+                dict(ref="entry:shared", **({"project": project} if project else {}))))
+            self.assertEqual(status, 200)
+            self.assertEqual([source.get("in_project") for source in card["card"]["sources"]], expected)
+
+        short = self._cli(settings, "artifact", "shorten", report)["short_uri"]
+        for reference in (report, short):
+            self.assertIs(project_source(reference)["in_project"], False)
+        self.assertIs(project_source(self.alpha.bench_v1)["in_project"], True)
+        for reference in (self.alpha.rep_v1 + "/absent", self.beta.rep_v1, "ra:bad", "https://reports.example/run"):
+            self.assertNotIn("in_project", project_source(reference))
+
+        # In a pre-catalog schema the tracker still displays a supplied reference.
+        with sqlite3.connect(settings.database) as conn:
+            conn.execute("PRAGMA user_version=5")
+        self.assertNotIn("in_project", project_source(report))
+        status, card = self.request("GET", "/api/tracker/card?project=other&ref=entry:shared")
+        self.assertEqual(status, 200)
+        self.assertTrue(all("in_project" not in source for source in card["card"]["sources"]))
 
     def test_exact_task_membership_outside_the_ranked_search_page(self):
         settings = self.alpha.settings

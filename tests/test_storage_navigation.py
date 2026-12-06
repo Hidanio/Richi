@@ -13,6 +13,95 @@ except ModuleNotFoundError:
 class StorageNavigationTests(unittest.TestCase):
     run_storage_panel_script = panel.StoragePanelLogicTests.run_storage_panel_script
 
+    def test_map_citation_resolves_project_before_reading_exact_file(self):
+        self.run_storage_panel_script(r"""
+          const original = fetch;
+          const uri = v1 + '/metrics.json', sha = 'a'.repeat(64);
+          const citation = project => '#storage?' + new URLSearchParams({project, uri, citation:sha});
+          const open = async hash => { location.hash = hash; await RichiStorage.activate(hash); };
+          const reads = [];
+          let responseStatus = 200, pending, started;
+          globalThis.fetch = async (url, init) => {
+            const {pathname, searchParams:q} = new URL(url, 'http://localhost');
+            if (pathname === '/api/storage/citation-membership') {
+              assert.equal(q.get('uri'), uri);
+              assert.equal(q.get('sha256'), sha);
+              if (pending) { started(); await pending; }
+              return {ok:responseStatus === 200, status:responseStatus, json:async()=>responseStatus === 200
+                ? {member:q.get('project') === 'search'} : {error:'citation lookup failed'}};
+            }
+            if (pathname === '/api/artifacts/content') reads.push([q.get('project'),q.get('uri')]);
+            return original(url, init);
+          };
+          for (const project of ['search','other']) {
+            reads.length = 0;
+            await open(citation(project));
+            const scope = project === 'search' ? 'search' : null;
+            assert.deepEqual(reads, [[scope,uri]]);
+            const result = new URLSearchParams(location.hash.split('?')[1]);
+            assert.equal(result.get('project'),scope);
+            assert.equal(result.get('uri'),v1);
+            assert.equal(result.get('file'),'metrics.json');
+            assert.equal(result.has('citation'),false);
+          }
+          for (responseStatus of [404,503]) {
+            reads.length = 0;
+            await open(citation('other'));
+            assert.deepEqual(reads, []);
+            assert.equal(location.hash,citation('other'));
+            assert.match(mount.textContent,/citation lookup failed/);
+          }
+          responseStatus = 200;
+          await RichiStorage.refresh();
+          assert.deepEqual(reads, [[null,uri]], 'Refresh retries a temporary lookup failure');
+          let release;
+          pending = new Promise(resolve=>{ release=resolve; });
+          const waiting = new Promise(resolve=>{ started=resolve; });
+          const delayed = open(citation('other'));
+          await waiting;
+          reads.length = 0;
+          await open('#storage?' + new URLSearchParams({project:'search',uri:v2,file:'metrics.json'}));
+          const current = location.hash;
+          release();
+          await delayed;
+          assert.equal(location.hash,current);
+          assert.deepEqual(reads,[['search',v2+'/metrics.json']]);
+        """)
+
+    def test_read_only_task_history_depends_on_schema(self):
+        for schema in (6, 7):
+            with self.subTest(schema=schema):
+                self.run_storage_panel_script("const schema = " + str(schema) + ";\n" + r"""
+                  const base = fetch, sections = [];
+                  globalThis.fetch = async (url, init) => {
+                    const {pathname, searchParams} = new URL(url, 'http://localhost');
+                    if (pathname === '/api/storage/overview') {
+                      const ov = await (await base(url, init)).json();
+                      Object.assign(ov, {schema_version:schema, store_status:schema === 6 ? 'legacy_schema_6' : 'ready',
+                        editing:false, writable:false, task_corrections_available:false});
+                      return {ok:true, json:async()=>ov};
+                    }
+                    const section = searchParams.get('section');
+                    if (pathname === '/api/artifacts/show' && ['tasks','task-history'].includes(section)) {
+                      sections.push(section);
+                      if (section === 'tasks') return {ok:true, json:async()=>({generation:'gen-1', tasks:[
+                        {project_id:'search', task_id:'task:proof', task_title:'Evidence collection', role:'used'}]})};
+                      if (schema === 6) return {ok:false,status:409,json:async()=>({code:'migration_required', error:'Migrate first'})};
+                    }
+                    return base(url, init);
+                  };
+                  await RichiStorage.activate('#storage?' + new URLSearchParams({project:'search',uri:v2,detail:'tasks'}));
+                  assert.match(mount.textContent,/Evidence collection/);
+                  assert.deepEqual(sections,schema === 6 ? ['tasks'] : ['tasks','task-history']);
+                  if (schema === 6) {
+                    assert.match(mount.textContent,/Журнал ревизий.*после миграции/);
+                    assert.doesNotMatch(mount.textContent,/Migrate first/);
+                  } else {
+                    assert.match(mount.textContent,/Outdated warmup/);
+                  }
+                  assert.deepEqual(recordedPosts,[]);
+                """)
+
     def test_diff_file_text_stays_under_its_heading_in_either_response_order(self):
         self.run_storage_panel_script(r"""
           const fallback = fetch, file = '/metrics.json';

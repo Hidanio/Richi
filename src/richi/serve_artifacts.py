@@ -20,6 +20,7 @@ from . import (
     artifact_objects,
     artifact_shortlinks,
     artifact_workspace,
+    project_page,
     storage,
 )
 from .errors import ArtifactError, MemoryError, store_busy
@@ -36,6 +37,7 @@ GET_PATHS = frozenset({
     "/api/storage/overview",
     "/api/storage/tasks",
     "/api/storage/task-membership",
+    "/api/storage/citation-membership",
     "/api/storage/tree",
     "/api/artifacts/list",
     "/api/artifacts/suggest",
@@ -1302,6 +1304,24 @@ def handle_get(handler, url, *, settings, database, workspace, store_args, locks
         with _workspace_lock(settings, database):
             artifact_workspace.check_pending(settings)
             _require_same_database(handler, locks, database)
+            if path == "/api/storage/citation-membership":
+                params = _parse_query(url.query, {"project", "uri", "sha256"})
+                project = _required_str(params.get("project"), "project", max_len=200)
+                citation = {"reference": _required_str(params.get("uri"), "uri", max_len=MAX_ARTIFACT_URI)}
+                if "sha256" in params:
+                    citation["sha256"] = _required_str(params["sha256"], "sha256", max_len=64)
+                with closing(api.connect_workspace(database, readonly=True)) as conn, api.transaction(conn, write=False):
+                    schema = conn.execute("PRAGMA user_version").fetchone()[0]
+                    if schema not in (6, api.SCHEMA):
+                        raise ArtifactError("migration_required", "Unsupported artifact catalog schema")
+                    artifact_workspace.registration(settings, conn)
+                    if not conn.execute("SELECT 1 FROM projects WHERE id=?", (project,)).fetchone():
+                        raise ArtifactError("not_found", "Исходный проект не найден")
+                    project_page.annotate_artifact_sources(conn, [citation], project, schema)
+                if "in_project" not in citation:
+                    raise ArtifactError("not_found", "Не удалось подтвердить ссылку на артефакт в этом хранилище")
+                handler.send_data(200, {"member": citation["in_project"]})
+                return
             if path == "/api/storage/task-membership":
                 params = _parse_query(url.query, {"project", "task"})
                 project = _required_str(params.get("project"), "project", max_len=200)

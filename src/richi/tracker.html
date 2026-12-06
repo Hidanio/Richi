@@ -547,7 +547,7 @@ function overview(){
   if(data.project_card.verified_at){
     info.append(node('p',t('verified')+' · '+verificationDate(data.project_card.verified_at),'meta'));
   }
-  for(const src of data.project_card.sources)info.append(sourceLink(src.reference,src.label||t('evidence')));
+  for(const src of data.project_card.sources)info.append(sourceLink(src.reference,src.label||t('evidence'),{inProject:src.in_project}));
   const agents=node('p');agents.append(link(t('relatedAgents'),'/#agents'));info.append(agents);
   aside.append(groups,info);panes.append(left,aside);return panes;
 }
@@ -762,7 +762,7 @@ function renderDetail(){
   el.append(topbar,node('h2',record.title));
   const grid=node('div',undefined,'detail-grid'),mainCol=node('div',undefined,'detail-main'),railCol=node('div',undefined,'detail-rail');
   if(record.summary)mainCol.append(node('p',record.summary,'summary'));
-  const sources=new Map((record.sources||[]).filter(s=>s.reference).map(s=>[s.reference,s.label]));
+  const sources=new Map((record.sources||[]).filter(s=>s.reference).map(s=>[s.reference,s]));
   const statusZone=node('section',undefined,'detail-zone');
   statusZone.append(node('h3',t('statusZone')));
   const actions=node('div',undefined,'actions');
@@ -800,16 +800,16 @@ function renderDetail(){
   let hasOrigins=false;
   for(const item of data.memberships){
     if(item.source_ref){
+      originsZone.append(thoughtSource(item,sources.get(item.source_ref)?.in_project));
       sources.delete(item.source_ref);
-      originsZone.append(thoughtSource(item));
       hasOrigins=true;
     }
     if(item.task_id)actions.append(cardLink('entry:'+item.task_id,t('taskLink')));
   }
   if(sources.size){
     originsZone.append(node('h3',t('sources')));
-    for(const [ref,label] of sources){
-      originsZone.append(sourceLink(ref,label,{task:record.kind==='task'?record.native_id:''}));
+    for(const source of sources.values()){
+      originsZone.append(sourceLink(source.reference,source.label,{inProject:source.in_project,task:record.kind==='task'?record.native_id:''}));
     }
     hasOrigins=true;
   }
@@ -844,10 +844,10 @@ function renderDetail(){
   }
   grid.append(mainCol,railCol);el.append(grid);return el;
 }
-function thoughtSource(item){
+function thoughtSource(item,inProject=item.source_in_project){
   const context=node('div',undefined,'thought-context'),title=item.source_title||item.source_ref;
   const label=item.role==='task'?'relatedTodo':item.source_kind==='task'?'fromTask':'fromSource';
-  const origin=sourceLink(item.source_ref,t(label)+' · '+title,{inProject:item.source_in_project});
+  const origin=sourceLink(item.source_ref,t(label)+' · '+title,{inProject});
   if(item.source_kind==='task'&&origin.tagName==='A'){const url=new URL(origin.href);url.searchParams.set('thought',item.id);origin.href=url;}
   context.append(origin);
   const facts=[item.source_stage?t(item.source_stage):'',item.source_owner].filter(Boolean);

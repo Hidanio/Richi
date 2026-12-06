@@ -1946,13 +1946,15 @@ class StoragePanelLogicTests(unittest.TestCase):
           assert.ok(overviewCalls >= 1, 'Deferred storage-panel.js must auto-activate via richi-storage-ready without waiting for hashchange');
           assert.match(getOrCreate('storage-panel').textContent, /Панель управления хранилищем/);
           assert.match(getOrCreate('data-note').textContent, /Хранилище/, '#data-note must retain Storage note even after loadGraph resolves');
-          const artifact = {id:'entity:artifact:bench', kind:'artifact', sources:[{type:'artifact', reference:'ra:123'}]};
+          const artifact = {id:'entity:artifact:bench', kind:'artifact', sources:[{type:'artifact', reference:'ra:123',sha256:'a'.repeat(64)}]};
           for (const project of ['search', '']) {
             const focus = project ? 'project:' + project : null;
             const links = storageLinksForNode(focus, artifact);
             const query = label => new URLSearchParams(links[label].split('?')[1]);
             assert.equal(query('Открыть в Хранилище').get('id'), 'bench');
             assert.equal(query('В Хранилище').get('uri'), 'ra:123');
+            assert.equal(query('В Хранилище').get('citation'), project ? 'a'.repeat(64) : null);
+            assert.equal(query('Открыть в Хранилище').get('citation'), null);
             for (const label of ['Открыть в Хранилище','В Хранилище'])
               assert.equal(query(label).get('project'), project || null);
             const task = storageLinksForNode(focus, {id:'entry:regression', kind:'task'});
