@@ -173,6 +173,37 @@ class ScenarioRunsTests(unittest.TestCase):
             scenarios.prune_log(self.conn, memory, run_id=fork)
             verify()
 
+    def test_stats_count_steps_only_after_work_starts(self):
+        self.add_scenario({
+            "format": "richi-scenario", "format_version": 1, "id": "staged", "title": "Staged work",
+            "steps": [
+                {"id": "gate", "type": "gate", "params": {"question": "Proceed?", "options": ["yes", "no"]}},
+                {"id": "work", "type": "instruction", "needs": ["gate"], "params": {"text": "Inspect"}},
+                {"id": "later", "type": "instruction", "needs": ["work"], "params": {"text": "Wrap up"}},
+                {"id": "omit", "type": "instruction", "needs": [], "if": "false", "params": {"text": "Optional"}},
+            ],
+        })
+        args = self.conn, memory, self.db
+
+        def executions(kind):
+            stats = scenario_runs.scenario_stats(self.conn, memory, scenario_id="staged", run_kind=kind)
+            return {step["step_id"]: step["executions"] for step in stats["per_step"]}
+
+        with memory.transaction(self.conn):
+            parent = scenario_runs.start_run(*args, "staged", author=self.chat_a)["run_id"]
+            self.assertEqual(executions("prod"), {"gate": 1, "omit": 1})
+            fork = scenario_eval.fork_run(*args, parent, "gate", author=self.chat_a)["run_id"]
+            self.assertEqual(executions("fork"), {"gate": 1})
+            scenario_runs.answer_step(*args, fork, "gate", "yes", author=self.chat_a)
+            self.assertEqual(executions("fork"), {"gate": 1})
+            scenario_runs.claim_step(*args, fork, "work", author=self.chat_a)
+            self.assertEqual(executions("fork"), {"gate": 1, "work": 1})
+            scenario_runs.release_step(self.conn, memory, fork, "work", author=self.chat_a)
+            self.assertEqual(executions("fork"), {"gate": 1, "work": 1})
+            scenario_runs.set_run_state(*args, fork, "cancel", author=self.chat_a)
+            scenarios.prune_log(self.conn, memory, run_id=fork)
+            self.assertEqual(executions("fork"), {"gate": 1, "work": 1})
+
     def test_reopened_frozen_failure_reports_local_work_and_keeps_retry_limit(self):
         self.add_scenario({
             "format": "richi-scenario", "format_version": 1, "id": "reopen", "title": "Reopen a sibling",
@@ -450,6 +481,8 @@ class ScenarioRunsTests(unittest.TestCase):
         st_blocked = scenario_runs.run_status(self.conn, memory, r_bad["run_id"])
         self.assertEqual(st_blocked["status"], "waiting")
         self.assertEqual(st_blocked["steps"][0]["status"], "blocked")
+        stat, = scenario_runs.scenario_stats(self.conn, memory, scenario_id="cmd-check")["per_step"]
+        self.assertEqual((stat["step_id"], stat["executions"], stat["blocked"]), ("run_cmd", 1, 1))
         events = [e["action"] for e in scenarios.log(self.conn, run_id=r_bad["run_id"], entries=20)["entries"]]
         self.assertIn("step_blocked", events)
         # Retry can recover the persisted blocked step!

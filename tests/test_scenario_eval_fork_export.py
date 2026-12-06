@@ -348,6 +348,12 @@ class ScenarioPhase3Tests(unittest.TestCase):
         rerun = self.cli(*prefix, "fork", cached, "--from", "diff_check", "--use-latest")["run_id"]
         self.assertIn(self.base_sha + "..." + self.head_sha, self.cli(*prefix, "next", rerun, "--claim")["step"]["text"])
         self.assertNotIn("target_notice", self.cli(*args, "--score", rerun)["result"])
+        self.cli(*prefix, "report", rerun, "diff_check", "--json", "-",
+                 stdin_text=json.dumps({"status": "done", "summary": "Reviewed pinned commits", "data": {"findings": []}}))
+        self.cli(*prefix, "answer", rerun, "decision", "commit_as_is")
+        finished = self.cli(*args, "--score", rerun)["result"]
+        self.assertEqual(finished["run_status"], "done")
+        self.assertNotIn("target_notice", finished)
         with sqlite3.connect(self.db) as conn:
             self.assertEqual(conn.execute("SELECT definition_json FROM scenario_runs WHERE id=?", (legacy,)).fetchone()[0],
                              serialized)

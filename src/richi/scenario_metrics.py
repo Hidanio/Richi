@@ -216,6 +216,8 @@ def scenario_stats(conn, api, *, scenario_id=None, project_id=None, version=None
         if work is None:
             continue
         rejections, started_at = work
+        if sr["status"] in ("pending", "ready") and started_at is None:
+            continue
         local_rows.append(sr)
         sid = sr["step_id"]
         sc_id = run_scenario[rid]
