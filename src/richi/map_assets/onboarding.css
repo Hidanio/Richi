@@ -342,8 +342,8 @@ code, pre {
   max-width: 76ch;
 }
 
-/* SVG Infographic Cards */
-.ob-infographic-card {
+/* SVG Diagram Cards */
+.ob-diagram-card {
   background: var(--panel);
   border: 1px solid var(--line);
   border-radius: 18px;

@@ -667,7 +667,7 @@ const guideBtn = walk(heroCard).find(n => n.tagName === 'BUTTON' && String(n.tex
 assert.ok(guideBtn, 'Hero onboarding card menu must expose quick interactive sandbox guide');
 guideBtn.events.click();
 const dlgNodes = walk(elements.get('rule-dialog'));
-assert.ok(dlgNodes.some(n => String(n.textContent).includes('Один проверенный мозг для всех ваших ИИ-агентов')));
+assert.ok(dlgNodes.some(n => String(n.textContent).includes('Engineering Decision OS: единая инфраструктура решений и совместной работы ИИ-агентов')));
 // Step through all 6 interactive stages in the guide modal
 for (let s = 0; s < 5; s++) {
   const nxt = walk(elements.get('rule-dialog')).find(n => n.tagName === 'BUTTON' && n.textContent === 'Дальше →');

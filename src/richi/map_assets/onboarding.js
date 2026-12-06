@@ -209,7 +209,7 @@
     }
   ];
 
-  function initArchInfographic() {
+  function initArchDiagram() {
     const detailBox = document.getElementById('arch-detail');
     const nodes = Array.from(document.querySelectorAll('.svg-node[data-arch]'));
     function selectArch(key) {
@@ -407,7 +407,7 @@
         el('span', 'ob-live-badge', '🧭 Готов к запуску с вашим ИИ-агентом'),
         el('span', 'ob-stat-sub', 'Этот мини-сайт автоматически синхронизируется с запущенным сценарием onboarding!')
       );
-      const desc = el('p', '', 'Напишите своему ИИ-агенту (Claude Code, Codex, Cursor или Antigravity) фразу ниже — он запустит пошаговый сценарий onboarding, проверит вашу установку и проведёт вас прямо по разделам и инфографике этой страницы:');
+      const desc = el('p', '', 'Напишите своему ИИ-агенту (Claude Code, Codex, Cursor или Antigravity) фразу ниже — он запустит пошаговый сценарий onboarding, проверит вашу установку и проведёт вас прямо по разделам и примерам этой страницы:');
       desc.style.margin = '0';
       desc.style.fontSize = '14px';
 
@@ -474,7 +474,7 @@
       el('strong', '', 'Текущий фокус — Шаг #' + currentGuide.num + ' «' + currentGuide.title + '»: '),
       el('span', '', currentGuide.hint)
     );
-    const jump = el('a', 'ob-btn small primary', '↓ К инфографике шага');
+    const jump = el('a', 'ob-btn small primary', '↓ К разделу шага');
     jump.href = currentGuide.section;
     curBox.append(left, jump);
     host.append(curBox);
@@ -555,7 +555,7 @@
     }
   }
 
-  initArchInfographic();
+  initArchDiagram();
   renderContours();
   initLabs();
   renderShelves();

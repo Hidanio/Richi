@@ -1765,7 +1765,7 @@
         toolButton('🧭 Быстрый гид',()=>{dialog.close();openRichiInteractiveGuide(item);},'small')
       );
       guideTip.append(
-        make('span','','💡 У онбординга есть отдельный интерактивный мини-сайт (/onboarding) с инфографикой, примерами и живым трекером шагов сценария:'),
+        make('span','','💡 У онбординга есть отдельный интерактивный мини-сайт (/onboarding) с архитектурой, примерами и живым трекером шагов сценария:'),
         tipActions
       );
       body.append(guideTip);
@@ -2211,7 +2211,7 @@
     const isHeroOnboarding=Boolean(item.builtin&&item.id==='onboarding');
     footer.append(toolButton(isHeroOnboarding?'▶ Пройти с агентом':'▶ Запустить',()=>openScenarioRunModal(item),'small scn-btn-primary'));
     if(isHeroOnboarding){
-      const landLink=make('a','small','🌐 Мини-сайт / инфографика ↗');
+      const landLink=make('a','small','🌐 Мини-сайт онбординга ↗');
       landLink.href='/onboarding';landLink.target='_blank';landLink.rel='noopener';
       landLink.style.textDecoration='none';landLink.style.display='inline-flex';landLink.style.alignItems='center';
       landLink.style.padding='5px 10px';landLink.style.borderRadius='8px';landLink.style.border='1px solid var(--line)';
@@ -2251,7 +2251,7 @@
     const {dialog,body,foot}=panel;
     let stepIdx=0,selectedAgent='antigravity',cardState='hypothesis',termProj='billing',ruleTab='rule',branchSample='codex/fix-auth',pipeIdx=2,hygIdx=0;
     const STAGES=[
-      {short:'1. Агенты и Workspace',title:'Один проверенный мозг для всех ваших ИИ-агентов'},
+      {short:'1. Агенты и Workspace',title:'Engineering Decision OS: единая инфраструктура решений и совместной работы ИИ-агентов'},
       {short:'2. Карантин vs Факт',title:'Почему память Richi не превращается в галлюцинации'},
       {short:'3. Энциклопедия и поиск',title:'Точные понятия по проектам и двуязычный поиск'},
       {short:'4. Правила vs Память',title:'Главный рубеж безопасности: где факты, а где приказы'},
