@@ -15,6 +15,50 @@ except ModuleNotFoundError:
 class StorageNavigationTests(unittest.TestCase):
     run_storage_panel_script = panel.StoragePanelLogicTests.run_storage_panel_script
 
+    def test_catalog_search_survives_back_from_a_file_suggestion(self):
+        self.run_storage_panel_script(r"""
+          const entries = [{url: '#storage', state: {host: 'map'}}];
+          let index = 0;
+          history.replaceState = (state, _title, url) => {
+            entries[index] = {state, url}; history.state = state; location.hash = url;
+          };
+          history.pushState = (state, title, url) => {
+            entries.splice(++index); history.replaceState(state, title, url);
+          };
+          const visit = async i => {
+            index = i; history.state = entries[i].state; location.hash = entries[i].url;
+            await RichiStorage.activate(location.hash);
+          };
+          const search = () => document.getElementById('st-search-input');
+          await visit(0);
+          await search().dispatchAsync('input', {target: {value:'report.html'}});
+          await new Promise(resolve => setTimeout(resolve, 150));
+          const option = findNode(mount, n => n.attrs.role === 'option' && n.textContent.includes('report.html'));
+          assert.ok(option);
+          const origin = index;
+          await option.dispatchAsync('click');
+          const reader = index;
+          assert.ok(reader > origin);
+          assert.match(findNode(mount, n => n.tag === 'iframe').srcdoc, /Отчёт HTML/);
+          await visit(origin);
+          assert.equal(search().value, 'report.html', 'Back restores the query of the original catalog visit');
+          assert.ok(findNode(mount, n => n.className === 'st-tree-main is-leaf' && n.attrs.title?.includes('report.html')));
+          assert.equal(findNode(mount, n => n.className === 'st-tree-main is-leaf' && n.attrs.title?.includes('metrics.json')), null);
+          assert.equal(history.state.host, 'map');
+          assert.ok(!location.hash.includes('report.html'));
+          await visit(reader);
+          assert.match(findNode(mount, n => n.tag === 'iframe').srcdoc, /Отчёт HTML/);
+          assert.equal(search().value, '');
+          await visit(origin);
+          await search().dispatchAsync('input', {target: {value:''}});
+          await visit(reader); await visit(origin);
+          assert.equal(search().value, '', 'Clearing the query updates that visit');
+          await search().dispatchAsync('input', {target: {value:'metrics'}});
+          entries.push({url:entries[origin].url, state:null});
+          await visit(entries.length - 1);
+          assert.equal(search().value, '', 'A copied link starts an independent catalog visit');
+        """)
+
     def test_scoped_refresh_tracks_the_current_task_use_after_revocation(self):
         self.run_storage_panel_script(r"""
           const base = fetch, reads = [];
@@ -692,6 +736,78 @@ class StorageNavigationTests(unittest.TestCase):
           assert.equal(current().get('project'),'separate');
           assert.equal(current().get('task'),null);
           assert.match(mount.textContent,/7\.9/);
+        """)
+
+    def test_comparison_history_restores_the_same_visit_after_reload_and_yields_to_new_input(self):
+        self.run_storage_panel_script(r"""
+          const diff = '#storage?' + new URLSearchParams({tab:'diff',project:'search',before:'ra:111',after:'ra:222',input:'manual'});
+          const open = async (url, entry = null) => {
+            location.hash = url; history.state = entry; await RichiStorage.activate(url);
+          };
+          const body = document.scrollingElement = {scrollTop:0};
+          const pane = () => findNode(mount, n=>n.className === 'st-diff-wrap');
+          mount.querySelector = selector => selector === '.st-diff-wrap' ? pane() : null;
+          const choose = () => findNode(mount,n=>n.tag==='button' && n.className==='st-diff-path').dispatchAsync('click');
+          await open(diff);
+          assert.ok(history.state?.richiReading, 'An ordinary comparison owns its visit before opening any preview');
+          await choose();
+          const url = location.hash, first = history.state;
+          pane().scrollTop = 73; body.scrollTop = 375;
+          // Native traversal may already have activated the *destination* entry at popstate.
+          location.hash = '#storage?tab=admin'; history.state = null;
+          host.dispatchEvent(new Event('popstate'));
+          await RichiStorage.activate(location.hash);
+          body.scrollTop = 0;
+          await open(url,first);
+          assert.deepEqual([body.scrollTop,pane().scrollTop],[375,73],'Forward returns to the preview of a changed file');
+
+          body.scrollTop = 410; pane().scrollTop = 82;
+          host.dispatchEvent(new Event('pagehide'));
+          const serialized = [...tabStore.values()].map(s=>JSON.parse(s));
+          assert.ok(serialized.length);
+          for (const pos of serialized) {
+            assert.ok(Object.keys(pos).every(k=>['pageScrollTop','scrollTop','textPositions'].includes(k)));
+            for (const side of pos.textPositions) assert.ok(Object.values(side).every(Number.isFinite));
+          }
+          const reload = () => { host = new EventTarget(); controls = new EventTarget(); eval(bundleCode); };
+          reload(); body.scrollTop = 0;
+          await open(url,first);
+          assert.deepEqual([body.scrollTop,pane().scrollTop],[410,82],'The same browser entry survives a new document');
+
+          await open(url); body.scrollTop = 17;
+          const second = history.state;
+          assert.notEqual(first.richiReading,second.richiReading,'Two visits to the same URL own separate coordinates');
+          host.dispatchEvent(new Event('pagehide')); reload(); body.scrollTop = 0;
+          await open(url,second); assert.equal(body.scrollTop,17);
+          body.scrollTop = 0; await open(url); assert.equal(body.scrollTop,0,'A shared link starts fresh');
+
+          const previous = fetch; let hold=null, replace=false;
+          globalThis.fetch=async (url,init)=>{
+            const res=await previous(url,init);
+            if (replace && url.includes('/api/storage/overview')) {
+              const data=await res.json();return {ok:true,json:async()=>({...data,store_key:'other-store'})};
+            }
+            if (hold && url.includes('/api/artifacts/content')) { const blocked=hold; hold=null; await blocked(); }
+            return res;
+          };
+          let release, started;
+          const inflight=new Promise(resolve=>{started=resolve;});
+          hold=()=>new Promise(resolve=>{release=resolve;started();});
+          const pending=open(url,first);
+          await inflight;
+          controls.dispatchEvent(new Event('wheel')); body.scrollTop=122;
+          release(); await pending;
+          assert.equal(body.scrollTop,122,'Finishing a delayed preview must respect a newer user scroll');
+          reload(); replace=true; body.scrollTop=0; await open(url,first);
+          assert.equal(body.scrollTop,0,'The same history entry cannot replay another store’s position');
+        """, before_load=r"""
+          let host=new EventTarget(), controls=new EventTarget();
+          globalThis.addEventListener=(name,fn)=>host.addEventListener(name,fn);
+          document.addEventListener=(name,fn)=>controls.addEventListener(name,fn);
+          history.replaceState=history.pushState=(data,_title,url)=>{history.state=data;location.hash=url;};
+          const tabStore=new Map();
+          sessionStorage.getItem=k=>tabStore.get(k)||null;
+          sessionStorage.setItem=(k,v)=>tabStore.set(k,v);
         """)
 
     def test_diff_source_round_trip_restores_task_scopes_preview_and_edition_controls(self):

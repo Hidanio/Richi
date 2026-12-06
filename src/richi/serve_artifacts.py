@@ -174,7 +174,8 @@ def _parse_query(raw_query, allowed, *, ints=(), bools=()):
     result = {}
     for key, values in parsed.items():
         raw = values[0]
-        if _has_control_chars(raw):
+        # A tag and its search prefix can contain whitespace accepted by the CLI.
+        if "\x00" in raw or (key not in {"tag", "prefix"} and _has_control_chars(raw)):
             raise ArtifactError("invalid_request", f"Invalid characters in {key}")
         if key in ints:
             if not re.fullmatch(r"[0-9]{1,9}", raw):
@@ -1010,7 +1011,7 @@ def _build_storage_tree(settings, params, api):
     if role not in (None, "produced", "used"):
         raise ArtifactError("invalid_request", "role must be produced or used")
     kind = _optional_str(params.get("type"), "type", max_len=64)
-    tag = _optional_str(params.get("tag"), "tag", max_len=200)
+    tag = params.get("tag") or None
     general = params.get("general", False)
 
     list_args = _command_args(
@@ -1360,7 +1361,7 @@ def handle_get(handler, url, *, settings, database, workspace, store_args, locks
                     task=_optional_str(params.get("task"), "task", max_len=200),
                     role=role,
                     type=_optional_str(params.get("type"), "type", max_len=64),
-                    tag=_optional_str(params.get("tag"), "tag", max_len=200),
+                    tag=params.get("tag") or None,
                     general=params.get("general", False),
                     id=_optional_str(params.get("id"), "id", max_len=200),
                     all_versions=params.get("all_versions", False),
@@ -1378,7 +1379,7 @@ def handle_get(handler, url, *, settings, database, workspace, store_args, locks
                     ints=("limit",),
                     bools=("general",),
                 )
-                prefix = _required_str(params.get("prefix"), "prefix", max_len=200)
+                prefix = api.string(params.get("prefix"), "prefix")
                 role = _optional_str(params.get("role"), "role", max_len=16)
                 if role not in (None, "produced", "used"):
                     raise ArtifactError("invalid_request", "role must be produced or used")
@@ -1389,7 +1390,7 @@ def handle_get(handler, url, *, settings, database, workspace, store_args, locks
                     task=_optional_str(params.get("task"), "task", max_len=200),
                     role=role,
                     type=_optional_str(params.get("type"), "type", max_len=64),
-                    tag=_optional_str(params.get("tag"), "tag", max_len=200),
+                    tag=params.get("tag") or None,
                     general=params.get("general", False),
                     limit=_bounded_int(params.get("limit", 10), 1, 50, "limit"),
                 )
@@ -1461,14 +1462,6 @@ def handle_get(handler, url, *, settings, database, workspace, store_args, locks
         handler.send_data(status, payload)
 
 
-def _string_list(value, field, max_items=50):
-    if value is None:
-        return []
-    if not isinstance(value, list) or len(value) > max_items:
-        raise ArtifactError("invalid_request", f"{field} must be a list of at most {max_items} strings")
-    return [_required_str(item, field, max_len=200) for item in value]
-
-
 def handle_post(handler, path, body, *, settings, database, workspace=None, locks=None, write_lock=None, store_key=None, api):
     if not isinstance(body, dict):
         handler.send_data(400, {"error": "Expected a JSON object", "code": "invalid_request"})
@@ -1526,8 +1519,8 @@ def handle_post(handler, path, body, *, settings, database, workspace=None, lock
                 return
             _require_settings(settings)
             if path == "/api/artifacts/tag":
-                add_tags = _string_list(body.get("add"), "add")
-                remove_tags = _string_list(body.get("remove"), "remove")
+                add_tags = api.string_list(body["add"], "add") if body.get("add") is not None else []
+                remove_tags = api.string_list(body["remove"], "remove") if body.get("remove") is not None else []
                 if not add_tags and not remove_tags:
                     raise ArtifactError("invalid_request", "Specify at least one tag to add or remove")
                 args = _command_args(

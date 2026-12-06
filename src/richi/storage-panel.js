@@ -759,6 +759,7 @@
   let visitedComparison = null;
   const readingPositions = new Map();
   let displayedComparison = null;
+  let comparisonInteraction = 0;
   let taskSearchController = null;
   let linkTaskController = null;
   let suggestTimer = null;
@@ -981,9 +982,12 @@
       after: state.diffAfterUri,
     });
     if (location.hash === targetHash) return;
-    displayedComparison = null;
-    if (push) history.pushState({ richiStorage: true }, '', targetHash);
-    else history.replaceState(history.state, '', targetHash);
+    rememberOutgoingComparison();
+    const next = push ? { richiStorage: true } : { ...history.state };
+    delete next.richiReading;
+    setCatalogSearchOnEntry(next, targetHash);
+    if (push) history.pushState(next, '', targetHash);
+    else history.replaceState(next, '', targetHash);
   }
 
   function currentFilterParams(scope = state.scope) {
@@ -1083,7 +1087,7 @@
     return loadCatalogList(false);
   }
 
-  async function loadCatalogList(append = false, { keepSelection = false } = {}) {
+  async function loadCatalogList(append = false, { keepSelection = false, suggest = true } = {}) {
     if (state.scope === 'general' && !state.project) {
       if (state.overview?.projects?.length) state.project = state.overview.projects[0].id;
       else state.scope = 'all';
@@ -1107,7 +1111,7 @@
       suggestController = null;
       state.suggestions = [];
       state.suggestOpen = false;
-      if (state.query) triggerSuggest(state.query);
+      if (suggest && state.query) triggerSuggest(state.query);
     }
     state.listError = '';
     if (!state.overview || !['ready', 'legacy_schema_6'].includes(state.overview.store_status)) {
@@ -1246,14 +1250,31 @@
     }
   }
 
-  function triggerSuggest(value) {
-    state.query = value;
+  function setCatalogSearchOnEntry(entry, hash) {
+    if (state.mainTab === 'catalog' && state.query && state.expectedStoreKey && !state.storeFrozen) {
+      entry.richiCatalogSearch = { hash, store: state.expectedStoreKey, text: state.query };
+    } else {
+      delete entry.richiCatalogSearch;
+    }
+  }
+
+  function clearSuggestions() {
     clearTimeout(suggestTimer);
     if (suggestController) suggestController.abort();
     suggestController = null;
     state.suggestions = [];
     state.suggestOpen = false;
     state.suggestIndex = -1;
+  }
+
+  function triggerSuggest(value) {
+    if (state.query !== value) {
+      state.query = value;
+      const entry = { ...history.state };
+      setCatalogSearchOnEntry(entry, location.hash);
+      history.replaceState(entry, '', location.hash);
+    }
+    clearSuggestions();
     render();
     const trimmed = value.trim();
     const tagOnly = trimmed.startsWith('#');
@@ -1604,6 +1625,7 @@
       if (!state.diffCustomInput) useComparedEditionUris(page);
       if (!append) rememberComparedVersions(page);
       syncUrlHash(false);
+      if (!readingPosition()?.comparison) trackComparisonPosition();
     } catch (err) {
       if (err.name !== 'AbortError' && current()) state.diffError = err.message;
     } finally {
@@ -1629,6 +1651,8 @@
       const card = document.getElementById('st-diff-preview');
       card?.focus({ preventScroll: true });
       card?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+      ++comparisonInteraction;
+      trackComparisonPosition();
     }
     let result;
     try {
@@ -4820,33 +4844,50 @@
     const id = history.state?.richiReading;
     const saved = readingPositions.get(id);
     if (saved && saved.hash === location.hash && saved.store === state.expectedStoreKey) return saved;
+    if (!saved && id && state.mainTab === 'diff' && state.expectedStoreKey && !state.storeFrozen) {
+      // Only numeric offsets survive a new document. The history entry and store own them.
+      try {
+        const comparison = JSON.parse(sessionStorage.getItem('richi-comparison:' + state.expectedStoreKey + ':' + id));
+        if (comparison && Number.isFinite(comparison.pageScrollTop) && Array.isArray(comparison.textPositions)) {
+          const visit = { id, hash: location.hash, store: state.expectedStoreKey, comparison };
+          readingPositions.set(id, visit);
+          return visit;
+        }
+      } catch { /* The tab can disallow session storage. */ }
+    }
     if (!create) return null;
     const key = crypto.randomUUID();
-    const position = { hash: location.hash, store: state.expectedStoreKey };
+    const position = { id: key, hash: location.hash, store: state.expectedStoreKey };
     history.replaceState({ ...history.state, richiReading: key }, '', location.hash);
     readingPositions.set(key, position);
     return position;
   }
 
+  function trackComparisonPosition() {
+    const visit = readingPosition(true);
+    if (!visit.comparison) visit.comparison = { textPositions: [] };
+    displayedComparison = visit;
+  }
+
   function rememberComparisonPanes(position) {
     const pane = mountRoot.querySelector('.st-diff-wrap');
     if (!pane) return;
+    position.pageScrollTop = document.scrollingElement?.scrollTop;
     position.scrollTop = pane.scrollTop;
-    position.textPositions = Array.from(mountRoot.querySelectorAll('#st-diff-preview pre'), pre => ({
+    const texts = document.getElementById('st-diff-preview') ? mountRoot.querySelectorAll('#st-diff-preview pre') : [];
+    position.textPositions = Array.from(texts, pre => ({
       left: pre.scrollLeft, top: pre.scrollTop,
     }));
   }
 
   function updateComparisonPosition() {
     if (displayedComparison && !mountRoot.hidden && state.mainTab === 'diff' &&
-        displayedComparison === readingPosition()?.comparison) rememberComparisonPanes(displayedComparison);
+        displayedComparison === readingPosition()) rememberComparisonPanes(displayedComparison.comparison);
   }
 
   function openComparedSource(uri) {
-    const position = { pageScrollTop: document.scrollingElement?.scrollTop };
-    rememberComparisonPanes(position);
-    readingPosition(true).comparison = position;
-    displayedComparison = null;
+    trackComparisonPosition();
+    rememberOutgoingComparison();
     visitedComparison = { context: state.diffContext, data: state.diffData, versions: state.diffVersions,
       choice: state.diffPreviewChoice, preview: state.diffFilePreview };
     diffController?.abort();
@@ -5452,15 +5493,26 @@
   // The host can activate the destination on both popstate and hashchange.
   // Read the outgoing document before native scroll restoration runs.
   function rememberOutgoingComparison() {
-    if (displayedComparison && !mountRoot.hidden && state.mainTab === 'diff') {
-      displayedComparison.pageScrollTop = document.scrollingElement?.scrollTop;
-      rememberComparisonPanes(displayedComparison);
-    }
+    const visit = displayedComparison;
     displayedComparison = null;
+    if (!visit || mountRoot.hidden || state.storeFrozen) return;
+    rememberComparisonPanes(visit.comparison);
+    if (visit.store && Number.isFinite(visit.comparison.pageScrollTop)) {
+      try {
+        sessionStorage.setItem('richi-comparison:' + visit.store + ':' + visit.id, JSON.stringify(visit.comparison));
+      } catch { /* In-document history still has the offsets. */ }
+    }
   }
 
-  globalThis.navigation?.addEventListener('navigate', rememberOutgoingComparison);
+  globalThis.navigation?.addEventListener('navigate', e => {
+    if (e.navigationType !== 'replace' || e.destination.url !== location.href) rememberOutgoingComparison();
+  });
   globalThis.addEventListener?.('popstate', rememberOutgoingComparison, true);
+  globalThis.addEventListener?.('pagehide', rememberOutgoingComparison);
+  document.addEventListener('scroll', updateComparisonPosition);
+  for (const event of ['pointerdown', 'touchmove', 'wheel', 'keydown']) {
+    document.addEventListener(event, () => { ++comparisonInteraction; }, { passive: true, capture: true });
+  }
 
   document.addEventListener('keydown', (e) => {
     if (mountRoot.hidden || state.reasonModal || e.defaultPrevented) return;
@@ -5498,6 +5550,7 @@
 
   async function activateFromHash(hashString, retry = null) {
     displayedComparison = null;
+    const interaction = comparisonInteraction;
     const seq = ++activationSeq;
     const active = () => seq === activationSeq && !mountRoot.hidden;
     failedOpen = null;
@@ -5539,6 +5592,10 @@
     }
 
     state.mainTab = parsed.tab;
+    const search = history.state?.richiCatalogSearch;
+    clearSuggestions();
+    state.query = parsed.tab === 'catalog' && !state.storeFrozen && search?.hash === hash &&
+      search.store === state.expectedStoreKey && typeof search.text === 'string' ? search.text : '';
     if (parsed.tab !== 'catalog') {
       state.drawerOpen = false;
       state.suggestOpen = false;
@@ -5601,7 +5658,7 @@
     if (catalogRoute) state.inspectorSubTab = parsed.detail || 'files';
     const filterKey = JSON.stringify(currentFilterParams());
     if (!state.cardsLoaded || state.listLoading || filterKey !== state.lastFilterKey) {
-      await loadCatalogList(false, { keepSelection: true });
+      await loadCatalogList(false, { keepSelection: true, suggest: false });
       if (!active()) return;
     }
     // A prior successful lookup pins the historical URI, even if the task list changes order.
@@ -5666,10 +5723,11 @@
       if (!active()) return;
     }
     render();
-    if (returnPosition && location.hash === hash && !mountRoot.hidden) {
+    if (returnPosition && interaction === comparisonInteraction && location.hash === hash && !mountRoot.hidden) {
       const pane = mountRoot.querySelector('.st-diff-wrap');
       if (pane && returnPosition.scrollTop != null) pane.scrollTop = returnPosition.scrollTop;
-      mountRoot.querySelectorAll('#st-diff-preview pre').forEach((pre, index) => {
+      const texts = document.getElementById('st-diff-preview') ? mountRoot.querySelectorAll('#st-diff-preview pre') : [];
+      texts.forEach((pre, index) => {
         const saved = returnPosition.textPositions[index];
         if (saved) {
           pre.scrollLeft = saved.left;
@@ -5679,8 +5737,8 @@
       if (document.scrollingElement && returnPosition.pageScrollTop != null) {
         document.scrollingElement.scrollTop = returnPosition.pageScrollTop;
       }
-      displayedComparison = returnPosition;
     }
+    if (parsed.tab === 'diff' && state.diffData && location.hash === hash) trackComparisonPosition();
   }
 
   async function refreshActive() {
@@ -5742,6 +5800,7 @@
   }
 
   function notifyStoreChanged() {
+    displayedComparison = null;
     readingPositions.clear();
     visitedComparison = null;
     state.diffVersions?.request?.abort();

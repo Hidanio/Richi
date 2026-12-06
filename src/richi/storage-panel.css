@@ -1930,6 +1930,11 @@ body.st-is-resizing iframe {
   grid-template-columns: minmax(0, 1fr);
 }
 
+.st-catalog-grid.is-single-pane .st-tree-main.is-leaf .st-tree-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 .st-catalog-grid.is-single-pane > .st-sash,
 .st-catalog-grid.is-single-pane:not(.is-mobile-detail) > .st-inspector-col,
 .st-catalog-grid.is-single-pane.is-mobile-detail > .st-list-col {

@@ -53,6 +53,14 @@ class StoragePanelLayoutTests(unittest.TestCase):
                 </main><aside class="st-catalog-grid is-single-pane" style="width:180px">
                   <button class="st-prov-chip">Источник: Замеры поиска (v2) / tables/quantiles.csv</button>
                 </aside>
+                <section id="file-tree" class="st-catalog-grid">
+                  <div class="st-tree-row" style="--depth:2;box-sizing:border-box">
+                    <button class="st-tree-main is-leaf">
+                      <span class="st-tree-label"><span class="st-tree-icon">▫</span><span class="st-tree-text"></span></span>
+                      <span class="st-file-size">20 Б</span>
+                    </button>
+                  </div>
+                </section>
                 <section class="st-viewer-toolbar" style="margin-inline:21px">
                   <div class="st-viewer-meta"><strong>report-alpha.md</strong><span>107 Б</span>
                     <button>URI файла</button><span title="SHA-256: digest">sha256:35c87924ab…</span></div>
@@ -96,6 +104,30 @@ class StoragePanelLayoutTests(unittest.TestCase):
                   for (const width of [360, 390, 412, 1280]) {
                     frame.style.width = width + 'px';
                     const doc = frame.contentDocument;
+                    const tree = doc.querySelector('#file-tree');
+                    tree.classList.toggle('is-single-pane', width < 1280);
+                    const leaf = tree.querySelector('.st-tree-main');
+                    const label = leaf.querySelector('.st-tree-text');
+                    const leafRange = doc.createRange();
+                    const prefix = 'register-of-measurements-for-the-search-index-after-rebuild-in-the-european-region-';
+                    for (const [sample, filename] of Object.entries({
+                      short: 'metrics.json', control: prefix + 'control.txt',
+                      treatment: prefix + 'treatment.txt', longest: 'x'.repeat(251) + '.txt',
+                    })) {
+                      label.textContent = filename;
+                      leafRange.selectNodeContents(label);
+                      const lines = [...leafRange.getClientRects()];
+                      const box = label.getBoundingClientRect();
+                      const size = leaf.querySelector('.st-file-size').getBoundingClientRect();
+                      const short = sample === 'short';
+                      const fits = lines.every(r => r.left >= box.left - 1 && r.right <= box.right + 1 &&
+                        r.top >= box.top - 1 && r.bottom <= box.bottom + 1);
+                      const readable = width === 1280 && !short
+                        ? leaf.offsetHeight === 26 && label.scrollWidth > label.clientWidth
+                        : fits && (short ? lines.length === 1 && leaf.offsetHeight === 26 : lines.length > 1);
+                      measurements.push('tree-file-' + sample + ':' + width + ':' +
+                        (readable && box.right <= size.left && size.right <= leaf.getBoundingClientRect().right));
+                    }
                     const [single, bundle] = doc.querySelectorAll('.st-viewer-meta');
                     const name = single.querySelector('strong');
                     name.textContent = 'report-alpha.md';

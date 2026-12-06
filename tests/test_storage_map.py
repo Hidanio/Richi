@@ -376,6 +376,43 @@ class StorageMapHTTPTests(unittest.TestCase):
         self.assertEqual(len(tsearch["tasks"]), 1)
         self.assertEqual((tsearch["tasks"][0]["id"], tsearch["tasks"][0]["artifact_count"]), ("task:regression", 1))
 
+    def test_cli_tags_round_trip_through_map_filters_suggestions_and_edits(self):
+        project = "search"
+        card = self._cli(self.alpha.settings, "artifact", "list", "--id", "bench")["rows"][0]
+        # The CLI accepts these exact strings, including whitespace inside a tag.
+        tags = ["a" * 200, "b" * 201, "замеры\t" + "я" * 205]
+        for tag in tags:
+            card = self._cli(self.alpha.settings, "artifact", "tag", "bench", "--add", tag,
+                             "--expected-updated-at", card["updated_at"])
+        status, overview = self.request("GET", "/api/storage/overview")
+        self.assertEqual(status, 200)
+        self.assertEqual(set(overview["tags"]), set(tags))
+
+        for tag in tags:
+            with self.subTest(tag=tag):
+                query = urlencode({"project": project, "tag": tag})
+                for path, key in (("/api/artifacts/list", "rows"), ("/api/storage/tree", "cards")):
+                    status, result = self.request("GET", path + "?" + query)
+                    self.assertEqual(status, 200, result)
+                    self.assertEqual([row["artifact_id"] for row in result[key]], ["bench"])
+                query = urlencode({"project": project, "tag": tag, "prefix": tag})
+                status, result = self.request("GET", "/api/artifacts/suggest?" + query)
+                self.assertEqual(status, 200, result)
+                self.assertEqual(result["suggestions"], [{"kind": "tag", "label": tag}])
+
+        for action in ("remove", "add"):
+            status, card = self.request("POST", "/api/artifacts/tag",
+                {"id": "bench", "project": project, action: tags, "expected_updated_at": card["updated_at"]},
+                key=self.secret)
+            self.assertEqual(status, 200, card)
+            self.assertEqual(set(card["tags"]), set(tags) if action == "add" else set())
+
+        for selector in ("task", "project"):
+            status, result = self.request("GET", "/api/artifacts/list?" + urlencode({selector: "x" * 201}))
+            self.assertEqual((status, result["code"]), (400, "invalid_request"))
+        status, result = self.request("GET", "/api/artifacts/list?tag=" + "x" * serve_artifacts.QUERY_LIMIT)
+        self.assertEqual((status, result["code"]), (413, "limit_exceeded"))
+
     def test_tracker_and_project_classify_the_exact_cited_artifact_in_their_project(self):
         settings = self.alpha.settings
         report = self.alpha.rep_v1 + "/" + self.alpha.report_name
