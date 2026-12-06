@@ -264,6 +264,7 @@ only when its specific operation or contract is needed.
 | Apply consolidation or split a task | [MAINTENANCE.md](references/MAINTENANCE.md); back up before live mutations |
 | Combined question/change context | [BRIEF.md](references/BRIEF.md); known diff only: [IMPACT.md](references/IMPACT.md) |
 | Health, diagnostic counters, source snapshots/checks | [DIAGNOSTICS.md](references/DIAGNOSTICS.md) |
+| Conditional TTL policies, Git-drift checks and one-click confirmation | [FRESHNESS.md](references/FRESHNESS.md) |
 | Measure storage growth or explicitly maintain indexes | [STORAGE.md](references/STORAGE.md) |
 | Retrieval regression/quality evaluation | [EVALUATION.md](references/EVALUATION.md) |
 | Versioned files, manifests, exact inputs and verified workspace backup | [ARTIFACTS.md](references/ARTIFACTS.md) |

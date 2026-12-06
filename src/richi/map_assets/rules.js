@@ -9,7 +9,8 @@
     invalid_git_anchor:'Некорректная привязка к Git',git_evidence_available:'Доступна проверка по Git',
     missing_sources:'Отсутствуют источники',verification_date_missing:'Нет даты проверки',
     invalid_verification_date:'Некорректная дата проверки',verification_after_as_of:'Дата проверки в будущем',
-    verification_age:'Давно не проверялось',nonconfirmed_knowledge:'Гипотезы и заменённые записи',
+    verification_age:'Давно не проверялось',hypothesis_quarantine_expired:'Карантин гипотез истёк',
+    nonconfirmed_knowledge:'Гипотезы и заменённые записи',
     graph_node_missing:'Отсутствует узел графа',long_summary:'Длинные описания',
     malformed_aliases:'Некорректные псевдонимы',orphan_entity:'Сущности без связей',
     exact_content_candidate:'Группы с идентичным текстом',shared_alias:'Общие псевдонимы',
@@ -27,7 +28,7 @@
       if(section===active)$(section+'-link').setAttribute('aria-current','page');
       else $(section+'-link').removeAttribute('aria-current');
     }
-    if(active==='punisher')runPunisher(punisherMode);
+    if(active==='punisher'){runPunisher(punisherMode);if(typeof loadFreshness==='function')loadFreshness(punisherMode==='refresh');}
     else if(active==='sanitizer')loadSanitizer();
     else if(active==='writing')loadWritingSkill();
     else loadIndexes();
@@ -1482,7 +1483,7 @@
     }catch{if(request===ticketRequest)rulesState.notice='unavailable';}
     finally{
       clearTimeout(timeout);
-      if(request===ticketRequest){if(typeof scenariosState!=='undefined'&&(state.mode==='scenarios'||scenariosState.data))loadScenarios();if(state.mode==='rules'||rulesState.data)loadRules();if(state.mode==='agents'||agentsState.data)loadAgents();if(state.mode==='settings' && settingsSection()!=='punisher')showSettingsSection();}
+      if(request===ticketRequest){if(typeof scenariosState!=='undefined'&&(state.mode==='scenarios'||scenariosState.data))loadScenarios();if(state.mode==='rules'||rulesState.data)loadRules();if(state.mode==='agents'||agentsState.data)loadAgents();if(state.mode==='settings' && settingsSection()!=='punisher')showSettingsSection();else if(state.mode==='settings' && settingsSection()==='punisher' && typeof loadFreshness==='function')loadFreshness();}
     }
   }
   const sendRuleChange=change=>sendMapChange('/api/rules',change);

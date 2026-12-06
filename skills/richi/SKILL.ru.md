@@ -281,6 +281,7 @@ implemented, merged и released — разные состояния. Отсут�
 | Объединение записей или разделение задачи | [MAINTENANCE.ru.md](references/MAINTENANCE.ru.md); перед изменениями рабочей базы сделай backup |
 | Контекст вопроса и изменений вместе | [BRIEF.ru.md](references/BRIEF.ru.md); только известный diff: [IMPACT.ru.md](references/IMPACT.ru.md) |
 | Состояние, диагностические счётчики, снимки и проверки источников | [DIAGNOSTICS.ru.md](references/DIAGNOSTICS.ru.md) |
+| Политики условного TTL, проверка Git-дрейфа и переподтверждение карточек | [FRESHNESS.ru.md](references/FRESHNESS.ru.md) |
 | Измерить рост хранилища или явно обслужить индексы | [STORAGE.ru.md](references/STORAGE.ru.md) |
 | Проверка регрессий и качества поиска | [EVALUATION.ru.md](references/EVALUATION.ru.md) |
 | Файлы, версии, источники замеров и резервная копия workspace | [ARTIFACTS.ru.md](references/ARTIFACTS.ru.md) |

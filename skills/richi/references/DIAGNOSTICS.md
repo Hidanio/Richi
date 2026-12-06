@@ -113,10 +113,14 @@ richi punisher --stale-days 180 --as-of 2026-10-01 --offset 20
 ```
 
 `health` contains SQLite status and counters; `findings` contains short candidates
-for review. Checks cover missing sources/dates, verification age, isolated
-entities, exact duplicate text, shared aliases and summary length. A hypothesis,
-shared alias or old date alone does not imply an error. Even identical text can
-refer to different tasks or contracts.
+for review. Checks cover missing sources/dates, verification age (following the
+workspace and project conditional TTL policies in [FRESHNESS.md](FRESHNESS.md)),
+expired non-tracker hypothesis quarantines, isolated entities, exact duplicate
+text, shared aliases and summary length. A hypothesis, shared alias or old date
+alone does not imply an error. Even identical text can refer to different tasks
+or contracts. For Git-drift checks, per-record pinning/snoozing and one-click
+freshness confirmation, use `richi freshness status` and see
+[FRESHNESS.md](FRESHNESS.md).
 
 `--project` defines a strict scope: entry memberships and direct confirmed
 `used_in` edges with sources from an entity to the project. This differs from
