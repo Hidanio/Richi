@@ -113,11 +113,14 @@ class StorageNavigationTests(unittest.TestCase):
           const switcher=()=>findNode(mount,n=>n.tag==='button' && n.textContent==='Выбрать версии карточки');
           await open(route('search','manual')); await next();
           assert.deepEqual([field('before').value,field('after').value],['ra:new','ra:old']);
+          await field('after').dispatchAsync('input',{target:{value:'ra:'}});
           await switcher().dispatchAsync('click');
           assert.deepEqual([field('before').value,field('after').value],[v2,v1]);
           assert.deepEqual(choices(),[v1,v2,v3]);
 
           await open({project:'search',uri:v2,file:'metrics.json'});
+          await open({tab:'diff',project:'search',input:'manual',before:reportV1});
+          assert.equal(switcher(),null,'An unrelated new comparison must not borrow the catalog card');
           await open(route('search','card')); await next();
           assert.deepEqual(choices(),[v1,v2,v3]);
           assert.deepEqual([field('before').value,field('after').value],[v2,v1]);

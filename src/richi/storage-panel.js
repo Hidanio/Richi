@@ -4749,6 +4749,10 @@
   }
 
   function setDiffPair(before, after, customInput = state.diffCustomInput) {
+    if (state.diffData && state.diffVersions?.card === state.diffArtifactId) {
+      state.diffVersions.lastBefore = state.diffData.before_uri;
+      state.diffVersions.lastAfter = state.diffData.after_uri;
+    }
     clearDiffResult();
     state.diffContext = null;
     state.diffBeforeUri = before;
@@ -4811,10 +4815,12 @@
     const saved = state.diffVersions;
     const pair = [state.diffBeforeUri, state.diffAfterUri].filter(Boolean);
     if (saved && saved.storeKey === state.expectedStoreKey && saved.project === state.project &&
-        (state.diffData?.artifact_id === saved.card || (pair.length && pair.every(uri => saved.options.some(o => o.uri === uri))))) {
+        (state.diffArtifactId === saved.card || (pair.length && pair.every(uri => saved.options.some(o => o.uri === uri))))) {
       return saved.options;
     }
-    return selectedVersionOptions();
+    const selected = selectedVersionOptions();
+    return !pair.length || state.diffArtifactId === state.showData?.artifact_id ||
+      pair.every(uri => selected.some(option => option.uri === uri)) ? selected : [];
   }
 
   function readingPosition(create = false) {
@@ -4895,7 +4901,11 @@
                         if (diff && uris.has(diff.before_uri) && uris.has(diff.after_uri)) {
                           useComparedEditionUris(diff);
                         } else if (!uris.has(state.diffBeforeUri) || !uris.has(state.diffAfterUri)) {
-                          setDiffPair(versionOptions[versionOptions.length - 2].uri, versionOptions[versionOptions.length - 1].uri);
+                          const saved = state.diffVersions;
+                          const before = uris.has(saved?.lastBefore) ? saved.lastBefore : versionOptions[versionOptions.length - 2].uri;
+                          const after = uris.has(saved?.lastAfter) ? saved.lastAfter : versionOptions[versionOptions.length - 1].uri;
+                          setDiffPair(uris.has(state.diffBeforeUri) ? state.diffBeforeUri : before,
+                            uris.has(state.diffAfterUri) ? state.diffAfterUri : after);
                         }
                       }
                       syncUrlHash();
