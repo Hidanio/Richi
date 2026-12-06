@@ -15,6 +15,35 @@ except ModuleNotFoundError:
 class StorageNavigationTests(unittest.TestCase):
     run_storage_panel_script = panel.StoragePanelLogicTests.run_storage_panel_script
 
+    def test_file_suggestions_distinguish_directories_and_keep_keyboard_choice_in_view(self):
+        self.run_storage_panel_script(r"""
+          const base = fetch;
+          const paths = ['north/summary.csv', 'south/summary.csv'];
+          globalThis.fetch = async (url, init) => new URL(url, 'http://localhost').pathname === '/api/artifacts/suggest'
+            ? {ok: true, json: async () => ({suggestions: paths.map(path => ({
+                kind: 'file', label: 'summary.csv', path, title: 'Regions', version: 2,
+                artifact_id: 'bench', file_uri: v2 + '/' + path, matched_version_uri: v2,
+              }))})}
+            : base(url, init);
+          await RichiStorage.activate('#storage');
+          const input = document.getElementById('st-search-input');
+          await input.dispatchAsync('input', {target: {value: 'summary.csv'}});
+          await new Promise(resolve => setTimeout(resolve, 150));
+          const list = document.getElementById('st-search-options');
+          const options = list.childNodes;
+          assert.deepEqual(options.map(row => findNode(row, node => node.tag === 'strong').textContent), paths);
+          list.scrollTop = 0;
+          list.clientHeight = 75;
+          options.forEach((row, index) => { row.offsetTop = 60 * index; row.offsetHeight = 60; });
+          const press = key => input.dispatchAsync('keydown', {key, preventDefault() {}});
+          await press('ArrowUp');
+          assert.equal(input.attrs['aria-activedescendant'], options[1].attrs.id);
+          assert.equal(list.scrollTop, 45);
+          await press('ArrowDown');
+          assert.equal(input.attrs['aria-activedescendant'], options[0].attrs.id);
+          assert.equal(list.scrollTop, 0);
+        """)
+
     def test_catalog_search_survives_back_from_a_file_suggestion(self):
         self.run_storage_panel_script(r"""
           const entries = [{url: '#storage', state: {host: 'map'}}];
@@ -172,6 +201,44 @@ class StorageNavigationTests(unittest.TestCase):
                   assert.equal(selector().value,'report.html');
                   assert.deepEqual(reads,[v2+'/report.html']);
                 """)
+
+    def test_refresh_preserves_an_existing_comparison_draft_until_submit(self):
+        self.run_storage_panel_script(r"""
+          const fallback = fetch, calls = [], turn = () => new Promise(setImmediate);
+          let fail = false;
+          globalThis.fetch = async (url, init) => {
+            const {pathname,searchParams:q} = new URL(url,'http://localhost');
+            if (pathname !== '/api/artifacts/diff') return fallback(url,init);
+            const before=q.get('before'), after=q.get('after_version');
+            calls.push([before,after]);
+            if (fail) return {ok:false,status:503,json:async()=>({error:'Comparison unavailable'})};
+            return {ok:true,json:async()=>({artifact_id:'bench',card_title:'Bench',before_uri:before,after_uri:after,
+              before_version:before===v1?1:2,after_version:after===v1?1:2,files:[],uses:[]})};
+          };
+          const field = side => document.getElementById('st-diff-' + side);
+          for (const mode of ['card','manual']) {
+            calls.length=0;
+            location.hash='#storage?'+new URLSearchParams({tab:'diff',project:'search',before:v1,after:v2,input:mode});
+            await RichiStorage.activate(location.hash); await turn();
+            assert.equal(field('before').tag,mode==='card'?'select':'input');
+            const address=location.hash;
+            fail=true; await RichiStorage.refresh();
+            assert.match(mount.textContent,/Comparison unavailable/);
+            fail=false; await RichiStorage.refresh();
+            assert.deepEqual(calls,[[v1,v2],[v1,v2],[v1,v2]],'Refresh retries the submitted pair after failure');
+            await field('before').dispatchAsync(mode==='card'?'change':'input',{target:{value:v2}});
+            await RichiStorage.refresh();
+            assert.deepEqual(calls,[[v1,v2],[v1,v2],[v1,v2]],'Refresh cannot submit a pre-existing draft');
+            assert.equal(location.hash,address);
+            assert.deepEqual([field('before').value,field('after').value],[v2,v2]);
+            const form=findNode(mount,n=>n.tag==='form' && n.className==='st-diff-controls');
+            await form.dispatchAsync('submit',{preventDefault(){}}); await turn();
+            assert.deepEqual(calls.slice(3),[[v2,v2]]);
+            assert.equal(new URLSearchParams(location.hash.split('?')[1]).get('before'),v2);
+            await RichiStorage.refresh();
+            assert.deepEqual(calls.slice(3),[[v2,v2],[v2,v2]],'The explicitly submitted pair can now refresh');
+          }
+        """)
 
     def test_refresh_never_submits_a_later_manual_comparison_draft(self):
         self.run_storage_panel_script(r"""

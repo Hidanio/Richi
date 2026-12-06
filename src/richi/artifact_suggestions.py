@@ -72,13 +72,14 @@ def suggest(catalog, args):
     # historical files to build a Bloom filter for the equivalent inner join.
     # An absent path ranks as an empty basename, so only real files can match.
     order = "label IS NULL, score, kind_order, label, uid, path"
+    file_name = "coalesce(f.path, '')" if "/" in prefix else "artifact_basename(f.path)"
     sql = f"""
         WITH selected AS ({selection} LIMIT -1 OFFSET 0), candidates(kind_order,label,uid,path,score) AS (
             SELECT 0,s.title,s.version_uid,NULL,artifact_prefix_rank(e.title)
             FROM selected s CROSS JOIN entities e ON unlikely(e.id=s.entity_id)
             UNION ALL
             SELECT 1,artifact_basename(f.path),s.version_uid,f.path,
-                   artifact_prefix_rank(artifact_basename(f.path))
+                   artifact_prefix_rank({file_name})
             FROM selected s LEFT JOIN artifact_files f
                 ON unlikely(f.entity_id=s.entity_id) AND unlikely(f.version_uid=s.version_uid)
             UNION ALL

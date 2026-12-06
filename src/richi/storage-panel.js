@@ -5750,7 +5750,9 @@
 
   async function refreshActive() {
     visitedComparison = null;
-    if (state.mainTab === 'diff' && state.diffVersions) {
+    // Editing clears diffContext. Only a submitted pair owns a result or a failed request to retry.
+    const refreshComparison = state.mainTab === 'diff' && state.diffContext === diffContextKey();
+    if (refreshComparison && state.diffVersions) {
       state.diffVersions.request?.abort();
       state.diffVersions.loaded = false;
     }
@@ -5777,7 +5779,7 @@
         clearSelection();
         render();
       }
-    } else if (state.mainTab === 'diff') {
+    } else if (refreshComparison) {
       const choice = state.diffPreviewChoice;
       await runDiffComparison(false, choice);
       if (choice) await restoreDiffPreview(choice, seq);

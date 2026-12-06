@@ -376,6 +376,28 @@ class StorageMapHTTPTests(unittest.TestCase):
         self.assertEqual(len(tsearch["tasks"]), 1)
         self.assertEqual((tsearch["tasks"][0]["id"], tsearch["tasks"][0]["artifact_count"]), ("task:regression", 1))
 
+    def test_full_path_suggestion_resolves_beyond_the_tree_file_limit(self):
+        source = self.root / "many-files"
+        source.mkdir()
+        for i in range(200):
+            (source / f"{i:03}.txt").write_text("baseline")
+        path = "zone-31/control.csv"
+        (source / "zone-31").mkdir()
+        (source / path).write_text("latency,71.4\n")
+        artifact = self._cli(self.alpha.settings, "artifact", "put", source, "--id", "large-probe",
+                             "--type", "report", "--title", "Large probe", "--project", "search",
+                             "--base", "0", "--request-id", "nested-manifest")
+        status, tree = self.request("GET", "/api/storage/tree?project=search")
+        self.assertEqual(status, 200)
+        card = next(card for card in tree["cards"] if card["artifact_id"] == "large-probe")
+        self.assertNotIn(path, [f["path"] for f in card["versions"][0]["files"]])
+        for prefix in (path, "ZONE-31/contr", "control.csv"):
+            query = urlencode({"project": "search", "prefix": prefix})
+            status, result = self.request("GET", "/api/artifacts/suggest?" + query)
+            self.assertEqual(status, 200, result)
+            self.assertEqual([(hit["path"], hit["file_uri"]) for hit in result["suggestions"]],
+                             [(path, artifact["version_uri"] + "/" + path)])
+
     def test_cli_tags_round_trip_through_map_filters_suggestions_and_edits(self):
         project = "search"
         card = self._cli(self.alpha.settings, "artifact", "list", "--id", "bench")["rows"][0]
