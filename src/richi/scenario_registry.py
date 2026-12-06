@@ -222,8 +222,8 @@ DOMAIN_VIEWS = (
 BUILTIN_CATEGORIES = (
     {
         "id": "onboarding",
-        "title": "Project onboarding",
-        "description": "Explore an existing repository, verify entry points and build initial project memory.",
+        "title": "Onboarding & quickstart",
+        "description": "Interactive tour of Richi capabilities for new installs, plus repository onboarding and initial project memory.",
         "system": False,
     },
     {

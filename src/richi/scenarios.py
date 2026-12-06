@@ -265,15 +265,15 @@ def _load_categories_strict(conn, api):
     try:
         parsed = json.loads(text)
     except (ValueError, TypeError, RecursionError) as exc:
-        raise _failure(api, "Stored scenario categories are malformed JSON; run richi check", "invalid_stored") from exc
+        raise _failure(api, "Stored scenario categories are malformed JSON; run richi scenario category list or richi update", "invalid_stored") from exc
     if not isinstance(parsed, list) or len(parsed) > MAX_CUSTOM_CATEGORIES:
-        raise _failure(api, "Stored scenario categories use an unsupported or oversized format", "invalid_stored")
+        raise _failure(api, "Stored scenario categories use an unsupported or oversized format; run richi update", "invalid_stored")
     seen = set()
     items = []
     for raw_item in parsed:
         entry = _parse_category_entry(raw_item, seen)
         if entry is None:
-            raise _failure(api, "Stored scenario categories contain an invalid entry; run richi check", "invalid_stored")
+            raise _failure(api, "Stored scenario categories contain an invalid entry; run richi scenario category list or richi update", "invalid_stored")
         items.append(entry)
     items.sort(key=lambda item: (item["title"].lower(), item["id"]))
     return items
@@ -366,7 +366,7 @@ def remove_category(conn, api, category_id, *, clear_scenarios=False, author=Non
     if clear_scenarios and (invalid or unsupported):
         raise _failure(
             api,
-            "Cannot clear category from scenarios while invalid or unsupported scenario records exist; run richi check",
+            "Cannot clear category from scenarios while invalid or unsupported scenario records exist; run richi scenario list",
             "invalid_stored",
         )
     remaining = [item for item in items if item["id"] != cid]

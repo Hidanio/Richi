@@ -148,7 +148,7 @@
       "needs": ["roadmap_gate"],
       "if": "steps.roadmap_gate.status == 'done' and steps.roadmap_gate.answer == 'adopt_roadmap'",
       "params": {
-        "text": "Capture the approved architectural remediation items from {{steps.architecture_critic.summary}} (priorities/notes: {{steps.roadmap_gate.comment}}) into the project backlog via `richi tracker capture` (with exact source provenance and acceptance criteria). Return data.created_tasks (list of task IDs, may be empty [] if no backlog items were selected)."
+        "text": "Create the approved architectural remediation tasks from {{steps.architecture_critic.summary}} (priorities/notes: {{steps.roadmap_gate.comment}}) in the project backlog via `richi tracker add <TITLE> --outcome <ACCEPTANCE_CRITERIA_AND_CODE_REFS> --project <ID> --request-id <KEY>`. Return data.created_tasks (list of task IDs, may be empty [] if no backlog items were selected)."
       },
       "outputs": {
         "data": {

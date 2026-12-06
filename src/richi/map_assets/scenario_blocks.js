@@ -539,6 +539,7 @@
         const existing=findExisting(targetId,scopeSel.value);
         replaceLbl.hidden=!existing;
         const surf=res.surface,def=res.definition;
+        catFieldWrap.hidden=blockTagCb.checked||scenarioIsBlock(def);
         previewBox.hidden=false;
         trustAckLbl.hidden=!rulesState.editing||!surf.requiresTrust;
         const head=make('div','scn-run-top');

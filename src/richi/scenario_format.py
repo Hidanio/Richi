@@ -1141,6 +1141,8 @@ def normalize(definition, *, _allow_compiled=False):
     if "category" in definition:
         if not isinstance(definition["category"], str) or not CATEGORY_ID.fullmatch(definition["category"]):
             raise FormatError(CATEGORY_ID_HELP, "category")
+        if definition["category"] in ("all", "uncategorized"):
+            raise FormatError("category %r is reserved" % definition["category"], "category")
     if "tags" in definition:
         _list(definition["tags"], "tags", MAX_TAGS)
         for index, tag in enumerate(definition["tags"]):

@@ -625,7 +625,10 @@
     if(!def||typeof def!=='object')return 'Определение сценария должно быть объектом.';
     if(!SCN_ID_RE.test(def.id||''))return 'ID сценария: 1–100 символов (латиница, цифры, «.», «_», «:», «-»), начиная с буквы или цифры.';
     if(!String(def.title||'').trim())return 'Укажите название сценария.';
-    if(def.category!==undefined&&def.category!==''&&!SCN_CATEGORY_ID_RE.test(def.category))return 'ID категории «'+def.category+'»: 1–48 строчных латинских букв, цифр, «_» или «-», начиная с буквы.';
+    if(def.category!==undefined&&def.category!==''){
+      if(!SCN_CATEGORY_ID_RE.test(def.category))return 'ID категории «'+def.category+'»: 1–48 строчных латинских букв, цифр, «_» или «-», начиная с буквы.';
+      if(def.category==='all'||def.category==='uncategorized')return 'Категория «'+def.category+'» зарезервирована и не может использоваться в определении сценария.';
+    }
     if(def.inputs&&typeof def.inputs==='object'){
       for(const [name,spec] of Object.entries(def.inputs)){
         if(!SCN_INPUT_NAME_RE.test(name))return 'Имя параметра «'+name+'»: строчная латиница, цифры и «_», начиная с буквы.';
@@ -790,7 +793,7 @@
     for(const it of Array.isArray(items)?items:[]){
       const slug=scenarioItemCategory(it);
       if(slug==='uncategorized'){hasUncategorized=true;continue;}
-      if(!byId.has(slug)&&SCN_CATEGORY_ID_RE.test(slug)){
+      if(!byId.has(slug)&&!SCN_RESERVED_CATEGORY_IDS.has(slug)&&SCN_CATEGORY_ID_RE.test(slug)){
         const entry={id:slug,title:slug,short:slug,icon:'🏷',description:'Категория указана в определении сценария (можно сохранить в реестр workspace)',system:false,builtin:false,custom:true,inferred:true};
         byId.set(slug,entry);
         custom.push(entry);
@@ -974,8 +977,10 @@
     };
     if(!SCN_ID_RE.test(def.id||''))push(null,'err','Неверный ID сценария (нужны латиница, цифры, «.», «_», «:», «-»).');
     if(!String(def.title||'').trim())push(null,'err','Не указано название сценария.');
-    if(rawDef?.category!==undefined&&String(rawDef.category).trim()!==''&&!SCN_CATEGORY_ID_RE.test(String(rawDef.category).trim().toLowerCase())){
-      push(null,'err','Неверный ID категории (нужны строчные латинские буквы, цифры, «_» или «-», начиная с буквы).');
+    if(rawDef?.category!==undefined&&String(rawDef.category).trim()!==''){
+      const catSlug=String(rawDef.category).trim().toLowerCase();
+      if(!SCN_CATEGORY_ID_RE.test(catSlug))push(null,'err','Неверный ID категории (нужны строчные латинские буквы, цифры, «_» или «-», начиная с буквы).');
+      else if(catSlug==='all'||catSlug==='uncategorized')push(null,'err','Категория «'+catSlug+'» зарезервирована системой.');
     }
     if(!Array.isArray(def.steps)||!def.steps.length){push(null,'err','Добавьте хотя бы один шаг.');return {ok:false,issues,byStep};}
     for(const rs of rawSteps){
@@ -1512,6 +1517,15 @@
             if(st&&ru.steps[st.id])st.title=ru.steps[st.id];
           }
         }
+        if(ru.inputs&&def.inputs&&typeof def.inputs==='object'){
+          for(const [inName,inSpec] of Object.entries(def.inputs)){
+            const rIn=ru.inputs[inName];
+            if(rIn&&inSpec&&typeof inSpec==='object'){
+              if(rIn.title)inSpec.title=rIn.title;
+              if(rIn.description)inSpec.description=rIn.description;
+            }
+          }
+        }
       }else{
         def.title=(def.title||copyFrom.id)+' (копия)';
       }
@@ -1917,7 +1931,7 @@
         if(v==='')return s.default!=='';
         if(Array.isArray(v)&&!v.length)return !(Array.isArray(s.default)&&s.default.length===0);
         return false;
-      }).map(([n,s])=>s.title||n);
+      }).map(([n,s])=>meta.inputMeta(n,s).title||s.title||n);
       if(needsProject&&!selectedProject)missing.unshift('Проект (--project)');
       missingReqNote.hidden=!missing.length;
       if(missing.length)missingReqNote.textContent='Для запуска в терминале заполните обязательные параметры: '+missing.join(', ');
@@ -2222,7 +2236,7 @@
     if(err?.code==='conflict')return 'Категория с ID «'+cid+'» уже существует в этом workspace.';
     if(err?.code==='not_found')return 'Категория «'+cid+'» больше не найдена — список категорий обновлён.';
     if(err?.code==='limit')return 'Достигнут лимит пользовательских категорий в workspace (максимум 50).';
-    if(err?.code==='invalid_stored')return 'Реестр категорий повреждён или создан более новой версией Richi — выполните richi check.';
+    if(err?.code==='invalid_stored')return 'Реестр категорий повреждён или создан более новой версией Richi — проверьте richi scenario category list или обновите Richi (richi update).';
     return err?.message||'Не удалось сохранить изменения категории.';
   }
   function openScenarioCategoryDialog(existing=null,onSaved=null){
@@ -2326,10 +2340,16 @@
     const submit=make('button',rulesState.editing?'danger solid':'primary',rulesState.editing?'Удалить категорию':'Показать команду');
     submit.type='submit';foot.append(cancel,submit);
     const currentCliCmd=()=>scenarioCategoryCommand('remove',cat.id,'','',state.mapStore,{clearScenarios:Boolean(clearCb?.checked)});
+    let cmdRevealed=false;
+    if(clearCb){
+      clearCb.addEventListener('change',()=>{
+        if(!rulesState.editing&&cmdRevealed)showCmd(currentCliCmd());
+      });
+    }
     form.addEventListener('submit',async event=>{
       event.preventDefault();problem('');
       const clearScenarios=Boolean(clearCb?.checked);
-      if(!rulesState.editing){showCmd(currentCliCmd());return;}
+      if(!rulesState.editing){cmdRevealed=true;showCmd(currentCliCmd());return;}
       await saveFromForm(panel,submit,{
         busy:'Удаляем…',
         send:()=>sendScenarioChange(clearScenarios?{action:'remove_category',id:cat.id,clear_scenarios:true}:{action:'remove_category',id:cat.id}),

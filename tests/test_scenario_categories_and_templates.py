@@ -278,9 +278,12 @@ class BuiltinTemplatesAndCategoriesCLITests(unittest.TestCase):
         d_with_cat = scenario_format.digest(scenario_format.normalize(with_cat))
         self.assertNotEqual(d_no_cat, d_with_cat)
 
-        for bad_cat in ("", "ML-Ops", "1bad", "bad space", "a" * 49):
-            with self.assertRaises(scenario_format.FormatError):
+        for bad_cat in ("", "ML-Ops", "1bad", "bad space", "a" * 49, "all", "uncategorized"):
+            with self.assertRaises(scenario_format.FormatError, msg=bad_cat):
                 scenario_format.normalize(dict(base_def, category=bad_cat))
+
+        err_pp = self.cli("--project-path", str(self.repo), "scenario", "category", "list", ok=False)
+        self.assertEqual(err_pp["code"], "usage_error")
 
         self.cli("scenario", "category", "add", "ml-ops", "--title", "ML Ops", "--description", "Model pipelines")
         self.cli("scenario", "category", "add", "sec-ops", "--title", "Sec Ops")
@@ -448,6 +451,14 @@ assert.equal(
 // 3. V-01: Multi-row backward edge routes cleanly through inter-row alley (y1+y2)/2 without +64 overshoot
 const dInter = scenarioEdgePath(1000, 85, 36, 245, 1);
 assert.ok(dInter.includes(',165 '), 'Expected inter-row midpoint loopY=165, got: ' + dInter);
+
+// 3b. Reserved 'all' and 'uncategorized' rejected in draft validation/lint and never inferred as custom category
+for (const rCat of ['all', 'uncategorized']) {
+  const rDraft = {id: 't1', title: 'T', category: rCat, steps: [{id: 's1', type: 'instruction', title: 'S', needs: [], params: {text: 'ok'}}]};
+  assert.ok(scenarioValidateDraft(rDraft).includes('зарезервирована'), rCat);
+  assert.equal(scenarioLintDraft(rDraft).ok, false, rCat);
+}
+assert.equal(scenarioResolveCategories([], [{definition: {category: 'all'}}]).custom.length, 0);
 """
         )
         res = subprocess.run([node, "-e", script], text=True, capture_output=True)
@@ -650,6 +661,7 @@ vm.runInContext(`
   openScenarioEditor({copyFrom: archTpl});
 `, ctx);
 assert.ok(vm.runInContext(`scenariosState.editing.draft.title`, ctx).includes('Архитектурное ревью'));
+assert.equal(vm.runInContext(`scenariosState.editing.draft.inputs.target.title`, ctx), 'Подсистема, путь или ветка');
 vm.runInContext(`scenariosState.editing = null;`, ctx);
 
 // P-03: for_task mode hides foreign-project ('beta') scenario when task belongs to 'alpha', and ephemerally collapses system & onboarding shelves

@@ -415,9 +415,9 @@ def _scope_target_key(inputs_json, defn=None):
         return None
     if not isinstance(inp, dict):
         return None
-    branch = str(inp.get("branch")).strip() if inp.get("branch") else None
+    branch = (str(inp.get("branch")).strip() or None) if inp.get("branch") else None
     raw_target = inp.get("target") or inp.get("scope_target") or inp.get("feature")
-    target = str(raw_target).strip() if raw_target else None
+    target = (str(raw_target).strip() or None) if raw_target else None
     if branch is None and target is None and isinstance(defn, dict):
         decl_inputs = defn.get("inputs")
         if isinstance(decl_inputs, dict) and any(k in decl_inputs for k in ("branch", "target", "scope_target", "feature")):

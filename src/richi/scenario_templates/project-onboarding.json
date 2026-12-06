@@ -40,7 +40,7 @@
       "title": "Map entry points, build and test commands",
       "needs": ["existing_memory"],
       "params": {
-        "text": "Inspect '{{inputs.repo_target}}' strictly in read-only mode (do not modify repository files or run install/codegen commands that dirty the worktree). Check `richi project list` and `richi project check` to see whether this checkout is already registered, inspect manifests/Makefiles/CI configs, and identify canonical build, lint and test entry points (existing context: {{steps.existing_memory.summary}}). Return data.entry_points (list of key files/services) and data.commands (list of verified or documented developer commands)."
+        "text": "Inspect '{{inputs.repo_target}}' strictly in read-only mode (do not modify repository files or run install/codegen commands that dirty the worktree). Check `richi project list` and `richi project check <PATH>` (e.g. `richi project check .`) to see whether this checkout is already registered, inspect manifests/Makefiles/CI configs, and identify canonical build, lint and test entry points (existing context: {{steps.existing_memory.summary}}). Return data.entry_points (list of key files/services) and data.commands (list of verified or documented developer commands)."
       },
       "outputs": {
         "data": {
@@ -140,7 +140,7 @@
       "needs": ["approve_onboarding"],
       "if": "steps.approve_onboarding.status == 'done' and steps.approve_onboarding.answer != 'report_only'",
       "params": {
-        "text": "Apply '{{steps.approve_onboarding.answer}}' (selection/notes: {{steps.approve_onboarding.comment}}) from {{steps.synthesize_plan.summary}}: register the repository via `richi project add` if not yet registered (omit `--project-path` on `project add`, `project scan`, and on `scenario report` if this onboarding run started workspace-wide), capture verified Git source evidence via `richi --project-path <PATH> sources capture`, check `richi entity get <ID>` before `entity put` so existing shared workspace entities use their `expected_updated_at` CAS version rather than `null`, create approved `entry` records (linking `concept` cards via confirmed sourced `used_in -> project:<id>` edges), and keep any unverified assumptions in `knowledge_state: \"hypothesis\"`. Return data.saved_refs (list of created or updated Richi refs)."
+        "text": "Apply '{{steps.approve_onboarding.answer}}' (selection/notes: {{steps.approve_onboarding.comment}}) from {{steps.synthesize_plan.summary}}: register the repository via `richi project add` if not yet registered (omit `--project-path` on `project add`, `project scan`, and on `scenario report` if this onboarding run started workspace-wide), capture verified Git source evidence via `richi --project-path <PATH> sources capture --project <ID> --path <REL_PATH>`, check `richi entity get <ID>` before `entity put` so existing shared workspace entities use their `expected_updated_at` CAS version rather than `null`, create approved `entry` records (linking `concept` cards via confirmed sourced `used_in -> project:<id>` edges), and keep any unverified assumptions in `knowledge_state: \"hypothesis\"`. Return data.saved_refs (list of created or updated Richi refs)."
       },
       "outputs": {
         "data": {
