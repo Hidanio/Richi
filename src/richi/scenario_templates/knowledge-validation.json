@@ -1,0 +1,140 @@
+{
+  "format": "richi-scenario",
+  "format_version": 1,
+  "id": "knowledge-validation",
+  "title": "Knowledge validation and source freshness audit",
+  "description": "Check stored Richi records against current code, Git provenance and reconsideration triggers, verify flagged claims in a clean context, and apply human-approved updates.",
+  "when_to_use": "Periodically or after major refactors to verify that confirmed Richi knowledge still matches the repository and refresh verification dates.",
+  "run_title": "Knowledge Validation: {{inputs.scope_hint}}",
+  "category": "system",
+  "tags": ["system", "maintenance", "validation", "richi"],
+  "inputs": {
+    "scope_hint": {
+      "type": "string",
+      "title": "Target project or topic",
+      "eval_role": "input",
+      "description": "Project ID, topic or ref subset to validate",
+      "default": "current project or workspace"
+    },
+    "stale_days": {
+      "type": "number",
+      "title": "Verification age threshold (days)",
+      "description": "Flag records verified longer ago than this threshold",
+      "default": 90
+    }
+  },
+  "steps": [
+    {
+      "id": "prior_audits",
+      "type": "memory.brief",
+      "title": "Check prior validation runs and scope context",
+      "needs": [],
+      "params": {
+        "question": "knowledge validation audit {{inputs.scope_hint}}",
+        "limit": 10,
+        "include_past_runs": true
+      }
+    },
+    {
+      "id": "diagnostic_sweep",
+      "type": "instruction",
+      "title": "Run Punisher and Git provenance sweep (read-only)",
+      "needs": ["prior_audits"],
+      "params": {
+        "text": "Audit '{{inputs.scope_hint}}' strictly in read-only mode without modifying Richi records or repository files (prior context: {{steps.prior_audits.summary}}). Run `richi punisher` with `--stale-days {{inputs.stale_days}}` (pass `--project <ID>` when scoped to one project and paginate `--offset` if needed), run `richi sources git-check` (`--project <ID>` or `--ref <REF>`), and inspect `task` records via `richi fetch` / `richi entry get` for `decision_card.reconsider_when` triggers. Return data.candidates (list of flagged refs/reasons) and data.git_drift (list of changed or missing source refs)."
+      },
+      "outputs": {
+        "data": {
+          "candidates": {
+            "type": "list",
+            "required": true
+          },
+          "git_drift": {
+            "type": "list",
+            "required": true
+          }
+        }
+      },
+      "checks": [
+        {
+          "kind": "data_required",
+          "path": "candidates"
+        },
+        {
+          "kind": "data_required",
+          "path": "git_drift"
+        }
+      ]
+    },
+    {
+      "id": "code_reverification",
+      "type": "instruction",
+      "title": "Verify flagged claims against current sources",
+      "needs": ["diagnostic_sweep"],
+      "hints": {
+        "subagent": true
+      },
+      "params": {
+        "text": "In a clean context without writing to Richi or repository files, read full payloads (`entry/entity/edge get`) and inspect current repository code/docs for each item in {{steps.diagnostic_sweep.data.candidates}} and {{steps.diagnostic_sweep.data.git_drift}}. Classify every inspected record into: `still_valid` (verified against current source, safe to refresh `verified_at`), `needs_supersede_or_edit` (behaviour changed; preserve historical record), `broken_contract_backlog` (code broke a confirmed invariant — candidate for project backlog), or `leave_unchanged` (historical measurement or uncertain evidence per MEMORY_AUDIT.md). Return data.verdicts (list)."
+      },
+      "outputs": {
+        "data": {
+          "verdicts": {
+            "type": "list",
+            "required": true
+          }
+        }
+      },
+      "checks": [
+        {
+          "kind": "data_required",
+          "path": "verdicts"
+        }
+      ]
+    },
+    {
+      "id": "approve_updates",
+      "type": "gate",
+      "title": "Approve knowledge validation actions",
+      "needs": ["code_reverification"],
+      "params": {
+        "question": "Knowledge validation verdicts for '{{inputs.scope_hint}}':\n{{steps.code_reverification.summary}}\n\nWhich updates should be applied?",
+        "options": ["apply_approved", "refresh_dates_only", "report_only"],
+        "allow_comment": true
+      }
+    },
+    {
+      "id": "apply_validated_changes",
+      "type": "instruction",
+      "title": "Apply approved verification updates with CAS",
+      "needs": ["approve_updates"],
+      "if": "steps.approve_updates.answer != 'report_only'",
+      "params": {
+        "text": "Execute '{{steps.approve_updates.answer}}' (notes: {{steps.approve_updates.comment}}) for {{steps.code_reverification.summary}} following MAINTENANCE.md: if editing content or superseding records, run `richi backup` first (omit `--project-path` on `backup`); read each approved record in full (`entry/entity/edge get`), preserve sources and history, and write updates with `expected_updated_at` optimistic concurrency (recording a `supersedes` edge before marking a replaced card `superseded`). Escalate to `richi tracker capture` only when `apply_approved` includes a confirmed broken code contract. Run `richi check` and return data.updated_refs (list)."
+      },
+      "outputs": {
+        "data": {
+          "updated_refs": {
+            "type": "list",
+            "required": true
+          }
+        }
+      },
+      "checks": [
+        {
+          "kind": "data_required",
+          "path": "updated_refs"
+        }
+      ]
+    }
+  ],
+  "layout": {
+    "positions": {
+      "prior_audits": {"x": 36, "y": 80},
+      "diagnostic_sweep": {"x": 352, "y": 80},
+      "code_reverification": {"x": 668, "y": 80},
+      "approve_updates": {"x": 984, "y": 80},
+      "apply_validated_changes": {"x": 1300, "y": 80}
+    }
+  }
+}

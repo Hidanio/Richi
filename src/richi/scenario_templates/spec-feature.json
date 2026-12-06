@@ -6,6 +6,7 @@
   "description": "Load project context, draft a bounded specification for approval, implement with tests and record the decision in memory.",
   "when_to_use": "When starting a non-trivial feature where requirements and design should be agreed before coding.",
   "run_title": "Feature: {{inputs.feature}}",
+  "category": "development",
   "tags": ["feature", "spec", "daily"],
   "inputs": {
     "feature": {

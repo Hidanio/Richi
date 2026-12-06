@@ -1,0 +1,179 @@
+{
+  "format": "richi-scenario",
+  "format_version": 1,
+  "id": "engineering-research",
+  "title": "Engineering research, experiments and decision",
+  "description": "Recall prior experiments, formulate falsifiable hypotheses with kill criteria, run reproducible experiments with tracked cleanup, critique evidence, and record the decision.",
+  "when_to_use": "When investigating design trade-offs, benchmarks, unfamiliar behaviour or technical feasibility before committing to an implementation.",
+  "run_title": "Research: {{inputs.question}}",
+  "category": "research",
+  "tags": ["research", "experiment", "decision"],
+  "inputs": {
+    "question": {
+      "type": "string",
+      "title": "Research question",
+      "description": "Hypothesis, bottleneck or architectural choice to investigate",
+      "required": true
+    },
+    "criteria": {
+      "type": "string",
+      "title": "Evaluation criteria",
+      "description": "Metrics, constraints or SLOs that decide between options",
+      "default": "correctness, latency, complexity, operational risk"
+    }
+  },
+  "steps": [
+    {
+      "id": "prior_work",
+      "type": "memory.brief",
+      "title": "Load prior experiments, constraints and rejected options",
+      "needs": [],
+      "params": {
+        "question": "{{inputs.question}}",
+        "limit": 15,
+        "include_past_runs": true
+      }
+    },
+    {
+      "id": "formulate_hypotheses",
+      "type": "instruction",
+      "title": "Formulate hypotheses and kill criteria",
+      "needs": ["prior_work"],
+      "params": {
+        "text": "Using prior memory ({{steps.prior_work.summary}}) and criteria ({{inputs.criteria}}), formulate 1-3 falsifiable hypotheses for '{{inputs.question}}'. Define baseline measurements, reproduction controls and explicit refutation/kill criteria before running experiments. Return data.hypotheses (list, >= 1 item) and data.kill_criteria (list)."
+      },
+      "outputs": {
+        "data": {
+          "hypotheses": {
+            "type": "list",
+            "required": true
+          },
+          "kill_criteria": {
+            "type": "list",
+            "required": true
+          }
+        }
+      },
+      "checks": [
+        {
+          "kind": "min_items",
+          "path": "hypotheses",
+          "count": 1
+        },
+        {
+          "kind": "data_required",
+          "path": "kill_criteria"
+        }
+      ]
+    },
+    {
+      "id": "approve_experiment",
+      "type": "gate",
+      "title": "Approve experiment plan",
+      "needs": ["formulate_hypotheses"],
+      "params": {
+        "question": "Hypotheses & experiment design for '{{inputs.question}}':\n{{steps.formulate_hypotheses.summary}}\n\nRun the experiments?",
+        "options": ["run_experiments", "stop"],
+        "allow_comment": true
+      }
+    },
+    {
+      "id": "run_experiment",
+      "type": "instruction",
+      "title": "Execute reproducible experiment and measurements",
+      "needs": ["approve_experiment"],
+      "if": "steps.approve_experiment.answer == 'run_experiments'",
+      "params": {
+        "text": "Execute the approved experiment plan ({{steps.formulate_hypotheses.summary}}; notes: {{steps.approve_experiment.comment}}). If creating temporary benchmark folders or linked Git worktrees, start an experiment tracker via `richi cleanup start`, register external paths with `richi cleanup track <EXPERIMENT> <PATH> --kind temp|worktree`, and run `richi cleanup report <EXPERIMENT>` without deleting files yet. Record exact conditions and measurements in data.measurements (list)."
+      },
+      "outputs": {
+        "data": {
+          "measurements": {
+            "type": "list",
+            "required": true
+          }
+        }
+      },
+      "checks": [
+        {
+          "kind": "data_required",
+          "path": "measurements"
+        }
+      ]
+    },
+    {
+      "id": "evidence_critic",
+      "type": "instruction",
+      "title": "Critique evidence and prepare decision options",
+      "needs": ["run_experiment"],
+      "if": "steps.run_experiment.status == 'done'",
+      "hints": {
+        "subagent": true
+      },
+      "params": {
+        "text": "In a clean context, audit the experiment results ({{steps.run_experiment.summary}}; measurements: {{steps.run_experiment.data.measurements}}) against the original kill criteria ({{steps.formulate_hypotheses.data.kill_criteria}}). Strictly separate verified observations from unverified explanations, check for measurement noise or missing edge cases, and prepare concrete options with trade-offs and reconsideration triggers (`reconsider_when`). Return data.verified_observations (list) and data.options (list)."
+      },
+      "outputs": {
+        "data": {
+          "verified_observations": {
+            "type": "list",
+            "required": true
+          },
+          "options": {
+            "type": "list",
+            "required": true
+          }
+        }
+      },
+      "checks": [
+        {
+          "kind": "data_required",
+          "path": "verified_observations"
+        },
+        {
+          "kind": "data_required",
+          "path": "options"
+        }
+      ]
+    },
+    {
+      "id": "decision_gate",
+      "type": "gate",
+      "title": "Choose engineering decision",
+      "needs": ["evidence_critic"],
+      "if": "steps.evidence_critic.status == 'done'",
+      "params": {
+        "question": "Evidence critique & options for '{{inputs.question}}':\n{{steps.evidence_critic.summary}}\n\nWhich outcome should be recorded?",
+        "options": ["adopt_recommendation", "record_findings_only", "iterate"],
+        "allow_comment": true
+      }
+    },
+    {
+      "id": "record_research",
+      "type": "memory.record",
+      "title": "Record experiment and decision in memory",
+      "needs": ["decision_gate"],
+      "if": "steps.decision_gate.status == 'done' and steps.decision_gate.answer != 'iterate'",
+      "params": {
+        "kind": "experiment",
+        "title": "Research: {{inputs.question}}",
+        "summary": "Hypotheses & criteria: {{steps.formulate_hypotheses.summary}}\nMeasurements: {{steps.run_experiment.summary}}\nVerified observations & trade-offs: {{steps.evidence_critic.summary}}\nDecision ({{steps.decision_gate.answer}}): {{steps.decision_gate.comment}}",
+        "tags": ["research", "experiment"],
+        "knowledge_state": "confirmed",
+        "verified_by": "decision_gate",
+        "link_task": true
+      }
+    }
+  ],
+  "layout": {
+    "positions": {
+      "prior_work": {"x": 36, "y": 36},
+      "formulate_hypotheses": {"x": 352, "y": 36},
+      "approve_experiment": {"x": 668, "y": 36},
+      "run_experiment": {"x": 984, "y": 36},
+      "evidence_critic": {"x": 352, "y": 180},
+      "decision_gate": {"x": 668, "y": 180},
+      "record_research": {"x": 984, "y": 180}
+    }
+  }
+}

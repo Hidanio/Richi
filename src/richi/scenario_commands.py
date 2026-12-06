@@ -27,6 +27,18 @@ def _argument_id(value):
     return value
 
 
+def _argument_category(value):
+    if isinstance(value, str) and (value == "uncategorized" or scenario_format.CATEGORY_ID.fullmatch(value)):
+        return value
+    raise argparse.ArgumentTypeError(scenario_format.CATEGORY_ID_HELP + " (or uncategorized)")
+
+
+def _argument_custom_category(value):
+    if not isinstance(value, str) or not scenario_format.CATEGORY_ID.fullmatch(value):
+        raise argparse.ArgumentTypeError(scenario_format.CATEGORY_ID_HELP)
+    return value
+
+
 def _argument_agent(value):
     if not agents.valid_id(value):
         raise argparse.ArgumentTypeError(agents.ID_HELP)
@@ -81,8 +93,26 @@ def add_commands(commands, api):
     scope = listing.add_mutually_exclusive_group()
     scope.add_argument("--global", dest="global_scope", action="store_true", help="Only workspace-wide scenarios")
     scope.add_argument("--project", metavar="ID", help="Only scenarios of this registered project")
+    listing.add_argument("--category", metavar="ID", type=_argument_category,
+                         help="Only scenarios and templates in this category (or uncategorized)")
 
-    actions.add_parser("templates", help="List built-in scenario templates shipped with Richi")
+    tpl_cmd = actions.add_parser("templates", help="List built-in scenario templates shipped with Richi")
+    tpl_cmd.add_argument("--category", metavar="ID", type=_argument_category,
+                         help="Only built-in templates in this category")
+
+    cat_cmd = actions.add_parser("category", help="List or manage custom scenario categories in this workspace")
+    cat_sub = cat_cmd.add_subparsers(dest="category_action", required=True)
+    cat_sub.add_parser("list", help="List built-in and custom scenario categories")
+    cat_add = cat_sub.add_parser("add", help="Create a custom scenario category in this workspace")
+    cat_add.add_argument("category_id", metavar="ID", type=_argument_custom_category, help="Category slug ID")
+    cat_add.add_argument("--title", required=True, help="Human-readable category title (1-80 characters)")
+    cat_add.add_argument("--description", default="", help="Optional short category description (at most 300 characters)")
+    cat_upd = cat_sub.add_parser("update", help="Rename or update a custom scenario category")
+    cat_upd.add_argument("category_id", metavar="ID", type=_argument_custom_category, help="Existing custom category ID")
+    cat_upd.add_argument("--title", help="Updated category title (1-80 characters)")
+    cat_upd.add_argument("--description", help="Updated category description (at most 300 characters)")
+    cat_rm = cat_sub.add_parser("remove", help="Remove a custom scenario category from this workspace")
+    cat_rm.add_argument("category_id", metavar="ID", type=_argument_custom_category, help="Custom category ID to remove")
 
     show = actions.add_parser("show", help="Show one scenario definition with per-agent skill resolution")
     show.add_argument("id", type=_argument_id, help="Scenario or built-in template ID")
@@ -389,6 +419,8 @@ def writes(args):
         return not bool(getattr(args, "inspect", False))
     if args.action == "golden":
         return getattr(args, "golden_action", None) != "list"
+    if args.action == "category":
+        return getattr(args, "category_action", None) != "list"
     if args.action == "eval":
         return getattr(args, "score_run", None) is None
     return args.action in WRITE_ACTIONS
@@ -1177,9 +1209,25 @@ def run(conn, args, api, database, *, workspace=None, checked_project=None, proj
     runtime_io = pf.get("runtime_io")
 
     if action == "templates":
-        return scenarios.list_templates()
+        return scenarios.list_templates(category=args.category)
     if action == "list":
-        return scenarios.listing(conn, api, workspace=workspace, global_scope=args.global_scope, project=args.project)
+        return scenarios.listing(
+            conn, api, workspace=workspace, global_scope=args.global_scope,
+            project=args.project, category=args.category,
+        )
+    if action == "category":
+        cact = args.category_action
+        if cact == "list":
+            return scenarios.categories_catalog(conn)
+        if cact == "add":
+            return scenarios.save_category(
+                conn, api, args.category_id, title=args.title, description=args.description, mode="add",
+            )
+        if cact == "update":
+            return scenarios.save_category(
+                conn, api, args.category_id, title=args.title, description=args.description, mode="update",
+            )
+        return scenarios.remove_category(conn, api, args.category_id)
     if action == "show":
         # R2-J21: --project resolves project-first and falls back to global/builtin as documented.
         scope = "builtin" if args.builtin else ("global" if args.global_scope else None)
@@ -1572,6 +1620,7 @@ def map_snapshot(conn, api, workspace=None, *, run_limit=50, log_limit=100):
         "tasks": tasks,
         "scenarios": stored,
         "builtin_templates": builtins,
+        "custom_categories": scenarios.custom_categories(conn),
         "invalid_scenarios": invalid,
         "unsupported_scenarios": unsupported,
         "runs": runs,
@@ -1833,6 +1882,21 @@ def map_link_task_worker(database, api):
         if set(body) - {"action", "ttl_hours"} or not isinstance(ttl_val, int) or isinstance(ttl_val, bool):
             print(json.dumps({"error": "Invalid set_log_ttl request fields", "code": "invalid_request"}), file=sys.stderr)
             return 1
+    elif act == "save_category":
+        allowed = {"action", "id", "title", "description", "mode"}
+        if (
+            set(body) - allowed
+            or not isinstance(body.get("id"), str)
+            or (body.get("title") is not None and not isinstance(body.get("title"), str))
+            or (body.get("description") is not None and not isinstance(body.get("description"), str))
+            or body.get("mode", "upsert") not in ("add", "update", "upsert")
+        ):
+            print(json.dumps({"error": "Invalid save_category request fields", "code": "invalid_request"}), file=sys.stderr)
+            return 1
+    elif act == "remove_category":
+        if set(body) - {"action", "id"} or not isinstance(body.get("id"), str):
+            print(json.dumps({"error": "Invalid remove_category request fields", "code": "invalid_request"}), file=sys.stderr)
+            return 1
     else:
         print(json.dumps({"error": "Unknown auxiliary scenario action", "code": "invalid_request"}), file=sys.stderr)
         return 1
@@ -1861,6 +1925,17 @@ def map_link_task_worker(database, api):
                         run_id=body.get("run_id"),
                         scenario_id=body.get("scenario_id"),
                     )
+                elif act == "save_category":
+                    payload = scenarios.save_category(
+                        conn,
+                        api,
+                        body["id"],
+                        title=body.get("title"),
+                        description=body.get("description"),
+                        mode=body.get("mode", "upsert"),
+                    )
+                elif act == "remove_category":
+                    payload = scenarios.remove_category(conn, api, body["id"])
                 else:
                     payload = scenarios.set_journal_ttl(conn, api, body["ttl_hours"])
     except api.NotFoundError as exc:

@@ -57,7 +57,7 @@ def prepare_scenario_post(body, *, feedback_request, rules_source="richi map", f
     link_task_request = (
         not feedback_request
         and isinstance(body, dict)
-        and body.get("action") in ("link_task", "clear_log", "set_log_ttl")
+        and body.get("action") in ("link_task", "clear_log", "set_log_ttl", "save_category", "remove_category")
     )
     if feedback_request or link_task_request:
         max_change = feedback_limit if feedback_request else MAX_LINK_TASK_BYTES

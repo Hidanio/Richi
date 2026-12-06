@@ -6,6 +6,7 @@
   "description": "Compile changes since the last tag, complete a human release checklist and record the release notes in Richi memory.",
   "when_to_use": "Before tagging or publishing a new release version.",
   "run_title": "Release: {{inputs.version}}",
+  "category": "development",
   "tags": ["release", "daily"],
   "inputs": {
     "version": {
