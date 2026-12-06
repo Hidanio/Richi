@@ -762,7 +762,7 @@
   let suggestTimer = null;
   let taskSearchTimer = null;
   let activationSeq = 0;
-  let failedManifestHash = '';
+  let failedOpen = null;
   let clearingSecret = false;
 
   function persistLayout() {
@@ -1073,6 +1073,8 @@
 
   function applyCatalogFilters() {
     ++activationSeq;
+    failedOpen = null;
+    if (state.toastError) state.toast = '';
     state.mobileDetailOpen = false;
     syncUrlHash(true);
     return loadCatalogList(false);
@@ -1144,12 +1146,13 @@
       if (
         !append &&
         !keepSelection &&
+        !mountRoot.hidden &&
         state.cards.length > 0 &&
         !state.cards.some((c) => c.matched_version_uri === state.selectedVersionUri)
       ) {
         const match = state.cards.find((c) => c.artifact_id === previousCard) || state.cards[0];
         state.latestVersionUri = match.latest_version_uri || match.matched_version_uri;
-        await openUriInternal(match.matched_version_uri, { pushHistory: false });
+        await openUriInternal(match.matched_version_uri, { pushHistory: false, routeHash: location.hash });
       }
     } catch (err) {
       if (ctrl !== listController || err.name === 'AbortError') return;
@@ -1309,22 +1312,24 @@
     if (uri !== previousVersion) clearSelection();
     if (pushHistory) {
       ++activationSeq;
-      failedManifestHash = '';
+      if (state.toastError) state.toast = '';
       state.mobileDetailOpen = true;
     }
+    failedOpen = null;
     const navigation = activationSeq;
     if (detailController) detailController.abort();
     if (fileController) fileController.abort();
     if (tasksController) tasksController.abort();
     const ctrl = new AbortController();
     detailController = ctrl;
+    const current = () => ctrl === detailController && navigation === activationSeq && !mountRoot.hidden;
     const scopeProj = explicitProject !== null ? explicitProject : state.project;
     state.fileError = '';
     state.fileViewRaw = false;
     render();
     try {
       const initial = await apiGet('/api/artifacts/show', { uri, project: scopeProj, limit: 200 }, ctrl.signal);
-      if (ctrl !== detailController) return;
+      if (!current()) return;
 
       const versionUri = initial.version_uri;
       const requestedFile = initial.file?.path || preferredFilePath;
@@ -1333,17 +1338,17 @@
       if (initial.file) {
         state.inspectorSubTab = 'files';
         manifestFiles = await fetchVersionSection(versionUri, scopeProj, 'files', ctrl.signal);
-        if (ctrl !== detailController) return;
+        if (!current()) return;
         initial.files = manifestFiles;
       } else if (initial.has_more) {
         const firstPage = initial.files?.length ? initial : null;
         manifestFiles = await fetchVersionSection(versionUri, scopeProj, 'files', ctrl.signal, firstPage);
-        if (ctrl !== detailController) return;
+        if (!current()) return;
         initial.files = manifestFiles;
       }
 
       const versions = await fetchVersionSection(versionUri, scopeProj, 'versions', ctrl.signal);
-      if (ctrl !== detailController) return;
+      if (!current()) return;
 
       state.showData = initial;
       state.selectedVersionUri = versionUri;
@@ -1385,31 +1390,33 @@
         treeVer.files_truncated = false;
       }
 
-      syncUrlHash(pushHistory);
+      // An automatic preview belongs to the existing explorer address.
+      if (pushHistory || state.mobileDetailOpen || !routeHash) syncUrlHash(pushHistory);
       render();
 
       if (state.inspectorSubTab === 'forks') await loadSelectedGraph();
-      if (ctrl !== detailController) return;
+      if (!current()) return;
       if (targetFile) {
         await loadSelectedFileContent(versionUri, targetFile, scopeProj);
       }
-      if (ctrl === detailController && state.inspectorSubTab === 'tasks') {
+      if (current() && state.inspectorSubTab === 'tasks') {
         await loadVersionTasks(versionUri, scopeProj);
       }
     } catch (err) {
-      if (ctrl !== detailController || navigation !== activationSeq || err.name === 'AbortError') return;
+      if (!current() || err.name === 'AbortError') return;
       if (err.status >= 500 || err instanceof TypeError) {
-        if (pushHistory && !mountRoot.hidden && state.mobileDetailOpen && state.mainTab === 'catalog') {
+        if (pushHistory && state.mobileDetailOpen && state.mainTab === 'catalog') {
           // Keep the failed destination as its own history entry so Refresh can retry it in place.
           syncUrlHash(true, { project: scopeProj, uri, file: preferredFilePath || '' });
-          failedManifestHash = location.hash;
+          failedOpen = { hash: location.hash, uri };
         } else if (routeHash) {
-          failedManifestHash = routeHash;
+          failedOpen = { hash: routeHash, uri, file: preferredFilePath };
         }
       }
       clearSelection();
       state.mobileDetailOpen = false;
-      setToast(`Не удалось открыть артефакт: ${err.message}`, true);
+      const hint = failedOpen ? ' Для повтора нажмите «Обновить».' : '';
+      setToast(`Не удалось открыть артефакт: ${err.message}${hint}`, true);
     }
   }
 
@@ -5386,9 +5393,10 @@
     if (changed) render();
   });
 
-  async function activateFromHash(hashString) {
+  async function activateFromHash(hashString, retry = null) {
     const seq = ++activationSeq;
-    failedManifestHash = '';
+    const active = () => seq === activationSeq && !mountRoot.hidden;
+    failedOpen = null;
     if (state.toastError) state.toast = '';
     detailController?.abort();
     detailController = null;
@@ -5417,13 +5425,13 @@
     if (!state.initialized || !state.overview) {
       state.initialized = true;
       await loadOverview(parsed.tab === 'admin');
-      if (seq !== activationSeq) return;
+      if (!active()) return;
     } else if (
       (parsed.tab === 'admin' && !state.overview?.storage_stats) ||
       hasSecretNow !== Boolean(state.overview?.editing)
     ) {
       await loadOverview(parsed.tab === 'admin');
-      if (seq !== activationSeq) return;
+      if (!active()) return;
     }
 
     state.mainTab = parsed.tab;
@@ -5478,7 +5486,7 @@
         if (!result.member) state.project = '';
       } catch (err) {
         if (!current()) return;
-        if (err.status >= 500 || err instanceof TypeError) failedManifestHash = hash;
+        if (err.status >= 500 || err instanceof TypeError) failedOpen = { hash };
         state.mobileDetailOpen = false;
         setToast(`Не удалось открыть источник: ${err.message}`, true);
         return;
@@ -5489,14 +5497,16 @@
     if (catalogRoute) state.inspectorSubTab = parsed.detail || 'files';
     const filterKey = JSON.stringify(currentFilterParams());
     if (!state.cardsLoaded || state.listLoading || filterKey !== state.lastFilterKey) {
-      await loadCatalogList(false, { keepSelection: explicitSelection || !catalogRoute });
-      if (seq !== activationSeq) return;
+      await loadCatalogList(false, { keepSelection: true });
+      if (!active()) return;
     }
-    if (catalogRoute && parsed.uri) {
-      await openUriInternal(parsed.uri, {
+    // A prior successful lookup pins the historical URI, even if the task list changes order.
+    const resolvedUri = parsed.uri || retry?.uri;
+    if (catalogRoute && resolvedUri && (explicitSelection || state.cards.length)) {
+      await openUriInternal(resolvedUri, {
         pushHistory: false,
         explicitProject: state.project,
-        preferredFilePath: parsed.file,
+        preferredFilePath: parsed.file || retry?.file,
         exactFile: true,
         routeHash: hash,
       });
@@ -5506,7 +5516,7 @@
       try {
         const params = { ...currentFilterParams(), id: parsed.id, limit: 1 };
         const res = await apiGet('/api/artifacts/list', params);
-        if (seq !== activationSeq) return;
+        if (!active()) return;
         const hit = res?.rows?.[0];
         if (!hit?.matched_version_uri) throw new Error(`Карточка «${parsed.id}» не найдена в этом разделе.`);
         await openUriInternal(hit.matched_version_uri, {
@@ -5514,21 +5524,23 @@
           explicitProject: parsed.project || null,
           preferredFilePath: parsed.file,
           exactFile: true,
+          routeHash: hash,
         });
       } catch (err) {
-        if (seq !== activationSeq) return;
+        if (!active()) return;
+        if (err.status >= 500 || err instanceof TypeError) failedOpen = { hash };
         state.mobileDetailOpen = false;
-        setToast(err.message, true);
+        setToast(err.message + (failedOpen ? ' Для повтора нажмите «Обновить».' : ''), true);
       }
     } else if (catalogRoute && !explicitSelection) {
       const firstUri = state.cards[0]?.matched_version_uri;
       if (firstUri && (state.selectedVersionUri !== firstUri || state.selectedFilePath !== state.showData?.entry_path)) {
-        await openUriInternal(firstUri, { pushHistory: false });
+        await openUriInternal(firstUri, { pushHistory: false, routeHash: hash });
       } else if (!firstUri) {
         clearSelection();
       }
     }
-    if (seq !== activationSeq) return;
+    if (!active()) return;
     let returnPosition = null;
     if (parsed.tab === 'diff' && parsed.before && parsed.after) {
       const choice = parsed.previewPath ? { previewPath: parsed.previewPath, sourceCard: parsed.sourceCard,
@@ -5548,7 +5560,7 @@
         await runDiffComparison(false, choice);
       }
       if (choice && !state.diffFilePreview) await restoreDiffPreview(choice, seq);
-      if (seq !== activationSeq) return;
+      if (!active()) return;
     }
     render();
     if (returnPosition && location.hash === returnPosition.hash && !mountRoot.hidden) {
@@ -5575,10 +5587,10 @@
     if (!current()) return;
     await loadCatalogList(false, { keepSelection: true });
     if (!current()) return;
-    if (state.mainTab === 'catalog' && parseStorageHash(hash)?.uri && (state.selectedVersionUri || failedManifestHash === hash)) {
-      await activateFromHash(hash);
+    if (state.mainTab === 'catalog' && (failedOpen?.hash === hash || (parseStorageHash(hash)?.uri && state.selectedVersionUri))) {
+      await activateFromHash(hash, failedOpen);
     } else if (state.selectedVersionUri && state.mainTab === 'catalog') {
-      await openUriInternal(state.selectedVersionUri, { pushHistory: false, preferredFilePath: state.selectedFilePath });
+      await openUriInternal(state.selectedVersionUri, { pushHistory: false, preferredFilePath: state.selectedFilePath, routeHash: hash });
     } else if (state.mainTab === 'diff') {
       await runDiffComparison();
     }

@@ -376,6 +376,109 @@ class StorageNavigationTests(unittest.TestCase):
           assert.equal(document.scrollingElement.scrollTop,0, 'Another preview keeps its own reading position');
         """)
 
+    def test_scoped_retries_use_the_resolved_version_or_repeat_the_exact_id_lookup(self):
+        self.run_storage_panel_script(r"""
+          const base = fetch;
+          const scope = { task:'task:regression', role:'used', project:'search' };
+          const open = async hash => { location.hash = hash; await RichiStorage.activate(hash); };
+          for (const kind of ['task', 'resolved-id', 'unresolved-id']) {
+            await open('#storage?project=other');
+            const hasId = kind !== 'task';
+            const route = '#storage?' + new URLSearchParams(hasId ? {...scope,id:'bench',file:'metrics.json'} : scope);
+            let recovered = false;
+            const manifests = [], lookups = [], reads = [];
+            const unavailable = () => ({ok:false,status:503,json:async()=>({error:'Temporarily busy'})});
+            globalThis.fetch = async (url, init) => {
+              const {pathname,searchParams:q} = new URL(url,'http://localhost');
+              if (pathname === '/api/artifacts/list' && !q.has('count')) {
+                for (const [k,v] of Object.entries(scope)) assert.equal(q.get(k),v);
+                const id = q.get('id');
+                if (id) {
+                  lookups.push(id);
+                  if (kind === 'unresolved-id' && !recovered) return unavailable();
+                }
+                // On Refresh, v1 falls out of the first page. Already resolved versions stay pinned.
+                const current = recovered && (!id || kind === 'resolved-id') ? v2 : v1;
+                return {ok:true,json:async()=>({rows:[{artifact_id:'bench',matched_version_uri:current}]})};
+              }
+              if (pathname === '/api/artifacts/show' && !q.has('section')) {
+                manifests.push(q.get('uri'));
+                assert.equal(q.get('project'),scope.project);
+                if (!recovered) return unavailable();
+              }
+              if (pathname === '/api/artifacts/content') reads.push(q.get('uri'));
+              return base(url,init);
+            };
+            await open(route);
+            assert.deepEqual(manifests,kind === 'unresolved-id' ? [] : [v1]);
+            assert.deepEqual(reads,[]);
+            assert.match(mount.textContent,/Temporarily busy.*Обновить/);
+            assert.equal(location.hash,route);
+            recovered = true;
+            await RichiStorage.refresh();
+            assert.deepEqual(manifests,kind === 'unresolved-id' ? [v1] : [v1,v1]);
+            assert.deepEqual(lookups,kind === 'unresolved-id' ? ['bench','bench'] : hasId ? ['bench'] : []);
+            assert.deepEqual(reads,[v1+'/metrics.json']);
+            assert.doesNotMatch(mount.textContent,/Temporarily busy/);
+            const params = new URLSearchParams(location.hash.split('?')[1]);
+            for (const [k,v] of Object.entries(scope)) assert.equal(params.get(k),v);
+            assert.equal(params.get('uri'),hasId ? v1 : null);
+            if (!hasId) assert.equal(location.hash,route);
+            globalThis.fetch = base;
+          }
+        """)
+
+    def test_scoped_manifest_failure_handles_empty_results_terminal_errors_and_hidden_panel(self):
+        self.run_storage_panel_script(r"""
+          const base = fetch, manifests = [], reads = [];
+          let listed = true, status = 503, release;
+          globalThis.fetch = async (url, init) => {
+            const {pathname,searchParams:q} = new URL(url,'http://localhost');
+            if (pathname === '/api/artifacts/list' && !q.has('count')) {
+              return {ok:true,json:async()=>({rows:listed ? [{artifact_id:'bench',matched_version_uri:v1}] : []})};
+            }
+            if (pathname === '/api/artifacts/show' && !q.has('section')) {
+              manifests.push(q.get('uri'));
+              if (status) return {ok:false,status,json:async()=>({error:'manifest ' + status})};
+              await new Promise(resolve=>{ release=resolve; });
+            }
+            if (pathname === '/api/artifacts/content') reads.push(q.get('uri'));
+            return base(url,init);
+          };
+          const open = async value => {
+            location.hash='#storage?'+new URLSearchParams({project:'search',task:value});
+            await RichiStorage.activate(location.hash);
+          };
+          await open('initially-unavailable');
+          status = 404;
+          await RichiStorage.refresh();
+          assert.match(mount.textContent,/manifest 404/);
+          await RichiStorage.refresh();
+          assert.deepEqual(manifests,[v1,v1]);
+          status = 503;
+          await open('now-empty');
+          listed = false;
+          await RichiStorage.refresh();
+          assert.deepEqual(manifests,[v1,v1,v1]);
+          assert.doesNotMatch(mount.textContent,/manifest 503/);
+          await open('always-empty');
+          await RichiStorage.refresh();
+          assert.deepEqual(manifests,[v1,v1,v1]);
+          listed = true;
+          await open('hide-while-retrying');
+          status = 0;
+          const retry=RichiStorage.refresh();
+          await new Promise(setImmediate);
+          assert.equal(typeof release,'function');
+          mount.hidden = true;
+          location.hash = '#rules';
+          release();
+          await retry;
+          assert.equal(location.hash,'#rules');
+          assert.deepEqual(manifests,[v1,v1,v1,v1,v1]);
+          assert.deepEqual(reads,[]);
+        """)
+
     def test_refresh_recovers_the_requested_file_of_a_historical_version(self):
         self.run_storage_panel_script(r"""
           const fallback = fetch, manifests = [], content = [], lists = [];
