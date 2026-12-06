@@ -163,3 +163,29 @@ def existing_many(conn, canonical_uris):
                     if fallback is not None:
                         result[uri] = fallback
     return result
+
+
+def annotate_sources(conn, sources, project, schema):
+    """Only an existing citation in this workspace can leave the selected project."""
+    if not project or schema < 6:
+        return
+    citations = [source for source in sources if source["reference"].startswith(("richi://artifact/", PREFIX))]
+    if not citations:
+        return
+    store = metadata(conn, "artifact_store_uuid")
+    for source in citations:
+        try:
+            uri = expand(conn, source["reference"])
+            entity, uid, path = objects.parse(uri, store)
+        except ArtifactError:
+            continue
+        row = conn.execute(
+            """SELECT EXISTS (SELECT 1 FROM artifact_projects p WHERE p.entity_id=v.entity_id AND p.project_id=:project)
+               FROM artifact_versions v LEFT JOIN artifact_files f
+                 ON f.entity_id=v.entity_id AND f.version_uid=v.version_uid AND f.path=:path
+               WHERE v.entity_id=:entity AND v.version_uid=:uid AND v.closed=1
+                 AND (:path IS NULL OR f.path IS NOT NULL) AND (:sha IS NULL OR f.sha256=:sha)""",
+            dict(project=project, entity=entity, uid=uid, path=path, sha=source.get("sha256")),
+        ).fetchone()
+        if row is not None:
+            source["in_project"] = bool(row[0])

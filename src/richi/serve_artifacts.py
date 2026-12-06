@@ -19,10 +19,9 @@ from . import (
     artifact_objects,
     artifact_shortlinks,
     artifact_workspace,
-    project_page,
     storage,
 )
-from .errors import ArtifactError, MemoryError, store_busy
+from .errors import ArtifactCodecUnavailable, ArtifactError, MemoryError, store_busy
 
 
 STATIC_ASSETS = {
@@ -978,8 +977,11 @@ def _serve_download(handler, settings, uri, project, check_only, store_args, loc
                         header = stream.read(4) if 0 < stored < expected else b""
                     if stored != 0 if expected == 0 else not (0 < stored <= expected):
                         raise ArtifactError("integrity_error", "Object has an unexpected stored length: " + sha)
-                    if 0 < stored < expected and (len(header) < 4 or header[:3] != b"BZh" or not b"1" <= header[3:4] <= b"9"):
-                        raise ArtifactError("integrity_error", "Invalid compressed object stream: " + sha)
+                    if 0 < stored < expected:
+                        if artifact_objects.bz2 is None:
+                            raise ArtifactCodecUnavailable()
+                        if len(header) < 4 or header[:3] != b"BZh" or not b"1" <= header[3:4] <= b"9":
+                            raise ArtifactError("integrity_error", "Invalid compressed object stream: " + sha)
         handler.send_data(
             200,
             {"status": "ok", "filename": filename, "size_bytes": total_bytes, "file_count": len(files)},
@@ -1325,7 +1327,7 @@ def handle_get(handler, url, *, settings, database, workspace, store_args, locks
                     artifact_workspace.registration(settings, conn)
                     if not conn.execute("SELECT 1 FROM projects WHERE id=?", (project,)).fetchone():
                         raise ArtifactError("not_found", "Исходный проект не найден")
-                    project_page.annotate_artifact_sources(conn, [citation], project, schema)
+                    artifact_shortlinks.annotate_sources(conn, [citation], project, schema)
                 if "in_project" not in citation:
                     raise ArtifactError("not_found", "Не удалось подтвердить ссылку на артефакт в этом хранилище")
                 handler.send_data(200, {"member": citation["in_project"]})
