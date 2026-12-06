@@ -70,7 +70,7 @@ class StoragePanelLogicTests(unittest.TestCase):
           globalThis.fetch = async (url, init) => {
             const {pathname, searchParams} = new URL(url, 'http://localhost');
             if (pathname === '/api/artifacts/content' && searchParams.get('uri') === file.uri) {
-              return {ok: true, json: async () => ({text: 'cohort,p95_ms\nfirst,9.4\nboundary,7', truncated: true})};
+              return {ok: true, json: async () => ({binary:false, text: 'cohort,p95_ms\nfirst,9.4\nboundary,7', truncated: true})};
             }
             const response = await previous(url, init);
             if (pathname === '/api/artifacts/show' && searchParams.get('uri') === v2 && !searchParams.has('section')) {
@@ -1138,7 +1138,7 @@ class StoragePanelLogicTests(unittest.TestCase):
           if (pathname === '/api/artifacts/content' && holdResponses) {
             heldSignals.push(init.signal);
             await held; // Simulates a transport that still delivers an aborted response.
-            return ok({ text: 'Old preview from all projects' });
+            return ok({ binary:false, text:'Old preview from all projects' });
           }
           if (pathname !== '/api/artifacts/diff') return baseFetch(url, init);
           const cursor = q.get('after') || '';
@@ -1351,7 +1351,10 @@ class StoragePanelLogicTests(unittest.TestCase):
     def test_file_preview_distinguishes_unreadable_responses_from_empty_files(self):
         self.run_storage_panel_script(r"""
           const fallback = fetch, route = '#storage?project=search&uri=' + encodeURIComponent(v2);
-          let payload;
+          let payload, copied;
+          Object.defineProperty(globalThis, 'navigator', {configurable:true, value:{
+            clipboard:{writeText:async text => { copied = text; }},
+          }});
           globalThis.fetch = async (url, init) => {
             if (new URL(url, 'http://localhost').pathname === '/api/artifacts/content') {
               return {ok:true, status:200, json:async () => JSON.parse(payload)};
@@ -1360,18 +1363,24 @@ class StoragePanelLogicTests(unittest.TestCase):
           };
           const viewer = () => findNode(mount, n => n.className === 'st-viewer-card');
           const copy = () => findNode(viewer(), n => n.tag === 'button' && n.textContent === 'Копировать');
-          for (payload of ['{"text":', 'null', 'service unavailable']) {
+          for (payload of ['{"text":', 'null', 'service unavailable', '{}', '{"binary":false}']) {
             await RichiStorage.activate(route);
             assert.match(viewer().textContent, /Ошибка чтения/);
             assert.equal(copy(), null);
           }
-          for (const text of ['', 'exact recovered bytes']) {
+          for (const text of ['', ' \t\n', 'exact recovered bytes']) {
             payload = JSON.stringify({binary:false, text, size_bytes:text.length});
             await RichiStorage.activate(route);
             assert.doesNotMatch(viewer().textContent, /Ошибка чтения/);
             assert.ok(copy());
-            assert.ok(viewer().textContent.includes(text));
+            await copy().dispatchAsync('click');
+            assert.equal(copied, text);
           }
+          payload = '{}';
+          await RichiStorage.activate('#storage?tab=diff&before=ra%3A111&after=ra%3A222&preview=metrics.json');
+          const comparison = document.getElementById('st-diff-preview');
+          assert.match(comparison.textContent, /отсутствуют данные файла/);
+          assert.doesNotMatch(comparison.textContent, /Файл отсутствует/);
         """)
 
     def test_agent_prompt_uses_verified_file_bytes(self):

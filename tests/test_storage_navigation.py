@@ -299,7 +299,7 @@ class StorageNavigationTests(unittest.TestCase):
               return ok({artifact_id:'report', version_uri:reportV2, version:2, entry_path:reportFile, files:[f],
                          card:{title:'Итоги', projects:['search']}});
             }
-            if (u.pathname === '/api/artifacts/content' && q.get('uri') === reportV2 + '/' + reportFile) return ok({text:'Итоги'});
+            if (u.pathname === '/api/artifacts/content' && q.get('uri') === reportV2 + '/' + reportFile) return ok({binary:false,text:'Итоги'});
             if (u.pathname === '/api/artifacts/diff') {
               assert.equal(q.get('project'), 'search');
               assert.equal(q.get('before'), reportV1);

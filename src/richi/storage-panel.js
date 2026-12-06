@@ -1459,6 +1459,14 @@
     }
   }
 
+  async function readFileContent(uri, project, signal) {
+    const content = await apiGet('/api/artifacts/content', { uri, project, max_bytes: 65536 }, signal);
+    if (typeof content.binary !== 'boolean' || (!content.binary && typeof content.text !== 'string')) {
+      throw new Error('В ответе сервера отсутствуют данные файла.');
+    }
+    return content;
+  }
+
   async function loadSelectedFileContent(versionUri, filePath, project = state.project) {
     fileController?.abort();
     const ctrl = new AbortController();
@@ -1471,7 +1479,7 @@
     state.fileLinkPages = ['outgoing', 'incoming'].map((section) => newSectionPage(fileUri, project, section, 100));
     const links = Promise.all(state.fileLinkPages.map(readFileLinks));
     try {
-      const content = await apiGet('/api/artifacts/content', { uri: fileUri, project, max_bytes: 65536 }, ctrl.signal);
+      const content = await readFileContent(fileUri, project, ctrl.signal);
       if (!ctrl.signal.aborted) state.fileContent = { ...content, fileUri };
     } catch (err) {
       if (!ctrl.signal.aborted) state.fileError = err.message;
@@ -1582,7 +1590,7 @@
     let result;
     try {
       const files = await Promise.all([beforeUri, afterUri].map((uri) =>
-        uri ? apiGet('/api/artifacts/content', { uri, project: state.project }, ctrl.signal) : null
+        uri ? readFileContent(uri, state.project, ctrl.signal) : null
       ));
       result = { files };
     } catch (err) {
