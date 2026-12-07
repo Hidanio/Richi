@@ -269,6 +269,13 @@ def build_parser(parser_class, *, limit, positive_int, scan_depth, bounded):
     index_actions = index_cmd.add_subparsers(dest="action", required=True)
     index_actions.add_parser("build", help="Build or rebuild lookup keys and filter indexes atomically")
     index_actions.add_parser("status", help="Report index availability and fallback records without writes")
+    lexize_cmd = index_actions.add_parser(
+        "lexize", help="Inspect query tokens, RU/EN stems, source anchors, guards and per-field lexical scores"
+    )
+    lexize_cmd.add_argument("query", help=QUESTION)
+    lexize_cmd.add_argument("--ref", metavar="REF", help="Optional entry:<id> or entity:<id> to score against QUERY")
+    lexize_cmd.add_argument("--max-chars", type=compact.max_chars, default=16000,
+                            help="Maximum serialized JSON characters (2000-100000)")
     from . import semantic_index
     semantic_cmd = commands.add_parser("semantic-index", help="Optional local embedding index for labelled semantic candidates; never changes knowledge")
     semantic_actions = semantic_cmd.add_subparsers(dest="action", required=True)

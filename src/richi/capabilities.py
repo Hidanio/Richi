@@ -93,6 +93,7 @@ COMMANDS = (
     ('storage optimize', 'maintenance', 'conditional', 'Preview maintenance; --apply writes workspace-wide after a verified backup.', 'STORAGE.md'),
     ('search-index status', 'maintenance', 'read', 'Inspect optional index availability, coverage and fallback records.', 'FILTERS.md'),
     ('search-index build', 'maintenance', 'write', 'Explicitly rebuild derived search indexes; canonical knowledge is preserved.', 'FILTERS.md'),
+    ('search-index lexize', 'search', 'read', 'Inspect query tokens, RU/EN stems, source anchors, guards and per-field lexical scores.', 'RECALL_DEBUG.md'),
     ('semantic-index status', 'maintenance', 'read', 'Inspect the optional semantic index: endpoint, model and coverage.', 'SEMANTIC.md'),
     ('semantic-index build', 'maintenance', 'write', 'Opt in or refresh semantic candidates through a local embedding endpoint.', 'SEMANTIC.md'),
     ('semantic-index drop', 'maintenance', 'write', 'Remove the semantic index and its settings; knowledge is untouched.', 'SEMANTIC.md'),

@@ -1,7 +1,7 @@
 """Package 5 tests: bilingual documentation parity, links/anchors, and code-to-doc contracts (B-10)."""
 
 import argparse
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import closing, redirect_stderr, redirect_stdout
 import importlib.util
 import io
 import json
@@ -399,7 +399,7 @@ class ScenarioPackage5DocsTests(unittest.TestCase):
 
         self.assertEqual(self._run_cli("init")[0], 0)
         self.assertEqual(self._run_cli("project", "add", str(repo), "--id", "svc")[0], 0)
-        with sqlite3.connect(self.db) as conn:
+        with closing(sqlite3.connect(self.db)) as conn:
             store_uuid = conn.execute("SELECT value FROM metadata WHERE key = 'artifact_store_uuid'").fetchone()[0]
 
         rc_cat, out_cat, _ = self._run_cli("scenario", "catalog")

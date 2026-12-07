@@ -129,10 +129,16 @@ def check_endpoint(endpoint, api):
     return endpoint.rstrip("/")
 
 
+def fragment_spans(summary):
+    """(start_char, end_char, text) windows that overlap and cover the whole summary."""
+    from . import source_anchors
+
+    return source_anchors.chunk_text(summary, FRAGMENT_CHARS, FRAGMENT_STEP)
+
+
 def fragments(summary):
     """(start, text) windows that overlap and cover the whole summary; a short summary is one fragment."""
-    stop = max(1, len(summary) - FRAGMENT_CHARS + FRAGMENT_STEP)
-    return [(start, summary[start:start + FRAGMENT_CHARS]) for start in range(0, stop, FRAGMENT_STEP)]
+    return [(start, body) for start, _, body in fragment_spans(summary)]
 
 
 def rendered_fragment(template, record, body):
@@ -168,7 +174,10 @@ def local_request(endpoint, route, payload, timeout, *, maximum=None):
             raise Unavailable("endpoint response is too large")
         return json.loads(data.decode("utf-8"))
     except (urllib.error.URLError, socket.timeout, HTTPException, OSError, ValueError) as exc:
-        raise Unavailable(str(exc)[:200] or type(exc).__name__) from exc
+        detail = str(exc)[:200] or type(exc).__name__
+        if getattr(exc, "fp", None) is not None:
+            exc.close()
+        raise Unavailable(detail) from exc
 
 
 def embed(endpoint, model, texts, timeout):
@@ -295,8 +304,8 @@ def build(conn, args, api):
     rebuild = bool(args.rebuild or current is None)
     hashes = {ref: content_hash(template, model, record) for ref, record in records.items()}
     pending = sorted(ref for ref in records if rebuild or stored.get(ref) != hashes[ref])
-    jobs = [(ref, position, start, rendered_fragment(template, records[ref], body))
-            for ref in pending for position, (start, body) in enumerate(fragments(records[ref]["summary"]))]
+    jobs = [(ref, position, start, end, rendered_fragment(template, records[ref], body))
+            for ref in pending for position, (start, end, body) in enumerate(fragment_spans(records[ref]["summary"]))]
     # A question needs a vector when it is new, its card title changed, or everything is rebuilt.
     asked = []
     for ref, rows in sorted(questions.items()):
@@ -306,7 +315,7 @@ def build(conn, args, api):
             wanted = question_hash(template, model, records[ref]["title"], text)
             if rebuild or blob is None or digest != wanted:
                 asked.append((ref, position, text, wanted))
-    texts = [job[3] for job in jobs] + [TEMPLATES[template][1].format(title=records[ref]["title"], text=records[ref]["title"] + "\n" + text)
+    texts = [job[4] for job in jobs] + [TEMPLATES[template][1].format(title=records[ref]["title"], text=records[ref]["title"] + "\n" + text)
                                         for ref, _, text, _ in asked]
     vectors = []
     for begin in range(0, len(texts), BATCH):
@@ -315,34 +324,39 @@ def build(conn, args, api):
         except Unavailable as exc:
             raise api.MemoryError("Embedding endpoint failed after " + str(len(vectors)) + " of " + str(len(texts)) +
                                   " texts; nothing was published: " + str(exc)) from exc
-    dims = len(vectors[0]) if vectors else (current or {}).get("dims")
+    dims = len(vectors[0]) if vectors else (None if rebuild else (current or {}).get("dims"))
     if any(len(vector) != dims for vector in vectors):
         raise api.MemoryError("The endpoint changed vector dimensions during the build; retry with a single model")
     if vectors and current and not rebuild and dims != current["dims"]:
         raise api.MemoryError("The endpoint now returns " + str(dims) + " dimensions instead of " +
                               str(current["dims"]) + "; pass --rebuild")
     rows = {}
-    for (ref, position, start, _), vector in zip(jobs, vectors):
-        rows.setdefault(ref, []).append((ref, position, start, hashes[ref], vector.tobytes()))
+    for (ref, position, start, end, _), vector in zip(jobs, vectors):
+        rows.setdefault(ref, []).append((ref, position, start, end, hashes[ref], vector.tobytes()))
     changed_during_build, published, questions_embedded = 0, 0, 0
     with api.transaction(conn, write=True):
         if _recorded(conn) != recorded:
             raise api.MemoryError("Semantic index settings changed during the build; retry with the current settings")
         latest = _records(conn)
         conn.execute("CREATE TABLE IF NOT EXISTS " + TABLE + " (ref TEXT NOT NULL, position INTEGER NOT NULL, "
-                     "start INTEGER NOT NULL, content_hash TEXT NOT NULL, vector BLOB NOT NULL, "
+                     "start INTEGER NOT NULL, end_char INTEGER, content_hash TEXT NOT NULL, vector BLOB NOT NULL, "
                      "PRIMARY KEY (ref, position)) WITHOUT ROWID")
+        cols = {row[1] for row in conn.execute("PRAGMA table_info(" + TABLE + ")")}
+        if "end_char" not in cols:
+            conn.execute("ALTER TABLE " + TABLE + " ADD COLUMN end_char INTEGER")
         conn.execute("DROP TABLE IF EXISTS " + LEGACY_TABLE)
         if rebuild:
             conn.execute("DELETE FROM " + TABLE)
+            if _table_exists(conn, QUESTIONS):
+                conn.execute("UPDATE " + QUESTIONS + " SET content_hash = NULL, vector = NULL")
         for ref in pending:
             record = latest.get(ref)
             if record is None or content_hash(template, model, record) != hashes[ref]:
                 changed_during_build += 1
                 continue
             conn.execute("DELETE FROM " + TABLE + " WHERE ref = ?", (ref,))
-            conn.executemany("INSERT INTO " + TABLE + " (ref, position, start, content_hash, vector) "
-                             "VALUES (?, ?, ?, ?, ?)", rows[ref])
+            conn.executemany("INSERT INTO " + TABLE + " (ref, position, start, end_char, content_hash, vector) "
+                             "VALUES (?, ?, ?, ?, ?, ?)", rows[ref])
             published += len(rows[ref])
         orphaned = [ref for ref in _stored(conn) if ref not in latest]
         conn.executemany("DELETE FROM " + TABLE + " WHERE ref = ?", [(ref,) for ref in orphaned])
@@ -517,9 +531,12 @@ def rank(conn, queries, states, selection_filter, api, depth=RANK_DEPTH, *, pass
         return [], info
     from . import recall
     stored = {}
-    for ref, start, digest, blob in conn.execute("SELECT ref, start, content_hash, vector FROM " + TABLE +
-                                                  " ORDER BY ref, position"):
-        stored.setdefault(ref, (digest, []))[1].append((start, blob))
+    cols = {row[1] for row in conn.execute("PRAGMA table_info(" + TABLE + ")")}
+    end_col = "end_char" if "end_char" in cols else "NULL"
+    for ref, start, end_val, digest, blob in conn.execute(
+        "SELECT ref, start, " + end_col + ", content_hash, vector FROM " + TABLE + " ORDER BY ref, position"
+    ):
+        stored.setdefault(ref, (digest, []))[1].append((start, end_val, blob))
     questions = _questions(conn, vectors=True)
     scored, stale, compared, asked = [], 0, 0, 0
     families = (("entries", "entry"),) + ((("entities", "entity"),) if _table_exists(conn, "entities") else ())
@@ -533,19 +550,21 @@ def rank(conn, queries, states, selection_filter, api, depth=RANK_DEPTH, *, pass
             if hit is None or hit[0] != content_hash(current["template"], current["model"], record):
                 stale += 1
                 continue
-            best, best_start = -2.0, 0
+            summary = record["summary"]
+            best, best_start, best_end = -2.0, 0, min(len(summary), FRAGMENT_CHARS)
             fragment_ranks = [] if passages is not None else None
-            for start, blob in hit[1]:
+            for start, end_val, blob in hit[1]:
+                end = min(len(summary), start + FRAGMENT_CHARS) if end_val is None else min(len(summary), end_val)
                 vector = array.array("f")
                 vector.frombytes(blob)
                 fragment_score = max(_dot(query_vector, vector) for query_vector in query_vectors)
                 if fragment_score > best:
-                    best, best_start = fragment_score, start
+                    best, best_start, best_end = fragment_score, start, end
                 if fragment_ranks is not None:
-                    fragment_ranks.append((-fragment_score, start))
+                    fragment_ranks.append((-fragment_score, start, end))
             if passages is not None:
-                starts = [start for _, start in sorted(fragment_ranks)[:2]]
-                passages[ref] = (record["title"], record["summary"], starts)
+                spans = [(start, end) for _, start, end in sorted(fragment_ranks)[:2]]
+                passages[ref] = (record["title"], summary, spans)
             compared += len(hit[1])
             matched = None
             for _, text, digest, blob in questions.get(ref, ()):
@@ -558,15 +577,16 @@ def rank(conn, queries, states, selection_filter, api, depth=RANK_DEPTH, *, pass
                     score = _dot(query_vector, vector)
                     if score > best:
                         best, matched = score, text
-            scored.append({"ref": ref, "record": record, "score": best, "start": best_start, "question": matched})
+            scored.append({"ref": ref, "record": record, "score": best, "start": best_start, "end": best_end, "question": matched})
     scored.sort(key=lambda item: (-item["score"], item["ref"]))
     info.update(searched=len(scored), fragments=compared, questions=asked, not_indexed=stale)
     return scored[:depth], info
 
 
-def fragment_excerpt(summary, start):
+def fragment_excerpt(summary, start, end=None):
     """The beginning of the matched fragment on one line, and whether the summary has more text."""
-    body = summary[start:start + FRAGMENT_CHARS]
+    stop = start + FRAGMENT_CHARS if end is None else end
+    body = summary[start:stop]
     partial = bool(start) or len(summary) > start + len(body)
     if start:
         # The fragment starts at a fixed offset, usually inside a word.
@@ -579,10 +599,11 @@ def fragment_excerpt(summary, start):
     return ("[…] " if start and text else "") + text, partial
 
 
-def view(conn, ref, record, found_by, states, score=None, start=0, question=None, *, max_edge_dt=None):
+def view(conn, ref, record, found_by, states, score=None, start=0, question=None, end=None, *, max_edge_dt=None):
     """A labelled lead: enough to decide whether to read the record, never a result card."""
     summary = record.get("summary", "")
-    excerpt, partial = fragment_excerpt(summary, start)
+    resolved_end = min(len(summary), start + FRAGMENT_CHARS) if end is None else min(len(summary), end)
+    excerpt, partial = fragment_excerpt(summary, start, resolved_end)
     family = ref.partition(":")[0]
     projects = record.get("project_ids")
     if projects is None:
@@ -594,7 +615,7 @@ def view(conn, ref, record, found_by, states, score=None, start=0, question=None
             projects = recall.entity_projects(conn, ref, record["kind"], states, max_edge_dt=max_edge_dt)
     result = {"ref": ref, "kind": record.get("kind"), "title": record["title"][:200], "found_by": found_by,
               "summary_excerpt": excerpt, "is_excerpt": partial,
-              "fragment_start": start, "summary_chars": len(summary),
+              "fragment_start": start, "fragment_end": resolved_end, "summary_chars": len(summary),
               "knowledge_state": record.get("knowledge_state"),
               "project_ids": projects[:8],
               "read_more": {"command": family + " get", "id": record["id"]}}

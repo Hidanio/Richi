@@ -45,11 +45,11 @@ class StorageTests(unittest.TestCase):
         return argparse.Namespace(action=action, apply=False, deep=False, files=False,
                                   max_chars=8000, project_path=None, storage_workspace="synthetic", **kwargs)
 
-    def invoke(self, action="stats", conn=None, **kwargs):
+    def invoke(self, action="stats", conn=None, database=None, **kwargs):
         args = self.args(action)
         for key, value in kwargs.items():
             setattr(args, key, value)
-        return storage.run(conn or self.conn, args, memory, self.db)
+        return storage.run(conn or self.conn, args, memory, database or self.db)
 
     def knowledge(self, conn=None):
         conn = conn or self.conn
@@ -246,6 +246,109 @@ class StorageTests(unittest.TestCase):
         self.assertFalse(result["coverage"]["database_complete"])
         self.assertNotIn("entry_history", result["counts"])
         self.assertEqual(self.conn.execute("SELECT count(*) FROM entry_history").fetchone()[0], 6)
+
+    def test_deep_physical_pages_attribute_derived_indexes_separately(self):
+        from contextlib import closing
+        from unittest import mock
+        from richi import index_check, search_index, semantic_index, source_anchors
+
+        with memory.transaction(self.conn):
+            self.conn.execute("INSERT OR REPLACE INTO metadata VALUES ('artifact_store_uuid', '00000000-0000-4000-8000-000000000099')")
+            self.conn.execute("INSERT INTO artifact_blobs VALUES (?, 128)", ("a" * 64,))
+            memory.entry_put(self.conn, {
+                "id": "note:meas-attr", "kind": "note", "title": "Measured storage", "summary": "Measured.",
+                "knowledge_state": "confirmed", "project_ids": [],
+                "sources": [{"reference": "src/m.py", "measurements": [{"metric": "rps", "value": "100", "unit": "req/s", "sample": "s"}]}],
+            })
+        before_phys = self.invoke(deep=True)["deep"]["physical_pages"]
+        if before_phys["status"] == "measured":
+            self.assertNotIn("derived_indexes", before_phys["by_category"])
+            sec_before = before_phys["by_category"]["secondary_indexes"]["allocated_bytes"]
+            meta_before = before_phys["by_category"]["metadata_and_links"]["allocated_bytes"]
+        with memory.transaction(self.conn):
+            search_index.build(self.conn, memory)
+            self.conn.execute(
+                "CREATE TABLE " + semantic_index.TABLE + " (ref TEXT NOT NULL, position INTEGER NOT NULL, "
+                "start INTEGER NOT NULL, end_char INTEGER, content_hash TEXT NOT NULL, vector BLOB NOT NULL, "
+                "PRIMARY KEY (ref, position)) WITHOUT ROWID"
+            )
+            self.conn.execute(
+                "CREATE TABLE " + semantic_index.QUESTIONS + " (ref TEXT NOT NULL, position INTEGER NOT NULL, "
+                "text TEXT NOT NULL, content_hash TEXT NOT NULL, vector BLOB, "
+                "PRIMARY KEY (ref, position)) WITHOUT ROWID"
+            )
+            self.conn.execute(
+                "INSERT INTO " + semantic_index.TABLE + " VALUES ('entry:note:meas-attr', 0, 0, 9, 'h', ?)",
+                (b"\x00" * 16384,),
+            )
+            self.conn.execute(
+                "INSERT INTO " + semantic_index.QUESTIONS + " VALUES ('entry:note:meas-attr', 0, 'q', 'h', ?)",
+                (b"\x00" * 16384,),
+            )
+        self.assertGreater(self.conn.execute("SELECT count(*) FROM " + source_anchors.BLOB_DIRTY).fetchone()[0], 0)
+        self.assertGreater(self.conn.execute("SELECT count(*) FROM " + search_index.ANNOTATIONS).fetchone()[0], 0)
+        result = self.invoke(deep=True)
+        phys = result["deep"]["physical_pages"]
+        if phys["status"] == "measured":
+            self.assertIn("derived_indexes", phys["by_category"])
+            self.assertGreaterEqual(phys["by_category"]["derived_indexes"]["allocated_bytes"], 40960)
+            self.assertEqual(phys["by_category"]["secondary_indexes"]["allocated_bytes"], sec_before)
+            # `WITHOUT ROWID` derived tables (`BLOB_DIRTY`, `ANNOTATIONS`, `semantic_*`) must not bloat `metadata_and_links` (M2).
+            self.assertLessEqual(
+                phys["by_category"]["metadata_and_links"]["allocated_bytes"],
+                meta_before + 16384,
+            )
+
+        # R3-F1: `storage optimize` opens a read snapshot transaction (`conn.in_transaction == True`) and
+        # sets `PRAGMA trusted_schema = OFF` during `inspect_fts`, preventing torn snapshots under concurrent writes.
+        observed_tx = []
+        orig_inspect = index_check.inspect_fts
+
+        def check_snapshot(c, backend, api, **kw):
+            observed_tx.append((c.in_transaction, c.execute("PRAGMA trusted_schema").fetchone()[0]))
+            with closing(memory.connect(self.db)) as concurrent_writer, memory.transaction(concurrent_writer):
+                memory.entry_put(concurrent_writer, {
+                    "id": "note:concurrent-write", "kind": "note", "title": "Concurrent card",
+                    "summary": "Committed mid-optimize.", "knowledge_state": "confirmed", "project_ids": [],
+                    "sources": [{"reference": "src/concurrent.py"}],
+                })
+            return orig_inspect(c, backend, api, **kw)
+
+        with mock.patch.object(index_check, "inspect_fts", side_effect=check_snapshot):
+            snap_plan = self.invoke(action="optimize", apply=False)
+        self.assertEqual(observed_tx, [(True, 0)])
+        self.assertEqual(snap_plan["actions"][0]["action"], "fts_optimize")
+        self.assertEqual(self.conn.execute("PRAGMA trusted_schema").fetchone()[0], 1)
+
+        # Silent external-content FTS5 drift is detected by `storage optimize` and repaired by `--apply`.
+        with memory.transaction(self.conn):
+            self.conn.execute("DROP TRIGGER entries_fts_update")
+            self.conn.execute("UPDATE entries SET title='Drifted title' WHERE rowid = (SELECT min(rowid) FROM entries)")
+            self.conn.execute(memory.FTS_UPDATE_TRIGGER_SQL)
+        plan = self.invoke(action="optimize", apply=False)
+        self.assertEqual(plan["actions"][0], {"action": "fts_rebuild", "status": "planned", "reason": "repair_fts_drift"})
+        applied = self.invoke(action="optimize", apply=True)
+        self.assertEqual(applied["actions"][0]["action"], "fts_rebuild")
+        self.assertEqual(applied["actions"][0]["status"], "completed")
+        self.assertTrue(Path(applied["backup"]).is_file())
+        fts_errors = []
+        self.assertEqual(
+            index_check._check_fts(self.conn, "fts5", index_check._objects_by_type(self.conn), memory, fts_errors),
+            "ok",
+        )
+        self.assertEqual(fts_errors, [])
+
+        # R3-F3: Non-FTS / missing-trigger schema defects raise `integrity_error` without writing to a rogue table.
+        rogue_db = self.root / "rogue_fts.sqlite3"
+        with closing(memory.connect(rogue_db, create=True)) as rogue_conn:
+            memory.initialize(rogue_conn, rogue_db)
+            with memory.transaction(rogue_conn):
+                rogue_conn.execute("DROP TABLE entries_fts")
+                rogue_conn.execute("CREATE TABLE entries_fts (entries_fts TEXT)")
+            with self.assertRaises(memory.MemoryError) as rogue_exc:
+                self.invoke(conn=rogue_conn, database=rogue_db, action="optimize", apply=True)
+            self.assertEqual(rogue_exc.exception.code, "integrity_error")
+            self.assertEqual(rogue_conn.execute("SELECT count(*) FROM entries_fts").fetchone()[0], 0)
 
 
 if __name__ == "__main__":

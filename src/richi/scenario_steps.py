@@ -1297,10 +1297,6 @@ def _run_richi_step(conn, api, database, run_row, step_spec, ctx, *,
             as_of_dt = scenario_findings._parse_utc(run_meta.get("commit_time"))
             if as_of_dt is None:
                 raise ValueError("eval memory_mode=as_of_commit requires valid commit_time")
-        elif mem_mode == "with_fp_only" and run_meta.get("commit_time"):
-            as_of_dt = scenario_findings._parse_utc(run_meta.get("commit_time"))
-            if as_of_dt is None:
-                raise ValueError("eval memory_mode=with_fp_only has invalid commit_time")
         query = _render_field(params["query"], ctx, line=True, limit=2000, field="params.query", empty=False)
         limit = params.get("limit", 8)
         fetch_limit = min(100, max(limit * 4, 30)) if as_of_dt is not None else limit
@@ -1316,7 +1312,8 @@ def _run_richi_step(conn, api, database, run_row, step_spec, ctx, *,
                 where, run_row["project_id"], (runtime_io or {}).get("fp_ancestry"),
             )
         args = SimpleNamespace(
-            query=query, project=run_row["project_id"], where=where, limit=fetch_limit,
+            query=query, project=run_row["project_id"], checked_project=run_row["project_id"],
+            where=where, limit=fetch_limit,
             max_chars=100000 if as_of_dt is not None else 16000,
             include_hypotheses=False, include_superseded=False,
             explain=False, expect=None, max_edge_updated_at=as_of_dt,
@@ -1373,7 +1370,8 @@ def _run_richi_step(conn, api, database, run_row, step_spec, ctx, *,
                 and bool(run_row["project_id"])
             )
             args = SimpleNamespace(
-                query=question, project=run_row["project_id"], limit=fetch_limit,
+                query=question, project=run_row["project_id"], checked_project=run_row["project_id"],
+                limit=fetch_limit,
                 max_chars=100000 if as_of_dt is not None else 16000,
                 include_hypotheses=False, include_superseded=False,
                 base=git_io["base"] if use_git else None,

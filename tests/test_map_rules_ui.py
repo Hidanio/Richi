@@ -982,6 +982,35 @@ function form(alive=true){
 })().catch(error=>{console.error(error);process.exitCode=1;});
 """)
 
+    def test_describe_search_index_incorporates_source_anchors_and_oversized_fallbacks(self):
+        self.evaluate(r"""
+// 1. Both absent -> 'Не построен', 'Построить индекс'
+assert.deepEqual(describeSearchIndex({status:'absent',dirty:{},fallback_records:{},source_anchors:{status:'absent',dirty:{},fallback_records:{}}}),
+  {canBuild:true,buttonLabel:'Построить индекс',statusLabel:'Не построен',detail:''});
+// 2. Upgraded pre-PR#57 workspace: search ready, source_anchors absent -> 'Нужно обновить'
+const pre57 = describeSearchIndex({status:'ready',version:'2',dirty:{entry:0,entity:0},fallback_records:{entry:0,entity:0},
+  source_anchors:{status:'absent',dirty:{},fallback_records:{}}});
+assert.equal(pre57.canBuild, true);
+assert.equal(pre57.statusLabel, 'Нужно обновить');
+assert.match(pre57.detail, /якорей источников/);
+// 3. Permanent 'oversized' fallback rows alone (and artifact_blobs_dirty > 0) stay 'Построен' (never infinite rebuild loop!)
+const withOversized = describeSearchIndex({status:'ready',version:'2',dirty:{entry:1,entity:0},fallback_records:{entry:1,entity:0},
+  source_anchors:{status:'ready',version:'1',dirty:{entry:0,entity:2},fallback_records:{entry:0,entity:2},artifact_blobs_dirty:9}});
+assert.equal(withOversized.statusLabel, 'Построен');
+assert.match(withOversized.detail, /обновление не требуется/);
+// 4. Actionable 'write' dirt on source_anchors alone triggers 'Нужно обновить'
+const writeDirty = describeSearchIndex({status:'ready',version:'2',dirty:{entry:0,entity:0},fallback_records:{entry:0,entity:0},
+  source_anchors:{status:'ready',version:'1',dirty:{entry:0,entity:3},fallback_records:{entry:0,entity:1},artifact_blobs_dirty:5}});
+assert.equal(writeDirty.statusLabel, 'Нужно обновить');
+assert.match(writeDirty.detail, /Неиндексированных изменений: 2/);
+// 5. Unsupported source_anchors disables build button
+const unsup = describeSearchIndex({status:'ready',version:'2',dirty:{entry:0,entity:0},fallback_records:{entry:0,entity:0},
+  source_anchors:{status:'unsupported',version:'99',dirty:{},fallback_records:{}}});
+assert.equal(unsup.canBuild, false);
+assert.equal(unsup.statusLabel, 'Несовместимая версия');
+console.log('{}');
+""")
+
 
 if __name__ == "__main__":
     unittest.main()

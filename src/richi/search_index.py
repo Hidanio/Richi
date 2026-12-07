@@ -3,13 +3,13 @@
 The index is only a candidate gate: recall still applies its existing lexical
 scores, guards and state/project filters. SQL-only dirty triggers let older
 writers remain compatible. Dirty records always enter the candidate set.
-Sources, history and evidence bodies are never copied into this index.
+History snapshots and evidence bodies are never copied into this index.
 """
 
 import json
 import re
 
-from . import decision_cards, measurements
+from . import decision_cards, measurements, source_anchors
 
 
 VERSION = "2"
@@ -44,7 +44,14 @@ ANNOTATION_TRIGGERS = (ANNOTATIONS + "_insert", ANNOTATIONS + "_update", ANNOTAT
 ANNOTATION_PREFIX_CHARS = 12
 # Longer than every stored prefix, including a user-supplied unit.
 ANNOTATION_COMPLETE = "complete-with-units:v2"
+ARTIFACT_BLOB_DIRTY = source_anchors.BLOB_DIRTY
 _WORD_START = re.compile(r"(?<![^\W_])(?=([^\W_][\w./:-]{0,%d}))" % (ANNOTATION_PREFIX_CHARS - 1))
+
+
+def owned_objects():
+    owned = {KEYS, RECORDS, DIRTY, KEYS + "_record", *FILTER_INDEXES}
+    owned.update(name for table in TABLES for name in _trigger_names(table))
+    return owned
 
 
 def _annotation_terms(key, payload):
@@ -153,6 +160,7 @@ def status(conn):
         "keys": {}, "dirty": {}, "fallback_records": {}, "key_bytes": 0,
         "filter_indexes": sorted(name for name in FILTER_INDEXES if objects.get(name) == "index"),
         "dirty_behavior": "Scan dirty records directly, including oversized records.",
+        "source_anchors": source_anchors.status(conn),
     }
     if not ready:
         result["status"] = "absent" if version is None else "unsupported" if version != VERSION else "incomplete"
@@ -293,8 +301,7 @@ def build(conn, api):
         raise api.MemoryError("Search index build requires an explicit write transaction")
     api.backend(conn)
     objects, families, version, _ = _schema(conn)
-    owned = {KEYS, RECORDS, DIRTY, KEYS + "_record", *FILTER_INDEXES}
-    owned.update(name for table in TABLES for name in _trigger_names(table))
+    owned = owned_objects()
     if version not in {None, "1", VERSION}:
         raise api.MemoryError("Unsupported derived search index version; no rebuild was attempted")
     if version is None and owned.intersection(objects):
@@ -305,6 +312,7 @@ def build(conn, api):
     try:
         measurements.index_inline_sources(conn)
         _build_annotation_index(conn, objects, api)
+        source_anchors.build(conn, objects, api)
         for table in TABLES:
             for name in _trigger_names(table):
                 conn.execute("DROP TRIGGER IF EXISTS " + name)
@@ -423,16 +431,24 @@ def _routing_ids(conn, query, keys, family, words):
     return result
 
 
-def entry_ids(conn, query, keys):
+def entry_ids(conn, query, keys, anchors=None):
     """Conservative FTS-exception IDs, or None to use the existing metadata scan."""
     parts = _query_parts(query)
     if parts is None or not _schema(conn)[3]:
         return None
     normalized_query, words = parts
-    return _routing_ids(conn, normalized_query, keys, "entry", words)
+    result = _routing_ids(conn, normalized_query, keys, "entry", words)
+    if anchors is None:
+        anchors = source_anchors.query_anchors(conn, query)
+    if anchors:
+        anchor_hits = source_anchors.lookup_ids(conn, "entry", anchors)
+        if anchor_hits is None:
+            return None
+        result.update(anchor_hits)
+    return result
 
 
-def entity_ids(conn, query, terms, keys):
+def entity_ids(conn, query, terms, keys, anchors=None):
     """All possible positive lexical candidates, never limited or ranked here."""
     from . import recall
 
@@ -441,6 +457,13 @@ def entity_ids(conn, query, terms, keys):
         return None
     normalized_query, words = parts
     result = _routing_ids(conn, normalized_query, keys, "entity", words)
+    if anchors is None:
+        anchors = source_anchors.query_anchors(conn, query)
+    if anchors:
+        anchor_hits = source_anchors.lookup_ids(conn, "entity", anchors)
+        if anchor_hits is None:
+            return None
+        result.update(anchor_hits)
     # Stem prefixes keep this a superset of lexical() matches; index keys are
     # normalized, so the ё variants among them are harmless extra lookups.
     prefixes = {prefix for term in terms for prefix in recall.search_prefixes(term)}

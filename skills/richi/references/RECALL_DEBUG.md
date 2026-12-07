@@ -11,6 +11,8 @@ no preliminary search is required.
 ```sh
 richi --compact-json --project-path /work/example recall 'why pooling was rejected' \
   --project service-example --expect entry:experiment:pooling --limit 8 --max-chars 16000
+richi --compact-json --project-path /work/example search-index lexize 'why pooling was rejected' \
+  --ref entry:experiment:pooling
 ```
 
 `--expect` accepts one full `entry:<id>` or `entity:<id>` ref and enables
@@ -19,6 +21,13 @@ Read the actual recorded reason: absent record, state filter, lexical guard,
 candidate selection, rank/result limit or output budget. Direct lexical
 rejection and final outcome differ: a sourced confirmed graph link can add a
 record later. An empty bounded result need not mean `no_match`.
+
+To inspect token boundaries without spending recall's card budget, run
+`search-index lexize QUERY` (optionally with `--ref entry:<id>` or `entity:<id>`).
+It returns normalized tokens, stopword flags, Russian/English stems from
+`stemming.py`, identifier suffixes, recognized `issue_keys`, `technical_subjects`,
+extracted `source_anchors` (including `ra:...` expansion), and—when `--ref` is
+given—per-field term points and exact guard verdicts.
 
 Diagnostics share `--max-chars` with results. Inspect omissions, coverage and
 budget; missing details/counters do not mean zero. Keep an ordinary recall

@@ -119,6 +119,7 @@ def snapshot(path):
     ) as conn:
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA trusted_schema=OFF")
+        conn.execute("PRAGMA temp_store=MEMORY")
         yield conn
 
 
@@ -380,11 +381,33 @@ def marker(conn, entry):
 
 
 def restored_receipt(status, entry, conn, api):
+    from . import index_check, storage
+
     receipt = dict(status=status, bundle_id=entry["bundle_id"], attempt_uuid=entry["attempt_uuid"])
     installed_schema = conn.execute("PRAGMA user_version").fetchone()[0]
-    if installed_schema < api.SCHEMA or (installed_schema == 7 and not ws.has_task_generations(conn)):
-        # An older runtime may have installed its snapshot before stopping.
-        # Finish that exact attempt before offering a separate live migration.
+    needs_migrate = installed_schema < api.SCHEMA or not api.graph.layout_current(
+        conn, api, installed_schema=installed_schema
+    )
+    fts_drifted = False
+    try:
+        backend = api.backend(conn)
+    except api.MemoryError:
+        backend = None
+    if backend == "fts5":
+        try:
+            with storage.sql_deadline(conn, storage.SQL_SECONDS):
+                fts_kind, _ = index_check.inspect_fts(conn, backend, api)
+            fts_drifted = fts_kind == "drift"
+        except sqlite3.DatabaseError as exc:
+            if not (isinstance(exc, sqlite3.OperationalError) and index_check.is_interrupt(exc)):
+                fts_drifted = False
+    if fts_drifted:
+        receipt.update(schema_version=installed_schema, next_command="richi storage optimize --apply")
+        if needs_migrate:
+            receipt["next_commands"] = ["richi storage optimize --apply", "richi migrate"]
+    elif needs_migrate:
+        # An older runtime may retain a pre-upgrade layout. Finish that exact
+        # attempt before offering a separate live migration.
         receipt.update(schema_version=installed_schema, next_command="richi migrate")
     return receipt
 
@@ -620,12 +643,17 @@ def _restore(settings, args, api):
             )
         with contextlib.closing(sqlite3.connect(staged)) as conn:
             conn.row_factory = sqlite3.Row
+            fts_upgraded = False
+            close_before = api.graph._close_trigger_current(conn, api)
             with api.transaction(conn):
-                task_draft = manifest["database_schema"] == 7 and not ws.has_task_generations(conn)
+                task_draft = manifest["database_schema"] >= 7 and not ws.has_task_generations(conn)
                 if manifest["database_schema"] != api.SCHEMA:
-                    api.graph.upgrade_artifact_schema(conn, api, manifest["database_schema"])
+                    api.graph.upgrade_artifact_schema(conn, api, manifest["database_schema"], allow_fts_drift=True)
                 else:
                     api.graph.upgrade_artifact_close_trigger(conn, api)
+                    fts_upgraded = bool(
+                        api.graph.upgrade_fts_trigger(conn, api, allow_drift=True, verify_integrity=False)
+                    )
                     if task_draft:
                         ws.install_task_generations(conn, api)
                 conn.executemany(
@@ -636,7 +664,7 @@ def _restore(settings, args, api):
                         ("artifact_generation", entry["attempt_uuid"]),
                     ],
                 )
-            if manifest["database_schema"] != api.SCHEMA or task_draft:
+            if manifest["database_schema"] != api.SCHEMA or task_draft or not close_before or fts_upgraded:
                 validate_db(conn, record["uuid"], api, expected_schema=api.SCHEMA, allow_task_draft=False)
                 closure(conn, manifest)
             # Hash and install the final live database header. The bundle stays standalone.

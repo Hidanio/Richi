@@ -1,6 +1,6 @@
 """Tests for composable scenario blocks (`type: "scenario"`), block library, unpacking, extraction, and import/export."""
 import copy
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import closing, redirect_stderr, redirect_stdout
 import io
 import json
 import os
@@ -373,7 +373,7 @@ class ScenarioBlocksBackendTests(unittest.TestCase):
         self.assertEqual(argv_tokens[6], "sec'ret!42")
 
         # Secret never persisted in SQLite
-        with memory.connect(self.db) as conn:
+        with closing(memory.connect(self.db)) as conn:
             dump = "\n".join(conn.iterdump())
         self.assertNotIn("sec'ret!42", dump)
 
@@ -398,7 +398,7 @@ class ScenarioBlocksBackendTests(unittest.TestCase):
                  env_extra=reviewer_env,
                  stdin_text=json.dumps({"status": "done", "summary": "Revision ready"}))
 
-        with memory.connect(self.db) as conn:
+        with closing(memory.connect(self.db)) as conn:
             queue = scenario_commands.map_snapshot(conn, memory)["waiting_queue"]
         questions = {item["step_key"]: item["question"] for item in queue}
         expected = {"signoff__approve": "Confirm outcome for 'codex':\nRevision ready",
@@ -592,7 +592,7 @@ class ScenarioBlocksBackendTests(unittest.TestCase):
         self.assertEqual(steps_by_id["vs_base"]["status"], "done")
         self.assertEqual(steps_by_id["signoff__approve"]["status"], "waiting_human")
 
-        with memory.connect(self.db) as conn:
+        with closing(memory.connect(self.db)) as conn:
             blk_res = json.loads(
                 conn.execute("SELECT result_json FROM scenario_steps WHERE run_id = ? AND step_key = 'review_blk'", (run1,)).fetchone()[0]
             )
@@ -610,7 +610,7 @@ class ScenarioBlocksBackendTests(unittest.TestCase):
         # Answer gate `signoff__approve` with "confirm" -> `signoff__record` writes `confirmed` entry with `verified_at`!
         ans = self.cli("scenario", "answer", run1, "signoff__approve", "confirm", "--comment", "Approved")
         self.assertEqual(ans["run_status"], "done")
-        with memory.connect(self.db) as conn:
+        with closing(memory.connect(self.db)) as conn:
             rec_res = json.loads(
                 conn.execute("SELECT result_json FROM scenario_steps WHERE run_id = ? AND step_key = 'signoff__record'", (run1,)).fetchone()[0]
             )
@@ -658,7 +658,7 @@ class ScenarioBlocksBackendTests(unittest.TestCase):
         self.assertEqual(smap2["signoff__approve"]["status"], "skipped")
         self.assertEqual(smap2["signoff__record"]["status"], "skipped")
         self.assertEqual(smap2["signoff"]["status"], "skipped")
-        with memory.connect(self.db) as conn:
+        with closing(memory.connect(self.db)) as conn:
             cmp_res = json.loads(
                 conn.execute("SELECT result_json FROM scenario_steps WHERE run_id = ? AND step_key = 'vs_base'", (run2,)).fetchone()[0]
             )["data"]
@@ -803,7 +803,7 @@ class ScenarioBlocksBackendTests(unittest.TestCase):
         self.assertEqual(set(fork_plan["recompute_steps"]), {"blk__b", "blk", "tail"})
 
         # 3. Programmatic `inline_step` unpacks `blk` into `blk__a` and `blk__b` and rewires `tail`
-        with memory.connect(self.db) as conn:
+        with closing(memory.connect(self.db)) as conn:
             with self.assertRaisesRegex(scenario_format.FormatError, "aggregated result"):
                 scenario_compose.inline_step(parent_def, "blk", lambda sid, scope=None: scenarios.resolve(conn, sid, scope=scope))
             parent_def["steps"][1]["params"]["text"] = "Continue"
@@ -996,7 +996,7 @@ class ScenarioBlocksBackendTests(unittest.TestCase):
             "scenario", "report", r_seq, "blk__s2", "--json", "-",
             stdin_text=json.dumps({"status": "done", "summary": "final-s2", "data": {"items": ["new"]}}),
         )
-        with memory.connect(self.db) as conn:
+        with closing(memory.connect(self.db)) as conn:
             seq_blk_res = json.loads(
                 conn.execute("SELECT result_json FROM scenario_steps WHERE run_id = ? AND step_key = 'blk'", (r_seq,)).fetchone()[0]
             )
@@ -1166,7 +1166,7 @@ class ScenarioBlocksBackendTests(unittest.TestCase):
 
         # Verify scenario_sha256 consistency on prod and fork runs
         parent_sha = self.cli("scenario", "show", "evolving-parent")["sha256"]
-        with memory.connect(self.db) as conn:
+        with closing(memory.connect(self.db)) as conn:
             sha_r1 = conn.execute("SELECT scenario_sha256 FROM scenario_runs WHERE id = ?", (r_ev1,)).fetchone()[0]
             sha_fk = conn.execute("SELECT scenario_sha256 FROM scenario_runs WHERE id = ?", (fk_rid,)).fetchone()[0]
         self.assertEqual(sha_r1, parent_sha)

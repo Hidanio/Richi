@@ -11,12 +11,17 @@ from . import git_impact
 from . import measurements
 from . import recall
 from . import search_index
+from . import source_anchors
 
 
 NOTICE = ("Selection is evidence to read, not a verified answer or causal impact analysis. "
           "Excerpts may omit qualifications. Code freshness and release state have not been checked. "
           "Read full cards and authoritative sources before applying a procedure.")
 EXACT = {"exact_id", "exact_jira_key", "exact_alias", "exact_concept_alias"}
+
+
+def _is_exact_or_anchor(reasons):
+    return bool(EXACT.intersection(reasons)) or any(r.startswith("source_anchor:") for r in reasons)
 
 
 def _annotation_payloads(conn, states, terms):
@@ -43,7 +48,20 @@ def _annotation_payloads(conn, states, terms):
             yield family + ":" + identity, raw
 
 
-def _annotation_matches(conn, query, terms, keys, states, project, api, *, decision_terms=None, measured=None, max_edge_dt=None):
+def _annotation_matches(
+    conn,
+    query,
+    terms,
+    keys,
+    states,
+    project,
+    api,
+    *,
+    decision_terms=None,
+    measured=None,
+    checked_project=None,
+    max_edge_dt=None,
+):
     """Search the current structured evidence before ranking and graph expansion."""
     if decision_terms is None:
         decision_terms = [recall.normalize(term) for term in terms if len(term) > 1]
@@ -53,6 +71,7 @@ def _annotation_matches(conn, query, terms, keys, states, project, api, *, decis
     if not probes:
         return
     subjects, symbols = recall.technical_subjects(query), recall.short_subjects(query)
+    anchors = source_anchors.query_anchors(conn, query, project=checked_project, max_edge_dt=max_edge_dt)
     checked = set()
     for ref, raw in _annotation_payloads(conn, states, probes):
         if ref in checked:
@@ -64,7 +83,17 @@ def _annotation_matches(conn, query, terms, keys, states, project, api, *, decis
             continue
         checked.add(ref)
         record = recall.load_record(conn, ref, states, api, max_edge_dt=max_edge_dt)
-        if record is None or not recall.matches_key(record, keys):
+        if record is None:
+            continue
+        family = ref.partition(":")[0]
+        matched_anchors = (
+            source_anchors.record_matches(
+                conn, family, record, anchors, project=checked_project, max_edge_dt=max_edge_dt
+            )
+            if anchors
+            else []
+        )
+        if not recall.satisfies_keys(record, keys, matched_anchors):
             continue
         decision = record.get("decision_card")
         card_text = recall.normalize(" ".join(decision_cards.search_fields(decision))) if decision else ""
@@ -86,6 +115,8 @@ def _annotation_matches(conn, query, terms, keys, states, project, api, *, decis
             measurement_hits.clear()
             exact_units.clear()
         reasons = [reason for reason, hits in (("decision_card", decision_hits), ("measurement", measurement_hits)) if hits]
+        for hit in matched_anchors:
+            reasons.append("source_anchor:" + hit[:64])
         matched = decision_hits | measurement_hits
         if not matched:
             continue
@@ -93,10 +124,14 @@ def _annotation_matches(conn, query, terms, keys, states, project, api, *, decis
         written_units = measured.matched_quantity_units(measurement_hits)
         annotated = dict(record, summary=" ".join((record["summary"], card_text, narrative, *units,
                                                    *measurement_hits, *written_units, *exact_units)))
-        if not keys and (not recall.matches_subject(annotated, subjects)
-                         or not recall.matches_short_subjects(annotated, symbols)):
+        if not (keys and recall.matches_key(record, keys)) and (
+            not recall.matches_subject(annotated, subjects, matched_anchors=matched_anchors)
+            or not recall.matches_short_subjects(annotated, symbols, matched_anchors=matched_anchors)
+        ):
             continue
         score = 2 * len(matched) + 30 * len(matched) / max(len(terms), len(decision_terms), len(matched))
+        if matched_anchors:
+            score += 35 * len(matched_anchors)
         if exact_units:
             score += 0.5 * len(exact_units) / len(terms)
         reason = recall.project_match_reason(conn, ref, record, states, project, max_edge_dt=max_edge_dt)
@@ -255,7 +290,7 @@ def _bound(response, maximum):
         for index, card in enumerate(value["results"]):
             if card["ref"] in anchors or card["selected_by"] == ["explicit_relation"]:
                 continue
-            if EXACT.intersection(card.get("query_match_reasons", [])):
+            if _is_exact_or_anchor(card.get("query_match_reasons", ())):
                 continue
             if any(sum(origin in c["selected_by"] for c in value["results"]) <= 1
                    for origin in card["selected_by"] if origin != "explicit_relation"):
@@ -336,12 +371,14 @@ def brief(conn, args, api, database):
     stage_limit = min(100, max(12, args.limit * 2)) if base else args.limit
     stage_args = SimpleNamespace(**vars(args))
     stage_args.limit, stage_args.max_chars = stage_limit, 100000
-    annotation_matcher = (
-        functools.partial(_annotation_matches, max_edge_dt=max_edge_dt)
-        if max_edge_dt is not None else _annotation_matches
+    annotation_matcher = functools.partial(
+        _annotation_matches,
+        checked_project=getattr(args, "checked_project", None),
+        max_edge_dt=max_edge_dt,
     )
-    query, observation_query = recall.recall_with_terms(conn, stage_args, api, bounded=False,
-                                                 additional_matches=annotation_matcher)
+    query, observation_query = recall.recall_with_terms(
+        conn, stage_args, api, bounded=False, additional_matches=annotation_matcher
+    )
     precomputed_diff = getattr(args, "precomputed_diff", None)
     allow_git_io = getattr(args, "allow_git_io", True)
     if base:
@@ -445,13 +482,13 @@ def brief(conn, args, api, database):
             related_order.append(item["ref"])
 
     # Keep exact question anchors; then alternate incomparable search channels.
-    direct = [ref for ref in query_order if EXACT.intersection(cards[ref]["query_match_reasons"])]
+    direct = [ref for ref in query_order if _is_exact_or_anchor(cards[ref]["query_match_reasons"])]
     for index in range(max(len(query_order), len(code_order))):
         for channel in (query_order, code_order):
             if index < len(channel) and channel[index] not in direct:
                 direct.append(channel[index])
     related = [ref for ref in related_order if ref not in direct and cards[ref]["connections"]]
-    protected = sum(bool(EXACT.intersection(cards[ref].get("query_match_reasons", []))) for ref in direct)
+    protected = sum(_is_exact_or_anchor(cards[ref].get("query_match_reasons", ())) for ref in direct)
     room = max(0, args.limit - max(1, protected, min(2, len(direct))))
     related = related[:min(2, room)]
     chosen = direct[:args.limit - len(related)]

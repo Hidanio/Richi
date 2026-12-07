@@ -892,6 +892,50 @@ class StorageMapHTTPTests(unittest.TestCase):
         self.assertEqual((code, opt_applied["status"]), (200, "applied"))
         self.assertTrue(Path(opt_applied["backup"]).is_file())
 
+        # R3-F1/F2 & R3-T1/T3: Drifted FTS5 index triggers `fts_rebuild` via `/api/storage/optimize`,
+        # `SQLITE_BUSY` returns HTTP 503 `busy`, and `existing_many` resolves 16-char prefix collisions.
+        from richi import artifact_shortlinks, index_check
+
+        with closing(memory.connect(self.alpha.database)) as conn, memory.transaction(conn):
+            conn.execute("DROP TRIGGER entries_fts_update")
+            conn.execute("UPDATE entries SET title='Drifted via map' WHERE id='task:compare'")
+            conn.execute(memory.FTS_UPDATE_TRIGGER_SQL)
+        code, drift_plan = self.request("POST", "/api/storage/optimize", {"apply": False}, key=self.secret)
+        self.assertEqual(code, 200)
+        self.assertEqual(drift_plan["actions"][0], {"action": "fts_rebuild", "status": "planned", "reason": "repair_fts_drift"})
+
+        with patch.object(index_check, "inspect_fts", side_effect=sqlite3.OperationalError("database is locked")):
+            code, busy_resp = self.request("POST", "/api/storage/optimize", {"apply": False}, key=self.secret)
+        self.assertEqual((code, busy_resp.get("code")), (503, "busy"))
+
+        code, drift_applied = self.request("POST", "/api/storage/optimize", {"apply": True}, key=self.secret)
+        self.assertEqual(code, 200)
+        self.assertEqual(drift_applied["actions"][0]["action"], "fts_rebuild")
+        self.assertEqual(drift_applied["actions"][0]["status"], "completed")
+        self.assertEqual(self._cli(self.alpha.settings, "check")["status"], "ok")
+
+        uri_a = self.alpha.bench_v1
+        uri_b = self.alpha.bench_v2
+        shared_prefix = "collisionprefix0"
+        fp_a = shared_prefix + "AAAA" + "1" * 23
+        fp_b = shared_prefix + "BBBB" + "2" * 23
+        with closing(memory.connect(self.alpha.database)) as conn, memory.transaction(conn):
+            with patch.object(
+                artifact_shortlinks,
+                "_fingerprint",
+                side_effect=lambda u: fp_a if u == uri_a else (fp_b if u == uri_b else "z" * 43),
+            ):
+                short_a = artifact_shortlinks.shorten(conn, uri_a)
+                short_b = artifact_shortlinks.shorten(conn, uri_b)
+                resolved_many = artifact_shortlinks.existing_many(conn, [uri_a, uri_b])
+            self.assertEqual(len(short_a), 19)
+            self.assertEqual(len(short_b), 23)
+            self.assertEqual(resolved_many, {uri_a: short_a, uri_b: short_b})
+            conn.execute(
+                "DELETE FROM metadata WHERE key IN (?, ?)",
+                (artifact_shortlinks.KEY_PREFIX + short_a[3:], artifact_shortlinks.KEY_PREFIX + short_b[3:]),
+            )
+
     def test_legacy_pre_artifact_schema_reports_migration_guidance_cleanly(self):
         legacy_db = self.root / "legacy.sqlite3"
         with closing(sqlite3.connect(legacy_db)) as conn, conn:

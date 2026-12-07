@@ -10,7 +10,7 @@ Use `richi cleanup` for benchmarks, comparisons and other experiments that creat
 richi --project-path . cleanup start
 ```
 
-Keep the returned `experiment` ID and `scratch_dir` for this run. Create a separately named child for each working set, for example `baseline` and `candidate`, or each linked worktree. Richi discovers the immediate children of this directory for the report. Put the final report, measurements needed for future work and any unique evidence in the project's usual output location outside scratch.
+Keep the returned `experiment` ID and `scratch_dir` for this run. Create a separately named child for each working set, for example `baseline` and `candidate`, or each linked worktree. Richi discovers the immediate children of this directory for the report. Keep `scratch_dir` for disposable execution files only (temporary environments, scratch databases, intermediate logs). When writes are authorized on schema 7+, publish the final report, reusable measurement files and unique evidence (including subagent reports worth keeping) to the bound workspace with `richi artifact put PATH --id ID --base 0 --request-id REQUEST_ID --title TITLE --type TYPE` (or `--base REF` for a new revision) and link them to the task or entry before proposing scratch removal; if the user also asked for a repository file, write that tracked file explicitly rather than leaving deliverables only in agent-private folders or `scratch_dir`.
 
 Register paths that you create elsewhere for the experiment as soon as they exist. Substitute the experiment ID and the actual absolute paths in these examples.
 
