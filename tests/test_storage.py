@@ -248,8 +248,12 @@ class StorageTests(unittest.TestCase):
         self.assertEqual(self.conn.execute("SELECT count(*) FROM entry_history").fetchone()[0], 6)
 
     def test_deep_physical_pages_attribute_derived_indexes_separately(self):
-        from richi import search_index
+        from richi import index_check, search_index
 
+        before_phys = self.invoke(deep=True)["deep"]["physical_pages"]
+        if before_phys["status"] == "measured":
+            self.assertNotIn("derived_indexes", before_phys["by_category"])
+            sec_before = before_phys["by_category"]["secondary_indexes"]["allocated_bytes"]
         with memory.transaction(self.conn):
             search_index.build(self.conn, memory)
         result = self.invoke(deep=True)
@@ -257,6 +261,25 @@ class StorageTests(unittest.TestCase):
         if phys["status"] == "measured":
             self.assertIn("derived_indexes", phys["by_category"])
             self.assertGreater(phys["by_category"]["derived_indexes"]["allocated_bytes"], 0)
+            self.assertEqual(phys["by_category"]["secondary_indexes"]["allocated_bytes"], sec_before)
+
+        # Silent external-content FTS5 drift is detected by `storage optimize` and repaired by `--apply`.
+        with memory.transaction(self.conn):
+            self.conn.execute("DROP TRIGGER entries_fts_update")
+            self.conn.execute("UPDATE entries SET title='Drifted title' WHERE rowid = (SELECT min(rowid) FROM entries)")
+            self.conn.execute(memory.FTS_UPDATE_TRIGGER_SQL)
+        plan = self.invoke(action="optimize", apply=False)
+        self.assertEqual(plan["actions"][0], {"action": "fts_rebuild", "status": "planned", "reason": "repair_fts_drift"})
+        applied = self.invoke(action="optimize", apply=True)
+        self.assertEqual(applied["actions"][0]["action"], "fts_rebuild")
+        self.assertEqual(applied["actions"][0]["status"], "completed")
+        self.assertTrue(Path(applied["backup"]).is_file())
+        fts_errors = []
+        self.assertEqual(
+            index_check._check_fts(self.conn, "fts5", index_check._objects_by_type(self.conn), memory, fts_errors),
+            "ok",
+        )
+        self.assertEqual(fts_errors, [])
 
 
 if __name__ == "__main__":

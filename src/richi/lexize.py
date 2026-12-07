@@ -7,7 +7,7 @@ and (when `--ref` is supplied) per-field lexical scores and guard verdicts.
 
 import re
 
-from . import compact, output, recall, search_index, source_anchors, stemming
+from . import compact, output, source_anchors, stemming
 
 
 def _bound(payload, maximum, api):
@@ -97,7 +97,7 @@ def _bound(payload, maximum, api):
     raise api.MemoryError("Lexize output exceeds max_chars; increase --max-chars")
 
 
-def _load_target(conn, target_ref, api):
+def _load_target(conn, target_ref, api, recall):
     target_ref = api.string(target_ref, "ref")
     family, _, identity = target_ref.partition(":")
     if family not in {"entry", "entity"} or not identity:
@@ -112,7 +112,39 @@ def _load_target(conn, target_ref, api):
     return family, identity, recall.decode(row)
 
 
-def _record_report(conn, family, identity, record, query, terms, keys, subjects, symbols, anchors, *, checked_project=None):
+def _entry_in_fts_shortlist(conn, identity, terms, keys, states, recall):
+    expression = recall.fts_expression(terms)
+    key_expressions = ['"' + variant.replace('"', '""') + '"' for key in keys for variant in recall.key_variants(key)]
+    expression = " OR ".join(key_expressions) if keys else expression
+    if not expression:
+        return False
+    states_sql = ",".join("?" for _ in states)
+
+    def shortlist(columns, limit):
+        return conn.execute(
+            "SELECT " + columns + " FROM entries e JOIN entries_fts ON entries_fts.rowid = e.rowid "
+            "WHERE 1=1 AND entries_fts MATCH ? AND e.knowledge_state IN (" + states_sql + ") "
+            "ORDER BY bm25(entries_fts, 8.0, 6.0, 1.0, 10.0, 3.0, 5.0), e.id LIMIT ?",
+            [expression, *states, limit],
+        )
+
+    if keys:
+        rows = []
+        cursor = shortlist("e.id, e.jira_key, e.title, e.summary, e.aliases", -1)
+        for row in cursor:
+            if recall.matches_key(recall.decode(row, ("aliases",)), keys):
+                rows.append(row)
+                if len(rows) > recall.CANDIDATE_LIMIT:
+                    break
+        cursor.close()
+    else:
+        rows = shortlist("e.id", recall.CANDIDATE_LIMIT + 1).fetchall()
+    return identity in {row[0] for row in rows[:recall.CANDIDATE_LIMIT]}
+
+
+def _record_report(
+    conn, family, identity, record, query, terms, keys, subjects, symbols, anchors, recall, search_index, *, checked_project=None
+):
     fields = recall.record_fields(record)
     score, reasons = recall.lexical(
         record, query, terms, keys, family, fields, conn=conn, anchors=anchors, anchor_project=checked_project
@@ -127,21 +159,30 @@ def _record_report(conn, family, identity, record, query, terms, keys, subjects,
         has_fts = recall.table_exists(conn, "entries_fts")
         rec_state = record.get("knowledge_state") or "confirmed"
         states = list(dict.fromkeys(["confirmed", rec_state]))
-        candidate = {
-            "record": record,
-            "ref": family + ":" + identity,
-            "score": score,
-            "reasons": list(reasons),
-            "fields": fields,
-        }
-        confident, weak, _, coverage_rule = recall.coverage_gate(
-            conn, [candidate], terms, keys, states, has_fts, anchors=anchors
+        exact = any(
+            reason in {"exact_id", "exact_jira_key", "exact_alias", "alias_phrase"}
+            or reason.startswith("source_anchor:")
+            for reason in reasons
         )
-        if confident:
-            reasons = confident[0]["reasons"]
-        elif weak:
-            rejection = "coverage_guard"
-            coverage_value = round(weak[0]["coverage"], 3)
+        if family == "entry" and has_fts and not exact:
+            if not (terms or keys) or not _entry_in_fts_shortlist(conn, identity, terms, keys, states, recall):
+                rejection = "fts_not_shortlisted"
+        if rejection is None:
+            candidate = {
+                "record": record,
+                "ref": family + ":" + identity,
+                "score": score,
+                "reasons": list(reasons),
+                "fields": fields,
+            }
+            confident, weak, _, coverage_rule = recall.coverage_gate(
+                conn, [candidate], terms, keys, states, has_fts, anchors=anchors
+            )
+            if confident:
+                reasons = confident[0]["reasons"]
+            elif weak:
+                rejection = "coverage_guard"
+                coverage_value = round(weak[0]["coverage"], 3)
 
     field_views = {}
     for name, weight in recall.FIELD_POINTS:
@@ -218,7 +259,7 @@ def _record_report(conn, family, identity, record, query, terms, keys, subjects,
     }
 
 
-def inspect(conn, args, api, *, checked_project=None):
+def inspect(conn, args, api, *, checked_project=None, recall=None, search_index=None):
     query = api.string(args.query, "query").strip()
     if len(query) > 2000:
         raise api.MemoryError("Lexize query must be at most 2000 characters")
@@ -230,7 +271,8 @@ def inspect(conn, args, api, *, checked_project=None):
     anchors = source_anchors.query_anchors(conn, query, project=checked_project)
 
     tokens = []
-    for tok in recall.WORDS.findall(normalized):
+    scrubbed_normalized = recall.normalize(source_anchors.scrub_opaque_uris(query)).strip()
+    for tok in recall.WORDS.findall(scrubbed_normalized):
         stop = len(tok) <= 1 or tok in recall.STOPWORDS
         raw_stem = stemming.stem(tok) if tok.isalpha() else None
         effective_stem = recall.term_stem(tok)
@@ -264,9 +306,9 @@ def inspect(conn, args, api, *, checked_project=None):
     }
     target_ref = getattr(args, "ref", None)
     if target_ref is not None:
-        family, identity, record = _load_target(conn, target_ref, api)
+        family, identity, record = _load_target(conn, target_ref, api, recall)
         result["record"] = _record_report(
             conn, family, identity, record, query, terms, keys, subjects, set(symbols), anchors,
-            checked_project=checked_project,
+            recall, search_index, checked_project=checked_project,
         )
     return _bound(result, maximum, api)

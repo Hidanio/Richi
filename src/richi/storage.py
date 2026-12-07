@@ -284,11 +284,28 @@ def _planner_action(version):
             "pragma": "optimize=0x10002" if version >= (3, 46, 0) else "optimize"}
 
 
+def _fts_action(conn, backend, api):
+    if backend != "fts5":
+        return {"action": "fts_optimize", "status": "skipped", "reason": "scan_backend"}
+    from . import index_check
+
+    fts_errors = []
+    try:
+        with _deadline(conn, SQL_SECONDS):
+            by_type = index_check._objects_by_type(conn)
+            fts_state = index_check._check_fts(conn, backend, by_type, api, fts_errors)
+    except sqlite3.OperationalError as exc:
+        if "interrupted" not in str(exc).lower():
+            raise
+        fts_state = "ok"
+    if fts_state == "error" and "entries_fts" in by_type.get("table", ()):
+        return {"action": "fts_rebuild", "status": "planned", "reason": "repair_fts_drift"}
+    return {"action": "fts_optimize", "status": "planned", "reason": "merge_fts_segments"}
+
+
 def _optimize(conn, args, api, database):
     backend = api.backend(conn)
-    actions = [{"action": "fts_optimize", "status": "planned" if backend == "fts5" else "skipped",
-                "reason": "merge_fts_segments" if backend == "fts5" else "scan_backend"},
-               _planner_action(sqlite3.sqlite_version_info)]
+    actions = [_fts_action(conn, backend, api), _planner_action(sqlite3.sqlite_version_info)]
     report = {"status": "plan", "scope": _scope(args, database), "actions": actions,
               "coverage": {"output_complete": True}, "backup": None,
               "notice": "Index maintenance only: no deletion, VACUUM, checkpoint or application schema change. Speed and disk savings are not guaranteed."}
@@ -310,6 +327,8 @@ def _optimize(conn, args, api, database):
     try:
         with api.transaction(conn), _deadline(conn, 30.0):
             if backend == "fts5":
+                if actions[0]["action"] == "fts_rebuild":
+                    conn.execute("INSERT INTO entries_fts(entries_fts) VALUES ('rebuild')")
                 conn.execute("INSERT INTO entries_fts(entries_fts) VALUES ('optimize')")
             if actions[1]["status"] == "planned":
                 original_limit = conn.execute("PRAGMA analysis_limit").fetchone()[0]

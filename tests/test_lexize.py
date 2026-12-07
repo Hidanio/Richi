@@ -8,7 +8,7 @@ from unittest import mock
 
 import test_artifact_storage
 import test_semantic_index
-from richi import memory, output, semantic_index
+from richi import graph, memory, output, recall, semantic_index
 
 
 class LexizeAndSpanTests(unittest.TestCase):
@@ -64,6 +64,7 @@ class LexizeAndSpanTests(unittest.TestCase):
         )
         self.assertEqual(q_report["view"], "lexize")
         self.assertEqual([k["key"] for k in q_report["query"]["issue_keys"]], ["demo-17"])
+        self.assertNotIn("ra", [t["token"] for t in q_report["query"]["tokens"]])
         anchor_keys = {a["key"] for a in q_report["query"]["source_anchors"]}
         self.assertIn("connection_pool.py", anchor_keys)
         self.assertIn(pub["files"][0]["uri"].casefold(), anchor_keys)
@@ -82,6 +83,23 @@ class LexizeAndSpanTests(unittest.TestCase):
                 query,
             )
             self.assertEqual(inspected["record"]["guards"]["direct_rejection"], expected_guard)
+
+        # R2-A4: Entry beyond `CANDIDATE_LIMIT` shortlist reports `fts_not_shortlisted` identically to `recall --expect`!
+        with closing(memory.connect(self.store.db)) as conn, memory.transaction(conn):
+            for idx in (1, 2):
+                memory.entry_put(conn, {
+                    "id": f"note:shortlist-{idx}",
+                    "kind": "note",
+                    "title": "Shortlist needleprobe" if idx == 1 else "Other card",
+                    "summary": "Contains needleprobe body.",
+                    "knowledge_state": "confirmed",
+                    "project_ids": ["search"],
+                })
+        with mock.patch.object(recall, "CANDIDATE_LIMIT", 1):
+            exp_fts = self.store.run_cli("recall", "needleprobe", "--expect", "entry:note:shortlist-2")
+            self.assertEqual(exp_fts["explain"]["expected"]["outcome"], "fts_not_shortlisted")
+            lex_fts = self.store.run_cli("search-index", "lexize", "needleprobe", "--ref", "entry:note:shortlist-2")
+            self.assertEqual(lex_fts["record"]["guards"]["direct_rejection"], "fts_not_shortlisted")
 
         # Anchor match clears subject_guard and does NOT fabricate prose `term_points`; stemmed word earns 0.75x!
         hit_inspect = self.store.run_cli(
@@ -183,6 +201,54 @@ class LexizeAndSpanTests(unittest.TestCase):
         self.assertEqual(len(top_passages[0]["text"]), 180)
         self.assertGreater(len(long_summary), 300)
         self.assertEqual(sem.cli("check")["derived_indexes"]["semantic_index"], "ok")
+
+        # R2-T4 (M5): Semantic `meaning` leads inside `recall` forward `max_edge_dt` to `semantic_index.view`!
+        with closing(memory.connect(sem.db)) as conn, memory.transaction(conn):
+            memory.project_put(conn, {"id": "svc", "name": "Svc", "repo_path": str(sem.db.parent / "svc")})
+            with mock.patch.object(memory, "now", return_value="2026-01-10T00:00:00Z"):
+                graph.put(conn, {
+                    "id": "concept:warmup-ru", "kind": "concept", "title": "Концепция прогрева",
+                    "summary": "Прогрев кэша ночью перед пиком.", "knowledge_state": "confirmed",
+                    "sources": [{"reference": "https://example.test/concept"}],
+                }, "entity", memory)
+            with mock.patch.object(memory, "now", return_value="2026-06-10T00:00:00Z"):
+                graph.put(conn, {
+                    "id": "edge:concept-svc", "from_ref": "entity:concept:warmup-ru", "to_ref": "project:svc",
+                    "kind": "used_in", "description": "Adopted in June.", "knowledge_state": "confirmed",
+                    "sources": [{"reference": "https://example.test/concept"}],
+                }, "edge", memory)
+        sem.build()
+        early_res = sem.recall("quiet cache warm at night", max_edge_updated_at="2026-03-01T00:00:00Z")
+        late_res = sem.recall("quiet cache warm at night", max_edge_updated_at="2026-09-01T00:00:00Z")
+        lead_early = next(c for c in early_res["candidates"] if c["ref"] == "entity:concept:warmup-ru")
+        lead_late = next(c for c in late_res["candidates"] if c["ref"] == "entity:concept:warmup-ru")
+        self.assertEqual(lead_early["project_ids"], [])
+        self.assertEqual(lead_late["project_ids"], ["svc"])
+
+        # R2-F6 & R2-A2(2): `semantic-index build --rebuild` clears stale question vectors even on concurrent title edit,
+        # and `semantic-index drop` with kept questions passes `check` as `"absent"` (rejecting non-null vectors).
+        q_file = sem.db.parent / "questions.json"
+        q_file.write_text(json.dumps({"ref": "entry:fact:span", "questions": ["When does cache warm?"]}))
+        sem.cli("semantic-index", "questions", "--json", str(q_file))
+        sem.build()
+        orig_embed = semantic_index.embed
+
+        def embed_with_concurrent_edit(endpoint, model, texts, timeout):
+            vecs = orig_embed(endpoint, model, texts, timeout)
+            with closing(memory.connect(sem.db)) as c2, memory.transaction(c2):
+                c2.execute("UPDATE entries SET title = 'Изменённый заголовок' WHERE id = 'fact:span'")
+            return [v[:4] for v in vecs]
+
+        with mock.patch.object(semantic_index, "embed", side_effect=embed_with_concurrent_edit):
+            sem.run_semantic("build", endpoint=sem.endpoint, model="fake-4d", rebuild=True)
+        self.assertEqual(sem.cli("check")["derived_indexes"]["semantic_index"], "ok")
+        sem.run_semantic("drop")
+        self.assertEqual(sem.cli("check")["derived_indexes"]["semantic_index"], "absent")
+        with closing(memory.connect(sem.db)) as conn, memory.transaction(conn):
+            conn.execute("UPDATE " + semantic_index.QUESTIONS + " SET vector = X'00000000'")
+        bad_check = sem.process("check", ok=False)
+        self.assertEqual(bad_check.returncode, 1)
+        self.assertIn("malformed question vector", bad_check.stderr)
 
 
 if __name__ == "__main__":

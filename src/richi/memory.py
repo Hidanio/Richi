@@ -1362,10 +1362,13 @@ def _run_store(args, cli, settings, held_guards):
                     from . import tool_catalog
                     return tool_catalog.run(conn, args, sys.modules[__name__])
                 if args.command == "search-index":
-                    if args.action == "lexize":
-                        from . import lexize
-                        return lexize.inspect(conn, args, sys.modules[__name__], checked_project=checked_project)
                     from . import search_index
+                    if args.action == "lexize":
+                        from . import lexize, recall
+                        return lexize.inspect(
+                            conn, args, sys.modules[__name__],
+                            checked_project=checked_project, recall=recall, search_index=search_index,
+                        )
                     return search_index.build(conn, sys.modules[__name__]) if building_index else search_index.status(conn)
                 if args.command == "project" and args.action == "check":
                     from .projects import project_check
@@ -1430,7 +1433,7 @@ def _run_store(args, cli, settings, held_guards):
                     return context(conn, args)
                 if args.command == "check":
                     import time
-                    from . import index_check, storage
+                    from . import index_check, search_index, semantic_index, storage
 
                     check_deadline = time.monotonic() + 15.0
                     try:
@@ -1438,7 +1441,8 @@ def _run_store(args, cli, settings, held_guards):
                             integrity = [row[0] for row in conn.execute("PRAGMA integrity_check")]
                             foreign_keys = [list(row) for row in conn.execute("PRAGMA foreign_key_check")]
                             derived, index_errors = index_check.verify(
-                                conn, search_backend, sys.modules[__name__], deadline=check_deadline
+                                conn, search_backend, sys.modules[__name__], deadline=check_deadline,
+                                search_index=search_index, semantic_index=semantic_index,
                             )
                             if graph.has_artifacts(conn):
                                 try:

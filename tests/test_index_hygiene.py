@@ -139,8 +139,8 @@ class IndexHygieneAndCheckTests(unittest.TestCase):
         restored_drifted = self.store.art("restore", drifted_bundle)
         self.assertEqual(restored_drifted["status"], "restored")
         self.assertEqual(restored_drifted.get("next_command"), "richi migrate")
-        with closing(memory.connect(self.store.db)) as conn, memory.transaction(conn):
-            conn.execute("INSERT INTO entries_fts(entries_fts) VALUES('rebuild')")
+        repaired_fts = self.store.run_cli("storage", "optimize", "--apply")
+        self.assertEqual(repaired_fts["actions"][0]["action"], "fts_rebuild")
         migrated = self.store.run_cli("migrate")
         self.assertEqual(
             (migrated["status"], migrated["from_version"], migrated["schema_version"]),
@@ -148,6 +148,20 @@ class IndexHygieneAndCheckTests(unittest.TestCase):
         )
         self.assertEqual(self.store.run_cli("migrate")["status"], "existing")
         self.assertEqual(self.store.run_cli("check")["status"], "ok")
+
+        # 4. R2-T1 (M2): `restored_receipt` flags missing `SCENARIO_TABLES` even when `user_version == SCHEMA`.
+        from richi import artifact_backup
+
+        partial_v8 = self.store.root / "partial_v8.sqlite3"
+        with closing(memory.connect(partial_v8, create=True)) as conn:
+            memory.initialize(conn, partial_v8)
+            with memory.transaction(conn):
+                conn.execute("DROP TABLE scenario_events")
+            receipt = artifact_backup.restored_receipt(
+                "restored", {"bundle_id": "b" * 64, "attempt_uuid": "00000000-0000-4000-8000-000000000001"}, conn, memory
+            )
+            self.assertEqual(receipt.get("next_command"), "richi migrate")
+            self.assertEqual(receipt.get("schema_version"), memory.SCHEMA)
 
     def test_artifact_blob_dirty_queue_seeds_existing_preserves_undrained_and_deduplicates(self):
         # Publish v1 BEFORE first search-index build: first build must seed existing artifact_blobs!
@@ -415,6 +429,56 @@ class IndexHygieneAndCheckTests(unittest.TestCase):
                 conn.execute("CREATE TABLE " + source_anchors.ANCHORS + " (x INT)")
         with self.assertRaisesRegex(memory.MemoryError, "source_anchors objects exist without version marker"):
             self.store.run_cli("check", db=clean_db)
+
+        # R2-T2 (M3): Schema 7 -> Schema 8 `upgrade_artifact_schema` installs missing artifact hooks on `source_anchors`.
+        with closing(memory.connect(self.store.db)) as conn:
+            with memory.transaction(conn):
+                search_index.build(conn, memory)
+                for tbl in ("scenario_steps", "scenario_events", "scenario_runs"):
+                    conn.execute("DROP TABLE IF EXISTS " + tbl)
+                conn.execute("DROP TRIGGER IF EXISTS " + source_anchors.VERSION_CLOSE_TRIGGER)
+                conn.execute("DROP TRIGGER IF EXISTS " + source_anchors.BLOB_TRIGGER)
+                conn.execute("DROP TABLE IF EXISTS " + source_anchors.BLOB_DIRTY)
+                conn.execute("PRAGMA user_version = 7")
+        mig_s7 = self.store.run_cli("migrate")
+        self.assertEqual((mig_s7["status"], mig_s7["from_version"], mig_s7["schema_version"]), ("migrated", 7, 8))
+        self.assertEqual(self.store.run_cli("check")["derived_indexes"]["source_anchors"], "ok")
+
+        # R2-F4 & R2-A2(3) & R2-F7(a):
+        # 1) Dropping `richi_search_entities_*` triggers on a 0-entity Schema 8 store fails `check` (not masked as Schema 1).
+        zero_ent_db = self.store.root / "zero_ent.sqlite3"
+        with closing(memory.connect(zero_ent_db, create=True)) as conn:
+            memory.initialize(conn, zero_ent_db)
+            with memory.transaction(conn):
+                search_index.build(conn, memory)
+                for tname in search_index._trigger_names("entities"):
+                    conn.execute("DROP TRIGGER " + tname)
+        with self.assertRaisesRegex(memory.MemoryError, "search_index schema or triggers are incomplete"):
+            self.store.run_cli("check", db=zero_ent_db)
+
+        # 2) `BLOB_DIRTY` missing `reason` column fails `source_anchors` status and `check`.
+        bad_blob_db = self.store.root / "bad_blob_cols.sqlite3"
+        with closing(memory.connect(self.store.db, readonly=True)) as src_conn, closing(
+            sqlite3.connect(str(bad_blob_db))
+        ) as dst_conn:
+            src_conn.backup(dst_conn)
+        with closing(memory.connect(bad_blob_db)) as conn, memory.transaction(conn):
+            conn.execute("DROP TRIGGER " + source_anchors.BLOB_TRIGGER)
+            conn.execute("DROP TABLE " + source_anchors.BLOB_DIRTY)
+            conn.execute("CREATE TABLE " + source_anchors.BLOB_DIRTY + " (sha256 TEXT PRIMARY KEY)")
+            conn.execute(
+                "CREATE TRIGGER " + source_anchors.BLOB_TRIGGER + " AFTER INSERT ON artifact_blobs BEGIN "
+                "SELECT 1; END"
+            )
+        with self.assertRaisesRegex(memory.MemoryError, "artifact blob dirty queue is missing required columns"):
+            self.store.run_cli("check", db=bad_blob_db)
+
+        # 3) Timeout `interrupted` inside `artifact_shortlinks.validate_links` propagates as `sqlite_error`, not corrupt link.
+        with unittest.mock.patch.object(
+            artifact_shortlinks, "validate_links", side_effect=sqlite3.OperationalError("interrupted")
+        ):
+            with self.assertRaisesRegex(memory.MemoryError, "sqlite_error"):
+                self.store.run_cli("check")
 
 
 if __name__ == "__main__":

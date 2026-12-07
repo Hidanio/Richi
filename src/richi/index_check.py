@@ -10,7 +10,7 @@ import re
 import sqlite3
 import time
 
-from . import artifact_catalog, artifact_shortlinks, search_index, semantic_index, source_anchors
+from . import artifact_catalog, artifact_shortlinks, source_anchors
 
 
 FTS_TRIGGERS = ("entries_fts_insert", "entries_fts_delete", "entries_fts_update")
@@ -171,22 +171,24 @@ def _check_fts(conn, search_backend, by_type, api, errors, *, deadline=None):
     return "ok"
 
 
-def _search_core_intact(by_type):
+def _search_core_intact(by_type, search_index):
     core_tables = {search_index.KEYS, search_index.RECORDS, search_index.DIRTY}
     entry_triggers = set(search_index._trigger_names("entries"))
+    entry_filter_indexes = {"richi_search_entries_state_kind", "richi_search_entries_state_work"}
     return (
         core_tables.issubset(by_type["table"])
         and (search_index.KEYS + "_record") in by_type["index"]
+        and entry_filter_indexes.issubset(by_type["index"])
         and entry_triggers.issubset(by_type["trigger"])
     )
 
 
-def _search_pre_entities_migration(conn, by_type):
+def _search_pre_entities_migration(conn, by_type, search_index):
     """Allow `incomplete` only for a valid Schema-1 index migrated before `search-index build`."""
-    if "entities" not in by_type["table"] or not _search_core_intact(by_type):
+    if "entities" not in by_type["table"] or not _search_core_intact(by_type, search_index):
         return False
     entity_triggers = set(search_index._trigger_names("entities"))
-    if entity_triggers & by_type["trigger"] or "richi_search_entities_kind_state" in by_type["index"]:
+    if entity_triggers & by_type["trigger"] or "richi_search_entities_state_kind" in by_type["index"]:
         return False
     has_entity_rows = conn.execute(
         "SELECT 1 FROM " + search_index.RECORDS + " WHERE family = 2 LIMIT 1"
@@ -196,7 +198,7 @@ def _search_pre_entities_migration(conn, by_type):
     return not has_entity_rows
 
 
-def _check_search_index(conn, by_type, errors):
+def _check_search_index(conn, by_type, errors, search_index):
     info = search_index.status(conn)
     state = info["status"]
     owned = search_index.owned_objects() & _all_names(by_type)
@@ -204,10 +206,10 @@ def _check_search_index(conn, by_type, errors):
         if owned:
             errors.append("search_index objects exist without version marker: " + ", ".join(sorted(owned)))
             return "error"
-        return _check_annotation_index(conn, by_type, errors, base="absent")
+        return _check_annotation_index(conn, by_type, errors, search_index, base="absent")
     if state == "unsupported":
-        return _check_annotation_index(conn, by_type, errors, base="unsupported")
-    if state == "incomplete" and not _search_pre_entities_migration(conn, by_type):
+        return _check_annotation_index(conn, by_type, errors, search_index, base="unsupported")
+    if state == "incomplete" and not _search_pre_entities_migration(conn, by_type, search_index):
         errors.append("search_index schema or triggers are incomplete")
         return "error"
     for table in search_index.TABLES:
@@ -248,6 +250,14 @@ def _check_search_index(conn, by_type, errors):
         errors.append("search_index dirty queue has an unknown family")
         return "error"
     checked_tables = {"entries": "entry"} if state == "incomplete" else search_index.TABLES
+    for idx_name, (idx_table, _) in search_index.FILTER_INDEXES.items():
+        if idx_table in checked_tables and idx_table in by_type["table"]:
+            owner = conn.execute(
+                "SELECT tbl_name FROM sqlite_master WHERE type='index' AND name=?", (idx_name,)
+            ).fetchone()
+            if not owner or owner[0] != idx_table:
+                errors.append("search_index filter index {} is missing or bound to the wrong table".format(idx_name))
+                return "error"
     for table, family in checked_tables.items():
         if table not in by_type["table"]:
             continue
@@ -273,7 +283,7 @@ def _check_search_index(conn, by_type, errors):
             errors.append("search_index is missing live {} without dirty marker: {}".format(family, unindexed[0]))
             return "error"
     base_state = "incomplete" if state == "incomplete" else "ok"
-    return _check_annotation_index(conn, by_type, errors, base=base_state)
+    return _check_annotation_index(conn, by_type, errors, search_index, base=base_state)
 
 
 def _check_blob_dirty_table(conn, by_type, errors):
@@ -282,6 +292,10 @@ def _check_blob_dirty_table(conn, by_type, errors):
         return True
     if not artifact_catalog.has_artifacts(conn):
         errors.append("artifact blob dirty queue exists without an active artifact schema")
+        return False
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(" + blob_dirty + ")")}
+    if not {"sha256", "reason"}.issubset(cols):
+        errors.append("artifact blob dirty queue is missing required columns")
         return False
     for (sha,) in conn.execute("SELECT sha256 FROM " + blob_dirty):
         if not isinstance(sha, str) or not HEX64.fullmatch(sha):
@@ -380,7 +394,7 @@ def _check_source_anchors(conn, by_type, errors):
     return "ok"
 
 
-def _check_annotation_index(conn, by_type, errors, *, base):
+def _check_annotation_index(conn, by_type, errors, search_index, *, base):
     if "metadata" not in by_type["table"]:
         return base
     version_row = conn.execute(
@@ -416,14 +430,41 @@ def _check_annotation_index(conn, by_type, errors, *, base):
     return base
 
 
-def _check_semantic_index(conn, by_type, errors):
+def _check_semantic_questions_table(conn, expected_bytes, errors, semantic_index):
+    q_cols = {row[1] for row in conn.execute("PRAGMA table_info(" + semantic_index.QUESTIONS + ")")}
+    if not {"ref", "position", "text", "content_hash", "vector"}.issubset(q_cols):
+        errors.append("semantic_index questions table is missing required columns")
+        return False
+    if expected_bytes is None:
+        bad_q = conn.execute(
+            "SELECT ref FROM " + semantic_index.QUESTIONS
+            + " WHERE typeof(position) != 'integer' OR position < 0 OR typeof(text) != 'text' "
+            "OR vector IS NOT NULL LIMIT 1"
+        ).fetchone()
+    else:
+        bad_q = conn.execute(
+            "SELECT ref FROM " + semantic_index.QUESTIONS
+            + " WHERE typeof(position) != 'integer' OR position < 0 OR typeof(text) != 'text' "
+            "OR (vector IS NOT NULL AND (typeof(vector) != 'blob' OR length(vector) != ?)) LIMIT 1",
+            (expected_bytes,),
+        ).fetchone()
+    if bad_q:
+        errors.append("semantic_index has a malformed question vector for " + str(bad_q[0]))
+        return False
+    return True
+
+
+def _check_semantic_index(conn, by_type, errors, semantic_index):
     recorded = semantic_index._recorded(conn)
     has_table = semantic_index.TABLE in by_type["table"]
     has_legacy = semantic_index.LEGACY_TABLE in by_type["table"]
-    if not has_table and not has_legacy and not any(recorded.values()):
-        return "absent"
     if semantic_index.outdated(conn):
         return "unsupported"
+    if not has_table and not has_legacy and not any(recorded.values()):
+        if semantic_index.QUESTIONS in by_type["table"]:
+            if not _check_semantic_questions_table(conn, None, errors, semantic_index):
+                return "error"
+        return "absent"
     if not has_table or not all(recorded.values()):
         errors.append("semantic_index metadata or fragment table is incomplete")
         return "error"
@@ -452,14 +493,7 @@ def _check_semantic_index(conn, by_type, errors):
         errors.append("semantic_index has a malformed fragment row for " + str(bad_frag[0]))
         return "error"
     if semantic_index.QUESTIONS in by_type["table"]:
-        bad_q = conn.execute(
-            "SELECT ref FROM " + semantic_index.QUESTIONS
-            + " WHERE typeof(position) != 'integer' OR position < 0 "
-            "OR (vector IS NOT NULL AND (typeof(vector) != 'blob' OR length(vector) != ?)) LIMIT 1",
-            (expected_bytes,),
-        ).fetchone()
-        if bad_q:
-            errors.append("semantic_index has a malformed question vector for " + str(bad_q[0]))
+        if not _check_semantic_questions_table(conn, expected_bytes, errors, semantic_index):
             return "error"
     return "ok"
 
@@ -485,19 +519,21 @@ def _check_artifacts(conn, by_type, api, errors):
         try:
             artifact_shortlinks.validate_links(conn, store[0])
         except Exception as exc:
+            if _is_interrupt(exc):
+                raise
             errors.append("artifact short links invalid: " + str(exc))
             return "error"
     return "ok"
 
 
-def verify(conn, search_backend, api, *, deadline=None):
+def verify(conn, search_backend, api, *, deadline=None, search_index=None, semantic_index=None):
     by_type = _objects_by_type(conn)
     errors = []
     report = {
         "entries_fts": _check_fts(conn, search_backend, by_type, api, errors, deadline=deadline),
-        "search_index": _check_search_index(conn, by_type, errors),
+        "search_index": _check_search_index(conn, by_type, errors, search_index),
         "source_anchors": _check_source_anchors(conn, by_type, errors),
-        "semantic_index": _check_semantic_index(conn, by_type, errors),
+        "semantic_index": _check_semantic_index(conn, by_type, errors, semantic_index),
         "artifact_catalog": _check_artifacts(conn, by_type, api, errors),
     }
     return report, errors

@@ -476,9 +476,12 @@ def coverage_gate(conn, direct, terms, keys, states, has_fts, trace=None, *, anc
     claimed = set()
     anchor_units = []
     anchor_term_map = {}
+    key_re = key_pattern(tuple(keys))[1] if keys else None
     for label in anchor_labels:
         norm_label = normalize(label)
         label_words = set(WORDS.findall(norm_label))
+        if key_re is not None:
+            label_words.update(WORDS.findall(key_re.sub(" ", norm_label)))
         own_terms = tuple(t for t in terms if t not in claimed and (t == norm_label or t in label_words))
         claimed.update(own_terms)
         anchor_term_map[label] = own_terms
@@ -585,9 +588,7 @@ def satisfies_keys(record, keys, matched_anchors=()):
         return True
     if not matched_anchors:
         return False
-    anchor_tokens = {normalize(str(hit)).removeprefix("git:") for hit in matched_anchors}
-    variants = {variant for key in keys for variant in key_variants(key)}
-    return bool(anchor_tokens & variants)
+    return any(holds_key(normalize(str(hit)), keys) for hit in matched_anchors)
 
 
 def matches_term(term, text):
@@ -805,7 +806,7 @@ def lexical(
     if fields is None:
         fields = record_fields(record)
     if anchors is None:
-        anchors = source_anchors.query_anchors(conn, query, project=anchor_project)
+        anchors = source_anchors.query_anchors(conn, query, project=anchor_project, max_edge_dt=max_edge_dt)
     anchor_hits = (
         source_anchors.record_matches(conn, family, record, anchors, project=anchor_project, max_edge_dt=max_edge_dt)
         if anchors
@@ -932,7 +933,7 @@ def filtered_rows(conn, table, states, fields="*", selection_filter=None, identi
 
 def entry_candidate_rows(
     conn, query, keys, states, fts_ranks, has_fts, trace,
-    selection_filter=None, anchors=None, anchor_project=None,
+    selection_filter=None, anchors=None, anchor_project=None, max_edge_dt=None,
 ):
     """Read full entries only after routing; preserve the no-FTS fallback.
 
@@ -942,7 +943,7 @@ def entry_candidate_rows(
     """
     from . import search_index
     if anchors is None:
-        anchors = source_anchors.query_anchors(conn, query, project=anchor_project)
+        anchors = source_anchors.query_anchors(conn, query, project=anchor_project, max_edge_dt=max_edge_dt)
     fields = ("id, jira_key, aliases, sources" if anchors else "id, jira_key, aliases") if has_fts else "*"
     identities = search_index.entry_ids(conn, query, keys, anchors=anchors) if has_fts else None
     if identities is not None:
@@ -963,7 +964,12 @@ def entry_candidate_rows(
         admitted = (
             row["id"] in fts_ranks
             or entry_routing_match(row, normalized_query, query_phrase, variants)
-            or bool(anchors and source_anchors.record_matches(conn, "entry", dict(row), anchors, project=anchor_project))
+            or bool(
+                anchors
+                and source_anchors.record_matches(
+                    conn, "entry", dict(row), anchors, project=anchor_project, max_edge_dt=max_edge_dt
+                )
+            )
         )
         node_ref = "entry:" + row["id"]
         probe = False
@@ -988,7 +994,7 @@ def candidates(
     candidates_by_ref, fts_ranks, discarded_weak = {}, {}, 0
     subjects = technical_subjects(query)
     symbols = short_subjects(query)
-    anchors = source_anchors.query_anchors(conn, query, project=anchor_project)
+    anchors = source_anchors.query_anchors(conn, query, project=anchor_project, max_edge_dt=max_edge_dt)
     has_fts = table_exists(conn, "entries_fts")
     fts_truncated = False
     clause, values = selection_filter.sql("entry") if selection_filter else ("1", [])
@@ -1030,7 +1036,7 @@ def candidates(
 
     # Preserve all FTS exceptions without loading/scoring unrelated full texts.
     for row, probe in entry_candidate_rows(
-        conn, query, keys, states, fts_ranks, has_fts, trace, selection_filter, anchors, anchor_project
+        conn, query, keys, states, fts_ranks, has_fts, trace, selection_filter, anchors, anchor_project, max_edge_dt
     ):
         record = decode(row)
         if max_edge_dt is not None and not _edge_within_as_of(record, max_edge_dt):
@@ -1365,7 +1371,8 @@ def formulation_matches(conn, text, states, project, api, options):
     """Confident lexical matches of another formulation of the question, best first."""
     terms, keys = terms_for(conn, text)
     anchor_project = options.get("anchor_project")
-    anchors = source_anchors.query_anchors(conn, text, project=anchor_project)
+    max_edge_dt = options.get("max_edge_dt")
+    anchors = source_anchors.query_anchors(conn, text, project=anchor_project, max_edge_dt=max_edge_dt)
     by_ref, _, backend, _ = candidates(conn, text, terms, keys, states, project, api, None, **options)
     direct, _, _, _ = coverage_gate(
         conn, rank(by_ref.values()), terms, keys, states, backend == "fts5", anchors=anchors
@@ -1472,7 +1479,7 @@ def _recall(conn, args, api, *, bounded=True, additional_matches=None):
     else:
         max_edge_dt = None
     anchor_project = getattr(args, "checked_project", None)
-    anchors = source_anchors.query_anchors(conn, query, project=anchor_project)
+    anchors = source_anchors.query_anchors(conn, query, project=anchor_project, max_edge_dt=max_edge_dt)
     options = {"selection_filter": selection_filter} if selection_filter else {}
     cand_options = dict(options)
     if max_edge_dt is not None:

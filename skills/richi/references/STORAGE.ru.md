@@ -18,7 +18,7 @@ richi --compact-json storage optimize --apply
 `stats` работает только на чтение. Обычные счётчики и размеры страниц/файлов разделены;
 `--deep` добавляет логические байты текста и необязательное распределение физических страниц
 (разделяя `fts`, перестраиваемые `derived_indexes`, `secondary_indexes`,
-`current_records`, `history`, `idempotency` и `metadata_and_links`);
+`current_records`, `history`, `idempotency`, `scenarios` и `metadata_and_links`);
 `--files` составляет ограниченную опись известных каталогов, не читая содержимое
 и не переходя по ссылкам. Проверяй `coverage`, `budget.omitted_sections` и недоступные
 возможности. Одно наблюдение показывает размер, а не скорость роста. Наблюдения файловой системы

@@ -145,12 +145,13 @@ def _add_locator_keys(out, locator):
             out.add(cleaned)
 
 
-def _add_reference_keys(out, reference):
+def _add_reference_keys(out, reference, *, git_path=None):
     if not isinstance(reference, str) or not reference or len(reference) > MAX_VALUE_CHARS:
         return
     ref = reference.strip()
-    if not ref or "\n" in ref or " " in ref:
+    if not ref or "\n" in ref or (" " in ref and not ref.startswith("/")):
         return
+    norm_gpath = _norm(git_path).strip("/") if isinstance(git_path, str) and git_path.strip() else ""
     lower = _norm(ref)
     if lower.startswith("richi://artifact/"):
         out.add(lower)
@@ -170,9 +171,15 @@ def _add_reference_keys(out, reference):
         raw_file_path = unquote(parsed.path or "")
         if parsed.netloc and parsed.netloc.lower() != "localhost":
             raw_file_path = "/" + parsed.netloc + raw_file_path
-        if raw_file_path:
-            out.add(_norm("file://" + raw_file_path))
-            _add_path_keys(out, raw_file_path)
+        clean_file_path, line_frag = _split_path_locator(raw_file_path)
+        if clean_file_path:
+            out.add(_norm("file://" + clean_file_path))
+            if norm_gpath and clean_file_path.startswith("/") and _norm(clean_file_path).rstrip("/").endswith("/" + norm_gpath):
+                out.add(_norm(clean_file_path.strip("/")))
+            else:
+                _add_path_keys(out, clean_file_path)
+        if line_frag:
+            _add_locator_keys(out, line_frag)
         if parsed.fragment:
             _add_locator_keys(out, unquote(parsed.fragment))
         return
@@ -196,6 +203,11 @@ def _add_reference_keys(out, reference):
     stripped_ref, frag = _split_path_locator(ref)
     if frag:
         _add_locator_keys(out, frag)
+    if norm_gpath and stripped_ref.startswith("/") and _norm(stripped_ref).rstrip("/").endswith("/" + norm_gpath):
+        cleaned_abs = _norm(stripped_ref.strip("/"))
+        if cleaned_abs:
+            out.add(cleaned_abs)
+        return
     if ":" in stripped_ref and not lower.startswith(("entry:", "entity:", "edge:", "project:", "ra:")):
         _, _, rest = stripped_ref.partition(":")
         if rest and ("/" in rest or "." in rest):
@@ -244,6 +256,15 @@ def _within_as_of(created_at, max_edge_dt):
     return dt.astimezone(timezone.utc) <= max_edge_dt
 
 
+def _is_catalog_artifact_entity(conn, entity_id):
+    return (
+        isinstance(entity_id, str)
+        and entity_id.startswith("artifact:")
+        and _has_artifacts(conn)
+        and conn.execute("SELECT 1 FROM artifact_catalog WHERE entity_id=?", (entity_id,)).fetchone() is not None
+    )
+
+
 def _entity_has_closed_version_within(conn, entity_id, max_edge_dt):
     if max_edge_dt is None:
         return True
@@ -257,17 +278,19 @@ def _entity_has_closed_version_within(conn, entity_id, max_edge_dt):
 
 
 def extract_record_anchors(conn, family, identity, raw_sources, *, project=None, max_edge_dt=None):
-    """Extract all normalized exact anchor keys for one `entry` or `entity`."""
+    """Extract all normalized exact anchor keys for one `entry`, `entity`, or `edge`."""
     if family == "entity" and isinstance(identity, str) and identity.startswith("artifact:"):
         if not _artifact_visible_in_project(conn, identity, project):
             return set()
-        if max_edge_dt is not None and _has_artifacts(conn) and not _entity_has_closed_version_within(conn, identity, max_edge_dt):
+        if max_edge_dt is not None and _is_catalog_artifact_entity(conn, identity) and not _entity_has_closed_version_within(conn, identity, max_edge_dt):
             return set()
     keys = set()
     for item in _decode_sources(raw_sources):
         if not isinstance(item, dict):
             continue
-        _add_reference_keys(keys, item.get("reference"))
+        git_info = item.get("git")
+        gpath = git_info.get("path") if isinstance(git_info, dict) else None
+        _add_reference_keys(keys, item.get("reference"), git_path=gpath)
         _add_locator_keys(keys, item.get("locator"))
         rev = item.get("revision")
         if isinstance(rev, str) and len(rev) <= 128:
@@ -280,9 +303,7 @@ def extract_record_anchors(conn, family, identity, raw_sources, *, project=None,
         sha = item.get("sha256")
         if isinstance(sha, str) and HEX_FULL.fullmatch(sha.lower()):
             keys.add(sha.lower())
-        git_info = item.get("git")
         if isinstance(git_info, dict):
-            gpath = git_info.get("path")
             if isinstance(gpath, str):
                 _add_path_keys(keys, gpath)
                 repo_id = git_info.get("repo_id")
@@ -335,13 +356,36 @@ def _add_artifact_entity_anchors(conn, entity_id, keys, *, project=None, max_edg
         _add_path_keys(keys, path)
 
 
-def _expand_short_link_readonly(conn, token, *, project=None):
+def _expand_short_link_readonly(conn, token, *, project=None, max_edge_dt=None):
     if not _has_artifacts(conn) or not artifact_shortlinks.is_token(token):
         return None
     try:
-        return _norm(artifact_shortlinks.expand(conn, token, project=project))
+        raw_expanded = artifact_shortlinks.expand(conn, token, project=project)
     except ArtifactError:
         return None
+    expanded = _norm(raw_expanded)
+    if max_edge_dt is not None and expanded.startswith("richi://artifact/"):
+        parts = raw_expanded[len("richi://artifact/"):].split("/", 4)
+        if len(parts) >= 4 and parts[2] == "versions":
+            ver_row = conn.execute(
+                "SELECT created_at FROM artifact_versions WHERE version_uid = ? AND closed = 1",
+                (parts[3],),
+            ).fetchone()
+            if ver_row is None or not _within_as_of(ver_row[0], max_edge_dt):
+                return None
+        elif len(parts) >= 2:
+            want_norm = _norm("artifact:" + parts[1])
+            matches = [
+                r[0]
+                for r in conn.execute(
+                    "SELECT entity_id FROM artifact_catalog WHERE entity_id = ? COLLATE NOCASE",
+                    (want_norm,),
+                )
+                if _norm(r[0]) == want_norm
+            ]
+            if not matches or not any(_entity_has_closed_version_within(conn, eid, max_edge_dt) for eid in matches):
+                return None
+    return expanded
 
 
 def opaque_uri_tokens(query):
@@ -384,7 +428,7 @@ def mask_non_issue_identifiers(normalized_text):
     return NON_ISSUE_MASK_RE.sub(lambda m: " " * (m.end() - m.start()), masked)
 
 
-def query_anchors(conn, query, *, project=None):
+def query_anchors(conn, query, *, project=None, max_edge_dt=None):
     """Return ordered `[{"label": str, "key": str, "hex_prefix": bool}, ...]` from `query`."""
     if not query or len(query) > 4096:
         return []
@@ -401,7 +445,7 @@ def query_anchors(conn, query, *, project=None):
         short = match.group(0)
         if not artifact_shortlinks.is_token(short):
             continue
-        expanded = _expand_short_link_readonly(conn, short, project=project)
+        expanded = _expand_short_link_readonly(conn, short, project=project, max_edge_dt=max_edge_dt)
         if expanded:
             emit(short, expanded)
             decoded = _norm(unquote(expanded))
@@ -423,7 +467,8 @@ def query_anchors(conn, query, *, project=None):
         raw_file_path = unquote(parsed.path or "")
         if parsed.netloc and parsed.netloc.lower() != "localhost":
             raw_file_path = "/" + parsed.netloc + raw_file_path
-        cleaned_file = _norm(raw_file_path.strip("/"))
+        clean_file_path, _ = _split_path_locator(raw_file_path)
+        cleaned_file = _norm(clean_file_path.strip("/"))
         if cleaned_file:
             emit(trimmed, cleaned_file)
 
@@ -439,15 +484,6 @@ def query_anchors(conn, query, *, project=None):
             parsed = urlsplit(tok)
             if parsed.netloc and parsed.path and parsed.path != "/":
                 emit(tok, _norm(parsed.scheme + "://" + parsed.netloc + parsed.path.rstrip("/")))
-            continue
-        if low_tok.startswith("file://"):
-            parsed = urlsplit(tok)
-            raw_file_path = unquote(parsed.path or "")
-            if parsed.netloc and parsed.netloc.lower() != "localhost":
-                raw_file_path = "/" + parsed.netloc + raw_file_path
-            cleaned_file = _norm(raw_file_path.strip("/"))
-            if cleaned_file:
-                emit(tok, cleaned_file)
             continue
         explicit_rel = tok.startswith(("./", "/"))
         check_tok = tok[2:] if tok.startswith("./") else tok
@@ -496,7 +532,8 @@ def _schema_ready(conn):
     required = {ANCHORS: "table", ANCHOR_DIRTY: "table", ANCHORS_RECORD: "index"}
     for table in families:
         required.update({name: "trigger" for name in _trigger_names(table)})
-    if _has_artifacts(conn):
+    has_art = _has_artifacts(conn)
+    if has_art:
         required[VERSION_CLOSE_TRIGGER] = "trigger"
         required[BLOB_DIRTY] = "table"
         required[BLOB_TRIGGER] = "trigger"
@@ -504,10 +541,18 @@ def _schema_ready(conn):
         ANCHOR_DIRTY in by_type["table"]
         and "reason" in {r[1] for r in conn.execute("PRAGMA table_info(" + ANCHOR_DIRTY + ")")}
     )
+    blob_dirty_cols_ok = (
+        not has_art
+        or (
+            BLOB_DIRTY in by_type["table"]
+            and {"sha256", "reason"}.issubset({r[1] for r in conn.execute("PRAGMA table_info(" + BLOB_DIRTY + ")")})
+        )
+    )
     ready = (
         version == ANCHOR_VERSION
         and "entries" in families
         and dirty_has_reason
+        and blob_dirty_cols_ok
         and all(name in by_type[kind] for name, kind in required.items())
     )
     return by_type, families, version, ready
@@ -970,12 +1015,7 @@ def record_matches(conn, family, record, anchors, *, project=None, max_edge_dt=N
     keys = extract_record_anchors(
         conn, family, identity, record.get("sources", ()), project=project, max_edge_dt=max_edge_dt
     )
-    is_catalog_artifact = (
-        family == "entity"
-        and isinstance(identity, str)
-        and identity.startswith("artifact:")
-        and _has_artifacts(conn)
-    )
+    is_catalog_artifact = family == "entity" and _is_catalog_artifact_entity(conn, identity)
     if not keys and not is_catalog_artifact:
         return []
     matched = []

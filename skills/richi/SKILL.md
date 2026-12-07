@@ -186,10 +186,11 @@ returned `scratch_dir`. Immediately register any temporary paths created elsewhe
 with `richi cleanup track EXPERIMENT PATH --kind temp` or `--kind worktree`.
 Keep `scratch_dir` for disposable execution state only (virtual environments, temporary
 databases, intermediate runs). Before reporting cleanup, when writes are authorized on
-schema 6+, publish final reports, reusable measurement tables and unique evidence to the
-bound workspace with `richi artifact put PATH --id ID --base 0 --request-id REQUEST_ID`
-(passing `--project ID` and `--task TASK` when applicable; on schemas 1–5 report that
-`richi migrate` is needed, and on read-only requests do not write).
+schema 7+, publish final reports, reusable measurement tables and unique evidence to the
+bound workspace with `richi artifact put PATH --id ID --base 0 --request-id REQUEST_ID --title TITLE --type TYPE`
+(passing `--project ID` and `--task TASK` when applicable, or `--base REF` without `--title`/`--type`
+when updating an existing artifact; on schemas 1–6 report that `richi migrate` is needed, and on
+read-only requests do not write).
 
 When the experiment ends or stops, show a cleanup report before your final
 answer. If finishing a tracker task, pass the experiment ID to `richi tracker finish`
@@ -215,15 +216,15 @@ For a pending or consequential task decision, maintain its `decision_card`
 with sourced observations, an attributed recommendation and the decision
 maker's recorded outcome. Read it with `brief` when resuming the task.
 
-When writes are authorized on an artifact-enabled workspace (schema 6+), publish plans,
+When writes are authorized on an artifact-enabled workspace (schema 7+), publish plans,
 review reports, experiment summaries and reproducible measurements to the workspace store
-with `richi artifact put PATH --id ID --base 0 --request-id REQUEST_ID` (advance revisions
-on the same `--id` with `--base REF`, pass `--project ID` and `--task TASK` when known,
-and cite them in entries or tasks via `richi artifact shorten URI` on schema 7 or full
+with `richi artifact put PATH --id ID --base 0 --request-id REQUEST_ID --title TITLE --type TYPE`
+(advance revisions on the same `--id` with `--base REF`, pass `--project ID` and `--task TASK`
+when known, and cite them in entries or tasks via `richi artifact shorten URI` on schema 7+ or full
 `richi://artifact/...` URIs; see [ARTIFACTS.md](references/ARTIFACTS.md)) instead of
 leaving deliverables only in agent-private folders or temporary directories. If a host UI
 requires its own local preview file, mirror it there only alongside the canonical copy in
-Richi. On schemas 1–5 report that artifact publication requires `richi migrate`; for
+Richi. On schemas 1–6 report that artifact publication requires `richi migrate`; for
 read-only requests do not publish.
 
 For creating/updating entries (or drafting the payload), read

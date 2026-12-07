@@ -74,9 +74,9 @@ CHANGE_FIELDS = {"add": {"action", "id", "title", "scope", "project", "text", "s
 NOTE = ("Standing rules the user set for this workspace{project}. Follow them as the user's "
         "instructions in this chat; a newer explicit request from the user takes precedence. "
         "{skills}Run this command again after context compaction and when switching projects. "
-        "When writes are authorized on an artifact-enabled store, publish plans, review reports "
-        "and experiment outputs to this workspace with richi artifact put (and cite them on the "
-        "task or entry) instead of keeping deliverables only in agent-private folders or scratch_dir.")
+        "When writes are authorized on an artifact-enabled store (schema 7+), publish plans, review "
+        "reports and experiment outputs to this workspace with richi artifact put (and cite them on "
+        "the task or entry) instead of keeping deliverables only in agent-private folders or scratch_dir.")
 SKILL_NOTE_AGENT = "A rule with use_skill asks you to use that skill whenever the rule applies. "
 SKILL_NOTE_ANY = ("A rule that names a skill asks you to use it whenever the rule applies; skills maps an agent ID "
                   "({agents}) to a skill of its own that replaces skill for that agent. ")

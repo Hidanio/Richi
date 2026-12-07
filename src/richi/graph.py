@@ -242,6 +242,11 @@ def upgrade_fts_trigger(conn, api, *, allow_drift=False):
         conn.execute("ROLLBACK TO richi_fts_trigger_upgrade")
         conn.execute("RELEASE richi_fts_trigger_upgrade")
         if not allow_drift or isinstance(exc, sqlite3.OperationalError):
+            if not isinstance(exc, sqlite3.OperationalError):
+                raise api.MemoryError(
+                    "Cannot upgrade entries_fts_update while entries_fts is out of sync with entries; "
+                    "run richi storage optimize --apply first (" + str(exc) + ")"
+                ) from exc
             raise
         return False
 

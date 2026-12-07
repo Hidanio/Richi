@@ -109,7 +109,9 @@ indexes, alter knowledge or create backups.
 The plan names two possible operations:
 
 1. FTS5 `optimize` merges the existing full-text index segments when the configured
-   backend is FTS5. A scan-only backend skips this operation.
+   backend is FTS5 (or `fts_rebuild` rebuilds `entries_fts` from canonical `entries`
+   and merges segments when external-content FTS5 drift is detected). A scan-only
+   backend skips this operation.
 2. `PRAGMA optimize` asks SQLite to maintain useful planner statistics. SQLite
    3.32–3.45 uses an `analysis_limit` of 400; 3.46+ uses `optimize=0x10002` with the
    same configured limit and SQLite's own bounded-analysis behavior. Earlier
@@ -134,7 +136,7 @@ are possible and do not by themselves indicate a regression.
 
 This command does **not** run VACUUM, manually checkpoint WAL, delete backups or
 artifacts, drop/rebuild schema, advance verification dates or repair a corrupt
-index. `check` verifies SQLite page integrity, foreign keys, external-content FTS5
+table B-tree. `check` verifies SQLite page integrity, foreign keys, external-content FTS5
 postings and docsize rows, and installed derived indexes (`search_index`,
 `source_anchors`, `semantic_index`, and artifact short links) on a read-only snapshot.
 
@@ -167,7 +169,7 @@ that old, long, rarely returned or superseded knowledge can be deleted safely.
 `entries_fts_update` uses a `WHEN` guard over `(rowid, id, title, summary, jira_key,
 tags, aliases)`, so board transitions (`work_state`), `verified_at` updates and
 `sources` edits do not rewrite FTS5 segments. `richi migrate` upgrades older
-unconditional `entries_fts_update` triggers in place on schema 7 after writing a
+unconditional `entries_fts_update` triggers in place on schema 8 after writing a
 verified SQLite backup.
 
 Longer-term revision payload deduplication or a cold archive needs a separate

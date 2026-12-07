@@ -466,9 +466,251 @@ class SourceAnchorRecallTests(unittest.TestCase):
                 return [r["ref"] for r in memory.recall_cards(conn, ns)["results"]]
 
             self.assertIn("entity:artifact:timeline", recall_at("v1_baseline.py", "2026-03-01T00:00:00Z"))
-            for future_probe in ("v2_future_only.py", v2_uri, v2_sha, v2_commit, v2_commit[:10]):
+            future_probes = ["v2_future_only.py", v2_uri, v2_sha, v2_commit, "git:" + v2_commit[:10]]
+            if any(ch.isdigit() for ch in v2_commit[:10]) and any(ch in "abcdef" for ch in v2_commit[:10]):
+                future_probes.append(v2_commit[:10])
+            for future_probe in future_probes:
                 self.assertEqual(recall_at(future_probe, "2026-03-01T00:00:00Z"), [], future_probe)
                 self.assertIn("entity:artifact:timeline", recall_at(future_probe, "2026-09-01T00:00:00Z"), future_probe)
+
+        # R2-F2 & R2-T5 (M7a):
+        # 1) Short link `ra:...` to future `v2` file does not expand before `v2.created_at`.
+        short_v2 = self.store.art("shorten", v2_uri)["short_uri"]
+        # 2) Non-catalog `entity:artifact:plain-comp` (`kind='component'`) keeps its `sources` anchors under `as_of`.
+        # 3) `task_brief.brief` (`_annotation_matches`) respects `max_edge_dt` on post-cutoff `v2` anchors (`M7a`).
+        from richi import measurements
+
+        with closing(memory.connect(self.store.db)) as conn, memory.transaction(conn):
+            with unittest.mock.patch.object(memory, "now", return_value="2026-01-10T00:00:00Z"):
+                graph.put(
+                    conn,
+                    {
+                        "id": "artifact:plain-comp",
+                        "kind": "component",
+                        "title": "Plain component with artifact prefix",
+                        "summary": "Component summary.",
+                        "knowledge_state": "confirmed",
+                        "sources": [{"type": "code", "reference": "src/plain_comp_target.py"}],
+                    },
+                    "entity",
+                    memory,
+                )
+            ent_row = conn.execute("SELECT updated_at, sources FROM entities WHERE id='artifact:timeline'").fetchone()
+            ent_sources = json.loads(ent_row[1])
+            ent_sources[0]["measurements"] = [
+                {"metric": "latency", "value": "14", "unit": "ms", "sample": "bench"}
+            ]
+            measurements.store(
+                conn,
+                "entity",
+                {"id": "artifact:timeline", "updated_at": ent_row[0], "sources": ent_sources},
+                1,
+            )
+        with closing(memory.connect(self.store.db, readonly=True)) as conn:
+            def recall_cut(q, cutoff):
+                ns = SimpleNamespace(
+                    query=q, project="search", checked_project="search", where=None, limit=10, max_chars=16000,
+                    include_hypotheses=False, include_superseded=False, explain=False, expect=None,
+                    max_edge_updated_at=cutoff, allow_network_io=False,
+                )
+                return [r["ref"] for r in memory.recall_cards(conn, ns)["results"]]
+
+            def brief_cut(q, cutoff):
+                ns = SimpleNamespace(
+                    query=q, project="search", checked_project="search", where=None, limit=10, max_chars=16000,
+                    include_hypotheses=False, include_superseded=False, explain=False, expect=None,
+                    base=None, target=None, worktree=False, repo=None, check_sources=False,
+                    max_edge_updated_at=cutoff, allow_network_io=False, allow_git_io=False,
+                )
+                return [r["ref"] for r in memory.brief_cards(conn, ns, self.store.db)["results"]]
+
+            self.assertEqual(recall_cut(short_v2, "2026-03-01T00:00:00Z"), [])
+            self.assertIn("entity:artifact:timeline", recall_cut(short_v2, "2026-09-01T00:00:00Z"))
+            self.assertEqual(recall_cut("plain_comp_target.py", "2026-03-01T00:00:00Z"), ["entity:artifact:plain-comp"])
+            self.assertEqual(brief_cut("latency bench v2_future_only.py", "2026-03-01T00:00:00Z"), [])
+            self.assertIn("entity:artifact:timeline", brief_cut("latency bench v2_future_only.py", "2026-09-01T00:00:00Z"))
+
+        # R2-F1: Project-scoped `scenario` run (`memory.recall` & `memory.brief`) isolates foreign project's `ra:...`!
+        other_repo = self.store.root / "other"
+        scen_json = self.store.root / "iso_scen.json"
+        scen_json.write_text(
+            json.dumps({
+                "action": "add",
+                "scope": "project",
+                "project": "other",
+                "definition": {
+                    "format": "richi-scenario",
+                    "format_version": 1,
+                    "id": "iso-check",
+                    "title": "Isolation Check",
+                    "steps": [
+                        {"id": "rec", "type": "memory.recall", "params": {"query": short_v2}},
+                        {"id": "brf", "type": "memory.brief", "needs": ["rec"], "params": {"question": short_v2}},
+                    ],
+                },
+            })
+        )
+        self.store.run_cli("--project-path", other_repo, "scenario", "apply", "--json", scen_json)
+        scen_run = self.store.run_cli("--project-path", other_repo, "scenario", "run", "iso-check")
+        self.assertEqual(scen_run["status"], "done")
+        with closing(memory.connect(self.store.db, readonly=True)) as conn:
+            step_by_id = {
+                sid: json.loads(rjson)["data"]
+                for sid, rjson in conn.execute(
+                    "SELECT step_id, result_json FROM scenario_steps WHERE run_id = ?", (scen_run["run_id"],)
+                )
+            }
+        self.assertEqual(step_by_id["rec"]["refs"], [])
+        self.assertEqual(step_by_id["brf"]["refs"], [])
+
+    def test_issue_urls_host_prefixes_file_line_locators_and_brief_edge_protection(self):
+        import subprocess
+
+        repo_dir = self.store.root / "repo"
+        subprocess.run(["git", "-C", str(repo_dir), "init", "-q"], check=True)
+        (repo_dir / "changed_mod.py").write_text("x = 1\n")
+        subprocess.run(["git", "-C", str(repo_dir), "add", "changed_mod.py"], check=True)
+        subprocess.run(
+            ["git", "-C", str(repo_dir), "-c", "user.name=T", "-c", "user.email=t@e.com", "commit", "-qm", "c1"],
+            check=True,
+        )
+        base_sha = subprocess.check_output(["git", "-C", str(repo_dir), "rev-parse", "HEAD"], text=True).strip()
+        (repo_dir / "changed_mod.py").write_text("x = 2\n")
+        subprocess.run(["git", "-C", str(repo_dir), "add", "changed_mod.py"], check=True)
+        subprocess.run(
+            ["git", "-C", str(repo_dir), "-c", "user.name=T", "-c", "user.email=t@e.com", "commit", "-qm", "c2"],
+            check=True,
+        )
+
+        hex_commit = "fe123456" + "a" * 32
+        with closing(memory.connect(self.store.db)) as conn, memory.transaction(conn):
+            memory.entry_put(conn, {
+                "id": "task:FE-101", "kind": "task", "jira_key": "FE-101", "title": "Frontend task",
+                "summary": "Tracks FE-101.", "knowledge_state": "confirmed", "project_ids": ["search"],
+            })
+            # R2-F3: URL and path containing recorded issue key `FE-101` only in `sources[]`.
+            memory.entry_put(conn, {
+                "id": "note:fe-sourced", "kind": "note", "title": "Handler follow-up",
+                "summary": "Covers rollout steps.", "knowledge_state": "confirmed", "project_ids": ["search"],
+                "sources": [
+                    {"reference": "https://tracker.example.test/browse/FE-101"},
+                    {"reference": "src/FE-101/handler.py"},
+                ],
+            })
+            # R2-T3 (M4): Hex-anchor seed (`fe123456` under `fe-` series) with a 1-hop neighbor!
+            memory.entry_put(conn, {
+                "id": "decision:hex-seed", "kind": "decision", "title": "Hex commit decision",
+                "summary": "Pinned commit.", "knowledge_state": "confirmed", "project_ids": ["search"],
+                "sources": [{"reference": "src/only_hex.py", "revision": hex_commit}],
+            })
+            memory.entry_put(conn, {
+                "id": "note:hex-neighbor", "kind": "note", "title": "Connected context",
+                "summary": "Linked neighbor without issue key.", "knowledge_state": "confirmed", "project_ids": ["search"],
+                "sources": [{"reference": "https://example.org/ctx"}],
+            })
+            graph.put(conn, {
+                "id": "edge:hex-1hop", "from_ref": "entry:decision:hex-seed", "to_ref": "entry:note:hex-neighbor",
+                "kind": "depends_on", "description": "1-hop witness.", "knowledge_state": "confirmed",
+                "sources": [{"reference": "https://example.org/ctx"}],
+            }, "edge", memory)
+            # R2-A3 & R2-F7(b): `source.git.path` suppresses host directories; `file://...:line` works symmetrically!
+            memory.entry_put(conn, {
+                "id": "note:git-captured", "kind": "note", "title": "Captured checkout file",
+                "summary": "Uses captured git path.", "knowledge_state": "confirmed", "project_ids": ["search"],
+                "sources": [
+                    {
+                        "type": "code",
+                        "reference": "/Users/alice/worktrees/secret_host_dir/README.md:12",
+                        "revision": "git:" + base_sha,
+                        "sha256": "c" * 64,
+                        "observed_at": "2026-01-10T00:00:00Z",
+                        "git": {
+                            "version": 1,
+                            "repo_id": "search",
+                            "path": "README.md",
+                            "commit": base_sha,
+                            "blob": "b" * 40,
+                            "mode": "commit",
+                            "dirty": False,
+                        },
+                    },
+                    {"reference": "file:///workspace/svc/line_indexed.py:77"},
+                ],
+            })
+            # R2-F5(a) & (b): `brief` protects `source_anchor:*` + `code_change` cards & matches `edge` source anchors!
+            memory.entry_put(conn, {
+                "id": "note:anc-card-1", "kind": "note", "title": "Anchor card 1",
+                "summary": "First direct anchor.", "knowledge_state": "confirmed", "project_ids": ["search"],
+                "sources": [{"reference": "src/protected_anchor.py"}],
+            })
+            memory.entry_put(conn, {
+                "id": "note:anc-card-2", "kind": "note", "title": "Anchor card 2",
+                "summary": "Second direct anchor.", "knowledge_state": "confirmed", "project_ids": ["search"],
+                "sources": [{"reference": "src/protected_anchor.py"}],
+            })
+            memory.entry_put(conn, {
+                "id": "note:anc-card-3", "kind": "note", "title": "Anchor card 3",
+                "summary": "Third direct anchor.", "knowledge_state": "confirmed", "project_ids": ["search"],
+                "sources": [{"reference": "src/protected_anchor.py"}],
+            })
+            graph.put(conn, {
+                "id": "edge:anc-1hop", "from_ref": "entry:note:anc-card-1", "to_ref": "entry:note:hex-neighbor",
+                "kind": "relates_to", "description": "Neighbor of anc-card-1.", "knowledge_state": "confirmed",
+                "sources": [{"reference": "https://example.org/rel"}],
+            }, "edge", memory)
+            graph.put(conn, {
+                "id": "edge:measured-edge", "from_ref": "entry:note:anc-card-1", "to_ref": "entry:note:anc-card-2",
+                "kind": "depends_on", "description": "Measured link.", "knowledge_state": "confirmed",
+                "sources": [{
+                    "reference": "src/edge_throughput_probe.py",
+                    "measurements": [{"metric": "throughput", "value": "450", "unit": "req/s", "sample": "prod"}],
+                }],
+            }, "edge", memory)
+
+        self.store.run_cli("search-index", "build")
+        # R2-F3 checks:
+        self.assertIn(
+            "entry:note:fe-sourced",
+            [r["ref"] for r in self.store.run_cli("recall", "https://tracker.example.test/browse/FE-101")["results"]],
+        )
+        self.assertIn(
+            "entry:note:fe-sourced",
+            [r["ref"] for r in self.store.run_cli("recall", "src/FE-101/handler.py")["results"]],
+        )
+        self.assertEqual(
+            [r["ref"] for r in self.store.run_cli("recall", "What happened in FE-101 only_hex.py?")["results"]],
+            ["entry:task:FE-101"],
+        )
+        # R2-T3 (M4) check:
+        self.assertEqual(
+            {r["ref"] for r in self.store.run_cli("recall", "fe123456")["results"]},
+            {"entry:decision:hex-seed", "entry:note:hex-neighbor"},
+        )
+        # R2-A3 & R2-F7(b) checks:
+        self.assertEqual(
+            [r["ref"] for r in self.store.run_cli("recall", "/Users/alice/worktrees/secret_host_dir/README.md")["results"]],
+            ["entry:note:git-captured"],
+        )
+        self.assertEqual(
+            self.store.run_cli("recall", "secret_host_dir/README.md")["results"],
+            [],
+        )
+        self.assertEqual(
+            [r["ref"] for r in self.store.run_cli("recall", "line_indexed.py")["results"]],
+            ["entry:note:git-captured"],
+        )
+        self.assertEqual(
+            [r["ref"] for r in self.store.run_cli("recall", "file:///workspace/svc/line_indexed.py:99")["results"]],
+            ["entry:note:git-captured"],
+        )
+        # R2-F5(a) & (b) checks:
+        brief_prot = self.store.run_cli("brief", "protected_anchor.py", "--limit", "3")
+        self.assertEqual(
+            {r["ref"] for r in brief_prot["results"]},
+            {"entry:note:anc-card-1", "entry:note:anc-card-2", "entry:note:anc-card-3"},
+        )
+        brief_edge = self.store.run_cli("brief", "throughput 450 req/s edge_throughput_probe.py")
+        self.assertIn("edge:edge:measured-edge", [r["ref"] for r in brief_edge["results"]])
 
 
 if __name__ == "__main__":

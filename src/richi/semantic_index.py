@@ -321,7 +321,7 @@ def build(conn, args, api):
         except Unavailable as exc:
             raise api.MemoryError("Embedding endpoint failed after " + str(len(vectors)) + " of " + str(len(texts)) +
                                   " texts; nothing was published: " + str(exc)) from exc
-    dims = len(vectors[0]) if vectors else (current or {}).get("dims")
+    dims = len(vectors[0]) if vectors else (None if rebuild else (current or {}).get("dims"))
     if any(len(vector) != dims for vector in vectors):
         raise api.MemoryError("The endpoint changed vector dimensions during the build; retry with a single model")
     if vectors and current and not rebuild and dims != current["dims"]:
@@ -344,6 +344,8 @@ def build(conn, args, api):
         conn.execute("DROP TABLE IF EXISTS " + LEGACY_TABLE)
         if rebuild:
             conn.execute("DELETE FROM " + TABLE)
+            if _table_exists(conn, QUESTIONS):
+                conn.execute("UPDATE " + QUESTIONS + " SET content_hash = NULL, vector = NULL")
         for ref in pending:
             record = latest.get(ref)
             if record is None or content_hash(template, model, record) != hashes[ref]:
