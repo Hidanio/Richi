@@ -561,46 +561,68 @@ body.has-live-hud .ob-section { scroll-margin-top: 136px; }
   font-size: 14.5px;
 }
 
-/* Act 2: 3-Column Contrast Matrix */
-.ob-matrix-wrap {
-  overflow-x: auto;
-  border-radius: 14px;
-  border: 1px solid var(--line);
+/* Two-Column Before / After Comparison Cards (#why-edos) */
+.ob-compare-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 16px;
+}
+.ob-compare-col {
+  padding: 20px 22px;
+  border-radius: 16px;
   background: var(--panel);
+  border: 1px solid var(--line);
+  box-shadow: var(--shadow);
+  display: grid;
+  align-content: start;
+  gap: 10px;
 }
-.ob-matrix {
-  width: 100%;
-  min-width: 680px;
-  border-collapse: collapse;
-  font-size: 13.5px;
+.ob-compare-col.bad {
+  border-top: 3px solid var(--danger);
 }
-.ob-matrix th, .ob-matrix td {
-  padding: 12px 14px;
-  text-align: left;
-  vertical-align: top;
-  border-bottom: 1px solid var(--line);
+.ob-compare-col.good {
+  border-top: 3px solid var(--green);
 }
-.ob-matrix tr:last-child td { border-bottom: none; }
-.ob-matrix thead th {
-  font-size: 12.5px;
-  font-weight: 750;
-  background: var(--panel-soft);
+.ob-compare-col h3 {
+  margin: 0;
+  font-size: 16.5px;
+  line-height: 1.3;
+}
+.ob-compare-col.bad h3 { color: var(--danger); }
+.ob-compare-col.good h3 { color: var(--green); }
+.ob-compare-col ul {
+  margin: 0;
+  padding-left: 18px;
+  display: grid;
+  gap: 9px;
+  font-size: 13.8px;
+  line-height: 1.52;
   color: var(--ink);
 }
-.ob-matrix thead th span {
-  display: block;
-  font-weight: 500;
-  font-size: 11.5px;
+
+/* Open Interactive 17+2 Shelves Matrix */
+.ob-catalog-open {
+  border-top: 1px solid var(--line);
+  padding-top: 16px;
+  display: grid;
+  gap: 12px;
+}
+.ob-catalog-head {
+  display: grid;
+  gap: 3px;
+}
+.ob-catalog-head h3 {
+  margin: 0;
+  font-size: 16px;
+}
+.ob-catalog-head p {
+  margin: 0;
+  font-size: 13.5px;
   color: var(--muted);
 }
-.ob-matrix th.is-richi {
+.ob-cat-item.is-active {
+  border-color: var(--accent);
   background: var(--accent-soft);
-  color: var(--accent);
-  border-left: 2px solid var(--accent);
-}
-.ob-matrix td.is-richi {
-  background: color-mix(in srgb, var(--accent-soft) 45%, var(--panel));
-  border-left: 2px solid var(--accent);
 }
 
 /* Interactive SVG Diagram Stages */
@@ -1232,7 +1254,7 @@ body.has-live-hud .ob-section { scroll-margin-top: 136px; }
   .ob-topbar-inner { padding: 0 16px; }
   .ob-diagram-stage, .ob-band-well { padding: 16px; }
   .ob-proof-grid, .ob-telemetry-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .ob-split-inspector, .ob-playbook-shell, .ob-pb-pair { grid-template-columns: 1fr; }
+  .ob-compare-grid, .ob-split-inspector, .ob-playbook-shell, .ob-pb-pair { grid-template-columns: 1fr; }
 }
 @media (max-width: 860px) {
   .ob-sec-nav { display: none; }
