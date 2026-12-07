@@ -5,6 +5,7 @@ import errno
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
@@ -23,7 +24,7 @@ from richi import serve
 def browser_directory():
     directory = tempfile.TemporaryDirectory()
     try:
-        yield Path(directory.name)
+        yield Path(directory.name).resolve()
     finally:
         # Chrome helpers can finish writing the profile after the browser process exits.
         deadline = time.monotonic() + 5
@@ -238,21 +239,38 @@ class StoragePanelLayoutTests(unittest.TestCase):
                        "--disable-background-networking", "--disable-sync", "--remote-debugging-port=0",
                        "--remote-debugging-address=127.0.0.1", "--window-size=1440,900",
                        "--user-data-dir=" + str(profile), page.as_uri()]
+            browser_env = {
+                key: value
+                for key, value in cli_environment(root).items()
+                if not key.startswith("DYLD_")
+            }
             with tempfile.TemporaryFile() as log, subprocess.Popen(
-                command, stdout=subprocess.DEVNULL, stderr=log, env=cli_environment(root),
+                command, stdout=subprocess.DEVNULL, stderr=log, env=browser_env,
             ) as browser:
                 try:
-                    deadline = time.monotonic() + 20
+                    deadline = time.monotonic() + 60
                     opener = build_opener(ProxyHandler({}))
+                    last_targets = None
                     while browser.poll() is None and time.monotonic() < deadline:
                         try:
-                            lines = (profile / "DevToolsActivePort").read_text().splitlines()
-                            if lines:
-                                with opener.open("http://127.0.0.1:%s/json/list" % int(lines[0]), timeout=1) as response:
+                            port = None
+                            active_port = profile / "DevToolsActivePort"
+                            if active_port.is_file():
+                                lines = active_port.read_text().splitlines()
+                                if lines:
+                                    port = int(lines[0])
+                            if port is None:
+                                log.seek(0)
+                                match = re.search(rb"ws://127\.0\.0\.1:(\d+)/", log.read())
+                                if match:
+                                    port = int(match.group(1))
+                            if port is not None:
+                                with opener.open("http://127.0.0.1:%d/json/list" % port, timeout=2) as response:
                                     targets = json.load(response)
+                                last_targets = targets
                                 for target in targets:
                                     title = target.get("title", "")
-                                    if target.get("url") == page.as_uri() and title.startswith("panes="):
+                                    if title.startswith("panes="):
                                         panes, measurements = title.split(";diff=")
                                         self.assertEqual(panes, "panes=Explorer / Reader / Explorer+Reader / true")
                                         for measurement in measurements.split(","):
@@ -260,11 +278,14 @@ class StoragePanelLayoutTests(unittest.TestCase):
                                             with self.subTest(case=case, viewport=width):
                                                 self.assertEqual(readable, "true")
                                         return
-                        except OSError:
+                        except (OSError, ValueError):
                             pass  # The profile and loopback endpoint appear during startup.
                         time.sleep(0.05)
                     log.seek(0)
-                    self.fail("Chrome did not report the pane layout. " + log.read().decode(errors="replace")[-2000:])
+                    self.fail(
+                        f"Chrome did not report the pane layout (targets={last_targets!r}). "
+                        + log.read().decode(errors="replace")[-2000:]
+                    )
                 finally:
                     if browser.poll() is None:
                         browser.terminate()

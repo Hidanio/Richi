@@ -3,6 +3,7 @@
 import io
 import json
 import os
+from contextlib import closing
 from email.message import Message
 from pathlib import Path
 import shlex
@@ -278,7 +279,7 @@ class StorageMapHTTPTests(unittest.TestCase):
         for schema in (memory.SCHEMA, 7, 6):
             with self.subTest(schema=schema):
                 if schema != memory.SCHEMA:
-                    with sqlite3.connect(self.alpha.database) as conn:
+                    with closing(sqlite3.connect(self.alpha.database)) as conn, conn:
                         previous_artifact_layout(conn, schema)
                 for target in (uri, alias):
                     self.assertEqual(membership("search", target), (200, {"member": True}))
@@ -499,7 +500,7 @@ class StorageMapHTTPTests(unittest.TestCase):
             self.assertNotIn("in_project", project_source(reference))
 
         # In a pre-catalog schema the tracker still displays a supplied reference.
-        with sqlite3.connect(settings.database) as conn:
+        with closing(sqlite3.connect(settings.database)) as conn, conn:
             conn.execute("PRAGMA user_version=5")
         self.assertNotIn("in_project", project_source(report))
         status, card = self.request("GET", "/api/tracker/card?project=other&ref=entry:shared")
@@ -625,7 +626,7 @@ class StorageMapHTTPTests(unittest.TestCase):
         for schema in (memory.SCHEMA, 7, 6):
             with self.subTest(schema=schema), patch.object(serve_artifacts, "MAX_TREE_LINKS", 0):
                 if schema != memory.SCHEMA:
-                    with sqlite3.connect(self.alpha.database) as conn:
+                    with closing(sqlite3.connect(self.alpha.database)) as conn, conn:
                         previous_artifact_layout(conn, schema)
                 for project, visible in (("other", False), ("search", True)):
                     code, tree = self.request("GET", "/api/storage/tree?project=" + project)
@@ -893,7 +894,7 @@ class StorageMapHTTPTests(unittest.TestCase):
 
     def test_legacy_pre_artifact_schema_reports_migration_guidance_cleanly(self):
         legacy_db = self.root / "legacy.sqlite3"
-        with sqlite3.connect(legacy_db) as conn:
+        with closing(sqlite3.connect(legacy_db)) as conn, conn:
             conn.executescript((serve.BASE / "schema.sql").read_text(encoding="utf-8"))
             conn.executescript((serve.BASE / "graph_schema.sql").read_text(encoding="utf-8"))
             conn.execute("PRAGMA user_version = 5")
@@ -914,7 +915,7 @@ class StorageMapHTTPTests(unittest.TestCase):
         self.assertEqual((code, tasks_uninit["tasks"], tasks_uninit["totals"]["total"]), (200, [], 0))
 
         # Once initialized on schema 5, overview reports migration_required with exact migrate command.
-        with sqlite3.connect(legacy_db) as conn:
+        with closing(sqlite3.connect(legacy_db)) as conn, conn:
             conn.execute("INSERT INTO metadata (key, value) VALUES ('search_backend', 'scan')")
         code, ov = self.request("GET", "/api/storage/overview")
         self.assertEqual(code, 200)
@@ -922,7 +923,7 @@ class StorageMapHTTPTests(unittest.TestCase):
         self.assertIn("richi --workspace legacy migrate", ov["store_message"])
 
         # Future unsupported schema version reports unsupported_schema rather than uninitialized.
-        with sqlite3.connect(legacy_db) as conn:
+        with closing(sqlite3.connect(legacy_db)) as conn, conn:
             conn.execute("PRAGMA user_version = 99")
         code, ov_future = self.request("GET", "/api/storage/overview")
         self.assertEqual((code, ov_future["store_status"]), (200, "unsupported_schema"))
@@ -1094,7 +1095,7 @@ class StorageMapHTTPTests(unittest.TestCase):
             locks.maintenance_lock.release()
 
         # 4. Schema 6 compatibility mode reports accurate capability flags; custom --db sets agent_workspace=None + RICHI_DATA_DIR.
-        with sqlite3.connect(self.beta.database) as conn:
+        with closing(sqlite3.connect(self.beta.database)) as conn, conn:
             previous_artifact_layout(conn, 6)
         self.handler = serve.handler_for(
             self.beta.database,
