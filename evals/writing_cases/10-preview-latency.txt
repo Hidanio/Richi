@@ -1,0 +1,7 @@
+Edit this release note for the preview service: “The new build made previews faster for everyone.” Use the benchmark results below to write one sentence about all preview requests.
+
+| Build | Requests | p95 (ms) | p99 (ms) |
+|---|---|---:|---:|
+| Previous | All | 126 | 208 |
+| Candidate | All | 118 | 193 |
+| Candidate | Cached only | 47 | 72 |

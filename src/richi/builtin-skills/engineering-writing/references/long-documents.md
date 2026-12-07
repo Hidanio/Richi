@@ -10,6 +10,10 @@ Picture what someone is doing when they open the document. For a rollout decisio
 
 If a decision applies only on one date, in one environment, or for one group, put that limit in the first sentence when it affects what the reader should do. Introduce build IDs and detailed schedules where the runs are compared.
 
+When the team is choosing what to investigate next, open with the action, the measurement that warrants it, and the population it covers. If different columns point to different leaders, explain the choice beside the table. One stage might hold up more requests, while another adds more time whenever it holds one up. Give their contributions to average wait across all observations so the reader can see which to investigate first.
+
+Keep a qualification with the figure whose meaning it changes. If more calls failed early, a shorter wait alone cannot establish a speedup. When reported contributions share a denominator and should add up to the total, sum them in the same units. If the displayed precision gives a different total, show the discrepancy. Attribute a cause only when the evidence establishes it.
+
 ## Give each section a job
 
 Before moving paragraphs, locate the decision, its evidence, the conditions needed to reproduce it, the exceptions, and the open questions. Arrange them in an order that answers the reader's questions. A timeline may suit an incident review. A wiki page built from successive updates may read better with the dates attached to individual observations.
