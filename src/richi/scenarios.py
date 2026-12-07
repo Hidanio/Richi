@@ -191,7 +191,7 @@ def _summary(record):
 
 
 def _matches_category(record, category):
-    if category is None:
+    if category in (None, "all"):
         return True
     cat = record["definition"].get("category") or ""
     if category == "uncategorized":
@@ -206,26 +206,30 @@ def _parse_category_entry(raw_item, seen):
     if not isinstance(raw_item, dict):
         return None
     cid = raw_item.get("id")
-    title = raw_item.get("title")
-    desc = raw_item.get("description", "")
+    raw_title = raw_item.get("title")
+    raw_desc = raw_item.get("description", "")
     updated_at = raw_item.get("updated_at")
     if (
         not isinstance(cid, str)
         or cid in seen
         or cid in scenario_registry.RESERVED_CATEGORY_IDS
         or not scenario_format.CATEGORY_ID.fullmatch(cid)
-        or not isinstance(title, str)
-        or not title.strip()
-        or len(title.strip()) > MAX_CATEGORY_TITLE
-        or not isinstance(desc, str)
-        or len(desc) > MAX_CATEGORY_DESC
+        or not isinstance(raw_title, str)
+        or not isinstance(raw_desc, str)
     ):
+        return None
+    try:
+        title = scenario_format._line(raw_title, "Category title", limit=MAX_CATEGORY_TITLE, empty=False, strict_format=True).strip()
+        desc = scenario_format._line(raw_desc, "Category description", limit=MAX_CATEGORY_DESC, empty=True, strict_format=True).strip()
+    except scenario_format.FormatError:
+        return None
+    if not title:
         return None
     seen.add(cid)
     return {
         "id": cid,
-        "title": title.strip(),
-        "description": desc.strip(),
+        "title": title,
+        "description": desc,
         "updated_at": updated_at if _valid_version(updated_at) else None,
     }
 
@@ -279,12 +283,36 @@ def _load_categories_strict(conn, api):
     return items
 
 
+def _categories_problem(conn):
+    row = conn.execute("SELECT CAST(value AS BLOB) FROM metadata WHERE 1=1 AND key = ?", (CATEGORIES_KEY,)).fetchone()
+    if row is None:
+        return None
+    text = _text_of(row[0])
+    if text is None or len(text.encode("utf-8")) > MAX_STORED:
+        return "Stored scenario categories are unreadable or exceed size limit"
+    try:
+        parsed = json.loads(text)
+    except (ValueError, TypeError, RecursionError):
+        return "Stored scenario categories contain malformed JSON"
+    if not isinstance(parsed, list) or len(parsed) > MAX_CUSTOM_CATEGORIES:
+        return "Stored scenario categories use an unsupported or oversized format"
+    seen = set()
+    for raw_item in parsed:
+        if _parse_category_entry(raw_item, seen) is None:
+            return "Stored scenario categories contain an invalid or newer entry"
+    return None
+
+
 def categories_catalog(conn):
-    return {
+    res = {
         "view": "scenario-categories",
         "builtin_categories": [dict(item) for item in scenario_registry.BUILTIN_CATEGORIES],
         "custom_categories": custom_categories(conn),
     }
+    problem = _categories_problem(conn)
+    if problem:
+        res["categories_problem"] = problem
+    return res
 
 
 def _clean_category_text(value, field_name, limit, *, empty, api):

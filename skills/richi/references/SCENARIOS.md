@@ -53,7 +53,9 @@ onboarding (`onboarding`, `project-onboarding`), delivery (`feature-development`
 maintenance (`knowledge-validation`, `knowledge-curation`,
 `workspace-hygiene`), and composable blocks (`block-context-preflight`,
 `block-human-signoff`). Each scenario definition may declare an optional
-lowercase `category` slug (`1-48` ASCII letters, digits, `_` or `-`), and
+lowercase `category` slug starting with an ASCII letter (`1-48` lowercase
+letters, digits, `_` or `-`; `all` and `uncategorized` are reserved, while
+`--category uncategorized` filters uncategorized scenarios), and
 `scenario category` manages custom workspace categories in `metadata` without
 rewriting scenario definitions or changing their SHA-256 digests unless
 `scenario category remove <id> --clear-scenarios` is explicitly requested. `scenario show` resolves project

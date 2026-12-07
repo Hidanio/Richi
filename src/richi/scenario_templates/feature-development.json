@@ -108,7 +108,7 @@
       "needs": ["implement"],
       "if": "steps.implement.status == 'done'",
       "params": {
-        "text": "Verify the changes from {{steps.implement.summary}}: if '{{inputs.test_cmd}}' is 'auto', detect the canonical test and lint commands from project memory ({{steps.context.summary}}) or repository manifests (`pyproject.toml`, `package.json`, `Cargo.toml`, `go.mod`, `Makefile`), otherwise run `{{inputs.test_cmd}}`. Resolve any failures introduced by the feature and report data.tests_passed (true only when real tests executed and passed; false if tests failed or 0 tests ran unexpectedly)."
+        "text": "Verify the changes from {{steps.implement.summary}}: if '{{inputs.test_cmd}}' is 'auto', detect the canonical test and lint commands from project memory ({{steps.context.summary}}) or repository manifests (`pyproject.toml`, `package.json`, `Cargo.toml`, `go.mod`, `Makefile`), otherwise run `{{inputs.test_cmd}}`. Resolve any failures introduced by the feature and report data.tests_passed (true only when real tests executed and passed; if unresolvable test failures remain, report the step with --status failed, or set data.tests_passed to false to escalate to human sign-off)."
       },
       "outputs": {
         "data": {
@@ -159,7 +159,7 @@
       "type": "gate",
       "title": "Triage review findings",
       "needs": ["independent_review"],
-      "if": "steps.independent_review.status == 'done' and steps.independent_review.data.has_issues == true",
+      "if": "steps.independent_review.status == 'done' and (steps.independent_review.data.has_issues == true or steps.independent_review.data.findings != [])",
       "params": {
         "question": "Independent review reported findings for '{{inputs.feature}}':\n{{steps.independent_review.summary}}\n\nFix findings before sign-off?",
         "options": ["fix_now", "accept_as_is", "hold"],
@@ -194,10 +194,10 @@
       "id": "signoff",
       "type": "gate",
       "title": "Final sign-off and memory update",
-      "needs": ["independent_review", "remediation_gate", "fix_and_retest"],
-      "if": "steps.independent_review.status == 'done' and (steps.independent_review.data.has_issues == false or (steps.remediation_gate.status == 'done' and steps.remediation_gate.answer != 'hold'))",
+      "needs": ["verify_tests", "independent_review", "remediation_gate", "fix_and_retest"],
+      "if": "(steps.verify_tests.status == 'done' and steps.verify_tests.data.tests_passed == false) or (steps.independent_review.status == 'done' and ((steps.independent_review.data.has_issues == false and steps.independent_review.data.findings == []) or (steps.remediation_gate.status == 'done' and steps.remediation_gate.answer != 'hold')))",
       "params": {
-        "question": "Tests: {{steps.verify_tests.summary}}\nIndependent review: {{steps.independent_review.summary}}\nRemediation: {{steps.fix_and_retest.summary | default('none')}}\n\nConfirm completion and save architectural outcomes to Richi memory?",
+        "question": "Tests (passed={{steps.verify_tests.data.tests_passed}}): {{steps.verify_tests.summary}}\nIndependent review: {{steps.independent_review.summary | default('skipped due to test failures')}}\nRemediation: {{steps.fix_and_retest.summary | default('none')}}\n\nConfirm completion and save architectural outcomes to Richi memory?",
         "options": ["confirm", "hold"],
         "allow_comment": true
       }
@@ -207,7 +207,7 @@
       "type": "memory.record",
       "title": "Record feature decision and contracts",
       "needs": ["signoff"],
-      "if": "steps.signoff.status == 'done' and steps.signoff.answer == 'confirm'",
+      "if": "steps.signoff.status == 'done' and steps.signoff.answer == 'confirm' and steps.verify_tests.data.tests_passed == true",
       "params": {
         "kind": "decision",
         "title": "Feature: {{inputs.feature}}",

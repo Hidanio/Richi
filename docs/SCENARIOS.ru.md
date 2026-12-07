@@ -88,13 +88,14 @@ richi --project-path /path/to/service-example scenario answer run-pre-commit-rev
   сводный результат кубика, перед разворачиванием измените эту ссылку.
   Зависимости `needs` переходят к развёрнутым шагам.
 
-| Категория | Встроенные шаблоны | Когда выбирать |
-|---|---|---|
-| `onboarding` | `onboarding`, `project-onboarding` | Интерактивное знакомство со всеми возможностями Richi после установки, а также изучение существующего репозитория и формирование стартовой базы знаний |
-| `development` | `feature-development`, `spec-feature`, `pr-ready`, `release-notes` | Спроектировать спецификацию, провести полный цикл разработки фичи с ревью и записью знаний, подготовить PR или релиз |
-| `review` | `pre-commit-review`, `review`, `deep-review`, `bug-hunt`, `architecture-review` | Быстрая самопроверка перед коммитом, ревью PR, глубокий поиск багов с критиком и архитектурный аудит границ системы |
-| `research` | `engineering-research`, `incident-triage`, `baseline-check` | Гипотезы и воспроизводимые эксперименты, разбор инцидентов и сверка с эталонным запуском |
-| `system` | `knowledge-validation`, `knowledge-curation`, `workspace-hygiene` | Сверить знания Richi с кодом, разобрать гипотезы/дубликаты в графе и очистить хранилище, временные папки и журнал |
+  | Категория | Встроенные шаблоны | Когда выбирать |
+  |---|---|---|
+  | `onboarding` | `onboarding`, `project-onboarding` | Интерактивное знакомство со всеми возможностями Richi после установки (со страницей `/onboarding`), а также изучение существующего репозитория и формирование стартовой базы знаний |
+  | `development` | `feature-development`, `spec-feature`, `pr-ready`, `release-notes` | Спроектировать спецификацию, провести полный цикл разработки фичи с ревью и записью знаний, подготовить PR или релиз |
+  | `review` | `pre-commit-review`, `review`, `deep-review`, `bug-hunt`, `architecture-review` | Быстрая самопроверка перед коммитом, ревью PR, глубокий поиск багов с критиком и архитектурный аудит границ системы |
+  | `research` | `engineering-research`, `incident-triage`, `baseline-check` | Гипотезы и воспроизводимые эксперименты, разбор инцидентов и сверка с эталонным запуском |
+  | `system` | `knowledge-validation`, `knowledge-curation`, `workspace-hygiene` | Сверить знания Richi с кодом, разобрать гипотезы/дубликаты в графе и очистить хранилище, временные папки и журнал |
+
 - **Кубики**: библиотека переиспользуемых последовательностей шагов
   (`tags: ["block"]`, включая встроенные `block-context-preflight` и
   `block-human-signoff`), создание заготовок, вставка кубика в сценарий единым
@@ -107,8 +108,8 @@ richi --project-path /path/to/service-example scenario answer run-pre-commit-rev
 
 - **Хуки жизненного цикла.** Хуки `SessionStart` в Claude Code и Cursor сами
   напоминают о запусках после привязки чата к workspace. В новом чате
-  сначала выберите workspace. Привязанный чат увидит свои активные запуски (`active_scenarios`) и запусках из
-  терминала, ожидающих привязки к чату (`unclaimed_runs`). При желании можно подключить хуки `Stop`
+  сначала выберите workspace. Привязанный чат увидит свои активные запуски (`active_scenarios`) и запуски из
+  терминала, ожидающие привязки к чату (`unclaimed_runs`). При желании можно подключить хуки `Stop`
   (напоминает агенту завершить взятые шаги с лимитом `--max-continuations`, по
   умолчанию 5) и `PreCompact` (передача состояния перед сжатием контекста) через
   `richi scenario hook` (`--format` принимает ID любого настроенного агента или

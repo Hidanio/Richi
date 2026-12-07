@@ -407,6 +407,9 @@ def _is_review_definition(defn):
     return False
 
 
+_TUNING_INPUTS = frozenset({"focus", "strict", "angles", "passes", "focus_areas", "test_cmd"})
+
+
 def _scope_target_key(inputs_json, defn=None):
     """Extract normalized branch/target scope for cross-run likely_fixed grouping (ignoring free-text focus)."""
     try:
@@ -420,9 +423,41 @@ def _scope_target_key(inputs_json, defn=None):
     target = (str(raw_target).strip() or None) if raw_target else None
     if branch is None and target is None and isinstance(defn, dict):
         decl_inputs = defn.get("inputs")
-        if isinstance(decl_inputs, dict) and any(k in decl_inputs for k in ("branch", "target", "scope_target", "feature")):
-            return None
+        if isinstance(decl_inputs, dict):
+            if any(k in decl_inputs for k in ("branch", "target", "scope_target", "feature")):
+                return None
+            extra = tuple(
+                (k, str(inp.get(k)).strip())
+                for k in sorted(decl_inputs)
+                if k not in _TUNING_INPUTS and inp.get(k) not in (None, "")
+            )
+            if extra:
+                return (None, extra)
+            if any(k not in _TUNING_INPUTS for k in decl_inputs):
+                return None
     return (branch, target)
+
+
+def _has_completed_remediation_after(defn, step_rows):
+    """Return set of finding-emitting step IDs followed by a completed `fixed_files` remediation step."""
+    steps_def = defn.get("steps") or ()
+    remediation_positions = set()
+    step_pos_by_id = {}
+    for idx, st in enumerate(steps_def):
+        sid = st.get("id")
+        if sid:
+            step_pos_by_id[sid] = idx
+        out_data = (st.get("outputs") or {}).get("data") or {}
+        if "fixed_files" in out_data:
+            remediation_positions.add((sid, idx))
+    if not remediation_positions:
+        return frozenset()
+    done_ids = {srow["step_id"] for srow in step_rows if srow["status"] == "done"}
+    active_rem_pos = [pos for sid, pos in remediation_positions if sid in done_ids]
+    if not active_rem_pos:
+        return frozenset()
+    max_rem_pos = max(active_rem_pos)
+    return frozenset(sid for sid, pos in step_pos_by_id.items() if pos < max_rem_pos)
 
 
 def review_hub_snapshot(conn, api=None, *, project_id=None, limit=30, strict_cli=False, checked_project=None):
@@ -558,11 +593,17 @@ def review_hub_snapshot(conn, api=None, *, project_id=None, limit=30, strict_cli
             disp_rem += dmeta["disproved"]
         scope_key = _scope_target_key(r["inputs_json"], defn)
         newest_done = latest_done_findings.get((r["scenario_id"], r["project_id"], scope_key)) if scope_key is not None else None
+        remediated_steps = _has_completed_remediation_after(defn, steps_by_run.get(rid, ()))
 
         for f in deduped:
             fb = run_fb.get(f["finding_id"]) or {}
             verdict = fb.get("verdict")
-            resolution = fb.get("resolution") or ("unreviewed_dismissed" if f["status"] == "disproved" else "open")
+            default_res = (
+                "unreviewed_dismissed"
+                if f["status"] == "disproved"
+                else ("fixed" if f.get("step_id") in remediated_steps else "open")
+            )
+            resolution = fb.get("resolution") or default_res
             likely_fixed = False
             # Only flag likely_fixed for runs STRICTLY OLDER than newest_done (run_idx > newest_done_idx)
             if (f["status"] != "disproved" and resolution == "open" and verdict != "false_positive"

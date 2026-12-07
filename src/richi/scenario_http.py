@@ -34,6 +34,24 @@ def parse_scenario_run_query(query):
     return None, run_id
 
 
+def parse_onboarding_query(query):
+    """Validate `/onboarding[?run=...]` query string; return `(err_tuple, None)` or `(None, run_id)`."""
+    if not query:
+        return None, None
+    try:
+        if len(query) > 256:
+            return (414, {"error": "Query exceeds the size limit"}), None
+        params = parse_qs(query, keep_blank_values=True, strict_parsing=True, max_num_fields=1)
+    except ValueError:
+        return (400, {"error": "Invalid query"}), None
+    if set(params) != {"run"} or len(params["run"]) != 1:
+        return (400, {"error": "Unknown onboarding parameter"}), None
+    run_id = params["run"][0] or None
+    if not run_id or len(run_id) > 120 or any(ord(c) < 32 or ord(c) == 127 for c in run_id):
+        return (400, {"error": "Pass a valid run id"}), None
+    return None, run_id
+
+
 def parse_scenario_review_query(query):
     """Validate `/api/scenarios/review[?project=...]` query string; return `(err_tuple, None)` or `(None, project_filter)`."""
     if not query:

@@ -957,9 +957,9 @@ DETAILS = {
     "scenario category list": dict(
         examples=(("List built-in and custom categories", "richi scenario category list"),)),
     "scenario category add": dict(about="""
-        Registers a custom workspace category with a lowercase slug ID (1-48 ASCII
-        letters, digits, _ or -) and a human-readable title; built-in category IDs
-        are reserved.""",
+        Registers a custom workspace category with a lowercase slug ID starting with
+        an ASCII letter (1-48 lowercase letters, digits, _ or -) and a human-readable
+        title; built-in category IDs, all and uncategorized are reserved.""",
         examples=(("Add a custom category", "richi scenario category add ml-ops --title 'ML Ops'"),)),
     "scenario category update": dict(about="""
         Updates the title and/or description of an existing custom category while

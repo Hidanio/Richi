@@ -2358,7 +2358,12 @@
             make('p','scn-onboard-note','Richi никогда не стирает историю вслепую: агент сразу получает актуальное решение v2 и понимает, почему команда ушла от v1.')
           );
         }
-        sim.append(toolButton('↗ Открыть Граф знаний (#map)',()=>jumpTab('map'),'small'));
+        const simActions=make('div','rule-actions');
+        simActions.append(
+          toolButton('↗ Открыть Граф знаний (#map)',()=>jumpTab('map'),'small'),
+          toolButton('↗ Хранилище артефактов (#storage)',()=>jumpTab('storage'),'small')
+        );
+        sim.append(simActions);
         stageWrap.append(ctrlRow,sim);
       }else if(stepIdx===2){
         stageWrap.append(make('p','scn-onboard-lead','Одно и то же слово в двух сервисах часто значит разное. Переключите проект ниже и посмотрите, как Энциклопедия Richi (#encyclopedia) убирает путаницу:'));
@@ -2429,7 +2434,7 @@
           {lbl:'1. Мысль → Доска (/board)',head:'От быстрой заметки до карточки в работе',mono:'richi tracker capture "Проверить ретраи"  →  tracker add  →  /board (plan → claim → finish)',note:'Захватывайте идеи за секунду не теряя фокус, а к задаче на доске привязывайте прогоны сценариев (--task) и карточки решений (decision_card).'},
           {lbl:'2. Роли в DAG-сценарии',head:'Richi + Агент + Человек в одном визуальном графе',mono:'[Richi: memory.brief] ──▶ [Агент: аудит / субагент] ──▶ [Человек: gate / checklist] ──▶ [Richi: memory.record]',note:'Richi мгновенно читает и пишет память, субагенты работают в чистых контекстах (в том числе параллельной матрицей matrix), а шлюзы gate ждут вашего слова.'},
           {lbl:'3. Кубики и жёсткие проверки',head:'Переиспользуемые блоки и защита от выдуманных багов',mono:'checks: [ { kind: "no_dirty_git" }, { kind: "findings_grounded", path: "findings" } ]',note:'Собирайте свои пайплайны из готовых Кубиков, а проверки Richi физически не примут отчёт ревьюера, если указанный файл или строка не существуют в Git!'},
-          {lbl:'4. Центр ревью и Golden Evals',head:'Обучение на ложных тревогах и эталонные замеры',mono:'richi scenario finding triage ... --verdict false_positive --remember-pattern\nrichi scenario fork <run_id> --from <step>  ·  richi scenario eval <scenario>',note:'Отметьте ложное срабатывание один раз — будущие ревью получат этот паттерн в контекст! Плюс перезапуск с любого шага (fork), baseline метрик и бенчмарк на реальных багах (eval).'},
+          {lbl:'4. Центр ревью и Golden Evals',head:'Обучение на ложных тревогах и эталонные замеры',mono:'richi scenario feedback <run_id> --finding <id> --verdict false_positive --resolution wont_fix --remember-pattern --scope-path <path> --safety-condition "..."\nrichi scenario fork <run_id> --from <step>  ·  richi scenario eval <scenario> --case <case_id>',note:'Отметьте ложное срабатывание один раз — будущие ревью получат этот паттерн в контекст! Плюс перезапуск с любого шага (fork), baseline метрик и бенчмарк на реальных багах (eval).'},
         ];
         const pBar=make('div','scn-onboard-toggle-row');
         P_NODES.forEach((pn,idx)=>{
@@ -2471,7 +2476,8 @@
         box.append(
           make('div','scn-onboard-sim-head',curH.head),
           make('div','scn-onboard-mono',curH.mono),
-          make('p','scn-onboard-note',curH.note)
+          make('p','scn-onboard-note',curH.note),
+          toolButton('↗ Объекты и целостность (#storage)',()=>{dialog.close();if(location.hash!=='#storage?tab=admin')history.pushState({fromRichiView:true},'','#storage?tab=admin');applyToolsLocation();},'small')
         );
         const startCta=make('div','scn-onboard-cta-row');
         if(onboardingItem){
@@ -2684,7 +2690,7 @@
       const desc=goal.value.trim()||'<опишите задачу и этапы>';
       const sc=scopeSel.value.startsWith('project:')?('проекта '+scopeSel.value.slice(8)):'всего workspace (global)';
       const catHint=catSel.value?(' Укажи в определении `"category": "'+catSel.value+'"`.'):' Подбери подходящее поле `"category"` (например onboarding, development, review, research, system или свою категорию).';
-      outPre.textContent='Создай сценарий в Richi для '+sc+': '+desc+'\n\nПрочитай справочник SCENARIOS.md (или SCENARIOS.ru.md), собери валидный JSON определения (с понятными русскими названиями, типами шагов, needs и проверками),'+catHint+' Проверь через `richi scenario plan` и сохрани через `richi scenario apply --json -`. После сохранения покажи ID и краткий список этапов.';
+      outPre.textContent='Создай сценарий в Richi для '+sc+': '+desc+'\n\nПрочитай справочник SCENARIOS.md (или SCENARIOS.ru.md), собери валидный JSON определения (с понятными русскими названиями, типами шагов, needs и проверками),'+catHint+' Сохрани через `richi scenario apply --json -` и сразу проверь через `richi scenario plan <id>`. После сохранения покажи ID и краткий список этапов.';
     };
     goal.addEventListener('input',syncPrompt);scopeSel.addEventListener('change',syncPrompt);catSel.addEventListener('change',syncPrompt);
     syncPrompt();

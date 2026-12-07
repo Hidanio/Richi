@@ -1097,7 +1097,8 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
                     return self.end_headers()
                 return self.send_asset("map.html", "text/html; charset=utf-8", "map.html is unavailable")
             if url.path == "/onboarding":
-                return self.send_asset(Path("map_assets") / "onboarding.html", "text/html; charset=utf-8", "Onboarding page is unavailable")
+                err, _ = scenario_http.parse_onboarding_query(url.query)
+                return self.send_data(*err) if err else self.send_asset(Path("map_assets") / "onboarding.html", "text/html; charset=utf-8", "Onboarding page is unavailable")
             if url.path in {"/tracker", "/board", "/project"}:
                 return self.send_asset("tracker.html", "text/html; charset=utf-8", "Tracker page is unavailable", allow_inline_script=True)
             if url.path.startswith("/assets/") and not url.query:

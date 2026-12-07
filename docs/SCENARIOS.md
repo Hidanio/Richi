@@ -89,13 +89,14 @@ workflow:
   bookmarked page composes `richi scenario apply` and `richi scenario category`
   commands instead.
 
-| Category | Built-in templates | Typical use |
-|---|---|---|
-| `onboarding` | `onboarding`, `project-onboarding` | Interactive tour of all Richi capabilities for new installs, plus repository onboarding & initial knowledge base |
-| `development` | `feature-development`, `spec-feature`, `pr-ready`, `release-notes` | Plan specs, deliver features end to end with review & memory update, verify PRs, draft release notes |
-| `review` | `pre-commit-review`, `review`, `deep-review`, `bug-hunt`, `architecture-review` | Quick pre-commit checks, PR diff reviews, adversarial multi-angle/module bug hunts, and system architecture audits |
-| `research` | `engineering-research`, `incident-triage`, `baseline-check` | Hypotheses & reproducible experiments, production root-cause triage, and regression baseline comparisons |
-| `system` | `knowledge-validation`, `knowledge-curation`, `workspace-hygiene` | Verify stored Richi knowledge against code, deduplicate/curate hypotheses & graph links, and clean workspace storage/worktrees |
+  | Category | Built-in templates | Typical use |
+  |---|---|---|
+  | `onboarding` | `onboarding`, `project-onboarding` | Interactive tour of all Richi capabilities (with the live `/onboarding` visual cockpit) for new installs, plus repository onboarding & initial knowledge base |
+  | `development` | `feature-development`, `spec-feature`, `pr-ready`, `release-notes` | Plan specs, deliver features end to end with review & memory update, verify PRs, draft release notes |
+  | `review` | `pre-commit-review`, `review`, `deep-review`, `bug-hunt`, `architecture-review` | Quick pre-commit checks, PR diff reviews, adversarial multi-angle/module bug hunts, and system architecture audits |
+  | `research` | `engineering-research`, `incident-triage`, `baseline-check` | Hypotheses & reproducible experiments, production root-cause triage, and regression baseline comparisons |
+  | `system` | `knowledge-validation`, `knowledge-curation`, `workspace-hygiene` | Verify stored Richi knowledge against code, deduplicate/curate hypotheses & graph links, and clean workspace storage/worktrees |
+
 - **Blocks**: library of reusable step sequences (`tags: ["block"]`, including
   built-in starter blocks `block-context-preflight` and `block-human-signoff`),
   block authoring, inserting a block into a scenario as a linked `scenario` step

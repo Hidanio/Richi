@@ -38,6 +38,13 @@
     }).catch(function () {});
   }
 
+  function obShellQuote(v) {
+    const s = String(v === undefined || v === null ? '' : v);
+    if (!s) return "''";
+    if (/^[A-Za-z0-9_./:@%+,-]+$/.test(s)) return s;
+    return "'" + s.replace(/'/g, "'\"'\"'") + "'";
+  }
+
   function makeCmdChip(cmd, label) {
     const shown = label || ('$ ' + cmd);
     const chip = el('button', 'ob-cmd-chip', shown);
@@ -64,7 +71,11 @@
         if (menu.open && !menu.contains(ev.target)) menu.open = false;
       });
       document.addEventListener('keydown', function (ev) {
-        if (ev.key === 'Escape' && menu.open) menu.open = false;
+        if (ev.key === 'Escape' && menu.open) {
+          menu.open = false;
+          const sum = menu.querySelector('summary');
+          if (sum && typeof sum.focus === 'function') sum.focus();
+        }
       });
     }
   }
@@ -95,7 +106,11 @@
       pill: 'Граф знаний #map',
       title: 'Граф инженерных решений и знаний (#map)',
       body: 'Вместо хаотичных текстовых заметок Richi хранит структурированные карточки решений (decision_card) и знаний. Сырые наблюдения попадают в карантин hypothesis, проверенные факты привязываются к коммитам и строкам кода (confirmed), а устаревшие решения аккуратно заменяются новыми версиями (superseded).',
-      cmds: ['richi recall --project-path . "идемпотентность вебхуков"', 'richi sources capture --project-path . src/app.py', 'richi impact --project-path . entry:my-decision'],
+      cmds: [
+        'richi --project-path . recall "идемпотентность вебхуков"',
+        'richi --project-path . sources capture --project billing --path src/app.py',
+        'richi --project-path . sources impact --project billing --base main'
+      ],
       href: '/#map',
       linkText: 'Открыть Граф знаний (/#map) ↗',
       invariants: [
@@ -108,12 +123,16 @@
       pill: 'Энциклопедия и поиск',
       title: 'Энциклопедия понятий и двуязычный поиск (#encyclopedia)',
       body: 'Энциклопедия хранит точные определения доменных терминов с привязкой к конкретным сервисам (used_in), чтобы агент не перепутал одноимённые сущности разных проектов. Поиск понимает русскую и английскую морфологию и умеет находить английские архитектурные решения по запросу на русском языке.',
-      cmds: ['richi concept list', 'richi recall "повторная отправка без дублей" --also "webhook retry" --view compact', 'richi brief --project-path . "оплата и холды"'],
+      cmds: [
+        'richi query select --family entity --where "kind = \'concept\'"',
+        'richi --project-path . recall "повторная отправка без дублей" --also "webhook retry"',
+        'richi graph neighbors --view compact entry:webhook-unique-v2'
+      ],
       href: '/#encyclopedia',
       linkText: 'Открыть Энциклопедию (/#encyclopedia) ↗',
       invariants: [
         'Двуязычный поиск повышает точность нахождения карточек без общих слов с 2.7% до 62.2% за один вызов.',
-        'Компактный режим --view compact сжимает контекст соседних узлов графа на 94.6%, экономя окно контекста агента.',
+        'Компактный обход соседей графа richi graph neighbors --view compact сжимает контекст связанных узлов на 94.6%, экономя окно контекста агента.',
         'Полный каталог доступных команд CLI всегда под рукой во вкладке Инструменты (/#tools).'
       ]
     },
@@ -135,9 +154,11 @@
       pill: 'Доска и DAG',
       title: 'Бэклог, Доска задач и пошаговые DAG-сценарии (/board · /#scenarios)',
       body: 'Статус работы над задачей (work_state: запланирована, в работе, реализована) отделён от статуса проверки знаний (knowledge_state). А для сложных процессов работают визуальные DAG-сценарии, где шаги памяти Richi, работа агента, чистый контекст субагента и точки вашего контроля соединены в надёжный конвейер.',
-      cmds: ['richi tracker list', 'richi scenario templates', 'richi scenario run feature-development --input feature="Webhook dedup"'],
+      cmds: ['richi tracker list', 'richi scenario templates', 'richi --project-path . scenario run feature-development --input feature="Webhook dedup"'],
       href: '/board',
       linkText: 'Открыть Доску задач (/board) ↗',
+      secondaryHref: '/#scenarios',
+      secondaryLinkText: 'Вкладка «Сценарии» (/#scenarios) ↗',
       invariants: [
         '17 готовых сценариев и 2 переиспользуемых кубика из коробки, разложенные по понятным рубрикам (плюс свои категории).',
         'Защита от гонок на доске задач через проверку ревизии (--revision) и аренду шагов сценариев.',
@@ -148,7 +169,11 @@
       pill: 'Центр ревью',
       title: 'Центр ревью без выдуманных замечаний (Review Hub)',
       body: 'Когда агент проверяет свой же код в том же окне чата, он часто пропускает баги или выдумывает несуществующие строки. Richi запускает проверку в чистом контексте субагента и автоматически сверяет каждое замечание с реальными файлами и строками в Git.',
-      cmds: ['richi scenario run pre-commit-review', 'richi scenario run architecture-review', 'richi scenario run deep-review'],
+      cmds: [
+        'richi --project-path . scenario run pre-commit-review',
+        'richi --project-path . scenario run architecture-review --input target="src/billing"',
+        'richi --project-path . scenario run deep-review'
+      ],
       href: '/#scenarios',
       linkText: 'Открыть Центр ревью и сценариев ↗',
       invariants: [
@@ -161,12 +186,14 @@
       pill: 'Punisher и Санитайзер',
       title: 'Чистота и самоочистка системы: Punisher и Санитайзер (#settings)',
       body: 'Richi следит за актуальностью знаний и порядком на диске: Punisher сверяет подтверждённые карточки с текущим кодом в Git и подсвечивает устаревшие утверждения, а Санитайзер находит забытые временные папки экспериментов и старые ветки worktree, очищая их строго с вашего согласия.',
-      cmds: ['richi sources git-check --project-path .', 'richi cleanup status', 'richi scenario run knowledge-validation'],
-      href: '/#settings',
-      linkText: 'Открыть Punisher и Санитайзер (/#settings) ↗',
+      cmds: ['richi --project-path . sources git-check --project billing', 'richi sanitizer status', 'richi scenario run knowledge-validation'],
+      href: '/#settings/punisher',
+      linkText: 'Открыть Punisher (/#settings/punisher) ↗',
+      secondaryHref: '/#settings/sanitizer',
+      secondaryLinkText: 'Санитайзер ↗',
       invariants: [
         'Punisher находит карточки, чей исходный код изменился после рефакторинга, до того как агент совершит ошибку.',
-        'Санитайзер никогда ничего не удаляет молча: сначала формируется отчёт и одноразовый токен подтверждения для cleanup apply.',
+        'Санитайзер никогда ничего не удаляет молча: сначала формируется отчёт и одноразовый токен подтверждения для sanitizer clean.',
         'Три встроенных системных сценария: проверка свежести знаний, ревизия карточек и гигиена workspace.'
       ]
     },
@@ -175,8 +202,8 @@
       title: 'База знаний SQLite (memory.sqlite3)',
       body: 'Все карточки решений, понятия Энциклопедии, правила, задачи, сценарии и поисковые индексы хранятся в быстрой локальной базе SQLite в режиме WAL. Каждое обновление карточки автоматически сохраняет предыдущую версию в неизменяемую историю ревизий.',
       cmds: ['richi config show', 'richi storage stats', 'richi workspace list'],
-      href: '/#settings',
-      linkText: 'Проверить хранилище в Настройках ↗',
+      href: '/#storage?tab=admin',
+      linkText: 'Открыть «Хранилище → Объекты и целостность» ↗',
       invariants: [
         'Работает на стандартной библиотеке Python 3.9+ без единого облачного сервиса или внешней СУБД.',
         'Поиск по точным идентификаторам задач занимает доли миллисекунды (~0.29 мс).',
@@ -184,15 +211,19 @@
       ]
     },
     artifacts: {
-      pill: 'Хранилище артефактов',
-      title: 'Хранилище артефактов (Artifact Store)',
-      body: 'Большие отчёты бенчмарков, логи прогонов и результаты шагов сценариев не захламляют чат и репозиторий: Richi сохраняет их в локальное контент-адресуемое хранилище со сжатием bzip2, выдаёт короткую ссылку ra:<16> и помнит, какая задача создала или использовала файл.',
-      cmds: ['richi artifact list', 'richi artifact put report.json --title "Отчёт нагрузочного теста"', 'richi artifact verify'],
-      href: '/#tools',
-      linkText: 'Команды артефактов в Инструментах (/#tools) ↗',
+      pill: 'Хранилище #storage',
+      title: 'Хранилище артефактов (#storage · Artifact Store)',
+      body: 'Большие отчёты бенчмарков, логи прогонов и результаты шагов сценариев не захламляют чат и репозиторий: Richi сохраняет их в локальное контент-адресуемое хранилище со сжатием bzip2, выдаёт короткую ссылку ra:<16> и показывает дерево задач, версии и diff файлов прямо во вкладке #storage.',
+      cmds: [
+        'richi artifact list',
+        'richi artifact put report.json --id load-report --title "Отчёт нагрузочного теста" --type report --base 0 --request-id load-report-v1',
+        'richi artifact verify'
+      ],
+      href: '/#storage',
+      linkText: 'Открыть вкладку «Хранилище» (/#storage) ↗',
       invariants: [
         'Дедупликация по SHA-256 и сжатие bzip2 экономят до 92.4% места на диске.',
-        'Опубликованные версии артефактов защищены триггерами базы от случайной подмены.',
+        'Опубликованные версии артефактов защищены триггерами базы от случайной подмены и сравниваются во вкладке #storage?tab=diff.',
         'Флаг --uses связывает отчёт с точными исходными файлами репозитория, на которых проводился замер.'
       ]
     },
@@ -200,26 +231,30 @@
       pill: 'Снимки Git и бэкапы',
       title: 'Снимки кода из Git и резервные копии (artifacts/git · backups)',
       body: 'При фиксации доказательств Richi запоминает коммит, строки и побайтовый снимок файла (даже если правка в рабочем дереве ещё не закоммичена). А команды резервного копирования позволяют одной строкой собрать полный архив базы вместе со всеми артефактами.',
-      cmds: ['richi sources capture --project-path . src/module.py', 'richi backup', 'richi artifact backup ./workspace-bundle.tar'],
-      href: '/#settings',
-      linkText: 'Резервные копии в Настройках ↗',
+      cmds: [
+        'richi --project-path . sources capture --project billing --path src/billing/webhook.py',
+        'richi backup',
+        'richi artifact backup --output ./workspace-bundle'
+      ],
+      href: '/#storage?tab=admin',
+      linkText: 'Резервные копии и целостность (/#storage) ↗',
       invariants: [
         'Все обращения к Git работают строго локально без сетевых запросов.',
         'Горячий онлайн-бэкап richi backup создаёт копию базы без остановки работающих агентов.',
-        'Полный пакет richi artifact backup / restore переносит базу, артефакты и снимки кода с проверкой контрольных сумм.'
+        'Полный пакет richi artifact backup / restore переносит вашу базу, артефакты и снимки кода с проверкой контрольных сумм.'
       ]
     },
     sync: {
       pill: 'Синхронизация',
-      title: 'Единая синхронизация между агентами, ветками worktree и командой',
-      body: 'Все открытые окна Claude Code, Codex, Cursor, Antigravity и веб-интерфейс richi map работают поверх общего локального хранилища в реальном времени: решение, записанное одним агентом, мгновенно доступно остальным, а проверенные сценарии легко передаются коллегам через Git.',
+      title: 'Локальная синхронизация ваших агентов и веток Git worktree + сценарии в Git',
+      body: 'Все ваши открытые окна Claude Code, Codex, Cursor, Antigravity, параллельные ветки Git worktree и веб-интерфейс richi map работают поверх общего локального хранилища в реальном времени: решение, записанное одним агентом, сразу доступно остальным, а определения сценариев сохраняются в репозиторий отдельно от личной базы знаний.',
       cmds: ['richi tracker list', 'richi scenario export feature-development', 'richi scenario import .richi/scenarios/feature-development.json --inspect'],
       href: '/tracker',
-      linkText: 'Открыть Трекер активных сессий (/tracker) ↗',
+      linkText: 'Открыть Бэклог задач (/tracker) ↗',
       invariants: [
         'Режим SQLite WAL и оптимистичная проверка версий CAS исключают повреждение данных и тихую потерю правок при параллельной записи.',
         'На доске задач и в DAG-сценариях действуют ревизии и аренда шагов, чтобы два агента не делали одну работу дважды.',
-        'Командный обмен сценариями через .richi/scenarios/*.json защищён двухшаговой проверкой SHA-256 (--inspect → --trust-sha256).'
+        'Экспорт определений сценариев в .richi/scenarios/*.json (отдельно от личной базы знаний) защищён двухшаговой проверкой SHA-256 (--inspect → --trust-sha256).'
       ]
     }
   };
@@ -234,15 +269,22 @@
     const pillMap = {};
     let firewallState = 'injection';
 
-    function renderInspector(key) {
+    function renderInspector(key, restoreFwFocus) {
       const info = ARCH_DETAILS[key] || ARCH_DETAILS.agents;
       inspector.replaceChildren();
 
       const head = el('div', 'ob-insp-head');
       head.append(el('h3', '', info.title));
+      const linksWrap = el('div', 'ob-cmd-row');
       const jump = el('a', 'ob-btn small primary', info.linkText);
       jump.href = info.href;
-      head.append(jump);
+      linksWrap.append(jump);
+      if (info.secondaryHref && info.secondaryLinkText) {
+        const jump2 = el('a', 'ob-btn small', info.secondaryLinkText);
+        jump2.href = info.secondaryHref;
+        linksWrap.append(jump2);
+      }
+      head.append(linksWrap);
 
       const body = el('p', 'ob-insp-body', info.body);
 
@@ -260,11 +302,13 @@
 
         const btnInj = el('button', 'ob-tab-pill' + (firewallState === 'injection' ? ' is-active' : ''), '1. Скрытый приказ внутри заметки памяти');
         btnInj.type = 'button';
+        btnInj.setAttribute('aria-pressed', firewallState === 'injection' ? 'true' : 'false');
         const btnRule = el('button', 'ob-tab-pill' + (firewallState === 'rule' ? ' is-active' : ''), '2. Ваше правило во вкладке #rules');
         btnRule.type = 'button';
+        btnRule.setAttribute('aria-pressed', firewallState === 'rule' ? 'true' : 'false');
 
-        btnInj.addEventListener('click', function () { firewallState = 'injection'; renderInspector('rules'); });
-        btnRule.addEventListener('click', function () { firewallState = 'rule'; renderInspector('rules'); });
+        btnInj.addEventListener('click', function () { firewallState = 'injection'; renderInspector('rules', 'injection'); });
+        btnRule.addEventListener('click', function () { firewallState = 'rule'; renderInspector('rules', 'rule'); });
         fwTop.append(btnInj, btnRule);
 
         const verdict = el('div', 'ob-fw-verdict ' + (firewallState === 'injection' ? 'blocked' : 'allowed'));
@@ -275,6 +319,8 @@
         }
         fwBox.append(fwTop, verdict);
         inspector.append(fwBox);
+        if (restoreFwFocus === 'injection') btnInj.focus();
+        if (restoreFwFocus === 'rule') btnRule.focus();
       }
 
       const details = el('details', 'ob-under-hood');
@@ -335,7 +381,7 @@
       label: '1. Гипотеза в карантине',
       focusNode: 'exp_hypothesis',
       workBadge: 'Задача: в работе',
-      cardBadge: 'Решение: ждёт проверки',
+      cardBadge: 'Решение: проверка',
       decState: 'confirmed · проверено',
       drift: false
     },
@@ -395,7 +441,9 @@
       pill: 'Понятие: Slot',
       title: 'Понятие Энциклопедии (#encyclopedia) со связью used_in',
       rationale: 'Одно и то же слово «Slot» в биллинге означает 24-часовой холд на карте, а в доставке — интервал курьера. Связь used_in привязывает термин к проекту billing и избавляет агентов от путаницы.',
-      cmds: ['richi concept list', 'richi --project-path . brief "холд средств Slot"'],
+      cmds: ['richi query select --family entity --where "kind = \'concept\'"', 'richi --project-path . brief "холд средств Slot"'],
+      href: '/#encyclopedia',
+      linkText: 'Открыть Энциклопедию (/#encyclopedia) ↗',
       schemaLabel: 'Понятие Энциклопедии (concept)',
       payload: {
         id: 'billing-hold-slot',
@@ -453,7 +501,9 @@
       pill: 'Решение v2 (confirmed)',
       title: 'Подтверждённое решение (confirmed) с привязкой к Git',
       rationale: 'Запись переведена в статус confirmed только после прикрепления реального исходного файла и коммита. Проверочные вопросы на русском и английском позволяют мгновенно находить это решение в обоих языках.',
-      cmds: ['richi recall --project-path . "повторная отправка вебхука без дублей"', 'richi entry get webhook-unique-v2'],
+      cmds: ['richi --project-path . recall "повторная отправка вебхука без дублей"', 'richi entry get webhook-unique-v2'],
+      href: '/#map',
+      linkText: 'Открыть Граф знаний (/#map) ↗',
       schemaLabel: 'Карточка подтверждённого решения',
       payload: {
         id: 'webhook-unique-v2',
@@ -482,7 +532,7 @@
       pill: 'Решение v1 (superseded)',
       title: 'Устаревшая версия (superseded) и сохранение истории',
       rationale: 'Мы не удаляем старое решение бесследно — иначе через полгода кто-нибудь снова предложит «быстрый лок в Redis». Связь supersedes убирает v1 из обычной выдачи, но сохраняет историю причин замены.',
-      cmds: ['richi entry history redis-lock-v1', 'richi recall --project-path . "redis lock" --include-superseded'],
+      cmds: ['richi entry get --history redis-lock-v1', 'richi --project-path . recall "redis lock" --include-superseded'],
       schemaLabel: 'Заменённая карточка в архиве истории',
       payload: {
         id: 'redis-lock-v1',
@@ -527,7 +577,7 @@
       pill: 'Гипотеза (карантин)',
       title: 'Карантин гипотез (hypothesis) — защита от сырых догадок',
       rationale: 'Пока идея не проверена тестами и кодом, она живёт в карантине hypothesis. Стандартный поиск для других агентов её не подмешивает, поэтому сырая гипотеза не превратится в ложный «факт».',
-      cmds: ['richi recall --project-path . "батч-ответ" --knowledge-state hypothesis'],
+      cmds: ['richi --project-path . recall "батч-ответ" --include-hypotheses'],
       schemaLabel: 'Черновая запись в карантине hypothesis',
       payload: {
         id: 'batch-ack-draft',
@@ -541,13 +591,19 @@
     },
     artifact: {
       pill: 'Артефакт ra:7c9e…',
-      title: 'Сжатый отчёт в Хранилище артефактов (ra:<16>)',
-      rationale: 'Вместо того чтобы вставлять двухмегабайтный JSON-лог в чат или коммитить его в Git, агент кладёт файл в Artifact Store: он сжимается на 92% и остаётся привязанным к задаче короткой ссылкой.',
-      cmds: ['richi artifact get ra:7c9e41b02f8a6d13', 'richi artifact put k6.json --task BILL-418 --role produced'],
+      title: 'Сжатый отчёт во вкладке «Хранилище» (#storage · ra:<16>)',
+      rationale: 'Вместо того чтобы вставлять двухмегабайтный JSON-лог в чат или коммитить его в Git, агент кладёт файл в Artifact Store: он сжимается на 92%, остаётся привязанным к задаче короткой ссылкой ra:<16> и открывается во вкладке #storage.',
+      cmds: [
+        'richi artifact show ra:7c9e41b02f8a6d13',
+        'richi artifact put k6.json --id bill-418-k6 --title "Отчёт k6" --type report --base 0 --task BILL-418 --request-id bill-418-k6-v1'
+      ],
+      href: '/#storage',
+      linkText: 'Открыть Хранилище артефактов (/#storage) ↗',
       schemaLabel: 'Метаданные артефакта в хранилище',
       payload: {
-        id: 'ra:7c9e41b02f8a6d13',
-        uri: 'richi://artifact/ra:7c9e41b02f8a6d13',
+        id: 'bill-418-k6',
+        short_uri: 'ra:7c9e41b02f8a6d13',
+        uri: 'richi://artifact/0194f0a0-0000-7000-8000-000000000001/bill-418-k6/versions/0194f0a0-0000-7000-8000-000000000002',
         title: 'Отчёт нагрузочного прогона k6 (50 000 повторов)',
         compression: 'bzip2-9',
         logical_bytes: 1843200,
@@ -559,7 +615,12 @@
       pill: 'Коммит и код в Git',
       title: 'Привязка к точным строкам и коммиту в Git + контроль Punisher',
       rationale: 'Команда sources capture фиксирует путь к файлу, строки 42–68, коммит и контрольную сумму SHA-256. Если позже этот участок кода перепишут, Punisher и git-check сразу предупредят, что карточку пора перепроверить.',
-      cmds: ['richi sources capture --project-path . src/billing/webhook.py', 'richi sources git-check --project-path .'],
+      cmds: [
+        'richi --project-path . sources capture --project billing --path src/billing/webhook.py',
+        'richi --project-path . sources git-check --project billing'
+      ],
+      href: '/#settings/punisher',
+      linkText: 'Открыть Punisher (/#settings/punisher) ↗',
       schemaLabel: 'Криптографический якорь source.git',
       payload: {
         reference: 'src/billing/webhook.py',
@@ -682,6 +743,13 @@
         cmdWrap.append(makeCmdChip(cmd));
       });
       left.append(cmdWrap);
+      if (info.href && info.linkText) {
+        const linkRow = el('div', 'ob-cmd-row');
+        const jump = el('a', 'ob-btn small primary', info.linkText);
+        jump.href = info.href;
+        linkRow.append(jump);
+        left.append(linkRow);
+      }
 
       const right = el('div', 'ob-split-right');
       const jsonBar = el('div', 'ob-json-bar');
@@ -717,10 +785,13 @@
     GRAPH_PHASES.forEach(function (ph) {
       const btn = el('button', 'ob-tab-pill', ph.label);
       btn.type = 'button';
+      btn.setAttribute('aria-pressed', ph.id === 'confirmed' ? 'true' : 'false');
       btn.addEventListener('click', function () {
         currentPhase = ph.id;
         Object.keys(phaseBtnMap).forEach(function (id) {
-          phaseBtnMap[id].classList.toggle('is-active', id === ph.id);
+          const active = id === ph.id;
+          phaseBtnMap[id].classList.toggle('is-active', active);
+          phaseBtnMap[id].setAttribute('aria-pressed', active ? 'true' : 'false');
         });
         updateSvgPhaseVisuals(ph);
         selectGraphNode(ph.focusNode);
@@ -766,23 +837,26 @@
       fix: 'Одна команда richi brief или recall поднимает подтверждённые карточки решений, понятия Энциклопедии, численные замеры и доказанные тупики.',
       cmds: [
         'richi --project-path . brief "идемпотентность вебхуков оплаты"',
-        'richi --project-path . recall "повторная отправка" --also "webhook retry" --view compact'
+        'richi --project-path . recall "повторная отправка" --also "webhook retry"',
+        'richi graph neighbors --view compact entry:webhook-unique-v2'
       ],
       href: '/#map',
       linkText: 'Открыть Граф знаний (/#map) ↗'
     },
     {
       num: '02',
-      short: 'Сохранение решения и артефакта',
+      short: 'Сохранение решения и артефакта (#storage)',
       title: 'Фиксация архитектурного вывода с отчётом и строками Git',
       pain: 'После сложного расследования выводы теряются в переписке, а файлы нагрузочных замеров пропадают во временных папках.',
-      fix: 'Отчёт сжимается в Artifact Store (ссылка ra:<16>), код фиксируется через sources capture, а на задаче остаётся понятная карточка решения.',
+      fix: 'Отчёт сжимается во вкладке «Хранилище» (#storage, короткая ссылка ra:<16>), код фиксируется через sources capture, а на задаче остаётся карточка решения.',
       cmds: [
-        'richi artifact put bench.json --task BILL-418 --role produced',
-        'richi sources capture --project-path . src/billing/webhook.py'
+        'richi artifact put k6.json --id bill-418-k6 --title "Отчёт k6" --type report --base 0 --task BILL-418 --request-id bill-418-k6-v1',
+        'richi --project-path . sources capture --project billing --path src/billing/webhook.py'
       ],
-      href: '/board',
-      linkText: 'Открыть Доску задач (/board) ↗'
+      href: '/#storage',
+      linkText: 'Открыть Хранилище артефактов (/#storage) ↗',
+      secondaryHref: '/board',
+      secondaryLinkText: 'Доска задач (/board) ↗'
     },
     {
       num: '03',
@@ -791,8 +865,8 @@
       pain: 'Одинаковые слова («Slot», «Order», «Account») означают разное в соседних микросервисах — агент путает контракты.',
       fix: 'Энциклопедия хранит точные определения терминов и связывает их с конкретными проектами через used_in.',
       cmds: [
-        'richi concept list',
-        'richi --project-path . impact entity:billing-hold-slot'
+        'richi query select --family entity --where "kind = \'concept\'"',
+        'richi graph neighbors --view compact entity:billing-hold-slot'
       ],
       href: '/#encyclopedia',
       linkText: 'Открыть Энциклопедию (/#encyclopedia) ↗'
@@ -812,16 +886,18 @@
     },
     {
       num: '05',
-      short: 'Трекер чатов и Доска задач (/tracker)',
-      title: 'Слаженная работа нескольких агентов в параллельных окнах',
-      pain: 'Когда открыты сразу Cursor, Claude Code и Codex, трудно уследить, какой чат с какой базой работает и какая задача уже взята.',
-      fix: 'Трекер показывает все активные сессии и их привязки к workspace, а Доска задач координирует статусы работы без конфликтов.',
+      short: 'Бэклог и Доска задач (/tracker · /board)',
+      title: 'Захват задач в Бэклог и слаженная работа агентов на Доске',
+      pain: 'Когда открыты сразу Cursor, Claude Code и Codex, идеи теряются в переписке, а два агента могут взяться за одну и ту же задачу.',
+      fix: 'Каждый чат привязан к своему workspace (chat current), Бэклог (/tracker) собирает задачи и быстрые заметки по проектам, а Доска (/board) координирует статусы работы без конфликтов.',
       cmds: [
         'richi chat current --with-rules .',
         'richi tracker list'
       ],
       href: '/tracker',
-      linkText: 'Открыть Трекер сессий (/tracker) ↗'
+      linkText: 'Открыть Бэклог задач (/tracker) ↗',
+      secondaryHref: '/board',
+      secondaryLinkText: 'Доска задач (/board) ↗'
     },
     {
       num: '06',
@@ -830,12 +906,14 @@
       pain: 'Код меняется, старые карточки устаревают, а на диске копятся временные папки и забытые ветки экспериментов.',
       fix: 'Punisher находит карточки, чей код в Git изменился, а Санитайзер предлагает безопасную очистку мусора строго по токену подтверждения.',
       cmds: [
-        'richi sources git-check --project-path .',
-        'richi cleanup status',
+        'richi --project-path . sources git-check --project billing',
+        'richi sanitizer status',
         'richi capabilities list'
       ],
-      href: '/#settings',
-      linkText: 'Открыть Punisher и Санитайзер (/#settings) ↗'
+      href: '/#settings/punisher',
+      linkText: 'Открыть Punisher (/#settings/punisher) ↗',
+      secondaryHref: '/#settings/sanitizer',
+      secondaryLinkText: 'Открыть Санитайзер ↗'
     }
   ];
 
@@ -873,6 +951,11 @@
       const link = el('a', 'ob-btn small primary', item.linkText);
       link.href = item.href;
       foot.append(link);
+      if (item.secondaryHref && item.secondaryLinkText) {
+        const secLink = el('a', 'ob-btn small', item.secondaryLinkText);
+        secLink.href = item.secondaryHref;
+        foot.append(secLink);
+      }
       if (idx === 5) {
         const toolsLink = el('a', 'ob-btn small', 'Каталог команд CLI (/#tools) ↗');
         toolsLink.href = '/#tools';
@@ -899,22 +982,29 @@
     let compactMode = true;
     let branchValue = 'codex/fix-webhook-retry';
 
-    function renderWorkbench() {
+    function renderWorkbench(restoreFocusKey) {
       wbShell.replaceChildren();
       const head = el('div', 'ob-wb-head');
       head.append(el('strong', '', 'Живые тренажёры (попробуйте прямо сейчас — ничего не записывает в вашу базу):'));
 
       const tabs = el('div', 'ob-pill-tabs');
+      tabs.setAttribute('role', 'tablist');
       const t1 = el('button', 'ob-tab-pill' + (wbTab === 'branch' ? ' is-active' : ''), '1. Проверка имени ветки правилом #rules');
       t1.type = 'button';
-      const t2 = el('button', 'ob-tab-pill' + (wbTab === 'recall' ? ' is-active' : ''), '2. Двуязычный поиск RU↔EN и сжатие контекста');
+      t1.setAttribute('role', 'tab');
+      t1.setAttribute('aria-selected', wbTab === 'branch' ? 'true' : 'false');
+      const t2 = el('button', 'ob-tab-pill' + (wbTab === 'recall' ? ' is-active' : ''), '2. Двуязычный поиск RU↔EN и сжатие графа');
       t2.type = 'button';
-      t1.addEventListener('click', function () { wbTab = 'branch'; renderWorkbench(); });
-      t2.addEventListener('click', function () { wbTab = 'recall'; renderWorkbench(); });
+      t2.setAttribute('role', 'tab');
+      t2.setAttribute('aria-selected', wbTab === 'recall' ? 'true' : 'false');
+      t1.addEventListener('click', function () { wbTab = 'branch'; renderWorkbench('tab-branch'); });
+      t2.addEventListener('click', function () { wbTab = 'recall'; renderWorkbench('tab-recall'); });
       tabs.append(t1, t2);
       head.append(tabs);
 
       const body = el('div', 'ob-wb-body');
+      let btnFull = null;
+      let btnComp = null;
       if (wbTab === 'branch') {
         const desc = el('div', '', 'Правило проекта разрешает только строчные буквы, цифры и нижние подчёркивания без префикса codex/. Введите или нажмите пример:');
         const input = el('input', 'ob-input');
@@ -964,16 +1054,18 @@
         controls.append(el('span', '', 'Запрос на русском к англоязычной базе:'));
         controls.append(el('code', '', '"повторная отправка вебхука без дублей"'));
 
-        const btnFull = el('button', 'ob-tab-pill' + (!compactMode ? ' is-active' : ''), 'Развёрнутый ответ графа');
+        btnFull = el('button', 'ob-tab-pill' + (!compactMode ? ' is-active' : ''), 'Развёрнутый обход соседей графа');
         btnFull.type = 'button';
-        const btnComp = el('button', 'ob-tab-pill' + (compactMode ? ' is-active' : ''), 'Компактный режим --view compact (−94.6%)');
+        btnFull.setAttribute('aria-pressed', !compactMode ? 'true' : 'false');
+        btnComp = el('button', 'ob-tab-pill' + (compactMode ? ' is-active' : ''), 'graph neighbors --view compact (−94.6%)');
         btnComp.type = 'button';
-        btnFull.addEventListener('click', function () { compactMode = false; renderWorkbench(); });
-        btnComp.addEventListener('click', function () { compactMode = true; renderWorkbench(); });
+        btnComp.setAttribute('aria-pressed', compactMode ? 'true' : 'false');
+        btnFull.addEventListener('click', function () { compactMode = false; renderWorkbench('mode-full'); });
+        btnComp.addEventListener('click', function () { compactMode = true; renderWorkbench('mode-compact'); });
         controls.append(btnFull, btnComp);
 
         const sampleOut = compactMode
-          ? '{"hits":[{"ref":"entry:webhook-unique-v2","state":"confirmed","title":"Webhook idempotency via PostgreSQL UNIQUE(event_id)","neighbors":["task:BILL-418(accepted)","entity:billing-hold-slot(billing)","ra:7c9e41b02f8a6d13(0.0% dups, 6.4ms)"]}]}\n// Контекст связанных узлов графа сжат на 94.6% без потери ключевых фактов и цифр'
+          ? '{"ref":"entry:webhook-unique-v2","state":"confirmed","title":"Webhook idempotency via PostgreSQL UNIQUE(event_id)","neighbors":["task:BILL-418(accepted)","entity:billing-hold-slot(billing)","ra:7c9e41b02f8a6d13(0.0% dups, 6.4ms)"]}\n// Соседи узла в richi graph neighbors --view compact сжаты на 94.6% без потери ключевых фактов и цифр'
           : JSON.stringify({
               query: 'повторная отправка вебхука без дублей',
               results: [
@@ -994,19 +1086,29 @@
 
         const pre = el('pre', 'ob-json-box', sampleOut);
 
+        const cmdRow = el('div', 'ob-cmd-row');
+        cmdRow.append(
+          makeCmdChip('richi --project-path . recall "повторная отправка вебхука без дублей"'),
+          makeCmdChip('richi graph neighbors --view compact entry:webhook-unique-v2')
+        );
+
         const metrics = el('div', 'ob-earned-metrics');
         const m1 = el('div', 'ob-earned-pill');
         m1.append(el('strong', '', '2.7% → 62.2%'), el('span', '', 'Полнота поиска RU↔EN без общих слов за один вызов'));
         const m2 = el('div', 'ob-earned-pill');
-        m2.append(el('strong', '', '−94.6% объёма'), el('span', '', 'Сжатие соседних узлов графа во флаге --view compact'));
+        m2.append(el('strong', '', '−94.6% объёма'), el('span', '', 'Сжатие соседних узлов в graph neighbors --view compact'));
         const m3 = el('div', 'ob-earned-pill');
         m3.append(el('strong', '', '0.29 мс'), el('span', '', 'Мгновенный доступ по точным ключам и ID задач'));
         metrics.append(m1, m2, m3);
 
-        body.append(controls, pre, metrics);
+        body.append(controls, pre, cmdRow, metrics);
       }
 
       wbShell.append(head, body);
+      if (restoreFocusKey === 'tab-branch') t1.focus();
+      else if (restoreFocusKey === 'tab-recall') t2.focus();
+      else if (restoreFocusKey === 'mode-full' && btnFull) btnFull.focus();
+      else if (restoreFocusKey === 'mode-compact' && btnComp) btnComp.focus();
     }
 
     renderWorkbench();
@@ -1089,7 +1191,7 @@
       shelf: 'development',
       title: 'Согласование ТЗ и реализация',
       when: 'Когда нужно сначала подготовить и утвердить чёткую спецификацию, а затем писать код.',
-      cmd: 'richi --project-path . scenario run spec-feature --input goal="Batch ack"',
+      cmd: 'richi --project-path . scenario run spec-feature --input feature="Batch ack"',
       steps: [
         { id: 'context', title: 'Контекст проекта', role: 'richi', type: 'memory.brief', needs: [], checks: [], summary: 'Извлекает действующие контракты и ограничения.' },
         { id: 'spec', title: 'Черновик ТЗ и плана', role: 'agent', type: 'instruction', needs: ['context'], checks: ['no_dirty_git'], summary: 'Готовит спецификацию без модификации кода.' },
@@ -1101,12 +1203,12 @@
     'pr-ready': {
       shelf: 'development',
       title: 'Проверка готовности ветки к Pull Request',
-      when: 'Финальный контроль перед открытием PR: память, тесты и независимый осмотр diff.',
+      when: 'Финальный контроль перед открытием PR: память, тесты и осмотр diff с проверкой строк в Git.',
       cmd: 'richi --project-path . scenario run pr-ready',
       steps: [
         { id: 'context', title: 'Контекст и правила', role: 'richi', type: 'memory.brief', needs: [], checks: [], summary: 'Загружает правила оформления PR и прошлые паттерны.' },
         { id: 'tests', title: 'Тесты и проверки', role: 'agent', type: 'instruction', needs: ['context'], checks: [], summary: 'Запускает тестовый набор проекта.' },
-        { id: 'diff_review', title: 'Осмотр Git diff', role: 'subagent', type: 'instruction', needs: ['tests'], checks: ['no_dirty_git', 'findings_grounded'], summary: 'Проверяет изменения в чистом контексте с проверкой строк по Git.' },
+        { id: 'diff_review', title: 'Осмотр Git diff', role: 'agent', type: 'instruction', needs: ['tests'], checks: ['no_dirty_git', 'findings_grounded'], summary: 'Проверяет изменения без правки файлов с проверкой строк по Git.' },
         { id: 'ready_gate', title: 'Открываем PR?', role: 'human', type: 'gate', needs: ['diff_review'], checks: [], options: ['Открыть PR', 'Доработать'], summary: 'Решение разработчика по итогам проверки.' }
       ]
     },
@@ -1146,7 +1248,7 @@
         { id: 'self_review', title: 'Self-review кода', role: 'agent', type: 'instruction', needs: [], checks: [], summary: 'Первичный разбор логики и граничных случаев.' },
         { id: 'independent_review', title: 'Независимое ревью', role: 'subagent', type: 'instruction', needs: [], checks: [], summary: 'Взгляд второго агента в полностью чистом контексте.' },
         { id: 'architecture_review', title: 'Ревью архитектуры', role: 'subagent', type: 'instruction', needs: [], checks: [], summary: 'Параллельная оценка влияния на архитектуру и схемы данных.' },
-        { id: 'cross_review', title: 'Кросс-сверка выводов', role: 'subagent', type: 'instruction', needs: ['self_review', 'independent_review'], checks: [], summary: 'Сравнивает находки двух независимых ревьюеров кода.' },
+        { id: 'cross_review', title: 'Кросс-сверка выводов', role: 'agent', type: 'instruction', needs: ['self_review', 'independent_review'], checks: [], summary: 'Сравнивает находки двух независимых ревьюеров кода.' },
         { id: 'code_critic', title: 'Функциональный критик', role: 'subagent', type: 'instruction', needs: ['cross_review'], checks: [], summary: 'Отсеивает замечания без реального сценария поломки.' },
         { id: 'architecture_critic', title: 'Критик архитектуры', role: 'subagent', type: 'instruction', needs: ['architecture_review'], checks: [], summary: 'Проверяет обоснованность архитектурных замечаний.' },
         { id: 'agent_debates', title: 'Дебаты и вердикт', role: 'agent', type: 'instruction', needs: ['code_critic', 'architecture_critic'], checks: [], summary: 'Формирует итоговое взвешенное решение по PR.' }
@@ -1156,7 +1258,7 @@
       shelf: 'review',
       title: 'Параллельное ревью ветки по нескольким ракурсам',
       when: 'Стандартное ревью PR одновременно по логике, безопасности и тестам.',
-      cmd: 'richi --project-path . scenario run review',
+      cmd: 'richi --project-path . scenario run review --input branch=HEAD',
       steps: [
         { id: 'context', title: 'Контекст для diff', role: 'richi', type: 'memory.brief', needs: [], checks: [], summary: 'Поднимает память по затронутым модулям.' },
         { id: 'angle', title: 'Проверка по ракурсам', role: 'subagent', type: 'skill', needs: ['context'], checks: ['data_required'], summary: 'Параллельный проход по каждому выбранному направлению.' },
@@ -1183,7 +1285,7 @@
       cmd: 'richi --project-path . scenario run pre-commit-review',
       steps: [
         { id: 'context', title: 'Правила проекта', role: 'richi', type: 'memory.brief', needs: [], checks: [], summary: 'Загружает правила и свежие решения проекта.' },
-        { id: 'diff_check', title: 'Проверка Git diff', role: 'subagent', type: 'instruction', needs: ['context'], checks: ['no_dirty_git', 'findings_grounded'], summary: 'Ищет очевидные ошибки и забытые отладочные хвосты.' },
+        { id: 'diff_check', title: 'Проверка Git diff', role: 'agent', type: 'instruction', needs: ['context'], checks: ['no_dirty_git', 'findings_grounded'], summary: 'Ищет очевидные ошибки и забытые отладочные хвосты.' },
         { id: 'decision', title: 'Делаем коммит?', role: 'human', type: 'gate', needs: ['diff_check'], checks: [], options: ['Коммитить', 'Исправить'], summary: 'Быстрое решение перед git commit.' }
       ]
     },
@@ -1319,17 +1421,24 @@
     return [line1 || text, line2];
   }
 
-  function computeDagLayout(steps) {
+  function computeDagLayout(steps, hasBypass) {
     const byId = {};
+    const childrenOf = {};
     steps.forEach(function (s, idx) {
       byId[s.id] = { step: s, idx: idx, rank: 0 };
+      childrenOf[s.id] = [];
     });
     for (let pass = 0; pass < steps.length; pass++) {
       steps.forEach(function (s, idx) {
         const parents = (s.needs && s.needs.length) ? s.needs : (idx > 0 && pass === 0 && !s.needs ? [steps[idx - 1].id] : []);
         parents.forEach(function (pid) {
-          if (byId[pid] && byId[pid].rank + 1 > byId[s.id].rank) {
-            byId[s.id].rank = byId[pid].rank + 1;
+          if (byId[pid]) {
+            if (pass === 0 && childrenOf[pid].indexOf(s.id) === -1) {
+              childrenOf[pid].push(s.id);
+            }
+            if (byId[pid].rank + 1 > byId[s.id].rank) {
+              byId[s.id].rank = byId[pid].rank + 1;
+            }
           }
         });
       });
@@ -1345,6 +1454,21 @@
     const positions = {};
 
     if (totalRanks <= 5) {
+      /* Pull slack nodes right up to (minChildRank - 1) so parallel branches never pierce intermediate columns */
+      for (let pass = 0; pass < totalRanks; pass++) {
+        steps.forEach(function (s) {
+          const kids = childrenOf[s.id] || [];
+          if (!kids.length) return;
+          let minChildRank = totalRanks;
+          kids.forEach(function (cid) {
+            if (byId[cid] && byId[cid].rank < minChildRank) minChildRank = byId[cid].rank;
+          });
+          if (minChildRank < totalRanks && minChildRank - 1 > byId[s.id].rank) {
+            byId[s.id].rank = minChildRank - 1;
+          }
+        });
+      }
+
       const nodeW = totalRanks <= 3 ? 224 : (totalRanks === 4 ? 204 : 186);
       const corridor = totalRanks <= 1 ? 0 : Math.min(110, Math.floor((1098 - totalRanks * nodeW) / Math.max(1, totalRanks - 1)));
       const usedW = totalRanks * nodeW + Math.max(0, totalRanks - 1) * corridor;
@@ -1356,17 +1480,18 @@
 
       let maxColCount = 1;
       cols.forEach(function (c) { if (c.length > maxColCount) maxColCount = c.length; });
-      const canvasH = Math.max(226, maxColCount * nodeH + (maxColCount - 1) * vGap + 68);
+      const baseH = Math.max(226, maxColCount * nodeH + (maxColCount - 1) * vGap + 68);
+      const canvasH = baseH + (hasBypass ? 44 : 0);
 
       cols.forEach(function (colSteps, r) {
         const colH = colSteps.length * nodeH + (colSteps.length - 1) * vGap;
-        const startY = Math.floor((canvasH - colH) / 2);
+        const startY = Math.floor((baseH - colH) / 2);
         const x = startX + r * (nodeW + corridor);
         colSteps.forEach(function (s, i) {
           positions[s.id] = { x: x, y: startY + i * (nodeH + vGap), w: nodeW, h: nodeH, band: 0, rank: r };
         });
       });
-      return { positions: positions, height: canvasH, serpentine: false };
+      return { positions: positions, height: canvasH, serpentine: false, corridorY: 0 };
     }
 
     const nodeW = 186;
@@ -1383,6 +1508,17 @@
       }
     });
 
+    let maxB1 = 1;
+    band1Cols.forEach(function (c) { if (c.length > maxB1) maxB1 = c.length; });
+    let maxB2 = 1;
+    band2Cols.forEach(function (c) { if (c.length > maxB2) maxB2 = c.length; });
+
+    const band1H = maxB1 * nodeH + (maxB1 - 1) * 18;
+    const corridorY = 28 + band1H + 38;
+    const band2Top = corridorY + 38;
+    const band2Bottom = band2Top + maxB2 * nodeH + (maxB2 - 1) * 18;
+    const totalH = band2Bottom + (hasBypass ? 68 : 28);
+
     band1Cols.forEach(function (colSteps, c) {
       colSteps.forEach(function (s, i) {
         positions[s.id] = { x: xGrid[c], y: 28 + i * (nodeH + 18), w: nodeW, h: nodeH, band: 0, rank: c };
@@ -1390,10 +1526,10 @@
     });
     band2Cols.forEach(function (colSteps, c) {
       colSteps.forEach(function (s, i) {
-        positions[s.id] = { x: xGrid[c], y: 214 + i * (nodeH + 18), w: nodeW, h: nodeH, band: 1, rank: 5 + c };
+        positions[s.id] = { x: xGrid[c], y: band2Top + i * (nodeH + 18), w: nodeW, h: nodeH, band: 1, rank: 5 + c };
       });
     });
-    return { positions: positions, height: 396, serpentine: true };
+    return { positions: positions, height: totalH, serpentine: true, corridorY: corridorY };
   }
 
   function initScenariosDag() {
@@ -1446,8 +1582,12 @@
 
       const cmdRow = el('div', 'ob-cmd-row');
       cmdRow.append(makeCmdChip(dag.cmd));
+      const liveRun = (liveRunDetail && liveRunDetail.run) ? liveRunDetail.run : liveRunDetail;
+      const liveRunId = liveRun && (liveRun.run_id || liveRun.id);
       const openStudio = el('a', 'ob-btn small primary', 'Открыть во вкладке «Сценарии» (/#scenarios) ↗');
-      openStudio.href = '/#scenarios';
+      openStudio.href = (liveRunId && liveRun.scenario_id === activeId)
+        ? ('/#scenarios?run=' + encodeURIComponent(liveRunId))
+        : '/#scenarios';
       cmdRow.append(openStudio);
 
       detailBox.append(head, desc, metaRow, cmdRow);
@@ -1459,15 +1599,16 @@
       });
     }
 
-    function drawDag() {
+    function drawDag(restoreStepFocusId) {
       const dag = BUILTIN_DAGS[activeId] || BUILTIN_DAGS['feature-development'];
-      const layout = computeDagLayout(dag.steps);
+      const hasBypass = Boolean(dag.bypass);
+      const layout = computeDagLayout(dag.steps, hasBypass);
       svg.replaceChildren();
       svg.setAttribute('viewBox', '0 0 1140 ' + layout.height);
 
       const defs = svgEl('defs');
       [
-        ['dag-arr', 'var(--line-strong)'],
+        ['dag-arr', 'var(--wire-muted)'],
         ['dag-arr-green', 'var(--green)'],
         ['dag-arr-amber', 'var(--amber)'],
         ['dag-arr-accent', 'var(--accent)']
@@ -1511,7 +1652,13 @@
             const y1 = src.y + src.h;
             const x2 = target.x + Math.floor(target.w / 2);
             const y2 = target.y;
-            d = 'M ' + x1 + ' ' + y1 + ' C ' + x1 + ' 168, ' + (x1 - 120) + ' 170, 560 170 C ' + (x2 + 80) + ' 170, ' + x2 + ' 176, ' + x2 + ' ' + y2;
+            const cy = layout.corridorY || 168;
+            const midX = Math.floor((x1 + x2) / 2);
+            const dir = x1 >= x2 ? 1 : -1;
+            d = 'M ' + x1 + ' ' + y1 +
+              ' L ' + x1 + ' ' + Math.max(y1, cy - 18) +
+              ' C ' + x1 + ' ' + cy + ', ' + (midX + dir * 60) + ' ' + cy + ', ' + midX + ' ' + cy +
+              ' C ' + (midX - dir * 60) + ' ' + cy + ', ' + x2 + ' ' + cy + ', ' + x2 + ' ' + y2;
             cls = 'svg-wire accent';
             marker = 'url(#dag-arr-accent)';
           } else {
@@ -1519,8 +1666,13 @@
             const y1 = src.y + Math.floor(src.h / 2);
             const x2 = target.x;
             const y2 = target.y + Math.floor(target.h / 2);
-            const dx = Math.max(26, Math.floor((x2 - x1) * 0.5));
-            d = 'M ' + x1 + ' ' + y1 + ' C ' + (x1 + dx) + ' ' + y1 + ', ' + (x2 - dx) + ' ' + y2 + ', ' + x2 + ' ' + y2;
+            if (target.rank > src.rank + 1) {
+              const bowY = y1 <= Math.floor(layout.height / 2) ? 12 : (layout.height - 12);
+              d = 'M ' + x1 + ' ' + y1 + ' C ' + (x1 + 56) + ' ' + bowY + ', ' + (x2 - 56) + ' ' + bowY + ', ' + x2 + ' ' + y2;
+            } else {
+              const dx = Math.max(26, Math.floor((x2 - x1) * 0.5));
+              d = 'M ' + x1 + ' ' + y1 + ' C ' + (x1 + dx) + ' ' + y1 + ', ' + (x2 - dx) + ' ' + y2 + ', ' + x2 + ' ' + y2;
+            }
             if (s.cond) {
               cls = 'svg-wire amber-dashed';
               marker = 'url(#dag-arr-amber)';
@@ -1535,7 +1687,7 @@
         });
       });
 
-      /* Fast-path bypass arc */
+      /* Fast-path bypass arc (label placed cleanly below curve apex) */
       if (dag.bypass && layout.positions[dag.bypass.from] && layout.positions[dag.bypass.to]) {
         const bFrom = layout.positions[dag.bypass.from];
         const bTo = layout.positions[dag.bypass.to];
@@ -1543,8 +1695,10 @@
         const y1 = bFrom.y + bFrom.h;
         const x2 = bTo.x + Math.floor(bTo.w / 2);
         const y2 = bTo.y + bTo.h;
-        const arcY = layout.height - 24;
-        const arcD = 'M ' + x1 + ' ' + y1 + ' C ' + x1 + ' ' + arcY + ', ' + x2 + ' ' + arcY + ', ' + x2 + ' ' + y2;
+        const baseBottom = Math.max(y1, y2);
+        const ctrlY = baseBottom + 40;
+        const apexY = Math.round(0.25 * baseBottom + 0.75 * ctrlY);
+        const arcD = 'M ' + x1 + ' ' + y1 + ' C ' + x1 + ' ' + ctrlY + ', ' + x2 + ' ' + ctrlY + ', ' + x2 + ' ' + y2;
         svg.append(svgEl('path', {
           d: arcD,
           class: 'svg-wire green' + (focusedStepId ? ' is-dim-wire' : ''),
@@ -1552,16 +1706,18 @@
         }));
         svg.append(svgEl('text', {
           x: Math.floor((x1 + x2) / 2),
-          y: arcY - 8,
+          y: apexY + 19,
           'text-anchor': 'middle',
           class: 'svg-pill-text green'
         }, '✓ ' + dag.bypass.label));
       }
 
       const liveStepStates = {};
-      if (activeId === 'onboarding' && liveRunDetail && Array.isArray(liveRunDetail.steps)) {
-        liveRunDetail.steps.forEach(function (rs) {
-          liveStepStates[rs.id] = rs.status;
+      const liveRun = (liveRunDetail && liveRunDetail.run) ? liveRunDetail.run : liveRunDetail;
+      if (liveRun && liveRun.scenario_id === activeId && Array.isArray(liveRun.steps)) {
+        liveRun.steps.forEach(function (rs) {
+          const k = rs.id || rs.key;
+          if (k) liveStepStates[k] = rs.status;
         });
       }
 
@@ -1575,6 +1731,7 @@
 
         const g = svgEl('g', {
           class: 'svg-node' + (isSelected ? ' is-selected' : '') + (isMuted ? ' is-muted-node' : ''),
+          'data-step-id': s.id,
           tabindex: '0',
           role: 'button',
           'aria-pressed': isSelected ? 'true' : 'false'
@@ -1596,7 +1753,13 @@
 
         const liveSt = liveStepStates[s.id];
         if (liveSt) {
-          const stLabel = liveSt === 'done' ? '✓' : (liveSt === 'waiting' ? 'ждёт' : (liveSt === 'running' ? '▶' : liveSt));
+          const stLabel = liveSt === 'done'
+            ? '✓'
+            : ((liveSt === 'waiting_human' || liveSt === 'waiting')
+                ? 'ждёт'
+                : ((liveSt === 'claimed' || liveSt === 'running')
+                    ? '▶'
+                    : (liveSt === 'skipped' ? 'пропуск' : liveSt)));
           g.append(svgEl('text', {
             x: pos.x + pos.w - 10, y: pos.y + 17, 'text-anchor': 'end',
             class: 'svg-pill-text ' + (liveSt === 'done' ? 'green' : 'amber')
@@ -1637,25 +1800,30 @@
         }, badgeText));
 
         if (s.needs && s.needs.length) {
-          g.append(svgEl('circle', { cx: pos.x, cy: pos.y + Math.floor(pos.h / 2), r: 3.5, fill: 'var(--line-strong)' }));
+          g.append(svgEl('circle', { cx: pos.x, cy: pos.y + Math.floor(pos.h / 2), r: 3.5, fill: 'var(--wire-muted)' }));
         }
-        g.append(svgEl('circle', { cx: pos.x + pos.w, cy: pos.y + Math.floor(pos.h / 2), r: 3.5, fill: 'var(--line-strong)' }));
+        g.append(svgEl('circle', { cx: pos.x + pos.w, cy: pos.y + Math.floor(pos.h / 2), r: 3.5, fill: 'var(--wire-muted)' }));
 
-        function activateStep() {
+        function activateStep(fromKey) {
           focusedStepId = (focusedStepId === s.id) ? null : s.id;
-          drawDag();
+          drawDag(fromKey ? s.id : null);
           renderStepDetail(dag, s, idx + 1);
         }
 
-        g.addEventListener('click', activateStep);
+        g.addEventListener('click', function () { activateStep(false); });
         g.addEventListener('keydown', function (ev) {
           if (ev.key === 'Enter' || ev.key === ' ') {
             ev.preventDefault();
-            activateStep();
+            activateStep(true);
           }
         });
         svg.append(g);
       });
+
+      if (restoreStepFocusId) {
+        const nextNode = svg.querySelector('[data-step-id="' + restoreStepFocusId + '"]');
+        if (nextNode && typeof nextNode.focus === 'function') nextNode.focus();
+      }
 
       if (headerBar) {
         headerBar.replaceChildren();
@@ -1676,19 +1844,48 @@
       renderStepDetail(dag, dag.steps[activeStepIdx] || dag.steps[0], activeStepIdx + 1);
     }
 
-    function renderShelfControls() {
+    function renderCatalogMatrix() {
+      if (!matrixBox) return;
+      matrixBox.replaceChildren();
+      Object.keys(matrixButtons).forEach(function (k) { delete matrixButtons[k]; });
+      SHELVES.forEach(function (sh) {
+        const box = el('div', 'ob-cat-box' + (sh.system ? ' is-system' : ''));
+        box.append(el('h4', '', sh.title));
+        Object.keys(BUILTIN_DAGS).forEach(function (id) {
+          const item = BUILTIN_DAGS[id];
+          if (item.shelf !== sh.id) return;
+          const row = el('button', 'ob-cat-item' + (id === activeId ? ' is-active' : ''));
+          row.type = 'button';
+          const left = el('div');
+          left.append(el('code', '', id), el('div', '', item.title));
+          row.append(left, el('span', '', item.steps.length + ' шаг.'));
+          row.addEventListener('click', function () {
+            selectScenarioById(id);
+            svg.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          });
+          matrixButtons[id] = row;
+          box.append(row);
+        });
+        matrixBox.append(box);
+      });
+    }
+
+    function renderShelfControls(restoreKey) {
       shelfBox.replaceChildren();
       SHELVES.forEach(function (sh) {
         const count = Object.keys(BUILTIN_DAGS).filter(function (k) { return BUILTIN_DAGS[k].shelf === sh.id; }).length;
-        const btn = el('button', 'ob-tab-pill' + (sh.system ? ' is-system' : '') + (activeShelf === sh.id ? ' is-active' : ''), sh.title + ' (' + count + ')');
+        const isActive = activeShelf === sh.id;
+        const btn = el('button', 'ob-tab-pill' + (sh.system ? ' is-system' : '') + (isActive ? ' is-active' : ''), sh.title + ' (' + count + ')');
         btn.type = 'button';
         btn.setAttribute('role', 'tab');
+        btn.setAttribute('data-shelf-tab', sh.id);
+        btn.setAttribute('aria-selected', isActive ? 'true' : 'false');
         btn.addEventListener('click', function () {
           activeShelf = sh.id;
           const firstInShelf = Object.keys(BUILTIN_DAGS).find(function (k) { return BUILTIN_DAGS[k].shelf === sh.id; });
           if (firstInShelf) activeId = firstInShelf;
           focusedStepId = null;
-          renderShelfControls();
+          renderShelfControls('shelf:' + sh.id);
           drawDag();
         });
         shelfBox.append(btn);
@@ -1698,17 +1895,30 @@
       Object.keys(BUILTIN_DAGS).forEach(function (id) {
         const item = BUILTIN_DAGS[id];
         if (item.shelf !== activeShelf) return;
-        const pill = el('button', 'ob-tab-pill' + (activeId === id ? ' is-active' : ''), item.title + ' (' + item.steps.length + ')');
+        const isActive = activeId === id;
+        const pill = el('button', 'ob-tab-pill' + (isActive ? ' is-active' : ''), item.title + ' (' + item.steps.length + ')');
         pill.type = 'button';
         pill.setAttribute('role', 'tab');
+        pill.setAttribute('data-scn-tab', id);
+        pill.setAttribute('aria-selected', isActive ? 'true' : 'false');
         pill.addEventListener('click', function () {
           activeId = id;
           focusedStepId = null;
-          renderShelfControls();
+          renderShelfControls('scn:' + id);
           drawDag();
         });
         scnBox.append(pill);
       });
+
+      if (restoreKey) {
+        if (restoreKey.indexOf('shelf:') === 0) {
+          const sb = shelfBox.querySelector('[data-shelf-tab="' + restoreKey.slice(6) + '"]');
+          if (sb) sb.focus();
+        } else if (restoreKey.indexOf('scn:') === 0) {
+          const pb = scnBox.querySelector('[data-scn-tab="' + restoreKey.slice(4) + '"]');
+          if (pb) pb.focus();
+        }
+      }
     }
 
     function selectScenarioById(id, optStepId) {
@@ -1739,30 +1949,7 @@
       });
     }
 
-    if (matrixBox) {
-      matrixBox.replaceChildren();
-      SHELVES.forEach(function (sh) {
-        const box = el('div', 'ob-cat-box' + (sh.system ? ' is-system' : ''));
-        box.append(el('h4', '', sh.title));
-        Object.keys(BUILTIN_DAGS).forEach(function (id) {
-          const item = BUILTIN_DAGS[id];
-          if (item.shelf !== sh.id) return;
-          const row = el('button', 'ob-cat-item');
-          row.type = 'button';
-          const left = el('div');
-          left.append(el('code', '', id), el('div', '', item.title));
-          row.append(left, el('span', '', item.steps.length + ' шаг.'));
-          row.addEventListener('click', function () {
-            selectScenarioById(id);
-            svg.scrollIntoView({ behavior: 'smooth', block: 'center' });
-          });
-          matrixButtons[id] = row;
-          box.append(row);
-        });
-        matrixBox.append(box);
-      });
-    }
-
+    renderCatalogMatrix();
     renderShelfControls();
     drawDag();
 
@@ -1770,7 +1957,8 @@
       selectScenario: selectScenarioById,
       setLiveRunDetail: function (detail) {
         liveRunDetail = detail;
-        if (activeId === 'onboarding') drawDag();
+        const liveRun = (detail && detail.run) ? detail.run : detail;
+        if (liveRun && liveRun.scenario_id === activeId) drawDag();
       },
       hydrateCustomScenarios: function (apiScenarios) {
         if (!Array.isArray(apiScenarios)) return;
@@ -1780,19 +1968,25 @@
           const def = s.definition || {};
           const rawSteps = Array.isArray(def.steps) ? def.steps : [];
           if (!rawSteps.length) return;
-          if (!SHELVES.some(function (sh) { return sh.id === 'custom'; })) {
+          const tags = Array.isArray(def.tags) ? def.tags : (Array.isArray(s.tags) ? s.tags : []);
+          const isBlockDef = tags.indexOf('block') !== -1;
+          const targetShelf = isBlockDef ? 'blocks' : 'custom';
+          if (targetShelf === 'custom' && !SHELVES.some(function (sh) { return sh.id === 'custom'; })) {
             SHELVES.push({ id: 'custom', title: 'Ваши сценарии', system: false });
           }
           BUILTIN_DAGS[s.id] = {
-            shelf: 'custom',
+            shelf: targetShelf,
             title: def.title || s.id,
             when: def.when_to_use || def.description || 'Пользовательский сценарий вашего workspace.',
-            cmd: 'richi scenario run ' + s.id,
+            cmd: (isBlockDef ? 'richi scenario show ' : 'richi scenario run ') + obShellQuote(s.id),
+            isBlock: isBlockDef,
             steps: rawSteps.map(function (st) {
-              const isSub = Boolean(st.execution && st.execution.subagent);
-              const role = st.type === 'gate' || st.type === 'checklist'
-                ? 'human'
-                : (st.type && st.type.indexOf('memory.') === 0 ? 'richi' : (isSub ? 'subagent' : 'agent'));
+              const isSub = Boolean((st.hints && st.hints.subagent) || (st.execution && st.execution.subagent));
+              let role = 'agent';
+              if (st.type === 'gate' || st.type === 'checklist') role = 'human';
+              else if (isBlockDef || st.type === 'scenario') role = 'block';
+              else if (st.type === 'compare' || (st.type && st.type.indexOf('memory.') === 0)) role = 'richi';
+              else if (isSub) role = 'subagent';
               return {
                 id: st.id,
                 title: st.title || st.id,
@@ -1807,7 +2001,10 @@
           };
           addedCustom = true;
         });
-        if (addedCustom) renderShelfControls();
+        if (addedCustom) {
+          renderCatalogMatrix();
+          renderShelfControls();
+        }
       }
     };
   }
@@ -1860,7 +2057,12 @@
     const hud = document.getElementById('live-run-hud');
     if (!hud) return;
 
-    if (!run) {
+    const runObj = (detail && detail.run) ? detail.run : detail;
+    const runId = (run && (run.id || run.run_id)) || (runObj && (runObj.run_id || runObj.id)) || '';
+    const runStatus = (runObj && runObj.status) || (run && run.status) || '';
+    const runScenarioId = (runObj && runObj.scenario_id) || (run && run.scenario_id) || 'onboarding';
+
+    if (!run || !runId) {
       hud.hidden = true;
       hud.className = 'ob-live-hud';
       document.body.classList.remove('has-live-hud');
@@ -1869,8 +2071,8 @@
       return;
     }
 
-    const dismissKey = 'richi.ob.dismissed.' + run.id;
-    const resumeKey = 'richi.ob.resumed.' + run.id;
+    const dismissKey = 'richi.ob.dismissed.' + runId;
+    const resumeKey = 'richi.ob.resumed.' + runId;
     try {
       if (sessionStorage.getItem(dismissKey) === '1') {
         hud.hidden = true;
@@ -1882,8 +2084,9 @@
 
     if (dagController) dagController.setLiveRunDetail(detail);
 
-    const tsRaw = (detail && (detail.updated_at || detail.started_at)) || run.updated_at || run.started_at || '';
-    const ageMs = tsRaw ? (Date.now() - Date.parse(tsRaw)) : 0;
+    const tsRaw = (runObj && (runObj.updated_at || runObj.started_at)) || run.updated_at || run.started_at || '';
+    const parsedTs = tsRaw ? Date.parse(tsRaw) : NaN;
+    const ageMs = Number.isFinite(parsedTs) ? (Date.now() - parsedTs) : 0;
     let wasResumed = false;
     try { wasResumed = sessionStorage.getItem(resumeKey) === '1'; } catch (_e2) {}
 
@@ -1897,12 +2100,12 @@
       clearSectionFocus();
     }
 
-    if (!requestedExplicitly && !wasResumed && ageMs > 2 * 3600 * 1000 && (run.status === 'running' || run.status === 'waiting')) {
+    if (!requestedExplicitly && !wasResumed && ageMs > 2 * 3600 * 1000 && (runStatus === 'running' || runStatus === 'waiting')) {
       hud.hidden = false;
       hud.className = 'ob-live-hud';
       document.body.classList.add('has-live-hud');
       const staleRow = el('div', 'ob-hud-row');
-      staleRow.append(el('span', '', 'Найден незавершённый тур onboarding (' + run.id + ').'));
+      staleRow.append(el('span', '', 'Найден незавершённый тур ' + runScenarioId + ' (' + runId + ').'));
       const acts = el('div', 'ob-cmd-row');
       const resumeBtn = el('button', 'ob-btn small primary', 'Показать прогресс');
       resumeBtn.type = 'button';
@@ -1920,48 +2123,57 @@
       return;
     }
 
-    const isWaiting = run.status === 'waiting';
-    const isDone = run.status === 'done' || run.status === 'completed';
-    hud.hidden = false;
-    hud.className = 'ob-live-hud' + (isWaiting ? ' is-waiting' : (isDone ? ' is-done' : ''));
-    document.body.classList.add('has-live-hud');
-
-    const steps = (detail && Array.isArray(detail.steps)) ? detail.steps : [];
+    const steps = (runObj && Array.isArray(runObj.steps)) ? runObj.steps : [];
     const stepById = {};
     let activeStep = null;
     steps.forEach(function (s) {
-      stepById[s.id] = s;
-      if (!activeStep && (s.status === 'waiting' || s.status === 'running' || s.status === 'ready')) {
+      const sid = s.id || s.key;
+      if (sid) stepById[sid] = s;
+      if (!activeStep && (s.status === 'waiting_human' || s.status === 'waiting' || s.status === 'claimed' || s.status === 'running' || s.status === 'ready')) {
         activeStep = s;
       }
     });
 
+    const isWaiting = runStatus === 'waiting' || Boolean(activeStep && (activeStep.status === 'waiting_human' || activeStep.status === 'waiting'));
+    const isDone = runStatus === 'done' || runStatus === 'completed';
+    hud.hidden = false;
+    hud.className = 'ob-live-hud' + (isWaiting ? ' is-waiting' : (isDone ? ' is-done' : ''));
+    document.body.classList.add('has-live-hud');
+
     const row1 = el('div', 'ob-hud-row');
     const badgeText = isDone
-      ? '✓ Тур onboarding завершён'
-      : (isWaiting ? 'Ждёт вашего выбора в чате' : 'Тур onboarding выполняется');
+      ? ('✓ Тур ' + runScenarioId + ' завершён')
+      : (isWaiting ? 'Ждёт вашего выбора в чате' : ('Тур ' + runScenarioId + ' выполняется'));
     row1.append(el('span', 'ob-hud-badge', badgeText));
 
-    const msRow = el('div', 'ob-hud-milestones');
-    MILESTONES.forEach(function (ms, mIdx) {
-      let state = mIdx === 0 ? 'done' : 'pending';
-      const statuses = ms.stepIds.map(function (id) { return stepById[id] ? stepById[id].status : 'pending'; });
-      if (isDone || statuses.every(function (st) { return st === 'done' || st === 'skipped'; })) {
-        state = 'done';
-      } else if (statuses.indexOf('waiting') !== -1) {
-        state = 'waiting';
-      } else if (statuses.indexOf('running') !== -1 || statuses.indexOf('ready') !== -1 || statuses.indexOf('done') !== -1) {
-        state = 'active';
-      }
-      const prefix = state === 'done' ? '✓ ' : (state === 'waiting' ? '● ' : '');
-      const btn = el('button', 'ob-hud-ms st-' + state, prefix + ms.title);
-      btn.type = 'button';
-      btn.addEventListener('click', function () {
-        focusSection(ms.section, activeStep ? activeStep.id : ms.stepIds[0]);
+    if (runScenarioId === 'onboarding') {
+      const msRow = el('div', 'ob-hud-milestones');
+      MILESTONES.forEach(function (ms) {
+        let state = 'pending';
+        const statuses = ms.stepIds.map(function (id) { return stepById[id] ? stepById[id].status : 'pending'; });
+        if (isDone || (steps.length > 0 && statuses.every(function (st) { return st === 'done' || st === 'skipped'; }))) {
+          state = 'done';
+        } else if (statuses.indexOf('waiting_human') !== -1 || statuses.indexOf('waiting') !== -1) {
+          state = 'waiting';
+        } else if (
+          statuses.indexOf('claimed') !== -1 ||
+          statuses.indexOf('running') !== -1 ||
+          statuses.indexOf('ready') !== -1 ||
+          statuses.indexOf('done') !== -1
+        ) {
+          state = 'active';
+        }
+        const prefix = state === 'done' ? '✓ ' : (state === 'waiting' ? '● ' : '');
+        const btn = el('button', 'ob-hud-ms st-' + state, prefix + ms.title);
+        btn.type = 'button';
+        btn.addEventListener('click', function () {
+          const activeKey = activeStep ? (activeStep.id || activeStep.key) : ms.stepIds[0];
+          focusSection(ms.section, activeKey);
+        });
+        msRow.append(btn);
       });
-      msRow.append(btn);
-    });
-    row1.append(msRow);
+      row1.append(msRow);
+    }
 
     const rightActs = el('div', 'ob-cmd-row');
     if (isDone) {
@@ -1970,7 +2182,7 @@
       rightActs.append(mapBtn);
     } else {
       const runLink = el('a', 'ob-btn small', 'Открыть в Сценариях ↗');
-      runLink.href = '/#scenarios';
+      runLink.href = '/#scenarios?run=' + encodeURIComponent(runId);
       rightActs.append(runLink);
     }
     const hideBtn = el('button', 'ob-btn small', '× Скрыть');
@@ -1980,12 +2192,17 @@
     row1.append(rightActs);
     inner.append(row1);
 
-    if (isWaiting && activeStep && activeStep.params && Array.isArray(activeStep.params.options)) {
+    const gateOptions = activeStep && activeStep.gate && Array.isArray(activeStep.gate.options)
+      ? activeStep.gate.options
+      : (activeStep && activeStep.params && Array.isArray(activeStep.params.options) ? activeStep.params.options : null);
+
+    if (isWaiting && activeStep && gateOptions && gateOptions.length) {
+      const activeStepKey = activeStep.id || activeStep.key;
       const gateRow = el('div', 'ob-hud-gate');
       gateRow.append(el('span', 'ob-hud-gate-label', 'Нажмите вариант, чтобы скопировать ответ для чата с вашим агентом:'));
-      activeStep.params.options.forEach(function (opt) {
+      gateOptions.forEach(function (opt) {
         const cleanLabel = OPTION_LABELS_RU[opt] || String(opt).replace(/_/g, ' ');
-        const chatReply = 'Ответь на шаг ' + activeStep.id + ' вариантом ' + opt;
+        const chatReply = 'Ответь на шаг ' + activeStepKey + ' прогона ' + runId + ': ' + opt;
         const optBtn = el('button', 'ob-btn small', cleanLabel);
         optBtn.type = 'button';
         optBtn.addEventListener('click', function () {
@@ -1993,8 +2210,15 @@
         });
         gateRow.append(optBtn);
       });
-      const cliPrefix = ['richi'].concat(wsArgs || []).concat(['scenario', 'answer', run.id, activeStep.id, '--answer', activeStep.params.options[0]]).join(' ');
-      gateRow.append(makeCmdChip(cliPrefix, 'CLI: richi scenario answer …'));
+      const firstOpt = String(gateOptions[0]);
+      const cliParts = ['richi'];
+      (wsArgs || []).forEach(function (a) {
+        if (typeof a === 'string' && a) cliParts.push(obShellQuote(a));
+      });
+      cliParts.push('scenario', 'answer', obShellQuote(runId), obShellQuote(activeStepKey));
+      if (firstOpt.indexOf('-') === 0) cliParts.push('--');
+      cliParts.push(obShellQuote(firstOpt));
+      gateRow.append(makeCmdChip(cliParts.join(' '), 'CLI: richi scenario answer …'));
       inner.append(gateRow);
     }
 
@@ -2005,6 +2229,7 @@
     const params = new URLSearchParams(window.location.search || '');
     const requestedRunId = params.get('run') || '';
     let pollTimer = null;
+    let pollSeq = 0;
     let wsArgsCache = [];
 
     function clearPoll() {
@@ -2017,51 +2242,81 @@
     async function pollRunOnly() {
       clearPoll();
       if (document.hidden) return;
+      const seq = ++pollSeq;
+      let nextDelay = 15000;
       try {
-        const scnResp = await fetch('/api/scenarios');
-        if (!scnResp.ok) return;
-        const scn = await scnResp.json();
-        const runs = Array.isArray(scn.runs) ? scn.runs : [];
         let targetRun = null;
+        let detail = null;
+
         if (requestedRunId) {
-          targetRun = runs.find(function (r) { return r.id === requestedRunId; }) || null;
+          const detResp = await fetch('/api/scenarios/run?id=' + encodeURIComponent(requestedRunId), { cache: 'no-store' });
+          if (seq !== pollSeq) return;
+          if (detResp.ok) {
+            detail = await detResp.json();
+            if (seq !== pollSeq) return;
+            if (detail && detail.run) {
+              targetRun = {
+                id: detail.run.run_id || detail.run.id || requestedRunId,
+                scenario_id: detail.run.scenario_id || 'onboarding',
+                status: detail.run.status || 'running',
+                updated_at: detail.run.updated_at || '',
+                started_at: detail.run.started_at || ''
+              };
+            }
+          }
         }
+
         if (!targetRun) {
+          const scnResp = await fetch('/api/scenarios', { cache: 'no-store' });
+          if (seq !== pollSeq) return;
+          if (!scnResp.ok) return;
+          const scn = await scnResp.json();
+          if (seq !== pollSeq) return;
+          const runs = Array.isArray(scn.runs) ? scn.runs : [];
           targetRun = runs.find(function (r) {
             return r.scenario_id === 'onboarding' && (r.status === 'running' || r.status === 'waiting');
           }) || null;
+          if (targetRun) {
+            const detResp2 = await fetch('/api/scenarios/run?id=' + encodeURIComponent(targetRun.id), { cache: 'no-store' });
+            if (seq !== pollSeq) return;
+            if (detResp2.ok) detail = await detResp2.json();
+            if (seq !== pollSeq) return;
+          }
         }
 
-        let detail = null;
-        if (targetRun) {
-          const detResp = await fetch('/api/scenarios/run?id=' + encodeURIComponent(targetRun.id));
-          if (detResp.ok) detail = await detResp.json();
-        }
         renderLiveHud(targetRun, detail, Boolean(requestedRunId), wsArgsCache);
-
-        const nextDelay = (targetRun && (targetRun.status === 'running' || targetRun.status === 'waiting')) ? 3000 : 15000;
-        if (!document.hidden) {
+        const effStatus = (detail && detail.run && detail.run.status) || (targetRun && targetRun.status) || '';
+        nextDelay = (effStatus === 'running' || effStatus === 'waiting') ? 3000 : 15000;
+      } catch (_err) {
+        nextDelay = 15000;
+      } finally {
+        if (seq === pollSeq && !document.hidden) {
           pollTimer = setTimeout(pollRunOnly, nextDelay);
         }
-      } catch (_err) {
-        renderLiveHud(null, null, false, []);
       }
     }
 
     async function initialHydrate() {
       try {
         const results = await Promise.all([
-          fetch('/api/scenarios').then(function (r) { return r.ok ? r.json() : null; }).catch(function () { return null; }),
-          fetch('/api/tracker/agents').then(function (r) { return r.ok ? r.json() : null; }).catch(function () { return null; }),
-          fetch('/api/rules').then(function (r) { return r.ok ? r.json() : null; }).catch(function () { return null; })
+          fetch('/api/health', { cache: 'no-store' }).then(function (r) { return r.ok ? r.json() : null; }).catch(function () { return null; }),
+          fetch('/api/scenarios', { cache: 'no-store' }).then(function (r) { return r.ok ? r.json() : null; }).catch(function () { return null; }),
+          fetch('/api/tracker/agents', { cache: 'no-store' }).then(function (r) { return r.ok ? r.json() : null; }).catch(function () { return null; }),
+          fetch('/api/rules', { cache: 'no-store' }).then(function (r) { return r.ok ? r.json() : null; }).catch(function () { return null; })
         ]);
-        const scn = results[0];
-        const ag = results[1];
-        const rl = results[2];
+        const health = results[0];
+        const scn = results[1];
+        const ag = results[2];
+        const rl = results[3];
+
+        if (health && Array.isArray(health.store_arguments)) {
+          wsArgsCache = health.store_arguments;
+        } else if (scn && scn.workspace && scn.workspace !== 'default') {
+          wsArgsCache = ['--workspace', scn.workspace];
+        }
 
         if (scn) {
-          const ws = scn.workspace || 'default';
-          wsArgsCache = ws !== 'default' ? ['--workspace', ws] : [];
+          const ws = scn.workspace || (health && health.workspace) || 'локальная база (--db)';
           const wsEl = document.getElementById('stat-workspace');
           if (wsEl) wsEl.textContent = ws;
 

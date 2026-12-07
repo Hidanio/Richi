@@ -10,6 +10,7 @@
   --muted: #4b5563;
   --line: #d5dfee;
   --line-strong: #b4c3dc;
+  --wire-muted: #64748b;
   --accent: #2948c7;
   --accent-soft: #eaf0ff;
   --accent-ink: #ffffff;
@@ -50,6 +51,7 @@
     --muted: #9ca8c2;
     --line: #24314a;
     --line-strong: #3a4d70;
+    --wire-muted: #6e84ab;
     --accent: #93abff;
     --accent-soft: #1b2747;
     --accent-ink: #0b1020;
@@ -88,6 +90,10 @@ body {
 
 a { color: var(--accent); text-decoration: none; }
 a:hover { text-decoration: underline; }
+:is(a, .ob-btn, .ob-cmd-chip, .ob-tab-pill, .ob-pb-tab, .ob-cat-item, .ob-hud-ms, .ob-input, summary):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
 code, pre {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 }
@@ -257,6 +263,9 @@ code, pre {
   font-size: 12px;
   cursor: pointer;
   text-align: left;
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 .ob-cmd-chip:hover { border-color: var(--accent); background: var(--accent-soft); }
 
@@ -523,12 +532,17 @@ body.has-live-hud .ob-section { scroll-margin-top: 136px; }
 .ob-qs-item {
   display: inline-flex;
   align-items: center;
+  flex-wrap: wrap;
+  max-width: 100%;
   gap: 8px;
   padding: 5px 8px 5px 10px;
   border-radius: 10px;
   background: var(--panel-soft);
   border: 1px solid var(--line);
   font-size: 12.5px;
+}
+.ob-qs-item code {
+  overflow-wrap: anywhere;
 }
 .ob-qs-tag {
   font-size: 11px;
@@ -808,7 +822,7 @@ body.has-live-hud .ob-section { scroll-margin-top: 136px; }
 .svg-pill-text.purple { fill: var(--purple); }
 .svg-pill-text.amber { fill: var(--amber); }
 
-.svg-wire { fill: none; stroke: var(--line-strong); stroke-width: 1.7; }
+.svg-wire { fill: none; stroke: var(--wire-muted); stroke-width: 1.7; }
 .svg-wire.accent { stroke: var(--accent); }
 .svg-wire.green { stroke: var(--green); }
 .svg-wire.purple { stroke: var(--purple); }
@@ -1264,6 +1278,12 @@ body.has-live-hud .ob-section { scroll-margin-top: 136px; }
   .ob-mobile-hint { display: block; }
   .ob-earned-metrics, .ob-footer-grid { grid-template-columns: 1fr; }
 }
+@media (max-width: 680px) {
+  .ob-surface-links > a.ob-btn:not(.primary) { display: none; }
+}
 @media (max-width: 500px) {
   .ob-proof-grid, .ob-telemetry-strip { grid-template-columns: 1fr; }
+}
+@media (max-width: 440px) {
+  .ob-surface-links > a.ob-btn { display: none; }
 }

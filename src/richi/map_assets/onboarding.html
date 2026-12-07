@@ -36,22 +36,23 @@
           <summary class="ob-btn small">Все разделы ▾</summary>
           <div class="ob-surfaces-popover" role="menu" aria-label="Все разделы Richi">
             <div class="ob-menu-col">
-              <div class="ob-menu-head">Знания и поиск</div>
+              <div class="ob-menu-head">Знания и хранилище</div>
               <a role="menuitem" href="/#map"><strong>Граф знаний</strong><span>Карточки решений, связи и источники</span></a>
               <a role="menuitem" href="/#encyclopedia"><strong>Энциклопедия</strong><span>Понятия предметной области по проектам</span></a>
+              <a role="menuitem" href="/#storage"><strong>Хранилище артефактов</strong><span>Дерево задач и версий, просмотр файлов и diff</span></a>
               <a role="menuitem" href="/#tools"><strong>Инструменты и CLI</strong><span>Каталог всех команд Richi</span></a>
             </div>
             <div class="ob-menu-col">
               <div class="ob-menu-head">Работа и сценарии</div>
-              <a role="menuitem" href="/tracker"><strong>Трекер сессий</strong><span>Активные чаты и привязка workspace</span></a>
-              <a role="menuitem" href="/board"><strong>Доска задач</strong><span>Бэклог, статусы задач и карточки решений</span></a>
+              <a role="menuitem" href="/tracker"><strong>Бэклог задач</strong><span>Захват идей, задачи и привязка к проектам</span></a>
+              <a role="menuitem" href="/board"><strong>Доска задач</strong><span>Статусы задач, эпики и карточки решений</span></a>
               <a role="menuitem" href="/#scenarios"><strong>Сценарии и ревью</strong><span>Визуальные DAG, кубики и Центр ревью</span></a>
             </div>
             <div class="ob-menu-col">
               <div class="ob-menu-head">Управление и чистота</div>
               <a role="menuitem" href="/#rules"><strong>Правила и скиллы</strong><span>Ваши инструкции и проверки веток</span></a>
               <a role="menuitem" href="/#agents"><strong>Агенты</strong><span>Claude Code, Codex, Cursor, Antigravity</span></a>
-              <a role="menuitem" href="/#settings"><strong>Настройки</strong><span>Punisher, Санитайзер, хранилище и бэкапы</span></a>
+              <a role="menuitem" href="/#settings"><strong>Настройки</strong><span>Punisher, Санитайзер и индексы поиска</span></a>
             </div>
           </div>
         </details>
@@ -174,7 +175,7 @@
           <svg id="arch-svg" class="ob-svg-canvas" viewBox="0 0 1100 590" role="img" aria-label="Архитектура Richi: четыре ИИ-агента, ядро знаний и правил, проверка и самоочистка, локальное хранилище и плашка синхронизации">
             <defs>
               <marker id="arr-muted" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-                <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="var(--line-strong)"/>
+                <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="var(--wire-muted)"/>
               </marker>
               <marker id="arr-accent" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
                 <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="var(--accent)"/>
@@ -196,7 +197,7 @@
             <path d="M 276 308 L 336 308" class="svg-wire" marker-end="url(#arr-muted)"/>
 
             <path d="M 770 112 L 830 112" class="svg-wire green" marker-end="url(#arr-green)"/>
-            <path d="M 770 282 L 830 282" class="svg-wire" marker-end="url(#arr-muted)"/>
+            <path d="M 770 308 L 830 308" class="svg-wire" marker-end="url(#arr-muted)"/>
 
             <!-- Straight Vertical Connectors into Storage Layer (Zero diagonal crossings) -->
             <path d="M 200 342 L 200 366" class="svg-wire" marker-end="url(#arr-muted)"/>
@@ -310,7 +311,7 @@
 
             <g class="svg-node" data-arch="artifacts" tabindex="0" role="button" aria-pressed="false">
               <rect x="383" y="398" width="334" height="76" rx="12" class="svg-node-bg"/>
-              <text x="401" y="422" class="svg-title">Хранилище артефактов (Artifact Store)</text>
+              <text x="401" y="422" class="svg-title">Хранилище артефактов (#storage)</text>
               <text x="401" y="442" class="svg-sub">Отчёты, замеры и файлы шагов сценариев</text>
               <text x="401" y="459" class="svg-micro">Дедупликация SHA-256 и сжатие bzip2 (−92%)</text>
             </g>
@@ -325,7 +326,7 @@
             <!-- TIER C: BOTTOM SYNCHRONIZATION PLAQUE -->
             <g class="svg-node" data-arch="sync" tabindex="0" role="button" aria-pressed="false">
               <rect x="20" y="498" width="1060" height="78" rx="14" class="svg-node-bg sync-border"/>
-              <text x="40" y="521" class="svg-plaque-title green">ЕДИНАЯ СИНХРОНИЗАЦИЯ МЕЖДУ АГЕНТАМИ, ВЕТКАМИ GIT WORKTREE И КОМАНДОЙ</text>
+              <text x="40" y="521" class="svg-plaque-title green">ЛОКАЛЬНАЯ СИНХРОНИЗАЦИЯ ВАШИХ АГЕНТОВ И ВЕТОК GIT WORKTREE · СЦЕНАРИИ В GIT</text>
               <rect x="40" y="533" width="244" height="30" rx="8" class="svg-subcard"/>
               <text x="162" y="552" text-anchor="middle" class="svg-micro-bold">SQLite WAL: общее чтение и запись</text>
               <rect x="298" y="533" width="244" height="30" rx="8" class="svg-subcard"/>
@@ -333,7 +334,7 @@
               <rect x="556" y="533" width="244" height="30" rx="8" class="svg-subcard"/>
               <text x="678" y="552" text-anchor="middle" class="svg-micro-bold">Аренда задач и шагов сценариев</text>
               <rect x="814" y="533" width="246" height="30" rx="8" class="svg-subcard"/>
-              <text x="937" y="552" text-anchor="middle" class="svg-micro-bold">Обмен сценариями через Git</text>
+              <text x="937" y="552" text-anchor="middle" class="svg-micro-bold">Файлы сценариев в Git (SHA-256)</text>
             </g>
           </svg>
         </div>
@@ -407,7 +408,7 @@
           <svg id="graph-svg" class="ob-svg-canvas" viewBox="0 0 1100 468" role="img" aria-label="Граф знаний Richi и его связь с коммитом Git, диффом кода, артефактом и численными замерами">
             <defs>
               <marker id="g-arr-muted" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-                <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="var(--line-strong)"/>
+                <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="var(--wire-muted)"/>
               </marker>
               <marker id="g-arr-green" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
                 <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="var(--green)"/>
@@ -438,14 +439,14 @@
             <rect x="418" y="243" width="56" height="18" rx="9" class="svg-edge-pill"/>
             <text x="446" y="255" text-anchor="middle" class="svg-edge-label">records</text>
 
-            <path d="M 316 316 L 268 316" class="svg-wire purple" marker-end="url(#g-arr-purple)"/>
-            <rect x="260" y="290" width="68" height="18" rx="9" class="svg-edge-pill"/>
-            <text x="294" y="302" text-anchor="middle" class="svg-edge-label">supersedes</text>
+            <path d="M 316 316 L 242 316" class="svg-wire purple" marker-end="url(#g-arr-purple)"/>
+            <rect x="244" y="290" width="68" height="18" rx="9" class="svg-edge-pill"/>
+            <text x="278" y="302" text-anchor="middle" class="svg-edge-label">supersedes</text>
 
-            <path d="M 258 396 C 304 396, 352 378, 386 356" class="svg-wire green" marker-end="url(#g-arr-green)"/>
+            <path d="M 228 374 C 248 354, 282 342, 316 340" class="svg-wire green" marker-end="url(#g-arr-green)"/>
             <path d="M 576 196 C 626 214, 626 322, 594 374" class="svg-wire purple" marker-end="url(#g-arr-purple)"/>
-            <rect x="592" y="278" width="64" height="18" rx="9" class="svg-edge-pill"/>
-            <text x="624" y="290" text-anchor="middle" class="svg-edge-label">produced</text>
+            <rect x="582" y="232" width="64" height="18" rx="9" class="svg-edge-pill"/>
+            <text x="614" y="244" text-anchor="middle" class="svg-edge-label">produced</text>
 
             <!-- 3 Bezier Tether Cables to Git Commit/Diff & Measurements -->
             <path id="tether-card-git" d="M 576 168 C 648 168, 662 152, 738 152" class="svg-tether accent"/>
@@ -477,10 +478,10 @@
             <!-- NODE 3: TASK + DECISION_CARD -->
             <g class="svg-node is-selected" data-graph="task_decision_card" tabindex="0" role="button" aria-pressed="true">
               <rect x="290" y="124" width="286" height="104" rx="16" class="svg-node-bg accent-strong"/>
-              <rect x="304" y="135" width="132" height="20" rx="10" class="svg-pill accent"/>
-              <text id="g-badge-work" x="370" y="149" text-anchor="middle" class="svg-pill-text accent">Задача: реализована</text>
-              <rect x="442" y="135" width="120" height="20" rx="10" class="svg-pill green"/>
-              <text id="g-badge-card" x="502" y="149" text-anchor="middle" class="svg-pill-text green">Решение: принято</text>
+              <rect x="300" y="135" width="128" height="20" rx="10" class="svg-pill accent"/>
+              <text id="g-badge-work" x="364" y="149" text-anchor="middle" class="svg-pill-text accent">Задача: реализована</text>
+              <rect x="434" y="135" width="130" height="20" rx="10" class="svg-pill green"/>
+              <text id="g-badge-card" x="499" y="149" text-anchor="middle" class="svg-pill-text green">Решение: принято</text>
               <text x="304" y="174" class="svg-title">Задача BILL-418 (decision_card)</text>
               <text x="304" y="193" class="svg-sub">Защита вебхуков оплаты от дублей</text>
               <text x="304" y="212" class="svg-mono-sub">Пересмотреть при &gt; 15 000 RPS</text>
@@ -497,9 +498,9 @@
 
             <!-- NODE 5: SUPERSEDED DECISION V1 -->
             <g class="svg-node" data-graph="decision_v1" tabindex="0" role="button" aria-pressed="false">
-              <rect x="48" y="282" width="210" height="68" rx="12" class="svg-node-bg purple-dashed"/>
-              <text x="62" y="305" class="svg-tag-purple">superseded · архив истории</text>
-              <text x="62" y="328" class="svg-title">Решение v1: Redis-лок</text>
+              <rect x="28" y="282" width="212" height="68" rx="12" class="svg-node-bg purple-dashed"/>
+              <text x="42" y="305" class="svg-tag-purple">superseded · архив истории</text>
+              <text x="42" y="328" class="svg-title">Решение v1: Redis-лок</text>
             </g>
 
             <!-- NODE 6: CONFIRMED DEAD-END EXPERIMENT -->
@@ -627,7 +628,7 @@
         <div class="ob-catalog-open">
           <div class="ob-catalog-head">
             <h3>Все 17 сценариев и 2 кубика по полочкам — нажмите на любой, чтобы увидеть его DAG выше</h3>
-            <p>Плюс вы можете создавать собственные категории для команды и обмениваться сценариями через Git (<code>.richi/scenarios/*.json</code> с проверкой SHA-256).</p>
+            <p>Плюс вы можете создавать собственные категории в своём workspace и сохранять определения сценариев в Git (<code>.richi/scenarios/*.json</code> с двухшаговой проверкой SHA-256, отдельно от личной базы знаний).</p>
           </div>
           <div id="catalog-matrix" class="ob-catalog-matrix"></div>
         </div>
@@ -654,14 +655,15 @@
     <div class="ob-footer-inner">
       <div class="ob-footer-grid">
         <div>
-          <h4>Контур знаний и поиска</h4>
+          <h4>Контур знаний и хранилища</h4>
           <a href="/#map">Граф знаний и решений (/#map) ↗</a>
           <a href="/#encyclopedia">Энциклопедия понятий (/#encyclopedia) ↗</a>
+          <a href="/#storage">Хранилище артефактов (/#storage) ↗</a>
           <a href="/#tools">Справочник инструментов и CLI (/#tools) ↗</a>
         </div>
         <div>
           <h4>Контур задач и сценариев</h4>
-          <a href="/tracker">Трекер активных сессий (/tracker) ↗</a>
+          <a href="/tracker">Бэклог задач (/tracker) ↗</a>
           <a href="/board">Доска задач и эпиков (/board) ↗</a>
           <a href="/#scenarios">DAG-сценарии и Центр ревью (/#scenarios) ↗</a>
         </div>

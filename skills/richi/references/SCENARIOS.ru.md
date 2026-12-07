@@ -54,7 +54,9 @@ richi --compact-json scenario apply --json change.json
 `knowledge-curation`, `workspace-hygiene`) и переиспользуемые кубики
 (`block-context-preflight`, `block-human-signoff`). В определении сценария
 можно указать необязательное поле `category` (строчный slug `1-48` символов
-латиницы, цифр, `_` или `-`), а группа команд `scenario category` управляет
+латиницы, цифр, `_` или `-`, начинающийся со строчной буквы; `all` и
+`uncategorized` зарезервированы, при этом `--category uncategorized` фильтрует
+сценарии без категории), а группа команд `scenario category` управляет
 пользовательскими категориями workspace в `metadata` без перезаписи сценариев и
 смены их SHA-256 хешей (если явно не передан флаг `scenario category remove <id> --clear-scenarios`). `scenario show` ищет в
 проекте, затем в workspace, затем среди встроенных шаблонов, возвращая

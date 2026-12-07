@@ -346,11 +346,121 @@ class BuiltinTemplatesAndCategoriesCLITests(unittest.TestCase):
             )
         lenient = self.cli("scenario", "category", "list")
         self.assertEqual(lenient["custom_categories"], [])
+        self.assertIn("categories_problem", lenient)
         err_mut = self.cli("scenario", "category", "add", "new-cat", "--title", "New", ok=False)
         self.assertEqual(err_mut["code"], "invalid_stored")
         with closing(memory.connect(self.db)) as conn:
             raw_still = conn.execute("SELECT value FROM metadata WHERE key = ?", (scenarios.CATEGORIES_KEY,)).fetchone()[0]
         self.assertEqual(raw_still, '{"future_version": 2}')
+
+    def test_post_rebase_feature_dev_failed_tests_remediation_and_category_all(self):
+        pp = ("--project-path", str(self.repo))
+        all_tpls = self.cli("scenario", "templates", "--category", "all")
+        self.assertEqual(len(all_tpls["templates"]), 19)
+
+        # 1. `feature-development` with `tests_passed: false` MUST pause at `signoff` (never silently complete `done`)
+        fd1 = self.cli(*pp, "scenario", "run", "feature-development", "--input", "feature=Broken test guard")
+        fd1_id = fd1["run_id"]
+        self.cli(*pp, "scenario", "claim", fd1_id, "design_plan")
+        self.cli(
+            *pp, "scenario", "report", fd1_id, "design_plan", "--json", "-",
+            stdin_text=json.dumps({"status": "done", "summary": "Plan", "data": {"affected_files": ["src/service.py"], "invariants": ["No regression"]}}),
+        )
+        self.cli(*pp, "scenario", "answer", fd1_id, "approve_design", "implement")
+        self.cli(*pp, "scenario", "claim", fd1_id, "implement")
+        self.cli(
+            *pp, "scenario", "report", fd1_id, "implement", "--json", "-",
+            stdin_text=json.dumps({"status": "done", "summary": "Impl", "data": {"changed_files": ["src/service.py"]}}),
+        )
+        self.cli(*pp, "scenario", "claim", fd1_id, "verify_tests")
+        rep_fail_tests = self.cli(
+            *pp, "scenario", "report", fd1_id, "verify_tests", "--json", "-",
+            stdin_text=json.dumps({"status": "done", "summary": "1 failing test", "data": {"tests_passed": False}}),
+        )
+        self.assertEqual(rep_fail_tests["run_status"], "waiting")
+        ans_hold = self.cli(*pp, "scenario", "answer", fd1_id, "signoff", "confirm")
+        self.assertEqual(ans_hold["run_status"], "done")
+        # `record_outcome` must NOT have recorded a confirmed decision when `tests_passed` was false
+        self.cli("entry", "get", f"decision:scenario-{fd1_id}-record_outcome", ok=False)
+
+        # 2. `feature-development` finding remediated via `fix_and_retest` defaults to `resolution == 'fixed'` in `review-hub`
+        fd2 = self.cli(*pp, "scenario", "run", "feature-development", "--input", "feature=Remediated feature")
+        fd2_id = fd2["run_id"]
+        self.cli(*pp, "scenario", "claim", fd2_id, "design_plan")
+        self.cli(
+            *pp, "scenario", "report", fd2_id, "design_plan", "--json", "-",
+            stdin_text=json.dumps({"status": "done", "summary": "Plan", "data": {"affected_files": ["src/service.py"], "invariants": ["No regression"]}}),
+        )
+        self.cli(*pp, "scenario", "answer", fd2_id, "approve_design", "implement")
+        self.cli(*pp, "scenario", "claim", fd2_id, "implement")
+        self.cli(
+            *pp, "scenario", "report", fd2_id, "implement", "--json", "-",
+            stdin_text=json.dumps({"status": "done", "summary": "Impl", "data": {"changed_files": ["src/service.py"]}}),
+        )
+        self.cli(*pp, "scenario", "claim", fd2_id, "verify_tests")
+        self.cli(
+            *pp, "scenario", "report", fd2_id, "verify_tests", "--json", "-",
+            stdin_text=json.dumps({"status": "done", "summary": "Green", "data": {"tests_passed": True}}),
+        )
+        self.cli(*pp, "scenario", "claim", fd2_id, "independent_review")
+        finding = {
+            "severity": "P1",
+            "category": "bug",
+            "title": "Unchecked key access in handle()",
+            "file": "src/service.py",
+            "line": 3,
+            "evidence": "Line 3 indexes req['user'] directly.",
+        }
+        self.cli(
+            *pp, "scenario", "report", fd2_id, "independent_review", "--json", "-",
+            stdin_text=json.dumps({"status": "done", "summary": "1 bug", "data": {"findings": [finding], "has_issues": True}}),
+        )
+        self.cli(*pp, "scenario", "answer", fd2_id, "remediation_gate", "fix_now")
+        self.cli(*pp, "scenario", "claim", fd2_id, "fix_and_retest")
+        self.cli(
+            *pp, "scenario", "report", fd2_id, "fix_and_retest", "--json", "-",
+            stdin_text=json.dumps({"status": "done", "summary": "Fixed", "data": {"fixed_files": ["src/service.py"]}}),
+        )
+        ans_done = self.cli(*pp, "scenario", "answer", fd2_id, "signoff", "confirm")
+        self.assertEqual(ans_done["run_status"], "done")
+        hub = self.cli("scenario", "review-hub", "--project", "svc")
+        fd2_findings = [f for f in hub["findings"] if f["run_id"] == fd2_id]
+        self.assertEqual(len(fd2_findings), 1)
+        self.assertEqual(fd2_findings[0]["resolution"], "fixed")
+        self.assertEqual(hub["kpis"]["open_blockers"]["total"], 0)
+
+        # 3. Custom review scenario with custom input `module` isolates `_scope_target_key` per module
+        custom_rev = {
+            "format": "richi-scenario",
+            "format_version": 1,
+            "id": "module-review",
+            "title": "Module Review",
+            "category": "review",
+            "tags": ["review"],
+            "inputs": {"module": {"type": "string", "required": True}},
+            "steps": [{"id": "audit", "type": "instruction", "title": "Audit", "needs": [], "params": {"text": "Audit {{inputs.module}}"}}],
+        }
+        self.cli("scenario", "apply", "--json", "-", stdin_text=json.dumps({"action": "add", "scope": "global", "definition": custom_rev}))
+        mr1 = self.cli(*pp, "scenario", "run", "module-review", "--input", "module=auth")["run_id"]
+        self.cli(*pp, "scenario", "claim", mr1, "audit")
+        self.cli(*pp, "scenario", "report", mr1, "audit", "--json", "-", stdin_text=json.dumps({"status": "done", "summary": "1 issue", "data": {"findings": [finding]}}))
+        mr2 = self.cli(*pp, "scenario", "run", "module-review", "--input", "module=payments")["run_id"]
+        self.cli(*pp, "scenario", "claim", mr2, "audit")
+        self.cli(*pp, "scenario", "report", mr2, "audit", "--json", "-", stdin_text=json.dumps({"status": "done", "summary": "Clean", "data": {"findings": []}}))
+        hub2 = self.cli("scenario", "review-hub", "--project", "svc")
+        mr1_f = [f for f in hub2["findings"] if f["run_id"] == mr1]
+        self.assertEqual(len(mr1_f), 1)
+        self.assertFalse(mr1_f[0]["likely_fixed"])
+
+        # 4. Control/bidi characters injected into stored category title are rejected on read with `categories_problem`
+        with closing(memory.connect(self.db)) as conn, memory.transaction(conn):
+            conn.execute(
+                "INSERT OR REPLACE INTO metadata(key, value) VALUES (?, ?)",
+                (scenarios.CATEGORIES_KEY, json.dumps({"version": 1, "categories": [{"id": "bad-cat", "title": "Bad\u202eTitle", "description": ""}]})),
+            )
+        cat_prob = self.cli("scenario", "category", "list")
+        self.assertEqual(cat_prob["custom_categories"], [])
+        self.assertIn("categories_problem", cat_prob)
 
 
 class ScenarioCategoriesMapHTTPAndUITests(unittest.TestCase):
@@ -413,12 +523,23 @@ class ScenarioCategoriesMapHTTPAndUITests(unittest.TestCase):
             self.assertIn('Engineering Decision Operating System for AI Agents', ob_html)
             for svg_id in ('id="arch-svg"', 'id="graph-svg"', 'id="dag-svg"'):
                 self.assertIn(svg_id, ob_html)
-            for surf in ('/#map', '/#encyclopedia', '/#tools', '/tracker', '/board', '/#scenarios', '/#rules', '/#agents', '/#settings'):
+            for surf in ('/#map', '/#encyclopedia', '/#storage', '/#tools', '/tracker', '/board', '/#scenarios', '/#rules', '/#agents', '/#settings'):
                 self.assertIn(f'href="{surf}"', ob_html)
             self.assertIn('Punisher', ob_html)
             self.assertIn('Санитайзер', ob_html)
             for banned in ('мини-сайт', 'mini-site', 'инфограф', 'infograph', 'карател'):
                 self.assertNotIn(banned, ob_html.lower())
+
+            # Query validation on `/onboarding`: unknown params -> 400, oversized query -> 414
+            client.request("GET", "/onboarding?foo=1", headers={"Host": f"127.0.0.1:{self.port}"})
+            bad_q = client.getresponse()
+            bad_q.read()
+            self.assertEqual(bad_q.status, 400)
+
+            client.request("GET", "/onboarding?run=" + ("a" * 2100), headers={"Host": f"127.0.0.1:{self.port}"})
+            long_q = client.getresponse()
+            long_q.read()
+            self.assertEqual(long_q.status, 414)
 
             client.request("GET", "/assets/onboarding.js", headers={"Host": f"127.0.0.1:{self.port}"})
             js_resp = client.getresponse()
@@ -434,6 +555,22 @@ class ScenarioCategoriesMapHTTPAndUITests(unittest.TestCase):
                 'workspace-hygiene', 'block-context-preflight', 'block-human-signoff',
             ):
                 self.assertIn(f"'{tpl_id}':", ob_js)
+
+            # Every CLI command string in onboarding.js and onboarding.html must parse through memory.parser()
+            import re as _re
+            import shlex as _shlex
+            cli_parser = memory.parser()
+            extracted_cmds = []
+            for m in _re.finditer(r"([\"\'])(richi (?:[^\"\'\\]|\\.)+)\1", ob_js):
+                raw_cmd = m.group(2).replace("\\'", "'").replace('\\"', '"')
+                if raw_cmd.strip().endswith(("run", "show")):
+                    continue
+                extracted_cmds.append(raw_cmd)
+            for m in _re.finditer(r'data-copy="(richi [^"]+)"', ob_html):
+                extracted_cmds.append(m.group(1))
+            self.assertGreaterEqual(len(extracted_cmds), 50)
+            for cmd_str in extracted_cmds:
+                cli_parser.parse_args(_shlex.split(cmd_str)[1:])
 
         st_add, added = self.fetch(
             "POST", "/api/scenarios",
@@ -756,6 +893,265 @@ assert.equal(forTaskSys.open, false, 'System shelf ephemerally collapsed during 
 """
         res_vm = subprocess.run([node, "-e", vm_script], cwd=str(REPO_ROOT), text=True, capture_output=True)
         self.assertEqual(res_vm.returncode, 0, f"stdout={res_vm.stdout}\nstderr={res_vm.stderr}")
+
+    def test_onboarding_dom_dag_geometry_live_hud_and_run_window_storage_links(self):
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node not installed")
+
+        script = r"""
+'use strict';
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const vm = require('node:vm');
+
+function makeNode(tag, id = '') {
+  const n = {
+    tagName: String(tag).toUpperCase(),
+    id,
+    className: '',
+    textContent: '',
+    href: '',
+    value: '',
+    hidden: false,
+    open: false,
+    attrs: {},
+    dataset: {},
+    style: {},
+    events: {},
+    children: [],
+    focus() {},
+    close() { this.open = false; },
+    showModal() { this.open = true; },
+    setAttribute(k, v) {
+      this.attrs[k] = String(v);
+      if (k === 'id') this.id = String(v);
+      if (k === 'class') this.className = String(v);
+    },
+    getAttribute(k) {
+      if (k === 'id') return this.id || this.attrs.id || null;
+      if (k === 'class') return this.className || this.attrs.class || null;
+      return Object.prototype.hasOwnProperty.call(this.attrs, k) ? this.attrs[k] : null;
+    },
+    addEventListener(ev, fn) { this.events[ev] = fn; },
+    append(...items) {
+      for (const it of items) {
+        if (typeof it === 'string') this.children.push({tagName: '#text', textContent: it, children: [], attrs: {}});
+        else if (it) this.children.push(it);
+      }
+    },
+    replaceChildren(...items) { this.children = []; this.append(...items); },
+    contains(target) {
+      if (target === this) return true;
+      return this.children.some(c => c && typeof c.contains === 'function' && c.contains(target));
+    },
+    scrollIntoView() {},
+    classList: {
+      add(...cls) { n.className = Array.from(new Set((n.className + ' ' + cls.join(' ')).trim().split(/\s+/).filter(Boolean))).join(' '); },
+      remove(...cls) { n.className = n.className.split(/\s+/).filter(c => c && !cls.includes(c)).join(' '); },
+      contains(c) { return n.className.split(/\s+/).includes(c); },
+      toggle(c, force) {
+        const has = this.contains(c);
+        const next = force === undefined ? !has : Boolean(force);
+        if (next) this.add(c); else this.remove(c);
+      },
+    },
+    querySelector(sel) { return this.querySelectorAll(sel)[0] || null; },
+    querySelectorAll(sel) {
+      const all = walk(this).slice(1);
+      const mData = sel.match(/^\[([a-z0-9_-]+)="([^"]+)"\]$/i);
+      if (mData) return all.filter(x => x.getAttribute && x.getAttribute(mData[1]) === mData[2]);
+      if (sel === 'summary') return all.filter(x => x.tagName === 'SUMMARY');
+      if (sel === '.svg-node[data-arch]') return all.filter(x => x.getAttribute && x.getAttribute('data-arch'));
+      if (sel === '.svg-node[data-graph]') return all.filter(x => x.getAttribute && x.getAttribute('data-graph'));
+      return [];
+    },
+  };
+  return n;
+}
+
+function walk(root) {
+  if (!root) return [];
+  return [root, ...(root.children || []).flatMap(walk)];
+}
+
+(async () => {
+  const byId = new Map();
+  const ensure = (id, tag = 'div') => {
+    if (!byId.has(id)) byId.set(id, makeNode(tag, id));
+    return byId.get(id);
+  };
+  const archSvg = ensure('arch-svg', 'svg');
+  for (const k of ['agents','graph','search','rules','scenarios','review','hygiene','sqlite','artifacts','gitblobs','sync']) {
+    const g = makeNode('g'); g.setAttribute('data-arch', k); archSvg.append(g);
+  }
+  const graphSvg = ensure('graph-svg', 'svg');
+  for (const k of ['project','concept','task_decision_card','decision_v2','decision_v1','exp_dead_end','exp_hypothesis','artifact','git_source','measurements']) {
+    const g = makeNode('g'); g.setAttribute('data-graph', k); graphSvg.append(g);
+  }
+  for (const id of [
+    'arch-pill-bar','arch-inspector','graph-phase-bar','graph-pill-bar','graph-inspector',
+    'g-badge-work','g-badge-card','g-dec2-bg','g-dec2-state','tether-dec-git','g-punisher-box','g-punisher-line1','g-punisher-line2',
+    'playbook-shell','workbench-shell','dag-goal-picks','dag-shelves','dag-scenarios','dag-header-bar','dag-svg','dag-step-detail','dag-reset-focus','catalog-matrix',
+    'live-run-hud','stat-workspace','stat-projects','stat-rules-sub','stat-projects-cta','stat-scenarios-sub','stat-agents','stat-agents-sub','stat-agents-cta','surfaces-menu'
+  ]) ensure(id);
+
+  const mockRunPayload = {
+    run: {
+      run_id: 'run_ob_42',
+      scenario_id: 'onboarding',
+      status: 'waiting',
+      updated_at: new Date().toISOString(),
+      steps: [
+        { key: 'check_workspace_memory', status: 'done' },
+        { key: 'welcome_and_live_radar', status: 'done' },
+        { key: 'choose_tour_style', status: 'waiting_human', gate: { options: ['interactive_walkthrough', 'quick_cheatsheet'] } },
+      ],
+    },
+    log: [],
+  };
+
+  const doc = {
+    readyState: 'complete',
+    hidden: false,
+    body: makeNode('body'),
+    addEventListener() {},
+    createElement: t => makeNode(t),
+    createElementNS: (_ns, t) => makeNode(t),
+    getElementById: id => byId.get(id) || null,
+    querySelectorAll: () => [],
+  };
+
+  const obCtx = vm.createContext({
+    document: doc,
+    window: { location: { search: '?run=run_ob_42' } },
+    navigator: { clipboard: { writeText: async () => {} } },
+    sessionStorage: { getItem: () => null, setItem() {} },
+    URLSearchParams,
+    setTimeout() { return 1; },
+    clearTimeout() {},
+    fetch: async (url) => {
+      if (url === '/api/health') return { ok: true, json: async () => ({ workspace: 'sandbox', store_arguments: ['--workspace', 'sandbox'] }) };
+      if (url === '/api/scenarios') return { ok: true, json: async () => ({ workspace: 'sandbox', projects: [{id: 'alpha'}], scenarios: [], runs: [] }) };
+      if (url === '/api/tracker/agents') return { ok: true, json: async () => ({ agents: [{name: 'Codex', detected: true, connection: 'configured'}] }) };
+      if (url === '/api/rules') return { ok: true, json: async () => ({ rules: [] }) };
+      if (String(url).startsWith('/api/scenarios/run?id=run_ob_42')) return { ok: true, json: async () => mockRunPayload };
+      return { ok: false, json: async () => ({}) };
+    },
+  });
+
+  vm.runInContext(fs.readFileSync('src/richi/map_assets/onboarding.js', 'utf8'), obCtx, { filename: 'onboarding.js' });
+  await new Promise(r => setImmediate(r));
+  await new Promise(r => setImmediate(r));
+
+  // 1. Live HUD rendered from `{ run: { steps: [{ status: 'waiting_human', gate: { options } }] } }` with positional `scenario answer`
+  const hud = byId.get('live-run-hud');
+  assert.equal(hud.hidden, false, 'HUD must be visible for active waiting_human run');
+  const hudTexts = walk(hud).map(n => n.textContent || '').join(' | ');
+  assert.ok(hudTexts.includes('Ждёт вашего выбора в чате'), hudTexts);
+  assert.ok(hudTexts.includes('Пошаговый интерактивный тур с примерами'), hudTexts);
+  const scnLink = walk(hud).find(n => n.tagName === 'A' && String(n.href).startsWith('/#scenarios?run='));
+  assert.equal(scnLink.href, '/#scenarios?run=run_ob_42');
+  const cliChip = walk(hud).find(n => String(n.className || '').includes('ob-cmd-chip'));
+  assert.ok(cliChip, 'CLI scenario answer chip must exist');
+  let copiedCmd = '';
+  obCtx.navigator.clipboard.writeText = async (txt) => { copiedCmd = txt; };
+  cliChip.events.click();
+  await new Promise(r => setImmediate(r));
+  assert.equal(copiedCmd, 'richi --workspace sandbox scenario answer run_ob_42 choose_tour_style interactive_walkthrough');
+
+  // 2. Check all 19 DAG layouts in `#dag-svg` have zero overlapping node rectangles (especially `architecture-review` & `deep-review`)
+  const catButtons = walk(byId.get('catalog-matrix')).filter(n => n.tagName === 'BUTTON');
+  assert.equal(catButtons.length, 19, 'All 19 built-ins must appear in catalog matrix');
+  for (const btn of catButtons) {
+    btn.events.click();
+    const dagSvg = byId.get('dag-svg');
+    const nodeRects = dagSvg.children
+      .filter(c => c.tagName === 'G')
+      .map(g => g.children.find(ch => ch.tagName === 'RECT'))
+      .map(r => ({ x: Number(r.attrs.x), y: Number(r.attrs.y), w: Number(r.attrs.width), h: Number(r.attrs.height) }));
+    assert.ok(nodeRects.length >= 2);
+    for (let i = 0; i < nodeRects.length; i++) {
+      for (let j = i + 1; j < nodeRects.length; j++) {
+        const a = nodeRects[i], b = nodeRects[j];
+        const overlap = a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
+        assert.equal(overlap, false, 'Overlapping DAG nodes detected: ' + JSON.stringify([a, b]));
+      }
+    }
+  }
+
+  // 3. `scenario_run_window.js` renders clickable `/#storage?uri=...` links for `ra:...` step artifacts
+  const rwElements = new Map();
+  const rwDoc = {
+    readyState: 'complete',
+    hidden: false,
+    body: makeNode('body'),
+    documentElement: { lang: 'ru' },
+    addEventListener() {},
+    contains: () => true,
+    createElement: t => makeNode(t),
+    createElementNS: (_ns, t) => makeNode(t),
+    getElementById(id) { return rwElements.get(id) || null; },
+  };
+  const rwWin = {
+    addEventListener() {},
+    richiStoreArgs: () => ['--workspace', 'sandbox'],
+  };
+  const rwCtx = vm.createContext({
+    document: rwDoc,
+    window: rwWin,
+    location: new URL('http://127.0.0.1/#scenarios'),
+    history: { state: null, pushState() {}, replaceState() {}, back() {} },
+    URL, URLSearchParams, AbortController, HTMLElement: class {},
+    navigator: { clipboard: { writeText: async () => {} } },
+    setInterval() { return 1; }, clearInterval() {}, setTimeout() {}, clearTimeout() {},
+    fetch: async () => ({
+      ok: true,
+      json: async () => ({
+        run: {
+          run_id: 'run_art_1',
+          scenario_id: 'engineering-research',
+          scenario_title: 'Research',
+          status: 'done',
+          project_id: 'alpha',
+          user_task_id: 'BILL-418',
+          definition: { steps: [{ id: 's1', type: 'instruction', title: 'Bench', needs: [] }] },
+          steps: [{
+            key: 's1',
+            title: 'Bench',
+            type: 'instruction',
+            status: 'done',
+            summary: 'Recorded k6 report',
+            artifacts: [{ uri: 'ra:7c9e41b02f8a6d13', title: 'k6.json' }, 'notes/local.txt'],
+          }],
+          findings: [],
+        },
+        log: [],
+      }),
+    }),
+  });
+  rwDoc.body.append = (...items) => {
+    for (const it of items) {
+      if (it && it.id) rwElements.set(it.id, it);
+      rwDoc.body.children.push(it);
+    }
+  };
+  vm.runInContext(fs.readFileSync('src/richi/map_assets/scenario_run_window.js', 'utf8'), rwCtx, { filename: 'scenario_run_window.js' });
+  rwWin.openScenarioRunWindow('run_art_1');
+  await new Promise(r => setImmediate(r));
+  await new Promise(r => setImmediate(r));
+  const dlg = rwElements.get('run-dialog');
+  assert.ok(dlg, 'run-dialog must exist');
+  const artLinks = walk(dlg).filter(n => n.tagName === 'A' && String(n.className || '').includes('rw-artifact-link'));
+  assert.equal(artLinks.length, 1);
+  assert.equal(artLinks[0].href, '/#storage?uri=ra%3A7c9e41b02f8a6d13&project=alpha&task=BILL-418');
+})().catch(err => {
+  console.error(err);
+  process.exit(1);
+});
+"""
+        res = subprocess.run([node, "-e", script], cwd=str(REPO_ROOT), text=True, capture_output=True)
+        self.assertEqual(res.returncode, 0, f"stdout={res.stdout}\nstderr={res.stderr}")
 
 
 if __name__ == "__main__":

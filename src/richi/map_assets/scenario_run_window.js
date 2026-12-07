@@ -1271,7 +1271,23 @@
           for(const art of step.artifacts){
             const uri=typeof art==='string'?art:(art?.uri||'');
             if(!uri)continue;
-            artRow.append(el('code','',art?.title?(art.title+' ('+uri+')'):uri));
+            const label=art?.title?(art.title+' ('+uri+')'):uri;
+            if(uri.startsWith('richi://artifact/')||uri.startsWith('ra:')){
+              const qp=new URLSearchParams({uri});
+              if(r?.project_id)qp.set('project',r.project_id);
+              const taskRef=r?.user_task_id||r?.task_entry_id||'';
+              if(taskRef)qp.set('task',taskRef);
+              const link=el('a','rw-artifact-link',label);
+              link.href='/#storage?'+qp.toString();
+              link.addEventListener('click',ev=>{
+                if(isMapPage()&&!ev.metaKey&&!ev.ctrlKey&&!ev.shiftKey&&!ev.altKey&&ev.button===0){
+                  closeScenarioRunWindow({fromHistory:true,skipFocus:true});
+                }
+              });
+              artRow.append(link);
+            }else{
+              artRow.append(el('code','',label));
+            }
           }
           sBody.append(artRow);
         }
