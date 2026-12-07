@@ -233,9 +233,8 @@ class IndexHygieneAndCheckTests(unittest.TestCase):
                 conn.execute("DROP TRIGGER entries_fts_update")
                 conn.execute("UPDATE entries SET title='Swapped' WHERE id='task:compare'")
                 conn.execute(memory.FTS_UPDATE_TRIGGER_SQL)
-            conn_ckpt = sqlite3.connect(str(self.store.db))
-            conn_ckpt.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-            conn_ckpt.close()
+            with closing(sqlite3.connect(str(self.store.db))) as conn_ckpt:
+                conn_ckpt.execute("PRAGMA wal_checkpoint(TRUNCATE)")
             before_bytes = self.store.db.read_bytes()
             with self.assertRaisesRegex(memory.MemoryError, "entries_fts"):
                 self.store.run_cli("check")

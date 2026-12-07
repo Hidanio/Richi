@@ -15,7 +15,7 @@ class ScenarioMigrationTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.db = Path(self.temp.name) / "memory.sqlite3"
         self.conn = memory.connect(self.db, create=True)
-        self.addCleanup(self.conn.close)
+        self.addCleanup(lambda: self.conn.close())
 
     def _seed_base(self, version):
         memory.execute_script(self.conn, (memory.BASE / "schema.sql").read_text(encoding="utf-8"))
