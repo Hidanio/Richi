@@ -262,6 +262,13 @@ def _bound(response, maximum):
         card.pop("freshness", None)
     if measure() <= maximum:
         return finish()
+    for card in value["results"]:
+        if card.get("recheck_reasons"):
+            kept = [r for r in card["recheck_reasons"] if "TTL expired (" not in r and "quarantine expired (" not in r]
+            if len(kept) != len(card["recheck_reasons"]):
+                card["recheck_reasons"] = kept
+    if measure() <= maximum:
+        return finish()
     # Preserve the best matching complete observation on each card before
     # sacrificing a card. Generic source headers are available via read_more.
     for card in reversed(value["results"]):
@@ -422,7 +429,9 @@ def brief(conn, args, api, database):
             rechecks = []
             if recall.CURRENT.search(args.query):
                 rechecks.append("Question asks about current status; recorded evidence must be checked against its authoritative source.")
-            if ev["needs_recheck"] and ev["recheck_reason"]:
+            if not record.get("verified_at") and ev["class"] != "artifact":
+                rechecks.append("No verified_at is recorded.")
+            if ev["needs_recheck"] and ev["recheck_reason"] and ev["recheck_reason"] not in rechecks:
                 rechecks.append(ev["recheck_reason"])
             cards[ref].update(needs_recheck=bool(rechecks), recheck_reasons=rechecks,
                               freshness=freshness.compact_card_view(ev))

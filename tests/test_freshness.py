@@ -46,7 +46,7 @@ class FreshnessCoreTests(unittest.TestCase):
         self.repo = self.root / "repo"
         self.initial_commit = _init_git_repo(self.repo)
         self.conn = memory.connect(self.db, create=True)
-        self.addCleanup(self.conn.close)
+        self.addCleanup(lambda: self.conn.close())
         memory.initialize(self.conn, self.db)
         with memory.transaction(self.conn, write=True):
             memory.project_put(self.conn, {

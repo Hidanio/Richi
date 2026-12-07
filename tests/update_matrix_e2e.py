@@ -113,6 +113,7 @@ class Release:
             archive.extractall(unpacked)
             self.hands_off_maps = MAP_HANDOFF_MODULE in archive.namelist()
             self.stemmed_recall = "richi/stemming.py" in archive.namelist()
+            self.freshness_recall = "richi/freshness.py" in archive.namelist()
             self.skill = archive.read("richi_launcher/agent_skill/SKILL.md")
         self.schemas = json.loads(run([sys.executable, "-I", "-B", "-c", SCHEMAS, unpacked]).stdout)
         self.feed = self._feed(work)
@@ -243,10 +244,20 @@ def knowledge(value):
     return value
 
 
-def check_recall_format(name, answer, stdout_chars, stemmed):
+def check_recall_format(name, answer, stdout_chars, stemmed, has_freshness=False):
     """Check this release's recall diagnostics, then compare the same fixture evidence across releases."""
     budget = answer["budget"]
     assert budget.pop("output_chars") == stdout_chars <= budget["max_chars"], (name, budget, stdout_chars)
+    if has_freshness:
+        for card in answer["results"]:
+            fresh = card.pop("freshness")
+            assert isinstance(fresh, dict) and fresh.get("policy_source") == "builtin", (name, card["ref"], fresh)
+            assert fresh.get("mode") == "calendar" and fresh.get("status") in {"fresh", "stale", "quarantine_expired"}, (name, card["ref"], fresh)
+            if fresh["status"] in {"stale", "quarantine_expired"}:
+                reasons = [r for r in card["recheck_reasons"] if "TTL expired" not in r and "quarantine expired" not in r]
+                assert len(reasons) < len(card["recheck_reasons"]) and card["needs_recheck"] is True, (name, card)
+                card["recheck_reasons"] = reasons
+                card["needs_recheck"] = bool(reasons)
     if stemmed:
         selection = answer["selection"]
         assert selection.pop("stemming") == "1", (name, selection)
@@ -337,7 +348,7 @@ class Home:
             raw = self.cli("--chat", CHAT, *query).stdout
             value = json.loads(raw)
             if name in {"recall", "recall_hypotheses"}:
-                check_recall_format(name, value, len(raw), release.stemmed_recall)
+                check_recall_format(name, value, len(raw), release.stemmed_recall, release.freshness_recall)
             return name, knowledge(value)
 
         with ThreadPoolExecutor(max_workers=8) as pool:

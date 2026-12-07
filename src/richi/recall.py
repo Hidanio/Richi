@@ -1592,7 +1592,9 @@ def _recall(conn, args, api, *, bounded=True, additional_matches=None):
         rechecks = []
         if asks_current:
             rechecks.append("Question asks about current status; recorded evidence must be checked against its authoritative source.")
-        if ev["needs_recheck"] and ev["recheck_reason"]:
+        if not record.get("verified_at") and ev["class"] != "artifact":
+            rechecks.append("No verified_at is recorded.")
+        if ev["needs_recheck"] and ev["recheck_reason"] and ev["recheck_reason"] not in rechecks:
             rechecks.append(ev["recheck_reason"])
         output.update(match_reasons=reasons, retrieval_score=round(item["score"], 3),
                       needs_recheck=bool(rechecks), recheck_reasons=rechecks,

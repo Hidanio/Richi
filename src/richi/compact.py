@@ -200,6 +200,13 @@ def fit_response(response, maximum):
     if measure() > maximum:
         for item in cards():
             item.pop("freshness", None)
+    if measure() > maximum:
+        for item in cards():
+            if item.get("recheck_reasons"):
+                item["recheck_reasons"] = [
+                    r for r in item["recheck_reasons"]
+                    if "TTL expired (" not in r and "quarantine expired (" not in r
+                ]
     while len(value.get("results", [])) > 1 and measure() > maximum:
         value["results"].pop()
     if value.get("read_order"):
