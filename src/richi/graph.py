@@ -226,14 +226,16 @@ def _fts_trigger_current(conn, api):
     return row is not None and row[1] == api.FTS_UPDATE_TRIGGER_SQL
 
 
-def upgrade_fts_trigger(conn, api, *, allow_drift=False):
+def upgrade_fts_trigger(conn, api, *, allow_drift=False, verify_integrity=True):
     if _fts_trigger_current(conn, api):
         return False
-    if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='entries_fts'").fetchone():
+    fts_row = conn.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='entries_fts'").fetchone()
+    if not fts_row:
         raise api.MemoryError("Cannot migrate: entries_fts is missing while search_backend is fts5")
     conn.execute("SAVEPOINT richi_fts_trigger_upgrade")
     try:
-        conn.execute("INSERT INTO entries_fts(entries_fts, rank) VALUES('integrity-check', 1)")
+        if verify_integrity:
+            conn.execute("INSERT INTO entries_fts(entries_fts, rank) VALUES('integrity-check', 1)")
         conn.execute("DROP TRIGGER IF EXISTS entries_fts_update")
         conn.execute(api.FTS_UPDATE_TRIGGER_SQL)
         conn.execute("RELEASE richi_fts_trigger_upgrade")
@@ -263,7 +265,7 @@ def upgrade_artifact_schema(conn, api, version, *, allow_fts_drift=False):
     else:
         index_tracker_sources(conn)
     upgrade_artifact_close_trigger(conn, api)
-    upgrade_fts_trigger(conn, api, allow_drift=allow_fts_drift)
+    upgrade_fts_trigger(conn, api, allow_drift=allow_fts_drift, verify_integrity=not allow_fts_drift)
     if version in (4, 6):
         triggers = conn.execute("""SELECT sql FROM sqlite_master WHERE type='trigger'
             AND tbl_name='artifact_projected_links' COLLATE NOCASE ORDER BY rowid""").fetchall()
@@ -280,23 +282,31 @@ def upgrade_artifact_schema(conn, api, version, *, allow_fts_drift=False):
     source_anchors.install_artifact_hooks(conn)
 
 
-def _pending_migration(conn, api):
-    """Return the version to migrate, or None when the current layout is complete."""
+def layout_current(conn, api, *, installed_schema=None, existing_tables=None):
     from . import artifact_workspace
 
+    if installed_schema is None:
+        installed_schema = conn.execute("PRAGMA user_version").fetchone()[0]
+    if existing_tables is None:
+        existing_tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+    return (
+        installed_schema == MIGRATION_TARGET
+        and artifact_workspace.has_task_generations(conn)
+        and _close_trigger_current(conn, api)
+        and _fts_trigger_current(conn, api)
+        and _tracker_source_index_present(conn, api)
+        and SCENARIO_TABLES.issubset(existing_tables)
+    )
+
+
+def _pending_migration(conn, api):
+    """Return the version to migrate, or None when the current layout is complete."""
     version = conn.execute("PRAGMA user_version").fetchone()[0]
     if version not in api.SUPPORTED_VERSIONS:
         raise api.MemoryError("Cannot migrate unknown schema version: " + str(version))
     api.backend(conn)
     existing = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
-    if (
-        _tracker_source_index_present(conn, api)
-        and version == MIGRATION_TARGET
-        and _close_trigger_current(conn, api)
-        and _fts_trigger_current(conn, api)
-        and artifact_workspace.has_task_generations(conn)
-        and SCENARIO_TABLES.issubset(existing)
-    ):
+    if layout_current(conn, api, installed_schema=version, existing_tables=existing):
         return None
     expected = set(BASE_TABLES)
     if version >= 2:

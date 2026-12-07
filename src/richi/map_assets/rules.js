@@ -996,9 +996,9 @@
     $('search-actions').disabled=!editing||busy;
     $('semantic-actions').disabled=!editing||busy;
     if(!indexData)return;
-    const search=indexData.search,semantic=indexData.semantic;
-    $('search-build').disabled=search.status==='unsupported'&&search.version!=='1';
-    $('search-build').textContent=search.status==='absent'?'Построить индекс':'Обновить индекс';
+    const search=indexData.search,semantic=indexData.semantic,searchUi=describeSearchIndex(search);
+    $('search-build').disabled=!searchUi.canBuild;
+    $('search-build').textContent=searchUi.buttonLabel;
     const rebuild=needsRebuild();
     $('semantic-rebuild-note').hidden=!rebuild;
     $('semantic-build').textContent=rebuild?'Перестроить индекс':semantic.status==='ready'?'Обновить индекс':'Построить индекс';
@@ -1007,12 +1007,9 @@
     const previous=indexData?.semantic;
     if(indexJob?.state==='running'&&data.build?.state==='done'&&data.build.index==='semantic')modelDraft=false;
     indexData=data;
-    const {search,semantic}=data;
-    const dirty=Object.values(search.dirty).reduce((sum,n)=>sum+n,0);
-    $('search-status').textContent=indexLabels[search.status];
-    $('search-detail').textContent=dirty?'Записей для прямого чтения: '+dirty+'. Крупные записи могут остаться на прямом чтении после обновления.':
-      search.status==='incomplete'?'Обновите индекс, чтобы восстановить его.':
-      search.status==='unsupported'&&search.version!=='1'?'Этой версии Richi недоступна пересборка данного индекса.':'';
+    const {search,semantic}=data,searchUi=describeSearchIndex(search);
+    $('search-status').textContent=searchUi.statusLabel;
+    $('search-detail').textContent=searchUi.detail;
     const pending=semantic.stale_or_missing||semantic.questions_without_vector||semantic.orphaned_vectors;
     $('semantic-status').textContent=semantic.status==='ready'&&pending?'Нужно обновить':indexLabels[semantic.status];
     let detail='Запустите локальный сервер с загруженной моделью и укажите её идентификатор.';
@@ -1394,6 +1391,60 @@
     // Saved. Whatever happens while the page takes the answer in is not a failed save.
     if(panel.alive())panel.dialog.close();
     steps.saved(answer);
+  }
+  function describeSearchIndex(search){
+    const labels={absent:'Не построен',ready:'Построен',unsupported:'Несовместимая версия',incomplete:'Построен не полностью'};
+    const anc=search?.source_anchors,ancStatus=anc?.status;
+    const sumCounts=obj=>Object.values(obj||{}).reduce((s,n)=>s+(Number(n)||0),0);
+    const pendingOf=part=>{
+      const keys=Object.keys(part?.dirty||{});
+      return keys.reduce((s,k)=>s+Math.max(0,(Number(part.dirty[k])||0)-(Number(part.fallback_records?.[k])||0)),0);
+    };
+    const pendingSearch=pendingOf(search),pendingAnchors=ancStatus==='ready'?pendingOf(anc):0;
+    const pendingTotal=pendingSearch+pendingAnchors;
+    const fallbackTotal=sumCounts(search?.fallback_records)+(ancStatus==='ready'?sumCounts(anc?.fallback_records):0);
+    const unrebuildable=(search?.status==='unsupported'&&search?.version!=='1')||ancStatus==='unsupported';
+    if(unrebuildable){
+      return {
+        canBuild:false,
+        buttonLabel:'Обновить индекс',
+        statusLabel:'Несовместимая версия',
+        detail:'Этой версии Richi недоступна пересборка данного индекса.',
+      };
+    }
+    if(search?.status==='absent'&&(!anc||ancStatus==='absent')){
+      return {canBuild:true,buttonLabel:'Построить индекс',statusLabel:labels.absent,detail:''};
+    }
+    if(search?.status==='ready'&&ancStatus==='absent'){
+      return {
+        canBuild:true,
+        buttonLabel:'Обновить индекс',
+        statusLabel:'Нужно обновить',
+        detail:'Индекс точных якорей источников ещё не построен. Обновите индекс, чтобы ускорить поиск по путям, URI и хэшам.',
+      };
+    }
+    if(search?.status==='incomplete'||(search?.status==='unsupported'&&search?.version==='1')||ancStatus==='incomplete'||(search?.status==='absent'&&ancStatus==='ready')){
+      return {
+        canBuild:true,
+        buttonLabel:'Обновить индекс',
+        statusLabel:search?.status==='unsupported'?'Нужно обновить':labels.incomplete,
+        detail:'Обновите индекс, чтобы восстановить его.',
+      };
+    }
+    if(pendingTotal>0){
+      return {
+        canBuild:true,
+        buttonLabel:'Обновить индекс',
+        statusLabel:'Нужно обновить',
+        detail:'Неиндексированных изменений: '+pendingTotal+'.'+(fallbackTotal?' Крупных записей на прямом чтении: '+fallbackTotal+'.':''),
+      };
+    }
+    return {
+      canBuild:true,
+      buttonLabel:'Обновить индекс',
+      statusLabel:labels[search?.status]||'',
+      detail:fallbackTotal?'Крупных записей на прямом чтении (обновление не требуется): '+fallbackTotal+'.':'',
+    };
   }
   // rules-agents-pure: end.
   const ruleTemplates={

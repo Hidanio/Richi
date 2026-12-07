@@ -40,18 +40,26 @@ SKIP_SEGMENTS = frozenset({
     "tmp", "var", "private", "com", "org", "net", "io", "dev", "test", "local", "localhost",
 })
 HEX_FULL = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
-HEX_QUERY = re.compile(r"(?:git:)?([0-9a-fA-F]{7,64})")
+HEX64_FULL = re.compile(r"[0-9a-f]{64}")
+HEX_QUERY = re.compile(r"(?:(git|sha256):)?([0-9a-fA-F]{7,64})", re.IGNORECASE)
 SHORT_LINK_RE = re.compile(r"(?<![\w/:.-])ra:[A-Za-z0-9_-]{16,43}(?![A-Za-z0-9_-])(?![./][A-Za-z0-9_])")
-RICHI_URI_RE = re.compile(r"richi://[^\s\"'<>()\[\]{},;]+")
-FILE_URI_RE = re.compile(r"file://[^\s\"'<>()\[\]{},;]+")
+RICHI_URI_RE = re.compile(r"richi://[^\s\"'<>()\[\]{},;`]+")
+FILE_URI_RE = re.compile(r"file://[^\s\"'<>()\[\]{},;`]+")
+HTTP_URI_RE = re.compile(r"https?://[^\s\"'<>()\[\]{},;`]+", re.IGNORECASE)
+HTTP_PCT_URI_RE = re.compile(r"https?://[^\s\"'<>()\[\]{},;`]*%[0-9A-Fa-f]{2}[^\s\"'<>()\[\]{},;`]*", re.IGNORECASE)
 RAW_TOKEN_RE = re.compile(r"(?:\./)?[^\s\"'<>()\[\]{},;]+")
 SYMBOL_RE = re.compile(r"[A-Za-z_]\w*(?:(?:\.|::)[A-Za-z_]\w*)+")
 LINE_SUFFIX_RE = re.compile(r"^(.*?)(?::\d+(?::\d+)?)$")
 NON_ISSUE_MASK_RE = re.compile(
-    r"(?<![\w])git:[0-9a-f]{7,64}(?![\w])"
+    r"(?<![\w])(?:git|sha256):[0-9a-f]{7,64}(?![\w])"
     r"|(?<![\w-])[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?![\w-])"
     r"|(?<![\w])(?:[0-9a-f]{64}|[0-9a-f]{40})(?![\w])"
 )
+_UNRESERVED_ASCII = frozenset(b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")
+_PCT_RUN_RE = re.compile(r"(?:%[0-9A-Fa-f]{2})+")
+_PCT_TRIPLET_RE = re.compile(r"%[0-9a-fA-F]{2}")
+_TRIM_URI_PUNCT = ".,;:!?\u2026"
+_TRIM_TOKEN_PUNCT = ".,;:!?`'\"\u2026"
 FRAGMENT_CHARS = 1500
 FRAGMENT_STEP = 1200
 
@@ -70,6 +78,48 @@ def _has_artifacts(conn):
 
 def _norm(value):
     return str(value or "").casefold().replace("ё", "е")
+
+
+def _decode_pct_run(match):
+    raw = bytes.fromhex(match.group(0).replace("%", ""))
+    out = []
+    idx = 0
+    size = len(raw)
+    while idx < size:
+        b = raw[idx]
+        if b < 0x80:
+            out.append(chr(b) if b in _UNRESERVED_ASCII else "%{:02x}".format(b))
+            idx += 1
+            continue
+        start = idx
+        while idx < size and raw[idx] >= 0x80:
+            idx += 1
+        for ch in raw[start:idx].decode("utf-8", errors="surrogateescape"):
+            code = ord(ch)
+            if 0xDC80 <= code <= 0xDCFF:
+                out.append("%{:02x}".format(code - 0xDC00))
+            elif 0x80 <= code <= 0x9F or ch.isspace():
+                out.extend("%{:02x}".format(x) for x in ch.encode("utf-8"))
+            else:
+                out.append(ch)
+    return "".join(out)
+
+
+def _decode_iri_preserving_reserved(part):
+    if not part or "%" not in part:
+        return part or ""
+    return _PCT_RUN_RE.sub(_decode_pct_run, part)
+
+
+def _http_url_parts(raw_url):
+    parsed = urlsplit(raw_url)
+    if not parsed.netloc:
+        return None
+    scheme_host = _norm(parsed.scheme + "://" + parsed.netloc)
+    dec_path = _decode_iri_preserving_reserved(parsed.path or "")
+    norm_path = _norm(dec_path).rstrip("/")
+    norm_query = _norm(_decode_iri_preserving_reserved(parsed.query)) if parsed.query else ""
+    return parsed, scheme_host, dec_path, norm_path, norm_query
 
 
 def chunk_text(text, max_chars=FRAGMENT_CHARS, step=FRAGMENT_STEP):
@@ -184,20 +234,31 @@ def _add_reference_keys(out, reference, *, git_path=None):
             _add_locator_keys(out, unquote(parsed.fragment))
         return
     if lower.startswith(("http://", "https://")):
-        parsed = urlsplit(ref)
-        base = _norm(parsed.scheme + "://" + parsed.netloc + parsed.path.rstrip("/"))
-        if base:
-            out.add(base)
-        if parsed.path and parsed.path != "/":
-            _add_path_keys(out, unquote(parsed.path))
-        if parsed.fragment:
-            _add_locator_keys(out, unquote(parsed.fragment))
+        parts = _http_url_parts(ref)
+        if parts is not None:
+            parsed, scheme_host, dec_path, norm_path, norm_query = parts
+            if norm_path:
+                base_url = scheme_host + norm_path
+                out.add(base_url)
+                if not norm_query:
+                    out.add(base_url + "?")
+                _add_path_keys(out, dec_path)
+            if norm_query:
+                out.add(scheme_host + norm_path + "?" + norm_query)
+            if parsed.fragment:
+                _add_locator_keys(out, unquote(parsed.fragment))
         return
     if lower.startswith("git:"):
         digest = lower[4:]
         if HEX_FULL.fullmatch(digest):
             out.add(digest)
             out.add("git:" + digest)
+            return
+    if lower.startswith("sha256:"):
+        digest = lower[7:]
+        if HEX64_FULL.fullmatch(digest):
+            out.add(digest)
+            out.add("sha256:" + digest)
             return
     out.add(lower)
     stripped_ref, frag = _split_path_locator(ref)
@@ -295,14 +356,23 @@ def extract_record_anchors(conn, family, identity, raw_sources, *, project=None,
         rev = item.get("revision")
         if isinstance(rev, str) and len(rev) <= 128:
             low_rev = _norm(rev).strip()
-            if low_rev.startswith("git:"):
-                low_rev = low_rev[4:]
-            if HEX_FULL.fullmatch(low_rev):
-                keys.add(low_rev)
-                keys.add("git:" + low_rev)
+            if low_rev.startswith("sha256:"):
+                digest = low_rev[7:]
+                if HEX64_FULL.fullmatch(digest):
+                    keys.add(digest)
+                    keys.add("sha256:" + digest)
+            else:
+                if low_rev.startswith("git:"):
+                    low_rev = low_rev[4:]
+                if HEX_FULL.fullmatch(low_rev):
+                    keys.add(low_rev)
+                    keys.add("git:" + low_rev)
         sha = item.get("sha256")
         if isinstance(sha, str) and HEX_FULL.fullmatch(sha.lower()):
-            keys.add(sha.lower())
+            low_sha = sha.lower()
+            keys.add(low_sha)
+            if len(low_sha) == 64:
+                keys.add("sha256:" + low_sha)
         if isinstance(git_info, dict):
             if isinstance(gpath, str):
                 _add_path_keys(keys, gpath)
@@ -389,7 +459,7 @@ def _expand_short_link_readonly(conn, token, *, project=None, max_edge_dt=None):
 
 
 def opaque_uri_tokens(query):
-    """Return ordered valid `ra:...` short links and trimmed `richi://` / `file://` URIs in `query`."""
+    """Return ordered valid `ra:...` short links and trimmed opaque URIs in `query`."""
     if not query:
         return []
     tokens = []
@@ -397,26 +467,27 @@ def opaque_uri_tokens(query):
         short = match.group(0)
         if artifact_shortlinks.is_token(short):
             tokens.append(short)
-    for pattern in (RICHI_URI_RE, FILE_URI_RE):
+    for pattern in (RICHI_URI_RE, FILE_URI_RE, HTTP_PCT_URI_RE):
         for uri in pattern.findall(query):
-            trimmed = uri.rstrip(".,;:!?")
+            trimmed = uri.rstrip(_TRIM_URI_PUNCT)
             if trimmed:
                 tokens.append(trimmed)
     return tokens
 
 
 def scrub_opaque_uris(query):
-    """Replace valid `ra:...` short links and `richi://` / `file://` URIs with spaces."""
+    """Replace valid `ra:...` short links and `richi://` / `file://` / percent-encoded HTTP URIs with spaces."""
     without_short = SHORT_LINK_RE.sub(
         lambda m: " " if artifact_shortlinks.is_token(m.group(0)) else m.group(0),
         query or "",
     )
     without_richi = RICHI_URI_RE.sub(" ", without_short)
-    return FILE_URI_RE.sub(" ", without_richi)
+    without_file = FILE_URI_RE.sub(" ", without_richi)
+    return HTTP_PCT_URI_RE.sub(" ", without_file)
 
 
 def mask_non_issue_identifiers(normalized_text):
-    """Blank opaque URIs, UUIDs, `git:` prefixes, and full SHA-1/SHA-256 digests with equal-length spaces."""
+    """Blank opaque URIs, UUIDs, `git:`/`sha256:` prefixes, and full digests with equal-length spaces."""
     if not normalized_text:
         return ""
     masked = SHORT_LINK_RE.sub(
@@ -425,6 +496,7 @@ def mask_non_issue_identifiers(normalized_text):
     )
     masked = RICHI_URI_RE.sub(lambda m: " " * (m.end() - m.start()), masked)
     masked = FILE_URI_RE.sub(lambda m: " " * (m.end() - m.start()), masked)
+    masked = HTTP_URI_RE.sub(lambda m: _PCT_TRIPLET_RE.sub("   ", m.group(0)), masked)
     return NON_ISSUE_MASK_RE.sub(lambda m: " " * (m.end() - m.start()), masked)
 
 
@@ -436,9 +508,9 @@ def query_anchors(conn, query, *, project=None, max_edge_dt=None):
     seen = set()
 
     def emit(label, key, hex_prefix=False):
-        if not key or (key, hex_prefix) in seen:
+        if not key or (label, key, hex_prefix) in seen:
             return
-        seen.add((key, hex_prefix))
+        seen.add((label, key, hex_prefix))
         found.append({"label": label, "key": key, "hex_prefix": hex_prefix})
 
     for match in SHORT_LINK_RE.finditer(query):
@@ -454,7 +526,7 @@ def query_anchors(conn, query, *, project=None, max_edge_dt=None):
         emit(short, _norm(short))
 
     for uri in RICHI_URI_RE.findall(query):
-        trimmed = uri.rstrip(".,;:!?")
+        trimmed = uri.rstrip(_TRIM_URI_PUNCT)
         low = _norm(trimmed)
         emit(trimmed, low)
         decoded = _norm(unquote(trimmed))
@@ -462,7 +534,7 @@ def query_anchors(conn, query, *, project=None, max_edge_dt=None):
             emit(trimmed, decoded)
 
     for file_uri in FILE_URI_RE.findall(query):
-        trimmed = file_uri.rstrip(".,;:!?")
+        trimmed = file_uri.rstrip(_TRIM_URI_PUNCT)
         parsed = urlsplit(trimmed)
         raw_file_path = unquote(parsed.path or "")
         if parsed.netloc and parsed.netloc.lower() != "localhost":
@@ -472,30 +544,39 @@ def query_anchors(conn, query, *, project=None, max_edge_dt=None):
         if cleaned_file:
             emit(trimmed, cleaned_file)
 
+    for http_uri in HTTP_URI_RE.findall(query):
+        trimmed = http_uri.rstrip(_TRIM_URI_PUNCT)
+        parts = _http_url_parts(trimmed)
+        if parts is None:
+            continue
+        _, scheme_host, _, norm_path, norm_query = parts
+        if norm_query:
+            emit(trimmed, scheme_host + norm_path + "?" + norm_query)
+            if norm_path:
+                emit(trimmed, scheme_host + norm_path + "?")
+        elif norm_path:
+            emit(trimmed, scheme_host + norm_path)
+
     scrubbed = scrub_opaque_uris(query)
     for raw in RAW_TOKEN_RE.findall(scrubbed):
-        tok = raw.strip(".,;:!?`'\"")
+        tok = raw.strip(_TRIM_TOKEN_PUNCT)
         if len(tok) < 3:
             continue
         low_tok = _norm(tok)
-        if low_tok.startswith(("entry:", "entity:", "edge:", "project:")):
-            continue
-        if low_tok.startswith(("http://", "https://")):
-            parsed = urlsplit(tok)
-            if parsed.netloc and parsed.path and parsed.path != "/":
-                emit(tok, _norm(parsed.scheme + "://" + parsed.netloc + parsed.path.rstrip("/")))
+        if low_tok.startswith(("entry:", "entity:", "edge:", "project:", "http://", "https://")):
             continue
         explicit_rel = tok.startswith(("./", "/"))
         check_tok = tok[2:] if tok.startswith("./") else tok
         hex_match = HEX_QUERY.fullmatch(check_tok)
         if hex_match:
-            digits = hex_match.group(1)
-            explicit_git = check_tok.lower().startswith("git:")
-            full_digest = len(digits) in {40, 64}
+            scheme = (hex_match.group(1) or "").lower()
+            digits = hex_match.group(2)
+            explicit_prefix = scheme in {"git", "sha256"}
+            full_digest = len(digits) == 64 or (scheme != "sha256" and len(digits) == 40)
             mixed_short = any(ch.isdigit() for ch in digits) and any(ch in "abcdefABCDEF" for ch in digits)
-            if explicit_git or full_digest or mixed_short:
+            if explicit_prefix or full_digest or mixed_short:
                 low_hex = digits.lower()
-                emit(tok, low_hex, hex_prefix=len(low_hex) < 64)
+                emit(check_tok, low_hex, hex_prefix=len(low_hex) < 64)
                 continue
         path_tok, _ = _split_path_locator(check_tok)
         if "/" in path_tok:
@@ -876,7 +957,7 @@ def _catalog_uri_entities(conn, key, *, entity_id=None, project=None, max_edge_d
     return {cand_id} if has_folded else set()
 
 
-def _catalog_hex_entities(conn, key, hex_prefix, *, entity_id=None, project=None, max_edge_dt=None):
+def _catalog_hex_entities(conn, key, hex_prefix, *, entity_id=None, project=None, max_edge_dt=None, sha256_only=False):
     """Resolve published file SHA-256 and version `commit_oid` values via `artifact_*` tables."""
     if not _has_artifacts(conn) or not re.fullmatch(r"[0-9a-f]{7,64}", key):
         return set()
@@ -895,7 +976,7 @@ def _catalog_hex_entities(conn, key, hex_prefix, *, entity_id=None, project=None
                 )
             ):
                 return {entity_id}
-            if len(key) <= 40 and any(
+            if not sha256_only and len(key) <= 40 and any(
                 _within_as_of(cat, max_edge_dt)
                 for (cat,) in conn.execute(
                     "SELECT created_at FROM artifact_versions WHERE entity_id = ? AND closed = 1 "
@@ -915,7 +996,7 @@ def _catalog_hex_entities(conn, key, hex_prefix, *, entity_id=None, project=None
             )
             if _within_as_of(cat, max_edge_dt) and _artifact_visible_in_project(conn, eid, project)
         )
-        if len(key) <= 40:
+        if not sha256_only and len(key) <= 40:
             found.update(
                 eid
                 for eid, cat in conn.execute(
@@ -947,7 +1028,7 @@ def _catalog_hex_entities(conn, key, hex_prefix, *, entity_id=None, project=None
             )
             if _within_as_of(cat, max_edge_dt) and _artifact_visible_in_project(conn, eid, project)
         )
-    elif len(key) == 40:
+    elif not sha256_only and len(key) == 40:
         if entity_id is not None:
             hit = any(
                 _within_as_of(cat, max_edge_dt)
@@ -987,9 +1068,12 @@ def lookup_ids(conn, family, anchors):
             )
         )
     for item in anchors:
+        sha256_only = item["label"].lower().startswith("sha256:")
         if item["hex_prefix"]:
             upper = _upper_bound(item["key"])
             clause = " AND key < ?" if upper is not None else ""
+            if sha256_only:
+                clause += " AND length(key) = 64"
             params = [fam, item["key"]] + ([upper] if upper is not None else [])
             result.update(
                 row[0]
@@ -1002,7 +1086,7 @@ def lookup_ids(conn, family, anchors):
             if item["key"].startswith("richi://artifact/"):
                 result.update(_catalog_uri_entities(conn, item["key"]))
             elif item["hex_prefix"] or HEX_FULL.fullmatch(item["key"]):
-                result.update(_catalog_hex_entities(conn, item["key"], item["hex_prefix"]))
+                result.update(_catalog_hex_entities(conn, item["key"], item["hex_prefix"], sha256_only=sha256_only))
     result.update(row[0] for row in conn.execute("SELECT id FROM " + ANCHOR_DIRTY + " WHERE family = ?", (family,)))
     return result
 
@@ -1024,10 +1108,12 @@ def record_matches(conn, family, record, anchors, *, project=None, max_edge_dt=N
         if item["label"] in seen_labels:
             continue
         target = item["key"]
+        sha256_only = item["label"].lower().startswith("sha256:")
+        full_re = HEX64_FULL if sha256_only else HEX_FULL
         hit = (
-            any(k.startswith(target) and HEX_FULL.fullmatch(k) for k in keys)
+            any(k.startswith(target) and full_re.fullmatch(k) for k in keys)
             if item["hex_prefix"]
-            else target in keys
+            else ((not sha256_only or len(target) == 64) and target in keys)
         )
         if not hit and is_catalog_artifact:
             if target.startswith("richi://artifact/"):
@@ -1036,7 +1122,7 @@ def record_matches(conn, family, record, anchors, *, project=None, max_edge_dt=N
                         conn, target, entity_id=identity, project=project, max_edge_dt=max_edge_dt
                     )
                 )
-            elif item["hex_prefix"] or HEX_FULL.fullmatch(target):
+            elif item["hex_prefix"] or full_re.fullmatch(target):
                 hit = bool(
                     _catalog_hex_entities(
                         conn,
@@ -1045,6 +1131,7 @@ def record_matches(conn, family, record, anchors, *, project=None, max_edge_dt=N
                         entity_id=identity,
                         project=project,
                         max_edge_dt=max_edge_dt,
+                        sha256_only=sha256_only,
                     )
                 )
         if hit:

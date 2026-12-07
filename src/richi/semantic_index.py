@@ -174,7 +174,10 @@ def local_request(endpoint, route, payload, timeout, *, maximum=None):
             raise Unavailable("endpoint response is too large")
         return json.loads(data.decode("utf-8"))
     except (urllib.error.URLError, socket.timeout, HTTPException, OSError, ValueError) as exc:
-        raise Unavailable(str(exc)[:200] or type(exc).__name__) from exc
+        detail = str(exc)[:200] or type(exc).__name__
+        if getattr(exc, "fp", None) is not None:
+            exc.close()
+        raise Unavailable(detail) from exc
 
 
 def embed(endpoint, model, texts, timeout):

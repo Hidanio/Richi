@@ -361,7 +361,7 @@ DETAILS = {
                   ("Only decisions and experiments",
                    "richi recall \"connection pool\" --where \"kind IN ('decision', 'experiment')\""),
                   ("Why is a known record not found?", 'richi recall "cache" --expect entry:decision:local-cache')),
-        see=("discover", "fetch", "brief", "filters")),
+        see=("discover", "fetch", "brief", "filters", "search-index lexize")),
     "brief": dict(about="""
         Starts from recall and, when asked, adds knowledge attached to files changed
         between --base and --target (or the working tree), plus one hop of stored

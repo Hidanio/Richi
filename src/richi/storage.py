@@ -4,7 +4,7 @@ from pathlib import Path
 import sqlite3
 import stat
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 
 from .compact import max_chars
 from .output import rendered
@@ -289,57 +289,70 @@ def _fts_action(conn, backend, api):
         return {"action": "fts_optimize", "status": "skipped", "reason": "scan_backend"}
     from . import index_check
 
-    fts_errors = []
     try:
-        with _deadline(conn, SQL_SECONDS):
-            by_type = index_check._objects_by_type(conn)
-            fts_state = index_check._check_fts(conn, backend, by_type, api, fts_errors)
+        with sql_deadline(conn, SQL_SECONDS):
+            kind, fts_errors = index_check.inspect_fts(conn, backend, api)
     except sqlite3.OperationalError as exc:
-        if "interrupted" not in str(exc).lower():
+        if not index_check.is_interrupt(exc):
             raise
-        fts_state = "ok"
-    if fts_state == "error" and "entries_fts" in by_type.get("table", ()):
+        kind, fts_errors = "ok", []
+    if kind == "schema_error":
+        err = api.MemoryError("Cannot maintain FTS index: " + fts_errors[0] + "; run richi check")
+        err.code = "integrity_error"
+        raise err
+    if kind == "drift":
         return {"action": "fts_rebuild", "status": "planned", "reason": "repair_fts_drift"}
     return {"action": "fts_optimize", "status": "planned", "reason": "merge_fts_segments"}
 
 
 def _optimize(conn, args, api, database):
-    backend = api.backend(conn)
-    actions = [_fts_action(conn, backend, api), _planner_action(sqlite3.sqlite_version_info)]
-    report = {"status": "plan", "scope": _scope(args, database), "actions": actions,
-              "coverage": {"output_complete": True}, "backup": None,
-              "notice": "Index maintenance only: no deletion, VACUUM, checkpoint or application schema change. Speed and disk savings are not guaranteed."}
-    if not args.apply:
-        return _bound(report, args.max_chars, api)
-    if getattr(args, "project_path", None) is not None:
-        raise api.MemoryError("storage optimize --apply is workspace-wide; omit --project-path")
-    if conn.in_transaction:
-        raise api.MemoryError("Storage maintenance requires no active transaction")
-    if conn.execute("PRAGMA query_only").fetchone()[0]:
-        raise api.MemoryError("Storage maintenance requires a writable connection")
-    # Validate the predictable response before backup/index writes.
-    report["backup"] = str(database.parent / "backups" / (database.stem + "-" + "0" * 22 + ".sqlite3"))
-    preview = dict(report, status="applied", actions=[dict(action, status="completed")
-        if action["status"] == "planned" else dict(action) for action in actions])
-    _bound(preview, args.max_chars, api)
-    report["backup"] = api.backup(conn, database, None)["backup"]
-    original_limit = None
-    try:
-        with api.transaction(conn), _deadline(conn, 30.0):
-            if backend == "fts5":
-                if actions[0]["action"] == "fts_rebuild":
-                    conn.execute("INSERT INTO entries_fts(entries_fts) VALUES ('rebuild')")
-                conn.execute("INSERT INTO entries_fts(entries_fts) VALUES ('optimize')")
-            if actions[1]["status"] == "planned":
-                original_limit = conn.execute("PRAGMA analysis_limit").fetchone()[0]
-                conn.execute("PRAGMA analysis_limit=" + str(ANALYSIS_LIMIT))
-                conn.execute("PRAGMA " + actions[1]["pragma"]).fetchall()
-    except (sqlite3.Error, OSError) as exc:
-        raise api.MemoryError("Storage optimization failed; index transaction rolled back; backup retained at " +
-                              report["backup"] + ": " + str(exc)) from exc
-    finally:
-        if original_limit is not None:
-            conn.execute("PRAGMA analysis_limit=" + str(original_limit))
+    from . import index_check
+
+    if args.apply:
+        if getattr(args, "project_path", None) is not None:
+            raise api.MemoryError("storage optimize --apply is workspace-wide; omit --project-path")
+        if conn.in_transaction:
+            raise api.MemoryError("Storage maintenance requires no active transaction")
+        if conn.execute("PRAGMA query_only").fetchone()[0]:
+            raise api.MemoryError("Storage maintenance requires a writable connection")
+    with index_check.untrusted_schema(conn):
+        with (nullcontext() if conn.in_transaction else api.transaction(conn, write=False)):
+            backend = api.backend(conn)
+            fts_act = _fts_action(conn, backend, api)
+        actions = [fts_act, _planner_action(sqlite3.sqlite_version_info)]
+        report = {"status": "plan", "scope": _scope(args, database), "actions": actions,
+                  "coverage": {"output_complete": True}, "backup": None,
+                  "notice": "Index maintenance only: no deletion, VACUUM, checkpoint or application schema change. Speed and disk savings are not guaranteed."}
+        if not args.apply:
+            return _bound(report, args.max_chars, api)
+        # Validate the predictable response before backup/index writes.
+        report["backup"] = str(database.parent / "backups" / (database.stem + "-" + "0" * 22 + ".sqlite3"))
+        preview = dict(report, status="applied", actions=[dict(action, status="completed")
+            if action["status"] == "planned" else dict(action) for action in actions])
+        _bound(preview, args.max_chars, api)
+        report["backup"] = api.backup(conn, database, None)["backup"]
+        original_limit = None
+        try:
+            with api.transaction(conn), sql_deadline(conn, 30.0):
+                if backend == "fts5" and actions[0]["status"] == "planned":
+                    valid, reason = index_check.fts_schema_valid(conn, api)
+                    if not valid:
+                        err = api.MemoryError("Cannot maintain FTS index: " + reason + "; run richi check")
+                        err.code = "integrity_error"
+                        raise err
+                    if actions[0]["action"] == "fts_rebuild":
+                        conn.execute("INSERT INTO entries_fts(entries_fts) VALUES ('rebuild')")
+                    conn.execute("INSERT INTO entries_fts(entries_fts) VALUES ('optimize')")
+                if actions[1]["status"] == "planned":
+                    original_limit = conn.execute("PRAGMA analysis_limit").fetchone()[0]
+                    conn.execute("PRAGMA analysis_limit=" + str(ANALYSIS_LIMIT))
+                    conn.execute("PRAGMA " + actions[1]["pragma"]).fetchall()
+        except (sqlite3.Error, OSError) as exc:
+            raise api.MemoryError("Storage optimization failed; index transaction rolled back; backup retained at " +
+                                  report["backup"] + ": " + str(exc)) from exc
+        finally:
+            if original_limit is not None:
+                conn.execute("PRAGMA analysis_limit=" + str(original_limit))
     for action in actions:
         if action["status"] == "planned":
             action["status"] = "completed"

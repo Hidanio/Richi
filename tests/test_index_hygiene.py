@@ -138,14 +138,14 @@ class IndexHygieneAndCheckTests(unittest.TestCase):
         self.store.lose_db()
         restored_drifted = self.store.art("restore", drifted_bundle)
         self.assertEqual(restored_drifted["status"], "restored")
-        self.assertEqual(restored_drifted.get("next_command"), "richi migrate")
+        self.assertEqual(restored_drifted.get("next_command"), "richi storage optimize --apply")
+        with closing(memory.connect(self.store.db, readonly=True)) as conn:
+            sql_after = conn.execute(
+                "SELECT sql FROM sqlite_master WHERE type='trigger' AND name='entries_fts_update'"
+            ).fetchone()[0]
+            self.assertEqual(sql_after, memory.FTS_UPDATE_TRIGGER_SQL)
         repaired_fts = self.store.run_cli("storage", "optimize", "--apply")
         self.assertEqual(repaired_fts["actions"][0]["action"], "fts_rebuild")
-        migrated = self.store.run_cli("migrate")
-        self.assertEqual(
-            (migrated["status"], migrated["from_version"], migrated["schema_version"]),
-            ("migrated", memory.SCHEMA, memory.SCHEMA),
-        )
         self.assertEqual(self.store.run_cli("migrate")["status"], "existing")
         self.assertEqual(self.store.run_cli("check")["status"], "ok")
 
@@ -472,12 +472,164 @@ class IndexHygieneAndCheckTests(unittest.TestCase):
         with self.assertRaisesRegex(memory.MemoryError, "artifact blob dirty queue is missing required columns"):
             self.store.run_cli("check", db=bad_blob_db)
 
-        # 3) Timeout `interrupted` inside `artifact_shortlinks.validate_links` propagates as `sqlite_error`, not corrupt link.
+        # 3) Timeout `interrupted` and `SQLITE_BUSY` inside `validate_links` / `inspect_fts` propagate cleanly (`R3-F2`).
         with unittest.mock.patch.object(
             artifact_shortlinks, "validate_links", side_effect=sqlite3.OperationalError("interrupted")
         ):
             with self.assertRaisesRegex(memory.MemoryError, "sqlite_error"):
                 self.store.run_cli("check")
+        with unittest.mock.patch.object(
+            artifact_shortlinks, "validate_links", side_effect=sqlite3.OperationalError("database is locked")
+        ):
+            with self.assertRaises(memory.MemoryError) as busy_ctx:
+                self.store.run_cli("check")
+            self.assertTrue(memory._store_busy(busy_ctx.exception))
+        with closing(memory.connect(self.store.db, readonly=True)) as ro_conn:
+            with unittest.mock.patch.object(
+                index_check, "inspect_fts", side_effect=sqlite3.OperationalError("database is locked")
+            ):
+                with self.assertRaisesRegex(sqlite3.OperationalError, "database is locked"):
+                    from richi import storage
+
+                    storage._fts_action(ro_conn, "fts5", memory)
+
+        # 4) R3-F7 & R3-T6 (M6): hollowed-out `richi_brief_prefixes_v1`, tampered derived trigger SQL,
+        #    absent 64-hex `BLOB_DIRTY` digest, oversized record missing `ANCHOR_DIRTY`, `artifact_files`
+        #    missing `artifact_blobs`, and Schema-6 corrupt short link all fail `richi check`.
+        self.store.publish()
+        check_copy = self.store.root / "r3_check_copy.sqlite3"
+        with closing(memory.connect(self.store.db, readonly=True)) as src_conn, closing(
+            sqlite3.connect(str(check_copy))
+        ) as dst_conn:
+            src_conn.backup(dst_conn)
+        with closing(memory.connect(check_copy)) as conn, memory.transaction(conn):
+            memory.entry_put(
+                conn,
+                {
+                    "id": "note:r3-meas",
+                    "kind": "note",
+                    "title": "Measured card",
+                    "summary": "Latency probe.",
+                    "knowledge_state": "confirmed",
+                    "project_ids": ["search"],
+                    "sources": [
+                        {
+                            "reference": "src/r3_probe.py",
+                            "measurements": [{"metric": "p99", "value": "12", "unit": "ms", "sample": "ci"}],
+                        }
+                    ],
+                },
+            )
+            search_index.build(conn, memory)
+            conn.execute(
+                "DELETE FROM " + search_index.ANNOTATIONS + " WHERE prefix != ?",
+                (search_index.ANNOTATION_COMPLETE,),
+            )
+        with self.assertRaisesRegex(memory.MemoryError, "brief prefix index keys out of sync"):
+            self.store.run_cli("check", db=check_copy)
+
+        self.store.run_cli("search-index", "build", db=check_copy)
+        with closing(memory.connect(check_copy)) as conn, memory.transaction(conn):
+            conn.execute("DROP TRIGGER richi_source_anchors_entries_update")
+            conn.execute(
+                "CREATE TRIGGER richi_source_anchors_entries_update AFTER UPDATE ON entries BEGIN SELECT 1; END"
+            )
+        with self.assertRaisesRegex(memory.MemoryError, "source_anchors trigger .* is invalid"):
+            self.store.run_cli("check", db=check_copy)
+
+        self.store.run_cli("search-index", "build", db=check_copy)
+        with closing(memory.connect(check_copy)) as conn, memory.transaction(conn):
+            conn.execute("INSERT INTO " + source_anchors.BLOB_DIRTY + " VALUES (?, 'write')", ("f" * 64,))
+        with self.assertRaisesRegex(memory.MemoryError, "absent catalog blob"):
+            self.store.run_cli("check", db=check_copy)
+
+        self.store.run_cli("search-index", "build", db=check_copy)
+        with unittest.mock.patch.object(source_anchors, "MAX_ANCHORS_PER_RECORD", 1):
+            with self.assertRaisesRegex(memory.MemoryError, "missing dirty fallback marker"):
+                self.store.run_cli("check", db=check_copy)
+
+        with closing(sqlite3.connect(str(check_copy))) as raw_conn, raw_conn:
+            raw_conn.execute("PRAGMA foreign_keys = OFF")
+            raw_conn.execute("DELETE FROM " + source_anchors.BLOB_DIRTY + " WHERE sha256 = ?", ("f" * 64,))
+            prev_ver, prev_uid = raw_conn.execute(
+                "SELECT version, version_uid FROM artifact_versions WHERE entity_id = 'artifact:bench' ORDER BY version DESC LIMIT 1"
+            ).fetchone()
+            orphan_uid = "00000000-0000-4000-8000-000000000077"
+            raw_conn.execute(
+                "INSERT INTO artifact_versions (entity_id, version, version_uid, parent_uid, request_id, digest, "
+                "project_id, created_at, closed) VALUES ('artifact:bench', ?, ?, ?, 'req-orphan-99', 'd99', "
+                "'search', '2026-12-07T00:00:00Z', 0)",
+                (prev_ver + 1, orphan_uid, prev_uid),
+            )
+            raw_conn.execute(
+                "INSERT INTO artifact_files VALUES ('artifact:bench', ?, 'orphan.txt', ?, 'text/plain')",
+                (orphan_uid, "e" * 64),
+            )
+        with self.assertRaisesRegex(memory.MemoryError, "artifact_files references a digest missing from artifact_blobs"):
+            self.store.run_cli("check", db=check_copy)
+
+        from artifact_legacy_fixture import previous_artifact_layout
+
+        s6_copy = self.store.root / "r3_s6_shortlink.sqlite3"
+        with closing(memory.connect(self.store.db, readonly=True)) as src_conn, closing(
+            sqlite3.connect(str(s6_copy))
+        ) as dst_conn:
+            src_conn.backup(dst_conn)
+        with closing(sqlite3.connect(str(s6_copy))) as raw_conn, raw_conn:
+            for tbl in ("scenario_events", "scenario_steps", "scenario_runs"):
+                raw_conn.execute("DROP TABLE IF EXISTS " + tbl)
+            previous_artifact_layout(raw_conn, 6)
+            raw_conn.execute("PRAGMA user_version = 6")
+            raw_conn.execute(
+                "INSERT INTO metadata VALUES (?, 'richi://artifact/corrupt')",
+                (artifact_shortlinks.KEY_PREFIX + "B" * 16,),
+            )
+        with self.assertRaisesRegex(memory.MemoryError, "artifact short links invalid"):
+            self.store.run_cli("check", db=s6_copy)
+
+        # 5) R3-T1 (M1): `storage-panel.js` optimize plan/apply UI sends `{ apply: false/true }` and renders `fts_rebuild`.
+        import shutil
+        import test_storage_panel
+
+        if shutil.which("node"):
+            panel_tester = test_storage_panel.StoragePanelLogicTests("test_full_storage_panel_renders_diff_task_history_and_admin_contracts")
+            panel_tester.run_storage_panel_script(r"""
+              const baseFetch = globalThis.fetch;
+              globalThis.fetch = async (url, init = {}) => {
+                const u = new URL(url, 'http://127.0.0.1');
+                if ((init.method || 'GET') === 'POST' && u.pathname === '/api/storage/optimize') {
+                  const parsedBody = init.body ? JSON.parse(init.body) : {};
+                  recordedPosts.push({ path: u.pathname, headers: init.headers || {}, body: parsedBody });
+                  const isApply = Boolean(parsedBody.apply);
+                  return {
+                    ok: true,
+                    status: 200,
+                    json: async () => ({
+                      status: isApply ? 'applied' : 'plan',
+                      backup: isApply ? '/tmp/backups/memory-test.sqlite3' : null,
+                      actions: [
+                        { action: 'fts_rebuild', status: isApply ? 'completed' : 'planned', reason: 'repair_fts_drift' },
+                        { action: 'planner_optimize', status: isApply ? 'completed' : 'planned' },
+                      ],
+                    }),
+                  };
+                }
+                return baseFetch(url, init);
+              };
+              location.hash = '#storage?tab=admin';
+              await globalThis.RichiStorage.activate(location.hash);
+              const planOptBtn = findNode(mount, (n) => n.tag === 'button' && n.textContent === 'План');
+              await planOptBtn.dispatchAsync('click', {});
+              assert.equal(recordedPosts.at(-1).path, '/api/storage/optimize');
+              assert.deepEqual(recordedPosts.at(-1).body, { apply: false });
+              assert.match(mount.textContent, /fts_rebuild: planned/);
+              const applyOptBtn = findNode(mount, (n) => n.tag === 'button' && n.textContent === 'Применить с бэкапом');
+              await applyOptBtn.dispatchAsync('click', {});
+              assert.equal(recordedPosts.at(-1).path, '/api/storage/optimize');
+              assert.deepEqual(recordedPosts.at(-1).body, { apply: true });
+              assert.match(mount.textContent, /fts_rebuild: completed/);
+              assert.match(mount.textContent, /memory-test\.sqlite3/);
+            """)
 
 
 if __name__ == "__main__":

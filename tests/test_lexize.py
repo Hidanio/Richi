@@ -250,6 +250,30 @@ class LexizeAndSpanTests(unittest.TestCase):
         self.assertEqual(bad_check.returncode, 1)
         self.assertIn("malformed question vector", bad_check.stderr)
 
+        # R3-F6 & R3-T5 (D2): `semantic_index.local_request` closes `HTTPError.fp` with zero `ResourceWarning`s.
+        import gc
+        import warnings
+
+        rw_caught = []
+        orig_show = warnings.showwarning
+
+        def capture_rw(message, category, filename, lineno, file=None, line=None):
+            if issubclass(category, ResourceWarning):
+                rw_caught.append(str(message))
+            return orig_show(message, category, filename, lineno, file=file, line=line)
+
+        warnings.showwarning = capture_rw
+        try:
+            warnings.simplefilter("always", ResourceWarning)
+            with self.assertRaises(semantic_index.Unavailable) as unavail_ctx:
+                semantic_index.local_request(sem.endpoint, "/nonexistent-404", {"x": 1}, 2.0)
+            self.assertIsNotNone(unavail_ctx.exception.__cause__)
+            del unavail_ctx
+            gc.collect()
+        finally:
+            warnings.showwarning = orig_show
+        self.assertEqual(rw_caught, [])
+
 
 if __name__ == "__main__":
     unittest.main()

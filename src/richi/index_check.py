@@ -4,16 +4,18 @@ Runs inside the caller's read snapshot (`mode=ro`, `query_only=ON`, `trusted_sch
 without modifying the workspace database or opening its file a second time.
 """
 
-from contextlib import closing
+from contextlib import closing, contextmanager
 import itertools
 import re
 import sqlite3
 import time
 
-from . import artifact_catalog, artifact_shortlinks, source_anchors
+from . import artifact_catalog, artifact_shortlinks, errors, source_anchors
+from .errors import ArtifactError
 
 
 FTS_TRIGGERS = ("entries_fts_insert", "entries_fts_delete", "entries_fts_update")
+FTS_SHADOW_TABLES = frozenset({"entries_fts_data", "entries_fts_idx", "entries_fts_docsize", "entries_fts_config"})
 HEX64 = re.compile(r"[0-9a-f]{64}")
 EXPECTED_FTS_TABLE_SQL = (
     "CREATE VIRTUAL TABLE entries_fts USING fts5( "
@@ -42,8 +44,26 @@ def _norm_sql(sql):
     return " ".join((sql or "").strip().rstrip(";").split())
 
 
-def _is_interrupt(exc):
+def is_interrupt(exc):
     return "interrupted" in str(exc).lower() or (getattr(exc, "sqlite_errorcode", 0) & 0xFF) == 9
+
+
+_is_interrupt = is_interrupt
+
+
+@contextmanager
+def untrusted_schema(conn):
+    prev = conn.execute("PRAGMA trusted_schema").fetchone()
+    if prev and prev[0]:
+        conn.execute("PRAGMA trusted_schema = OFF")
+    try:
+        yield conn
+    finally:
+        if prev and prev[0]:
+            try:
+                conn.execute("PRAGMA trusted_schema = ON")
+            except sqlite3.ProgrammingError:
+                pass
 
 
 def _objects_by_type(conn):
@@ -58,21 +78,20 @@ def _all_names(by_type):
     return set().union(*by_type.values())
 
 
-def _check_fts(conn, search_backend, by_type, api, errors, *, deadline=None):
-    if search_backend != "fts5":
-        if "entries_fts" in by_type["table"] or any(name in by_type["trigger"] for name in FTS_TRIGGERS):
-            errors.append("entries_fts objects exist while search_backend is scan")
-            return "error"
-        return "absent"
+def fts_schema_valid(conn, api, *, by_type=None):
+    if by_type is None:
+        by_type = _objects_by_type(conn)
+    if "entries" not in by_type["table"]:
+        return False, "entries table is missing"
     if "entries_fts" not in by_type["table"]:
-        errors.append("entries_fts table is missing while search_backend is fts5")
-        return "error"
+        return False, "entries_fts table is missing while search_backend is fts5"
     fts_row = conn.execute(
         "SELECT sql FROM sqlite_master WHERE type='table' AND name='entries_fts'"
     ).fetchone()
     if fts_row is None or _norm_sql(fts_row[0]) != EXPECTED_FTS_TABLE_SQL:
-        errors.append("entries_fts definition differs from the canonical schema")
-        return "error"
+        return False, "entries_fts definition differs from the canonical schema"
+    if not FTS_SHADOW_TABLES.issubset(by_type["table"]):
+        return False, "entries_fts shadow tables are incomplete"
     triggers = {
         row[0]: (row[1], _norm_sql(row[2]))
         for row in conn.execute(
@@ -81,94 +100,130 @@ def _check_fts(conn, search_backend, by_type, api, errors, *, deadline=None):
         )
     }
     if any(triggers.get(name, (None, None))[0] != "entries" for name in FTS_TRIGGERS):
-        errors.append("entries_fts triggers are missing or bound to the wrong table")
-        return "error"
+        return False, "entries_fts triggers are missing or bound to the wrong table"
     allowed_updates = {_norm_sql(api.FTS_UPDATE_TRIGGER_SQL), LEGACY_FTS_UPDATE_SQL}
     if (
         triggers["entries_fts_insert"][1] != EXPECTED_FTS_INSERT_SQL
         or triggers["entries_fts_delete"][1] != EXPECTED_FTS_DELETE_SQL
         or triggers["entries_fts_update"][1] not in allowed_updates
     ):
-        errors.append("entries_fts trigger SQL differs from supported definitions")
-        return "error"
-    created_live_vocab = False
-    try:
-        with closing(sqlite3.Connection(":memory:")) as mem:
-            mem.execute("PRAGMA trusted_schema = OFF")
-            mem.execute("CREATE TABLE entries(id TEXT, title TEXT, summary TEXT, jira_key TEXT, tags TEXT, aliases TEXT)")
-            mem.execute(
-                "CREATE VIRTUAL TABLE expected_fts USING fts5("
-                "id, title, summary, jira_key, tags, aliases, content='entries', content_rowid='rowid')"
-            )
-            mem.executemany(
-                "INSERT INTO entries(rowid, id, title, summary, jira_key, tags, aliases) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?)",
-                conn.execute("SELECT rowid, id, title, summary, jira_key, tags, aliases FROM entries"),
-            )
-            mem.execute("INSERT INTO expected_fts(expected_fts) VALUES('rebuild')")
-            live_docs = [tuple(row) for row in conn.execute("SELECT id, sz FROM entries_fts_docsize ORDER BY id")]
-            expected_docs = mem.execute("SELECT id, sz FROM expected_fts_docsize ORDER BY id").fetchall()
-            if live_docs != expected_docs:
-                errors.append("entries_fts_docsize is out of sync with entries")
-                return "error"
-            live_total = conn.execute("SELECT block FROM entries_fts_data WHERE id = 1").fetchone()
-            expected_total = mem.execute("SELECT block FROM expected_fts_data WHERE id = 1").fetchone()
-            norm_total = lambda row: b"" if row is None or not any(row[0]) else bytes(row[0])
-            if norm_total(live_total) != norm_total(expected_total):
-                errors.append("entries_fts totals record is out of sync with entries")
-                return "error"
-            try:
-                mem.execute("CREATE VIRTUAL TABLE expected_inst USING fts5vocab(expected_fts, instance)")
-                prev_qo = conn.execute("PRAGMA query_only").fetchone()[0]
-                if prev_qo:
-                    conn.execute("PRAGMA query_only = OFF")
+        return False, "entries_fts trigger SQL differs from supported definitions"
+    return True, None
+
+
+def inspect_fts(conn, search_backend, api, *, by_type=None, deadline=None):
+    """Classify FTS5 health into ('absent' | 'ok' | 'drift' | 'schema_error', errors)."""
+    check_errors = []
+    with untrusted_schema(conn):
+        if by_type is None:
+            by_type = _objects_by_type(conn)
+        if search_backend != "fts5":
+            if "entries_fts" in by_type["table"] or any(name in by_type["trigger"] for name in FTS_TRIGGERS):
+                check_errors.append("entries_fts objects exist while search_backend is scan")
+                return "schema_error", check_errors
+            return "absent", check_errors
+        valid, reason = fts_schema_valid(conn, api, by_type=by_type)
+        if not valid:
+            check_errors.append(reason)
+            return "schema_error", check_errors
+        entries_rows = conn.execute(
+            "SELECT rowid, id, title, summary, jira_key, tags, aliases FROM entries"
+        ).fetchall()
+        created_live_vocab = False
+        try:
+            with closing(sqlite3.Connection(":memory:")) as mem:
+                mem.execute("PRAGMA trusted_schema = OFF")
+                mem.execute("PRAGMA temp_store = MEMORY")
+                mem.execute(
+                    "CREATE TABLE entries(id TEXT, title TEXT, summary TEXT, jira_key TEXT, tags TEXT, aliases TEXT)"
+                )
+                mem.execute(
+                    "CREATE VIRTUAL TABLE expected_fts USING fts5("
+                    "id, title, summary, jira_key, tags, aliases, content='entries', content_rowid='rowid')"
+                )
+                mem.executemany(
+                    "INSERT INTO entries(rowid, id, title, summary, jira_key, tags, aliases) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    entries_rows,
+                )
+                mem.execute("INSERT INTO expected_fts(expected_fts) VALUES('rebuild')")
+                live_docs = [tuple(row) for row in conn.execute("SELECT id, sz FROM entries_fts_docsize ORDER BY id")]
+                expected_docs = mem.execute("SELECT id, sz FROM expected_fts_docsize ORDER BY id").fetchall()
+                if live_docs != expected_docs:
+                    check_errors.append("entries_fts_docsize is out of sync with entries")
+                    return "drift", check_errors
+                live_total = conn.execute("SELECT block FROM entries_fts_data WHERE id = 1").fetchone()
+                expected_total = mem.execute("SELECT block FROM expected_fts_data WHERE id = 1").fetchone()
+                norm_total = lambda row: b"" if row is None or not any(row[0]) else bytes(row[0])
+                if norm_total(live_total) != norm_total(expected_total):
+                    check_errors.append("entries_fts totals record is out of sync with entries")
+                    return "drift", check_errors
                 try:
-                    conn.execute(
-                        "CREATE VIRTUAL TABLE temp._richi_fts_inst USING fts5vocab(main, entries_fts, instance)"
-                    )
-                    created_live_vocab = True
-                finally:
+                    mem.execute("CREATE VIRTUAL TABLE expected_inst USING fts5vocab(expected_fts, instance)")
+                    prev_qo = conn.execute("PRAGMA query_only").fetchone()[0]
                     if prev_qo:
-                        conn.execute("PRAGMA query_only = ON")
-            except sqlite3.OperationalError as exc:
-                if _is_interrupt(exc):
+                        conn.execute("PRAGMA query_only = OFF")
+                    try:
+                        conn.execute(
+                            "CREATE VIRTUAL TABLE temp._richi_fts_inst USING fts5vocab(main, entries_fts, instance)"
+                        )
+                        created_live_vocab = True
+                    finally:
+                        if prev_qo:
+                            conn.execute("PRAGMA query_only = ON")
+                except sqlite3.OperationalError as exc:
+                    if is_interrupt(exc) or errors.store_busy(exc):
+                        raise
+                    if "no such module: fts5vocab" in str(exc).lower():
+                        with closing(sqlite3.Connection(":memory:")) as copy_mem:
+                            conn.backup(copy_mem)
+                            copy_mem.execute("PRAGMA trusted_schema = OFF")
+                            copy_mem.execute("PRAGMA temp_store = MEMORY")
+                            copy_mem.execute("INSERT INTO entries_fts(entries_fts, rank) VALUES('integrity-check', 1)")
+                        return "ok", check_errors
                     raise
-                if "no such module: fts5vocab" in str(exc).lower():
-                    with closing(sqlite3.Connection(":memory:")) as copy_mem:
-                        conn.backup(copy_mem)
-                        copy_mem.execute("PRAGMA trusted_schema = OFF")
-                        copy_mem.execute("INSERT INTO entries_fts(entries_fts, rank) VALUES('integrity-check', 1)")
-                    return "ok"
+                sentinel = object()
+                with closing(conn.execute("SELECT term, doc, col, offset FROM temp._richi_fts_inst")) as c_live, closing(
+                    mem.execute("SELECT term, doc, col, offset FROM expected_inst")
+                ) as c_exp:
+                    for live_row, exp_row in itertools.zip_longest(map(tuple, c_live), c_exp, fillvalue=sentinel):
+                        if live_row != exp_row:
+                            check_errors.append("entries_fts inverted postings are out of sync with entries")
+                            return "drift", check_errors
+        except sqlite3.DatabaseError as exc:
+            if (
+                is_interrupt(exc)
+                or errors.store_busy(exc)
+                or isinstance(exc, sqlite3.OperationalError)
+                or getattr(exc, "sqlite_errorcode", None) == 11
+            ):
                 raise
-            sentinel = object()
-            with closing(conn.execute("SELECT term, doc, col, offset FROM temp._richi_fts_inst")) as c_live, closing(
-                mem.execute("SELECT term, doc, col, offset FROM expected_inst")
-            ) as c_exp:
-                for live_row, exp_row in itertools.zip_longest(map(tuple, c_live), c_exp, fillvalue=sentinel):
-                    if live_row != exp_row:
-                        errors.append("entries_fts inverted postings are out of sync with entries")
-                        return "error"
-    except sqlite3.DatabaseError as exc:
-        if _is_interrupt(exc):
-            raise
-        errors.append("entries_fts check failed: " + str(exc))
-        return "error"
-    finally:
-        if created_live_vocab:
-            conn.set_progress_handler(None, 0)
-            try:
-                prev_qo = conn.execute("PRAGMA query_only").fetchone()[0]
-                if prev_qo:
-                    conn.execute("PRAGMA query_only = OFF")
+            check_errors.append("entries_fts check failed: " + str(exc))
+            return "drift", check_errors
+        finally:
+            if created_live_vocab:
+                conn.set_progress_handler(None, 0)
                 try:
-                    conn.execute("DROP TABLE IF EXISTS temp._richi_fts_inst")
-                finally:
+                    prev_qo = conn.execute("PRAGMA query_only").fetchone()[0]
                     if prev_qo:
-                        conn.execute("PRAGMA query_only = ON")
-            finally:
-                if deadline is not None:
-                    conn.set_progress_handler(lambda: int(time.monotonic() >= deadline), 1000)
-    return "ok"
+                        conn.execute("PRAGMA query_only = OFF")
+                    try:
+                        conn.execute("DROP TABLE IF EXISTS temp._richi_fts_inst")
+                    finally:
+                        if prev_qo:
+                            conn.execute("PRAGMA query_only = ON")
+                finally:
+                    if deadline is not None:
+                        conn.set_progress_handler(lambda: int(time.monotonic() >= deadline), 1000)
+    return "ok", check_errors
+
+
+def _check_fts(conn, search_backend, by_type, api, errors_out, *, deadline=None):
+    kind, fts_errors = inspect_fts(conn, search_backend, api, by_type=by_type, deadline=deadline)
+    errors_out.extend(fts_errors)
+    if kind in {"drift", "schema_error"}:
+        return "error"
+    return kind
 
 
 def _search_core_intact(by_type, search_index):
@@ -212,14 +267,29 @@ def _check_search_index(conn, by_type, errors, search_index):
     if state == "incomplete" and not _search_pre_entities_migration(conn, by_type, search_index):
         errors.append("search_index schema or triggers are incomplete")
         return "error"
-    for table in search_index.TABLES:
-        for tname in search_index._trigger_names(table):
+    for table, family in search_index.TABLES.items():
+        for event, tname in zip(("INSERT", "UPDATE", "DELETE"), search_index._trigger_names(table)):
             if tname in by_type["trigger"]:
+                refs = ["OLD", "NEW"] if event == "UPDATE" else ["OLD" if event == "DELETE" else "NEW"]
+                stmts = " ".join(
+                    "UPDATE " + search_index.DIRTY + " SET reason = 'write' WHERE family = '" + family
+                    + "' AND id = " + ref + ".id; INSERT INTO " + search_index.DIRTY
+                    + " (family, id, reason) SELECT '" + family + "', " + ref + ".id, 'write' "
+                    "WHERE NOT EXISTS (SELECT 1 FROM " + search_index.DIRTY + " WHERE family = '" + family
+                    + "' AND id = " + ref + ".id);"
+                    for ref in refs
+                )
+                cond = (
+                    " WHEN " + " OR ".join("OLD." + col + " IS NOT NEW." + col for col in search_index.INDEXED_COLUMNS[table])
+                    if event == "UPDATE"
+                    else ""
+                )
+                exp_sql = _norm_sql("CREATE TRIGGER " + tname + " AFTER " + event + " ON " + table + cond + " BEGIN " + stmts + " END")
                 owner = conn.execute(
-                    "SELECT tbl_name FROM sqlite_master WHERE type='trigger' AND name=?", (tname,)
+                    "SELECT tbl_name, sql FROM sqlite_master WHERE type='trigger' AND name=?", (tname,)
                 ).fetchone()
-                if not owner or owner[0] != table:
-                    errors.append("search_index trigger {} is bound to the wrong table".format(tname))
+                if not owner or owner[0] != table or _norm_sql(owner[1]) != exp_sql:
+                    errors.append("search_index trigger {} is invalid or bound to the wrong table".format(tname))
                     return "error"
     orphan_keys = conn.execute(
         "SELECT 1 FROM " + search_index.KEYS + " k LEFT JOIN " + search_index.RECORDS
@@ -244,10 +314,11 @@ def _check_search_index(conn, by_type, errors, search_index):
         errors.append("search_index records table has an invalid family")
         return "error"
     invalid_family = conn.execute(
-        "SELECT 1 FROM " + search_index.DIRTY + " WHERE family NOT IN ('entry', 'entity') LIMIT 1"
+        "SELECT 1 FROM " + search_index.DIRTY
+        + " WHERE family NOT IN ('entry', 'entity') OR reason NOT IN ('write', 'oversized') LIMIT 1"
     ).fetchone()
     if invalid_family:
-        errors.append("search_index dirty queue has an unknown family")
+        errors.append("search_index dirty queue has an unknown family or reason")
         return "error"
     checked_tables = {"entries": "entry"} if state == "incomplete" else search_index.TABLES
     for idx_name, (idx_table, _) in search_index.FILTER_INDEXES.items():
@@ -327,20 +398,41 @@ def _check_source_anchors(conn, by_type, errors):
     if state == "incomplete":
         errors.append("source_anchors schema or triggers are incomplete")
         return "error"
-    expected_trigger_owners = {}
-    for table in source_anchors.TABLES:
+    expected_triggers = {}
+    for table, family in source_anchors.TABLES.items():
         if table in by_type["table"]:
-            for tname in source_anchors._trigger_names(table):
-                expected_trigger_owners[tname] = table
+            for ev, tname in zip(("INSERT", "UPDATE", "DELETE"), source_anchors._trigger_names(table)):
+                refs = ["OLD", "NEW"] if ev == "UPDATE" else ["OLD" if ev == "DELETE" else "NEW"]
+                stmts = " ".join(source_anchors._dirty_upsert_sql(family, ref + ".id") for ref in refs)
+                cond = " WHEN OLD.id IS NOT NEW.id OR OLD.sources IS NOT NEW.sources" if ev == "UPDATE" else ""
+                expected_triggers[tname] = (
+                    table,
+                    _norm_sql("CREATE TRIGGER " + tname + " AFTER " + ev + " ON " + table + cond + " BEGIN " + stmts + " END"),
+                )
     if artifact_catalog.has_artifacts(conn):
-        expected_trigger_owners[source_anchors.VERSION_CLOSE_TRIGGER] = "artifact_versions"
-        expected_trigger_owners[source_anchors.BLOB_TRIGGER] = "artifact_blobs"
-    for tname, expected_table in expected_trigger_owners.items():
+        expected_triggers[source_anchors.VERSION_CLOSE_TRIGGER] = (
+            "artifact_versions",
+            _norm_sql(
+                "CREATE TRIGGER " + source_anchors.VERSION_CLOSE_TRIGGER
+                + " AFTER UPDATE OF closed ON artifact_versions WHEN OLD.closed = 0 AND NEW.closed = 1 BEGIN "
+                + source_anchors._dirty_upsert_sql("entity", "NEW.entity_id")
+                + " END"
+            ),
+        )
+        expected_triggers[source_anchors.BLOB_TRIGGER] = (
+            "artifact_blobs",
+            _norm_sql(
+                "CREATE TRIGGER " + source_anchors.BLOB_TRIGGER + " AFTER INSERT ON artifact_blobs BEGIN "
+                "INSERT INTO " + source_anchors.BLOB_DIRTY + " (sha256, reason) SELECT NEW.sha256, 'write' "
+                "WHERE NOT EXISTS (SELECT 1 FROM " + source_anchors.BLOB_DIRTY + " WHERE sha256 = NEW.sha256); END"
+            ),
+        )
+    for tname, (expected_table, expected_sql) in expected_triggers.items():
         owner = conn.execute(
-            "SELECT tbl_name FROM sqlite_master WHERE type='trigger' AND name=?", (tname,)
+            "SELECT tbl_name, sql FROM sqlite_master WHERE type='trigger' AND name=?", (tname,)
         ).fetchone()
-        if not owner or owner[0] != expected_table:
-            errors.append("source_anchors trigger {} is bound to the wrong table".format(tname))
+        if not owner or owner[0] != expected_table or _norm_sql(owner[1]) != expected_sql:
+            errors.append("source_anchors trigger {} is invalid or bound to the wrong table".format(tname))
             return "error"
     allowed_families = (1, 2) if "entities" in by_type["table"] else (1,)
     bad_anchor_family = conn.execute(
@@ -351,10 +443,11 @@ def _check_source_anchors(conn, by_type, errors):
         errors.append("source_anchors table has an invalid family")
         return "error"
     invalid_dirty = conn.execute(
-        "SELECT 1 FROM " + source_anchors.ANCHOR_DIRTY + " WHERE family NOT IN ('entry', 'entity') LIMIT 1"
+        "SELECT 1 FROM " + source_anchors.ANCHOR_DIRTY
+        + " WHERE family NOT IN ('entry', 'entity') OR reason NOT IN ('write', 'oversized') LIMIT 1"
     ).fetchone()
     if invalid_dirty:
-        errors.append("source_anchors dirty queue has an unknown family")
+        errors.append("source_anchors dirty queue has an unknown family or reason")
         return "error"
     for table, family in source_anchors.TABLES.items():
         if table not in by_type["table"]:
@@ -413,12 +506,20 @@ def _check_annotation_index(conn, by_type, errors, search_index, *, base):
     ):
         errors.append("brief prefix index schema or triggers are incomplete")
         return "error"
-    for tname in search_index.ANNOTATION_TRIGGERS:
+    families = (search_index.decision_cards.KEY_PREFIX + "*", search_index.measurements.KEY_PREFIX + "*")
+    events = (("INSERT", ("NEW.key",)), ("UPDATE OF key, value", ("OLD.key", "NEW.key")), ("DELETE", ("OLD.key",)))
+    for tname, (event, references) in zip(search_index.ANNOTATION_TRIGGERS, events):
+        cond = " OR ".join("{} GLOB '{}'".format(ref, pattern) for ref in references for pattern in families)
+        exp_sql = _norm_sql(
+            "CREATE TRIGGER {} AFTER {} ON metadata WHEN {} BEGIN DELETE FROM {} WHERE sidecar IN ({}); END".format(
+                tname, event, cond, search_index.ANNOTATIONS, ", ".join(references)
+            )
+        )
         owner = conn.execute(
-            "SELECT tbl_name FROM sqlite_master WHERE type='trigger' AND name=?", (tname,)
+            "SELECT tbl_name, sql FROM sqlite_master WHERE type='trigger' AND name=?", (tname,)
         ).fetchone()
-        if not owner or owner[0] != "metadata":
-            errors.append("brief prefix index trigger {} is bound to the wrong table".format(tname))
+        if not owner or owner[0] != "metadata" or _norm_sql(owner[1]) != exp_sql:
+            errors.append("brief prefix index trigger {} is invalid or bound to the wrong table".format(tname))
             return "error"
     orphan = conn.execute(
         "SELECT 1 FROM " + search_index.ANNOTATIONS + " a LEFT JOIN metadata m ON m.key = a.sidecar "
@@ -427,6 +528,21 @@ def _check_annotation_index(conn, by_type, errors, search_index, *, base):
     if orphan:
         errors.append("brief prefix index retains a deleted metadata sidecar")
         return "error"
+    actual_prefixes = {}
+    for sidecar, prefix in conn.execute("SELECT sidecar, prefix FROM " + search_index.ANNOTATIONS):
+        actual_prefixes.setdefault(sidecar, set()).add(prefix)
+    for sidecar, raw in conn.execute(
+        "SELECT a.sidecar, m.value FROM " + search_index.ANNOTATIONS + " a "
+        "JOIN metadata m ON m.key = a.sidecar WHERE a.prefix = ?",
+        (search_index.ANNOTATION_COMPLETE,),
+    ):
+        try:
+            expected_prefixes = set(search_index._annotation_prefixes(sidecar, raw))
+        except (ValueError, TypeError, KeyError, AttributeError, RecursionError):
+            expected_prefixes = set()
+        if not expected_prefixes or actual_prefixes.get(sidecar, set()) != expected_prefixes:
+            errors.append("brief prefix index keys out of sync for " + str(sidecar))
+            return "error"
     return base
 
 
@@ -511,29 +627,27 @@ def _check_artifacts(conn, by_type, api, errors):
     if missing_blob:
         errors.append("artifact_files references a digest missing from artifact_blobs")
         return "error"
-    if version >= 7:
-        store = conn.execute("SELECT value FROM metadata WHERE key='artifact_store_uuid'").fetchone()
-        if not store or not store[0]:
-            errors.append("artifact_store_uuid metadata is missing")
-            return "error"
-        try:
-            artifact_shortlinks.validate_links(conn, store[0])
-        except Exception as exc:
-            if _is_interrupt(exc):
-                raise
-            errors.append("artifact short links invalid: " + str(exc))
-            return "error"
+    store = conn.execute("SELECT value FROM metadata WHERE key='artifact_store_uuid'").fetchone()
+    if not store or not store[0]:
+        errors.append("artifact_store_uuid metadata is missing")
+        return "error"
+    try:
+        artifact_shortlinks.validate_links(conn, store[0])
+    except ArtifactError as exc:
+        errors.append("artifact short links invalid: " + str(exc))
+        return "error"
     return "ok"
 
 
 def verify(conn, search_backend, api, *, deadline=None, search_index=None, semantic_index=None):
-    by_type = _objects_by_type(conn)
-    errors = []
-    report = {
-        "entries_fts": _check_fts(conn, search_backend, by_type, api, errors, deadline=deadline),
-        "search_index": _check_search_index(conn, by_type, errors, search_index),
-        "source_anchors": _check_source_anchors(conn, by_type, errors),
-        "semantic_index": _check_semantic_index(conn, by_type, errors, semantic_index),
-        "artifact_catalog": _check_artifacts(conn, by_type, api, errors),
-    }
-    return report, errors
+    with untrusted_schema(conn):
+        by_type = _objects_by_type(conn)
+        check_errors = []
+        report = {
+            "entries_fts": _check_fts(conn, search_backend, by_type, api, check_errors, deadline=deadline),
+            "search_index": _check_search_index(conn, by_type, check_errors, search_index),
+            "source_anchors": _check_source_anchors(conn, by_type, check_errors),
+            "semantic_index": _check_semantic_index(conn, by_type, check_errors, semantic_index),
+            "artifact_catalog": _check_artifacts(conn, by_type, api, check_errors),
+        }
+        return report, check_errors

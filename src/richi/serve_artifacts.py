@@ -1497,6 +1497,9 @@ def handle_post(handler, path, body, *, settings, database, workspace=None, lock
         elif path in {"/api/storage/verify", "/api/storage/repack"} or (path == "/api/storage/optimize" and apply_changes):
             active_lock = locks.maintenance_lock
             blocking_wait = False
+        elif path == "/api/storage/optimize":
+            active_lock = locks.overview_deep_lock
+            blocking_wait = True
     elif write_lock is not None:
         active_lock = write_lock
         blocking_wait = True

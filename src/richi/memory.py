@@ -1437,7 +1437,7 @@ def _run_store(args, cli, settings, held_guards):
 
                     check_deadline = time.monotonic() + 15.0
                     try:
-                        with storage._deadline(conn, 15.0):
+                        with storage.sql_deadline(conn, 15.0):
                             integrity = [row[0] for row in conn.execute("PRAGMA integrity_check")]
                             foreign_keys = [list(row) for row in conn.execute("PRAGMA foreign_key_check")]
                             derived, index_errors = index_check.verify(

@@ -119,6 +119,7 @@ def snapshot(path):
     ) as conn:
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA trusted_schema=OFF")
+        conn.execute("PRAGMA temp_store=MEMORY")
         yield conn
 
 
@@ -380,20 +381,33 @@ def marker(conn, entry):
 
 
 def restored_receipt(status, entry, conn, api):
+    from . import index_check, storage
+
     receipt = dict(status=status, bundle_id=entry["bundle_id"], attempt_uuid=entry["attempt_uuid"])
     installed_schema = conn.execute("PRAGMA user_version").fetchone()[0]
-    existing_tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
-    layout_current = (
-        installed_schema == api.SCHEMA
-        and ws.has_task_generations(conn)
-        and api.graph._close_trigger_current(conn, api)
-        and api.graph._fts_trigger_current(conn, api)
-        and api.graph._tracker_source_index_present(conn, api)
-        and api.graph.SCENARIO_TABLES.issubset(existing_tables)
+    needs_migrate = installed_schema < api.SCHEMA or not api.graph.layout_current(
+        conn, api, installed_schema=installed_schema
     )
-    if installed_schema < api.SCHEMA or not layout_current:
-        # An older runtime or drifted FTS index may retain a pre-upgrade layout.
-        # Finish that exact attempt before offering a separate live migration.
+    fts_drifted = False
+    try:
+        backend = api.backend(conn)
+    except api.MemoryError:
+        backend = None
+    if backend == "fts5":
+        try:
+            with storage.sql_deadline(conn, storage.SQL_SECONDS):
+                fts_kind, _ = index_check.inspect_fts(conn, backend, api)
+            fts_drifted = fts_kind == "drift"
+        except sqlite3.DatabaseError as exc:
+            if not (isinstance(exc, sqlite3.OperationalError) and index_check.is_interrupt(exc)):
+                fts_drifted = False
+    if fts_drifted:
+        receipt.update(schema_version=installed_schema, next_command="richi storage optimize --apply")
+        if needs_migrate:
+            receipt["next_commands"] = ["richi storage optimize --apply", "richi migrate"]
+    elif needs_migrate:
+        # An older runtime may retain a pre-upgrade layout. Finish that exact
+        # attempt before offering a separate live migration.
         receipt.update(schema_version=installed_schema, next_command="richi migrate")
     return receipt
 
@@ -637,7 +651,9 @@ def _restore(settings, args, api):
                     api.graph.upgrade_artifact_schema(conn, api, manifest["database_schema"], allow_fts_drift=True)
                 else:
                     api.graph.upgrade_artifact_close_trigger(conn, api)
-                    fts_upgraded = bool(api.graph.upgrade_fts_trigger(conn, api, allow_drift=True))
+                    fts_upgraded = bool(
+                        api.graph.upgrade_fts_trigger(conn, api, allow_drift=True, verify_integrity=False)
+                    )
                     if task_draft:
                         ws.install_task_generations(conn, api)
                 conn.executemany(

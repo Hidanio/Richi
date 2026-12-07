@@ -712,6 +712,112 @@ class SourceAnchorRecallTests(unittest.TestCase):
         brief_edge = self.store.run_cli("brief", "throughput 450 req/s edge_throughput_probe.py")
         self.assertIn("edge:edge:measured-edge", [r["ref"] for r in brief_edge["results"]])
 
+        # R3-T6 (M7): Source-only issue-key match (`src/FE-101/handler.py`) does NOT bypass `short_subject_guard` (`Z`)!
+        self.assertNotIn(
+            "entry:note:fe-sourced",
+            [r["ref"] for r in self.store.run_cli("recall", "src/FE-101/handler.py Z")["results"]],
+        )
+        self.assertNotIn(
+            "entry:note:fe-sourced",
+            [r["ref"] for r in self.store.run_cli("brief", "src/FE-101/handler.py Z")["results"]],
+        )
+
+        # R3-F4 & R3-F5 & R3-A3: `sha256:<hex>` (including Storage Explorer `sha256:<10-hex>…`, Jira-prefix `fe...`,
+        # all-digit 10-hex, and 40-hex `commit_oid` exclusion), Unicode/IRI HTTP(S) URLs, `%2F` preservation,
+        # queryless <-> query-bearing URL matching, unmatched percent-encoded URL `subject_guard`, and backtick `file://`.
+        sha_fe = "fe98765432" + "b" * 54
+        sha_digits = "9018472600" + "c" * 54
+        commit_40 = "ab12cd34ef" + "0" * 30
+        with closing(memory.connect(self.store.db)) as conn, memory.transaction(conn):
+            memory.entry_put(conn, {
+                "id": "note:sha-and-urls", "kind": "note", "title": "Compression digest & wiki report",
+                "summary": "Covers compression report metrics.", "knowledge_state": "confirmed", "project_ids": ["search"],
+                "sources": [
+                    {"reference": "report/metrics.json", "sha256": sha_fe},
+                    {"reference": "sha256:" + sha_digits},
+                    {"reference": "https://wiki.example.test/pages/отчёт_сжатия"},
+                    {"reference": "https://gitlab.example.test/api/v4/projects/team%2Frepo/merge_requests/17"},
+                    {"reference": "https://grafana.example.test/d/abc/storage?orgId=1"},
+                ],
+            })
+            memory.entry_put(conn, {
+                "id": "note:commit40-only", "kind": "note", "title": "Commit 40 card",
+                "summary": "Only 40-char commit.", "knowledge_state": "confirmed", "project_ids": ["search"],
+                "sources": [{"reference": "git:" + commit_40}],
+            })
+            memory.entry_put(conn, {
+                "id": "note:query-page-2", "kind": "note", "title": "Other query page",
+                "summary": "Different query id.", "knowledge_state": "confirmed", "project_ids": ["search"],
+                "sources": [{"reference": "https://grafana.example.test/d/abc/storage?orgId=2"}],
+            })
+        self.store.run_cli("search-index", "build")
+        for q in (
+            "sha256:" + sha_fe,
+            "sha256:fe98765432…",
+            "sha256:fe98765432… compression report",
+            "sha256:9018472600…",
+            "https://wiki.example.test/pages/%D0%BE%D1%82%D1%87%D1%91%D1%82_%D1%81%D0%B6%D0%B0%D1%82%D0%B8%D1%8F",
+            "https://wiki.example.test/pages/%D0%BE%D1%82%D1%87%D1%91%D1%82_%D1%81%D0%B6%D0%B0%D1%82%D0%B8%D1%8F?utm_source=chat",
+            "https://gitlab.example.test/api/v4/projects/team%2Frepo/merge_requests/17",
+            "https://grafana.example.test/d/abc/storage",
+            "https://grafana.example.test/d/abc/storage?orgId=1",
+        ):
+            hits = [r["ref"] for r in self.store.run_cli("recall", q)["results"]]
+            self.assertIn("entry:note:sha-and-urls", hits, q)
+        # `?orgId=1` must NOT match sibling `?orgId=2`, `%2F` must NOT match `team/repo`, `sha256:` must NOT match 40-hex commit,
+        # and unmatched `sha256:` / percent-encoded URL must trigger `subject_guard`!
+        self.assertNotIn(
+            "entry:note:query-page-2",
+            [r["ref"] for r in self.store.run_cli("recall", "https://grafana.example.test/d/abc/storage?orgId=1")["results"]],
+        )
+        self.assertEqual(self.store.run_cli("recall", "team/repo/merge_requests/17")["results"], [])
+        self.assertEqual(self.store.run_cli("recall", "sha256:ab12cd34ef")["results"], [])
+        self.assertEqual(self.store.run_cli("recall", "sha256:deadbeef99 compression report")["results"], [])
+        self.assertEqual(
+            self.store.run_cli("recall", "compression report https://unknown.example.test/%D0%BD%D0%B5%D1%82")["results"],
+            [],
+        )
+        self.assertEqual(
+            [r["ref"] for r in self.store.run_cli("recall", "`file:///workspace/svc/line_indexed.py:99`")["results"]],
+            ["entry:note:git-captured"],
+        )
+
+        # R3-T4 (M4b): Publishing `v2` (and tagging) on an `'oversized'` artifact preserves `reason == 'oversized'`!
+        oversized_dir = self.store.root / "oversized_art"
+        oversized_dir.mkdir()
+        for idx in range(4):
+            (oversized_dir / f"part_{idx}.py").write_text(f"# part {idx}\n")
+        with unittest.mock.patch.object(source_anchors, "MAX_ANCHORS_PER_RECORD", 3):
+            over_v1 = self.store.art(
+                "put", oversized_dir, "--id", "over-art", "--base", "0", "--type", "dataset",
+                "--title", "Oversized Artifact", "--project", "search", "--request-id", "over-v1",
+            )
+            self.store.run_cli("search-index", "build")
+            with closing(memory.connect(self.store.db, readonly=True)) as conn:
+                r_v1 = conn.execute(
+                    "SELECT reason FROM " + source_anchors.ANCHOR_DIRTY + " WHERE family='entity' AND id='artifact:over-art'"
+                ).fetchone()
+            self.assertEqual(r_v1[0], "oversized")
+            (oversized_dir / "part_4.py").write_text("# part 4\n")
+            self.store.art(
+                "put", oversized_dir, "--id", "over-art", "--base", over_v1["version_uid"], "--project", "search", "--request-id", "over-v2",
+            )
+            ent_over = self.store.run_cli("entity", "get", "artifact:over-art")
+            self.store.art(
+                "tag", "over-art", "--project", "search", "--add", "large",
+                "--expected-updated-at", ent_over["updated_at"],
+            )
+            with closing(memory.connect(self.store.db, readonly=True)) as conn:
+                r_v2 = conn.execute(
+                    "SELECT reason FROM " + source_anchors.ANCHOR_DIRTY + " WHERE family='entity' AND id='artifact:over-art'"
+                ).fetchone()
+            self.assertEqual(r_v2[0], "oversized")
+            self.assertEqual(self.store.run_cli("check")["status"], "ok")
+            self.assertIn(
+                "entity:artifact:over-art",
+                [r["ref"] for r in self.store.run_cli("recall", "part_4.py")["results"]],
+            )
+
 
 if __name__ == "__main__":
     unittest.main()
