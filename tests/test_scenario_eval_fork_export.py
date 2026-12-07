@@ -1,5 +1,5 @@
 """Phase 3 tests: 5 daily templates, DAG fork (pin data), Git export/import with --trust-sha256, and Golden Eval."""
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import closing, redirect_stderr, redirect_stdout
 import io
 import json
 import os
@@ -75,7 +75,12 @@ class ScenarioPhase3Tests(unittest.TestCase):
             else:
                 code = memory.main(argv)
         raw = out.getvalue() if code == 0 else err.getvalue()
-        payload = json.loads(raw) if raw.strip().startswith("{") else {"raw": raw}
+        stripped = raw.strip()
+        if stripped.startswith("{"):
+            payload = json.loads(stripped)
+        else:
+            json_line = next((line.strip() for line in reversed(raw.splitlines()) if line.strip().startswith("{")), "")
+            payload = json.loads(json_line) if json_line else {"raw": raw}
         if ok:
             self.assertEqual(code, 0, raw)
         else:
@@ -196,7 +201,7 @@ class ScenarioPhase3Tests(unittest.TestCase):
         claim = self.cli(*prefix, "next", run["run_id"], "--claim")
         self.assertEqual(claim["step"]["text"], f"{self.base_sha} to {self.head_sha}, range {span}, on billing")
         # A previously created run can carry inconsistent inputs even when its metadata has the right pair.
-        with sqlite3.connect(self.db) as conn:
+        with closing(sqlite3.connect(self.db)) as conn, conn:
             conn.execute("UPDATE scenario_runs SET inputs_json=json_set(inputs_json, '$.branch', ?) WHERE id=?",
                          (self.base_sha, run["run_id"]))
         self.assertEqual(self.cli(*args, "--score", run["run_id"], ok=False)["code"], "invalid_input")
@@ -234,7 +239,7 @@ class ScenarioPhase3Tests(unittest.TestCase):
         self.assertNotIn("target_notice", self.cli(*args, "--score", modern)["result"])
 
         # A legacy run completed its initial self-review before target binding was available.
-        with sqlite3.connect(self.db) as conn:
+        with closing(sqlite3.connect(self.db)) as conn, conn:
             row = conn.execute("SELECT definition_json FROM scenario_runs WHERE id=?", (modern,)).fetchone()
             old = json.loads(row[0])
             default_target = old["inputs"].pop("target")["default"]
@@ -282,7 +287,7 @@ class ScenarioPhase3Tests(unittest.TestCase):
         self.cli(*prefix, "claim", rid, "review__self_review")
         self.cli(*prefix, "report", rid, "review__self_review", "--json", "-",
                  stdin_text=json.dumps({"status": "done", "summary": "Original review"}))
-        with sqlite3.connect(self.db) as conn:
+        with closing(sqlite3.connect(self.db)) as conn, conn:
             conn.execute("UPDATE scenario_runs SET definition_json=(SELECT definition_json FROM scenario_runs WHERE id=?) "
                          "WHERE id=?", (prod, rid))
         self.assertIn("review__self_review", self.cli(*args, "--score", rid)["result"]["target_notice"])
@@ -320,7 +325,7 @@ class ScenarioPhase3Tests(unittest.TestCase):
         args = (*prefix, "eval", "pre-commit-review", "--case", case["id"])
         modern = self.cli(*args)["run_id"]
         legacy = self.cli(*args)["run_id"]
-        with sqlite3.connect(self.db) as conn:
+        with closing(sqlite3.connect(self.db)) as conn, conn:
             rows = conn.execute("SELECT definition_json,inputs_json FROM scenario_runs WHERE id=?", (legacy,)).fetchone()
             frozen, supplied = map(json.loads, rows)
             default_target = frozen["inputs"].pop("target")["default"]
@@ -354,7 +359,7 @@ class ScenarioPhase3Tests(unittest.TestCase):
         finished = self.cli(*args, "--score", rerun)["result"]
         self.assertEqual(finished["run_status"], "done")
         self.assertNotIn("target_notice", finished)
-        with sqlite3.connect(self.db) as conn:
+        with closing(sqlite3.connect(self.db)) as conn, conn:
             self.assertEqual(conn.execute("SELECT definition_json FROM scenario_runs WHERE id=?", (legacy,)).fetchone()[0],
                              serialized)
 

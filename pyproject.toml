@@ -32,4 +32,4 @@ py-modules = ["richi_bootstrap"]
 package-dir = {"" = "launcher", richi = "src/richi", richi_launcher = "launcher/richi_launcher"}
 
 [tool.setuptools.package-data]
-richi = ["*.sql", "*.html", "map_assets/*", "scenario_templates/*.json", "notification-panel.js", "notification-panel.css", "notification-*.webp", "builtin-skills/*/SKILL.md", "builtin-skills/*/SKILL.ru.md", "builtin-skills/*/references/*.md", "builtin-skills/engineering-writing/scripts/compare_tables.py"]
+richi = ["*.sql", "*.html", "map_assets/*", "scenario_templates/*.json", "notification-panel.js", "notification-panel.css", "notification-*.webp", "storage-panel.js", "storage-panel.css", "builtin-skills/*/SKILL.md", "builtin-skills/*/SKILL.ru.md", "builtin-skills/*/references/*.md", "builtin-skills/engineering-writing/scripts/compare_tables.py"]

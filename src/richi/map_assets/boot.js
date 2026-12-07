@@ -36,6 +36,30 @@
   window.addEventListener('beforeunload',event=>{
     if(scenariosState.editing?.dirty){event.preventDefault();event.returnValue='';}
   });
+  function activateStorageWhenReady(){
+    if(globalThis.RichiStorage){globalThis.RichiStorage.activate(location.hash);return;}
+    if(state.storageReadyWaiting)return;
+    state.storageReadyWaiting=true;
+    const run=()=>{if(!state.storageReadyWaiting)return;state.storageReadyWaiting=false;if(state.mode==='storage')globalThis.RichiStorage?.activate(location.hash);};
+    window.addEventListener('richi-storage-ready',run,{once:true});
+    window.addEventListener('DOMContentLoaded',run,{once:true});
+  }
+  globalThis.RichiMapHost={
+    onAuthLost(){setMapEditing(false,true);},
+    onStoreChanged(){reconnectPunisher();},
+    setStatusNote(note){state.storageNote=note;if(state.mode==='storage')$('data-note').textContent=note;},
+    navigateSettings(hash){
+      if(location.hash!==hash)history.pushState({fromRichiView:true},'',hash);
+      applyToolsLocation();
+      $(settingsSection()==='indexes'?'settings-heading':settingsSection()+'-heading')?.focus();
+    }
+  };
+  $('storage-admin-link')?.addEventListener('click',event=>{
+    if(event.button!==0||event.ctrlKey||event.metaKey||event.shiftKey||event.altKey)return;
+    event.preventDefault();
+    if(location.hash!=='#storage?tab=admin')history.pushState({fromRichiView:true},'','#storage?tab=admin');
+    applyToolsLocation();
+  });
   window.addEventListener('richi-notifications-updated',()=>{
     updatePunisherNotice();acknowledgeVisibleReport();
   });
