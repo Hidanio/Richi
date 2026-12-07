@@ -879,7 +879,9 @@
         current.checked=checked;
         if(!(Number(storePreference('checked'))>=checked))saveStorePreference('checked',String(checked));
       }
-      if(data.report&&!data.report.actionable)rememberPunisher();
+      const fs=data.report?.freshness_summary;
+      const effActionable=fs?(fs.structural_actionable+(fs.should_notify?fs.total:0)):(data.report?.actionable||0);
+      if(data.report&&!effActionable)rememberPunisher();
     }catch(error){
       if(current!==audit)return;
       if(error.status===409)return reconnectPunisher();

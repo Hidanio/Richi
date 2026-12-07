@@ -808,6 +808,119 @@ class FreshnessCoreTests(unittest.TestCase):
         past_store = freshness.load_store(self.conn, max_updated_at=datetime(2020, 6, 1, tzinfo=timezone.utc))
         self.assertEqual(past_store["overrides"], {})
 
+    def test_round2_partial_reanchor_project_rotation_historical_walkback_and_exemptions(self):
+        # 1. Partial --reanchor-git --source 1 refuses when source #2 also drifted, without poisoning .freshness.json
+        src1 = git_evidence.capture(self.repo, "demo", "src/core.py", revision="HEAD", worktree=False)
+        src2 = git_evidence.capture(self.repo, "demo", "src/old.py", revision="HEAD", worktree=False)
+        multi = self.add_entry("multi-src", kind="decision", sources=[src1, src2], verified_at="2026-10-01")
+
+        (self.repo / "src" / "core.py").write_text("VALUE = 10\n", encoding="utf-8")
+        (self.repo / "src" / "old.py").write_text("OLD = 20\n", encoding="utf-8")
+        _git(self.repo, "add", "-A")
+        _git(self.repo, "commit", "-q", "-m", "drift both files")
+
+        with self.assertRaises(memory.MemoryError) as mctx:
+            freshness_ops.confirm_record(
+                self.conn, "entry:multi-src", memory, expected_updated_at=multi["updated_at"],
+                reanchor_git=True, source_index=1, reason="Only checked core.py", database=self.db, as_of="2026-12-05",
+            )
+        self.assertEqual(mctx.exception.code, "git_drift_requires_reanchor")
+        self.assertIsNone(freshness.cached_git_for("entry:multi-src", memory.entry_get(self.conn, "multi-src"),
+                                                   freshness.load_cache(self.db, conn=self.conn)))
+
+        # Revert src/old.py so only source #1 is drifted -> --source 1 succeeds and caches complete verified state!
+        (self.repo / "src" / "old.py").write_text("OLD = 1\n", encoding="utf-8")
+        _git(self.repo, "add", "src/old.py")
+        _git(self.repo, "commit", "-q", "-m", "revert old.py")
+        cur_multi = memory.entry_get(self.conn, "multi-src")
+        ok_partial = freshness_ops.confirm_record(
+            self.conn, "entry:multi-src", memory, expected_updated_at=cur_multi["updated_at"],
+            reanchor_git=True, source_index=1, reason="Checked core.py", database=self.db, as_of="2026-12-05",
+        )
+        self.assertEqual(len(ok_partial["reanchored"]), 1)
+        cached_multi = freshness.load_cache(self.db, conn=self.conn)["records"]["entry:multi-src"]
+        self.assertEqual(len(cached_multi["results"]), 2)
+        self.assertIsNotNone(cached_multi.get("complete_checked_at"))
+
+        # 2. --repo pointing to a diverged linked worktree drops cache entry instead of poisoning .freshness.json
+        wt_dir = self.root / "wt_div"
+        _git(self.repo, "worktree", "add", "-q", "-b", "wt_branch", str(wt_dir))
+        (wt_dir / "src" / "core.py").write_text("VALUE = 777\n", encoding="utf-8")
+        _git(wt_dir, "add", "src/core.py")
+        _git(wt_dir, "commit", "-q", "-m", "wt commit")
+        cur_multi2 = memory.entry_get(self.conn, "multi-src")
+        freshness_ops.confirm_record(
+            self.conn, "entry:multi-src", memory, expected_updated_at=cur_multi2["updated_at"],
+            reanchor_git=True, source_index=1, repo_override=wt_dir, reason="Checked in wt",
+            database=self.db, as_of="2026-12-05",
+        )
+        self.assertNotIn("entry:multi-src", freshness.load_cache(self.db, conn=self.conn)["records"])
+
+        # 3. Project-scoped scan_git_drift advances complete_checked_at and rotates across budget limits
+        s_clean = git_evidence.capture(self.repo, "demo", "src/old.py", revision="HEAD", worktree=False)
+        for idx in range(4):
+            self.add_entry(f"proj-rot-{idx}", kind="fact", sources=[s_clean], verified_at="2026-11-01")
+        freshness_ops.scan_git_drift(self.conn, memory, self.db, project="demo", source_limit=3, save=True)
+        freshness_ops.scan_git_drift(self.conn, memory, self.db, project="demo", source_limit=3, save=True)
+        rot_records = freshness.load_cache(self.db, conn=self.conn)["records"]
+        for idx in range(4):
+            self.assertIn(f"entry:proj-rot-{idx}", rot_records)
+            self.assertIsNotNone(rot_records[f"entry:proj-rot-{idx}"].get("complete_checked_at"))
+
+        # 4. Expired snooze-only override does not strip historical exemption; hypothesis/unverified/invalid dates respected
+        active_t = self.add_entry("task:snoozed-then-done", kind="task", work_state="in_progress", verified_at="2026-09-01")
+        with memory.transaction(self.conn, write=True):
+            freshness_ops.set_override(self.conn, "entry:task:snoozed-then-done", memory, snooze_days=5, as_of="2026-09-02")
+            memory.entry_put(self.conn, dict(
+                {k: v for k, v in active_t.items() if k not in ("created_at", "updated_at", "history")},
+                work_state="released", expected_updated_at=active_t["updated_at"],
+            ))
+        st_hist = freshness_ops.show_record(self.conn, "entry:task:snoozed-then-done", memory, self.db, as_of="2026-12-05")
+        self.assertEqual((st_hist["freshness"]["status"], st_hist["freshness"]["class"]), ("exempt", "historical"))
+
+        hyp_done = self.add_entry("task:hyp-done", kind="task", knowledge_state="hypothesis",
+                                  work_state="done", sources=[], verified_at="2026-10-01")
+        st_hyp_done = freshness_ops.show_record(self.conn, "entry:" + hyp_done["id"], memory, self.db, as_of="2026-12-05")
+        self.assertEqual(st_hyp_done["freshness"]["status"], "quarantine_expired")
+
+        with memory.transaction(self.conn, write=True):
+            self.conn.execute(
+                "INSERT INTO entries(id, kind, title, summary, knowledge_state, work_state, sources, tags, aliases, created_at, updated_at, verified_at) "
+                "VALUES ('task:done-no-ver', 'task', 'Done No Ver', 'Distinct body 1', 'confirmed', 'done', ?, '[]', '[]', '2026-10-01T00:00:00Z', '2026-10-01T00:00:00Z', NULL)",
+                (json.dumps([{"reference": "obs://dnv"}]),),
+            )
+            self.conn.execute(
+                "INSERT INTO entries(id, kind, title, summary, knowledge_state, sources, tags, aliases, created_at, updated_at, verified_at) "
+                "VALUES ('sup-bad-date', 'fact', 'Sup Bad', 'Distinct body 2', 'superseded', '[]', '[]', '[]', '2026-10-01T00:00:00Z', '2026-10-01T00:00:00Z', 'not-a-date')"
+            )
+        self.assertEqual(
+            freshness_ops.show_record(self.conn, "entry:task:done-no-ver", memory, self.db, as_of="2026-12-05")["freshness"]["status"],
+            "unverified",
+        )
+        self.assertEqual(
+            freshness_ops.show_record(self.conn, "entry:sup-bad-date", memory, self.db, as_of="2026-12-05")["freshness"]["status"],
+            "invalid_date",
+        )
+
+        # 5. Historical metadata walk-back preserves override across confirm, reconstructs deleted policy, and guards log rotation
+        ov_card = self.add_entry("ov-walk", kind="fact", verified_at="2026-10-01")
+        with memory.transaction(self.conn, write=True):
+            ov1 = freshness_ops.set_override(self.conn, "entry:ov-walk", memory, mode="calendar", ttl_days=25,
+                                             snooze_days=10, as_of="2026-11-01")
+            t_after_ov = ov1["override"]["updated_at"]
+            pol1 = freshness_ops.policy_set(self.conn, memory, scope="workspace", external_days=42)
+            t_after_pol = pol1["policy"]["updated_at"]
+        freshness_ops.confirm_record(self.conn, "entry:ov-walk", memory,
+                                     expected_updated_at=ov_card["updated_at"], as_of="2026-12-05")
+        with memory.transaction(self.conn, write=True):
+            freshness_ops.policy_reset(self.conn, memory, scope="workspace")
+
+        hist_store = freshness.load_store(self.conn, max_updated_at=t_after_pol)
+        self.assertIn("entry:ov-walk", hist_store["overrides"])
+        self.assertEqual(hist_store["overrides"]["entry:ov-walk"]["ttl_days"], 25)
+        self.assertEqual(hist_store["workspace_policy"]["defaults"]["external"]["ttl_days"], 42)
+        _ = t_after_ov
+
 
 if __name__ == "__main__":
     unittest.main()

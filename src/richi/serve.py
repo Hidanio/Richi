@@ -749,9 +749,8 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
     # A running map may withdraw a capability it can no longer provide.
     capabilities = list(CAPABILITIES) if capabilities is None else capabilities
     export_lock, sanitizer_lock, punisher_lock = threading.Lock(), threading.Lock(), threading.Lock()
-    tools_lock, index_lock, build_lock, git_lock = threading.Lock(), threading.Lock(), threading.Lock(), threading.Lock()
+    tools_lock, index_lock, build_lock, git_lock, freshness_lock = (threading.Lock() for _ in range(5))
     scan_progress, freshness_progress = ScanProgress(), ScanProgress()
-    freshness_lock = threading.Lock()
     store_identity = json.dumps([workspace, str(database)], ensure_ascii=True, separators=(",", ":"))
     punisher_store_key = hashlib.sha256(store_identity.encode("ascii")).hexdigest()
     last_punisher_report = punisher_error = punisher_finished = punisher_notification_error = None
@@ -933,22 +932,20 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
         def freshness_request(self, action, body=None, query=""):
             from . import freshness_ops
             editing = True if action in ("check", "action", "policy") else self.edit_key()
-            if editing is None:
-                return
-            status, payload = freshness_ops.map_freshness_request(
-                action, api=memory, settings=settings, database=database, workspace=workspace,
-                store_key=punisher_store_key, expected_store=self.headers.get("X-Richi-Freshness-Store"),
-                body=body, query=query, editing=editing, progress=freshness_progress,
-                lock=freshness_lock, db_matches=self.notification_database_matches,
-                on_refresh=self.refresh_punisher_from_freshness)
-            return self.send_data(status, payload)
+            if editing is not None:
+                status, payload = freshness_ops.map_freshness_request(
+                    action, api=memory, settings=settings, database=database, workspace=workspace, store_key=punisher_store_key,
+                    expected_store=self.headers.get("X-Richi-Freshness-Store"), body=body, query=query, editing=editing,
+                    progress=freshness_progress, lock=freshness_lock, db_matches=self.notification_database_matches,
+                    on_refresh=self.refresh_punisher_from_freshness)
+                self.send_data(status, payload)
 
         def refresh_punisher_from_freshness(self, report):
             nonlocal last_punisher_report, punisher_error, punisher_finished, punisher_attempts, punisher_notification_error
             with punisher_lock:
-                last_punisher_report, punisher_error, punisher_finished = report, None, time.time()
-                punisher_attempts += 1
-                punisher_notification_error = self.record_notification_report(report)
+                if not last_punisher_report or str(report.get("observed_at", "")) > str(last_punisher_report.get("observed_at", "")):
+                    last_punisher_report, punisher_error, punisher_finished, punisher_attempts = report, None, time.time(), punisher_attempts + 1
+                    punisher_notification_error = self.record_notification_report(report)
 
         def notification_database_matches(self):
             try:

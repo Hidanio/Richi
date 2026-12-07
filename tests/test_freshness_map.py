@@ -1,7 +1,7 @@
 """Map HTTP API, sidecar cache and quiet notification tests for conditional TTL."""
 
 from contextlib import closing
-from datetime import date, timedelta
+from datetime import datetime, timedelta, timezone
 from email.message import Message
 import io
 import json
@@ -124,7 +124,7 @@ class FreshnessMapTests(unittest.TestCase):
             self.assertEqual(self.request("GET", "/?" + bad)[0], 404, bad)
 
     def test_read_only_boundary_and_store_mismatch(self):
-        old_date = (date.today() - timedelta(days=250)).isoformat()
+        old_date = (datetime.now(timezone.utc).date() - timedelta(days=250)).isoformat()
         self._put_entry("fact:old", verified_at=old_date)
 
         # GET status works without edit key and reports editing=False
@@ -158,9 +158,10 @@ class FreshnessMapTests(unittest.TestCase):
         self.assertEqual((st, err["code"]), (409, "store_changed"))
 
     def test_git_check_actions_and_policy_roundtrip(self):
-        today = date.today().isoformat()
-        old_date = (date.today() - timedelta(days=250)).isoformat()
-        hyp_date = (date.today() - timedelta(days=30)).isoformat()
+        utc_today = datetime.now(timezone.utc).date()
+        today = utc_today.isoformat()
+        old_date = (utc_today - timedelta(days=250)).isoformat()
+        hyp_date = (utc_today - timedelta(days=30)).isoformat()
 
         src_service = self._capture_source("service.py")
         src_obsolete = self._capture_source("obsolete.py")
@@ -307,7 +308,7 @@ class FreshnessMapTests(unittest.TestCase):
         self.assertEqual((st, err["code"]), (409, "store_changed"))
 
     def test_quiet_notifications_threshold_decision_drift_and_receipt_stability(self):
-        old_date = (date.today() - timedelta(days=250)).isoformat()
+        old_date = "2026-03-01"
         # 2 stale confirmed entries (< threshold 5), 0 structural defects -> silent
         for idx in range(2):
             self._put_entry(f"fact:age{idx}", verified_at=old_date, sources=[{"reference": f"doc{idx}.md"}])
@@ -322,7 +323,7 @@ class FreshnessMapTests(unittest.TestCase):
 
         # Add a decision with Git drift (total=3 < 5, but decision_git_drift=1) -> alerts immediately!
         src = self._capture_source("service.py")
-        self._put_entry("decision:core", kind="decision", verified_at=date.today().isoformat(), sources=[src])
+        self._put_entry("decision:core", kind="decision", verified_at="2026-12-06", sources=[src])
         (self.repo / "service.py").write_text("VALUE = 99\n", encoding="utf-8")
         _git(self.repo, "add", "service.py")
         _git(self.repo, "commit", "-m", "decision drift")
@@ -654,6 +655,34 @@ const findButtons = node => findNodes(node, n => n.tagName === 'BUTTON');
         self.assertEqual(st_pun, 200)
         self.assertIsNotNone(pun_payload["report"])
         self.assertIn("notification_signature", pun_payload["report"])
+
+        # 6. Malformed rule-remove id=None and OverflowError view_page=1e400 return 400 (never 500!),
+        #    cross-project status preserves all project rules, and clear_code_git_days clears custom TTL
+        st_bad_rm, err_bad_rm = self.request(
+            "POST", "/api/freshness/policy", {"op": "rule-remove"}, key=self.secret, store=self.store,
+        )
+        self.assertEqual((st_bad_rm, err_bad_rm["code"]), (400, "invalid_request"))
+        st_inf, _ = self.request(
+            "POST", "/api/freshness/policy",
+            {"op": "set", "scope": "workspace", "code_git_mode": "git_and_calendar", "code_git_days": 55, "view_page": float("inf")},
+            key=self.secret, store=self.store,
+        )
+        self.assertEqual(st_inf, 200)
+        st_clr, clr_res = self.request(
+            "POST", "/api/freshness/policy",
+            {"op": "set", "scope": "workspace", "code_git_mode": "git_and_calendar", "clear_code_git_days": True},
+            key=self.secret, store=self.store,
+        )
+        self.assertEqual(st_clr, 200)
+        self.assertIsNone(clr_res["policy"]["workspace_policy"]["defaults"]["code_git"]["ttl_days"])
+
+        with closing(memory.connect(self.db)) as conn, memory.transaction(conn):
+            memory.project_put(conn, {"id": "other-proj", "name": "Other", "description": "Second"})
+            freshness_ops.rule_add(conn, memory, "other-rule", scope="project", project="other-proj",
+                                   mode="pinned", kinds=["decision"])
+        st_filtered, view_filtered = self.request("GET", "/api/freshness/status?project=demo", key=self.secret, store=self.store)
+        self.assertEqual(st_filtered, 200)
+        self.assertIn("other-rule", [r["id"] for r in view_filtered["policy"]["rules"]])
 
 
 if __name__ == "__main__":

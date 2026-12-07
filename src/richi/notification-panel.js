@@ -361,9 +361,11 @@
     if (d.freshness_summary && typeof d.freshness_summary === 'object') {
       const fs = d.freshness_summary;
       const parts = [];
-      if (fs.git_drift) parts.push(text('Git-дрейф: ', 'Git drift: ') + fs.git_drift);
-      const aging = (fs.stale || 0) + (fs.quarantine_expired || 0);
-      if (aging) parts.push(text('истёк TTL / карантин: ', 'TTL / quarantine expired: ') + aging);
+      if (fs.should_notify) {
+        if (fs.git_drift) parts.push(text('Git-дрейф: ', 'Git drift: ') + fs.git_drift);
+        const aging = (fs.stale || 0) + (fs.quarantine_expired || 0);
+        if (aging) parts.push(text('истёк TTL / карантин: ', 'TTL / quarantine expired: ') + aging);
+      }
       if (fs.structural_actionable) parts.push(text('структура: ', 'structure: ') + fs.structural_actionable);
       if (parts.length) host.append(element('p', parts.join(' · ') + '.', 'notice-meta'));
     }

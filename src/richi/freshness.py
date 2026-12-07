@@ -410,11 +410,11 @@ def _parse_utc_ts(value):
     return dt.astimezone(timezone.utc) if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
 
 
-def _within_as_of_ts(created_at, max_dt):
+def _within_as_of_ts(timestamp, max_dt):
     if max_dt is None:
         return True
-    cdt = _parse_utc_ts(created_at)
-    return cdt is None or cdt <= max_dt
+    cdt = _parse_utc_ts(timestamp)
+    return cdt is not None and cdt <= max_dt
 
 
 def freshness_project_ids(conn, ref, record=None, *, max_edge_dt=None):
@@ -457,8 +457,8 @@ def freshness_project_ids(conn, ref, record=None, *, max_edge_dt=None):
         if not _table_exists(conn, "graph_edges"):
             return []
         pids = set()
-        for to_ref, sources_raw, created_at in conn.execute(
-            "SELECT ge.to_ref, ge.sources, ge.created_at FROM graph_edges ge "
+        for to_ref, sources_raw, created_at, updated_at in conn.execute(
+            "SELECT ge.to_ref, ge.sources, ge.created_at, ge.updated_at FROM graph_edges ge "
             "JOIN projects p ON ge.to_ref = 'project:' || p.id "
             "WHERE ge.from_ref = ? AND ge.kind = 'used_in' AND ge.knowledge_state = 'confirmed'",
             (ref,),
@@ -467,11 +467,11 @@ def freshness_project_ids(conn, ref, record=None, *, max_edge_dt=None):
                 has_src = bool(json.loads(sources_raw))
             except (TypeError, ValueError):
                 has_src = False
-            if has_src and _within_as_of_ts(created_at, max_edge_dt):
+            if has_src and _within_as_of_ts(created_at, max_edge_dt) and _within_as_of_ts(updated_at, max_edge_dt):
                 pids.add(to_ref[8:])
         if kind == "tool" and _table_exists(conn, "entry_projects"):
-            for pid, sources_raw, edge_created, entry_created in conn.execute(
-                "SELECT ep.project_id, ge.sources, ge.created_at, e.created_at "
+            for pid, sources_raw, edge_created, edge_updated, entry_created, entry_updated in conn.execute(
+                "SELECT ep.project_id, ge.sources, ge.created_at, ge.updated_at, e.created_at, e.updated_at "
                 "FROM graph_edges ge "
                 "JOIN entries e ON e.id = substr(ge.from_ref, 7) AND substr(ge.from_ref, 1, 6) = 'entry:' "
                 "JOIN entry_projects ep ON ep.entry_id = e.id "
@@ -483,7 +483,10 @@ def freshness_project_ids(conn, ref, record=None, *, max_edge_dt=None):
                     has_src = bool(json.loads(sources_raw))
                 except (TypeError, ValueError):
                     has_src = False
-                if has_src and _within_as_of_ts(edge_created, max_edge_dt) and _within_as_of_ts(entry_created, max_edge_dt):
+                if (has_src and _within_as_of_ts(edge_created, max_edge_dt)
+                        and _within_as_of_ts(edge_updated, max_edge_dt)
+                        and _within_as_of_ts(entry_created, max_edge_dt)
+                        and _within_as_of_ts(entry_updated, max_edge_dt)):
                     pids.add(pid)
         return sorted(pids)
     if family == "edge":
@@ -502,7 +505,8 @@ def freshness_project_ids(conn, ref, record=None, *, max_edge_dt=None):
 
 
 def _reconstruct_historical_metadata(conn, raw_rows, max_dt):
-    """Filter or walk back freshness:* rows to max_dt for as_of_commit isolation."""
+    """Filter or walk back freshness:* rows (including deleted/reset keys) to max_dt."""
+    state_prefixes = (POLICY_WORKSPACE_KEY, POLICY_PROJECT_PREFIX, RULE_PREFIX, OVERRIDE_PREFIX)
     log_entries = []
     for raw, in conn.execute(
         "SELECT value FROM metadata WHERE key >= 'freshness-log:' AND key < 'freshness-log;' ORDER BY key DESC"
@@ -513,30 +517,40 @@ def _reconstruct_historical_metadata(conn, raw_rows, max_dt):
             item = json.loads(raw)
         except (TypeError, ValueError):
             continue
-        if isinstance(item, dict) and isinstance(item.get("key"), str):
-            log_entries.append(item)
+        if isinstance(item, dict) and isinstance(item.get("key"), str) and "before" in item:
+            if item["key"].startswith(state_prefixes):
+                log_entries.append(item)
 
+    candidate_keys = set(raw_rows) | {item["key"] for item in log_entries}
     result = {}
-    for key, data in raw_rows.items():
-        created = _parse_utc_ts(data.get("created_at") or data.get("updated_at"))
-        updated = _parse_utc_ts(data.get("updated_at"))
-        if created is not None and created > max_dt:
-            continue
-        if updated is not None and updated > max_dt:
-            current = data
+    for key in sorted(candidate_keys):
+        current = raw_rows.get(key)
+        need_walk = current is None
+        if isinstance(current, dict):
+            c_upd = _parse_utc_ts(current.get("updated_at"))
+            c_cre = _parse_utc_ts(current.get("created_at") or current.get("updated_at"))
+            if (c_upd is not None and c_upd > max_dt) or (c_cre is not None and c_cre > max_dt):
+                need_walk = True
+        if need_walk:
             for item in log_entries:
                 if item.get("key") != key:
                     continue
-                item_dt = _parse_utc_ts((item.get("after") or {}).get("updated_at") or item.get("updated_at"))
+                after_obj = item.get("after")
+                item_dt = _parse_utc_ts(
+                    (after_obj.get("updated_at") if isinstance(after_obj, dict) else None)
+                    or item.get("updated_at")
+                    or item.get("recorded_at")
+                )
                 if item_dt is None or item_dt > max_dt:
                     before = item.get("before")
                     current = before if isinstance(before, dict) else None
                 else:
                     break
-            if current is not None:
+        if isinstance(current, dict):
+            fin_cre = _parse_utc_ts(current.get("created_at") or current.get("updated_at"))
+            fin_upd = _parse_utc_ts(current.get("updated_at"))
+            if (fin_cre is not None and fin_cre <= max_dt) and (fin_upd is not None and fin_upd <= max_dt):
                 result[key] = current
-        else:
-            result[key] = data
     return result
 
 
@@ -564,7 +578,7 @@ def load_store(conn, *, max_updated_at=None):
                 continue
             decoded_rows[key] = data
 
-        if max_dt is not None and decoded_rows:
+        if max_dt is not None:
             decoded_rows = _reconstruct_historical_metadata(conn, decoded_rows, max_dt)
 
         for key, data in sorted(decoded_rows.items()):
@@ -947,24 +961,50 @@ def evaluate_record(record, ref, store, *, as_of=None, stale_days_override=None,
             result["policy_trace"] = {"multi_match": multi_match, "matched_rules": list(matched_rules)}
         return result
 
-    # 1. Exempt short-circuits
+    has_policy_override = bool(
+        override is not None
+        and (
+            override.get("mode", "inherit") != "inherit"
+            or override.get("ttl_days") is not None
+            or override.get("git_trigger") is not None
+        )
+    )
+
+    # 0. Validate verified_at syntax and future chronology first so corrupt/future dates are never masked.
+    verified_raw = record.get("verified_at")
+    verified_date = None
+    if verified_raw:
+        try:
+            verified_date = _parse_date(verified_raw)
+        except (TypeError, ValueError, OverflowError):
+            pre_cls = "link" if family in ("edge", "relation") else ("hypothesis_quarantine" if state == "hypothesis" else "living_confirmed")
+            return build_result("invalid_date", pre_cls, "calendar", "builtin",
+                                needs_recheck=True, recheck_code="invalid_verification_date")
+    if verified_date is not None and (today - verified_date).days < 0:
+        pre_cls = "link" if family in ("edge", "relation") else ("hypothesis_quarantine" if state == "hypothesis" else "living_confirmed")
+        return build_result("future_date", pre_cls, "calendar", "builtin",
+                            anchor_date=verified_date, age_days=(today - verified_date).days,
+                            needs_recheck=True, recheck_code="verification_after_as_of")
+
+    # 1. Exempt short-circuits (snooze-only overrides do not strip automatic exemptions)
     if state == "superseded":
-        return build_result("exempt", "superseded", "exempt", "state:superseded")
+        return build_result("exempt", "superseded", "exempt", "state:superseded", anchor_date=verified_date)
     if family == "entry" and record.get("id") in store.get("tracker_todos", ()):
-        return build_result("exempt", "tracker_todo", "exempt", "tracker:todo")
-    if family == "entry" and state == "hypothesis" and override is None and record.get("id") in store.get("tracker_tasks", ()):
-        return build_result("exempt", "tracker_task", "exempt", "tracker:task")
-    if is_managed_artifact and override is None:
-        return build_result("exempt", "artifact", "exempt", "entity:artifact")
-    if (family == "entry" and override is None
+        return build_result("exempt", "tracker_todo", "exempt", "tracker:todo", anchor_date=verified_date)
+    if family == "entry" and state == "hypothesis" and not has_policy_override and record.get("id") in store.get("tracker_tasks", ()):
+        return build_result("exempt", "tracker_task", "exempt", "tracker:task", anchor_date=verified_date)
+    if is_managed_artifact and not has_policy_override:
+        return build_result("exempt", "artifact", "exempt", "entity:artifact", anchor_date=verified_date)
+    if (family == "entry" and state == "confirmed" and verified_date is not None and not has_policy_override
             and record.get("kind") in HISTORICAL_KINDS
             and record.get("work_state") in HISTORICAL_WORK_STATES
             and record.get("id") not in store.get("pending_decision_entries", ())):
-        return build_result("exempt", "historical", "exempt", "state:historical")
+        return build_result("exempt", "historical", "exempt", "state:historical",
+                            anchor_date=verified_date, age_days=(today - verified_date).days)
 
-    # 2. Links (graph_edges and relations) without explicit override are exempt from calendar TTL,
+    # 2. Links (graph_edges and relations) without explicit policy override are exempt from calendar TTL,
     #    but still surface invalid/future dates and explicit Git drift.
-    if family in ("edge", "relation") and override is None:
+    if family in ("edge", "relation") and not has_policy_override:
         return _evaluate_link(record, ref, state, today, git_summary, build_result)
 
     # 3. Auto-class (Layer A)
@@ -1036,17 +1076,7 @@ def evaluate_record(record, ref, store, *, as_of=None, stale_days_override=None,
         else:
             ttl_days = BUILT_IN_DEFAULTS.get(auto_class, BUILT_IN_DEFAULTS["living_confirmed"])["ttl_days"]
 
-    # 6. Parse dates & check priority table (Section 2.4)
-    verified_raw = record.get("verified_at")
-    verified_date = None
-    if verified_raw:
-        try:
-            verified_date = _parse_date(verified_raw)
-        except (TypeError, ValueError, OverflowError):
-            return build_result("invalid_date", auto_class, mode, policy_source, ttl_days=ttl_days,
-                                needs_recheck=True, recheck_code="invalid_verification_date",
-                                git_trigger=git_trigger, multi_match=multi_match, matched_rules=matched_rules)
-
+    # 6. Anchor date & priority table (Section 2.4; verified_date already parsed in step 0)
     anchor_date = verified_date
     if anchor_date is None and (state == "hypothesis" or is_managed_artifact):
         for fallback_field in ("updated_at", "created_at"):
@@ -1080,6 +1110,12 @@ def evaluate_record(record, ref, store, *, as_of=None, stale_days_override=None,
                                 anchor_date=anchor_date, age_days=age_days, expires_at=expires_at,
                                 needs_recheck=True, recheck_code="git_source_unavailable",
                                 git_trigger=git_trigger, multi_match=multi_match, matched_rules=matched_rules)
+
+    if family in ("edge", "relation") and mode == "pinned":
+        return build_result("pinned", auto_class, mode, policy_source,
+                            anchor_date=anchor_date, age_days=age_days,
+                            needs_recheck=False, git_trigger=git_trigger,
+                            multi_match=multi_match, matched_rules=matched_rules)
 
     if state == "confirmed" and anchor_date is None:
         return build_result("unverified", auto_class, mode, policy_source, ttl_days=ttl_days,
@@ -1245,9 +1281,9 @@ def _identity_matches(stored, database, conn=None):
     if conn is not None:
         cur_uuid, cur_gen = _db_uuid_and_generation(conn)
         prev_uuid, prev_gen = stored.get("uuid"), stored.get("generation")
-        if prev_uuid and cur_uuid and prev_uuid != cur_uuid:
+        if prev_uuid is not None and cur_uuid != prev_uuid:
             return False
-        if prev_gen and cur_gen and prev_gen != cur_gen:
+        if prev_gen is not None and cur_gen != prev_gen:
             return False
     return True
 
@@ -1281,7 +1317,7 @@ def save_cache(database, payload, conn=None):
 
 
 def _update_cached_record(database, ref, updated_at, git_results=None, *, sources_fp=None,
-                          source_index=None, complete_checked_at=None, drop=False, conn=None):
+                          source_index=None, complete_checked_at=None, clear_complete=False, drop=False, conn=None):
     path = cache_path(database)
     try:
         with private_files.locked(path, timeout=2):
@@ -1318,7 +1354,7 @@ def _update_cached_record(database, ref, updated_at, git_results=None, *, source
                 }
                 if complete_checked_at is not None:
                     entry["complete_checked_at"] = complete_checked_at
-                elif "complete_checked_at" in prev:
+                elif not clear_complete and "complete_checked_at" in prev:
                     entry["complete_checked_at"] = prev["complete_checked_at"]
                 records[ref] = entry
             current["records"] = records
@@ -1480,11 +1516,10 @@ def policy_show(conn, api, *, project=None, as_of=None):
                     continue
             except (TypeError, ValueError):
                 continue
-        if project is not None:
-            pids = freshness_project_ids(conn, ov["ref"])
-            if pids and project not in pids:
-                continue
-        visible_overrides.append(ov)
+        pids = freshness_project_ids(conn, ov["ref"])
+        if project is not None and pids and project not in pids:
+            continue
+        visible_overrides.append(dict(ov, project_ids=pids))
     return {
         "project": project,
         "effective": effective,
@@ -1499,11 +1534,15 @@ def policy_show(conn, api, *, project=None, as_of=None):
 
 
 def policy_set(conn, api, *, scope="workspace", project=None, code_git_mode=None, code_git_days=None,
-               external_days=None, hypothesis_days=None, living_days=None,
+               clear_code_git_days=False, external_days=None, hypothesis_days=None, living_days=None,
                mixed_mode=None, notify_threshold=None, notify_on_decision_git_drift=None,
                checked_project=None, actor=None):
     if scope not in ("workspace", "project"):
         raise _error("scope must be workspace or project")
+    if type(clear_code_git_days) is not bool:
+        raise _error("clear_code_git_days must be a boolean")
+    if clear_code_git_days and code_git_days is not None:
+        raise _error("Provide either code_git_days or clear_code_git_days, not both")
     if scope == "project":
         if not project:
             raise _error("project scope requires --project ID")
@@ -1517,8 +1556,10 @@ def policy_set(conn, api, *, scope="workspace", project=None, code_git_mode=None
         key = POLICY_WORKSPACE_KEY
     _check_policy_scope_guard(scope, project, checked_project)
 
-    if all(v is None for v in (code_git_mode, code_git_days, external_days, hypothesis_days,
-                               living_days, mixed_mode, notify_threshold, notify_on_decision_git_drift)):
+    if not clear_code_git_days and all(v is None for v in (
+        code_git_mode, code_git_days, external_days, hypothesis_days,
+        living_days, mixed_mode, notify_threshold, notify_on_decision_git_drift,
+    )):
         raise _error("Provide at least one policy option to update")
 
     store = load_store(conn)
@@ -1528,11 +1569,14 @@ def policy_set(conn, api, *, scope="workspace", project=None, code_git_mode=None
         "format": FORMAT, "scope": scope, "project_id": project, "defaults": {}, "created_at": now,
     }
     defaults = dict(record.get("defaults") or {})
-    if code_git_mode is not None or code_git_days is not None:
-        cur = dict(defaults.get("code_git") or BUILT_IN_DEFAULTS["code_git"])
+    if code_git_mode is not None or code_git_days is not None or clear_code_git_days:
+        cur = dict(defaults.get("code_git") or (BUILT_IN_DEFAULTS["code_git"] if scope == "workspace" else {}))
         if code_git_mode is not None:
             _validate_mode(code_git_mode, allow_inherit=False)
             cur["mode"] = code_git_mode
+        elif "mode" not in cur:
+            ws_mode = ((store["workspace_policy"] or {}).get("defaults") or {}).get("code_git", {}).get("mode")
+            cur["mode"] = ws_mode or BUILT_IN_DEFAULTS["code_git"]["mode"]
         if code_git_days is not None:
             _validate_ttl(code_git_days, allow_none=False)
             if code_git_mode in ("git_only", "pinned"):
@@ -1540,6 +1584,11 @@ def policy_set(conn, api, *, scope="workspace", project=None, code_git_mode=None
             if cur.get("mode") in (None, "git_only", "pinned"):
                 cur["mode"] = "git_and_calendar"
             cur["ttl_days"] = code_git_days
+        elif clear_code_git_days:
+            if scope == "project":
+                cur.pop("ttl_days", None)
+            else:
+                cur["ttl_days"] = None
         elif cur.get("mode") in ("git_only", "pinned"):
             cur["ttl_days"] = None
         defaults["code_git"] = cur
@@ -1662,6 +1711,7 @@ def rule_add(conn, api, rule_id, *, scope="workspace", project=None, mode=None, 
 
 
 def rule_remove(conn, rule_id, *, expected_updated_at, checked_project=None, actor=None):
+    _validate_rule_id(rule_id)
     key = RULE_PREFIX + rule_id
     row = conn.execute("SELECT value FROM metadata WHERE key = ?", (key,)).fetchone()
     if row is None:
@@ -1677,3 +1727,71 @@ def rule_remove(conn, rule_id, *, expected_updated_at, checked_project=None, act
     _append_log(conn, {"action": "rule_remove", "key": key, "changed_by": _actor_label(actor),
                        "before": data, "after": None}, stamp=now)
     return {"status": "removed", "id": rule_id}
+
+
+def _diff_line_stat(diff_text):
+    added = removed = 0
+    for line in (diff_text or "").splitlines():
+        if line.startswith("+++") or line.startswith("---"):
+            continue
+        if line.startswith("+"):
+            added += 1
+        elif line.startswith("-"):
+            removed += 1
+    return {"added": added, "removed": removed, "lines": added + removed}
+
+
+def _item_bucket(status):
+    if status in ("git_drift", "git_unverified"):
+        return "git_drift"
+    if status == "stale":
+        return "ttl_expired"
+    if status == "quarantine_expired":
+        return "hypothesis_quarantine"
+    if status in ("unverified", "future_date", "invalid_date"):
+        return "unverified"
+    return None
+
+
+def _fit_status(response, total_matching, offset, max_chars):
+    page = response["items"]
+    response["budget"] = {"max_chars": max_chars, "output_chars": 0, "omitted_items": 0}
+
+    def measure():
+        consumed = len(response["items"])
+        following = offset + consumed
+        response["next_offset"] = following if following < total_matching else None
+        response["budget"]["omitted_items"] = total_matching - consumed
+        response["truncated"] = bool(response["budget"]["omitted_items"])
+        for _ in range(6):
+            size = len(_render(response))
+            if size == response["budget"]["output_chars"]:
+                return size
+            response["budget"]["output_chars"] = size
+        return len(_render(response))
+
+    if page and measure() > max_chars:
+        low, high = 0, len(page)
+        while low + 1 < high:
+            mid = (low + high) // 2
+            response["items"] = page[:mid]
+            if measure() <= max_chars:
+                low = mid
+            else:
+                high = mid
+        response["items"] = page[:low]
+    if page and not response["items"]:
+        response["oversized"] = {"offset": offset, "ref": page[0]["ref"], "bucket": page[0]["bucket"]}
+        following = offset + 1
+        response["next_offset"] = following if following < total_matching else None
+        response["budget"]["omitted_items"] = total_matching
+        response["truncated"] = True
+        if len(_render(response)) > max_chars:
+            response["invalid_policies"] = []
+            response["unsupported_policies"] = []
+            if isinstance(response.get("last_git_scan"), dict):
+                response["last_git_scan"]["errors"] = []
+        response["budget"]["output_chars"] = len(_render(response))
+        return response
+    measure()
+    return response

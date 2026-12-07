@@ -2,7 +2,8 @@
 // Memory & Freshness UI (Punisher conditional TTL, Git drift queue, policies & Knowledge Auditor handoff).
 let freshStore = '', freshData = null, freshTab = 'queue', freshGroup = 'all', freshPage = 1;
 let freshProject = '', freshPolicyScope = '';
-let freshReading = false, freshBusy = false, freshProgressTimer = 0, freshAutoChecked = false;
+let freshReading = false, freshPendingReload = false, freshPendingForce = false;
+let freshBusy = false, freshProgressTimer = 0, freshAutoChecked = false;
 const freshSelected = new Set();
 const freshClassLabels = {
   code_git: 'Код (Git)',
@@ -84,14 +85,26 @@ function freshEditing() {
 
 async function openFreshRecordOnMap(item) {
   setMode('map');
-  if (item.knowledge_state === 'hypothesis' && $('hypotheses') && !$('hypotheses').checked) {
+  const needsHypToggle = (
+    $('hypotheses') && !$('hypotheses').checked
+    && (item.knowledge_state === 'hypothesis'
+      || (item.family === 'edge' && !state.edgeMap.has(item.ref))
+      || (item.family !== 'edge' && !state.nodeMap.has(item.ref)))
+  );
+  if (needsHypToggle) {
     $('hypotheses').checked = true;
     if (typeof loadGraph === 'function') {
       try { await loadGraph(); } catch {}
     }
   }
   if (item.family === 'edge') {
-    if (state.edgeMap.has(item.ref)) selectEdge(item.ref);
+    const edge = state.edgeMap.get(item.ref);
+    if (edge) {
+      const ep = (edge.from_ref && state.nodeMap.has(edge.from_ref)) ? edge.from_ref
+        : ((edge.to_ref && state.nodeMap.has(edge.to_ref)) ? edge.to_ref : null);
+      if (ep) focusNode(ep);
+      selectEdge(item.ref);
+    }
     return;
   }
   if (state.nodeMap.has(item.ref)) {
@@ -100,12 +113,29 @@ async function openFreshRecordOnMap(item) {
   }
 }
 
+function canOpenFreshGitDiff(item, gd) {
+  if (!gd || !gd.source_index) return false;
+  const loaded = state.nodeMap.get(item.ref) || state.edgeMap.get(item.ref);
+  const existing = loaded && Array.isArray(loaded.sources) ? loaded.sources[gd.source_index - 1] : null;
+  if (existing && (existing.git || (typeof existing.reference === 'string' && /^git:[0-9a-f]{40,64}:.+/.test(existing.reference)))) {
+    return true;
+  }
+  if (gd.source_kind === 'legacy_file') {
+    return Boolean(gd.captured_commit && gd.path);
+  }
+  return Boolean(gd.repo_id && gd.path && gd.captured_commit);
+}
+
 function openFreshGitDiff(item, gd, trigger) {
+  if (!canOpenFreshGitDiff(item, gd)) {
+    $('fresh-feedback').textContent = 'Локальный diff недоступен: привязка к файлу или коммиту не разрешена.';
+    return;
+  }
   const loaded = state.nodeMap.get(item.ref) || state.edgeMap.get(item.ref);
   const existing = loaded && Array.isArray(loaded.sources) ? loaded.sources[gd.source_index - 1] : null;
   const source = existing || (gd.source_kind === 'legacy_file'
-    ? { reference: 'git:' + (gd.captured_commit || '') + (gd.path ? ':' + gd.path : '') }
-    : { git: { repo_id: gd.repo_id, path: gd.path, commit: gd.captured_commit || '' } });
+    ? { reference: 'git:' + gd.captured_commit + ':' + gd.path }
+    : { git: { repo_id: gd.repo_id, path: gd.path, commit: gd.captured_commit } });
   openGit(source, gd.source_index, { ref: item.ref, updated_at: item.updated_at, title: item.title }, 'diff', trigger);
 }
 
@@ -154,8 +184,9 @@ function updateFreshSelectionBar() {
   const onPage = items.filter(i => freshSelected.has(i.ref)).length;
   $('fresh-select-all').checked = items.length > 0 && onPage === items.length;
   $('fresh-select-all').disabled = !items.length;
+  const groupSuffix = freshGroup && freshGroup !== 'all' ? ' (' + (freshBucketLabels[freshGroup] || freshGroup) + ')' : '';
   $('fresh-selected-count').textContent = freshSelected.size
-    ? 'Выбрано карточек: ' + freshSelected.size : 'Выбрано: вся текущая очередь';
+    ? 'Выбрано карточек: ' + freshSelected.size : 'Выбрано: вся текущая очередь' + groupSuffix;
 }
 
 function computeScopeEffective(pol, scopeProject) {
@@ -302,7 +333,7 @@ function renderFreshQueue(data) {
           const txt = gd.diff_stat.binary ? 'бинарный' : '+' + gd.diff_stat.added + ' / −' + gd.diff_stat.removed;
           row.append(make('span', 'fresh-pill', txt));
         }
-        if (gd.source_index) {
+        if (canOpenFreshGitDiff(item, gd)) {
           const diffBtn = make('button', 'small', 'Показать diff');
           diffBtn.type = 'button';
           diffBtn.addEventListener('click', () => openFreshGitDiff(item, gd, diffBtn));
@@ -459,8 +490,9 @@ function renderFreshPolicies(data) {
   $('fresh-pol-code-mode').value = codeMode;
   if ($('fresh-pol-code-days')) {
     const codeDays = eff.code_git && eff.code_git.ttl_days;
-    $('fresh-pol-code-days').value = (codeMode === 'calendar' || codeMode === 'git_and_calendar')
-      ? String(codeDays || eff.living_confirmed.ttl_days || 180) : '';
+    $('fresh-pol-code-days').value = (codeMode === 'calendar' || codeMode === 'git_and_calendar') && codeDays != null
+      ? String(codeDays) : '';
+    $('fresh-pol-code-days').placeholder = String((eff.living_confirmed && eff.living_confirmed.ttl_days) || 180);
     syncCodeDaysInputState();
   }
   $('fresh-pol-external').value = String((eff.external && eff.external.ttl_days) || 90);
@@ -527,7 +559,9 @@ function renderFreshPolicies(data) {
 
   const ovHost = $('fresh-overrides-list');
   ovHost.replaceChildren();
-  const ovs = list(pol.overrides);
+  const ovs = list(pol.overrides).filter(
+    ov => !freshPolicyScope || !list(ov.project_ids).length || list(ov.project_ids).includes(freshPolicyScope),
+  );
   if (!ovs.length) {
     ovHost.append(make('p', 'index-detail', 'Точечных переопределений (Pinned или отложенных записей) нет.'));
   } else {
@@ -587,18 +621,28 @@ function renderFreshness(data) {
 }
 
 async function loadFreshness(force = false) {
-  if (!freshStore || mapStoreChanged || freshReading) return;
+  if (!freshStore || mapStoreChanged) return;
+  if (freshReading) {
+    freshPendingReload = true;
+    freshPendingForce = freshPendingForce || force;
+    return;
+  }
   const keyVersion = ruleKeyVersion;
+  const reqProject = freshProject, reqGroup = freshGroup, reqPage = freshPage;
   freshReading = true;
   try {
-    const q = new URLSearchParams({ page: String(freshPage), limit: '5' });
-    if (freshProject) q.set('project', freshProject);
-    if (freshGroup && freshGroup !== 'all') q.set('group', freshGroup);
+    const q = new URLSearchParams({ page: String(reqPage), limit: '5' });
+    if (reqProject) q.set('project', reqProject);
+    if (reqGroup && reqGroup !== 'all') q.set('group', reqGroup);
     const data = await readMapData('/api/freshness/status?' + q, freshHeaders());
     if (mapStoreChanged) return;
-    if (keyVersion === ruleKeyVersion) renderFreshness(data);
+    const viewMatches = (freshProject === reqProject && freshGroup === reqGroup && freshPage === reqPage);
+    if (keyVersion === ruleKeyVersion) {
+      if (viewMatches) renderFreshness(data);
+      else freshPendingReload = true;
+    }
     const stale = !data.last_git_scan || data.last_git_scan.stale_cache;
-    if (!freshAutoChecked && !force && stale && freshEditing() && !freshBusy && inPunisher()) {
+    if (viewMatches && !freshAutoChecked && !force && stale && freshEditing() && !freshBusy && inPunisher()) {
       freshAutoChecked = true;
       runFreshCheck();
     }
@@ -608,8 +652,19 @@ async function loadFreshness(force = false) {
     $('fresh-load-error').textContent = 'Не удалось загрузить состояние свежести: ' + error.message;
   } finally {
     freshReading = false;
-    if (keyVersion !== ruleKeyVersion && !mapStoreChanged) loadFreshness(force);
-    else if (freshData) renderFreshQueue(freshData);
+    if (keyVersion !== ruleKeyVersion && !mapStoreChanged) {
+      freshPendingReload = false;
+      const nextForce = freshPendingForce || force;
+      freshPendingForce = false;
+      loadFreshness(nextForce);
+    } else if (freshPendingReload && !mapStoreChanged) {
+      freshPendingReload = false;
+      const nextForce = freshPendingForce;
+      freshPendingForce = false;
+      loadFreshness(nextForce);
+    } else if (freshData) {
+      renderFreshQueue(freshData);
+    }
   }
 }
 
@@ -624,17 +679,24 @@ async function runFreshCheck() {
   if (!freshEditing() || !freshStore || freshBusy) return;
   freshBusy = true;
   freshAutoChecked = true;
+  const reqProject = freshProject, reqGroup = freshGroup, reqPage = freshPage;
   $('fresh-check').disabled = true;
   $('fresh-check').textContent = 'Проверяем…';
   $('fresh-feedback').textContent = '';
   if (freshData) renderFreshPolicies(freshData);
   renderFreshProgress({ state: 'running', phase: 'git_checks', done: 0, total: 0 });
   freshProgressTimer = setTimeout(pollFreshProgress, 200);
+  let needReload = false;
   try {
-    const body = { project: freshProject || null, view_group: freshGroup === 'all' ? null : freshGroup, view_page: freshPage, view_limit: 5 };
+    const body = { project: reqProject || null, view_group: reqGroup === 'all' ? null : reqGroup, view_page: reqPage, view_limit: 5 };
     const data = await sendMapChange('/api/freshness/check', body, { 'X-Richi-Freshness-Store': freshStore }, 60000);
     if (mapStoreChanged) return;
-    renderFreshness(data);
+    freshSelected.clear();
+    if (freshProject === reqProject && freshGroup === reqGroup && freshPage === reqPage) {
+      renderFreshness(data);
+    } else {
+      needReload = true;
+    }
     $('fresh-feedback').textContent = data.last_git_scan?.partial
       ? 'Проверка завершена (частичный обход по бюджету).' : 'Проверка свежести и Git завершена.';
     syncCachedPunisherReport();
@@ -647,7 +709,8 @@ async function runFreshCheck() {
     clearTimeout(freshProgressTimer);
     $('fresh-progress').hidden = true;
     $('fresh-check').textContent = 'Проверить свежесть и Git';
-    if (freshData) renderFreshness(freshData);
+    if (needReload && !mapStoreChanged) loadFreshness(true);
+    else if (freshData) renderFreshness(freshData);
   }
 }
 
@@ -710,7 +773,9 @@ async function copyFreshHandoff(refs = null) {
   $('fresh-handoff-status').textContent = 'Собираем промпт…';
   try {
     const chosen = refs || (freshSelected.size ? [...freshSelected] : null);
-    const body = chosen ? { refs: chosen } : { project: freshProject || null };
+    const body = chosen
+      ? { refs: chosen }
+      : { project: freshProject || null, group: freshGroup && freshGroup !== 'all' ? freshGroup : null };
     const packet = await sendMapChange('/api/freshness/handoff', body, { 'X-Richi-Freshness-Store': freshStore }, 25000);
     const prompt = packet.prompt || '';
     $('fresh-handoff-prompt').value = prompt;
@@ -791,8 +856,9 @@ $('fresh-policy-form').addEventListener('submit', event => {
   event.preventDefault();
   const scope = freshPolicyScope ? 'project' : 'workspace';
   const codeMode = $('fresh-pol-code-mode').value;
+  const isCodeCalendar = codeMode === 'calendar' || codeMode === 'git_and_calendar';
   const codeDaysRaw = $('fresh-pol-code-days') ? $('fresh-pol-code-days').value.trim() : '';
-  const codeDays = (codeMode === 'calendar' || codeMode === 'git_and_calendar') && codeDaysRaw ? Number(codeDaysRaw) : null;
+  const codeDays = isCodeCalendar && codeDaysRaw ? Number(codeDaysRaw) : null;
   const externalDays = Number($('fresh-pol-external').value);
   const hypothesisDays = Number($('fresh-pol-hypothesis').value);
   const livingDays = Number($('fresh-pol-living').value);
@@ -805,6 +871,7 @@ $('fresh-policy-form').addEventListener('submit', event => {
       project: null,
       code_git_mode: codeMode,
       code_git_days: codeDays,
+      clear_code_git_days: Boolean(isCodeCalendar && !codeDaysRaw),
       external_days: externalDays,
       hypothesis_days: hypothesisDays,
       living_days: livingDays,
@@ -823,8 +890,11 @@ $('fresh-policy-form').addEventListener('submit', event => {
     payload.code_git_mode = codeMode;
     changedCount++;
   }
-  if (codeDays != null && (codeDays !== (wsEff.code_git.ttl_days || wsEff.living_confirmed.ttl_days || 180) || (pdefs.code_git && pdefs.code_git.ttl_days != null))) {
+  if (codeDays != null && (codeDays !== wsEff.code_git.ttl_days || (pdefs.code_git && pdefs.code_git.ttl_days != null))) {
     payload.code_git_days = codeDays;
+    changedCount++;
+  } else if (isCodeCalendar && !codeDaysRaw && pdefs.code_git && pdefs.code_git.ttl_days != null) {
+    payload.clear_code_git_days = true;
     changedCount++;
   }
   if (externalDays !== wsEff.external.ttl_days || pdefs.external) {

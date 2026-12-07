@@ -548,6 +548,7 @@ def map_report(conn, api, *, database=None, as_of=None):
     structural_actionable = 0
     stale_refs = set()
     quarantine_refs = set()
+    unverified_refs = set()
     structural_signature = hashlib.sha256()
     full_signature = hashlib.sha256()
     for finding in report["findings"]:
@@ -567,6 +568,8 @@ def map_report(conn, api, *, database=None, as_of=None):
             elif code == "hypothesis_quarantine_expired":
                 quarantine_refs.update(refs)
             else:
+                if code == "verification_date_missing":
+                    unverified_refs.update(refs)
                 structural_actionable += 1
                 structural_signature.update(encoded)
 
@@ -600,6 +603,9 @@ def map_report(conn, api, *, database=None, as_of=None):
                     continue
                 stale_refs.discard(ref)
                 quarantine_refs.discard(ref)
+                if ref in unverified_refs:
+                    unverified_refs.discard(ref)
+                    structural_actionable = max(0, structural_actionable - 1)
                 git_drift += 1
                 if family == "entry" and rec.get("kind") in ("decision", "procedure"):
                     decision_git_drift += 1
