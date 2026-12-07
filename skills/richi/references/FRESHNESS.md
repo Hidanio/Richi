@@ -60,6 +60,7 @@ Policies inherit top-down: per-record override → project rule → workspace ru
 richi freshness policy show --project service-example
 richi freshness policy set --workspace --external-days 60 --hypothesis-days 14 --notify-threshold 5
 richi freshness policy set --project service-example --code-git-mode git_and_calendar --code-git-days 120
+richi freshness policy set --project service-example --clear-code-git-days
 richi freshness policy reset --project service-example
 richi freshness policy rule-add core-schemas --project service-example --mode pinned --path "src/schema*.sql" --kind decision --reason "Core storage invariants"
 richi freshness policy rule-remove core-schemas --expected-updated-at 2026-01-02T03:04:05.000000Z

@@ -46,11 +46,33 @@ _collect_scoped_records = _f._collect_scoped_records
 _decode_row = _f._decode_row
 _decode_sources = _f._decode_sources
 _delete_metadata = _f._delete_metadata
-_diff_line_stat = _f._diff_line_stat
 _error = _f._error
 _fit_status = _f._fit_status
-_item_bucket = _f._item_bucket
 _next_freshness_time = _f._next_freshness_time
+
+
+def _diff_line_stat(diff_text):
+    added = removed = 0
+    for line in (diff_text or "").splitlines():
+        if line.startswith("+++") or line.startswith("---"):
+            continue
+        if line.startswith("+"):
+            added += 1
+        elif line.startswith("-"):
+            removed += 1
+    return {"added": added, "removed": removed, "lines": added + removed}
+
+
+def _item_bucket(status):
+    if status in ("git_drift", "git_unverified"):
+        return "git_drift"
+    if status == "stale":
+        return "ttl_expired"
+    if status == "quarantine_expired":
+        return "hypothesis_quarantine"
+    if status in ("unverified", "future_date", "invalid_date"):
+        return "unverified"
+    return None
 _now_iso = _f._now_iso
 _put_metadata = _f._put_metadata
 _short = _f._short
@@ -711,9 +733,10 @@ def _execute_confirm_git_io(conn, ref, prep, api, *, reanchor_git, source_index,
                     "git_unverified_warning": git_unverified_warning,
                 }
 
-            # Plain confirm (reanchor_git=False): verify Git anchors against live HEAD unless mode == "calendar"
+            # Plain confirm (reanchor_git=False): verify Git anchors against live HEAD unless calendar or exempt
             checked_repo_paths = {}
-            if pre_ev["mode"] != "calendar" and pre_ev["has_git_anchor"]:
+            if (pre_ev["mode"] not in ("calendar", "exempt")
+                    and pre_ev["class"] not in NON_SCANNED_CLASSES and pre_ev["has_git_anchor"]):
                 live_results, diverged = _check_single_record_git(
                     conn, record, ref, api, database, repo_override=repo_override,
                     repo_override_common=repo_override_common,
@@ -781,10 +804,12 @@ def _commit_confirm_write(conn, ref, prep, git_plan, api, *, expected_updated_at
     for repo_id, expected_path in git_plan["checked_repo_paths"].items():
         if api.require_project(conn, repo_id).get("repo_path") != expected_path:
             raise _error("Project %s repository path changed during confirmation; retry" % repo_id, "conflict")
-    if not reanchor_git and prep["pre_ev"]["mode"] == "calendar":
+    if not reanchor_git and (prep["pre_ev"]["mode"] in ("calendar", "exempt")
+                             or prep["pre_ev"]["class"] in NON_SCANNED_CLASSES):
         cur_ev = evaluate_record(current_record, ref, load_store(conn), as_of=prep["today"],
                                  project_ids=current_record.get("project_ids"))
-        if cur_ev["mode"] != "calendar" and cur_ev["has_git_anchor"]:
+        if (cur_ev["mode"] not in ("calendar", "exempt")
+                and cur_ev["class"] not in NON_SCANNED_CLASSES and cur_ev["has_git_anchor"]):
             raise _error("Freshness policy changed during confirmation; retry", "conflict")
 
     updated = dict(current_record, verified_at=prep["target_date"], sources=git_plan["sources"])
@@ -922,7 +947,8 @@ def set_override(conn, ref, api, *, pin=False, unpin=False, clear_snooze=False,
                 raise _error("Artifact entities cannot be confirmed via freshness set --also-confirm", "managed_artifact")
             if expected_updated_at != rec_pre["updated_at"]:
                 raise _error("Record update conflict for %s: expected_updated_at does not match" % ref, "conflict")
-            if not rec_pre.get("verified_at") and mode != "calendar":
+            if (not rec_pre.get("verified_at") and mode != "calendar"
+                    and rec_pre.get("knowledge_state") != "superseded"):
                 srcs_pre = _decode_sources(rec_pre, fam_pre)
                 if any("git" in s or s.get("reference", "").startswith("git:") for s in srcs_pre):
                     live_res, diverged = _check_single_record_git(
@@ -1103,7 +1129,8 @@ def set_override(conn, ref, api, *, pin=False, unpin=False, clear_snooze=False,
             sim_overrides[ref] = override_obj
             sim_store["overrides"] = sim_overrides
             sim_ev = evaluate_record(record, ref, sim_store, as_of=today, project_ids=record.get("project_ids"))
-            if sim_ev["mode"] != "calendar" and sim_ev["has_git_anchor"]:
+            if (sim_ev["mode"] not in ("calendar", "exempt")
+                    and sim_ev["class"] not in NON_SCANNED_CLASSES and sim_ev["has_git_anchor"]):
                 if _prechecked_git is not None:
                     for rid, expected_path in _prechecked_git["checked_repo_paths"].items():
                         if api.require_project(conn, rid).get("repo_path") != expected_path:
@@ -1595,6 +1622,7 @@ def run_cli(conn, args, api, database, settings, *, project_path=None):
                 return policy_set(
                     conn, api, scope=scope, project=args.project,
                     code_git_mode=args.code_git_mode, code_git_days=args.code_git_days,
+                    clear_code_git_days=bool(getattr(args, "clear_code_git_days", False)),
                     external_days=args.external_days, hypothesis_days=args.hypothesis_days,
                     living_days=args.living_days, mixed_mode=args.mixed_mode,
                     notify_threshold=args.notify_threshold, notify_on_decision_git_drift=notify_drift,

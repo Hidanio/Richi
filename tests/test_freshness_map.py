@@ -451,6 +451,7 @@ const state = { mapStore: ['-w', 'demo'], nodeMap: new Map(), edgeMap: new Map()
 const editMapCommand = () => 'richi map';
 const RULE_HEADER = 'X-Richi-Map-Secret';
 let ruleSecret = '', ruleKeyVersion = 1, mapStoreChanged = false, failNextChange = false;
+let delayedReadDeferred = null;
 const inPunisher = () => location.hash === '#settings/punisher';
 const setMode = () => {}, focusNode = () => {}, selectNode = () => {}, selectEdge = () => {}, openGit = () => {};
 const reconnectPunisher = () => {}, editKeyProblem = () => '';
@@ -461,6 +462,9 @@ const readMapData = async url => {
     err.status = 400;
     err.code = 'invalid_request';
     throw err;
+  }
+  if (delayedReadDeferred) {
+    return await delayedReadDeferred.promise;
   }
   return { ...REAL_STATUS, editing: true, page: 1 };
 };
@@ -593,6 +597,40 @@ const findButtons = node => findNodes(node, n => n.tagName === 'BUTTON');
   await loadFreshness(true);
   assert.equal(freshProject, '');
   assert.ok(!location.search.includes('k_project'), location.search);
+
+  // 7. connectFreshness on unchanged maintenance_store_key does NOT clobber freshPolicyScope
+  freshPolicyScope = 'demo';
+  connectFreshness({ maintenance_store_key: 'store123' });
+  assert.equal(freshPolicyScope, 'demo');
+
+  // 8. Stale in-flight loadFreshness does NOT overwrite a newer runFreshAction response, and arch-zone rules show selector
+  let resolveSlow;
+  delayedReadDeferred = { promise: new Promise(r => { resolveSlow = r; }) };
+  const slowLoad = loadFreshness(true);
+  delayedReadDeferred = null;
+  await runFreshAction({ action: 'snooze', ref: 'entry:test', days: 7 }, 'Отложено.');
+  const freshAfterAct = {
+    ...REAL_STATUS,
+    editing: true,
+    summary: { ...REAL_STATUS.summary, snoozed: 77 },
+    policy: {
+      ...REAL_STATUS.policy,
+      rules: [{
+        id: 'arch-only', scope: 'workspace', project_id: null, priority: 0,
+        match: { path_globs: [], kinds: [], source_types: [], arch_node_ids: [], arch_zones: ['core'] },
+        policy: { mode: 'pinned', ttl_days: null, git_trigger: null },
+        waiting_for_arch_index: true,
+        updated_at: '2026-12-05T00:00:00Z',
+      }],
+    },
+  };
+  freshData = freshAfterAct;
+  renderFreshness(freshAfterAct);
+  resolveSlow({ ...REAL_STATUS, editing: true, summary: { ...REAL_STATUS.summary, snoozed: 0 } });
+  await slowLoad;
+  assert.equal(freshData.summary.snoozed, 77);
+  const archCells = findNodes($('fresh-rules-list'), n => n.tagName === 'TD').map(n => n.textContent);
+  assert.ok(archCells.some(t => t.includes('arch-зоны (резерв): core')), JSON.stringify(archCells));
 })().catch(err => { console.error(err); process.exit(1); });
 """
             )

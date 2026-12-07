@@ -262,13 +262,23 @@ def _bound(response, maximum):
         card.pop("freshness", None)
     if measure() <= maximum:
         return finish()
-    for card in value["results"]:
-        if card.get("recheck_reasons"):
-            kept = [r for r in card["recheck_reasons"] if "TTL expired (" not in r and "quarantine expired (" not in r]
-            if len(kept) != len(card["recheck_reasons"]):
+    for short_ttl in ("TTL expired.", "TTL"):
+        for card in value["results"]:
+            reasons = card.get("recheck_reasons")
+            if reasons:
+                kept = [
+                    r for r in reasons
+                    if "TTL expired (" not in r and "quarantine expired (" not in r
+                    and r not in ("TTL expired.", "Quarantine expired.")
+                ]
+                if not kept and card.get("needs_recheck"):
+                    if short_ttl == "TTL":
+                        kept = ["TTL"]
+                    else:
+                        kept = ["Quarantine expired." if any("quarantine expired (" in r or r == "Quarantine expired." for r in reasons) else "TTL expired."]
                 card["recheck_reasons"] = kept
-    if measure() <= maximum:
-        return finish()
+        if measure() <= maximum:
+            return finish()
     # Preserve the best matching complete observation on each card before
     # sacrificing a card. Generic source headers are available via read_more.
     for card in reversed(value["results"]):
@@ -429,7 +439,8 @@ def brief(conn, args, api, database):
             rechecks = []
             if recall.CURRENT.search(args.query):
                 rechecks.append("Question asks about current status; recorded evidence must be checked against its authoritative source.")
-            if not record.get("verified_at") and ev["class"] != "artifact":
+            is_artifact = ref.startswith("entity:") and record.get("kind") == "artifact"
+            if not record.get("verified_at") and not is_artifact:
                 rechecks.append("No verified_at is recorded.")
             if ev["needs_recheck"] and ev["recheck_reason"] and ev["recheck_reason"] not in rechecks:
                 rechecks.append(ev["recheck_reason"])

@@ -148,8 +148,11 @@ def add_freshness_commands(commands, limit, positive_int, bounded):
     pol_set.add_argument("--code-git-mode", choices=("pinned", "git_only", "calendar", "git_and_calendar"),
                          metavar="MODE",
                          help="Default mode for Git-anchored code records: pinned, git_only, calendar, git_and_calendar")
-    pol_set.add_argument("--code-git-days", type=bounded(1, 36500, "code-git-days"), metavar="N",
-                         help="Default calendar TTL in days when code-git-mode uses calendar, 1-36500 (default: 180)")
+    pol_code_days = pol_set.add_mutually_exclusive_group()
+    pol_code_days.add_argument("--code-git-days", type=bounded(1, 36500, "code-git-days"), metavar="N",
+                               help="Default calendar TTL in days when code-git-mode uses calendar, 1-36500 (default: 180)")
+    pol_code_days.add_argument("--clear-code-git-days", action="store_true",
+                               help="Clear an explicit code-git calendar TTL so it inherits or uses living-days")
     pol_set.add_argument("--external-days", type=bounded(1, 36500, "external-days"), metavar="N",
                          help="Default calendar TTL in days for external sources, 1-36500 (default: 90)")
     pol_set.add_argument("--hypothesis-days", type=bounded(1, 36500, "hypothesis-days"), metavar="N",

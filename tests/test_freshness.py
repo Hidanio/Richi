@@ -1013,6 +1013,147 @@ class FreshnessCoreTests(unittest.TestCase):
             with self.assertRaises(memory.MemoryError):
                 freshness_ops.rule_add(self.conn, memory, "bad-art-kind", scope="workspace", mode="pinned", kinds=["artifact"])
 
+    def test_round4_glob_nfa_artifact_pin_exempt_confirm_budget_and_index_hygiene(self):
+        import time
+        from richi import search_index
+
+        # 1. Adversarial multi-** glob runs in linear time (< 0.25s) and mixed path+arch-zone marks waiting_for_arch_index
+        adv_glob = "/".join(["**"] * 20) + "/never.py"
+        deep_path = "/".join(["pkg"] * 28) + "/actual.py"
+        t0 = time.perf_counter()
+        self.assertFalse(freshness._glob_match(deep_path, adv_glob))
+        self.assertLess(time.perf_counter() - t0, 0.25)
+
+        with memory.transaction(self.conn, write=True):
+            freshness_ops.rule_add(
+                self.conn, memory, "arch-plus-path", scope="workspace", mode="pinned",
+                path_globs=["src/**/*.py"], arch_zones=["core"],
+            )
+        shown_pol = freshness_ops.policy_show(self.conn, memory)
+        mixed_rule = next(r for r in shown_pol["rules"] if r["id"] == "arch-plus-path")
+        self.assertTrue(mixed_rule["waiting_for_arch_index"])
+
+        # 2. Pinned artifact entity (verified_at is NULL by schema design) does NOT get false 'No verified_at is recorded.'
+        parser = memory.parser()
+        r4_db = self.root / "r4_store.sqlite3"
+        memory.run(parser.parse_args(["--db", str(r4_db), "init"]), parser)
+        with closing(memory.connect(r4_db)) as r4_conn, memory.transaction(r4_conn, write=True):
+            memory.project_put(r4_conn, {
+                "id": "demo", "name": "Demo", "repo_path": str(self.repo), "description": "Demo repo",
+            })
+        art_file = self.root / "arch_spec.md"
+        art_file.write_text("# Architecture Spec\nUnique token zqxvspec for artifact recall.\n", encoding="utf-8")
+        memory.run(parser.parse_args([
+            "--db", str(r4_db), "artifact", "put", str(art_file),
+            "--id", "arch-spec", "--type", "report", "--project", "demo",
+            "--base", "0", "--title", "Architecture zqxvspec", "--request-id", "req-r4-art",
+        ]), parser)
+        with closing(memory.connect(r4_db)) as r4_conn:
+            freshness_ops.set_override(r4_conn, "entity:artifact:arch-spec", memory, pin=True, database=r4_db, as_of="2026-12-05")
+        rec_art = memory.run(parser.parse_args(["--db", str(r4_db), "recall", "zqxvspec", "--project", "demo"]), parser)
+        art_card = next(r for r in rec_art["results"] if r["ref"] == "entity:artifact:arch-spec")
+        self.assertFalse(art_card["needs_recheck"])
+        self.assertEqual(art_card["recheck_reasons"], [])
+        br_art = memory.run(parser.parse_args(["--db", str(r4_db), "brief", "zqxvspec", "--project", "demo"]), parser)
+        br_card = next(r for r in br_art["results"] if r["ref"] == "entity:artifact:arch-spec")
+        self.assertFalse(br_card["needs_recheck"])
+        self.assertEqual(br_card["recheck_reasons"], [])
+
+        # 3. Exempt completed task & superseded card with drifted Git file can be confirmed / calendar-overridden cleanly
+        src_drifted = git_evidence.capture(self.repo, "demo", "src/core.py", revision="HEAD", worktree=False)
+        (self.repo / "src" / "core.py").write_text("VALUE = 12345\n", encoding="utf-8")
+        _git(self.repo, "add", "src/core.py")
+        _git(self.repo, "commit", "-q", "-m", "drift core for exempt test")
+        with memory.transaction(self.conn, write=True):
+            self.conn.execute(
+                "INSERT INTO entries(id, kind, title, summary, knowledge_state, work_state, sources, tags, aliases, created_at, updated_at, verified_at) "
+                "VALUES ('task:done-drifted', 'task', 'Done Drifted', 'Distinct done drifted summary', 'confirmed', 'done', ?, '[]', '[]', '2026-10-01T00:00:00Z', '2026-10-01T00:00:00Z', NULL)",
+                (json.dumps([src_drifted]),),
+            )
+            self.conn.execute("INSERT INTO entry_projects(entry_id, project_id) VALUES ('task:done-drifted', 'demo')")
+            self.conn.execute(
+                "INSERT INTO entries(id, kind, title, summary, knowledge_state, sources, tags, aliases, created_at, updated_at, verified_at) "
+                "VALUES ('sup-drifted', 'decision', 'Sup Drifted', 'Distinct superseded drifted summary', 'superseded', ?, '[]', '[]', '2026-10-01T00:00:00Z', '2026-10-01T00:00:00Z', NULL)",
+                (json.dumps([src_drifted]),),
+            )
+            self.conn.execute("INSERT INTO entry_projects(entry_id, project_id) VALUES ('sup-drifted', 'demo')")
+
+        conf_done = freshness_ops.confirm_record(
+            self.conn, "entry:task:done-drifted", memory,
+            expected_updated_at="2026-10-01T00:00:00Z", database=self.db, as_of="2026-12-05",
+        )
+        self.assertEqual(conf_done["verified_at"], "2026-12-05")
+        self.assertNotIn("entry:task:done-drifted", (freshness.load_cache(self.db, conn=self.conn) or {}).get("records", {}))
+
+        ov_sup = freshness_ops.set_override(
+            self.conn, "entry:sup-drifted", memory, pin=True,
+            also_confirm=True, expected_updated_at="2026-10-01T00:00:00Z",
+            database=self.db, as_of="2026-12-05",
+        )
+        self.assertEqual(ov_sup["confirmed"]["verified_at"], "2026-12-05")
+        self.assertEqual(
+            freshness_ops.show_record(self.conn, "entry:sup-drifted", memory, self.db, as_of="2026-12-05")["freshness"]["status"],
+            "exempt",
+        )
+        self.assertNotIn("entry:sup-drifted", (freshness.load_cache(self.db, conn=self.conn) or {}).get("records", {}))
+
+        # 4. Tight --max-chars budget in recall and brief never leaves needs_recheck=True with empty recheck_reasons=[]
+        for idx in range(6):
+            self.add_entry(
+                f"budget-stale-{idx}", kind="fact", title=f"Budget zqxvbudget card {idx}",
+                summary=f"Detailed external summary {idx} " + ("alpha beta gamma " * 35),
+                sources=[{"reference": f"https://example.invalid/b/{idx}", "type": "web_page"}],
+                verified_at="2025-01-01",
+            )
+        rec_tight = memory.run(
+            parser.parse_args(["--db", str(self.db), "recall", "zqxvbudget", "--project", "demo", "--max-chars", "2000"]),
+            parser,
+        )
+        self.assertTrue(rec_tight["results"])
+        for card in rec_tight["results"]:
+            if card["needs_recheck"]:
+                self.assertTrue(card["recheck_reasons"], card)
+        br_tight = memory.run(
+            parser.parse_args(["--db", str(self.db), "brief", "zqxvbudget", "--project", "demo", "--max-chars", "4000"]),
+            parser,
+        )
+        self.assertTrue(br_tight["results"])
+        for card in br_tight["results"]:
+            if card["needs_recheck"]:
+                self.assertTrue(card["recheck_reasons"], card)
+
+        # 5. PR #57 write-path index hygiene: search_index, entries_fts, source_anchors & artifacts stay valid after reanchor & archive
+        with closing(memory.connect(r4_db)) as r4_conn:
+            with memory.transaction(r4_conn, write=True):
+                memory.entry_put(r4_conn, {
+                    "id": "idx-reanchor", "kind": "decision", "title": "Idx Reanchor",
+                    "summary": "Distinct index reanchor summary", "knowledge_state": "confirmed",
+                    "sources": [src_drifted], "project_ids": ["demo"], "verified_at": "2026-10-01",
+                })
+                memory.entry_put(r4_conn, {
+                    "id": "idx-hyp", "kind": "note", "title": "Idx Hyp",
+                    "summary": "Distinct index hypothesis summary", "knowledge_state": "hypothesis",
+                    "sources": [], "project_ids": ["demo"], "verified_at": "2026-10-01",
+                })
+                search_index.build(r4_conn, memory)
+            drift_card = memory.entry_get(r4_conn, "idx-reanchor")
+            hyp_card = memory.entry_get(r4_conn, "idx-hyp")
+            freshness_ops.confirm_record(
+                r4_conn, "entry:" + drift_card["id"], memory,
+                expected_updated_at=drift_card["updated_at"], reanchor_git=True,
+                reason="Verified after drift for index check", database=r4_db, as_of="2026-12-05",
+            )
+            freshness_ops.archive_hypothesis(
+                r4_conn, "entry:" + hyp_card["id"], memory,
+                expected_updated_at=hyp_card["updated_at"],
+            )
+        chk = memory.run(parser.parse_args(["--db", str(r4_db), "check"]), parser)
+        self.assertEqual(chk["status"], "ok", chk)
+        self.assertEqual(chk["derived_indexes"]["entries_fts"], "ok")
+        self.assertEqual(chk["derived_indexes"]["search_index"], "ok")
+        self.assertEqual(chk["derived_indexes"]["source_anchors"], "ok")
+        self.assertEqual(chk["derived_indexes"]["artifact_catalog"], "ok")
+
 
 if __name__ == "__main__":
     unittest.main()

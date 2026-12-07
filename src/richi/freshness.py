@@ -246,35 +246,82 @@ def _validate_str_list(values, field, *, allowed=None, limit=32):
 
 
 @functools.lru_cache(maxsize=512)
-def _glob_to_regex(pattern):
-    """Compile a POSIX path glob supporting '*', '?' and '**' segments."""
-    out = ["^"]
+def _compile_glob(pattern):
+    """Compile a POSIX path glob ('*', '?', '**', '**/') into a linear-time bitmask NFA."""
+    ops, eps = [], []
+
+    def add_state(op=None):
+        ops.append(op)
+        eps.append(0)
+        return len(ops) - 1
+
+    cur = add_state()
     index, length = 0, len(pattern)
     while index < length:
-        ch = pattern[index]
-        if ch == "*":
-            if index + 1 < length and pattern[index + 1] == "*":
-                if index + 2 < length and pattern[index + 2] == "/":
-                    out.append("(?:.*/)?")
-                    index += 3
-                else:
-                    out.append(".*")
-                    index += 2
-            else:
-                out.append("[^/]*")
-                index += 1
-        elif ch == "?":
-            out.append("[^/]")
-            index += 1
+        if pattern[index:index + 3] == "**/":
+            loop, skip = add_state(), add_state()
+            ops[loop] = ("any", loop)
+            slash = add_state(("lit", "/", skip))
+            eps[cur] |= (1 << skip) | (1 << loop)
+            eps[loop] |= 1 << slash
+            cur, index = skip, index + 3
+        elif pattern[index:index + 2] == "**":
+            loop, skip = add_state(), add_state()
+            ops[loop] = ("any", loop)
+            eps[cur] |= 1 << loop
+            eps[loop] |= 1 << skip
+            cur, index = skip, index + 2
+        elif pattern[index] == "*":
+            loop, skip = add_state(), add_state()
+            ops[loop] = ("not_slash", loop)
+            eps[cur] |= 1 << loop
+            eps[loop] |= 1 << skip
+            cur, index = skip, index + 1
+        elif pattern[index] == "?":
+            nxt = add_state()
+            ops[cur], cur, index = ("not_slash", nxt), nxt, index + 1
         else:
-            out.append(re.escape(ch))
-            index += 1
-    out.append(r"\Z")
-    return re.compile("".join(out))
+            nxt = add_state()
+            ops[cur], cur, index = ("lit", pattern[index], nxt), nxt, index + 1
+
+    closures = []
+    for state in range(len(ops)):
+        mask, stack = 1 << state, [state]
+        while stack:
+            new = eps[stack.pop()] & ~mask
+            while new:
+                lsb = new & -new
+                mask |= lsb
+                stack.append(lsb.bit_length() - 1)
+                new ^= lsb
+        closures.append(mask)
+
+    steps = [
+        None if op is None else (("lit", op[1], closures[op[2]]) if op[0] == "lit" else (op[0], closures[op[1]]))
+        for op in ops
+    ]
+    return closures[0], 1 << cur, tuple(steps)
 
 
 def _glob_match(path, pattern):
-    return bool(_glob_to_regex(pattern).match(path))
+    active, accept_mask, steps = _compile_glob(pattern)
+    for ch in path:
+        if not active:
+            return False
+        nxt = 0
+        rem = active
+        while rem:
+            lsb = rem & -rem
+            st = steps[lsb.bit_length() - 1]
+            if st is not None:
+                if st[0] == "lit":
+                    if ch == st[1]:
+                        nxt |= st[2]
+                elif st[0] == "any" or ch != "/":
+                    nxt |= st[1]
+            rem ^= lsb
+        active = nxt
+    return bool(active & accept_mask)
 
 
 def _glob_prefix_len(pattern):
@@ -999,10 +1046,13 @@ def evaluate_record(record, ref, store, *, as_of=None, stale_days_override=None,
         return build_result("exempt", "tracker_task", "exempt", "tracker:task", anchor_date=verified_date)
     if is_managed_artifact and not has_policy_override:
         return build_result("exempt", "artifact", "exempt", "entity:artifact", anchor_date=verified_date)
-    if (family == "entry" and state == "confirmed" and verified_date is not None and not has_policy_override
+    if (family == "entry" and state == "confirmed" and not has_policy_override
             and record.get("kind") in HISTORICAL_KINDS
             and record.get("work_state") in HISTORICAL_WORK_STATES
             and record.get("id") not in store.get("pending_decision_entries", ())):
+        if verified_date is None:
+            return build_result("unverified", "historical", "exempt", "state:historical",
+                                needs_recheck=True, recheck_code="missing_verification_date")
         return build_result("exempt", "historical", "exempt", "state:historical",
                             anchor_date=verified_date, age_days=(today - verified_date).days)
 
@@ -1509,7 +1559,7 @@ def policy_show(conn, api, *, project=None, as_of=None):
     effective = effective_workspace_settings(store, project)
     rules = [
         dict(r, waiting_for_arch_index=bool(
-            (r["match"].get("arch_node_ids") or r["match"].get("arch_zones")) and not r["match"].get("path_globs")
+            r["match"].get("arch_node_ids") or r["match"].get("arch_zones")
         ))
         for r in store["rules"]
         if project is None or r["scope"] == "workspace" or r["project_id"] == project
@@ -1734,30 +1784,6 @@ def rule_remove(conn, rule_id, *, expected_updated_at, checked_project=None, act
     _append_log(conn, {"action": "rule_remove", "key": key, "changed_by": _actor_label(actor),
                        "before": data, "after": None}, stamp=now)
     return {"status": "removed", "id": rule_id}
-
-
-def _diff_line_stat(diff_text):
-    added = removed = 0
-    for line in (diff_text or "").splitlines():
-        if line.startswith("+++") or line.startswith("---"):
-            continue
-        if line.startswith("+"):
-            added += 1
-        elif line.startswith("-"):
-            removed += 1
-    return {"added": added, "removed": removed, "lines": added + removed}
-
-
-def _item_bucket(status):
-    if status in ("git_drift", "git_unverified"):
-        return "git_drift"
-    if status == "stale":
-        return "ttl_expired"
-    if status == "quarantine_expired":
-        return "hypothesis_quarantine"
-    if status in ("unverified", "future_date", "invalid_date"):
-        return "unverified"
-    return None
 
 
 def _fit_status(response, total_matching, offset, max_chars):

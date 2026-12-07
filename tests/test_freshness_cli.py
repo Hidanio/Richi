@@ -208,6 +208,11 @@ class FreshnessCliTests(unittest.TestCase):
         ps1 = self.run_cli("--project-path", str(self.repo), "freshness", "policy", "show")
         self.assertEqual(ps1["effective"]["defaults"]["code_git"]["ttl_days"], 45)
         self.assertEqual(ps1["effective"]["defaults"]["external"]["ttl_days"], 30)
+        self.run_cli("--project-path", str(self.repo), "freshness", "policy", "set", "--project", "svc",
+                     "--clear-code-git-days")
+        ps_cleared = self.run_cli("--project-path", str(self.repo), "freshness", "policy", "show")
+        self.assertNotIn("ttl_days", ps_cleared["project_policy"]["defaults"]["code_git"])
+        self.assertIsNone(ps_cleared["effective"]["defaults"]["code_git"]["ttl_days"])
         rst = self.run_cli("--project-path", str(self.repo), "freshness", "policy", "reset", "--project", "svc")
         self.assertEqual(rst["status"], "reset")
         ps2 = self.run_cli("--project-path", str(self.repo), "freshness", "policy", "show")

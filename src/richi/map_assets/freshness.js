@@ -3,7 +3,7 @@
 let freshStore = '', freshData = null, freshTab = 'queue', freshGroup = 'all', freshPage = 1;
 let freshProject = '', freshPolicyScope = '';
 let freshReading = false, freshPendingReload = false, freshPendingForce = false;
-let freshBusy = false, freshProgressTimer = 0, freshAutoChecked = false;
+let freshBusy = false, freshVersion = 0, freshProgressTimer = 0, freshAutoChecked = false;
 const freshSelected = new Set();
 const freshClassLabels = {
   code_git: 'Код (Git)',
@@ -69,6 +69,7 @@ function showFreshTab(tab, sync = true) {
 function connectFreshness(health) {
   if (!list(health.capabilities).includes('freshness')) return;
   if (freshStore && freshStore !== health.maintenance_store_key) return reconnectPunisher();
+  if (freshStore === health.maintenance_store_key) return;
   freshStore = health.maintenance_store_key;
   readFreshUrlState();
   showFreshTab(freshTab, false);
@@ -541,6 +542,8 @@ function renderFreshPolicies(data) {
         list(sel.path_globs).length ? 'пути: ' + sel.path_globs.join(', ') : null,
         list(sel.kinds).length ? 'типы: ' + sel.kinds.join(', ') : null,
         list(sel.source_types).length ? 'источники: ' + sel.source_types.join(', ') : null,
+        list(sel.arch_node_ids).length ? 'arch-узлы (резерв): ' + sel.arch_node_ids.join(', ') : null,
+        list(sel.arch_zones).length ? 'arch-зоны (резерв): ' + sel.arch_zones.join(', ') : null,
       ].filter(Boolean).join('; ') || 'все';
       const modeTxt = rMode + (rTtl ? ' (' + rTtl + ' дн.)' : '');
       for (const val of [rule.id, rule.scope === 'project' ? ('проект: ' + rule.project_id) : 'workspace', modeTxt, selText, String(rule.priority || 0)]) {
@@ -632,9 +635,10 @@ async function loadFreshness(force = false) {
     freshPendingForce = freshPendingForce || force;
     return;
   }
-  const keyVersion = ruleKeyVersion;
+  const keyVersion = ruleKeyVersion, reqVersion = freshVersion;
   const reqProject = freshProject, reqGroup = freshGroup, reqPage = freshPage;
   freshReading = true;
+  let retry = false, retryForce = false;
   try {
     const q = new URLSearchParams({ page: String(reqPage), limit: '5' });
     if (reqProject) q.set('project', reqProject);
@@ -642,6 +646,10 @@ async function loadFreshness(force = false) {
     const data = await readMapData('/api/freshness/status?' + q, freshHeaders());
     if (mapStoreChanged) return;
     const viewMatches = (freshProject === reqProject && freshGroup === reqGroup && freshPage === reqPage);
+    if (reqVersion !== freshVersion) {
+      if (!viewMatches) freshPendingReload = true;
+      return;
+    }
     if (keyVersion === ruleKeyVersion) {
       if (viewMatches) renderFreshness(data);
       else freshPendingReload = true;
@@ -666,20 +674,21 @@ async function loadFreshness(force = false) {
     $('fresh-load-error').textContent = 'Не удалось загрузить состояние свежести: ' + error.message;
   } finally {
     freshReading = false;
-    if (keyVersion !== ruleKeyVersion && !mapStoreChanged) {
+    if (keyVersion !== ruleKeyVersion && !mapStoreChanged && !freshBusy) {
       freshPendingReload = false;
-      const nextForce = freshPendingForce || force;
+      retry = true;
+      retryForce = freshPendingForce || force;
       freshPendingForce = false;
-      loadFreshness(nextForce);
-    } else if (freshPendingReload && !mapStoreChanged) {
+    } else if (freshPendingReload && !mapStoreChanged && !freshBusy) {
       freshPendingReload = false;
-      const nextForce = freshPendingForce;
+      retry = true;
+      retryForce = freshPendingForce;
       freshPendingForce = false;
-      loadFreshness(nextForce);
-    } else if (freshData) {
+    } else if (freshData && reqVersion === freshVersion) {
       renderFreshQueue(freshData);
     }
   }
+  if (retry) return loadFreshness(retryForce);
 }
 
 function syncCachedPunisherReport() {
@@ -692,12 +701,16 @@ function syncCachedPunisherReport() {
 async function runFreshCheck() {
   if (!freshEditing() || !freshStore || freshBusy) return;
   freshBusy = true;
+  freshVersion++;
   freshAutoChecked = true;
   const reqProject = freshProject, reqGroup = freshGroup, reqPage = freshPage;
   $('fresh-check').disabled = true;
   $('fresh-check').textContent = 'Проверяем…';
   $('fresh-feedback').textContent = '';
-  if (freshData) renderFreshPolicies(freshData);
+  if (freshData) {
+    renderFreshQueue(freshData);
+    renderFreshPolicies(freshData);
+  }
   renderFreshProgress({ state: 'running', phase: 'git_checks', done: 0, total: 0 });
   freshProgressTimer = setTimeout(pollFreshProgress, 200);
   let needReload = false;
@@ -707,6 +720,8 @@ async function runFreshCheck() {
     if (mapStoreChanged) return;
     freshSelected.clear();
     if (freshProject === reqProject && freshGroup === reqGroup && freshPage === reqPage) {
+      freshPendingReload = false;
+      freshPendingForce = false;
       renderFreshness(data);
     } else {
       needReload = true;
@@ -723,25 +738,36 @@ async function runFreshCheck() {
     clearTimeout(freshProgressTimer);
     $('fresh-progress').hidden = true;
     $('fresh-check').textContent = 'Проверить свежесть и Git';
-    if (needReload && !mapStoreChanged) loadFreshness(true);
-    else if (freshData) renderFreshness(freshData);
+    if ((needReload || freshPendingReload) && !mapStoreChanged) {
+      freshPendingReload = false;
+      freshPendingForce = false;
+      loadFreshness(true);
+    } else if (freshData) renderFreshness(freshData);
   }
 }
 
 async function runFreshAction(payload, okMessage) {
   if (!freshEditing() || !freshStore || freshBusy) return false;
   freshBusy = true;
+  freshVersion++;
   const reqProject = freshProject, reqGroup = freshGroup, reqPage = freshPage;
   let needReload = false;
+  $('fresh-check').disabled = true;
   $('fresh-feedback').textContent = 'Сохраняем…';
-  if (freshData) renderFreshPolicies(freshData);
+  if (freshData) {
+    renderFreshQueue(freshData);
+    renderFreshPolicies(freshData);
+  }
   try {
     const body = { ...payload, view_project: reqProject || null, view_group: reqGroup === 'all' ? null : reqGroup, view_page: reqPage, view_limit: 5 };
     const data = await sendMapChange('/api/freshness/action', body, { 'X-Richi-Freshness-Store': freshStore }, 30000);
     if (mapStoreChanged) return false;
     freshSelected.delete(payload.ref);
-    if (freshProject === reqProject && freshGroup === reqGroup && freshPage === reqPage) renderFreshness(data);
-    else needReload = true;
+    if (freshProject === reqProject && freshGroup === reqGroup && freshPage === reqPage) {
+      freshPendingReload = false;
+      freshPendingForce = false;
+      renderFreshness(data);
+    } else needReload = true;
     $('fresh-feedback').textContent = okMessage + (data.action_result?.git_unverified ? ' (Git-репозиторий локально недоступен).' : '.');
     syncCachedPunisherReport();
     return true;
@@ -755,24 +781,35 @@ async function runFreshAction(payload, okMessage) {
     return false;
   } finally {
     freshBusy = false;
-    if (needReload && !mapStoreChanged) loadFreshness(true);
-    else if (freshData) renderFreshness(freshData);
+    if ((needReload || freshPendingReload) && !mapStoreChanged) {
+      freshPendingReload = false;
+      freshPendingForce = false;
+      loadFreshness(true);
+    } else if (freshData) renderFreshness(freshData);
   }
 }
 
 async function runFreshPolicy(payload, okMessage) {
   if (!freshEditing() || !freshStore || freshBusy) return false;
   freshBusy = true;
+  freshVersion++;
   const reqProject = freshProject, reqGroup = freshGroup, reqPage = freshPage;
   let needReload = false;
+  $('fresh-check').disabled = true;
   $('fresh-feedback').textContent = 'Сохраняем политику…';
-  if (freshData) renderFreshPolicies(freshData);
+  if (freshData) {
+    renderFreshQueue(freshData);
+    renderFreshPolicies(freshData);
+  }
   try {
     const body = { ...payload, view_project: reqProject || null, view_group: reqGroup === 'all' ? null : reqGroup, view_page: reqPage, view_limit: 5 };
     const data = await sendMapChange('/api/freshness/policy', body, { 'X-Richi-Freshness-Store': freshStore }, 25000);
     if (mapStoreChanged) return false;
-    if (freshProject === reqProject && freshGroup === reqGroup && freshPage === reqPage) renderFreshness(data);
-    else needReload = true;
+    if (freshProject === reqProject && freshGroup === reqGroup && freshPage === reqPage) {
+      freshPendingReload = false;
+      freshPendingForce = false;
+      renderFreshness(data);
+    } else needReload = true;
     $('fresh-feedback').textContent = okMessage + '.';
     syncCachedPunisherReport();
     return true;
@@ -785,8 +822,11 @@ async function runFreshPolicy(payload, okMessage) {
     return false;
   } finally {
     freshBusy = false;
-    if (needReload && !mapStoreChanged) loadFreshness(true);
-    else if (freshData) renderFreshness(freshData);
+    if ((needReload || freshPendingReload) && !mapStoreChanged) {
+      freshPendingReload = false;
+      freshPendingForce = false;
+      loadFreshness(true);
+    } else if (freshData) renderFreshness(freshData);
   }
 }
 

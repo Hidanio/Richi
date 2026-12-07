@@ -366,7 +366,10 @@
         const aging = (fs.stale || 0) + (fs.quarantine_expired || 0);
         if (aging) parts.push(text('истёк TTL / карантин: ', 'TTL / quarantine expired: ') + aging);
       }
-      if (fs.structural_actionable) parts.push(text('структура: ', 'structure: ') + fs.structural_actionable);
+      const structural = fs.should_notify
+        ? Math.max(0, (fs.structural_actionable || 0) - (fs.unverified_git_drift_overlap || 0))
+        : (fs.structural_actionable || 0);
+      if (structural) parts.push(text('структура: ', 'structure: ') + structural);
       if (parts.length) host.append(element('p', parts.join(' · ') + '.', 'notice-meta'));
     }
     if (d.checked_at) host.append(element('p', text('Проверено: ', 'Checked: ') + dateLabel(d.checked_at), 'notice-meta'));
