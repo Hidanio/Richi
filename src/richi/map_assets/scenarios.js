@@ -238,7 +238,7 @@
     },
     'knowledge-validation':{
       title:'Проверка актуальности и достоверности знаний',
-      description:'Сверить подтверждённые карточки Richi с текущим кодом, Git-источниками и условиями пересмотра решений через Каратель и git-check, перепроверить факты и обновить даты верификации.',
+      description:'Сверить подтверждённые карточки Richi с текущим кодом, Git-источниками и условиями пересмотра решений через Punisher и git-check, перепроверить факты и обновить даты верификации.',
       when_to_use:'Периодически или после крупных рефакторингов — убедиться, что память не отстала от кода',
       inputs:{
         scope_hint:{title:'Проект или тема для проверки',description:'ID проекта, раздел знаний или весь workspace'},
@@ -246,7 +246,7 @@
       },
       steps:{
         prior_audits:'Проверить прошлые ревизии знаний',
-        diagnostic_sweep:'Прогнать Каратель и проверку Git-источников',
+        diagnostic_sweep:'Прогнать Punisher и проверку Git-источников',
         code_reverification:'Сверить спорные утверждения с текущим кодом',
         approve_updates:'Одобрить обновления карточек',
         apply_validated_changes:'Применить обновления с защитой версий (CAS)',
@@ -266,7 +266,7 @@
     },
     'workspace-hygiene':{
       title:'Чистка хранилища, рабочих папок и журналов Richi',
-      description:'Оценить объём базы SQLite, временных папок экспериментов, связанных Git worktree и журнала сценариев через Санитар и выполнить только одобренную человеком очистку.',
+      description:'Оценить объём базы SQLite, временных папок экспериментов, связанных Git worktree и журнала сценариев через Санитайзер и выполнить только одобренную человеком очистку.',
       when_to_use:'Когда вырос размер базы или накопились старые worktree экспериментов и события журнала',
       inputs:{
         discover_disk:{title:'Искать временные папки агентов (--discover)',description:'Включить поиск остаточных клонов и папок экспериментов на диске'},
@@ -1757,7 +1757,7 @@
     if(item.builtin&&item.id==='onboarding'){
       const guideTip=make('div','scn-onboard-inline-tip');
       const tipActions=make('div','rule-actions');
-      const siteLink=make('a','small scn-btn-primary','🌐 Открыть мини-сайт онбординга ↗');
+      const siteLink=make('a','small scn-btn-primary','🧭 Открыть Richi · Onboarding ↗');
       siteLink.href='/onboarding';siteLink.target='_blank';siteLink.rel='noopener';
       siteLink.style.textDecoration='none';
       tipActions.append(
@@ -1765,7 +1765,7 @@
         toolButton('🧭 Быстрый гид',()=>{dialog.close();openRichiInteractiveGuide(item);},'small')
       );
       guideTip.append(
-        make('span','','💡 У онбординга есть отдельный интерактивный мини-сайт (/onboarding) с архитектурой, примерами и живым трекером шагов сценария:'),
+        make('span','','💡 Страница Richi · Onboarding (/onboarding) — архитектура EDOS, граф доказательств, визуальный DAG и синхронный трекер прогона:'),
         tipActions
       );
       body.append(guideTip);
@@ -2211,7 +2211,7 @@
     const isHeroOnboarding=Boolean(item.builtin&&item.id==='onboarding');
     footer.append(toolButton(isHeroOnboarding?'▶ Пройти с агентом':'▶ Запустить',()=>openScenarioRunModal(item),'small scn-btn-primary'));
     if(isHeroOnboarding){
-      const landLink=make('a','small','🌐 Мини-сайт онбординга ↗');
+      const landLink=make('a','small','🧭 Onboarding ↗');
       landLink.href='/onboarding';landLink.target='_blank';landLink.rel='noopener';
       landLink.style.textDecoration='none';landLink.style.display='inline-flex';landLink.style.alignItems='center';
       landLink.style.padding='5px 10px';landLink.style.borderRadius='8px';landLink.style.border='1px solid var(--line)';
@@ -2256,7 +2256,7 @@
       {short:'3. Энциклопедия и поиск',title:'Точные понятия по проектам и двуязычный поиск'},
       {short:'4. Правила vs Память',title:'Главный рубеж безопасности: где факты, а где приказы'},
       {short:'5. Сценарии и Ревью',title:'От идеи в Бэклоге до DAG-пайплайна и Центра ревью'},
-      {short:'6. Самоочистка и старт',title:'Каратель, Санитар и ваш первый практический шаг'},
+      {short:'6. Самоочистка и старт',title:'Punisher, Санитайзер и ваш первый практический шаг'},
     ];
 
     const stepper=make('div','scn-onboard-stepper');
@@ -2455,9 +2455,9 @@
       }else{
         stageWrap.append(make('p','scn-onboard-lead','Richi умеет чистить и проверять сам себя! Нажмите на любого из трёх «хранителей порядка» ниже, а затем запустите живой квест в чате:'));
         const HYG=[
-          {lbl:'⚖ Каратель (knowledge-validation)',head:'Проверка свежести знаний по реальному Git-коду',mono:'richi punisher --stale-days 90  ·  richi sources git-check --project <id>',note:'Находит карточки, чьи исходные файлы в репозитории изменились или давно не проверялись, перепроверяет их в чистом контексте и обновляет с защитой CAS.'},
+          {lbl:'⚖ Punisher (knowledge-validation)',head:'Проверка свежести знаний по реальному Git-коду',mono:'richi punisher --stale-days 90  ·  richi sources git-check --project <id>',note:'Находит карточки, чьи исходные файлы в репозитории изменились или давно не проверялись, перепроверяет их в чистом контексте и обновляет с защитой CAS.'},
           {lbl:'🧹 Ревизия (knowledge-curation)',head:'Разбор карантина гипотез и склейка дубликатов',mono:'richi backup  →  entity/entry get  →  put (expected_updated_at)  →  semantic-index questions',note:'Наводит порядок в графе без потери источников, чинит изолированные понятия Энциклопедии и обновляет поисковые вопросы.'},
-          {lbl:'🩺 Санитар (workspace-hygiene)',head:'Контроль диска, временных worktree и журналов',mono:'richi cleanup start / report / apply --proposal <TOKEN>  ·  richi sanitizer check --discover',note:'Временные папки и Git worktree экспериментов никогда не удаляются молча — только по вашему токену подтверждения, проверяя отсутствие незакоммиченных правок!'},
+          {lbl:'🩺 Санитайзер (workspace-hygiene)',head:'Контроль диска, временных worktree и журналов',mono:'richi cleanup start / report / apply --proposal <TOKEN>  ·  richi sanitizer check --discover',note:'Временные папки и Git worktree экспериментов никогда не удаляются молча — только по вашему токену подтверждения, проверяя отсутствие незакоммиченных правок!'},
         ];
         const hBar=make('div','scn-onboard-toggle-row');
         HYG.forEach((hg,idx)=>{

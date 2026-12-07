@@ -399,7 +399,7 @@ class ScenarioCategoriesMapHTTPAndUITests(unittest.TestCase):
         st_ro, _ = self.fetch("POST", "/api/scenarios", {"action": "save_category", "id": "sec-ops", "title": "SecOps"})
         self.assertEqual(st_ro, 403)
 
-        # Dedicated `/onboarding` mini-site serves with strict CSP (`script-src 'self'`) and supports `?run=...`
+        # Dedicated `/onboarding` page (`Richi · Onboarding`) serves with strict CSP (`script-src 'self'`) and 3 drawn SVGs
         with closing(http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)) as client:
             client.request("GET", "/onboarding?run=run-onboarding-1", headers={"Host": f"127.0.0.1:{self.port}"})
             ob_resp = client.getresponse()
@@ -409,6 +409,31 @@ class ScenarioCategoriesMapHTTPAndUITests(unittest.TestCase):
             self.assertIn("script-src 'self';", ob_resp.getheader("Content-Security-Policy") or "")
             self.assertIn('/assets/onboarding.css', ob_html)
             self.assertIn('/assets/onboarding.js', ob_html)
+            self.assertIn('Richi · Onboarding', ob_html)
+            self.assertIn('Engineering Decision Operating System for AI Agents', ob_html)
+            for svg_id in ('id="arch-svg"', 'id="graph-svg"', 'id="dag-svg"'):
+                self.assertIn(svg_id, ob_html)
+            for surf in ('/#map', '/#encyclopedia', '/#tools', '/tracker', '/board', '/#scenarios', '/#rules', '/#agents', '/#settings'):
+                self.assertIn(f'href="{surf}"', ob_html)
+            self.assertIn('Punisher', ob_html)
+            self.assertIn('Санитайзер', ob_html)
+            for banned in ('мини-сайт', 'mini-site', 'инфограф', 'infograph', 'карател'):
+                self.assertNotIn(banned, ob_html.lower())
+
+            client.request("GET", "/assets/onboarding.js", headers={"Host": f"127.0.0.1:{self.port}"})
+            js_resp = client.getresponse()
+            ob_js = js_resp.read().decode("utf-8")
+            self.assertEqual(js_resp.status, 200)
+            for banned in ('мини-сайт', 'mini-site', 'инфограф', 'infograph', 'карател'):
+                self.assertNotIn(banned, ob_js.lower())
+            for tpl_id in (
+                'onboarding', 'project-onboarding', 'feature-development', 'spec-feature',
+                'pr-ready', 'release-notes', 'architecture-review', 'deep-review', 'review',
+                'bug-hunt', 'pre-commit-review', 'engineering-research', 'incident-triage',
+                'baseline-check', 'knowledge-validation', 'knowledge-curation',
+                'workspace-hygiene', 'block-context-preflight', 'block-human-signoff',
+            ):
+                self.assertIn(f"'{tpl_id}':", ob_js)
 
         st_add, added = self.fetch(
             "POST", "/api/scenarios",
@@ -662,7 +687,8 @@ const heroCard = allNodes.find(n => n.tagName === 'ARTICLE' && String(n.classNam
 assert.ok(heroCard, 'Hero Richi onboarding card must render first');
 assert.ok(walk(heroCard).some(n => String(n.textContent).includes('Онбординг: интерактивное знакомство с возможностями Richi')));
 const landLink = walk(heroCard).find(n => n.tagName === 'A' && n.href === '/onboarding');
-assert.ok(landLink, 'Hero onboarding card must link directly to /onboarding mini-site');
+assert.ok(landLink, 'Hero onboarding card must link directly to /onboarding');
+assert.equal(landLink.textContent, '🧭 Onboarding ↗');
 const guideBtn = walk(heroCard).find(n => n.tagName === 'BUTTON' && String(n.textContent).includes('Быстрый гид-песочница'));
 assert.ok(guideBtn, 'Hero onboarding card menu must expose quick interactive sandbox guide');
 guideBtn.events.click();
@@ -674,7 +700,7 @@ for (let s = 0; s < 5; s++) {
   assert.ok(nxt, 'Missing Next button on stage ' + s);
   nxt.events.click();
 }
-assert.ok(walk(elements.get('rule-dialog')).some(n => String(n.textContent).includes('Каратель, Санитар и ваш первый практический шаг')));
+assert.ok(walk(elements.get('rule-dialog')).some(n => String(n.textContent).includes('Punisher, Санитайзер и ваш первый практический шаг')));
 
 // Collapsible Richi system shelf is <details> open by default with 3 cards
 const sysShelf = allNodes.find(n => String(n.className || '').includes('scn-system-shelf'));

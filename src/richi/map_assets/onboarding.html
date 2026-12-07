@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light dark">
-  <title>Добро пожаловать в Richi · Интерактивный онбординг</title>
+  <title>Richi · Onboarding — Engineering Decision Operating System for AI Agents</title>
   <link rel="stylesheet" href="/assets/onboarding.css">
   <script src="/assets/onboarding.js" defer></script>
 </head>
@@ -12,256 +12,731 @@
   <header class="ob-topbar">
     <div class="ob-topbar-inner">
       <a class="ob-brand" href="#hero">
-        <span class="ob-brand-badge">R</span>
-        <span>Richi · Онбординг</span>
+        <svg class="ob-brand-mark" viewBox="0 0 24 24" aria-hidden="true">
+          <rect x="2" y="2" width="20" height="20" rx="6" fill="currentColor" opacity="0.14"/>
+          <path d="M7 17V7h5.2a3.4 3.4 0 0 1 0 6.8H7m4.4 0L16.5 17" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+          <circle cx="17" cy="7.5" r="1.8" fill="currentColor"/>
+        </svg>
+        <span class="ob-brand-title">Richi · Onboarding</span>
       </a>
-      <nav class="ob-nav" aria-label="Разделы онбординга">
-        <a href="#architecture">Архитектура</a>
-        <a href="#lifecycle">Карантин и Git</a>
-        <a href="#contours">6 контуров и примеры</a>
-        <a href="#playground">Живые тренажёры</a>
-        <a href="#library">19 сценариев</a>
+
+      <nav class="ob-sec-nav" aria-label="Разделы страницы">
+        <a class="ob-nav-why" href="#why-edos">Почему EDOS</a>
+        <a href="#architecture">Архитектура и Sync</a>
+        <a href="#graph-evidence">Граф и Git</a>
+        <a href="#workflows">Практикум</a>
+        <a href="#scenarios-dag">DAG-сценарии</a>
       </nav>
+
       <div class="ob-surface-links">
-        <a class="ob-btn small" href="/#map">Граф знаний ↗</a>
-        <a class="ob-btn small" href="/board">Доска задач ↗</a>
+        <a class="ob-btn small" href="/#map">Граф ↗</a>
         <a class="ob-btn small primary" href="/#scenarios">Сценарии ↗</a>
+        <details id="surfaces-menu" class="ob-surfaces-menu">
+          <summary class="ob-btn small">Все разделы (9) ▾</summary>
+          <div class="ob-surfaces-popover" role="menu" aria-label="Все разделы Richi">
+            <div class="ob-menu-col">
+              <div class="ob-menu-head">Знания и поиск</div>
+              <a role="menuitem" href="/#map"><strong>Граф знаний</strong><span>Карточки решений, связи и источники</span></a>
+              <a role="menuitem" href="/#encyclopedia"><strong>Энциклопедия</strong><span>Доменные концепты по проектам</span></a>
+              <a role="menuitem" href="/#tools"><strong>Инструменты и CLI</strong><span>Каталог команд и возможностей</span></a>
+            </div>
+            <div class="ob-menu-col">
+              <div class="ob-menu-head">Работа и оркестрация</div>
+              <a role="menuitem" href="/tracker"><strong>Трекер сессий</strong><span>Живые чаты и привязка workspace</span></a>
+              <a role="menuitem" href="/board"><strong>Доска задач</strong><span>Бэклог, эпики, статусы и decision_card</span></a>
+              <a role="menuitem" href="/#scenarios"><strong>Сценарии и ревью</strong><span>Визуальные DAG, кубики и Review Hub</span></a>
+            </div>
+            <div class="ob-menu-col">
+              <div class="ob-menu-head">Управление и гигиена</div>
+              <a role="menuitem" href="/#rules"><strong>Правила и скиллы</strong><span>Авторизованные инструкции и проверки</span></a>
+              <a role="menuitem" href="/#agents"><strong>Агенты и пресеты</strong><span>Claude Code, Codex, Cursor, Antigravity + 12</span></a>
+              <a role="menuitem" href="/#settings"><strong>Настройки системы</strong><span>Punisher, Санитайзер, хранилище и бэкапы</span></a>
+            </div>
+          </div>
+        </details>
       </div>
     </div>
   </header>
 
-  <main class="ob-container">
-    <!-- 1. HERO + LIVE RADAR + SYNCHRONIZED RUN COMPANION -->
-    <section id="hero" class="ob-hero">
-      <span class="ob-eyebrow">Engineering Decision Operating System for AI Agents</span>
-      <h1>Операционная система инженерных решений для ИИ-агентов</h1>
-      <p class="ob-hero-lead">
-        Модельно-независимая инфраструктура для управления жизненным циклом инженерных решений, институциональных знаний, проверяемой доказательной базы и совместной работы ИИ-агентов (<strong>Claude Code</strong>, <strong>Codex</strong>, <strong>Cursor</strong>, <strong>Antigravity</strong>).
-        Вместо разрозненных чатов и устаревающих <code>.md</code>-файлов — локальное SQLite-ядро с Git-доказательствами, едиными правилами, доской задач и визуальными DAG-сценариями.
-      </p>
+  <aside id="live-run-hud" class="ob-live-hud" aria-live="polite" hidden></aside>
 
-      <div id="live-telemetry" class="ob-telemetry-grid" aria-live="polite">
-        <div class="ob-stat">
-          <span class="ob-stat-label">Активный Workspace</span>
-          <span id="stat-ws" class="ob-stat-val">загрузка…</span>
-          <span id="stat-ws-sub" class="ob-stat-sub">Изолированная база SQLite</span>
+  <main class="ob-container">
+    <!-- ACT 1: HERO, STRUCTURAL INVARIANTS, ADAPTIVE READINESS & QUICKSTART -->
+    <section id="hero" class="ob-hero">
+      <div class="ob-hero-top">
+        <span class="ob-eyebrow">Engineering Decision Operating System for AI Agents</span>
+        <h1>Операционная система инженерных решений для ИИ-агентов</h1>
+        <p class="ob-en-subtitle">
+          Model-Agnostic Infrastructure for Managing the Lifecycle of Engineering Decisions, Institutional Knowledge, Evidence, and Agent Collaboration
+        </p>
+        <p class="ob-hero-lead">
+          Единый локальный слой памяти решений, проверяемых доказательств и мультиагентной оркестрации для <strong>Claude Code</strong>, <strong>Codex</strong>, <strong>Cursor</strong>, <strong>Antigravity</strong> и ещё 12 агентных сред. В отличие от «чат-памяти» и разрозненных <code>.md</code>-заметок, Richi связывает каждое решение (<code>decision_card</code>) с неизменяемым артефактом <code>ra:&lt;16&gt;</code>, точными байтами кода в Git (<code>0444</code> snapshot), численными замерами <code>measurements</code> и условием пересмотра <code>reconsider_when</code>.
+        </p>
+      </div>
+
+      <div class="ob-proof-grid" aria-label="Инварианты и проверенные метрики Richi">
+        <div class="ob-proof-card">
+          <span class="ob-proof-val">0% облака · 0 PyPI deps</span>
+          <span class="ob-proof-title">Чистый Python 3.9+ stdlib</span>
+          <span class="ob-proof-sub">Локальный SQLite WAL и герметичный Git (<code>protocol.allow=never</code>)</span>
         </div>
-        <div class="ob-stat">
-          <span class="ob-stat-label">Подключённые ИИ-агенты</span>
-          <span id="stat-agents" class="ob-stat-val">…</span>
-          <span id="stat-agents-sub" class="ob-stat-sub">Проверяем интеграции…</span>
+        <div class="ob-proof-card">
+          <span class="ob-proof-val">88.3% точность</span>
+          <span class="ob-proof-title">Слепой eval на 24 агентах</span>
+          <span class="ob-proof-sub">Судья Opus: <strong>−33%</strong> поисковых вызовов и <strong>−17%</strong> токенов</span>
         </div>
-        <div class="ob-stat">
-          <span class="ob-stat-label">Проекты и Правила</span>
-          <span id="stat-proj-rules" class="ob-stat-val">…</span>
-          <span id="stat-proj-sub" class="ob-stat-sub">Репозитории и инструкции</span>
+        <div class="ob-proof-card">
+          <span class="ob-proof-val">2.7% → 62.2%</span>
+          <span class="ob-proof-title">Двуязычный recall@8 за 1 вызов</span>
+          <span class="ob-proof-sub">RU↔EN запросы с нулём общих слов + <code>0.29 мс</code> роутинг</span>
         </div>
-        <div class="ob-stat">
-          <span class="ob-stat-label">Библиотека сценариев</span>
-          <span id="stat-scenarios" class="ob-stat-val">17 + 2 кубика</span>
-          <span id="stat-scn-sub" class="ob-stat-sub">Готовы из коробки</span>
+        <div class="ob-proof-card">
+          <span class="ob-proof-val">−92.4% на диске</span>
+          <span class="ob-proof-title">Иммутабельный Artifact Store</span>
+          <span class="ob-proof-sub"><code>ra:&lt;16&gt;</code> · SHA-256 дедупликация + селективный <code>bzip2-9</code></span>
         </div>
       </div>
 
-      <!-- Synchronized Live Scenario Companion (auto-tracks active `onboarding` run or shows 1-click launcher) -->
-      <div id="live-run-companion" class="ob-live-companion"></div>
+      <div class="ob-telemetry-strip" aria-label="Диагностика вашего локального окружения">
+        <div class="ob-stat-card">
+          <div class="ob-stat-head">
+            <span class="ob-stat-label">Workspace и хранилище</span>
+            <a class="ob-stat-jump" href="/#settings">#settings ↗</a>
+          </div>
+          <strong id="stat-workspace" class="ob-stat-val">default</strong>
+          <span id="stat-workspace-sub" class="ob-stat-sub">SQLite WAL · Punisher и Санитайзер</span>
+        </div>
+        <div class="ob-stat-card">
+          <div class="ob-stat-head">
+            <span class="ob-stat-label">Подключённые ИИ-агенты</span>
+            <a class="ob-stat-jump" href="/#agents">#agents ↗</a>
+          </div>
+          <strong id="stat-agents" class="ob-stat-val">4 основных + 12 пресетов</strong>
+          <span id="stat-agents-sub" class="ob-stat-sub">Проверка локальных интеграций…</span>
+          <div id="stat-agents-cta" class="ob-stat-cta" hidden></div>
+        </div>
+        <div class="ob-stat-card">
+          <div class="ob-stat-head">
+            <span class="ob-stat-label">Репозитории и правила</span>
+            <a class="ob-stat-jump" href="/#rules">#rules ↗</a>
+          </div>
+          <strong id="stat-projects" class="ob-stat-val">—</strong>
+          <span id="stat-rules-sub" class="ob-stat-sub">Изолированные знания и проверки</span>
+          <div id="stat-projects-cta" class="ob-stat-cta" hidden></div>
+        </div>
+        <div class="ob-stat-card">
+          <div class="ob-stat-head">
+            <span class="ob-stat-label">Движок DAG-сценариев</span>
+            <a class="ob-stat-jump" href="/#scenarios">#scenarios ↗</a>
+          </div>
+          <strong id="stat-scenarios" class="ob-stat-val">17 сценариев + 2 кубика</strong>
+          <span id="stat-scenarios-sub" class="ob-stat-sub">6 смысловых рубрик из коробки</span>
+        </div>
+      </div>
+
+      <div class="ob-quickstart">
+        <div class="ob-qs-primary">
+          <a class="ob-btn primary" href="#why-edos">Изучить архитектуру и доказательства ↓</a>
+        </div>
+        <div class="ob-qs-commands">
+          <div class="ob-qs-item">
+            <span class="ob-qs-tag">В чате агента</span>
+            <code id="qs-chat-code">Запусти сценарий onboarding</code>
+            <button type="button" class="ob-btn small" data-copy="Запусти сценарий onboarding" data-label="Копировать">Копировать</button>
+          </div>
+          <div class="ob-qs-item">
+            <span class="ob-qs-tag">Терминал CLI</span>
+            <code id="qs-cli-code">richi scenario run onboarding</code>
+            <button type="button" class="ob-btn small" data-copy="richi scenario run onboarding" data-label="Копировать CLI">Копировать CLI</button>
+          </div>
+        </div>
+        <p class="ob-qs-note">
+          По желанию: запустите сценарий <code>onboarding</code> в чате или терминале — сверху появится синхронная панель прогона, а агент проведёт вас по разделам на вашем окружении.
+        </p>
+      </div>
     </section>
 
-    <!-- 2. ARCHITECTURE -->
+    <!-- ACT 2: 10-SECOND CATEGORY WEDGE (RECESSED BAND) -->
+    <section id="why-edos" class="ob-section ob-band-well">
+      <div class="ob-section-head">
+        <span class="ob-sec-num">01 · КАТЕГОРИЯ · ПОЧЕМУ ЭТО НЕ «ПАМЯТЬ АГЕНТА»</span>
+        <h2>Обычная память ищет похожие куски текста. Richi управляет жизненным циклом инженерных решений.</h2>
+        <p>
+          Векторная память отвечает на вопрос <em>«какой фрагмент старого чата похож на промпт?»</em>. Richi отвечает на вопрос инженера: <em>«что именно мы решили, на каких байтах кода и численных замерах, какой артефакт <code>ra:&lt;16&gt;</code> это доказал, не разошёлся ли код в Git сегодня и когда решение пора пересмотреть?»</em>
+        </p>
+      </div>
+
+      <div class="ob-matrix-wrap">
+        <table class="ob-matrix">
+          <thead>
+            <tr>
+              <th>Измерение</th>
+              <th><code>CLAUDE.md</code> и <code>.md</code> в репо</th>
+              <th>Векторная / облачная память <span>(Mem0, Graphiti, Copilot Memory)</span></th>
+              <th class="is-richi">Richi — Engineering Decision OS</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>1. Единица ценности и статусы</strong></td>
+              <td>Свободный текст без структуры, ревизий и истории решений</td>
+              <td>Нечёткий фрагмент переписки (в Copilot Memory факты истекают через 28 дней)</td>
+              <td class="is-richi"><strong><code>decision_card</code></strong> (вопрос, наблюдения, вердикт <code>accepted/rejected</code> + <code>by</code>, <code>reconsider_when</code>) и независимые оси <strong><code>knowledge_state ≠ work_state</code></strong></td>
+            </tr>
+            <tr>
+              <td><strong>2. Доказательства и защита от дрейфа</strong></td>
+              <td>Тихо устаревает после первого же рефакторинга модулей</td>
+              <td>Семантическая близость возвращает старые догадки на правах истины</td>
+              <td class="is-richi">Карантин <strong><code>hypothesis</code></strong> → <strong><code>confirmed</code></strong> (<code>ra:&lt;16&gt;</code> + коммит Git + снимок <code>0444 .blob</code> + <code>measurements</code>) → сверка <strong><code>Punisher</code></strong> → <strong><code>superseded</code></strong> + история <code>*_history</code></td>
+            </tr>
+            <tr>
+              <td><strong>3. Проваленные эксперименты</strong></td>
+              <td>Удаляются из заметок — следующий агент повторяет тот же тупик</td>
+              <td>Тонут в векторной выдаче или теряются при сжатии контекста</td>
+              <td class="is-richi">Фиксируются как <strong><code>confirmed</code>-тупик</strong> с точными замерами <code>{metric, value, unit, sample}</code> — агенты не наступают на те же грабли</td>
+            </tr>
+            <tr>
+              <td><strong>4. Термины домена и Prompt Injection</strong></td>
+              <td>Омонимы путают сервисы; любой текст читается агентом как приказ</td>
+              <td>Извлечённые заметки подмешиваются в системный контекст без изоляции</td>
+              <td class="is-richi"><strong><code>#encyclopedia</code></strong> (<code>concept → used_in → project</code>) устраняет омонимы. <strong>Стена привилегий</strong>: память = <em>недоверенные улики</em>, инструкции — только в <strong><code>#rules</code></strong> и доверенных <strong><code>scenarios</code></strong></td>
+            </tr>
+            <tr>
+              <td><strong>5. Мультиагентность и суверенитет</strong></td>
+              <td>Ручной копипаст файлов между разными IDE, CLI и деревьями Git</td>
+              <td>Привязка к облаку одного вендора или внешнему серверу БД</td>
+              <td class="is-richi"><strong>100% локально (0% облака, 0 PyPI deps)</strong>: Claude Code, Codex, Cursor, Antigravity + 12 пресетов синхронно работают на одном SQLite WAL и общих <code>git worktree</code></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- ACT 3: DRAWN SVG DIAGRAM 1 — 3-TIER ARCHITECTURE, STORAGE VAULTS & SYNC BAR -->
     <section id="architecture" class="ob-section">
       <div class="ob-section-head">
-        <h2>Архитектура: как устроен Richi целиком</h2>
-        <p>Нажмите на любой блок на схеме ниже — карточка под схемой объяснит, как работает этот механизм под капотом и какую команду вызвать.</p>
+        <span class="ob-sec-num">02 · АРХИТЕКТУРА СИСТЕМЫ · ХРАНИЛИЩА И СИНХРОНИЗАЦИЯ</span>
+        <h2>Трёхуровневое устройство Richi, четыре локальных хранилища и шина синхронизации</h2>
+        <p>
+          Нажмите на любой из 12 узлов на схеме (или переключите чип над ней), чтобы открыть назначение контура, готовые команды CLI, границу защиты от Prompt Injection и внутренние инварианты.
+        </p>
       </div>
 
-      <div class="ob-diagram-card">
+      <div class="ob-diagram-stage">
+        <div id="arch-pill-bar" class="ob-pill-tabs" role="tablist" aria-label="Узлы архитектуры Richi"></div>
+
         <div class="ob-svg-wrap">
-          <svg viewBox="0 0 1060 370" role="img" aria-label="Архитектурная схема Richi">
+          <svg id="arch-svg" class="ob-svg-canvas" viewBox="0 0 1140 612" role="img" aria-label="Архитектура Richi EDOS: агенты, ядро знаний с границей доверия, верификация, четыре локальных хранилища и нижняя шина синхронизации и переносимости">
             <defs>
-              <marker id="arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
-                <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="var(--accent)"/>
+              <marker id="arr-muted" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="var(--line-strong)"/>
+              </marker>
+              <marker id="arr-accent" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="var(--accent)"/>
+              </marker>
+              <marker id="arr-green" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="var(--green)"/>
+              </marker>
+              <marker id="arr-purple" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="var(--purple)"/>
               </marker>
             </defs>
 
-            <!-- Column labels -->
-            <text x="135" y="26" text-anchor="middle" font-size="12" font-weight="700" fill="var(--muted)">1. ИИ-АГЕНТЫ И СЕССИИ</text>
-            <text x="525" y="26" text-anchor="middle" font-size="12" font-weight="700" fill="var(--muted)">2. ЛОКАЛЬНОЕ ЯДРО RICHI (SQLITE · 0% ОБЛАКА)</text>
-            <text x="915" y="26" text-anchor="middle" font-size="12" font-weight="700" fill="var(--muted)">3. КАЧЕСТВО И САМООЧИСТКА</text>
+            <!-- Column Headers -->
+            <text x="141" y="22" text-anchor="middle" class="svg-col-head">1. ИИ-АГЕНТЫ И WORKTREES</text>
+            <text x="562" y="22" text-anchor="middle" class="svg-col-head">2. ЯДРО EDOS RICHI (0% ОБЛАКА · PYTHON STDLIB)</text>
+            <text x="991" y="22" text-anchor="middle" class="svg-col-head">3. ВЕРИФИКАЦИЯ И ГИГИЕНА</text>
 
-            <!-- Connectors Left -> Center -->
-            <path d="M 248 115 C 292 115, 292 92, 336 92" fill="none" stroke="var(--accent)" stroke-width="2" marker-end="url(#arr)"/>
-            <path d="M 248 185 C 292 185, 292 168, 336 168" fill="none" stroke="var(--accent)" stroke-width="2" marker-end="url(#arr)"/>
-            <path d="M 248 245 C 292 245, 292 244, 336 244" fill="none" stroke="var(--accent)" stroke-width="2" marker-end="url(#arr)"/>
-            <path d="M 248 300 C 292 300, 292 320, 336 320" fill="none" stroke="var(--accent)" stroke-width="2" marker-end="url(#arr)"/>
+            <!-- Dedicated Corridor Bezier Wires (zero text overlap) -->
+            <path d="M 266 106 C 292 106, 294 89, 324 89" class="svg-wire accent" marker-end="url(#arr-accent)"/>
+            <path d="M 266 154 C 292 154, 294 149, 324 149" class="svg-wire" marker-end="url(#arr-muted)"/>
+            <path d="M 266 249 C 292 249, 294 249, 324 249" class="svg-wire accent" marker-end="url(#arr-accent)"/>
+            <path d="M 266 309 C 292 309, 294 309, 324 309" class="svg-wire" marker-end="url(#arr-muted)"/>
 
-            <!-- Connectors Center -> Right -->
-            <path d="M 714 130 C 748 130, 748 130, 782 130" fill="none" stroke="var(--accent)" stroke-width="2" marker-end="url(#arr)"/>
-            <path d="M 714 282 C 748 282, 748 265, 782 265" fill="none" stroke="var(--accent)" stroke-width="2" marker-end="url(#arr)"/>
+            <path d="M 800 89 C 828 89, 830 111, 858 111" class="svg-wire green" marker-end="url(#arr-green)"/>
+            <path d="M 800 309 C 828 309, 830 271, 858 271" class="svg-wire" marker-end="url(#arr-muted)"/>
 
-            <!-- Node: Agents & Chat Bind -->
-            <g class="svg-node is-selected" data-arch="agents" tabindex="0" role="button">
-              <rect x="22" y="54" width="226" height="292" rx="14" fill="var(--panel)" stroke="var(--line-strong)" stroke-width="1.8"/>
-              <text x="40" y="84" font-size="14" font-weight="700" fill="var(--ink)">🤖 Подключённые агенты</text>
-              <rect x="38" y="100" width="194" height="36" rx="8" fill="var(--accent-soft)" stroke="var(--line)"/>
-              <text x="50" y="123" font-size="12.5" font-weight="600" fill="var(--ink)">Claude Code · Codex</text>
-              <rect x="38" y="146" width="194" height="36" rx="8" fill="var(--accent-soft)" stroke="var(--line)"/>
-              <text x="50" y="169" font-size="12.5" font-weight="600" fill="var(--ink)">Cursor · Antigravity</text>
-              <rect x="38" y="200" width="194" height="58" rx="8" fill="var(--panel-soft)" stroke="var(--line)"/>
-              <text x="50" y="222" font-size="12" font-weight="700" fill="var(--accent)">chat bind → workspace</text>
-              <text x="50" y="242" font-size="11.5" fill="var(--muted)">Жёсткая изоляция чатов</text>
-              <rect x="38" y="268" width="194" height="58" rx="8" fill="var(--panel-soft)" stroke="var(--line)"/>
-              <text x="50" y="290" font-size="12" font-weight="700" fill="var(--green)">SessionStart / PreCompact</text>
-              <text x="50" y="310" font-size="11.5" fill="var(--muted)">Автозагрузка правил</text>
+            <!-- Tier A <-> Tier B Storage Buses -->
+            <path d="M 161 344 L 161 396" class="svg-wire" marker-end="url(#arr-muted)"/>
+            <path d="M 437 338 L 437 396" class="svg-wire purple" marker-end="url(#arr-purple)"/>
+            <path d="M 800 100 C 836 100, 836 356, 713 396" class="svg-wire green" marker-end="url(#arr-green)"/>
+            <path d="M 800 152 C 846 152, 846 358, 983 396" class="svg-wire" marker-end="url(#arr-muted)"/>
+
+            <!-- TIER B CONTAINER: 4 LOCAL STORAGE VAULTS -->
+            <rect x="16" y="366" width="1108" height="132" rx="16" class="svg-tier-box"/>
+            <text x="34" y="385" class="svg-zone-caption">ЛОКАЛЬНЫЕ ДВИЖКИ ХРАНЕНИЯ WORKSPACE (БЕЗ ОБЛАКА · ИММУТАБЕЛЬНЫЕ ВЕРСИИ И ИСТОРИЯ *_HISTORY)</text>
+
+            <!-- COL 1: AGENTS & WORKTREES -->
+            <g class="svg-node is-selected" data-arch="agents" tabindex="0" role="button" aria-pressed="true">
+              <rect x="16" y="38" width="250" height="306" rx="14" class="svg-node-bg"/>
+              <rect x="30" y="52" width="28" height="28" rx="8" fill="var(--accent-soft)" stroke="var(--accent)"/>
+              <path d="M38 62l4 4-4 4m6 0h6" fill="none" stroke="var(--accent)" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+              <text x="68" y="64" class="svg-title">ИИ-агенты и сессии</text>
+              <text x="68" y="80" class="svg-sub">Параллельная работа без гонок</text>
+
+              <rect x="30" y="96" width="107" height="28" rx="7" class="svg-chip accent"/>
+              <text x="83" y="114" text-anchor="middle" class="svg-chip-text">Claude Code</text>
+              <rect x="145" y="96" width="107" height="28" rx="7" class="svg-chip accent"/>
+              <text x="198" y="114" text-anchor="middle" class="svg-chip-text">Codex</text>
+              <rect x="30" y="130" width="107" height="28" rx="7" class="svg-chip accent"/>
+              <text x="83" y="148" text-anchor="middle" class="svg-chip-text">Cursor</text>
+              <rect x="145" y="130" width="107" height="28" rx="7" class="svg-chip accent"/>
+              <text x="198" y="148" text-anchor="middle" class="svg-chip-text">Antigravity</text>
+
+              <rect x="30" y="164" width="222" height="24" rx="6" class="svg-subcard"/>
+              <text x="141" y="180" text-anchor="middle" class="svg-micro">+12 пресетов: Windsurf · Zed · Cline · Copilot</text>
+
+              <rect x="30" y="196" width="222" height="42" rx="8" class="svg-subcard"/>
+              <text x="42" y="213" class="svg-sub-bold">chat bind → workspace</text>
+              <text x="42" y="229" class="svg-micro">Изоляция чатов и git worktree</text>
+
+              <rect x="30" y="244" width="222" height="42" rx="8" class="svg-subcard"/>
+              <text x="42" y="261" class="svg-sub-bold">SessionStart / PreCompact</text>
+              <text x="42" y="277" class="svg-micro">Перезагрузка правил при сжатии</text>
+
+              <rect x="30" y="292" width="222" height="40" rx="8" class="svg-subcard"/>
+              <text x="42" y="309" class="svg-sub-bold">CLI · Map UI · 127.0.0.1</text>
+              <text x="42" y="324" class="svg-micro">Единый локальный контур</text>
             </g>
 
-            <!-- Center Layer 1: Graph + Git -->
-            <g class="svg-node" data-arch="graph" tabindex="0" role="button">
-              <rect x="338" y="54" width="376" height="68" rx="12" fill="var(--panel)" stroke="var(--line-strong)" stroke-width="1.8"/>
-              <text x="356" y="80" font-size="14" font-weight="700" fill="var(--ink)">🕸 Граф знаний + Git-доказательства (#map)</text>
-              <text x="356" y="103" font-size="12" fill="var(--muted)">confirmed · карантин hypothesis · superseded · CAS · sources capture</text>
+            <!-- COL 2 UPPER: UNTRUSTED EVIDENCE FRAME -->
+            <rect x="312" y="38" width="500" height="146" rx="14" class="svg-zone-frame green"/>
+            <text x="328" y="54" class="svg-zone-tag green">СЛОЙ ДОКАЗАТЕЛЬСТВ (СВИДЕТЕЛЬСТВА И УЛИКИ, НЕ ИНСТРУКЦИИ)</text>
+
+            <g class="svg-node" data-arch="graph" tabindex="0" role="button" aria-pressed="false">
+              <rect x="324" y="62" width="476" height="54" rx="10" class="svg-node-bg"/>
+              <circle cx="344" cy="89" r="11" fill="var(--green-soft)" stroke="var(--green)"/>
+              <circle cx="341" cy="86" r="2.3" fill="var(--green)"/>
+              <circle cx="348" cy="92" r="2.3" fill="var(--green)"/>
+              <path d="M342 87l5 4" stroke="var(--green)" stroke-width="1.5"/>
+              <text x="364" y="84" class="svg-title">01 Граф решений и доказательств (#map)</text>
+              <text x="364" y="102" class="svg-sub">decision_card · карантин hypothesis → confirmed · строки Git</text>
+              <rect x="692" y="75" width="96" height="24" rx="12" class="svg-pill green"/>
+              <text x="740" y="91" text-anchor="middle" class="svg-pill-text green">CAS версий</text>
             </g>
 
-            <!-- Center Layer 2: Encyclopedia & Bilingual Search -->
-            <g class="svg-node" data-arch="search" tabindex="0" role="button">
-              <rect x="338" y="132" width="376" height="68" rx="12" fill="var(--panel)" stroke="var(--line-strong)" stroke-width="1.8"/>
-              <text x="356" y="158" font-size="14" font-weight="700" fill="var(--ink)">📖 Энциклопедия, Инструменты и Поиск</text>
-              <text x="356" y="181" font-size="12" fill="var(--muted)">concept + used_in · recall --also (RU/EN) · brief · semantic-index</text>
+            <g class="svg-node" data-arch="search" tabindex="0" role="button" aria-pressed="false">
+              <rect x="324" y="122" width="476" height="54" rx="10" class="svg-node-bg"/>
+              <circle cx="344" cy="149" r="11" fill="var(--cyan-soft)" stroke="var(--cyan)"/>
+              <circle cx="343" cy="148" r="4.2" fill="none" stroke="var(--cyan)" stroke-width="1.6"/>
+              <path d="M346.5 151.5l3 3" stroke="var(--cyan)" stroke-width="1.6" stroke-linecap="round"/>
+              <text x="364" y="144" class="svg-title">02 Энциклопедия и двуязычный поиск</text>
+              <text x="364" y="162" class="svg-sub">Концепты по сервисам (used_in) · RU↔EN recall · компактный brief</text>
+              <rect x="692" y="135" width="96" height="24" rx="12" class="svg-pill cyan"/>
+              <text x="740" y="151" text-anchor="middle" class="svg-pill-text cyan">62.2% R@8</text>
             </g>
 
-            <!-- Center Layer 3: Rules & Skills -->
-            <g class="svg-node" data-arch="rules" tabindex="0" role="button">
-              <rect x="338" y="210" width="376" height="68" rx="12" fill="var(--panel)" stroke="var(--line-strong)" stroke-width="1.8"/>
-              <text x="356" y="236" font-size="14" font-weight="700" fill="var(--ink)">🛡 Постоянные правила и Скиллы (#rules)</text>
-              <text x="356" y="259" font-size="12" fill="var(--muted)">Инструкции человека · rules check branch-name · use_skill · стиль письма</text>
+            <!-- DRAWN PROMPT-INJECTION TRUST BOUNDARY -->
+            <line x1="316" y1="197" x2="808" y2="197" class="svg-trust-line"/>
+            <rect x="386" y="186" width="352" height="22" rx="11" class="svg-trust-pill"/>
+            <text x="562" y="201" text-anchor="middle" class="svg-trust-text">Граница привилегий: данные памяти ≠ инструкции агенту</text>
+
+            <!-- COL 2 LOWER: AUTHORIZED INSTRUCTIONS FRAME -->
+            <rect x="312" y="212" width="500" height="132" rx="14" class="svg-zone-frame accent"/>
+
+            <g class="svg-node" data-arch="rules" tabindex="0" role="button" aria-pressed="false">
+              <rect x="324" y="222" width="476" height="54" rx="10" class="svg-node-bg"/>
+              <circle cx="344" cy="249" r="11" fill="var(--accent-soft)" stroke="var(--accent)"/>
+              <path d="M344 242l6 2.5v4.2c0 3.4-2.5 5.8-6 7.1-3.5-1.3-6-3.7-6-7.1v-4.2z" fill="none" stroke="var(--accent)" stroke-width="1.5"/>
+              <text x="364" y="244" class="svg-title">03 Постоянные правила и скиллы (#rules)</text>
+              <text x="364" y="262" class="svg-sub">Авторизованные инструкции · check branch-name · use_skill</text>
+              <rect x="684" y="235" width="104" height="24" rx="12" class="svg-pill accent"/>
+              <text x="736" y="251" text-anchor="middle" class="svg-pill-text accent">Привилегии</text>
             </g>
 
-            <!-- Center Layer 4: Backlog, Board & DAG Scenarios -->
-            <g class="svg-node" data-arch="scenarios" tabindex="0" role="button">
-              <rect x="338" y="288" width="376" height="68" rx="12" fill="var(--panel)" stroke="var(--line-strong)" stroke-width="1.8"/>
-              <text x="356" y="314" font-size="14" font-weight="700" fill="var(--ink)">🔀 Бэклог, Доска и DAG-сценарии (#scenarios)</text>
-              <text x="356" y="337" font-size="12" fill="var(--muted)">/tracker · /board · Richi + Агент + Человек · переиспользуемые Кубики</text>
+            <g class="svg-node" data-arch="scenarios" tabindex="0" role="button" aria-pressed="false">
+              <rect x="324" y="282" width="476" height="54" rx="10" class="svg-node-bg"/>
+              <circle cx="344" cy="309" r="11" fill="var(--purple-soft)" stroke="var(--purple)"/>
+              <path d="M339 306h4l3 6h4m-7-6l3-3h4" fill="none" stroke="var(--purple)" stroke-width="1.5" stroke-linecap="round"/>
+              <text x="364" y="304" class="svg-title">04 Доска задач и DAG-сценарии (/board)</text>
+              <text x="364" y="322" class="svg-sub">work_state ≠ knowledge_state · Richi + Агент + Человек · кубики</text>
+              <rect x="684" y="295" width="104" height="24" rx="12" class="svg-pill purple"/>
+              <text x="736" y="311" text-anchor="middle" class="svg-pill-text purple">17 + 2 DAG</text>
             </g>
 
-            <!-- Right Top: Review Hub & Evals -->
-            <g class="svg-node" data-arch="review" tabindex="0" role="button">
-              <rect x="784" y="64" width="254" height="132" rx="14" fill="var(--panel)" stroke="var(--line-strong)" stroke-width="1.8"/>
-              <text x="802" y="92" font-size="14" font-weight="700" fill="var(--ink)">🔎 Центр ревью и Evals</text>
-              <text x="802" y="116" font-size="12" fill="var(--muted)">• findings_grounded (нет фейков)</text>
-              <text x="802" y="138" font-size="12" fill="var(--muted)">• no_dirty_git (защита дерева)</text>
-              <text x="802" y="160" font-size="12" fill="var(--muted)">• --remember-pattern (анти-шум)</text>
-              <text x="802" y="182" font-size="12" fill="var(--muted)">• fork · baseline · Golden Evals</text>
+            <!-- COL 3: VERIFICATION & GUARDIANS -->
+            <g class="svg-node" data-arch="review" tabindex="0" role="button" aria-pressed="false">
+              <rect x="858" y="38" width="266" height="146" rx="14" class="svg-node-bg"/>
+              <text x="876" y="64" class="svg-title">05 Центр ревью и Evals</text>
+              <text x="876" y="82" class="svg-sub">Чистый контекст критика</text>
+              <text x="876" y="98" class="svg-sub">и проверка ссылок по Git</text>
+              <rect x="876" y="112" width="146" height="24" rx="12" class="svg-pill green"/>
+              <text x="949" y="128" text-anchor="middle" class="svg-pill-text green">findings_grounded</text>
+              <rect x="876" y="142" width="122" height="24" rx="12" class="svg-pill cyan"/>
+              <text x="937" y="158" text-anchor="middle" class="svg-pill-text cyan">no_dirty_git</text>
             </g>
 
-            <!-- Right Bottom: Self-Maintenance Guardians -->
-            <g class="svg-node" data-arch="hygiene" tabindex="0" role="button">
-              <rect x="784" y="214" width="254" height="132" rx="14" fill="var(--panel)" stroke="var(--line-strong)" stroke-width="1.8"/>
-              <text x="802" y="242" font-size="14" font-weight="700" fill="var(--ink)">⚙ Хранители чистоты</text>
-              <text x="802" y="266" font-size="12" fill="var(--muted)">• Каратель (punisher + git-check)</text>
-              <text x="802" y="288" font-size="12" fill="var(--muted)">• Санитар диска (sanitizer)</text>
-              <text x="802" y="310" font-size="12" fill="var(--muted)">• cleanup worktree по токену</text>
-              <text x="802" y="332" font-size="12" fill="var(--muted)">• 3 системных сценария чистки</text>
+            <g class="svg-node" data-arch="hygiene" tabindex="0" role="button" aria-pressed="false">
+              <rect x="858" y="198" width="266" height="146" rx="14" class="svg-node-bg"/>
+              <text x="876" y="224" class="svg-title">06 Гигиена (#settings)</text>
+              <text x="876" y="242" class="svg-sub">Контроль устаревания знаний</text>
+              <text x="876" y="258" class="svg-sub">и безопасная уборка диска</text>
+              <rect x="876" y="272" width="166" height="24" rx="12" class="svg-pill amber"/>
+              <text x="959" y="288" text-anchor="middle" class="svg-pill-text amber">Punisher · git-check</text>
+              <rect x="876" y="302" width="174" height="24" rx="12" class="svg-pill purple"/>
+              <text x="963" y="318" text-anchor="middle" class="svg-pill-text purple">Санитайзер · cleanup</text>
+            </g>
+
+            <!-- TIER B: 4 LOCAL STORAGE VAULT NODES -->
+            <g class="svg-node" data-arch="sqlite" tabindex="0" role="button" aria-pressed="false">
+              <rect x="30" y="396" width="262" height="90" rx="12" class="svg-node-bg"/>
+              <ellipse cx="52" cy="414" rx="10" ry="4" fill="var(--accent-soft)" stroke="var(--accent)" stroke-width="1.5"/>
+              <path d="M42 414v14c0 2.2 4.5 4 10 4s10-1.8 10-4v-14" fill="none" stroke="var(--accent)" stroke-width="1.5"/>
+              <text x="72" y="418" class="svg-title">memory.sqlite3 · WAL</text>
+              <text x="72" y="436" class="svg-sub">FTS5 · граф связей · история</text>
+              <rect x="72" y="448" width="184" height="24" rx="12" class="svg-pill accent"/>
+              <text x="164" y="464" text-anchor="middle" class="svg-pill-text accent">0.29 мс · −53.2% индекс</text>
+            </g>
+
+            <g class="svg-node" data-arch="artifacts" tabindex="0" role="button" aria-pressed="false">
+              <rect x="304" y="396" width="266" height="90" rx="12" class="svg-node-bg"/>
+              <polygon points="326,408 336,414 336,426 326,432 316,426 316,414" fill="var(--purple-soft)" stroke="var(--purple)" stroke-width="1.5"/>
+              <text x="346" y="418" class="svg-title">Artifact Store (ra:&lt;16&gt;)</text>
+              <text x="346" y="436" class="svg-sub">SHA-256 блобы · lineage --uses</text>
+              <rect x="346" y="448" width="176" height="24" rx="12" class="svg-pill purple"/>
+              <text x="434" y="464" text-anchor="middle" class="svg-pill-text purple">bzip2-9 · −92.4% байт</text>
+            </g>
+
+            <g class="svg-node" data-arch="gitblobs" tabindex="0" role="button" aria-pressed="false">
+              <rect x="582" y="396" width="262" height="90" rx="12" class="svg-node-bg"/>
+              <circle cx="604" cy="420" r="9" fill="var(--green-soft)" stroke="var(--green)" stroke-width="1.5"/>
+              <circle cx="604" cy="420" r="3" fill="var(--green)"/>
+              <text x="624" y="418" class="svg-title">Git Evidence Snapshots</text>
+              <text x="624" y="436" class="svg-sub">Снимки грязного дерева 0444</text>
+              <rect x="624" y="448" width="168" height="24" rx="12" class="svg-pill green"/>
+              <text x="708" y="464" text-anchor="middle" class="svg-pill-text green">artifacts/git/*.blob</text>
+            </g>
+
+            <g class="svg-node" data-arch="semantic" tabindex="0" role="button" aria-pressed="false">
+              <rect x="856" y="396" width="254" height="90" rx="12" class="svg-node-bg"/>
+              <circle cx="878" cy="420" r="9" fill="var(--cyan-soft)" stroke="var(--cyan)" stroke-width="1.5"/>
+              <path d="M873 420c2-4 4-4 5 0s3 4 5 0" fill="none" stroke="var(--cyan)" stroke-width="1.5"/>
+              <text x="898" y="418" class="svg-title">Semantic 127.0.0.1</text>
+              <text x="898" y="436" class="svg-sub">Гибридный RRF + 8 вопросов</text>
+              <rect x="898" y="448" width="154" height="24" rx="12" class="svg-pill cyan"/>
+              <text x="975" y="464" text-anchor="middle" class="svg-pill-text cyan">только loopback</text>
+            </g>
+
+            <!-- TIER C: SPLIT BOTTOM SYNCHRONIZATION & PORTABILITY BAR -->
+            <g class="svg-node" data-arch="sync" tabindex="0" role="button" aria-pressed="false">
+              <rect x="16" y="512" width="547" height="88" rx="14" class="svg-node-bg sync-border"/>
+              <text x="34" y="535" class="svg-plaque-title green">ЛОКАЛЬНАЯ СИНХРОНИЗАЦИЯ АГЕНТОВ И WORKTREES (REAL-TIME)</text>
+              <rect x="34" y="550" width="122" height="28" rx="8" class="svg-subcard"/>
+              <text x="95" y="568" text-anchor="middle" class="svg-micro-bold">WAL + CAS версий</text>
+              <rect x="164" y="550" width="102" height="28" rx="8" class="svg-subcard"/>
+              <text x="215" y="568" text-anchor="middle" class="svg-micro-bold">POSIX flock</text>
+              <rect x="274" y="550" width="140" height="28" rx="8" class="svg-subcard"/>
+              <text x="344" y="568" text-anchor="middle" class="svg-micro-bold">Лизы доски и шагов</text>
+              <rect x="422" y="550" width="126" height="28" rx="8" class="svg-subcard"/>
+              <text x="485" y="568" text-anchor="middle" class="svg-micro-bold">SIGUSR1 0-downtime</text>
+            </g>
+
+            <g class="svg-node" data-arch="portability" tabindex="0" role="button" aria-pressed="false">
+              <rect x="577" y="512" width="547" height="88" rx="14" class="svg-node-bg port-border"/>
+              <text x="595" y="535" class="svg-plaque-title purple">ПЕРЕНОСИМОСТЬ, БЭКАПЫ И КОМАНДНЫЙ ОБМЕН (БЕЗ ОБЛАКА)</text>
+              <rect x="595" y="550" width="108" height="28" rx="8" class="svg-subcard"/>
+              <text x="649" y="568" text-anchor="middle" class="svg-micro-bold">richi backup</text>
+              <rect x="711" y="550" width="152" height="28" rx="8" class="svg-subcard"/>
+              <text x="787" y="568" text-anchor="middle" class="svg-micro-bold">artifact bundle + manifest</text>
+              <rect x="871" y="550" width="112" height="28" rx="8" class="svg-subcard"/>
+              <text x="927" y="568" text-anchor="middle" class="svg-micro-bold">forward migrate</text>
+              <rect x="991" y="550" width="118" height="28" rx="8" class="svg-subcard"/>
+              <text x="1050" y="568" text-anchor="middle" class="svg-micro-bold">SHA-256 сценарии</text>
             </g>
           </svg>
         </div>
+        <p class="ob-mobile-hint">Можно листать схему по горизонтали или переключать узлы кнопками выше.</p>
 
-        <div id="arch-detail" class="ob-arch-detail" aria-live="polite"></div>
+        <div id="arch-inspector" class="ob-inspector" aria-live="polite"></div>
       </div>
     </section>
 
-    <!-- 3. LIFECYCLE & BEFORE/AFTER -->
-    <section id="lifecycle" class="ob-section">
+    <!-- ACT 4: DRAWN SVG DIAGRAM 2 — VISUAL KNOWLEDGE GRAPH + GIT COMMIT/DIFF & MEASUREMENTS -->
+    <section id="graph-evidence" class="ob-section">
       <div class="ob-section-head">
-        <h2>Почему Richi не превращается в свалку галлюцинаций</h2>
-        <p>Сравните обычный подход со строгим жизненным циклом решений и знаний в Richi — от черновой гипотезы в карантине до проверенного Git-факта и безопасной смены версий.</p>
+        <span class="ob-sec-num">03 · ГРАФ ЗНАНИЙ И GIT-ДОКАЗАТЕЛЬСТВА</span>
+        <h2>Как карточка решения связывается с концептами, артефактом ra:, строками Git и замерами</h2>
+        <p>
+          Переключайте фазы жизни инженерного решения или кликайте по любой вершине графа слева и блоку Git-диффа справа: внизу открывается точная, валидная JSON-схема Richi и команды CLI.
+        </p>
       </div>
 
-      <div class="ob-compare-grid">
-        <div class="ob-compare-col bad">
-          <h3>✕ Без Richi: обычные .md-файлы и память чата</h3>
-          <ul>
-            <li>Черновая догадка ИИ записывается рядом с фактами — следующий агент принимает её за чистую монету.</li>
-            <li>Код рефакторится, а документация молча отстаёт на полгода.</li>
-            <li>Два параллельных агента перезаписывают один и тот же файл, теряя чужие выводы.</li>
-            <li>Случайная фраза в старой заметке может сработать как скрытая инструкция (prompt injection).</li>
-          </ul>
+      <div class="ob-diagram-stage">
+        <div class="ob-stage-toolbar">
+          <span class="ob-toolbar-label">Симуляция фазы на графе:</span>
+          <div id="graph-phase-bar" class="ob-phase-bar" role="group" aria-label="Фазы жизненного цикла решения"></div>
         </div>
-        <div class="ob-compare-col good">
-          <h3>✓ В Richi: карантин гипотез, Git-якоря и CAS</h3>
-          <ul>
-            <li>Любая непроверенная мысль попадает в <strong>карантин <code>hypothesis</code></strong> и не подмешивается в обычный поиск <code>recall</code>.</li>
-            <li>Подтверждённый вывод (<code>confirmed</code>) хранит точный коммит и файл (<code>sources capture</code>); если файл изменился — <strong>Каратель</strong> сигналит.</li>
-            <li>Оптимистичная блокировка <strong><code>expected_updated_at</code> (CAS)</strong> защищает каждую запись от гонок.</li>
-            <li>Устаревшее решение переходит в <code>superseded</code> через ребро <code>supersedes</code> — история прозрачна, а поиск чист.</li>
-          </ul>
-        </div>
-      </div>
 
-      <div class="ob-diagram-card">
+        <div id="graph-pill-bar" class="ob-pill-tabs" role="tablist" aria-label="Вершины графа знаний и улик"></div>
+
         <div class="ob-svg-wrap">
-          <svg viewBox="0 0 1040 155" role="img" aria-label="Жизненный цикл карточки знания в Richi">
+          <svg id="graph-svg" class="ob-svg-canvas" viewBox="0 0 1140 500" role="img" aria-label="Граф знаний Richi с привязкой к коммиту Git, диффу кода, артефакту ra: и численным замерам measurements">
             <defs>
-              <marker id="arr2" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
-                <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="var(--muted)"/>
+              <marker id="g-arr-muted" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="var(--line-strong)"/>
+              </marker>
+              <marker id="g-arr-green" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="var(--green)"/>
+              </marker>
+              <marker id="g-arr-purple" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="var(--purple)"/>
+              </marker>
+              <marker id="g-arr-cyan" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="var(--cyan)"/>
               </marker>
             </defs>
-            <rect x="16" y="26" width="225" height="102" rx="13" fill="var(--amber-soft)" stroke="var(--amber)" stroke-width="2"/>
-            <text x="32" y="54" font-size="13.5" font-weight="700" fill="var(--ink)">1. 🧪 hypothesis (Карантин)</text>
-            <text x="32" y="76" font-size="11.5" fill="var(--muted)">Черновая гипотеза / эксперимент</text>
-            <text x="32" y="96" font-size="11.5" font-weight="600" fill="var(--amber)">Скрыта из стандартного recall</text>
-            <text x="32" y="114" font-size="11" fill="var(--muted)">Пока нет доказательств в коде</text>
 
-            <path d="M 243 77 L 312 77" stroke="var(--muted)" stroke-width="2" marker-end="url(#arr2)"/>
-            <text x="277" y="67" text-anchor="middle" font-size="10.5" font-weight="600" fill="var(--muted)">sources capture</text>
+            <!-- Arena Frames -->
+            <rect x="14" y="16" width="694" height="472" rx="16" class="svg-arena-box"/>
+            <text x="32" y="36" class="svg-zone-caption">ГРАФ ЗНАНИЙ, КОНЦЕПТОВ И РЕШЕНИЙ (#MAP · #ENCYCLOPEDIA)</text>
 
-            <rect x="316" y="26" width="255" height="102" rx="13" fill="var(--green-soft)" stroke="var(--green)" stroke-width="2"/>
-            <text x="332" y="54" font-size="13.5" font-weight="700" fill="var(--ink)">2. ✓ confirmed (Проверено)</text>
-            <text x="332" y="76" font-size="11.5" fill="var(--muted)">Привязана к коммиту/файлу Git</text>
-            <text x="332" y="96" font-size="11.5" font-weight="600" fill="var(--green)">Выдаётся всем агентам в recall</text>
-            <text x="332" y="114" font-size="11" fill="var(--muted)">verified_at + CAS защита версий</text>
+            <rect x="738" y="16" width="388" height="472" rx="16" class="svg-arena-box"/>
+            <text x="756" y="36" class="svg-zone-caption">КРИПТОГРАФИЧЕСКИЕ УЛИКИ В GIT И ЗАМЕРЫ</text>
 
-            <path d="M 573 77 L 648 77" stroke="var(--muted)" stroke-width="2" marker-end="url(#arr2)"/>
-            <text x="610" y="67" text-anchor="middle" font-size="10.5" font-weight="600" fill="var(--muted)">punisher / git</text>
+            <!-- Graph Directed Edges -->
+            <path d="M 138 176 C 156 142, 178 122, 202 106" class="svg-wire cyan" marker-end="url(#g-arr-cyan)"/>
+            <rect x="132" y="128" width="58" height="18" rx="9" class="svg-edge-pill"/>
+            <text x="161" y="140" text-anchor="middle" class="svg-edge-label">used_in</text>
 
-            <rect x="652" y="26" width="372" height="102" rx="13" fill="var(--purple-soft)" stroke="var(--purple)" stroke-width="2"/>
-            <text x="668" y="54" font-size="13.5" font-weight="700" fill="var(--ink)">3. ↻ Эволюция: v2 ──[supersedes]──▶ v1</text>
-            <text x="668" y="76" font-size="11.5" fill="var(--muted)">Архитектура изменилась? Создаём v2 (confirmed)</text>
-            <text x="668" y="96" font-size="11.5" font-weight="600" fill="var(--purple)">Старая v1 помечается superseded (архив)</text>
-            <text x="668" y="114" font-size="11" fill="var(--muted)">Агент видит актуальное и помнит причины отказа</text>
+            <path d="M 352 122 C 352 94, 344 76, 332 76" class="svg-wire" marker-end="url(#g-arr-muted)"/>
+
+            <path d="M 446 230 L 454 284" class="svg-wire green" marker-end="url(#g-arr-green)"/>
+            <rect x="422" y="248" width="56" height="18" rx="9" class="svg-edge-pill"/>
+            <text x="450" y="260" text-anchor="middle" class="svg-edge-label">records</text>
+
+            <path d="M 328 326 L 286 326" class="svg-wire purple" marker-end="url(#g-arr-purple)"/>
+            <rect x="278" y="302" width="68" height="18" rx="9" class="svg-edge-pill"/>
+            <text x="312" y="314" text-anchor="middle" class="svg-edge-label">supersedes</text>
+
+            <path d="M 246 428 C 304 428, 360 398, 396 366" class="svg-wire green" marker-end="url(#g-arr-green)"/>
+            <path d="M 564 202 C 626 218, 626 342, 598 400" class="svg-wire purple" marker-end="url(#g-arr-purple)"/>
+            <rect x="592" y="294" width="64" height="18" rx="9" class="svg-edge-pill"/>
+            <text x="624" y="306" text-anchor="middle" class="svg-edge-label">produced</text>
+
+            <!-- 3 Provenance Bezier Tether Cables (Graph -> Git Commit/Diff & Measurements) -->
+            <path id="tether-card-git" d="M 564 174 C 652 174, 662 152, 748 152" class="svg-tether accent"/>
+            <circle cx="564" cy="174" r="4.2" fill="var(--accent)"/>
+            <circle cx="748" cy="152" r="4.2" fill="var(--accent)"/>
+
+            <path id="tether-dec-git" d="M 582 326 C 662 326, 668 232, 748 232" class="svg-tether green"/>
+            <circle cx="582" cy="326" r="4.2" fill="var(--green)"/>
+            <circle cx="748" cy="232" r="4.2" fill="var(--green)"/>
+
+            <path id="tether-art-meas" d="M 698 438 C 722 438, 726 388, 748 388" class="svg-tether purple"/>
+            <circle cx="698" cy="438" r="4.2" fill="var(--purple)"/>
+            <circle cx="748" cy="388" r="4.2" fill="var(--purple)"/>
+
+            <!-- NODE 1: PROJECT -->
+            <g class="svg-node" data-graph="project" tabindex="0" role="button" aria-pressed="false">
+              <rect x="136" y="46" width="196" height="60" rx="15" class="svg-node-bg accent-stroke"/>
+              <text x="154" y="71" class="svg-title">project: billing</text>
+              <text x="154" y="90" class="svg-sub">services/billing · границы репо</text>
+            </g>
+
+            <!-- NODE 2: CONCEPT (STADIUM PILL) -->
+            <g class="svg-node" data-graph="concept" tabindex="0" role="button" aria-pressed="false">
+              <rect x="24" y="176" width="184" height="62" rx="31" class="svg-node-bg cyan-fill"/>
+              <text x="44" y="202" class="svg-title">concept: Slot</text>
+              <text x="44" y="221" class="svg-sub">24ч холд на карте клиента</text>
+            </g>
+
+            <!-- NODE 3: TASK + DECISION_CARD -->
+            <g class="svg-node is-selected" data-graph="task_decision_card" tabindex="0" role="button" aria-pressed="true">
+              <rect x="306" y="122" width="258" height="108" rx="16" class="svg-node-bg accent-strong"/>
+              <rect x="320" y="134" width="114" height="20" rx="10" class="svg-pill accent"/>
+              <text id="g-badge-work" x="377" y="148" text-anchor="middle" class="svg-pill-text accent">work: implemented</text>
+              <rect x="440" y="134" width="110" height="20" rx="10" class="svg-pill green"/>
+              <text id="g-badge-card" x="495" y="148" text-anchor="middle" class="svg-pill-text green">decision: accepted</text>
+              <text x="320" y="174" class="svg-title">task: BILL-418 (decision_card)</text>
+              <text x="320" y="193" class="svg-sub">Идемпотентность вебхуков оплаты</text>
+              <text x="320" y="213" class="svg-mono-sub">reconsider_when: &gt; 15k RPS</text>
+            </g>
+
+            <!-- NODE 4: CONFIRMED DECISION V2 -->
+            <g class="svg-node" data-graph="decision_v2" tabindex="0" role="button" aria-pressed="false">
+              <rect id="g-dec2-bg" x="328" y="284" width="254" height="82" rx="14" class="svg-node-bg green-fill"/>
+              <rect id="g-dec2-pill" x="342" y="295" width="136" height="20" rx="10" class="svg-pill green"/>
+              <text id="g-dec2-state" x="410" y="309" text-anchor="middle" class="svg-pill-text green">confirmed · CAS версий</text>
+              <text x="342" y="334" class="svg-title">decision: webhook-unique-v2</text>
+              <text x="342" y="352" class="svg-sub">PG UNIQUE(event_id) · 8 RU/EN вопросов</text>
+            </g>
+
+            <!-- NODE 5: SUPERSEDED DECISION V1 -->
+            <g class="svg-node" data-graph="decision_v1" tabindex="0" role="button" aria-pressed="false">
+              <rect x="86" y="294" width="200" height="66" rx="12" class="svg-node-bg purple-dashed"/>
+              <text x="100" y="317" class="svg-tag-purple">superseded · архив *_history</text>
+              <text x="100" y="338" class="svg-title">decision: redis-lock-v1</text>
+            </g>
+
+            <!-- NODE 6: CONFIRMED DEAD-END EXPERIMENT -->
+            <g class="svg-node" data-graph="exp_dead_end" tabindex="0" role="button" aria-pressed="false">
+              <rect x="24" y="400" width="222" height="74" rx="12" class="svg-node-bg green-stroke"/>
+              <text x="38" y="421" class="svg-tag-amber">confirmed · тупик доказан</text>
+              <text x="38" y="441" class="svg-title">experiment: redis-ttl-bench</text>
+              <text x="38" y="459" class="svg-sub">GC пауза &gt; TTL даёт 3.2% дублей</text>
+            </g>
+
+            <!-- NODE 7: HYPOTHESIS QUARANTINE -->
+            <g class="svg-node" data-graph="exp_hypothesis" tabindex="0" role="button" aria-pressed="false">
+              <rect x="260" y="404" width="192" height="70" rx="12" class="svg-node-bg amber-dashed"/>
+              <text x="274" y="425" class="svg-tag-amber">hypothesis · карантин</text>
+              <text x="274" y="444" class="svg-title">note: batch-ack-draft</text>
+              <text x="274" y="461" class="svg-sub">Скрыта из обычного recall</text>
+            </g>
+
+            <!-- NODE 8: ARTIFACT STORE ra:<16> -->
+            <g class="svg-node" data-graph="artifact" tabindex="0" role="button" aria-pressed="false">
+              <rect x="466" y="398" width="232" height="76" rx="12" class="svg-node-bg purple-stroke"/>
+              <polygon points="484,414 491,418 491,426 484,430 477,426 477,418" fill="var(--purple-soft)" stroke="var(--purple)" stroke-width="1.4"/>
+              <text x="498" y="426" class="svg-mono-title">ra:7c9e41b02f8a6d13</text>
+              <text x="480" y="446" class="svg-sub">k6_replays.json · bzip2-9 (−92.4%)</text>
+              <text x="480" y="463" class="svg-micro">role: produced · --uses webhook.py</text>
+            </g>
+
+            <!-- NODE 9: DRAWN DARK-CHROME GIT COMMIT & CODE DIFF CARD -->
+            <g class="svg-node" data-graph="git_source" tabindex="0" role="button" aria-pressed="false">
+              <rect x="748" y="48" width="366" height="222" rx="12" class="svg-code-card svg-node-bg"/>
+              <circle cx="764" cy="64" r="3.5" fill="#ef4444"/>
+              <circle cx="775" cy="64" r="3.5" fill="#f59e0b"/>
+              <circle cx="786" cy="64" r="3.5" fill="#10b981"/>
+              <text x="800" y="68" class="svg-code-head">git @ 8f3a1c2 · billing/webhook.py:42-68</text>
+              <rect x="1046" y="54" width="58" height="19" rx="6" fill="#1e293b"/>
+              <text x="1075" y="67" text-anchor="middle" class="svg-code-badge">0444 .blob</text>
+
+              <rect x="758" y="82" width="346" height="44" rx="6" fill="var(--diff-del-bg)"/>
+              <text x="766" y="100" class="svg-diff-del">- async with redis.lock(evt.id, ttl=5):</text>
+              <text x="766" y="117" class="svg-diff-del">-     await charge_customer(evt)</text>
+
+              <rect x="758" y="132" width="346" height="62" rx="6" fill="var(--diff-add-bg)"/>
+              <text x="766" y="150" class="svg-diff-add">+ INSERT INTO webhook_events (event_id)</text>
+              <text x="766" y="167" class="svg-diff-add">+ VALUES ($1) ON CONFLICT (event_id)</text>
+              <text x="766" y="184" class="svg-diff-add">+ DO NOTHING RETURNING event_id;</text>
+
+              <rect id="g-punisher-box" x="758" y="204" width="346" height="52" rx="8" fill="#112b23" stroke="#52e5a8"/>
+              <text id="g-punisher-line1" x="770" y="226" class="svg-code-ok">✓ Punisher · sources git-check: актуально</text>
+              <text id="g-punisher-line2" x="770" y="244" class="svg-code-sub">sha256 совпадает с HEAD · 0 строк дрейфа</text>
+            </g>
+
+            <!-- NODE 10: QUANTITATIVE MEASUREMENTS BAR CHART -->
+            <g class="svg-node" data-graph="measurements" tabindex="0" role="button" aria-pressed="false">
+              <rect x="748" y="286" width="366" height="188" rx="12" class="svg-node-bg green-stroke"/>
+              <text x="764" y="311" class="svg-title">Численные замеры (source.measurements)</text>
+              <text x="764" y="328" class="svg-sub">sample: 50k_k6_replays · PG16 local TX</text>
+
+              <text x="764" y="352" class="svg-micro-bold">duplicate_charge_rate (%)</text>
+              <rect x="764" y="359" width="190" height="16" rx="4" fill="var(--danger-soft)" stroke="var(--danger)"/>
+              <text x="962" y="371" class="svg-micro">Redis v1: 3.2%</text>
+              <rect x="764" y="379" width="18" height="16" rx="4" fill="var(--green)"/>
+              <text x="790" y="391" class="svg-micro-bold">PG UNIQUE v2: 0.0%</text>
+
+              <text x="764" y="416" class="svg-micro-bold">webhook_ack_p99 (ms)</text>
+              <rect x="764" y="423" width="224" height="16" rx="4" fill="var(--amber-soft)" stroke="var(--amber)"/>
+              <text x="996" y="435" class="svg-micro">140.0 ms</text>
+              <rect x="764" y="443" width="32" height="16" rx="4" fill="var(--green)"/>
+              <text x="804" y="455" class="svg-micro-bold">6.4 ms (−95.4%)</text>
+            </g>
           </svg>
         </div>
+        <p class="ob-mobile-hint">Нажмите на любую вершину графа или панель Git, чтобы посмотреть JSON-контракт ниже.</p>
+
+        <div id="graph-inspector" class="ob-split-inspector" aria-live="polite"></div>
       </div>
     </section>
 
-    <!-- 4. SIX CORE CONTOURS WITH REAL-WORLD EXAMPLES -->
-    <section id="contours" class="ob-section">
+    <!-- ACT 5: RECESSED MASTER-DETAIL PLAYBOOKS + BILINGUAL RECALL & RULES WORKBENCH -->
+    <section id="workflows" class="ob-section ob-band-well">
       <div class="ob-section-head">
-        <h2>Все 6 контуров Richi на живых инженерных примерах</h2>
-        <p>Каждый контур решает конкретную ежедневную боль при работе с ИИ-агентами — с точными командами CLI и прямым переходом в нужную вкладку.</p>
+        <span class="ob-sec-num">04 · ЕЖЕДНЕВНЫЙ ПРАКТИКУМ И ЖИВЫЕ ПРОВЕРКИ</span>
+        <h2>Шесть рабочих контуров инженера и интерактивная лаборатория поиска и правил</h2>
+        <p>
+          Выберите любой ежедневный сценарий слева или испытайте двуязычный поиск с компактным контекстом (<code>−94.6%</code> символов) и валидатор правил веток <code>#rules</code> без записи в вашу базу.
+        </p>
       </div>
-      <div id="contours-grid" class="ob-contours-grid"></div>
+
+      <div id="playbook-shell" class="ob-playbook-shell"></div>
+
+      <div id="workbench-shell" class="ob-workbench-shell"></div>
     </section>
 
-    <!-- 5. INTERACTIVE PLAYGROUNDS -->
-    <section id="playground" class="ob-section">
+    <!-- ACT 6: DRAWN SVG DIAGRAM 3 — INTERACTIVE VISUAL DAG SCENARIO EXPLORER (ALL 19 TEMPLATES) -->
+    <section id="scenarios-dag" class="ob-section">
       <div class="ob-section-head">
-        <h2>Интерактивные тренажёры — попробуйте прямо сейчас</h2>
-        <p>Ничего не записывает в вашу базу: пощёлкайте симулятор карточки, проверьте любое имя ветки правилом Richi и подберите сценарий под текущую задачу.</p>
+        <span class="ob-sec-num">05 · ВИЗУАЛЬНЫЙ КОНВЕЙЕР DAG · 17 СЦЕНАРИЕВ И 2 КУБИКА</span>
+        <h2>Как исполняются мультиагентные DAG-сценарии: роли, параллельные ветки, гейты и кубики</h2>
+        <p>
+          Выберите задачу или любую из 6 рубрик — Richi нарисует реальный граф исполнения сценария. Нажмите на любой шаг DAG, чтобы увидеть его исполнителя, условие <code>if</code>, детерминированные проверки <code>findings_grounded</code> / <code>no_dirty_git</code> и команду запуска.
+        </p>
       </div>
-      <div class="ob-labs-grid">
-        <div id="lab-lifecycle" class="ob-lab-card"></div>
-        <div id="lab-branch" class="ob-lab-card"></div>
-        <div id="lab-picker" class="ob-lab-card"></div>
-      </div>
-    </section>
 
-    <!-- 6. COMPLETE BUILT-IN SCENARIO SHELVES MAP -->
-    <section id="library" class="ob-section">
-      <div class="ob-section-head">
-        <h2>Что идёт из коробки: 17 сценариев и 2 кубика по полочкам</h2>
-        <p>Все встроенные шаблоны разложены по 5 смысловым рубрикам (плюс вы можете создавать свои категории для команды без изменения SHA-256 сценариев).</p>
+      <div class="ob-diagram-stage">
+        <div id="dag-goal-picks" class="ob-goal-picks"></div>
+        <div id="dag-shelves" class="ob-shelf-tabs" role="tablist" aria-label="Рубрики сценариев"></div>
+        <div id="dag-scenarios" class="ob-pill-tabs" role="tablist" aria-label="Шаблоны выбранной рубрики"></div>
+        <div id="dag-header-bar" class="ob-dag-header"></div>
+
+        <div class="ob-dag-legend-bar">
+          <div class="ob-dag-legend" aria-label="Роли шагов в DAG">
+            <span class="ob-leg-item"><i class="ob-dot purple"></i><strong>Richi</strong> (память и запись)</span>
+            <span class="ob-leg-item"><i class="ob-dot accent"></i><strong>Агент</strong> (анализ и код)</span>
+            <span class="ob-leg-item"><i class="ob-dot cyan"></i><strong>Субагент</strong> (чистый контекст)</span>
+            <span class="ob-leg-item"><i class="ob-dot amber"></i><strong>Человек · gate</strong> (решение)</span>
+            <span class="ob-leg-item"><i class="ob-dot green"></i><strong>Кубик</strong> (готовый блок)</span>
+          </div>
+          <button id="dag-reset-focus" type="button" class="ob-btn small" hidden>Показать весь граф</button>
+        </div>
+
+        <div class="ob-svg-wrap">
+          <svg id="dag-svg" class="ob-svg-canvas" viewBox="0 0 1140 340" role="img" aria-label="Интерактивный граф шагов выбранного DAG-сценария Richi"></svg>
+        </div>
+        <p class="ob-mobile-hint">Нажмите на любой узел DAG, чтобы подсветить цепочку зависимостей и открыть паспорт шага.</p>
+
+        <div id="dag-step-detail" class="ob-inspector" aria-live="polite"></div>
+
+        <details id="all-shelves-drawer" class="ob-catalog-drawer">
+          <summary>Сводная карта всех 17 встроенных сценариев и 2 кубиков по 6 рубрикам + командный обмен SHA-256 ▾</summary>
+          <div id="catalog-matrix" class="ob-catalog-matrix"></div>
+          <div class="ob-sharing-callout">
+            <div>
+              <strong>Командный обмен сценариями без облака (<code>.richi/scenarios/*.json</code>)</strong>
+              <p>Экспортируйте проверенные конвейеры в репозиторий и подключайте их в два шага с криптографической сверкой хэша — защита от подмены инструкций в чужих PR.</p>
+            </div>
+            <div class="ob-sharing-cmds">
+              <button type="button" class="ob-cmd-chip" data-copy="richi scenario export feature-development" data-label="richi scenario export feature-development">richi scenario export feature-development</button>
+              <button type="button" class="ob-cmd-chip" data-copy="richi scenario import .richi/scenarios/feature-development.json --inspect" data-label="richi scenario import … --inspect">richi scenario import … --inspect</button>
+            </div>
+          </div>
+        </details>
       </div>
-      <div id="shelves-grid" class="ob-shelves-grid"></div>
     </section>
   </main>
+
+  <footer class="ob-footer">
+    <div class="ob-footer-inner">
+      <div class="ob-footer-grid">
+        <div>
+          <h4>Контур знаний и поиска</h4>
+          <a href="/#map">Граф знаний и решений (/#map) ↗</a>
+          <a href="/#encyclopedia">Энциклопедия концептов (/#encyclopedia) ↗</a>
+          <a href="/#tools">Справочник инструментов и CLI (/#tools) ↗</a>
+        </div>
+        <div>
+          <h4>Контур задач и оркестрации</h4>
+          <a href="/tracker">Трекер активных сессий (/tracker) ↗</a>
+          <a href="/board">Доска задач и эпиков (/board) ↗</a>
+          <a href="/#scenarios">Центр DAG-сценариев и ревью (/#scenarios) ↗</a>
+        </div>
+        <div>
+          <h4>Управление, агенты и гигиена</h4>
+          <a href="/#rules">Постоянные правила и скиллы (/#rules) ↗</a>
+          <a href="/#agents">Подключённые ИИ-агенты (/#agents) ↗</a>
+          <a href="/#settings">Настройки, Punisher и Санитайзер (/#settings) ↗</a>
+        </div>
+      </div>
+      <div class="ob-footer-colophon">
+        <span><strong>Richi · Onboarding</strong> — Engineering Decision Operating System for AI Agents</span>
+        <span>127.0.0.1 · SQLite WAL · Artifact Store <code>ra:&lt;16&gt;</code> · Python 3.9+ stdlib · 0% cloud</span>
+      </div>
+    </div>
+  </footer>
 </body>
 </html>
