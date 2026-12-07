@@ -35,6 +35,7 @@ POLICY_PROJECT_PREFIX = "freshness:policy:project:"
 RULE_PREFIX = "freshness:rule:"
 OVERRIDE_PREFIX = "freshness:override:"
 LOG_PREFIX = "freshness-log:"
+ACTION_LOG_PREFIX = "freshness-act:"
 CLOCK_KEY = "freshness_clock"
 
 MAX_STORED = 16000
@@ -70,6 +71,7 @@ HISTORICAL_WORK_STATES = frozenset({"done", "merged", "released"})
 ENTRY_KINDS = frozenset({"task", "decision", "fact", "note", "investigation", "experiment", "procedure"})
 ENTITY_KINDS = frozenset({"pull_request", "metric", "component", "concept", "document", "jira", "tool", "artifact"})
 ALL_KINDS = ENTRY_KINDS | ENTITY_KINDS
+RULE_KINDS = ENTRY_KINDS | (ENTITY_KINDS - {"artifact"})
 ACTIONABLE_STATUSES = frozenset({
     "git_drift", "git_unverified", "stale", "quarantine_expired",
     "unverified", "future_date", "invalid_date",
@@ -765,6 +767,8 @@ def effective_workspace_settings(store, project_id=None):
             for key in ("mode", "ttl_days", "git_trigger"):
                 if key in cfg:
                     defaults[cls][key] = cfg[key]
+            if defaults[cls].get("mode") in ("git_only", "pinned"):
+                defaults[cls]["ttl_days"] = None
             sources[cls] = label
         if policy.get("mixed_git_and_external") is not None:
             mixed = policy["mixed_git_and_external"]
@@ -1413,7 +1417,9 @@ def _next_freshness_time(conn, previous=None):
     clock = row[0] if row and isinstance(row[0], str) else None
     log_stamps = [
         r[0] for r in conn.execute(
-            "SELECT substr(key, 15, 27) FROM metadata WHERE key >= 'freshness-log:' AND key < 'freshness-log;'"
+            "SELECT substr(key, 15, 27) FROM metadata "
+            "WHERE (key >= 'freshness-log:' AND key < 'freshness-log;') "
+            "OR (key >= 'freshness-act:' AND key < 'freshness-act;')"
         )
         if isinstance(r[0], str) and r[0]
     ]
@@ -1426,20 +1432,23 @@ def _next_freshness_time(conn, previous=None):
     return stamp
 
 
-def _append_log(conn, entry, *, stamp=None):
+def _append_log(conn, entry, *, stamp=None, prefix=LOG_PREFIX):
+    if prefix not in (LOG_PREFIX, ACTION_LOG_PREFIX):
+        raise ValueError("Unsupported freshness log prefix: " + str(prefix))
+    upper = prefix[:-1] + ";"
     at = stamp or _next_freshness_time(conn)
     seq = hashlib.sha256((at + json.dumps(entry, ensure_ascii=False, sort_keys=True)).encode("utf-8")).hexdigest()[:8]
-    key = LOG_PREFIX + at + ":" + seq
+    key = prefix + at + ":" + seq
     record = dict(entry, recorded_at=at)
     conn.execute(
         "INSERT INTO metadata(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
         (key, _dumps(record, limit=MAX_LOG_STORED)),
     )
     conn.execute(
-        "DELETE FROM metadata WHERE key >= 'freshness-log:' AND key < 'freshness-log;' AND key NOT IN ("
-        "SELECT key FROM metadata WHERE key >= 'freshness-log:' AND key < 'freshness-log;' ORDER BY key DESC LIMIT ?"
+        "DELETE FROM metadata WHERE key >= ? AND key < ? AND key NOT IN ("
+        "SELECT key FROM metadata WHERE key >= ? AND key < ? ORDER BY key DESC LIMIT ?"
         ")",
-        (MAX_LOG,),
+        (prefix, upper, prefix, upper, MAX_LOG),
     )
 
 
@@ -1584,13 +1593,11 @@ def policy_set(conn, api, *, scope="workspace", project=None, code_git_mode=None
             if cur.get("mode") in (None, "git_only", "pinned"):
                 cur["mode"] = "git_and_calendar"
             cur["ttl_days"] = code_git_days
-        elif clear_code_git_days:
+        elif clear_code_git_days or cur.get("mode") in ("git_only", "pinned"):
             if scope == "project":
                 cur.pop("ttl_days", None)
             else:
                 cur["ttl_days"] = None
-        elif cur.get("mode") in ("git_only", "pinned"):
-            cur["ttl_days"] = None
         defaults["code_git"] = cur
     if external_days is not None:
         _validate_ttl(external_days, allow_none=False)
@@ -1673,7 +1680,7 @@ def rule_add(conn, api, rule_id, *, scope="workspace", project=None, mode=None, 
 
     match = {
         "path_globs": _validate_globs(path_globs),
-        "kinds": _validate_str_list(kinds, "kinds", allowed=ALL_KINDS),
+        "kinds": _validate_str_list(kinds, "kinds", allowed=RULE_KINDS),
         "source_types": _validate_str_list(source_types, "source_types"),
         "arch_node_ids": _validate_str_list(arch_node_ids, "arch_node_ids"),
         "arch_zones": _validate_str_list(arch_zones, "arch_zones"),
@@ -1795,3 +1802,157 @@ def _fit_status(response, total_matching, offset, max_chars):
         return response
     measure()
     return response
+
+
+def _collect_scoped_records(conn, api, project=None, *, include_edges=True):
+    """Load bounded entries, entities and graph_edges with canonical freshness project_ids."""
+    version = conn.execute("PRAGMA user_version").fetchone()[0]
+    if version not in api.SUPPORTED_VERSIONS:
+        raise _error("Unsupported database schema version; no migration was attempted")
+
+    def rows(sql, params=()):
+        cur = conn.execute(sql, params)
+        cols = [c[0] for c in cur.description]
+        return [dict(zip(cols, r)) for r in cur.fetchall()]
+
+    entries_sql = "SELECT * FROM entries e WHERE 1=1"
+    params = []
+    if project is not None:
+        api.require_project(conn, project)
+        entries_sql += " AND EXISTS (SELECT 1 FROM entry_projects ep WHERE ep.entry_id = e.id AND ep.project_id = ?)"
+        params.append(project)
+    entries_sql += " ORDER BY e.id LIMIT ?"
+    entries = rows(entries_sql, (*params, RECORD_SCAN_LIMIT))
+
+    entry_pids_map = {}
+    if _table_exists(conn, "entry_projects"):
+        for eid, pid in conn.execute("SELECT entry_id, project_id FROM entry_projects ORDER BY entry_id, project_id"):
+            entry_pids_map.setdefault(eid, []).append(pid)
+
+    records = []
+    for entry in entries:
+        entry["ref"] = "entry:" + entry["id"]
+        entry["family"] = "entry"
+        entry["project_ids"] = list(entry_pids_map.get(entry["id"], ()))
+        records.append(entry)
+
+    if version >= 2:
+        raw_edges = rows("SELECT * FROM graph_edges ORDER BY id LIMIT ?", (EDGE_SCAN_LIMIT,))
+        used_in_scopes = {}
+        tool_usage_scopes = {}
+        for edge in raw_edges:
+            if edge["knowledge_state"] != "confirmed":
+                continue
+            srcs = _decode_sources(edge, "edge")
+            if not srcs:
+                continue
+            if edge["kind"] == "used_in" and edge["from_ref"].startswith("entity:") and edge["to_ref"].startswith("project:"):
+                used_in_scopes.setdefault(edge["from_ref"], set()).add(edge["to_ref"][8:])
+            elif edge["kind"] == "uses_tool" and edge["from_ref"].startswith("entry:") and edge["to_ref"].startswith("entity:"):
+                from_eid = edge["from_ref"][6:]
+                st_row = conn.execute("SELECT knowledge_state FROM entries WHERE id = ?", (from_eid,)).fetchone()
+                if st_row and st_row[0] == "confirmed":
+                    for pid in entry_pids_map.get(from_eid, ()):
+                        tool_usage_scopes.setdefault(edge["to_ref"], set()).add(pid)
+
+        artifact_scopes = {}
+        if _table_exists(conn, "artifact_projects"):
+            for ent_id, pid in conn.execute("SELECT entity_id, project_id FROM artifact_projects ORDER BY entity_id, project_id"):
+                artifact_scopes.setdefault("entity:" + ent_id, []).append(pid)
+
+        entity_pids_map = {}
+        raw_entities = rows("SELECT * FROM entities ORDER BY id LIMIT ?", (RECORD_SCAN_LIMIT,))
+        for ent in raw_entities:
+            ent_ref = "entity:" + ent["id"]
+            kind = ent.get("kind")
+            if kind == "artifact":
+                pids = sorted(set(artifact_scopes.get(ent_ref, ())))
+            elif kind == "tool":
+                pids = sorted(used_in_scopes.get(ent_ref, set()) | tool_usage_scopes.get(ent_ref, set()))
+            else:
+                pids = sorted(used_in_scopes.get(ent_ref, ()))
+            entity_pids_map[ent_ref] = pids
+            if project is None or project in pids:
+                ent["project_ids"] = pids
+                ent["ref"] = ent_ref
+                ent["family"] = "entity"
+                records.append(ent)
+
+        if include_edges:
+            def endpoint_pids(ep_ref):
+                if not isinstance(ep_ref, str):
+                    return ()
+                if ep_ref.startswith("project:"):
+                    return (ep_ref[8:],)
+                if ep_ref.startswith("entry:"):
+                    return entry_pids_map.get(ep_ref[6:], ())
+                if ep_ref.startswith("entity:"):
+                    if ep_ref in entity_pids_map:
+                        return entity_pids_map[ep_ref]
+                    return freshness_project_ids(conn, ep_ref)
+                return ()
+
+            for edge in raw_edges:
+                edge_ref = "edge:" + edge["id"]
+                pids = sorted(set(endpoint_pids(edge["from_ref"])) | set(endpoint_pids(edge["to_ref"])))
+                if project is None or project in pids:
+                    edge["project_ids"] = pids
+                    edge["ref"] = edge_ref
+                    edge["family"] = "edge"
+                    edge["title"] = "%s -[%s]-> %s" % (edge["from_ref"], edge["kind"], edge["to_ref"])
+                    records.append(edge)
+
+    return records
+
+
+def _allowed_actions(record, evaluation, family, git_results=None, *, is_tracker_item=False, override=None):
+    has_snooze = bool(override and override.get("snooze_until"))
+    if family == "entity" and record.get("kind") == "artifact":
+        if evaluation["status"] == "exempt":
+            return ["pin", "handoff"]
+        acts = ["unpin" if evaluation["pinned"] else "pin"]
+        if evaluation["status"] in ("stale",):
+            acts.append("snooze")
+        if evaluation["status"] == "snoozed" or has_snooze:
+            acts.append("clear_snooze")
+        acts.append("handoff")
+        return acts
+
+    status = evaluation["status"]
+    if status == "git_drift":
+        deleted = (evaluation.get("git_summary") or {}).get("deleted", 0)
+        has_legacy_drift = any(
+            r.get("source_kind") == "legacy_file" and r.get("status") in ("changed", "deleted")
+            for r in (git_results or ())
+        )
+        actions = ["show_diff"]
+        if not deleted and not has_legacy_drift and record.get("sources"):
+            if any(isinstance(s, dict) and "git" in s for s in _decode_sources(record, family)):
+                actions.append("confirm_reanchor")
+        actions.append("handoff")
+        return actions
+    if status == "git_unverified":
+        return ["handoff"]
+    if status in ("invalid_date", "future_date"):
+        return ["confirm", "handoff"]
+    if status == "unverified":
+        actions = ["confirm"]
+        if evaluation["pinned"]:
+            actions.append("unpin")
+        elif family in ("entry", "entity"):
+            actions.append("pin")
+        if has_snooze:
+            actions.append("clear_snooze")
+        actions.append("handoff")
+        return actions
+    if status == "stale":
+        return ["confirm", "unpin" if evaluation["pinned"] else "pin", "snooze", "handoff"]
+    if status == "quarantine_expired":
+        actions = ["snooze"]
+        if family in ("entry", "entity") and not is_tracker_item:
+            actions.append("archive_hypothesis")
+        actions.append("handoff")
+        return actions
+    if status == "snoozed":
+        return ["unpin" if evaluation["pinned"] else "pin", "clear_snooze"]
+    return ["unpin" if evaluation["pinned"] else "pin"]

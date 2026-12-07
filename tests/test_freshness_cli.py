@@ -7,7 +7,10 @@ import sys
 import tempfile
 import unittest
 
-from cli_environment import cli_environment
+try:
+    from cli_environment import cli_environment
+except ModuleNotFoundError:
+    from tests.cli_environment import cli_environment
 from richi import git_evidence, memory
 
 

@@ -12,8 +12,11 @@ import tempfile
 import unittest
 from types import SimpleNamespace
 
-from cli_environment import isolate_cli
-from richi import freshness, freshness_ops, graph, map_access, memory, notifications, punisher, serve, tracker
+try:
+    from cli_environment import isolate_cli
+except ModuleNotFoundError:
+    from tests.cli_environment import isolate_cli
+from richi import freshness, freshness_ops, git_evidence, graph, map_access, memory, notifications, punisher, serve, tracker
 from richi_launcher.config import resolve_settings
 
 
@@ -452,7 +455,15 @@ const inPunisher = () => location.hash === '#settings/punisher';
 const setMode = () => {}, focusNode = () => {}, selectNode = () => {}, selectEdge = () => {}, openGit = () => {};
 const reconnectPunisher = () => {}, editKeyProblem = () => '';
 const sent = [];
-const readMapData = async () => ({ state: 'idle' });
+const readMapData = async url => {
+  if (typeof url === 'string' && url.includes('project=deleted-proj')) {
+    const err = new Error('Unknown project: deleted-proj');
+    err.status = 400;
+    err.code = 'invalid_request';
+    throw err;
+  }
+  return { ...REAL_STATUS, editing: true, page: 1 };
+};
 const sendMapChange = async (url, body) => {
   sent.push([url, body]);
   if (failNextChange) {
@@ -541,6 +552,47 @@ const findButtons = node => findNodes(node, n => n.tagName === 'BUTTON');
   assert.equal(sent[sent.length - 1][0], '/api/freshness/action');
   assert.equal(sent[sent.length - 1][1].action, 'confirm_reanchor');
   assert.equal(sent[sent.length - 1][1].reason, 'Verified comment change');
+
+  // 5. syncCodeDaysInputState preserves empty code_git.ttl_days (placeholder=120, clear_code_git_days=true, never 180)
+  const inheritedSample = {
+    ...REAL_STATUS,
+    editing: true,
+    policy: {
+      ...REAL_STATUS.policy,
+      workspace_policy: {
+        scope: 'workspace',
+        defaults: {
+          code_git: { mode: 'git_and_calendar', ttl_days: null },
+          external: { mode: 'calendar', ttl_days: 90 },
+          hypothesis_quarantine: { mode: 'calendar', ttl_days: 14 },
+          living_confirmed: { mode: 'calendar', ttl_days: 120 },
+        },
+        mixed_git_and_external: 'git_and_calendar',
+        notify_threshold: 5,
+        notify_on_decision_git_drift: true,
+      },
+    },
+  };
+  freshPolicyScope = '';
+  renderFreshness(inheritedSample);
+  assert.equal($('fresh-pol-code-days').value, '');
+  assert.equal($('fresh-pol-code-days').placeholder, '120');
+  $('fresh-policy-form').trigger('submit');
+  await new Promise(r => setTimeout(r, 10));
+  const lastPol = sent[sent.length - 1][1];
+  assert.equal(lastPol.code_git_days, null);
+  assert.equal(lastPol.clear_code_git_days, true);
+
+  // 6. syncFreshUrl omits non-ASCII k_project from URL query; loadFreshness recovers from deleted k_project=deleted-proj
+  freshProject = 'проект-кириллица';
+  syncFreshUrl();
+  assert.ok(!location.search.includes('k_project'), location.search);
+  freshProject = 'deleted-proj';
+  syncFreshUrl();
+  assert.ok(location.search.includes('k_project=deleted-proj'), location.search);
+  await loadFreshness(true);
+  assert.equal(freshProject, '');
+  assert.ok(!location.search.includes('k_project'), location.search);
 })().catch(err => { console.error(err); process.exit(1); });
 """
             )
@@ -683,6 +735,53 @@ const findButtons = node => findNodes(node, n => n.tagName === 'BUTTON');
         st_filtered, view_filtered = self.request("GET", "/api/freshness/status?project=demo", key=self.secret, store=self.store)
         self.assertEqual(st_filtered, 200)
         self.assertIn("other-rule", [r["id"] for r in view_filtered["policy"]["rules"]])
+
+        # 7. Unverified card that also gets git_drift preserves structural_actionable when should_notify=False,
+        #    and deduplicates overlap to actionable_count == 1 when should_notify=True
+        unv_db = self.root / "unv_overlap.sqlite3"
+        unv_repo = self.root / "unv_repo"
+        unv_repo.mkdir()
+        _git(unv_repo, "init", "-b", "main")
+        (unv_repo / "service.py").write_text("VALUE = 1\n", encoding="utf-8")
+        _git(unv_repo, "add", "service.py")
+        _git(unv_repo, "commit", "-m", "init unv")
+        memory.run(parser.parse_args(["--db", str(unv_db), "init"]), parser)
+        with closing(memory.connect(unv_db)) as uconn:
+            with memory.transaction(uconn, write=True):
+                memory.project_put(uconn, {"id": "up", "name": "UP", "repo_path": str(unv_repo), "description": "UP"})
+                freshness_ops.policy_set(uconn, memory, scope="workspace", notify_threshold=5, notify_on_decision_git_drift=True)
+            s_unv = git_evidence.capture(unv_repo, "up", "service.py", revision="HEAD", worktree=False)
+            with memory.transaction(uconn, write=True):
+                uconn.execute(
+                    "INSERT INTO entries(id, kind, title, summary, knowledge_state, sources, tags, aliases, created_at, updated_at, verified_at) "
+                    "VALUES ('unv-fact', 'fact', 'Unv Fact', 'Unv body', 'confirmed', ?, '[]', '[]', '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z', NULL)",
+                    (json.dumps([s_unv]),),
+                )
+                uconn.execute("INSERT INTO entry_projects(entry_id, project_id) VALUES ('unv-fact', 'up')")
+            (unv_repo / "service.py").write_text("VALUE = 42\n", encoding="utf-8")
+            _git(unv_repo, "add", "service.py")
+            _git(unv_repo, "commit", "-q", "-m", "drift unv")
+            freshness_ops.scan_git_drift(uconn, memory, unv_db, save=True)
+            rep_unv_fact = punisher.map_report(uconn, memory, database=unv_db, as_of="2026-12-05")
+            self.assertFalse(rep_unv_fact["freshness_summary"]["should_notify"])
+            self.assertEqual(rep_unv_fact["freshness_summary"]["structural_actionable"], 1)
+            self.assertEqual(rep_unv_fact["freshness_summary"]["unverified_git_drift_overlap"], 1)
+
+            unv_settings = resolve_settings(db=unv_db)
+            snap_fact = notifications.record_punisher(unv_settings, rep_unv_fact, api=memory)
+            active_fact = [n for n in snap_fact["active"] if n["source"] == "punisher"]
+            self.assertEqual(len(active_fact), 1)
+            self.assertEqual(active_fact[0]["details"]["actionable_count"], 1)
+
+            # Promote kind to 'decision' so should_notify=True: still 1 unique card, never double-counted as 2!
+            with memory.transaction(uconn, write=True):
+                uconn.execute("UPDATE entries SET kind = 'decision' WHERE id = 'unv-fact'")
+            rep_unv_dec = punisher.map_report(uconn, memory, database=unv_db, as_of="2026-12-05")
+            self.assertTrue(rep_unv_dec["freshness_summary"]["should_notify"])
+            snap_dec = notifications.record_punisher(unv_settings, rep_unv_dec, api=memory)
+            active_dec = [n for n in snap_dec["active"] if n["source"] == "punisher"]
+            self.assertEqual(active_dec[0]["details"]["actionable_count"], 1)
+            self.assertNotIn("структура:", active_dec[0]["message"])
 
 
 if __name__ == "__main__":

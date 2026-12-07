@@ -549,6 +549,7 @@ def map_report(conn, api, *, database=None, as_of=None):
     stale_refs = set()
     quarantine_refs = set()
     unverified_refs = set()
+    unverified_drift_refs = set()
     structural_signature = hashlib.sha256()
     full_signature = hashlib.sha256()
     for finding in report["findings"]:
@@ -604,8 +605,7 @@ def map_report(conn, api, *, database=None, as_of=None):
                 stale_refs.discard(ref)
                 quarantine_refs.discard(ref)
                 if ref in unverified_refs:
-                    unverified_refs.discard(ref)
-                    structural_actionable = max(0, structural_actionable - 1)
+                    unverified_drift_refs.add(ref)
                 git_drift += 1
                 if family == "entry" and rec.get("kind") in ("decision", "procedure"):
                     decision_git_drift += 1
@@ -630,6 +630,7 @@ def map_report(conn, api, *, database=None, as_of=None):
         "decision_git_drift": decision_git_drift,
         "total": total_freshness,
         "structural_actionable": structural_actionable,
+        "unverified_git_drift_overlap": len(unverified_drift_refs),
         "notify_threshold": threshold,
         "notify_on_decision_git_drift": notify_drift,
         "should_notify": freshness_should_notify,

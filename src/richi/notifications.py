@@ -178,6 +178,7 @@ def _punisher(state, report):
         structural = fs.get("structural_actionable", 0)
         fresh_total = fs.get("total", 0)
         fresh_notify = bool(fs.get("should_notify"))
+        overlap = int(fs.get("unverified_git_drift_overlap", 0))
         should_alert = structural > 0 or fresh_notify
         notif_sig = report.get("notification_signature") or signature
         if not isinstance(notif_sig, str) or not notif_sig:
@@ -190,9 +191,10 @@ def _punisher(state, report):
                 aging = fs.get("stale", 0) + fs.get("quarantine_expired", 0)
                 if aging:
                     parts.append("истёк TTL / карантин: {}".format(aging))
-            if structural:
-                parts.append("структура: {}".format(structural))
-            shown_count = structural + (fresh_total if fresh_notify else 0)
+            eff_structural = max(0, structural - overlap) if fresh_notify else structural
+            if eff_structural:
+                parts.append("структура: {}".format(eff_structural))
+            shown_count = structural + (max(0, fresh_total - overlap) if fresh_notify else 0)
             summary_text = " · ".join(parts) + "." if parts else "Требуют проверки: {}.".format(shown_count)
             details = dict(signature=notif_sig, actionable_count=shown_count,
                            checked_at=stamp, coverage={"complete": complete}, freshness_summary=fs)

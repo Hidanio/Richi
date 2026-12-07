@@ -791,12 +791,17 @@
       if(audit.error)audit.errorSeen=true;
     }
   }
+  function effectivePunisherCount(report){
+    const fs=report?.freshness_summary;
+    if(!fs)return report?.actionable||0;
+    const fresh=fs.should_notify?Math.max(0,(fs.total||0)-(fs.unverified_git_drift_overlap||0)):0;
+    return (fs.structural_actionable||0)+fresh;
+  }
   function updatePunisherNotice(){
     const report=audit?.report;
     const seen=audit?.seen;
     const sig=report?.notification_signature||report?.signature;
-    const fs=report?.freshness_summary;
-    const count=fs?(fs.structural_actionable+(fs.should_notify?fs.total:0)):(report?.actionable||0);
+    const count=effectivePunisherCount(report);
     const unread=count>0&&sig!==seen?.signature&&!(seen?.at>report.checked_at);
     const covered=sig&&document.documentElement?.getAttribute('data-notification-punisher')===sig&&report.coverage?.complete!==false;
     const show=audit?.enabled&&!inPunisher()&&((unread&&!covered)||(audit.error&&!audit.errorSeen));
@@ -879,8 +884,7 @@
         current.checked=checked;
         if(!(Number(storePreference('checked'))>=checked))saveStorePreference('checked',String(checked));
       }
-      const fs=data.report?.freshness_summary;
-      const effActionable=fs?(fs.structural_actionable+(fs.should_notify?fs.total:0)):(data.report?.actionable||0);
+      const effActionable=effectivePunisherCount(data.report);
       if(data.report&&!effActionable)rememberPunisher();
     }catch(error){
       if(current!==audit)return;

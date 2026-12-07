@@ -30,13 +30,15 @@ const freshGitStatusLabels = {
   unchanged: 'совпадает',
 };
 
+const SAFE_URL_PROJECT = /^[A-Za-z0-9._:-]{1,100}$/;
+
 function readFreshUrlState() {
   const q = new URLSearchParams(location.search);
   const t = q.get('k_tab'), g = q.get('k_group'), p = Number(q.get('k_page')), pr = q.get('k_project');
   if (['queue', 'policies', 'structure'].includes(t)) freshTab = t;
   if (['all', 'git_drift', 'ttl_expired', 'hypothesis_quarantine', 'unverified'].includes(g)) freshGroup = g;
   if (Number.isInteger(p) && p >= 1 && p <= 10000) freshPage = p;
-  if (pr && /^[A-Za-z0-9._:-]{1,100}$/.test(pr)) {
+  if (pr && SAFE_URL_PROJECT.test(pr)) {
     freshProject = pr;
     if (!freshPolicyScope) freshPolicyScope = pr;
   }
@@ -50,7 +52,7 @@ function syncFreshUrl() {
   else url.searchParams.delete('k_group');
   if (freshPage > 1) url.searchParams.set('k_page', String(freshPage));
   else url.searchParams.delete('k_page');
-  if (freshProject) url.searchParams.set('k_project', freshProject);
+  if (freshProject && SAFE_URL_PROJECT.test(freshProject)) url.searchParams.set('k_project', freshProject);
   else url.searchParams.delete('k_project');
   history.replaceState(history.state, '', url);
 }
@@ -206,6 +208,7 @@ function computeScopeEffective(pol, scopeProject) {
       if (d[cls] && typeof d[cls] === 'object') {
         if (d[cls].mode != null) base[cls].mode = d[cls].mode;
         if ('ttl_days' in d[cls]) base[cls].ttl_days = d[cls].ttl_days;
+        if (base[cls].mode === 'git_only' || base[cls].mode === 'pinned') base[cls].ttl_days = null;
       }
     }
     if (layer.mixed_git_and_external != null) base.mixed_git_and_external = layer.mixed_git_and_external;
@@ -238,7 +241,6 @@ function syncCodeDaysInputState() {
   const usesCalendar = mode === 'calendar' || mode === 'git_and_calendar';
   daysInput.disabled = !usesCalendar;
   if (!usesCalendar) daysInput.value = '';
-  else if (!daysInput.value) daysInput.value = '180';
 }
 
 function renderFreshQueue(data) {
@@ -492,7 +494,10 @@ function renderFreshPolicies(data) {
     const codeDays = eff.code_git && eff.code_git.ttl_days;
     $('fresh-pol-code-days').value = (codeMode === 'calendar' || codeMode === 'git_and_calendar') && codeDays != null
       ? String(codeDays) : '';
-    $('fresh-pol-code-days').placeholder = String((eff.living_confirmed && eff.living_confirmed.ttl_days) || 180);
+    const inheritedCodeDays = freshPolicyScope && wsEff.code_git && wsEff.code_git.ttl_days != null
+      ? wsEff.code_git.ttl_days
+      : (eff.living_confirmed && eff.living_confirmed.ttl_days);
+    $('fresh-pol-code-days').placeholder = String(inheritedCodeDays || 180);
     syncCodeDaysInputState();
   }
   $('fresh-pol-external').value = String((eff.external && eff.external.ttl_days) || 90);
@@ -648,6 +653,15 @@ async function loadFreshness(force = false) {
     }
   } catch (error) {
     if (error.code === 'store_changed') return reconnectPunisher();
+    if (reqProject && freshProject === reqProject
+        && (error.status === 400 || error.status === 404 || error.code === 'invalid_request' || error.code === 'not_found')) {
+      freshProject = '';
+      if (freshPolicyScope === reqProject) freshPolicyScope = '';
+      freshPage = 1;
+      syncFreshUrl();
+      freshPendingReload = true;
+      return;
+    }
     $('fresh-load-error').hidden = false;
     $('fresh-load-error').textContent = 'Не удалось загрузить состояние свежести: ' + error.message;
   } finally {
@@ -717,14 +731,17 @@ async function runFreshCheck() {
 async function runFreshAction(payload, okMessage) {
   if (!freshEditing() || !freshStore || freshBusy) return false;
   freshBusy = true;
+  const reqProject = freshProject, reqGroup = freshGroup, reqPage = freshPage;
+  let needReload = false;
   $('fresh-feedback').textContent = 'Сохраняем…';
   if (freshData) renderFreshPolicies(freshData);
   try {
-    const body = { ...payload, view_project: freshProject || null, view_group: freshGroup === 'all' ? null : freshGroup, view_page: freshPage, view_limit: 5 };
+    const body = { ...payload, view_project: reqProject || null, view_group: reqGroup === 'all' ? null : reqGroup, view_page: reqPage, view_limit: 5 };
     const data = await sendMapChange('/api/freshness/action', body, { 'X-Richi-Freshness-Store': freshStore }, 30000);
     if (mapStoreChanged) return false;
     freshSelected.delete(payload.ref);
-    renderFreshness(data);
+    if (freshProject === reqProject && freshGroup === reqGroup && freshPage === reqPage) renderFreshness(data);
+    else needReload = true;
     $('fresh-feedback').textContent = okMessage + (data.action_result?.git_unverified ? ' (Git-репозиторий локально недоступен).' : '.');
     syncCachedPunisherReport();
     return true;
@@ -738,20 +755,24 @@ async function runFreshAction(payload, okMessage) {
     return false;
   } finally {
     freshBusy = false;
-    if (freshData) renderFreshness(freshData);
+    if (needReload && !mapStoreChanged) loadFreshness(true);
+    else if (freshData) renderFreshness(freshData);
   }
 }
 
 async function runFreshPolicy(payload, okMessage) {
   if (!freshEditing() || !freshStore || freshBusy) return false;
   freshBusy = true;
+  const reqProject = freshProject, reqGroup = freshGroup, reqPage = freshPage;
+  let needReload = false;
   $('fresh-feedback').textContent = 'Сохраняем политику…';
   if (freshData) renderFreshPolicies(freshData);
   try {
-    const body = { ...payload, view_project: freshProject || null, view_group: freshGroup === 'all' ? null : freshGroup, view_page: freshPage, view_limit: 5 };
+    const body = { ...payload, view_project: reqProject || null, view_group: reqGroup === 'all' ? null : reqGroup, view_page: reqPage, view_limit: 5 };
     const data = await sendMapChange('/api/freshness/policy', body, { 'X-Richi-Freshness-Store': freshStore }, 25000);
     if (mapStoreChanged) return false;
-    renderFreshness(data);
+    if (freshProject === reqProject && freshGroup === reqGroup && freshPage === reqPage) renderFreshness(data);
+    else needReload = true;
     $('fresh-feedback').textContent = okMessage + '.';
     syncCachedPunisherReport();
     return true;
@@ -764,7 +785,8 @@ async function runFreshPolicy(payload, okMessage) {
     return false;
   } finally {
     freshBusy = false;
-    if (freshData) renderFreshness(freshData);
+    if (needReload && !mapStoreChanged) loadFreshness(true);
+    else if (freshData) renderFreshness(freshData);
   }
 }
 

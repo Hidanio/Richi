@@ -6,32 +6,21 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import shlex
 import sqlite3
 import time
 
 from . import errors as _errors
 from . import freshness as _f
 from . import private_files
-from .errors import MemoryError
+from .errors import ArtifactError, MemoryError
 from .freshness import (
-    ALL_KINDS,
-    BUILT_IN_DEFAULTS,
-    CLOCK_KEY,
-    EDGE_SCAN_LIMIT,
+    ACTION_LOG_PREFIX,
     FORMAT,
     GIT_DIFF_LARGE_LINES,
     GIT_SCAN_SECONDS,
     GIT_SCAN_SOURCES,
-    LOG_PREFIX,
-    MAX_LOG,
-    MAX_LOG_STORED,
-    MAX_RULES,
-    MIXED_MODES,
     OVERRIDE_PREFIX,
-    POLICY_PROJECT_PREFIX,
-    POLICY_WORKSPACE_KEY,
-    RECORD_SCAN_LIMIT,
-    RULE_PREFIX,
     cache_is_stale,
     cache_path,
     cached_git_for,
@@ -50,13 +39,14 @@ from .freshness import (
 )
 
 _actor_label = _f._actor_label
+_allowed_actions = _f._allowed_actions
 _append_log = _f._append_log
 _clean_reason = _f._clean_reason
+_collect_scoped_records = _f._collect_scoped_records
 _decode_row = _f._decode_row
 _decode_sources = _f._decode_sources
 _delete_metadata = _f._delete_metadata
 _diff_line_stat = _f._diff_line_stat
-_dumps = _f._dumps
 _error = _f._error
 _fit_status = _f._fit_status
 _item_bucket = _f._item_bucket
@@ -68,13 +58,8 @@ _table_exists = _f._table_exists
 _today_utc = _f._today_utc
 _update_cached_record = _f._update_cached_record
 _validate_git_trigger = _f._validate_git_trigger
-_validate_globs = _f._validate_globs
 _validate_mode = _f._validate_mode
-_validate_rule_id = _f._validate_rule_id
 _validate_stored_override = _f._validate_stored_override
-_validate_stored_policy = _f._validate_stored_policy
-_validate_stored_rule = _f._validate_stored_rule
-_validate_str_list = _f._validate_str_list
 _validate_ttl = _f._validate_ttl
 
 MAX_HANDOFF_REFS = 200
@@ -84,116 +69,32 @@ NON_SCANNED_CLASSES = frozenset({"superseded", "tracker_todo", "tracker_task", "
 
 
 # ---------------------------------------------------------------------------
-# Scoped record loading & Git checkout helpers
+# Git checkout helpers
 # ---------------------------------------------------------------------------
 
-def _collect_scoped_records(conn, api, project=None, *, include_edges=True):
-    """Load bounded entries, entities and graph_edges with canonical freshness project_ids."""
-    version = conn.execute("PRAGMA user_version").fetchone()[0]
-    if version not in api.SUPPORTED_VERSIONS:
-        raise _error("Unsupported database schema version; no migration was attempted")
+def _repo_common_dir(conn, repo_id, api):
+    from . import git_evidence
 
-    def rows(sql, params=()):
-        cur = conn.execute(sql, params)
-        cols = [c[0] for c in cur.description]
-        return [dict(zip(cols, r)) for r in cur.fetchall()]
-
-    entries_sql = "SELECT * FROM entries e WHERE 1=1"
-    params = []
-    if project is not None:
-        api.require_project(conn, project)
-        entries_sql += " AND EXISTS (SELECT 1 FROM entry_projects ep WHERE ep.entry_id = e.id AND ep.project_id = ?)"
-        params.append(project)
-    entries_sql += " ORDER BY e.id LIMIT ?"
-    entries = rows(entries_sql, (*params, RECORD_SCAN_LIMIT))
-
-    entry_pids_map = {}
-    if _table_exists(conn, "entry_projects"):
-        for eid, pid in conn.execute("SELECT entry_id, project_id FROM entry_projects ORDER BY entry_id, project_id"):
-            entry_pids_map.setdefault(eid, []).append(pid)
-
-    records = []
-    for entry in entries:
-        entry["ref"] = "entry:" + entry["id"]
-        entry["family"] = "entry"
-        entry["project_ids"] = list(entry_pids_map.get(entry["id"], ()))
-        records.append(entry)
-
-    if version >= 2:
-        raw_edges = rows("SELECT * FROM graph_edges ORDER BY id LIMIT ?", (EDGE_SCAN_LIMIT,))
-        used_in_scopes = {}
-        tool_usage_scopes = {}
-        for edge in raw_edges:
-            if edge["knowledge_state"] != "confirmed":
-                continue
-            srcs = _decode_sources(edge, "edge")
-            if not srcs:
-                continue
-            if edge["kind"] == "used_in" and edge["from_ref"].startswith("entity:") and edge["to_ref"].startswith("project:"):
-                used_in_scopes.setdefault(edge["from_ref"], set()).add(edge["to_ref"][8:])
-            elif edge["kind"] == "uses_tool" and edge["from_ref"].startswith("entry:") and edge["to_ref"].startswith("entity:"):
-                from_eid = edge["from_ref"][6:]
-                st_row = conn.execute("SELECT knowledge_state FROM entries WHERE id = ?", (from_eid,)).fetchone()
-                if st_row and st_row[0] == "confirmed":
-                    for pid in entry_pids_map.get(from_eid, ()):
-                        tool_usage_scopes.setdefault(edge["to_ref"], set()).add(pid)
-
-        artifact_scopes = {}
-        if _table_exists(conn, "artifact_projects"):
-            for ent_id, pid in conn.execute("SELECT entity_id, project_id FROM artifact_projects ORDER BY entity_id, project_id"):
-                artifact_scopes.setdefault("entity:" + ent_id, []).append(pid)
-
-        entity_pids_map = {}
-        raw_entities = rows("SELECT * FROM entities ORDER BY id LIMIT ?", (RECORD_SCAN_LIMIT,))
-        for ent in raw_entities:
-            ent_ref = "entity:" + ent["id"]
-            kind = ent.get("kind")
-            if kind == "artifact":
-                pids = sorted(set(artifact_scopes.get(ent_ref, ())))
-            elif kind == "tool":
-                pids = sorted(used_in_scopes.get(ent_ref, set()) | tool_usage_scopes.get(ent_ref, set()))
-            else:
-                pids = sorted(used_in_scopes.get(ent_ref, ()))
-            entity_pids_map[ent_ref] = pids
-            if project is None or project in pids:
-                ent["project_ids"] = pids
-                ent["ref"] = ent_ref
-                ent["family"] = "entity"
-                records.append(ent)
-
-        if include_edges:
-            def endpoint_pids(ep_ref):
-                if not isinstance(ep_ref, str):
-                    return ()
-                if ep_ref.startswith("project:"):
-                    return (ep_ref[8:],)
-                if ep_ref.startswith("entry:"):
-                    return entry_pids_map.get(ep_ref[6:], ())
-                if ep_ref.startswith("entity:"):
-                    if ep_ref in entity_pids_map:
-                        return entity_pids_map[ep_ref]
-                    return freshness_project_ids(conn, ep_ref)
-                return ()
-
-            for edge in raw_edges:
-                edge_ref = "edge:" + edge["id"]
-                pids = sorted(set(endpoint_pids(edge["from_ref"])) | set(endpoint_pids(edge["to_ref"])))
-                if project is None or project in pids:
-                    edge["project_ids"] = pids
-                    edge["ref"] = edge_ref
-                    edge["family"] = "edge"
-                    edge["title"] = "%s -[%s]-> %s" % (edge["from_ref"], edge["kind"], edge["to_ref"])
-                    records.append(edge)
-
-    return records
+    proj = api.require_project(conn, repo_id)
+    rpath = proj.get("repo_path")
+    if not rpath:
+        return None
+    try:
+        return git_evidence.identify(rpath)["common_dir"]
+    except (ValueError, OSError, MemoryError):
+        return None
 
 
-def _resolve_repo_checkout(conn, repo_id, api, *, repo_override=None, checked_project=None, checked_root=None):
+def _resolve_repo_checkout(conn, repo_id, api, *, repo_override=None, repo_override_common=None,
+                           checked_project=None, checked_root=None):
     """Resolve repository root + HEAD, detecting whether a linked worktree diverges from registered HEAD."""
     from . import git_evidence
 
     git_sources, _ = api.git_helpers()
     effective_override = repo_override
+    if effective_override is not None and repo_override_common is not None:
+        if _repo_common_dir(conn, repo_id, api) != repo_override_common:
+            effective_override = None
     if effective_override is None and checked_root is not None and repo_id == checked_project:
         effective_override = checked_root
     root = git_sources.resolve_repository(conn, repo_id, effective_override, api)
@@ -210,7 +111,7 @@ def _resolve_repo_checkout(conn, repo_id, api, *, repo_override=None, checked_pr
 
 
 def _check_single_record_git(conn, record, ref, api, database, *, repo_override=None,
-                             checked_project=None, checked_root=None, deadline=None):
+                             repo_override_common=None, checked_project=None, checked_root=None, deadline=None):
     """Inspect all Git-bearing sources of a single record against local HEAD."""
     from . import git_evidence
 
@@ -243,6 +144,7 @@ def _check_single_record_git(conn, record, ref, api, database, *, repo_override=
                     repo_id, captured = resolved["repo_id"], resolved["commit"]
                 repo_root, head, wt_div = _resolve_repo_checkout(
                     conn, repo_id, api, repo_override=repo_override,
+                    repo_override_common=repo_override_common,
                     checked_project=checked_project, checked_root=checked_root,
                 )
                 diverged = diverged or wt_div
@@ -295,6 +197,10 @@ def scan_git_drift(conn, api, database, *, project=None, progress=None,
         if base_eval["class"] in NON_SCANNED_CLASSES or base_eval["mode"] == "calendar":
             continue
         sources = _decode_sources(record, record["family"])
+        fp = sources_fingerprint(record.get("sources") or ())
+        prev_entry = prior_records.get(ref) if isinstance(prior_records.get(ref), dict) else None
+        prev_same_fp = bool(prev_entry and prev_entry.get("sources_fingerprint") == fp)
+        prev_legacy = (prev_entry.get("legacy_repos") or {}) if (prev_same_fp and isinstance(prev_entry.get("legacy_repos"), dict)) else {}
         candidates = []
         all_git_count = 0
         for idx, source in enumerate(sources, 1):
@@ -309,6 +215,9 @@ def scan_git_drift(conn, api, database, *, project=None, progress=None,
                     _, path = git_legacy.parse(source)
                     if path is not None:
                         all_git_count += 1
+                        known_repo = prev_legacy.get(str(idx))
+                        if project and known_repo and known_repo != project:
+                            continue
                         candidates.append((idx, source))
                 except ValueError:
                     continue
@@ -316,11 +225,9 @@ def scan_git_drift(conn, api, database, *, project=None, progress=None,
             active_git_refs.add(ref)
         if not candidates:
             continue
-        fp = sources_fingerprint(record.get("sources") or ())
-        prev_entry = prior_records.get(ref) if isinstance(prior_records.get(ref), dict) else None
         prev_valid = False
         prev_stamp = ""
-        if prev_entry and prev_entry.get("sources_fingerprint") == fp:
+        if prev_same_fp:
             cand_idxs = {idx for idx, _ in candidates}
             by_prev = {
                 r.get("source_index"): r for r in (prev_entry.get("results") or ())
@@ -333,7 +240,7 @@ def scan_git_drift(conn, api, database, *, project=None, progress=None,
             elif comp_ts is not None:
                 prev_valid = True
                 prev_stamp = comp_ts
-        scheduled.append(((1 if prev_valid else 0, prev_stamp, ref), record, fp, candidates, all_git_count))
+        scheduled.append(((1 if prev_valid else 0, prev_stamp, ref), record, fp, candidates, all_git_count, prev_legacy))
         total_sources += len(candidates)
 
     scheduled.sort(key=lambda item: item[0])
@@ -367,7 +274,7 @@ def scan_git_drift(conn, api, database, *, project=None, progress=None,
         return repos[repo_id]
 
     with git_evidence.operation_deadline(deadline):
-        for _, record, fp, candidates, all_git_count in scheduled:
+        for _, record, fp, candidates, all_git_count, prev_legacy in scheduled:
             ref = record["ref"]
             if time.monotonic() >= deadline:
                 time_limit_reached = True
@@ -378,6 +285,7 @@ def scan_git_drift(conn, api, database, *, project=None, progress=None,
                 continue
 
             rec_results = []
+            rec_legacy = dict(prev_legacy)
             interrupted = False
             for pos, (idx, original) in enumerate(candidates):
                 if time.monotonic() >= deadline:
@@ -408,7 +316,9 @@ def scan_git_drift(conn, api, database, *, project=None, progress=None,
                         if "error" in resolved:
                             raise ValueError(resolved["error"])
                         repo_id, captured = resolved["repo_id"], resolved["commit"]
+                        rec_legacy[str(idx)] = repo_id
                     if project and repo_id != project:
+                        total_sources = max(0, total_sources - 1)
                         continue
                     item.update(repo_id=repo_id, path=path, captured_commit=captured)
                     repo = get_repo(repo_id)
@@ -456,26 +366,27 @@ def scan_git_drift(conn, api, database, *, project=None, progress=None,
 
             if not rec_results:
                 continue
+            leg_meta = {"legacy_repos": rec_legacy} if rec_legacy else {}
             if interrupted:
                 if any(r["status"] in ("changed", "deleted", "unavailable") for r in rec_results):
-                    results_by_ref[ref] = {
+                    results_by_ref[ref] = dict({
                         "updated_at": record["updated_at"],
                         "sources_fingerprint": fp,
                         "results": rec_results,
                         "complete_checked_at": None,
                         "_partial_merge": True,
                         "_all_git_count": all_git_count,
-                    }
+                    }, **leg_meta)
             else:
                 full_record = len(rec_results) >= all_git_count
-                results_by_ref[ref] = {
+                results_by_ref[ref] = dict({
                     "updated_at": record["updated_at"],
                     "sources_fingerprint": fp,
                     "results": rec_results,
                     "complete_checked_at": scan_stamp if full_record else None,
                     "_partial_merge": not full_record,
                     "_all_git_count": all_git_count,
-                }
+                }, **leg_meta)
 
     complete = skipped == 0 and not time_limit_reached and not errors
     partial = skipped > 0 or time_limit_reached or bool(errors)
@@ -521,6 +432,10 @@ def scan_git_drift(conn, api, database, *, project=None, progress=None,
                             for r in clean_entry["results"]:
                                 by_idx[r.get("source_index")] = r
                             clean_entry["results"] = [by_idx[k] for k in sorted(k for k in by_idx if k is not None)]
+                            if isinstance(prev.get("legacy_repos"), dict) or isinstance(clean_entry.get("legacy_repos"), dict):
+                                merged_leg = dict(prev.get("legacy_repos") or {})
+                                merged_leg.update(clean_entry.get("legacy_repos") or {})
+                                clean_entry["legacy_repos"] = merged_leg
                             if clean_entry.get("complete_checked_at") is None:
                                 if all_cnt > 0 and len(clean_entry["results"]) >= all_cnt and all(
                                     isinstance(r.get("checked_at"), str) for r in clean_entry["results"]
@@ -644,7 +559,7 @@ def _execute_confirm_git_io(conn, ref, prep, api, *, reanchor_git, source_index,
     """Execute bounded local Git checks / captures outside BEGIN IMMEDIATE."""
     from . import git_evidence
 
-    _, git_legacy = api.git_helpers()
+    git_sources, _ = api.git_helpers()
     record = prep["record"]
     pre_ev = prep["pre_ev"]
     sources = list(record["sources"])
@@ -655,6 +570,7 @@ def _execute_confirm_git_io(conn, ref, prep, api, *, reanchor_git, source_index,
 
     try:
         with git_evidence.operation_deadline(deadline):
+            repo_override_common = git_evidence.identify(repo_override)["common_dir"] if repo_override else None
             if reanchor_git:
                 other_verified = []
                 diverged_any = False
@@ -670,8 +586,12 @@ def _execute_confirm_git_io(conn, ref, prep, api, *, reanchor_git, source_index,
                                 "legacy_git_drift_requires_upgrade",
                             )
                         raise _error("Selected source #%d is not a structured Git anchor" % source_index)
+                    if repo_override:
+                        sel_repo = git_evidence.validate_anchor(src_sel)["git"]["repo_id"]
+                        git_sources.resolve_repository(conn, sel_repo, repo_override, api)
                     live_all, wt_other = _check_single_record_git(
                         conn, record, ref, api, database, repo_override=repo_override,
+                        repo_override_common=repo_override_common,
                         checked_project=checked_project, checked_root=checked_root, deadline=deadline,
                     )
                     diverged_any = diverged_any or wt_other
@@ -714,9 +634,14 @@ def _execute_confirm_git_io(conn, ref, prep, api, *, reanchor_git, source_index,
                                 "legacy_git_drift_requires_upgrade",
                             )
                         raise _error("Record has no structured source.git anchor to re-anchor", "no_git_anchor")
+                    if repo_override:
+                        target_rids = sorted({git_evidence.validate_anchor(sources[i - 1])["git"]["repo_id"] for i in indices})
+                        if not any(_repo_common_dir(conn, rid, api) == repo_override_common for rid in target_rids):
+                            git_sources.resolve_repository(conn, target_rids[0], repo_override, api)
                     if has_legacy:
                         live_checks, wt_leg = _check_single_record_git(
                             conn, record, ref, api, database, repo_override=repo_override,
+                            repo_override_common=repo_override_common,
                             checked_project=checked_project, checked_root=checked_root, deadline=deadline,
                         )
                         diverged_any = diverged_any or wt_leg
@@ -747,6 +672,7 @@ def _execute_confirm_git_io(conn, ref, prep, api, *, reanchor_git, source_index,
                     checked_repo_paths[repo_id] = proj_row.get("repo_path")
                     repo_root, head_commit, wt_div = _resolve_repo_checkout(
                         conn, repo_id, api, repo_override=repo_override,
+                        repo_override_common=repo_override_common,
                         checked_project=checked_project, checked_root=checked_root,
                     )
                     diverged_any = diverged_any or wt_div
@@ -790,8 +716,13 @@ def _execute_confirm_git_io(conn, ref, prep, api, *, reanchor_git, source_index,
             if pre_ev["mode"] != "calendar" and pre_ev["has_git_anchor"]:
                 live_results, diverged = _check_single_record_git(
                     conn, record, ref, api, database, repo_override=repo_override,
+                    repo_override_common=repo_override_common,
                     checked_project=checked_project, checked_root=checked_root, deadline=deadline,
                 )
+                if repo_override:
+                    checked_rids = sorted({r.get("repo_id") for r in live_results if r.get("repo_id")})
+                    if checked_rids and not any(_repo_common_dir(conn, rid, api) == repo_override_common for rid in checked_rids):
+                        git_sources.resolve_repository(conn, checked_rids[0], repo_override, api)
                 stamp_now = _now_iso()
                 for r in live_results:
                     r["checked_at"] = stamp_now
@@ -894,7 +825,7 @@ def _commit_confirm_write(conn, ref, prep, git_plan, api, *, expected_updated_at
         "verified_at": after["verified_at"],
         "reanchored": git_plan["reanchored"],
         "updated_at": after["updated_at"],
-    }, stamp=log_stamp)
+    }, stamp=log_stamp, prefix=ACTION_LOG_PREFIX)
     return write_result, after, who
 
 
@@ -976,8 +907,69 @@ def set_override(conn, ref, api, *, pin=False, unpin=False, clear_snooze=False,
                  mode=None, ttl_days=None, git_trigger=None,
                  snooze_days=None, snooze_until=None, clear=False, reason=None,
                  also_confirm=False, expected_updated_at=None, as_of=None,
-                 database=None, settings=None, checked_project=None, actor=None):
+                 database=None, settings=None, checked_project=None, checked_root=None,
+                 actor=None, _prechecked_git=None):
     """Create, update, or selectively clear a per-record freshness override."""
+    if also_confirm and not clear and not conn.in_transaction and _prechecked_git is None:
+        if expected_updated_at is None:
+            raise _error("--also-confirm requires --expected-updated-at")
+        prechecked = {"checked_repo_paths": {}, "live_res": None, "diverged": False, "stamp_now": None}
+        with api.transaction(conn, write=False):
+            api.backend(conn)
+            fam_pre, rec_pre = _load_target_record(conn, ref, api)
+            _enforce_mutation_project_scope(conn, ref, fam_pre, rec_pre, checked_project)
+            if fam_pre == "entity" and rec_pre.get("kind") == "artifact":
+                raise _error("Artifact entities cannot be confirmed via freshness set --also-confirm", "managed_artifact")
+            if expected_updated_at != rec_pre["updated_at"]:
+                raise _error("Record update conflict for %s: expected_updated_at does not match" % ref, "conflict")
+            if not rec_pre.get("verified_at") and mode != "calendar":
+                srcs_pre = _decode_sources(rec_pre, fam_pre)
+                if any("git" in s or s.get("reference", "").startswith("git:") for s in srcs_pre):
+                    live_res, diverged = _check_single_record_git(
+                        conn, rec_pre, ref, api, database,
+                        checked_project=checked_project, checked_root=checked_root,
+                    )
+                    stamp_now = _now_iso()
+                    for r in live_res:
+                        r["checked_at"] = stamp_now
+                        rid = r.get("repo_id")
+                        if rid and rid not in prechecked["checked_repo_paths"]:
+                            try:
+                                prechecked["checked_repo_paths"][rid] = api.require_project(conn, rid).get("repo_path")
+                            except MemoryError:
+                                pass
+                    prechecked.update(
+                        live_res=live_res, diverged=diverged, stamp_now=stamp_now,
+                        sources_fp=sources_fingerprint(rec_pre.get("sources") or ()),
+                        record_updated_at=rec_pre["updated_at"],
+                    )
+        try:
+            with api.transaction(conn, write=True):
+                res = set_override(
+                    conn, ref, api, pin=pin, unpin=unpin, clear_snooze=clear_snooze,
+                    mode=mode, ttl_days=ttl_days, git_trigger=git_trigger,
+                    snooze_days=snooze_days, snooze_until=snooze_until, clear=clear,
+                    reason=reason, also_confirm=True, expected_updated_at=expected_updated_at,
+                    as_of=as_of, database=database, settings=settings,
+                    checked_project=checked_project, checked_root=checked_root,
+                    actor=actor, _prechecked_git=prechecked,
+                )
+        except MemoryError as exc:
+            if (exc.code in ("file_deleted_in_head", "git_drift_requires_reanchor")
+                    and database is not None and prechecked.get("live_res") and not prechecked.get("diverged")):
+                _update_cached_record(
+                    database, ref, prechecked["record_updated_at"], prechecked["live_res"],
+                    sources_fp=prechecked["sources_fp"], complete_checked_at=prechecked["stamp_now"], conn=conn,
+                )
+            raise
+        if (database is not None and prechecked.get("live_res") and not prechecked.get("diverged")
+                and prechecked.get("used") and res.get("confirmed")):
+            _update_cached_record(
+                database, ref, res["confirmed"]["updated_at"], prechecked["live_res"],
+                sources_fp=prechecked["sources_fp"], complete_checked_at=prechecked["stamp_now"], conn=conn,
+            )
+        return res
+
     family, record = _load_target_record(conn, ref, api)
     _enforce_mutation_project_scope(conn, ref, family, record, checked_project)
     today = _today_utc(as_of)
@@ -1112,7 +1104,28 @@ def set_override(conn, ref, api, *, pin=False, unpin=False, clear_snooze=False,
             sim_store["overrides"] = sim_overrides
             sim_ev = evaluate_record(record, ref, sim_store, as_of=today, project_ids=record.get("project_ids"))
             if sim_ev["mode"] != "calendar" and sim_ev["has_git_anchor"]:
-                live_res, _ = _check_single_record_git(conn, record, ref, api, database, checked_project=checked_project)
+                if _prechecked_git is not None:
+                    for rid, expected_path in _prechecked_git["checked_repo_paths"].items():
+                        if api.require_project(conn, rid).get("repo_path") != expected_path:
+                            raise _error("Project %s repository path changed during override; retry" % rid, "conflict")
+                    live_res = _prechecked_git["live_res"]
+                    if live_res is None:
+                        raise _error("Freshness policy changed during override; retry", "conflict")
+                    _prechecked_git["used"] = True
+                else:
+                    live_res, diverged = _check_single_record_git(
+                        conn, record, ref, api, database,
+                        checked_project=checked_project, checked_root=checked_root,
+                    )
+                    stamp_now = _now_iso()
+                    for r in live_res:
+                        r["checked_at"] = stamp_now
+                    if database is not None and not diverged and any(r.get("status") in ("deleted", "changed") for r in live_res):
+                        _update_cached_record(
+                            database, ref, record["updated_at"], live_res,
+                            sources_fp=sources_fingerprint(record.get("sources") or ()),
+                            complete_checked_at=stamp_now, conn=conn,
+                        )
                 if any(r.get("status") == "deleted" for r in live_res):
                     raise _error("Referenced Git file is deleted in HEAD; resolve deletion before confirming", "file_deleted_in_head")
                 if any(r.get("status") == "changed" for r in live_res):
@@ -1187,7 +1200,7 @@ def archive_hypothesis(conn, ref, api, *, expected_updated_at, reason=None,
         "changed_by": who,
         "reason": clean_reason,
         "updated_at": after["updated_at"],
-    }, stamp=now)
+    }, stamp=now, prefix=ACTION_LOG_PREFIX)
     return {
         "ref": ref,
         "status": write_result["status"],
@@ -1201,59 +1214,6 @@ def archive_hypothesis(conn, ref, api, *, expected_updated_at, reason=None,
 # ---------------------------------------------------------------------------
 # Status, Show, and Knowledge Auditor handoff packet
 # ---------------------------------------------------------------------------
-
-def _allowed_actions(record, evaluation, family, git_results=None, *, is_tracker_item=False, override=None):
-    has_snooze = bool(override and override.get("snooze_until"))
-    if family == "entity" and record.get("kind") == "artifact":
-        if evaluation["status"] == "exempt":
-            return ["pin", "handoff"]
-        acts = ["unpin" if evaluation["pinned"] else "pin"]
-        if evaluation["status"] in ("stale",):
-            acts.append("snooze")
-        if evaluation["status"] == "snoozed" or has_snooze:
-            acts.append("clear_snooze")
-        acts.append("handoff")
-        return acts
-
-    status = evaluation["status"]
-    if status == "git_drift":
-        deleted = (evaluation.get("git_summary") or {}).get("deleted", 0)
-        has_legacy_drift = any(
-            r.get("source_kind") == "legacy_file" and r.get("status") in ("changed", "deleted")
-            for r in (git_results or ())
-        )
-        actions = ["show_diff"]
-        if not deleted and not has_legacy_drift and record.get("sources"):
-            if any(isinstance(s, dict) and "git" in s for s in _decode_sources(record, family)):
-                actions.append("confirm_reanchor")
-        actions.append("handoff")
-        return actions
-    if status == "git_unverified":
-        return ["handoff"]
-    if status in ("invalid_date", "future_date"):
-        return ["confirm", "handoff"]
-    if status == "unverified":
-        actions = ["confirm"]
-        if evaluation["pinned"]:
-            actions.append("unpin")
-        elif family in ("entry", "entity"):
-            actions.append("pin")
-        if has_snooze:
-            actions.append("clear_snooze")
-        actions.append("handoff")
-        return actions
-    if status == "stale":
-        return ["confirm", "unpin" if evaluation["pinned"] else "pin", "snooze", "handoff"]
-    if status == "quarantine_expired":
-        actions = ["snooze"]
-        if family in ("entry", "entity") and not is_tracker_item:
-            actions.append("archive_hypothesis")
-        actions.append("handoff")
-        return actions
-    if status == "snoozed":
-        return ["unpin" if evaluation["pinned"] else "pin", "clear_snooze"]
-    return ["unpin" if evaluation["pinned"] else "pin"]
-
 
 def inspect_status(conn, api, database, *, project=None, check_git=False, group=None,
                    limit=20, offset=0, max_chars=16000, as_of=None, progress=None,
@@ -1509,9 +1469,10 @@ def build_handoff(conn, api, database, *, project=None, group=None, refs=None, a
         expected = record.get("updated_at")
         drifted = [d for d in git_details if d.get("status") in ("changed", "deleted")]
         has_legacy = any(d.get("source_kind") == "legacy_file" for d in drifted)
-        commands = ["richi fetch --ref " + ref]
+        qref = shlex.quote(ref)
+        commands = ["richi fetch --ref " + qref]
         for detail in drifted[:3]:
-            commands.append("richi sources diff --ref %s --source %d" % (ref, detail["source_index"]))
+            commands.append("richi sources diff --ref %s --source %d" % (qref, detail["source_index"]))
         bundle_items.append({
             "ref": ref,
             "title": title,
@@ -1597,6 +1558,15 @@ def run_cli(conn, args, api, database, settings, *, project_path=None):
             checked_project=checked_project, checked_root=checked_root,
         )
     if act == "set":
+        if args.also_confirm and not args.clear:
+            return set_override(
+                conn, args.ref, api, pin=args.pin, unpin=args.unpin, clear_snooze=args.clear_snooze,
+                mode=args.mode, ttl_days=args.ttl_days, git_trigger=args.git_trigger,
+                snooze_days=args.snooze_days, snooze_until=args.snooze_until,
+                clear=args.clear, reason=args.reason, also_confirm=True,
+                expected_updated_at=args.expected_updated_at, database=database,
+                settings=settings, checked_project=checked_project, checked_root=checked_root,
+            )
         with api.transaction(conn, write=True):
             return set_override(
                 conn, args.ref, api, pin=args.pin, unpin=args.unpin, clear_snooze=args.clear_snooze,
@@ -1604,7 +1574,7 @@ def run_cli(conn, args, api, database, settings, *, project_path=None):
                 snooze_days=args.snooze_days, snooze_until=args.snooze_until,
                 clear=args.clear, reason=args.reason, also_confirm=args.also_confirm,
                 expected_updated_at=args.expected_updated_at, database=database,
-                settings=settings, checked_project=checked_project,
+                settings=settings, checked_project=checked_project, checked_root=checked_root,
             )
     if act == "archive":
         with api.transaction(conn, write=True):
@@ -1666,7 +1636,10 @@ _FRESHNESS_HTTP_ERRORS = {
     "conflict": 409,
     "exists": 409,
     "busy": 503,
+    "io_error": 503,
     "unavailable": 503,
+    "codec_unavailable": 503,
+    "unsupported_filesystem": 503,
     "git_unavailable": 503,
     "git_source_unavailable": 409,
     "git_drift_requires_reanchor": 409,
@@ -1685,13 +1658,12 @@ _FRESHNESS_HTTP_ERRORS = {
 }
 
 
-def _invoke_refresh_callback(on_refresh, conn, api, database):
+def _build_refresh_report(on_refresh, conn, api, database):
     if on_refresh is None:
         return None
     try:
         from . import punisher
-        report = punisher.workspace_map_report(conn, api, database=database)
-        return on_refresh(report)
+        return punisher.workspace_map_report(conn, api, database=database)
     except (MemoryError, OSError, ValueError, sqlite3.Error):
         return None
 
@@ -1791,7 +1763,7 @@ def map_freshness_request(action, *, api, settings, database, workspace=None, st
         return 503, {"error": "A freshness operation is already in progress", "code": "busy"}
 
     partial = None
-    need_refresh = False
+    refresh_report = None
     http_result = None
     if action == "check" and progress is not None:
         progress.start("freshness")
@@ -1844,7 +1816,7 @@ def map_freshness_request(action, *, api, settings, database, workspace=None, st
                         http_result = (200, _map_status_view(
                             conn, api, database, project=vp, group=vg, page=page, limit=limit, editing=True,
                         ))
-                        need_refresh = True
+                        refresh_report = _build_refresh_report(on_refresh, conn, api, database)
 
             elif action == "action":
                 if not isinstance(body, dict) or not isinstance(body.get("action"), str) or not isinstance(body.get("ref"), str):
@@ -1861,23 +1833,33 @@ def map_freshness_request(action, *, api, settings, database, workspace=None, st
                             source_index=body.get("source") if op == "confirm_reanchor" else None,
                             reason=body.get("reason"), database=database, settings=settings, actor="richi map",
                         )
+                elif op == "pin":
+                    with closing(api.connect_workspace(database, readonly=False)) as conn:
+                        with api.transaction(conn, write=False):
+                            api.backend(conn)
+                            fam, rec = _load_target_record(conn, ref, api)
+                        is_artifact = fam == "entity" and rec.get("kind") == "artifact"
+                        want_confirm = (
+                            bool(body.get("also_confirm", not is_artifact and not rec.get("verified_at")))
+                            and body.get("expected_updated_at") is not None
+                        )
+                        if want_confirm:
+                            act_res = set_override(
+                                conn, ref, api, pin=True, reason=body.get("reason"),
+                                also_confirm=True, expected_updated_at=body.get("expected_updated_at"),
+                                database=database, settings=settings, actor="richi map",
+                            )
+                        else:
+                            with api.transaction(conn, write=True):
+                                api.backend(conn)
+                                act_res = set_override(
+                                    conn, ref, api, pin=True, reason=body.get("reason"),
+                                    also_confirm=False, database=database, settings=settings, actor="richi map",
+                                )
                 else:
                     with closing(api.connect_workspace(database, readonly=False)) as conn, api.transaction(conn, write=True):
                         api.backend(conn)
-                        if op == "pin":
-                            fam, rec = _load_target_record(conn, ref, api)
-                            is_artifact = fam == "entity" and rec.get("kind") == "artifact"
-                            want_confirm = (
-                                bool(body.get("also_confirm", not is_artifact and not rec.get("verified_at")))
-                                and body.get("expected_updated_at") is not None
-                            )
-                            act_res = set_override(
-                                conn, ref, api, pin=True, reason=body.get("reason"),
-                                also_confirm=want_confirm,
-                                expected_updated_at=body.get("expected_updated_at"),
-                                database=database, settings=settings, actor="richi map",
-                            )
-                        elif op == "unpin":
+                        if op == "unpin":
                             act_res = set_override(conn, ref, api, unpin=True, database=database, settings=settings, actor="richi map")
                         elif op == "clear_snooze":
                             act_res = set_override(conn, ref, api, clear_snooze=True, database=database, settings=settings, actor="richi map")
@@ -1901,8 +1883,8 @@ def map_freshness_request(action, *, api, settings, database, workspace=None, st
                     view = _map_status_view(
                         conn, api, database, project=vp, group=vg, page=page, limit=limit, editing=True,
                     )
+                    refresh_report = _build_refresh_report(on_refresh, conn, api, database)
                 http_result = (200, dict(view, action_result=act_res))
-                need_refresh = True
 
             elif action == "policy":
                 if not isinstance(body, dict) or not isinstance(body.get("op"), str):
@@ -1947,19 +1929,21 @@ def map_freshness_request(action, *, api, settings, database, workspace=None, st
                     view = _map_status_view(
                         conn, api, database, project=vp, group=vg, page=page, limit=limit, editing=True,
                     )
+                    refresh_report = _build_refresh_report(on_refresh, conn, api, database)
                 http_result = (200, dict(view, result=op_res))
-                need_refresh = True
             else:
                 return 400, {"error": "Unknown freshness endpoint", "code": "invalid_request"}
 
-        if need_refresh and on_refresh is not None:
-            with closing(api.connect_workspace(database, readonly=True)) as conn, api.transaction(conn, write=False):
-                api.backend(conn)
-                _invoke_refresh_callback(on_refresh, conn, api, database)
+        if refresh_report is not None and on_refresh is not None:
+            try:
+                on_refresh(refresh_report)
+            except (MemoryError, OSError, ValueError, sqlite3.Error):
+                pass
         return http_result
     except MemoryError as exc:
         code = exc.code or "invalid_request"
-        return _FRESHNESS_HTTP_ERRORS.get(code, 400), {"error": str(exc), "code": code}
+        default_status = 409 if isinstance(exc, ArtifactError) else 400
+        return _FRESHNESS_HTTP_ERRORS.get(code, default_status), {"error": str(exc), "code": code}
     except git_evidence.GitTimeoutError as exc:
         return 503, {"error": str(exc), "code": "busy"}
     except git_legacy.LegacyGitError as exc:

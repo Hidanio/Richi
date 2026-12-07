@@ -8,6 +8,10 @@ import subprocess
 import tempfile
 import unittest
 
+try:
+    from cli_environment import isolate_cli
+except ModuleNotFoundError:
+    from tests.cli_environment import isolate_cli
 from richi import freshness, freshness_ops, git_evidence, graph, memory, tracker
 
 
@@ -35,11 +39,14 @@ def _init_git_repo(root):
 class FreshnessCoreTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
+        isolate_cli(self, self.root)
         self.db = self.root / "memory.sqlite3"
         self.repo = self.root / "repo"
         self.initial_commit = _init_git_repo(self.repo)
         self.conn = memory.connect(self.db, create=True)
+        self.addCleanup(self.conn.close)
         memory.initialize(self.conn, self.db)
         with memory.transaction(self.conn, write=True):
             memory.project_put(self.conn, {
@@ -48,10 +55,6 @@ class FreshnessCoreTests(unittest.TestCase):
             memory.project_put(self.conn, {
                 "id": "other", "name": "Other", "repo_path": None, "description": "Second project",
             })
-
-    def tearDown(self):
-        self.conn.close()
-        self.tmp.cleanup()
 
     def add_entry(self, entry_id, **overrides):
         obj = {
@@ -920,6 +923,95 @@ class FreshnessCoreTests(unittest.TestCase):
         self.assertEqual(hist_store["overrides"]["entry:ov-walk"]["ttl_days"], 25)
         self.assertEqual(hist_store["workspace_policy"]["defaults"]["external"]["ttl_days"], 42)
         _ = t_after_ov
+
+        # 6. >200 routine confirm_record logs live in freshness-act: and never evict historical policy snapshots
+        spam_card = self.add_entry("confirm-spam", kind="fact", verified_at="2026-10-01")
+        cur_upd = spam_card["updated_at"]
+        for idx in range(205):
+            cres = freshness_ops.confirm_record(
+                self.conn, "entry:confirm-spam", memory, expected_updated_at=cur_upd,
+                verified_at="2026-10-%02d" % ((idx % 28) + 1), as_of="2026-12-05",
+            )
+            cur_upd = cres["updated_at"]
+        act_count = self.conn.execute(
+            "SELECT COUNT(*) FROM metadata WHERE key >= 'freshness-act:' AND key < 'freshness-act;'"
+        ).fetchone()[0]
+        self.assertEqual(act_count, freshness.MAX_LOG)
+        hist_after_spam = freshness.load_store(self.conn, max_updated_at=t_after_pol)
+        self.assertEqual(hist_after_spam["workspace_policy"]["defaults"]["external"]["ttl_days"], 42)
+
+        # 7. Multi-repo confirm --repo scopes worktree override to matching repo and still detects drift on sibling repo
+        lib_repo = self.root / "lib-repo"
+        _init_git_repo(lib_repo)
+        unrelated_repo = self.root / "unrelated-repo"
+        _init_git_repo(unrelated_repo)
+        with memory.transaction(self.conn, write=True):
+            memory.project_put(self.conn, {
+                "id": "lib", "name": "Lib", "repo_path": str(lib_repo), "description": "Second Git repo",
+            })
+        s_demo = git_evidence.capture(self.repo, "demo", "src/old.py", revision="HEAD", worktree=False)
+        s_lib = git_evidence.capture(lib_repo, "lib", "src/core.py", revision="HEAD", worktree=False)
+        mr_card = self.add_entry("multi-repo-card", kind="decision", sources=[s_demo, s_lib],
+                                 project_ids=["demo", "lib"], verified_at="2026-10-01")
+        (lib_repo / "src" / "core.py").write_text("VALUE = 777\n", encoding="utf-8")
+        _git(lib_repo, "add", "src/core.py")
+        _git(lib_repo, "commit", "-q", "-m", "lib drift")
+        with self.assertRaises(memory.MemoryError) as ctx_mr:
+            freshness_ops.confirm_record(
+                self.conn, "entry:multi-repo-card", memory, expected_updated_at=mr_card["updated_at"],
+                repo_override=wt_dir, database=self.db, as_of="2026-12-05",
+            )
+        self.assertEqual(ctx_mr.exception.code, "git_drift_requires_reanchor")
+        with self.assertRaises(memory.MemoryError) as ctx_unrel:
+            freshness_ops.confirm_record(
+                self.conn, "entry:multi-repo-card", memory, expected_updated_at=mr_card["updated_at"],
+                repo_override=unrelated_repo, database=self.db, as_of="2026-12-05",
+            )
+        self.assertIn("registered repository or one of its linked worktrees", str(ctx_unrel.exception))
+
+        # 8. set_override(..., also_confirm=True) runs outside BEGIN IMMEDIATE, forwards checked_root, and updates cache on drift
+        with memory.transaction(self.conn, write=True):
+            self.conn.execute(
+                "INSERT INTO entries(id, kind, title, summary, knowledge_state, sources, tags, aliases, created_at, updated_at, verified_at) "
+                "VALUES ('unver-drift-pin', 'decision', 'Unver Drift', 'Distinct unver drift body', 'confirmed', ?, '[]', '[]', '2026-10-01T00:00:00Z', '2026-10-01T00:00:00Z', NULL)",
+                (json.dumps([s_lib]),),
+            )
+            self.conn.execute("INSERT INTO entry_projects(entry_id, project_id) VALUES ('unver-drift-pin', 'lib')")
+        self.assertFalse(self.conn.in_transaction)
+        with self.assertRaises(memory.MemoryError) as ctx_pin_drift:
+            freshness_ops.set_override(
+                self.conn, "entry:unver-drift-pin", memory, pin=True, also_confirm=True,
+                expected_updated_at="2026-10-01T00:00:00Z", database=self.db, as_of="2026-12-05",
+            )
+        self.assertEqual(ctx_pin_drift.exception.code, "git_drift_requires_reanchor")
+        self.assertIn("entry:unver-drift-pin", freshness.load_cache(self.db, conn=self.conn)["records"])
+
+        s_wt_only = git_evidence.capture(wt_dir, "demo", "src/core.py", revision="HEAD", worktree=False)
+        with memory.transaction(self.conn, write=True):
+            self.conn.execute(
+                "INSERT INTO entries(id, kind, title, summary, knowledge_state, sources, tags, aliases, created_at, updated_at, verified_at) "
+                "VALUES ('unver-wt-pin', 'decision', 'Unver WT', 'Distinct unver wt body', 'confirmed', ?, '[]', '[]', '2026-10-01T00:00:00Z', '2026-10-01T00:00:00Z', NULL)",
+                (json.dumps([s_wt_only]),),
+            )
+            self.conn.execute("INSERT INTO entry_projects(entry_id, project_id) VALUES ('unver-wt-pin', 'demo')")
+        pin_wt_ok = freshness_ops.set_override(
+            self.conn, "entry:unver-wt-pin", memory, pin=True, also_confirm=True,
+            expected_updated_at="2026-10-01T00:00:00Z", database=self.db,
+            checked_project="demo", checked_root=wt_dir, as_of="2026-12-05",
+        )
+        self.assertEqual(pin_wt_ok["confirmed"]["verified_at"], "2026-12-05")
+
+        # 9. Project code_git_mode pinned -> git_and_calendar inherits workspace code_git_days; rule_add rejects --kind artifact
+        with memory.transaction(self.conn, write=True):
+            freshness_ops.policy_set(self.conn, memory, scope="workspace", code_git_mode="git_and_calendar", code_git_days=45)
+            freshness_ops.policy_set(self.conn, memory, scope="project", project="demo", code_git_mode="pinned")
+            eff_pinned = freshness_ops.policy_show(self.conn, memory, project="demo")["effective"]["defaults"]["code_git"]
+            self.assertEqual((eff_pinned["mode"], eff_pinned["ttl_days"]), ("pinned", None))
+            freshness_ops.policy_set(self.conn, memory, scope="project", project="demo", code_git_mode="git_and_calendar")
+            eff_recal = freshness_ops.policy_show(self.conn, memory, project="demo")["effective"]["defaults"]["code_git"]
+            self.assertEqual((eff_recal["mode"], eff_recal["ttl_days"]), ("git_and_calendar", 45))
+            with self.assertRaises(memory.MemoryError):
+                freshness_ops.rule_add(self.conn, memory, "bad-art-kind", scope="workspace", mode="pinned", kinds=["artifact"])
 
 
 if __name__ == "__main__":
