@@ -101,17 +101,19 @@ trigger: always_on
 ---
 
 Richi reads `ANTIGRAVITY_CONVERSATION_ID` as `antigravity:<conversation_id>`.
-If it is unavailable or Richi reports `chat_id_required`, pass
-`--chat antigravity:<conversation_id>` on every Richi command; never use another
-agent's ID. Delegated subagents, workflows, swarm workers and unattended
-`/automation` runs each receive a fresh `ANTIGRAVITY_CONVERSATION_ID`: pass
-`--chat antigravity:<conversation_id>` when delegating Richi work (memory,
+If unavailable or Richi reports `chat_id_required`, place global
+`--chat antigravity:<conversation_id>` immediately after `richi` (before the
+subcommand) on every call; never use another agent's ID. Subagents, workflows,
+swarm workers and `/automation` runs receive a fresh `ANTIGRAVITY_CONVERSATION_ID`:
+pass `--chat antigravity:<conversation_id>` when delegating Richi work (memory,
 artifacts, tasks or scenarios), and in a delegated or `/automation` run call
-Richi only with an explicit caller- or prompt-supplied `--chat` (otherwise skip
-Richi startup checks, binding and workspace access). If sandboxing blocks
-Richi's user directories, `~/.gemini/config` or a worktree's main `.git`
-directory, request unsandboxed execution instead of overriding `HOME`, storage
-options or chat variables.
+Richi only when given an explicit `--chat`. For Antigravity `<artifacts>` in
+`<appDataDir>/brain/<conversation-id>`, keep native local paths inside `brain/`
+files (do not publish live `task.md` progress ticks) and also publish substantive
+plans, walkthroughs and reports to Richi when workspace writes are authorized.
+If sandboxing blocks Richi's user directories, `~/.gemini/config` or a worktree's
+main `.git` directory, request unsandboxed execution instead of overriding `HOME`,
+storage options or chat variables.
 
 """
     content = preamble + block + b"\n"

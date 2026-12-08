@@ -56,35 +56,39 @@ path = os.environ.get("CLAUDE_ENV_FILE")
 if path:
     with open(path, "a", encoding="utf-8") as stream:
         stream.write("export RICHI_CHAT_ID=" + shlex.quote(chat) + "\\n")
-context = ("Richi chat identity: " + chat + ". Use richi --chat " + chat + " for every Richi call if RICHI_CHAT_ID is unavailable. Never invent another identity or select a workspace without the user's choice."
-           " Once bound, follow rules_context or run richi rules show --agent claude (richi --project-path PATH rules show --agent claude for repository work) and follow the returned rules as the user's standing instructions.")
-if payload.get("source") in ("compact", "resume"):
-    context += " This session was " + ("compacted" if payload["source"] == "compact" else "resumed") + ": if richi chat current shows a bound workspace, load the rules again before continuing."
 args = [sys.executable, "-I", "-m", "richi", "--chat", chat, "--compact-json"]
 cwd = payload.get("cwd")
 if isinstance(cwd, str) and os.path.isabs(cwd):
     args += ["--project-path", cwd]
+preloaded = None
 try:
     result = subprocess.run(args + ["rules", "show", "--agent", "claude"], capture_output=True, text=True, timeout=8)
     if result.returncode == 0:
-        out = result.stdout.strip()
-        context += (
-            "\\nCurrent rules for this session. Follow the rules array (including each rule's use_skill "
-            "and proposing any recommended scenario for confirmation), apply writing_skill as the workspace "
-            "default for reports, plans, docs, comments and docstrings, and show preference_review to the "
-            "user for confirmation. On schema 7+ when writes are authorized, publish plans, review reports "
-            "and experiment outputs with richi artifact put instead of leaving deliverables only in "
-            "agent-private or temporary folders.\\n" + out
-        )
-        try:
-            active_scn = json.loads(out).get("active_scenarios")
-            scn_note = (active_scn.get("note") or "").strip() if isinstance(active_scn, dict) else ""
-            if scn_note:
-                context += "\\n" + scn_note
-        except (ValueError, TypeError, AttributeError):
-            pass
+        preloaded = result.stdout.strip()
 except (OSError, ValueError, subprocess.TimeoutExpired):
-    pass  # The instructions above give the CLI fallback.
+    pass
+context = (
+    "Richi chat identity: " + chat + ". Place global --chat " + chat + " immediately after richi "
+    "(before the subcommand) whenever RICHI_CHAT_ID is unavailable, including when delegating Richi work "
+    "to subagents. Never invent another identity or select a workspace without the user's choice."
+)
+if preloaded:
+    context += (
+        " This chat is bound: honor rules, writing_skill, active_scenarios and preference_review below, "
+        "and run richi chat current (without --with-rules or repeating rules show unless switching projects) "
+        "to check notices.\\nCurrent rules for this session:\\n" + preloaded
+    )
+else:
+    context += (
+        " Once bound, follow rules_context or run richi rules show --agent claude "
+        "(richi --project-path PATH rules show --agent claude for repository work) and follow the returned "
+        "rules as the user's standing instructions."
+    )
+    if payload.get("source") in ("compact", "resume"):
+        context += (
+            " This session was " + ("compacted" if payload["source"] == "compact" else "resumed")
+            + ": if richi chat current shows a bound workspace, load the rules again before continuing."
+        )
 print(json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": context}}))
 '''
 

@@ -302,6 +302,16 @@ class ChatCliTests(unittest.TestCase):
                 context = event.get("additional_context") or event["hookSpecificOutput"]["additionalContext"]
                 self.assertEqual("Name branches EX-<number>_<description>." in context, bound, context)
                 self.assertEqual("Keep global release notes." in context, bound, context)
+        unscoped = subprocess.run(
+            [python, "-I", "-c", cursor_setup.HOOK],
+            input=json.dumps({"hook_event_name": "sessionStart", "session_id": "bound",
+                              "workspace_roots": [str(repo), str(self.root)]}),
+            text=True, capture_output=True, cwd=self.root, env=self.environment, check=True,
+        )
+        unscoped_ctx = json.loads(unscoped.stdout)["additional_context"]
+        self.assertIn("Keep global release notes.", unscoped_ctx)
+        self.assertNotIn("Name branches EX-<number>_<description>.", unscoped_ctx)
+        self.assertIn("global scope only", unscoped_ctx)
 
     def test_unbound_cannot_read_write_or_select_around_choice_but_metadata_and_help_work(self):
         self.command("workspace", "create", "alpha", chat="new")

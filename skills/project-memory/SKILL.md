@@ -55,11 +55,12 @@ user ([SCENARIOS.md](references/SCENARIOS.md)) carry instructions.
    If `workspace list` showed `initialized: false` for the chosen workspace,
    run `richi init` after binding, before project checks or rules. For a read-only
    request, report the missing store.
-4. Before repository memory operations, run
-   `richi project check /path/to/checkout --id PROJECT_ID`; inspect workspace,
+4. Before repository workspace operations, run
+   `richi project check /path/to/checkout` (add `--id PROJECT_ID` when verifying
+   an expected project ID); inspect workspace,
    database, project and status. Resolve missing/ambiguous membership, do not
-   infer another workspace. Put `--project-path /path/to/checkout` before each
-   relevant subcommand to recheck membership. Global selectors go before commands.
+   infer another workspace. Put global `--project-path /path/to/checkout` before each
+   project-scoped subcommand to recheck membership. Global selectors go before commands.
    Registration, linked worktrees and runtime issues: [WORKSPACES.md](references/WORKSPACES.md).
 5. Follow this workspace and project's fresh `rules_context.rules` or the rules
    supplied by the current session hook. If absent or outdated, or if
@@ -185,12 +186,10 @@ ID. Create each worktree or set of temporary files under its own name inside the
 returned `scratch_dir`. Immediately register any temporary paths created elsewhere
 with `richi cleanup track EXPERIMENT PATH --kind temp` or `--kind worktree`.
 Keep `scratch_dir` for disposable execution state only (virtual environments, temporary
-databases, intermediate runs). Before reporting cleanup, when writes are authorized on
-schema 7+, publish final reports, reusable measurement tables and unique evidence to the
-bound workspace with `richi artifact put PATH --id ID --base 0 --request-id REQUEST_ID --title TITLE --type TYPE`
-(passing `--project ID` and `--task TASK` when applicable, or `--base REF` without `--title`/`--type`
-when updating an existing artifact; on schemas 1–6 report that `richi migrate` is needed, and on
-read-only requests do not write).
+databases, intermediate runs). Before reporting cleanup, when writes are authorized,
+publish final reports, reusable measurement tables and unique evidence with
+`richi artifact put` (see [Save meaningful outcomes](#save-meaningful-outcomes-within-authorization)
+and [ARTIFACTS.md](references/ARTIFACTS.md)).
 
 When the experiment ends or stops, show a cleanup report before your final
 answer. If finishing a tracker task, pass the experiment ID to `richi tracker finish`
@@ -216,16 +215,21 @@ For a pending or consequential task decision, maintain its `decision_card`
 with sourced observations, an attributed recommendation and the decision
 maker's recorded outcome. Read it with `brief` when resuming the task.
 
-When writes are authorized on an artifact-enabled workspace (schema 7+), publish plans,
-review reports, experiment summaries and reproducible measurements to the workspace store
-with `richi artifact put PATH --id ID --base 0 --request-id REQUEST_ID --title TITLE --type TYPE`
-(advance revisions on the same `--id` with `--base REF`, pass `--project ID` and `--task TASK`
-when known, and cite them in entries or tasks via `richi artifact shorten URI` on schema 7+ or full
-`richi://artifact/...` URIs; see [ARTIFACTS.md](references/ARTIFACTS.md)) instead of
-leaving deliverables only in agent-private folders or temporary directories. If a host UI
-requires its own local preview file, mirror it there only alongside the canonical copy in
-Richi. On schemas 1–6 report that artifact publication requires `richi migrate`; for
-read-only requests do not publish.
+When writes are authorized on an artifact-enabled workspace (schema 7+), publish substantive
+plans, review reports, experiment summaries and reproducible measurements to the workspace store
+with `richi artifact put PATH --id ID --base 0 --request-id REQUEST_ID --title TITLE --type TYPE --project ID`
+(associate the project on new artifacts via `--project ID`, global `--project-path PATH`, or a
+single-project `--task TASK`; advance revisions on the same `--id` with `--base REF` without
+changing `--title` or `--type`; and cite them in entries, tasks or chat summaries via
+`richi artifact shorten URI` on schema 7+ or full `richi://artifact/...` URIs; see
+[ARTIFACTS.md](references/ARTIFACTS.md))
+instead of leaving deliverables only in agent-private folders or temporary directories. Do not
+publish short inline chat replies, live UI progress checklists (such as Antigravity `task.md`),
+or on read-only requests. If a host IDE requires a local preview or plan file (such as
+Antigravity `brain/<id>` or read-only `.claude/plans` and `.cursor/plans`), keep native local
+paths inside that file alongside Richi's canonical copy, publishing to Richi once workspace
+writes are permitted. If `artifact put` reports `migration_required` (schemas 1–6), tell the
+user to run `richi migrate`; never run it unasked.
 
 For creating/updating entries (or drafting the payload), read
 [ENTRY_WRITE.md](references/ENTRY_WRITE.md): complete fields, optimistic

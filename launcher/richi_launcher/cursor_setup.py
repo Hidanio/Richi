@@ -89,43 +89,40 @@ if payload.get("conversation_id", session) != session:
     raise SystemExit("Richi: conflicting Cursor session and conversation identities")
 chat = "cursor:" + session
 command = "richi --chat " + chat
-context = (
-    "Use the richi skill in this Cursor chat. If the managed Richi rule names project-memory, "
-    "read the skill from ~/.cursor/skills/project-memory/SKILL.md. Use " + command +
-    " for every Richi command, even if other agent hooks or environment variables provide an ID. "
-    "If richi is absent from PATH, use ~/.local/bin/" + command + ". "
-    "Start with " + command + " chat current --with-rules PATH and " + command + " workspace list "
-    "(omit PATH for workspace-wide work; on older launchers omit --with-rules). "
-    "If unbound, ask the user once to select a workspace unless they have already chosen one "
-    "in this chat. Bind their choice before workspace operations and reuse it across turns. "
-    "Once bound, follow rules_context or load standing rules with " + command + " rules show --agent cursor "
-    "(for repository work: " + command + " --project-path PATH rules show --agent cursor)."
-)
 args = [sys.executable, "-I", "-m", "richi", "--chat", chat, "--compact-json"]
 roots = payload.get("workspace_roots")
-if isinstance(roots, list) and len(roots) == 1 and isinstance(roots[0], str) and os.path.isabs(roots[0]):
+scoped = isinstance(roots, list) and len(roots) == 1 and isinstance(roots[0], str) and os.path.isabs(roots[0])
+if scoped:
     args += ["--project-path", roots[0]]
+preloaded = None
 try:
     result = subprocess.run(args + ["rules", "show", "--agent", "cursor"], capture_output=True, text=True, timeout=8)
     if result.returncode == 0:
-        out = result.stdout.strip()
-        context += (
-            "\\nCurrent rules for this session. Follow the rules array (including each rule's use_skill "
-            "and proposing any recommended scenario for confirmation), apply writing_skill as the workspace "
-            "default for reports, plans, docs, comments and docstrings, and show preference_review to the "
-            "user for confirmation. On schema 7+ when writes are authorized, publish plans, review reports "
-            "and experiment outputs with richi artifact put instead of leaving deliverables only in "
-            "agent-private or temporary folders.\\n" + out
-        )
-        try:
-            active_scn = json.loads(out).get("active_scenarios")
-            scn_note = (active_scn.get("note") or "").strip() if isinstance(active_scn, dict) else ""
-            if scn_note:
-                context += "\\n" + scn_note
-        except (ValueError, TypeError, AttributeError):
-            pass
+        preloaded = result.stdout.strip()
 except (OSError, ValueError, subprocess.TimeoutExpired):
-    pass  # The instructions above give the CLI fallback.
+    pass
+if preloaded:
+    scope_hint = "" if scoped else " (global scope only; run " + command + " --project-path PATH rules show --agent cursor for a specific repository)"
+    context = (
+        "Use the richi skill in this Cursor chat (if the managed Richi rule still names project-memory, "
+        "read ~/.cursor/skills/project-memory/SKILL.md). Pass " + command + " before the subcommand on every "
+        "Richi call. This chat is already bound: honor rules, writing_skill, active_scenarios and "
+        "preference_review below, and run " + command + " chat current (without --with-rules or repeating "
+        "rules show unless switching projects; use " + command + " workspace list only when listing stores) "
+        "to check notices. Current rules for this session" + scope_hint + ":\\n" + preloaded
+    )
+else:
+    context = (
+        "Use the richi skill in this Cursor chat (if the managed Richi rule still names project-memory, "
+        "read ~/.cursor/skills/project-memory/SKILL.md). Pass " + command + " before the subcommand on every "
+        "Richi call, even if other agent hooks or environment variables provide an ID. "
+        "Start with " + command + " chat current --with-rules PATH (--with-rules alone if workspace-wide; "
+        "on older launchers omit --with-rules) and " + command + " workspace list. "
+        "If unbound, ask the user once to select a workspace unless already chosen in this chat, "
+        "continue independent non-Richi work while waiting, and bind their choice before workspace operations. "
+        "Once bound, follow rules_context or run " + command + " rules show --agent cursor "
+        "(for repository work: " + command + " --project-path PATH rules show --agent cursor)."
+    )
 print(json.dumps({"env": {"RICHI_CHAT_ID": chat}, "additional_context": context}))
 '''
 

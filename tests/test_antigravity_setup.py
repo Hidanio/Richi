@@ -251,6 +251,8 @@ class AntigravitySetupTests(test_agent_setup.AgentSetupFixture, unittest.TestCas
         self.assertIn("richi artifact put", migrated_text)
         self.assertIn("writing_skill", migrated_text)
         self.assertIn("richi cleanup start", migrated_text)
+        self.assertIn("richi tracker", migrated_text)
+        self.assertIn("task.md", migrated_text)
         self.assertIn("delegating Richi work (memory,\nartifacts, tasks or scenarios)", migrated_text)
         self.assertEqual(agent_setup.rules_setup_notices(), [])
         self.assertEqual((agent_setup.command(["--agent", "antigravity", "--status"])["status"],
