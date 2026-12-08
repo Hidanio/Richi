@@ -51,12 +51,18 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        # Linux exercises every supported Python series; macOS runs the floor and
+        # ceiling on the hosted Intel pool to avoid arm64 runner-acquisition timeouts.
+        os: [ubuntu-latest, macos-15-intel]
         python: ['3.9', '3.12', '3.13', '3.14']
         # setup-python has no Python 3.9 for the Ubuntu 26.04 image behind ubuntu-latest.
         exclude:
           - os: ubuntu-latest
             python: '3.9'
+          - os: macos-15-intel
+            python: '3.12'
+          - os: macos-15-intel
+            python: '3.13'
         include:
           - os: ubuntu-24.04
             python: '3.9'
