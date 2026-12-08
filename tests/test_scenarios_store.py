@@ -38,9 +38,12 @@ class ScenariosStoreTests(unittest.TestCase):
         self.assertEqual(
             [item["id"] for item in listing["templates"]],
             [
-                "baseline-check", "block-context-preflight", "block-human-signoff",
-                "bug-hunt", "deep-review", "incident-triage",
-                "pr-ready", "pre-commit-review", "release-notes", "review", "spec-feature",
+                "baseline-check", "block-context-preflight", "block-evidence-anchor",
+                "block-grounded-review", "block-human-signoff", "bug-hunt", "deep-review",
+                "engineering-research", "feature-development", "incident-triage",
+                "knowledge-curation", "knowledge-validation", "onboarding",
+                "pre-commit-review", "project-onboarding", "release-notes",
+                "review", "workspace-hygiene",
             ],
         )
 

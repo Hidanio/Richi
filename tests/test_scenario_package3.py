@@ -1218,7 +1218,7 @@ class ScenarioPackage3Tests(unittest.TestCase):
         self.assertEqual(r_glob["steps"][0]["status"], "blocked")
         self.assertIn("project-scoped", r_glob["steps"][0]["reason"])
 
-        # 4b) --task project guard + `scn-utask-*` confirmed edge + all 3 built-in templates (`release-notes`, `spec-feature`, `incident-triage`)!
+        # 4b) --task project guard + `scn-utask-*` confirmed edge + S2 verified_by guard + built-in templates (`release-notes`, `feature-development`, `incident-triage`)!
         today_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         self.cli("entry", "put", "--json", "-", stdin_text=json.dumps([
             {
@@ -1275,8 +1275,32 @@ class ScenarioPackage3Tests(unittest.TestCase):
         rn_st = self.cli("--project-path", str(self.repo), "scenario", "status", rn["run_id"])
         self.assertEqual(rn_st["status"], "done")
 
-        # Complete `spec-feature` (S2)
-        sf = self.cli("--project-path", str(self.repo), "scenario", "run", "spec-feature",
+        # Complete S2 verified_by ancestor isolation guard (`s2-spec-guard`) + built-in `feature-development`!
+        s2_spec_def = {
+            "format": "richi-scenario",
+            "format_version": 1,
+            "id": "s2-spec-guard",
+            "title": "S2 verified_by guard",
+            "inputs": {"feature": {"type": "string", "required": True}},
+            "steps": [
+                {"id": "spec", "type": "instruction", "title": "Spec", "needs": [], "params": {"text": "Draft {{inputs.feature}}"}},
+                {"id": "approve_spec", "type": "gate", "title": "Approve", "needs": ["spec"],
+                 "params": {"question": "Approve {{steps.spec.summary}}?", "options": ["approve", "revise"], "allow_comment": True}},
+                {"id": "implement", "type": "instruction", "title": "Implement", "needs": ["approve_spec"],
+                 "if": "steps.approve_spec.answer == 'approve'", "params": {"text": "Implement {{steps.spec.summary}}"}},
+                {"id": "record_decision", "type": "memory.record", "title": "Record", "needs": ["approve_spec", "implement"],
+                 "if": "steps.approve_spec.answer == 'approve' and steps.implement.status == 'done'",
+                 "params": {
+                     "kind": "decision",
+                     "title": "Spec: {{inputs.feature}}",
+                     "summary": "Spec: {{steps.spec.summary}}\nNotes: {{steps.approve_spec.comment | default('none')}}",
+                     "knowledge_state": "confirmed",
+                     "verified_by": "approve_spec",
+                 }},
+            ],
+        }
+        self.cli("scenario", "apply", "--json", "-", stdin_text=json.dumps({"action": "add", "scope": "project", "project": "svc", "definition": s2_spec_def}))
+        sf = self.cli("--project-path", str(self.repo), "scenario", "run", "s2-spec-guard",
                       "--project", "svc", "--input", "feature=token-rotation")
         self.cli("--project-path", str(self.repo), "scenario", "next", sf["run_id"], "--claim")
         self.cli("--project-path", str(self.repo), "scenario", "report", sf["run_id"], "spec", "--json", "-",
@@ -1295,6 +1319,29 @@ class ScenarioPackage3Tests(unittest.TestCase):
         # Searchable in default `richi recall`!
         recalled_sf = self.cli("recall", "Rotate tokens grace window", "--project", "svc")
         self.assertTrue(any(r["id"] == sf_entry["id"] for r in recalled_sf["results"]))
+
+        # Complete built-in `feature-development` (including embedded `block-grounded-review`) -> records `confirmed` decision!
+        fd = self.cli("--project-path", str(self.repo), "scenario", "run", "feature-development",
+                      "--project", "svc", "--input", "feature=webhook-idempotency")
+        self.cli("--project-path", str(self.repo), "scenario", "claim", fd["run_id"], "design_plan")
+        self.cli("--project-path", str(self.repo), "scenario", "report", fd["run_id"], "design_plan", "--json", "-",
+                 stdin_text=json.dumps({"status": "done", "summary": "Idempotency key table with 24h TTL.",
+                                        "data": {"affected_files": ["src/auth.py"], "invariants": ["atomic upsert"]}}))
+        self.cli("--project-path", str(self.repo), "scenario", "answer", fd["run_id"], "approve_design", "implement")
+        self.cli("--project-path", str(self.repo), "scenario", "claim", fd["run_id"], "implement")
+        self.cli("--project-path", str(self.repo), "scenario", "report", fd["run_id"], "implement", "--json", "-",
+                 stdin_text=json.dumps({"status": "done", "summary": "Implemented upsert.", "data": {"changed_files": ["src/auth.py"]}}))
+        self.cli("--project-path", str(self.repo), "scenario", "claim", fd["run_id"], "verify_tests")
+        self.cli("--project-path", str(self.repo), "scenario", "report", fd["run_id"], "verify_tests", "--json", "-",
+                 stdin_text=json.dumps({"status": "done", "summary": "All unit tests pass.", "data": {"tests_passed": True}}))
+        self.cli("--project-path", str(self.repo), "scenario", "claim", fd["run_id"], "independent_review__audit")
+        self.cli("--project-path", str(self.repo), "scenario", "report", fd["run_id"], "independent_review__audit", "--json", "-",
+                 stdin_text=json.dumps({"status": "done", "summary": "Clean diff.", "data": {"findings": [], "has_issues": False}}))
+        self.cli("--project-path", str(self.repo), "scenario", "answer", fd["run_id"], "signoff", "confirm",
+                 "--comment", "Approved for production.")
+        fd_entry = self.cli("entry", "get", f"decision:scenario-{fd['run_id']}-record_outcome")
+        self.assertEqual(fd_entry["knowledge_state"], "confirmed")
+        self.assertIsNotNone(fd_entry["verified_at"])
 
         # Complete `incident-triage` (`rollback` -> records `hypothesis`)
         it = self.cli("--project-path", str(self.repo), "scenario", "run", "incident-triage",

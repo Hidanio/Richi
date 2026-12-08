@@ -1267,3 +1267,75 @@ def _extract_run_findings(defn, step_rows):
         "has_final_step": bool(dominating_steps or critic_step_ids),
         "has_emitting_step": bool(done_emitting),
     }
+
+
+def remediated_files_by_step(defn, step_rows):
+    """Map DAG ancestor step IDs to normalized file paths reported in completed `fixed_files` remediation steps."""
+    steps_list = defn.get("steps") or () if isinstance(defn, dict) else ()
+    rem_step_ids = set()
+    for st in steps_list:
+        if not isinstance(st, dict) or not st.get("id"):
+            continue
+        out_data = (st.get("outputs") or {}).get("data") or {}
+        if isinstance(out_data, dict) and "fixed_files" in out_data:
+            rem_step_ids.add(st["id"])
+    if not rem_step_ids or not step_rows:
+        return {}
+    try:
+        ancestry = scenario_format.ancestors(defn)
+    except Exception:
+        return {}
+    rows_by_sid = {}
+    for srow in step_rows:
+        sid = srow["step_id"]
+        if sid in rem_step_ids:
+            rows_by_sid.setdefault(sid, []).append(srow)
+    by_ancestor = {}
+    for rem_sid in rem_step_ids:
+        rows = rows_by_sid.get(rem_sid) or ()
+        if not rows or not all(r["status"] in {"done", "skipped"} for r in rows):
+            continue
+        done_rows = [r for r in rows if r["status"] == "done"]
+        if not done_rows:
+            continue
+        fixed_files = set()
+        for r in done_rows:
+            raw_res = r["result_json"]
+            if not raw_res:
+                continue
+            try:
+                parsed = json.loads(raw_res)
+            except (ValueError, TypeError):
+                continue
+            data = parsed.get("data") if isinstance(parsed, dict) else None
+            raw_files = data.get("fixed_files") if isinstance(data, dict) else None
+            if not isinstance(raw_files, list):
+                continue
+            for p in raw_files:
+                if isinstance(p, str):
+                    nf = _normalize_file(p)
+                    if nf:
+                        fixed_files.add(nf)
+        if not fixed_files:
+            continue
+        for anc_id in ancestry.get(rem_sid, ()):
+            by_ancestor.setdefault(anc_id, set()).update(fixed_files)
+    return {sid: frozenset(paths) for sid, paths in by_ancestor.items()}
+
+
+def default_finding_resolution(finding, remediated_by_step=None):
+    """Default resolution for a finding when no explicit user triage feedback overrides it."""
+    if finding.get("status") == "disproved":
+        return "unreviewed_dismissed"
+    if remediated_by_step:
+        nf = _normalize_file(finding.get("file") or "")
+        step_ids = {
+            sk.split(".", 1)[0]
+            for sk in (finding.get("source_steps") or ())
+            if isinstance(sk, str) and sk
+        }
+        if not step_ids and finding.get("step_id"):
+            step_ids = {finding["step_id"]}
+        if nf and step_ids and all(nf in (remediated_by_step.get(sid) or ()) for sid in step_ids):
+            return "fixed"
+    return "open"

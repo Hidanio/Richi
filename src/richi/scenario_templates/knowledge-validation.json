@@ -1,0 +1,144 @@
+{
+  "format": "richi-scenario",
+  "format_version": 1,
+  "id": "knowledge-validation",
+  "title": "Knowledge validation and source freshness audit",
+  "description": "Periodic Richi maintenance scenario: check conditional TTL, Git drift, decision reconsideration triggers, standing rules and aged Review Hub false-positive patterns against current code, publish a diffable /#storage audit report, and apply Gate-D4-verified updates.",
+  "when_to_use": "After releases or major refactors in a dedicated clean service chat to audit conditional TTL, Git drift, decision triggers and Review Hub governance against current code.",
+  "run_title": "Knowledge Validation: {{inputs.scope_hint}}",
+  "category": "system",
+  "tags": ["system", "maintenance", "validation", "richi"],
+  "inputs": {
+    "scope_hint": {
+      "type": "string",
+      "title": "Target project or topic",
+      "eval_role": "input",
+      "description": "Project ID, topic or ref subset to validate",
+      "default": "current project or workspace"
+    },
+    "stale_days": {
+      "type": "number",
+      "title": "Optional calendar TTL override (days)",
+      "description": "Optional override in days for living_confirmed calendar TTL (0 uses workspace/project conditional TTL policies from richi freshness)",
+      "default": 0
+    }
+  },
+  "steps": [
+    {
+      "id": "prior_audits",
+      "type": "memory.brief",
+      "title": "Check prior validation runs and scope context",
+      "needs": [],
+      "params": {
+        "question": "knowledge validation audit {{inputs.scope_hint}}",
+        "limit": 10,
+        "include_past_runs": true
+      }
+    },
+    {
+      "id": "diagnostic_sweep",
+      "type": "instruction",
+      "title": "Run Freshness, Punisher, decision-trigger and governance sweep",
+      "needs": ["prior_audits"],
+      "params": {
+        "text": "Run a read-only validation and governance sweep for '{{inputs.scope_hint}}' (prior: {{steps.prior_audits.summary}}; omit `--project-path` on workspace-wide runs). Execute `richi status --projects`, `richi freshness status --check-git`, `richi freshness policy show`, `richi freshness handoff --format json` (add `--project <ID>` when project-scoped), `richi punisher` (pass `--stale-days <INT>` only when `{{inputs.stale_days}} >= 1`), `richi query select --family entry --where \"kind IN ('decision', 'task')\"` (inspect `decision_card.reconsider_when` and reconsideration triggers), `richi rules list`, and `richi scenario review-hub` (`--project <ID>` when project-scoped) to check `git_drift`, `ttl_expired`, rule references and aged (>90d) `kpis.fp_health.stale` patterns. Return data.candidates (list) and data.git_drift (list)."
+      },
+      "outputs": {
+        "data": {
+          "candidates": {
+            "type": "list",
+            "required": true
+          },
+          "git_drift": {
+            "type": "list",
+            "required": true
+          }
+        }
+      },
+      "checks": [
+        {
+          "kind": "data_required",
+          "path": "candidates"
+        },
+        {
+          "kind": "data_required",
+          "path": "git_drift"
+        }
+      ]
+    },
+    {
+      "id": "code_reverification",
+      "type": "storage",
+      "title": "Gate D4 code reverification and /#storage audit report",
+      "needs": ["diagnostic_sweep"],
+      "if": "steps.diagnostic_sweep.status == 'done'",
+      "hints": {
+        "subagent": true
+      },
+      "params": {
+        "text": "In a clean read-only context, enforce Gate D4 (never confirm from metadata, age or passing tests alone): read full payloads (`richi entry get <ID>`, `richi entity get <ID>`, `richi edge get <ID>`), `richi sources diff --ref <REF>` and current repository files for {{steps.diagnostic_sweep.data.candidates | default('[]')}} and {{steps.diagnostic_sweep.data.git_drift | default('[]')}}. Classify each into `still_valid`, `needs_supersede_or_edit`, `broken_contract_backlog` (code broke a confirmed invariant), or `leave_unchanged`. When `step.storage.commands.put_stdin` is present and >= 1 project exists (`step.storage.registered_projects`), publish a diffable report via `step.storage.commands.put_stdin` (`--name validation.md`, `--base` from `step.storage.recommended_base`, omitting `--title`/`--type` on v2+ and omitting `--task` if workspace-wide; run `richi artifact diff <PREV_URI> <NEW_URI>` when `step.storage.existing` is present) + `richi artifact shorten <NEW_URI>` and attach `artifacts: [\"<SHORT_URI>\"]`. Return data.verdicts (list).",
+        "artifact_id": "knowledge-validation",
+        "artifact_type": "report"
+      },
+      "outputs": {
+        "data": {
+          "verdicts": {
+            "type": "list",
+            "required": true
+          }
+        }
+      },
+      "checks": [
+        {
+          "kind": "data_required",
+          "path": "verdicts"
+        }
+      ]
+    },
+    {
+      "id": "approve_updates",
+      "type": "gate",
+      "title": "Approve knowledge validation actions",
+      "needs": ["code_reverification"],
+      "if": "steps.code_reverification.status == 'done'",
+      "params": {
+        "question": "Knowledge validation verdicts for '{{inputs.scope_hint}}':\n{{steps.code_reverification.summary}}\n\nWhich updates should be applied?",
+        "options": ["apply_approved", "refresh_dates_only", "report_only"],
+        "allow_comment": true
+      }
+    },
+    {
+      "id": "apply_validated_changes",
+      "type": "instruction",
+      "title": "Apply Gate-D4-verified updates with CAS",
+      "needs": ["approve_updates"],
+      "if": "steps.approve_updates.status == 'done' and steps.approve_updates.answer != 'report_only'",
+      "params": {
+        "text": "Execute '{{steps.approve_updates.answer}}' (notes: {{steps.approve_updates.comment | default('none')}}) on Gate-D4-verified items in {{steps.code_reverification.summary}}: (1) for `still_valid` records, run `richi freshness confirm <REF> --expected-updated-at <TIMESTAMP>` (add `--reanchor-git --reason <TEXT>` for cosmetic `source.git` edits, or `richi sources capture --project <ID> --path <REL_PATH> --output <TMP_DIR>/src.json` + `richi sources attach --ref <REF> --json <TMP_DIR>/src.json --expected-updated-at <TIMESTAMP>` for legacy `git:` refs); (2) before content edits or superseding (`apply_approved`), run `richi backup` (omit `--project-path`), read full payloads, and write with `expected_updated_at` CAS (recording a `supersedes` edge before marking a replaced card `superseded`); (3) create a `/board` task via `richi tracker add <TITLE> --outcome <DETAILS> --project <ID> --request-id <KEY>` ONLY for confirmed `broken_contract_backlog` items (zero `/board` hygiene spam). Run `richi check` and return data.updated_refs (list)."
+      },
+      "outputs": {
+        "data": {
+          "updated_refs": {
+            "type": "list",
+            "required": true
+          }
+        }
+      },
+      "checks": [
+        {
+          "kind": "data_required",
+          "path": "updated_refs"
+        }
+      ]
+    }
+  ],
+  "layout": {
+    "positions": {
+      "prior_audits": {"x": 36, "y": 80},
+      "diagnostic_sweep": {"x": 352, "y": 80},
+      "code_reverification": {"x": 668, "y": 80},
+      "approve_updates": {"x": 984, "y": 80},
+      "apply_validated_changes": {"x": 1300, "y": 80}
+    }
+  }
+}

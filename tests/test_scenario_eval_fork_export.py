@@ -91,7 +91,8 @@ class ScenarioPhase3Tests(unittest.TestCase):
         templates = scenarios.builtin_templates()
         expected = {
             "review", "deep-review", "pre-commit-review", "bug-hunt",
-            "pr-ready", "spec-feature", "incident-triage", "baseline-check", "release-notes",
+            "feature-development", "incident-triage", "baseline-check", "release-notes",
+            "block-grounded-review", "block-evidence-anchor",
         }
         self.assertTrue(expected.issubset(set(templates)))
         for tid in expected:
@@ -148,8 +149,8 @@ class ScenarioPhase3Tests(unittest.TestCase):
 
     def test_export_and_trust_bound_import(self):
         # Export a built-in template with memory.record (requires trust!)
-        out_file = self.root / "spec-feature.json"
-        exp = self.cli("scenario", "export", "spec-feature", "--builtin", "--out", str(out_file))
+        out_file = self.root / "feature-development.json"
+        exp = self.cli("scenario", "export", "feature-development", "--builtin", "--out", str(out_file))
         sha = exp["sha256"]
         self.assertTrue(exp["security_summary"]["requires_trust"])
         self.assertTrue(out_file.is_file())

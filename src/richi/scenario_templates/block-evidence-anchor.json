@@ -1,0 +1,69 @@
+{
+  "format": "richi-scenario",
+  "format_version": 1,
+  "id": "block-evidence-anchor",
+  "title": "Publish /#storage artifact & Git source anchors",
+  "description": "Reusable building block that publishes a versioned report to Richi Artifact Store (/#storage) with a short ra:<16> URI and attaches Git byte anchors (git_only conditional TTL) to memory records.",
+  "when_to_use": "Embed after verification, research or audit steps to persist versioned /#storage dossiers and anchor confirmed records to exact Git commit and blob bytes.",
+  "tags": ["block", "storage", "provenance", "memory"],
+  "inputs": {
+    "artifact_slug": {
+      "type": "string",
+      "title": "Artifact ID",
+      "description": "Stable artifact slug in /#storage",
+      "default": "run-evidence-report"
+    },
+    "report_title": {
+      "type": "string",
+      "title": "Report title",
+      "description": "Display title for new /#storage artifact",
+      "default": "Verification & provenance report"
+    },
+    "evidence_summary": {
+      "type": "text",
+      "title": "Outcome & files to anchor",
+      "description": "Upstream summary, metrics or record refs to back with artifacts and Git bytes",
+      "required": true
+    }
+  },
+  "steps": [
+    {
+      "id": "anchor",
+      "type": "storage",
+      "title": "Publish /#storage dossier and attach Git anchors",
+      "needs": [],
+      "params": {
+        "text": "Package durable provenance for ({{inputs.evidence_summary}}): in eval dry-run mode (`step.storage.mode == \"eval_dry_run\"`), do not write to `/#storage` or memory (return `artifact_uris: [step.storage.dry_run_artifact_uri]` and `source_refs: []`). Otherwise, when `step.storage.commands.put_stdin` is present and >= 1 project is registered (`step.storage.registered_projects`), (1) use `step.storage.commands.put_stdin` (`--id` from `step.storage.effective_artifact_id`, `--base` from `step.storage.recommended_base`, passing `--title` trimmed from '{{inputs.report_title}}' to <= 512 chars and `--type report` only when `recommended_base == \"0\"`) + `richi artifact shorten <URI>` and attach `artifacts: [\"<SHORT_URI>\"]`; (2) capture committed or worktree code anchors via `richi sources capture --project <ID> --path <REL_PATH> --output <TMP_DIR>/src.json` and attach to target `entry:`/`entity:`/`edge:` records via `richi sources attach --ref <REF> --json <TMP_DIR>/src.json --expected-updated-at <TIMESTAMP>` (`git_only` conditional TTL). Return data.artifact_uris (list) and data.source_refs (list).",
+        "artifact_id": "{{inputs.artifact_slug}}",
+        "artifact_type": "report"
+      },
+      "outputs": {
+        "data": {
+          "artifact_uris": {
+            "type": "list",
+            "required": true
+          },
+          "source_refs": {
+            "type": "list",
+            "required": true
+          }
+        }
+      },
+      "checks": [
+        {
+          "kind": "data_required",
+          "path": "artifact_uris"
+        },
+        {
+          "kind": "data_required",
+          "path": "source_refs"
+        }
+      ]
+    }
+  ],
+  "layout": {
+    "positions": {
+      "anchor": {"x": 36, "y": 80}
+    }
+  }
+}

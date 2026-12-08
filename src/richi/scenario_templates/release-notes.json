@@ -3,9 +3,10 @@
   "format_version": 1,
   "id": "release-notes",
   "title": "Release preparation and notes",
-  "description": "Compile changes since the last tag, complete a human release checklist and record the release notes in Richi memory.",
+  "description": "Compile changes and Git-anchored memory impact since the last tag, publish a versioned /#storage changelog, complete a human release checklist and record the release in Richi memory.",
   "when_to_use": "Before tagging or publishing a new release version.",
   "run_title": "Release: {{inputs.version}}",
+  "category": "development",
   "tags": ["release", "daily"],
   "inputs": {
     "version": {
@@ -26,6 +27,7 @@
       "id": "context",
       "type": "memory.brief",
       "title": "Load release decisions and known risks",
+      "needs": [],
       "params": {
         "question": "release {{inputs.version}}",
         "limit": 10,
@@ -34,11 +36,13 @@
     },
     {
       "id": "draft_notes",
-      "type": "instruction",
-      "title": "Draft release notes",
+      "type": "storage",
+      "title": "Draft release notes and /#storage changelog",
       "needs": ["context"],
       "params": {
-        "text": "Review git log {{inputs.since_ref}}..HEAD and memory context ({{steps.context.summary}}) without modifying repository files. Draft structured release notes for {{inputs.version}} covering changes, fixes, breaking changes and migrations."
+        "text": "Inspect `git log {{inputs.since_ref}}..HEAD`, `richi sources impact --project <ID> --base {{inputs.since_ref}}` (when `--project` is active), and memory ({{steps.context.summary}}) in read-only mode without modifying repository files. Draft structured release notes for {{inputs.version}} covering features, fixes, breaking changes and migrations. In prod runs with a registered project (`step.storage.initialized` and `artifact_put_hint` present), publish to `/#storage` via `step.storage.commands.put_stdin` (`--name release-{{inputs.version}}.md`, `--base` from `step.storage.recommended_base`, omitting `--title`/`--type` when `step.storage.existing` is present) + `richi artifact shorten <URI>` and attach `artifacts: [\"<SHORT_URI>\"]`.",
+        "artifact_id": "release-notes",
+        "artifact_type": "report"
       },
       "checks": [
         {
@@ -52,11 +56,12 @@
       "type": "checklist",
       "title": "Release readiness checklist for {{inputs.version}}",
       "needs": ["draft_notes"],
+      "if": "steps.draft_notes.status == 'done'",
       "params": {
         "items": [
           {"text": "Tests and linters pass on the release commit", "required": true},
           {"text": "Breaking changes and migrations verified", "required": true},
-          {"text": "Release notes reviewed", "required": true}
+          {"text": "Release notes and /#storage changelog reviewed", "required": true}
         ]
       }
     },
@@ -72,7 +77,8 @@
         "summary": "{{steps.draft_notes.summary}}",
         "tags": ["release"],
         "knowledge_state": "confirmed",
-        "verified_by": "release_checklist"
+        "verified_by": "release_checklist",
+        "link_task": true
       }
     }
   ],

@@ -201,6 +201,7 @@
     role_richi:['Система Richi','Richi runtime'],
     role_agent:['ИИ-агент','AI agent'],
     role_human:['Человек','Human'],
+    storageBadge:['🗄 Хранилище','🗄 Storage'],
     linkModalTitle:['Привязка прогона к задаче','Link run to Backlog task'],
     linkTabExisting:['Выбрать существующую','Choose existing'],
     linkTabNew:['Создать новую задачу','Create new task'],
@@ -372,6 +373,7 @@
   function syncUrlWithRun(runId,mode='push'){
     if(mode==='none')return;
     if(isMapPage()){
+      if(!runId&&!location.hash.startsWith('#scenarios'))return;
       const baseHash=location.hash.startsWith('#scenarios')?location.hash.split('?')[0]:'#scenarios';
       const rawQ=location.hash.includes('?')?location.hash.slice(location.hash.indexOf('?')+1):'';
       const hp=new URLSearchParams(rawQ);
@@ -607,7 +609,7 @@
       node.style.left=p.x+'px';node.style.top=p.y+'px';
       node.style.textAlign='left';
       const top=el('div','scn-run-top');
-      const num=el('span','scn-node-num',(ds.block_parent||ds.type==='scenario'?'🧩 #':'#')+(idx+1));
+      const num=el('span','scn-node-num',(ds.block_parent||ds.type==='scenario'?'🧩 #':ds.type==='storage'?'🗄 #':'#')+(idx+1));
       const stTxt=rows.length>1
         ?(rows.filter(x=>x.status==='done'||x.status==='skipped').length+'/'+rows.length)
         :wt('st_'+st);
@@ -867,7 +869,10 @@
         }
         rwState.mutated=true;
         sub.close();
-        fetchRunPayload(r.run_id,{quiet:false});
+        closeSub();
+        await fetchRunPayload(r.run_id,{quiet:false});
+        const nextLinkBtn=ensureDialog().querySelector('[data-rw-focus-id="link-task-btn"]');
+        if(nextLinkBtn&&typeof nextLinkBtn.focus==='function'){try{nextLinkBtn.focus({preventScroll:true});}catch{}}
       }catch(err){
         errBox.textContent=err?.message||'Failed';
         errBox.hidden=false;
@@ -896,6 +901,7 @@
     const savedWbScroll=opts.preserveScroll&&prevWorkbench?prevWorkbench.scrollTop:0;
     const savedRailScroll=opts.preserveScroll&&prevRail?prevRail.scrollTop:0;
     const activeEl=opts.preserveScroll?document.activeElement:null;
+    const savedFocusId=(activeEl&&activeEl.dataset&&activeEl.dataset.rwFocusId)?activeEl.dataset.rwFocusId:'';
     const savedGateFocus=(activeEl&&activeEl.dataset&&activeEl.dataset.gateKey)
       ?{gateKey:activeEl.dataset.gateKey,selStart:activeEl.selectionStart,selEnd:activeEl.selectionEnd}
       :null;
@@ -1133,6 +1139,7 @@
     for(const [tKey,tLbl,hasAlert] of stageTabs){
       const tb=el('button','scn-seg-btn'+(hasAlert?' has-alert':''),tLbl);
       tb.type='button';
+      tb.dataset.rwFocusId='tab:'+tKey;
       tb.setAttribute('aria-pressed',String(rwState.activeTab===tKey));
       tb.addEventListener('click',()=>{rwState.activeTab=tKey;renderRunWindow();});
       stageSwitch.append(tb);
@@ -1230,6 +1237,7 @@
         });
 
         const sum=el('summary','rw-step-summary');
+        sum.dataset.rwFocusId='step:'+step.key;
         const sLeft=el('div','rw-step-left');
         const matrixTag=step.matrix&&typeof step.matrix==='object'&&Object.keys(step.matrix).length
           ?' ['+Object.entries(step.matrix).map(([k,v])=>k+'='+String(v)).join(', ')+']':'';
@@ -1239,6 +1247,7 @@
         );
         if(step.block_parent)sLeft.append(el('span','rw-badge',wt('blockStep')+step.block_parent));
         else if(step.type==='scenario')sLeft.append(el('span','rw-badge rw-badge-accent',wt('blockSummary')));
+        else if(step.type==='storage')sLeft.append(el('span','rw-badge',wt('storageBadge')));
         if(!det.open&&step.summary){
           sLeft.append(el('span','rw-step-preview','— '+step.summary.slice(0,80)+(step.summary.length>80?'…':'')));
         }
@@ -1271,7 +1280,21 @@
           for(const art of step.artifacts){
             const uri=typeof art==='string'?art:(art?.uri||'');
             if(!uri)continue;
-            artRow.append(el('code','',art?.title?(art.title+' ('+uri+')'):uri));
+            const label=art?.title?(art.title+' ('+uri+')'):uri;
+            if(uri.startsWith('richi://artifact/')||uri.startsWith('ra:')){
+              const qp=new URLSearchParams({uri});
+              if(r?.project_id)qp.set('project',r.project_id);
+              const link=el('a','rw-artifact-link',label);
+              link.href=(isMapPage()?'#storage?':'/#storage?')+qp.toString();
+              link.addEventListener('click',ev=>{
+                if(isMapPage()&&!ev.metaKey&&!ev.ctrlKey&&!ev.shiftKey&&!ev.altKey&&ev.button===0){
+                  closeScenarioRunWindow({fromHistory:true,skipFocus:true});
+                }
+              });
+              artRow.append(link);
+            }else{
+              artRow.append(el('code','',label));
+            }
           }
           sBody.append(artRow);
         }
@@ -1465,6 +1488,7 @@
           tActs.append(tLink);
         }
         const changeBtn=el('button','rw-btn rw-btn-sm',wt('taskChangeLink'));changeBtn.type='button';
+        changeBtn.dataset.rwFocusId='link-task-btn';
         changeBtn.addEventListener('click',()=>openInlineLinkTaskModal(r));
         tActs.append(changeBtn);
         taskCard.append(tActs);
@@ -1490,6 +1514,7 @@
       }else{
         taskCard.append(el('p','rw-muted-note',wt('taskUnlinked')));
         const attachBtn=el('button','rw-btn rw-btn-sm rw-btn-primary',wt('taskAttach'));attachBtn.type='button';
+        attachBtn.dataset.rwFocusId='link-task-btn';
         attachBtn.addEventListener('click',()=>openInlineLinkTaskModal(r));
         taskCard.append(attachBtn);
       }
@@ -1521,7 +1546,8 @@
 
     if(r.task_entry_id){
       const provLink=el('a','rw-prov-link',wt('graphNodeLink'));
-      provLink.href=r.project_id?('/#map?'+new URLSearchParams({project:r.project_id}).toString()):'/#map';
+      const mapPrefix=isMapPage()?'#map':'/#map';
+      provLink.href=r.project_id?(mapPrefix+'?'+new URLSearchParams({project:r.project_id}).toString()):mapPrefix;
       if(isMapPage()&&typeof window.richiFocusRunGraphNode==='function'){
         provLink.addEventListener('click',e=>{
           e.preventDefault();
@@ -1574,6 +1600,11 @@
             nextInp.setSelectionRange(savedGateFocus.selStart,savedGateFocus.selEnd??savedGateFocus.selStart);
           }
         }catch{}
+      }
+    }else if(savedFocusId){
+      const nextEl=[...dlg.querySelectorAll('[data-rw-focus-id]')].find(x=>x.dataset&&x.dataset.rwFocusId===savedFocusId);
+      if(nextEl&&typeof nextEl.focus==='function'){
+        try{nextEl.focus({preventScroll:true});}catch{}
       }
     }
   }

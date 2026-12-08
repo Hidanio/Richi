@@ -500,6 +500,7 @@ def security_summary(definition):
     commands = []
     skills = []
     instructions = []
+    storage_steps = []
     memory_records = []
     memory_reads = []
     human_prompts = []
@@ -565,6 +566,20 @@ def security_summary(definition):
                 "chars": len(txt),
                 "truncated": len(txt) > 140,
             })
+        elif stype == "storage":
+            txt = str(params.get("text") or "").strip()
+            st_item = {
+                "step_id": step["id"],
+                "preview": txt[:140],
+                "chars": len(txt),
+                "truncated": len(txt) > 140,
+            }
+            if params.get("artifact_id"):
+                aid_str = str(params["artifact_id"])
+                st_item["artifact_id"] = aid_str[:120]
+            if params.get("artifact_type"):
+                st_item["artifact_type"] = str(params["artifact_type"])[:64]
+            storage_steps.append(st_item)
         elif stype == "memory.record":
             sum_txt = str(params.get("summary") or "").strip()
             rec_item = {
@@ -729,12 +744,14 @@ def security_summary(definition):
     desc_txt = str(definition.get("description") or "").strip()
     run_title_txt = str(definition.get("run_title") or "").strip()
     wtu = str(definition.get("when_to_use") or "").strip()
+    category_txt = str(definition.get("category") or "").strip()
     tags_list = [str(t) for t in (definition.get("tags") or ()) if isinstance(t, str) and t.strip()]
     layout_obj = definition.get("layout") if isinstance(definition.get("layout"), dict) and definition.get("layout") else None
     out = {
         "commands": commands,
         "skills": skills,
         "instructions": instructions,
+        "storage_steps": storage_steps,
         "memory_records": memory_records,
         "memory_reads": memory_reads,
         "human_prompts": human_prompts,
@@ -760,6 +777,8 @@ def security_summary(definition):
         out["when_to_use"] = wtu[:200]
         out["when_to_use_chars"] = len(wtu)
         out["when_to_use_truncated"] = len(wtu) > 200
+    if category_txt:
+        out["category"] = category_txt[:60]
     if step_titles:
         out["step_titles"] = step_titles
     if step_conditions:

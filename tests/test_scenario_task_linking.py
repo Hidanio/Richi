@@ -766,7 +766,7 @@ assert.equal(g3.unlinkedRuns.length, 0);
 assert.equal(g3.evalRuns.length, 0);
 """
         )
-        res = subprocess.run([shutil.which("node"), "-e", script], capture_output=True, text=True, timeout=10)
+        res = subprocess.run([shutil.which("node"), "-"], input=script, capture_output=True, text=True, timeout=10)
         self.assertEqual(res.returncode, 0, res.stderr)
 
     def test_tracker_html_bilingual_task_runs_block_and_toggle_persistence(self):
@@ -872,7 +872,7 @@ const listBoxEn = renderTaskScenarioRuns('task:1', 'alpha', [sampleRun], 1, fals
 assert.ok(collectText(listBoxEn).includes('Findings: open 1/2'));
 """
         )
-        res = subprocess.run([shutil.which("node"), "-e", script], capture_output=True, text=True, timeout=10)
+        res = subprocess.run([shutil.which("node"), "-"], input=script, capture_output=True, text=True, timeout=10)
         self.assertEqual(res.returncode, 0, res.stderr)
 
     def test_open_scenario_run_modal_dom_order_and_task_project_sync(self):

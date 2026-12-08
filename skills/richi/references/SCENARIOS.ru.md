@@ -25,7 +25,14 @@ shell-команды и не поднимает агентов. Про верд�
 ```sh
 richi --compact-json scenario catalog
 richi --compact-json scenario list
+richi --compact-json scenario list --category system
 richi --compact-json scenario templates
+richi --compact-json scenario templates --category onboarding
+richi --compact-json scenario category list
+richi --compact-json scenario category add ml-ops --title 'ML Ops' --description 'Пайплайны обучения и оценки моделей'
+richi --compact-json scenario category update ml-ops --title 'ML Platform'
+richi --compact-json scenario category remove ml-ops
+richi --compact-json scenario category remove ml-ops --clear-scenarios
 richi --compact-json scenario show review --agent codex
 richi --compact-json scenario plan review --input branch=feature_x --agent codex
 richi --compact-json --project-path /path/to/service-example scenario plan pre-commit-review --definition-scope builtin
@@ -35,9 +42,24 @@ richi --compact-json scenario apply --json change.json
 ```
 
 `scenario catalog` возвращает `step_blocks` (`type`, `role`, `available`,
-`authorable`, `exposes`: 11 доступных для записи типов шагов и 2
+`authorable`, `exposes`: 12 доступных для записи типов шагов и 2
 зарезервированных слота `artifact.*` со `status: "planned"`), схемы проверок
-отчётов, `artifact_uri_contract` и предметные разделы. `scenario show` ищет в
+отчётов, `builtin_categories` (`onboarding`, `development`, `review`,
+`research`, `system`), `artifact_uri_contract` и предметные разделы. Встроенные
+шаблоны охватывают онбординг (`onboarding`, `project-onboarding`), разработку и релизы
+(`feature-development`, `release-notes`), ревью (`deep-review`, `review`,
+`pre-commit-review`, `bug-hunt`), исследования (`engineering-research`,
+`incident-triage`, `baseline-check`), периодическое системное обслуживание самого
+Richi (`knowledge-validation`, `knowledge-curation`, `workspace-hygiene` — для
+запуска в отдельном чистом сервисном чате) и переиспользуемые кубики
+(`block-context-preflight`, `block-grounded-review`, `block-evidence-anchor`,
+`block-human-signoff`). В определении сценария
+можно указать необязательное поле `category` (строчный slug `1-48` символов
+латиницы, цифр, `_` или `-`, начинающийся со строчной буквы; `all` и
+`uncategorized` зарезервированы, при этом `--category uncategorized` фильтрует
+сценарии без категории), а группа команд `scenario category` управляет
+пользовательскими категориями workspace в `metadata` без перезаписи сценариев и
+смены их SHA-256 хешей (если явно не передан флаг `scenario category remove <id> --clear-scenarios`). `scenario show` ищет в
 проекте, затем в workspace, затем среди встроенных шаблонов, возвращая
 `resolved_skills`, `missing_skills`, `referenced_scenarios` и
 `missing_scenarios`. `scenario plan` проверяет входы, развёртку вложенных блоков
@@ -74,12 +96,13 @@ richi --compact-json scenario apply --json change.json
 - Добавляй `inputs` только для осмысленных параметров выбора (не проси вручную
   вводить `branch` или `project_path`, если агент сам видит их в чате).
 - Доступные блоки шагов и схемы проверок смотри в `scenario catalog`, а примеры
-  конкретных `params` шагов — в `scenario show <template>` (11 типов шагов,
+  конкретных `params` шагов — в `scenario show <template>` (12 типов шагов,
   `matrix_mode`: `orthogonal` или `replicated`, явные `needs`; каждая
   подстановка `{{...}}` внутри `command.params.command` обязана заканчиваться на
   `| shell`).
 - Помечай переиспользуемые заготовки тегом `"block"` (как встроенные
-  `block-context-preflight` и `block-human-signoff`) и встраивай другой сценарий
+  `block-context-preflight`, `block-grounded-review`, `block-evidence-anchor` и
+  `block-human-signoff`) и встраивай другой сценарий
   одним узлом с `type: "scenario"` и
   `params: {"scenario": "<id>", "scope": "project"|"global"|"builtin", "inputs": {...}}`
   (секретные входы дочернего блока требуют `{{inputs.<parent_secret>}}`). При
@@ -91,6 +114,14 @@ richi --compact-json scenario apply --json change.json
 - Для read-only шагов ревью добавляй `no_dirty_git` (`mode: "unchanged"`) и
   `findings_grounded` (`path: "findings"`). Для независимых ревьюеров и критиков
   указывай `hints: {"subagent": true}`.
+- Для операций с Хранилищем артефактов Richi (`/#storage`) — публикация отчётов
+  и спецификаций, diff с прошлой ревизией, расстановка тегов или запуск
+  `artifact verify` / `repack` — используй `type: "storage"` (`params.text`,
+  необязательные однострочные `artifact_id` <= 120 символов и `artifact_type`
+  <= 64 символов из ASCII `[A-Za-z0-9_-]` вне `{{...}}`; секреты в `artifact_id`
+  и `artifact_type` запрещены). Добавляй проверку
+  `{"kind": "artifacts_required", "count": 1}` (1–50), когда шаг обязан вернуть
+  запечатанный `ra:<token>` или `richi://artifact/...`.
 - Шаг `memory.record` по умолчанию ставит `knowledge_state: "hypothesis"` и
   автоматически добавляет источники `scenario:<id>@v<version>` и
   `scenario-run:<run_id>`. Если `params.verified_by` указывает на предшествующий
@@ -165,7 +196,12 @@ EOF
    канонический синтаксис URI и совпадение `<store_uuid>` workspace без чтения
    каталога). В проектных запусках `prod` шаги в статусах `ready` и `claimed`
    возвращают `artifact_task_id` и `artifact_put_hint` для привязки
-   `artifact put` к карточке `task` запуска.
+   `artifact put` к карточке `task` запуска. Для шагов `type: "storage"` поле
+   `step.storage` также возвращает `effective_artifact_id`, `existing` (текущий
+   HEAD UUID/URI/версию, если артефакт уже есть), `recommended_base` (`"0"` для
+   v1 или HEAD UUID для v2+ без `--title`/`--type`) и `commands.put_stdin`, а
+   проверка `artifacts_required` (`count`, по умолчанию 1) отклоняет отчёты без
+   запечатанных URI артефактов.
 
 Параллельные шаги, передача аренды, вопросы человеку и продолжение после сжатия:
 
@@ -242,9 +278,14 @@ richi --compact-json scenario log --ttl-hours 72
 
 Вкладка **«Сценарии»** показывает сводку и разбор находок ревью, запуски с
 группировкой по задачам Бэклога (привязка и создание задачи в 1 клик, ссылки на
-узлы `task` и копируемые команды `scenario answer`; вопросы человеку в браузере
-только для чтения), каталог/редактор сценариев, библиотеку кубиков
-(`tags: ["block"]`) с переносимым экспортом и импортом JSON и журнал. В Бэклоге
-(`/tracker` и `/board`) привязанные прогоны разворачиваются прямо внутри карточек
-задач. Страница, открытая через `richi map`, сохраняет определения, привязку к
-задачам и вердикты напрямую; страница из закладки собирает команды CLI.
+узлы `task`, переходы к артефактам во вкладке `#storage` и копируемые команды
+`scenario answer`; вопросы человеку в браузере только для чтения),
+каталог/редактор сценариев с полками по категориям (`onboarding`, `development`,
+`review`, `research`, пользовательские категории через `scenario category` и
+сворачиваемый системный блок `system`), библиотеку кубиков (`tags: ["block"]`) с
+переносимым экспортом и импортом JSON и журнал (а сценарий `onboarding` работает
+в паре со страницей `<MAP_URL>/onboarding`). В Бэклоге (`/tracker` и `/board`)
+привязанные прогоны разворачиваются прямо внутри карточек задач. Страница,
+открытая через `richi map`, сохраняет определения, пользовательские категории,
+привязку к задачам и вердикты напрямую; страница из закладки собирает команды
+CLI.

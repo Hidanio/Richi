@@ -2,12 +2,322 @@
   // scenarios-pure: begin. No DOM here: tests/test_map_scenarios.py runs these lines under Node.
   const SCN_ID_RE=/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,99}$/;
   const SCN_STEP_ID_RE=/^[a-z][a-z0-9_-]{0,47}$/;
+  const SCN_CATEGORY_ID_RE=/^[a-z][a-z0-9_-]{0,47}$/;
   const SCN_INPUT_NAME_RE=/^[a-z][a-z0-9_]{0,47}$/;
+  const SCN_BUILTIN_CATEGORIES=[
+    {id:'onboarding',title:'Знакомство и старт',short:'Онбординг',icon:'🧭',description:'Интерактивное знакомство со всеми возможностями Richi после установки и онбординг репозиториев',system:false,builtin:true},
+    {id:'development',title:'Разработка и релизы',short:'Разработка',icon:'🚀',description:'Полный цикл планирования, реализации, проверки и выпуска функциональности с обновлением знаний',system:false,builtin:true},
+    {id:'review',title:'Ревью кода и архитектуры',short:'Ревью',icon:'🔎',description:'Многоэтапное код-ревью, поиск дефектов и исследование системной архитектуры',system:false,builtin:true},
+    {id:'research',title:'Исследования и инциденты',short:'Исследования',icon:'🧪',description:'Формирование гипотез, воспроизводимые эксперименты, сравнение baseline и разбор сбоев',system:false,builtin:true},
+    {id:'system',title:'Обслуживание и чистка Richi',short:'Обслуживание Richi',icon:'⚙',description:'Периодические системные сценарии для отдельного сервисного чата: ревизия свежести (TTL/Git), курация графа и уборка хранилища Richi',system:true,builtin:true},
+  ];
+  const SCN_BUILTIN_RU={
+    'onboarding':{
+      title:'Онбординг: интерактивное знакомство с возможностями Richi',
+      description:'Живой интерактивный квест по Richi: откройте радар карты, в диалоге с микро-примерами разберитесь, как устроены память с карантином гипотез, Энциклопедия, правила, Бэклог, DAG-сценарии, Центр ревью и самоочистка, и выполните первую миссию.',
+      when_to_use:'Сразу после установки Richi или создания нового workspace (работает без Git-репозитория)',
+      inputs:{
+        depth:{title:'Формат прохождения',description:'Пошаговый интерактивный квест с микро-демо, экспресс-шпаргалка на 1 экран или сразу к настройке'},
+        primary_goal:{title:'Для каких задач используете Richi',description:'Примеры и рекомендации подстроятся под ваш рабочий процесс'},
+      },
+      steps:{
+        check_workspace_memory:'Проверить текущее состояние workspace',
+        welcome_and_live_radar:'Открыть живой радар карты и схему Richi',
+        choose_tour_style:'Выбрать темп интерактивного тура',
+        tour_memory_and_graph:'Акт 1: Живое демо памяти, Энциклопедии и поиска',
+        memory_checkpoint:'Выбрать фокус Акта 2 или задать вопрос',
+        tour_workflows_and_hygiene:'Акт 2: Правила, Бэклог, Сценарии, Ревью и гигиена',
+        choose_hands_on:'Выбрать живую практическую миссию',
+        execute_hands_on:'Выполнить выбранную стартовую миссию',
+        record_cheatsheet:'Зажечь первую подтверждённую карточку на графе',
+      },
+    },
+    'project-onboarding':{
+      title:'Онбординг проекта и первичная база знаний',
+      description:'Изучить существующий репозиторий в режиме чтения, найти точки входа, проверить команды сборки и тестов, опубликовать досье архитектуры в /#storage и записать привязанные к Git карточки знаний.',
+      when_to_use:'Когда подключаете существующий репозиторий к Richi и формируете начальную карту проекта и Энциклопедии',
+      inputs:{
+        repo_target:{title:'Репозиторий или подсистема',description:'Путь к репозиторию, имя проекта или модуль для изучения'},
+        focus:{title:'Фокус изучения',description:'На что обратить особое внимание при первичном анализе'},
+      },
+      steps:{
+        existing_memory:'Проверить существующие записи в памяти',
+        structure_and_commands:'Найти точки входа, команды сборки и тестов',
+        architecture_and_concepts:'Выделить границы модулей и доменные понятия',
+        synthesize_plan:'Собрать план первичной базы знаний',
+        approve_onboarding:'Согласовать карточки для сохранения',
+        persist_knowledge:'Зарегистрировать проект, сохранить знания и досье /#storage',
+      },
+    },
+    'feature-development':{
+      title:'Разработка функциональности с обновлением знаний',
+      description:'Полный инженерный цикл: контекст из памяти, публикация спецификации в /#storage и согласование контрактов, реализация с автотестами, встроенный кубик независимого ревью diff с доработкой и запись решений.',
+      when_to_use:'Единый рабочий сценарий реализации фичи от ТЗ в /#storage до тестов, ревью и привязки к Git',
+      inputs:{
+        feature:{title:'Цель фичи или задачи',description:'Краткое описание функциональности, которую нужно реализовать'},
+        test_cmd:{title:'Команда проверки тестов',description:'Команда запуска тестов или auto для автоопределения по проекту'},
+      },
+      steps:{
+        context:'Загрузить контекст, правила и прошлые решения',
+        design_plan:'Анализ влияния, дизайн и спецификация в /#storage',
+        approve_design:'Согласовать план реализации',
+        implement:'Реализовать функциональность и тесты',
+        verify_tests:'Прогнать тесты и линтеры',
+        independent_review:'Кубик: независимое ревью diff и контрактов',
+        remediation_gate:'Решение по замечаниям ревью',
+        fix_and_retest:'Исправить замечания и повторить тесты',
+        signoff:'Финальное подтверждение результата',
+        record_outcome:'Зафиксировать решения и контракты в памяти',
+      },
+    },
+    'release-notes':{
+      title:'Подготовка релизных заметок (Release Notes)',
+      description:'Собрать архитектурные решения и затронутые Git-привязки релиза из памяти, опубликовать версионированный changelog в /#storage, пройти релизный чек-лист и сохранить карточку релиза.',
+      when_to_use:'При выпуске новой версии для сборки changelog в /#storage и проверки готовности релиза',
+      inputs:{
+        version:{title:'Версия релиза',description:'Тег или номер выпускаемой версии (например, v1.5.0)'},
+        since_ref:{title:'Базовый тег или коммит',description:'От какой ревизии собирать изменения'},
+      },
+      steps:{
+        context:'Загрузить решения и риски релиза',
+        draft_notes:'Сформировать заметки релиза и changelog в /#storage',
+        release_checklist:'Чек-лист готовности релиза',
+        save_release:'Записать релиз в память Richi',
+      },
+    },
+    'pre-commit-review':{
+      title:'Быстрая самопроверка перед коммитом',
+      description:'Лёгкая проверка локальных правок в один проход без субагентов: сверка с памятью проекта, поиск очевидных ошибок в текущем diff и быстрое решение перед git commit.',
+      when_to_use:'Быстрая проверка локального git diff за 1–2 минуты перед коммитом',
+      inputs:{
+        target:{title:'Что проверять в Git',description:'Рабочее дерево, HEAD или диапазон коммитов'},
+        focus:{title:'Фокус внимания',description:'На какие риски смотреть в первую очередь'},
+      },
+      steps:{
+        context:'Подтянуть память проекта и прошлые паттерны',
+        diff_check:'Проверить Git diff (read-only)',
+        decision:'Решение перед коммитом',
+      },
+    },
+    'review':{
+      title:'Многоаспектное ревью ветки или PR',
+      description:'Параллельная проверка изменений ветки по нескольким направлениям (логика, безопасность, тесты) со слиянием и ранжированием подтверждённых в коде замечаний.',
+      when_to_use:'Стандартное ревью PR или ветки по нескольким ракурсам одновременно',
+      inputs:{
+        branch:{title:'Проверяемая ветка',description:'Имя ветки или HEAD'},
+        base:{title:'Базовая ветка',description:'Целевая ветка слияния (например, main)'},
+        angles:{title:'Направления проверки',description:'Ракурсы параллельного ревью'},
+        strict:{title:'Строгий режим',description:'Повышенная требовательность к граничным случаям'},
+      },
+      steps:{
+        context:'Загрузить контекст памяти для diff',
+        angle:'Ревью ракурса ({{matrix.angle}})',
+        merge:'Объединить и ранжировать находки',
+        approve:'Решение по итогам ревью',
+      },
+    },
+    'deep-review':{
+      title:'Глубокое ревью кода и архитектуры с дебатами',
+      description:'Семиэтапное ревью кода и архитектуры: self-review, независимый ревьюер, кросс-ревью, критик кода, аудит границ/связности/рантайм-архитектуры с критиком и итоговый синтез с ADR-отчётом в /#storage.',
+      when_to_use:'Крупные PR, рефакторинги или изменения подсистем, где нужны глубокая верификация кода и аудит архитектуры',
+      inputs:{target:{title:'Изменения Git для ревью',description:'Диапазон веток или коммитов (например, main...HEAD)'}},
+      steps:{
+        self_review:'Self-review изменений',
+        independent_review:'Независимое ревью в чистом контексте',
+        cross_review:'Кросс-ревью и сверка выводов',
+        code_critic:'Проверка функциональным критиком',
+        architecture_review:'Аудит границ и архитектуры изменений',
+        architecture_critic:'Проверка архитектурным критиком',
+        agent_debates:'Дебаты агентов и ADR-вердикт в /#storage',
+      },
+    },
+    'bug-hunt':{
+      title:'Охота на баги с состязательной верификацией',
+      description:'Несколько независимых проходов поиска скрытых дефектов в модуле или ветке с состязательным опровержением кандидатов, отчётом в /#storage и опциональным исправлением блокеров.',
+      when_to_use:'Целенаправленный поиск и устранение багов в критичном модуле или перед важным релизом',
+      inputs:{
+        target:{title:'Целевой модуль, путь или ветка',description:'Например, HEAD или src/payments'},
+        passes:{title:'Независимые проходы поиска',description:'Число параллельных проходов для консенсуса'},
+      },
+      steps:{
+        context:'Загрузить контекст и паттерны ложных срабатываний',
+        sweep:'Поиск багов ({{matrix.pass_name}})',
+        disprove:'Состязательная проверка (попытка опровергнуть)',
+        triage:'Решение по подтверждённым багам',
+        fix_and_verify:'Исправить блокеры и проверить тестами',
+      },
+    },
+    'engineering-research':{
+      title:'Инженерное исследование, эксперименты и решение',
+      description:'Изучить прошлые наработки, сформулировать фальсифицируемые гипотезы и критерии отказа, провести воспроизводимый эксперимент с учётом временных папок, оценить данные и записать решение.',
+      when_to_use:'Проверка гипотез, бенчмарки и выбор технического решения до основной разработки',
+      inputs:{
+        question:{title:'Исследовательский вопрос',description:'Гипотеза, узкое место или архитектурная развилка'},
+        criteria:{title:'Критерии оценки',description:'Метрики и ограничения для выбора варианта'},
+      },
+      steps:{
+        prior_work:'Подтянуть прошлые эксперименты и ограничения',
+        formulate_hypotheses:'Сформулировать гипотезы и критерии отказа',
+        approve_experiment:'Согласовать план эксперимента',
+        run_experiment:'Провести воспроизводимый эксперимент и замеры',
+        evidence_critic:'Критика данных и подготовка вариантов решения',
+        decision_gate:'Выбрать инженерное решение',
+        finalize_and_cleanup:'Оформить решение и очистить одобренные черновики',
+        record_research:'Сохранить результаты эксперимента в память',
+      },
+    },
+    'incident-triage':{
+      title:'Разбор инцидента и поиск первопричины (RCA)',
+      description:'Проверить похожие сбои в памяти, воспроизвести и локализовать первопричину без догадок, согласовать план устранения, применить фикс и задокументировать разбор.',
+      when_to_use:'При сбое в продакшене, регрессии или сложной ошибке с неясной причиной',
+      inputs:{symptom:{title:'Симптом или текст ошибки',description:'Что сломалось, логи или условия проявления'}},
+      steps:{
+        prior:'Найти похожие инциденты в памяти',
+        rca:'Воспроизвести и локализовать первопричину',
+        mitigate_gate:'Выбрать стратегию устранения',
+        apply_fix:'Применить согласованное исправление',
+        record_rca:'Записать расследование в память Richi',
+      },
+    },
+    'baseline-check':{
+      title:'Сверка метрик с эталонным запуском (Baseline)',
+      description:'Снять контрольные метрики производительности или качества, автоматически сравнить их с закреплённым эталонным запуском и принять решение при отклонениях.',
+      when_to_use:'Регулярный контроль времени выполнения, размера или предупреждений относительно baseline',
+      inputs:{target:{title:'Объект замера',description:'Сборка, тест или модуль для измерения'}},
+      steps:{
+        context:'Загрузить историю прошлых замеров',
+        measure:'Измерить текущие метрики',
+        compare_base:'Сравнить с закреплённым baseline',
+        verdict:'Принять дельту метрик?',
+      },
+    },
+    'knowledge-validation':{
+      title:'Проверка актуальности и свежести знаний',
+      description:'Периодический системный сценарий Richi: аудит условного TTL, Git-дрейфа, триггеров пересмотра решений, правил и устаревших FP-паттернов со строгой проверкой по коду (Gate D4) и отчётом в /#storage.',
+      when_to_use:'В отдельном чистом сервисном чате после релизов или крупных рефакторингов',
+      inputs:{
+        scope_hint:{title:'Проект или тема для проверки',description:'ID проекта, раздел знаний или весь workspace'},
+        stale_days:{title:'Переопределение календарного TTL (дней)',description:'Необязательный порог в днях для living_confirmed (0 — использовать политики TTL из «Память и свежесть»)'},
+      },
+      steps:{
+        prior_audits:'Проверить прошлые ревизии знаний',
+        diagnostic_sweep:'Прогнать Freshness, Punisher, триггеры решений и правила',
+        code_reverification:'Сверить утверждения с кодом (Gate D4) и отчёт /#storage',
+        approve_updates:'Одобрить обновления карточек',
+        apply_validated_changes:'Применить обновления и перепривязку с CAS',
+      },
+    },
+    'knowledge-curation':{
+      title:'Ревизия карточек, дедупликация и гигиена графа',
+      description:'Еженедельный системный сценарий Richi: разбор карантина гипотез, безопасная дедупликация с картой происхождения в /#storage, связывание понятий Энциклопедии и ревизия предпочтений.',
+      when_to_use:'Раз в неделю в отдельном чистом сервисном чате для поддержания чистоты графа знаний',
+      inputs:{scope_hint:{title:'Область ревизии',description:'ID проекта или весь текущий workspace'}},
+      steps:{
+        inventory:'Инвентаризация гипотез, дубликатов, предпочтений и графа',
+        curation_plan:'Проверить безопасность слияний и собрать план',
+        approve_curation:'Согласовать план ревизии карточек',
+        apply_curation:'Бэкап базы, CAS-обновление и карта в /#storage',
+      },
+    },
+    'workspace-hygiene':{
+      title:'Чистка хранилища, артефактов, рабочих папок и журналов',
+      description:'Ежемесячный системный сценарий Richi: ревизия SQLite, индексов, целостности и сжатия /#storage (verify/repack/backup), временных worktree и журналов со снимком динамики объёма.',
+      when_to_use:'Раз в месяц в отдельном чистом сервисном чате или при росте объёма базы и диска',
+      inputs:{
+        discover_disk:{title:'Искать временные папки агентов (--discover)',description:'Включить поиск остаточных клонов и папок экспериментов на диске'},
+        journal_keep_hours:{title:'Хранить журнал завершённых запусков (часов)',description:'Очистить старые события закрытых запусков (<= 0 — очистить все закрытые)'},
+      },
+      steps:{
+        inspect_footprint:'Измерить SQLite, /#storage, остатки экспериментов и журнал',
+        classify_safety:'Проверить безопасность обслуживания базы и папок',
+        approve_cleanup:'Одобрить объём очистки workspace',
+        execute_cleanup:'Выполнить очистку, repack артефактов и снимок в /#storage',
+      },
+    },
+    'block-context-preflight':{
+      title:'Контекстный префлайт из памяти Richi',
+      description:'Готовый стартовый кубик: собирает сжатую сводку из памяти Richi и прошлых запусков, после чего проверяет Git-привязки (sources related) и риски в режиме чтения.',
+      when_to_use:'Вставляйте в начало любого инженерного сценария для автоматической загрузки контекста',
+      inputs:{topic:{title:'Тема или область',description:'По какой теме собрать контекст из памяти'}},
+      steps:{
+        brief:'Собрать целевую сводку из памяти',
+        preflight:'Оценка рисков и Git-привязок (read-only)',
+      },
+    },
+    'block-grounded-review':{
+      title:'Независимое grounded-ревью в чистом контексте',
+      description:'Готовый кубик ревью: подтягивает память и паттерны ложных срабатываний, затем запускает субагента в чистом контексте с проверкой реальных строк в Git (findings_grounded и no_dirty_git).',
+      when_to_use:'Встраивайте внутрь сценариев разработки и рефакторинга перед финальной приёмкой',
+      inputs:{
+        target:{title:'Diff, ветка или область ревью',description:'Диапазон Git, название фичи или проверяемый модуль'},
+        context_notes:{title:'Инварианты и фокус проверки',description:'Спецификация, контракты или ограничения из предыдущих шагов'},
+      },
+      steps:{
+        brief:'Подтянуть память и исключённые ложные паттерны',
+        audit:'Независимое ревью в чистом контексте субагента',
+      },
+    },
+    'block-evidence-anchor':{
+      title:'Публикация досье в /#storage и привязка к строкам Git',
+      description:'Готовый кубик фиксации доказательств: публикует версионированный отчёт в /#storage с короткой ссылкой ra:<16> и привязывает карточки памяти к точным байтам Git (условный TTL git_only).',
+      when_to_use:'Встраивайте после шагов проверки, исследований и ревизий для сохранения артефактов и Git-якорей',
+      inputs:{
+        artifact_slug:{title:'ID артефакта в /#storage',description:'Стабильный идентификатор документа для цепочки версий'},
+        report_title:{title:'Заголовок отчёта',description:'Название публикуемого документа в Хранилище артефактов'},
+        evidence_summary:{title:'Сводка итогов и файлов',description:'Результаты шагов, метрики или карточки для фиксации'},
+      },
+      steps:{
+        anchor:'Опубликовать отчёт в /#storage и привязать источники Git',
+      },
+    },
+    'block-human-signoff':{
+      title:'Подтверждение человеком и запись вывода в память',
+      description:'Готовый финальный кубик: запрашивает подтверждение в чате и при согласии автоматически сохраняет верифицированное решение (confirmed) со ссылкой на задачу.',
+      when_to_use:'Вставляйте в конец сценария для согласования результата и сохранения в память',
+      inputs:{
+        subject:{title:'Заголовок решения',description:'Название сохраняемой карточки решения'},
+        summary_text:{title:'Краткий итог',description:'Сводка принятого решения и доказательств'},
+      },
+      steps:{
+        approve:'Подтверждение человеком в чате',
+        record:'Записать подтверждённое решение в память',
+      },
+    },
+  };
+  const SCN_HERO_TEMPLATE_ORDER={'onboarding':0,'project-onboarding':1};
+  function scenarioDisplayMeta(item){
+    const def=item?.definition&&typeof item.definition==='object'?item.definition:(item||{});
+    const id=String(item?.id||def?.id||'');
+    const isB=Boolean(item?.builtin||item?.scope==='builtin');
+    const ru=isB?SCN_BUILTIN_RU[id]:null;
+    const stepMap=ru?.steps||{};
+    const inpMap=ru?.inputs||{};
+    return {
+      title:(ru&&ru.title)||def.title||id,
+      description:(ru&&ru.description)||def.description||'',
+      when_to_use:(ru&&ru.when_to_use)||def.when_to_use||'',
+      stepTitle:step=>{
+        const sid=String(step?.id||'');
+        if(stepMap[sid])return prettyStepLabel(Object.assign({},step,{title:stepMap[sid]}));
+        return prettyStepLabel(step);
+      },
+      inputMeta:(name,spec)=>{
+        const r=inpMap[name];
+        return {
+          title:(r&&r.title)||spec?.title||name,
+          description:(r&&r.description)||spec?.description||'',
+        };
+      },
+    };
+  }
+  const SCN_BUILTIN_CATEGORY_MAP=Object.fromEntries(SCN_BUILTIN_CATEGORIES.map(item=>[item.id,item]));
+  const SCN_RESERVED_CATEGORY_IDS=new Set([...SCN_BUILTIN_CATEGORIES.map(item=>item.id),'all','uncategorized']);
   const SCN_NODE_W=224,SCN_NODE_H=98,SCN_COL_GAP=92,SCN_ROW_GAP=34,SCN_PAD=36;
   const SCN_STEP_TYPES=[
     {id:'instruction',label:'Инструкция',role:'agent',desc:'Свободная инструкция агенту'},
     {id:'skill',label:'Скилл',role:'agent',desc:'Вызов скилла агента'},
     {id:'command',label:'Команда',role:'agent',desc:'Запуск shell-команды (шаблоны через | shell)'},
+    {id:'storage',label:'Хранилище',role:'agent',desc:'Операция с Хранилищем артефактов Richi (/#storage): публикация, чтение, diff, теги, проверка'},
     {id:'gate',label:'Вопрос человеку',role:'human',desc:'Останавливает запуск до ответа в чате'},
     {id:'checklist',label:'Чек-лист',role:'human',desc:'Контрольный список для подтверждения человеком'},
     {id:'memory.recall',label:'Поиск в памяти',role:'richi',desc:'Автоматический поиск в Richi'},
@@ -29,6 +339,7 @@
   function scenarioDefaultParams(type){
     if(type==='skill')return {skill:{default:''},instruction:''};
     if(type==='command')return {command:''};
+    if(type==='storage')return {text:''};
     if(type==='gate')return {question:'',options:['Да','Нет'],allow_comment:true};
     if(type==='checklist')return {items:[{text:'Проверить результат',required:true}]};
     if(type==='memory.recall')return {query:'',limit:10};
@@ -98,11 +409,14 @@
     }
     return positions;
   }
-  function scenarioEdgePath(x1,y1,x2,y2){
-    const dx=Math.max(48,Math.abs(x2-x1)*0.48);
-    if(x2<x1-16){
-      const loopY=(y1+y2)/2+(y2>=y1?64:-64);
-      return `M${Math.round(x1)},${Math.round(y1)} C${Math.round(x1+72)},${Math.round(y1)} ${Math.round(x1+72)},${Math.round(loopY)} ${Math.round((x1+x2)/2)},${Math.round(loopY)} S${Math.round(x2-72)},${Math.round(y2)} ${Math.round(x2)},${Math.round(y2)}`;
+  function scenarioEdgePath(x1,y1,x2,y2,scale=1){
+    const s=Number.isFinite(scale)&&scale>0?scale:1;
+    const dx=Math.max(48*s,Math.abs(x2-x1)*0.48);
+    if(x2<x1-16*s){
+      const interRow=Math.abs(y2-y1)>=48*s;
+      const loopY=interRow?(y1+y2)/2:((y1+y2)/2+(y2>=y1?64*s:-64*s));
+      const ctrl=Math.round(72*s);
+      return `M${Math.round(x1)},${Math.round(y1)} C${Math.round(x1+ctrl)},${Math.round(y1)} ${Math.round(x1+ctrl)},${Math.round(loopY)} ${Math.round((x1+x2)/2)},${Math.round(loopY)} S${Math.round(x2-ctrl)},${Math.round(y2)} ${Math.round(x2)},${Math.round(y2)}`;
     }
     return `M${Math.round(x1)},${Math.round(y1)} C${Math.round(x1+dx)},${Math.round(y1)} ${Math.round(x2-dx)},${Math.round(y2)} ${Math.round(x2)},${Math.round(y2)}`;
   }
@@ -117,6 +431,7 @@
     if(String(src.description||'').trim())out.description=String(src.description).trim();
     if(String(src.when_to_use||'').trim())out.when_to_use=String(src.when_to_use).trim();
     if(String(src.run_title||'').trim())out.run_title=String(src.run_title).trim();
+    if(String(src.category||'').trim())out.category=String(src.category).trim().toLowerCase();
     const tags=Array.isArray(src.tags)?src.tags.map(t=>String(t||'').trim()).filter(Boolean):[];
     if(tags.length)out.tags=[...new Set(tags)];
     const inputs={};
@@ -186,6 +501,10 @@
         const expExit=scnInt(p.expect_exit),tailLines=scnInt(p.tail_lines);
         if(expExit!==null)params.expect_exit=expExit;
         if(tailLines!==null)params.tail_lines=tailLines;
+      }else if(type==='storage'){
+        params={text:String(p.text||'')};
+        if(String(p.artifact_id||'').trim())params.artifact_id=String(p.artifact_id).trim();
+        if(String(p.artifact_type||'').trim())params.artifact_type=String(p.artifact_type).trim();
       }else if(type==='gate'){
         params={question:String(p.question||'')};
         const opts=Array.isArray(p.options)?[...new Set(p.options.map(v=>String(v||'').trim()).filter(Boolean))]:[];
@@ -296,6 +615,10 @@
     if(!def||typeof def!=='object')return 'Определение сценария должно быть объектом.';
     if(!SCN_ID_RE.test(def.id||''))return 'ID сценария: 1–100 символов (латиница, цифры, «.», «_», «:», «-»), начиная с буквы или цифры.';
     if(!String(def.title||'').trim())return 'Укажите название сценария.';
+    if(def.category!==undefined&&def.category!==''){
+      if(!SCN_CATEGORY_ID_RE.test(def.category))return 'ID категории «'+def.category+'»: 1–48 строчных латинских букв, цифр, «_» или «-», начиная с буквы.';
+      if(def.category==='all'||def.category==='uncategorized')return 'Категория «'+def.category+'» зарезервирована и не может использоваться в определении сценария.';
+    }
     if(def.inputs&&typeof def.inputs==='object'){
       for(const [name,spec] of Object.entries(def.inputs)){
         if(!SCN_INPUT_NAME_RE.test(name))return 'Имя параметра «'+name+'»: строчная латиница, цифры и «_», начиная с буквы.';
@@ -324,6 +647,20 @@
         if(/[\r\n]/.test(String(p.command||'')))return 'Шаг «'+step.id+'»: команда должна быть в одну строку (без переносов).';
         if(p.expect_exit!==undefined&&(p.expect_exit<0||p.expect_exit>255))return 'Шаг «'+step.id+'»: ожидаемый код выхода должен быть от 0 до 255.';
         if(p.tail_lines!==undefined&&(p.tail_lines<0||p.tail_lines>500))return 'Шаг «'+step.id+'»: число строк лога должно быть от 0 до 500.';
+      }
+      if(step.type==='storage'){
+        if(!String(p.text||'').trim())return 'Шаг «'+step.id+'»: опишите операцию с Хранилищем артефактов.';
+        for(const [k,lim,lbl] of [['artifact_id',120,'ID артефакта'],['artifact_type',64,'Тип артефакта']]){
+          if(p[k]!==undefined){
+            const sv=String(p[k]);
+            if(/[\r\n]/.test(sv)||sv.length>lim)return 'Шаг «'+step.id+'»: поле «'+lbl+'» должно быть в одну строку (до '+lim+' симв.).';
+            for(const pt of scenarioParseTokens(sv)){
+              if(pt.type==='text'&&!/^[A-Za-z0-9_-]*$/.test(pt.value)){
+                return 'Шаг «'+step.id+'»: поле «'+lbl+'» вне {{...}} может содержать только латинские буквы, цифры, «-» и «_».';
+              }
+            }
+          }
+        }
       }
       if(step.type==='gate'){
         if(!String(p.question||'').trim())return 'Шаг «'+step.id+'»: укажите вопрос человеку.';
@@ -423,6 +760,52 @@
       parts.push('--input',scnShellQuote(k+'='+text));
     }
     return parts.join(' ');
+  }
+  function scenarioCategoryCommand(action,catId,title='',description='',storeArgs=[],opts={}){
+    const parts=['richi',...((Array.isArray(storeArgs)?storeArgs:[]).map(scnShellQuote)),'scenario','category',action,scnShellQuote(catId)];
+    if(action==='add'||action==='update'){
+      if(String(title||'').trim())parts.push('--title='+scnShellQuote(String(title).trim()));
+      if(action==='update'||String(description||'').trim())parts.push('--description='+scnShellQuote(String(description||'').trim()));
+    }else if(action==='remove'&&opts&&opts.clearScenarios){
+      parts.push('--clear-scenarios');
+    }
+    return parts.join(' ');
+  }
+  function scenarioItemCategory(item){
+    const raw=item?.definition&&typeof item.definition==='object'?item.definition.category:item?.category;
+    const slug=String(raw||'').trim().toLowerCase();
+    return slug||'uncategorized';
+  }
+  function scenarioResolveCategories(customCategories=[],items=[]){
+    const byId=new Map();
+    const engineering=[],custom=[];
+    let system=null;
+    for(const b of SCN_BUILTIN_CATEGORIES){
+      const copy=Object.assign({},b);
+      byId.set(copy.id,copy);
+      if(copy.system)system=copy;else engineering.push(copy);
+    }
+    for(const raw of Array.isArray(customCategories)?customCategories:[]){
+      const id=String(raw?.id||'').trim().toLowerCase();
+      const title=String(raw?.title||'').trim();
+      if(!id||!title||byId.has(id)||SCN_RESERVED_CATEGORY_IDS.has(id)||!SCN_CATEGORY_ID_RE.test(id))continue;
+      const entry={id,title,short:title,icon:'🏷',description:String(raw?.description||'').trim(),system:false,builtin:false,custom:true,inferred:false};
+      byId.set(id,entry);
+      custom.push(entry);
+    }
+    let hasUncategorized=false;
+    for(const it of Array.isArray(items)?items:[]){
+      const slug=scenarioItemCategory(it);
+      if(slug==='uncategorized'){hasUncategorized=true;continue;}
+      if(!byId.has(slug)&&!SCN_RESERVED_CATEGORY_IDS.has(slug)&&SCN_CATEGORY_ID_RE.test(slug)){
+        const entry={id:slug,title:slug,short:slug,icon:'🏷',description:'Категория указана в определении сценария (можно сохранить в реестр workspace)',system:false,builtin:false,custom:true,inferred:true};
+        byId.set(slug,entry);
+        custom.push(entry);
+      }
+    }
+    const uncat={id:'uncategorized',title:'Без категории',short:'Без категории',icon:'📁',description:'Сценарии, для которых пока не выбрана категория',system:false,builtin:false,custom:false,inferred:false};
+    byId.set('uncategorized',uncat);
+    return {all:[...engineering,...custom,...(system?[system]:[])],byId,engineering,custom,system,uncat,hasUncategorized};
   }
   function scenarioAnswerCommand(runId,stepKey,value,comment='',storeArgs=[]){
     const parts=['richi',...((Array.isArray(storeArgs)?storeArgs:[]).map(scnShellQuote)),'scenario','answer',scnShellQuote(runId),scnShellQuote(stepKey)];
@@ -563,7 +946,7 @@
     template(step,'title');
     if(step.if)step.if=condition(step.if);
     if(step.type==='condition'&&p.expr)p.expr=condition(p.expr);
-    for(const key of ['text','instruction','command','cwd','question','query','title','summary','entry_id','baseline_run'])template(p,key);
+    for(const key of ['text','instruction','command','cwd','artifact_id','artifact_type','question','query','title','summary','entry_id','baseline_run'])template(p,key);
     for(const item of p.items||[])template(item,'text');
     for(const key of Object.keys(p.inputs||{}))template(p.inputs,key);
     for(const key of Object.keys(step.matrix||{}))template(step.matrix,key);
@@ -598,6 +981,11 @@
     };
     if(!SCN_ID_RE.test(def.id||''))push(null,'err','Неверный ID сценария (нужны латиница, цифры, «.», «_», «:», «-»).');
     if(!String(def.title||'').trim())push(null,'err','Не указано название сценария.');
+    if(rawDef?.category!==undefined&&String(rawDef.category).trim()!==''){
+      const catSlug=String(rawDef.category).trim().toLowerCase();
+      if(!SCN_CATEGORY_ID_RE.test(catSlug))push(null,'err','Неверный ID категории (нужны строчные латинские буквы, цифры, «_» или «-», начиная с буквы).');
+      else if(catSlug==='all'||catSlug==='uncategorized')push(null,'err','Категория «'+catSlug+'» зарезервирована системой.');
+    }
     if(!Array.isArray(def.steps)||!def.steps.length){push(null,'err','Добавьте хотя бы один шаг.');return {ok:false,issues,byStep};}
     for(const rs of rawSteps){
       const sid=String(rs?.id||'').trim();
@@ -687,6 +1075,21 @@
         }
         if(p.expect_exit!==undefined&&(p.expect_exit<0||p.expect_exit>255))push(step.id,'err','Ожидаемый код выхода должен быть от 0 до 255.');
         if(p.tail_lines!==undefined&&(p.tail_lines<0||p.tail_lines>500))push(step.id,'err','Число строк лога должно быть от 0 до 500.');
+      }else if(step.type==='storage'){
+        if(!String(p.text||'').trim())push(step.id,'err','Опишите операцию с Хранилищем артефактов для агента.');
+        else checkTemplates(step,p.text);
+        for(const [k,lim,lbl] of [['artifact_id',120,'ID артефакта'],['artifact_type',64,'Тип артефакта']]){
+          if(typeof p[k]==='string'&&p[k].trim()){
+            if(/[\r\n]/.test(p[k])||p[k].length>lim)push(step.id,'err','Поле «'+lbl+'» должно быть в одну строку (до '+lim+' симв.).');
+            for(const pt of scenarioParseTokens(p[k])){
+              if(pt.type==='text'&&!/^[A-Za-z0-9_-]*$/.test(pt.value)){
+                push(step.id,'err','Поле «'+lbl+'» вне {{...}} может содержать только латинские буквы, цифры, «-» и «_».');
+                break;
+              }
+            }
+            checkTemplates(step,p[k],{forbidSecret:true});
+          }
+        }
       }else if(step.type==='gate'){
         if(!String(p.question||'').trim())push(step.id,'err','Укажите вопрос пользователю.');
         else checkTemplates(step,p.question,{forbidSecret:true});
@@ -920,7 +1323,7 @@
 
   const scenariosState={
     data:null,loading:false,error:'',request:0,
-    subtab:'definitions',scope:'',query:'',
+    subtab:'definitions',scope:'',query:'',category:'all',collapsedCats:new Set(),collapsedCatsLoadedKey:'',
     editing:null,selectedStepId:'',viewMode:'graph',showJson:false,metaOpen:false,advOpen:false,
     camera:{x:20,y:20,k:1},cameraFitNeeded:true,lintResult:null,
     busy:false,saveError:'',outcome:'',commandText:'',
@@ -996,6 +1399,7 @@
       if(request!==scenariosState.request)return;
       if(sent!==ruleSecret){scenariosState.loading=false;loadScenarios();return;}
       scenariosState.data=data;setMapEditing(data.editing===true,sent);
+      syncCollapsedScenarioShelvesFromStorage();
       if(data.editing===true)scenariosState.triageCart=[];
       const ruleScnList=$('rule-scenarios-list');
       if(ruleScnList){
@@ -1121,7 +1525,31 @@
     }else if(copyFrom){
       def=scenarioClone(copyFrom.definition);
       def.id=uniqueScenarioId(copyFrom.id+'-custom');
-      def.title=(def.title||copyFrom.id)+' (копия)';
+      if(copyFrom.builtin&&SCN_BUILTIN_RU[copyFrom.id]){
+        const ru=SCN_BUILTIN_RU[copyFrom.id];
+        if(ru.title)def.title=ru.title+' (копия)';
+        else def.title=(def.title||copyFrom.id)+' (копия)';
+        if(ru.description)def.description=ru.description;
+        if(ru.when_to_use)def.when_to_use=ru.when_to_use;
+        if(ru.steps){
+          for(const st of list(def.steps)){
+            if(st&&ru.steps[st.id])st.title=ru.steps[st.id];
+          }
+        }
+        if(ru.inputs&&def.inputs&&typeof def.inputs==='object'){
+          for(const [inName,inSpec] of Object.entries(def.inputs)){
+            const rIn=ru.inputs[inName];
+            if(rIn&&inSpec&&typeof inSpec==='object'){
+              if(rIn.title)inSpec.title=rIn.title;
+              if(rIn.description)inSpec.description=rIn.description;
+            }
+          }
+        }
+      }else{
+        def.title=(def.title||copyFrom.id)+' (копия)';
+      }
+      const activeCustom=scenariosState.category&&!SCN_RESERVED_CATEGORY_IDS.has(scenariosState.category)?scenariosState.category:'';
+      if(activeCustom&&!def.category&&!(typeof scenarioIsBlock==='function'&&scenarioIsBlock(def)))def.category=activeCustom;
     }else{
       def={
         format:'richi-scenario',format_version:1,
@@ -1133,6 +1561,8 @@
           {id:'human_confirm',type:'gate',title:'3. Подтверждение результата',needs:['execute_task'],params:{question:'Проверь итог работы: {{steps.execute_task.summary}}. Продолжаем?',options:['Подтвердить','Доработать'],allow_comment:true}},
         ],
       };
+      const initCat=options.category||(scenariosState.category&&!['all','uncategorized'].includes(scenariosState.category)?scenariosState.category:'');
+      if(initCat&&SCN_CATEGORY_ID_RE.test(initCat))def.category=initCat;
     }
     if(!def.inputs||typeof def.inputs!=='object')def.inputs={};
     if(!Array.isArray(def.tags))def.tags=[];
@@ -1255,15 +1685,79 @@
     const backNoun=backTab==='blocks'?'выйти к кубикам':'выйти к списку';
     confirmLeaveScenarioEditor(()=>{scenariosState.subtab=backTab;},backNoun);
   }
+  function scenarioShelfStorageKey(){
+    const ws=String(scenariosState.data?.workspace||state.workspaceName||'default').trim()||'default';
+    return 'richi.scn.collapsedCats.'+ws;
+  }
+  function syncCollapsedScenarioShelvesFromStorage(){
+    const key=scenarioShelfStorageKey();
+    if(scenariosState.collapsedCatsLoadedKey===key)return;
+    scenariosState.collapsedCatsLoadedKey=key;
+    try{
+      if(typeof localStorage!=='undefined'&&localStorage){
+        const raw=localStorage.getItem(key);
+        if(raw){
+          const arr=JSON.parse(raw);
+          if(Array.isArray(arr)){
+            scenariosState.collapsedCats=new Set(arr.filter(x=>typeof x==='string'&&x));
+            return;
+          }
+        }
+      }
+    }catch{}
+    scenariosState.collapsedCats=new Set();
+  }
+  function persistCollapsedScenarioShelves(){
+    try{
+      if(typeof localStorage!=='undefined'&&localStorage){
+        localStorage.setItem(scenarioShelfStorageKey(),JSON.stringify([...scenariosState.collapsedCats]));
+      }
+    }catch{}
+  }
+  let scnMoreListenersBound=false;
+  function bindScenarioMoreMenu(more,summaryEl,menuEl){
+    if(!scnMoreListenersBound&&typeof document?.addEventListener==='function'){
+      scnMoreListenersBound=true;
+      document.addEventListener('click',event=>{
+        for(const openEl of document.querySelectorAll('details.scn-card-more[open]')){
+          if(!openEl.contains(event.target))openEl.open=false;
+        }
+      });
+      document.addEventListener('keydown',event=>{
+        if(event.key!=='Escape')return;
+        const openList=[...document.querySelectorAll('details.scn-card-more[open]')];
+        if(!openList.length)return;
+        event.stopPropagation();
+        for(const openEl of openList)openEl.open=false;
+        openList[0].querySelector('summary')?.focus({preventScroll:true});
+      });
+    }
+    more.addEventListener('toggle',()=>{
+      if(!more.open){menuEl.classList.remove('is-down');return;}
+      if(typeof document?.querySelectorAll==='function'){
+        for(const other of document.querySelectorAll('details.scn-card-more[open]')){
+          if(other!==more)other.open=false;
+        }
+      }
+      try{
+        const sumRect=summaryEl.getBoundingClientRect();
+        const panelRect=$('scenarios-panel')?.getBoundingClientRect?.();
+        const topEdge=panelRect?panelRect.top:0;
+        menuEl.classList.toggle('is-down',sumRect.top-topEdge<170);
+      }catch{}
+    });
+  }
   function scenarioCommandHint(actionText){
-    const wsOnly=state.mapStore.length===2&&state.mapStore[0]==='--workspace';
+    const store=list(state.mapStore);
+    const wsOnly=store.length===2&&store[0]==='--workspace';
     return wsOnly
-      ?(actionText+' (workspace «'+state.mapStore[1]+'»).')
+      ?(actionText+' (workspace «'+store[1]+'»).')
       :(actionText+' Выполните в терминале (чат агента, привязанный к workspace, команду с --db/--config не примет).');
   }
   function openScenarioRunModal(item){
     const def=item.definition||{};
-    const panel=ruleDialog('Как запустить: '+(def.title||item.id),scenarioScopeText(item)+' · '+item.id);
+    const meta=scenarioDisplayMeta(item);
+    const panel=ruleDialog('Как запустить: '+(meta.title||def.title||item.id),scenarioScopeText(item)+' · '+item.id);
     const {dialog,body,foot}=panel;
     const schemaVersion=Number(scenariosState.data?.schema_version)||0;
     const capScenarios=scenariosState.data?.platform?.capabilities?.scenarios;
@@ -1276,9 +1770,25 @@
       const showMig=ruleCommandBox(migBox,scenarioCommandHint('Команда обновит схему базы с резервной копией'));showMig(migCmd);
       body.append(migBox);
     }
+    if(item.builtin&&item.id==='onboarding'){
+      const guideTip=make('div','scn-onboard-inline-tip');
+      const tipActions=make('div','rule-actions');
+      const siteLink=make('a','small scn-btn-primary','🧭 Открыть Richi · Onboarding ↗');
+      siteLink.href='/onboarding';siteLink.target='_blank';siteLink.rel='noopener';
+      siteLink.style.textDecoration='none';
+      tipActions.append(
+        siteLink,
+        toolButton('🧭 Быстрый гид',()=>{dialog.close();openRichiInteractiveGuide(item);},'small')
+      );
+      guideTip.append(
+        make('span','','💡 Страница Richi · Onboarding (/onboarding) — архитектура EDOS, граф доказательств, визуальный DAG и синхронный трекер прогона:'),
+        tipActions
+      );
+      body.append(guideTip);
+    }
     const chatBox=make('div','scn-chat-prompt');
     const definitionScope=item.builtin?'builtin':item.scope;
-    const baseChatPhrase='Запусти сценарий «'+(def.title||item.id)+'» ('+item.id+', --definition-scope '+definitionScope+')';
+    const baseChatPhrase='Запусти сценарий «'+(meta.title||def.title||item.id)+'» ('+item.id+', --definition-scope '+definitionScope+')';
     const chatPre=make('pre','',baseChatPhrase);
     const copyChat=toolButton('Скопировать фразу для чата',async()=>{
       try{await navigator.clipboard.writeText(chatPre.textContent);copyChat.textContent='Скопировано';setTimeout(()=>copyChat.textContent='Скопировать фразу для чата',1600);}
@@ -1396,23 +1906,28 @@
       cliBody.append(make('p','tools-inline-note','Этот сценарий не требует ручных параметров — его можно запускать одной командой.'));
     }else{
       cliBody.append(make('p','tools-inline-note','Необязательно заполнять вручную: в чате агент обычно подставляет эти параметры сам. Если запускаете в терминале — укажите значения ниже:'));
+      const prefillTask=selectedTaskId&&typeof resolveKnownTask==='function'?resolveKnownTask(selectedTaskId):null;
       for(const [name,spec] of inputs){
+        const inpUi=meta.inputMeta(name,spec);
         if(spec.type==='secret'){
           if(spec.required){
             const note=make('div','rule-readonly','Секретное поле ('+name+'): не вводите секреты в браузер — передайте через переменную окружения (--secret-env '+name+'='+name.toUpperCase()+').');
-            cliBody.append(ruleField((spec.title||name)+' *',note,spec.description||''));
+            cliBody.append(ruleField((inpUi.title||name)+' *',note,inpUi.description||''));
           }else{
             optSecrets[name]=false;
             const wrap=make('div');wrap.style.display='grid';wrap.style.gap='6px';
             const lbl=make('label','scn-needs-item'),cb=make('input');cb.type='checkbox';cb.checked=false;
             cb.addEventListener('change',()=>{optSecrets[name]=cb.checked;updateCmd();});
             lbl.append(cb,document.createTextNode('Передать секрет при запуске (--secret-env '+name+'='+name.toUpperCase()+')'));
-            wrap.append(lbl,make('div','tools-inline-note','Включите, если у вас задана переменная окружения и нужно активировать ветки с условием if по '+name+'.'));
-            cliBody.append(ruleField(spec.title||name,wrap,spec.description||''));
+            wrap.append(lbl,make('div','scn-muted-note','Включите, если у вас задана переменная окружения и нужно активировать ветки с условием if по '+name+'.'));
+            cliBody.append(ruleField(inpUi.title||name,wrap,inpUi.description||''));
           }
           continue;
         }
         values[name]=spec.default!==undefined?(Array.isArray(spec.default)?[...spec.default]:spec.default):'';
+        if(values[name]===''&&spec.required&&(spec.type==='string'||spec.type==='text')&&prefillTask?.title&&['feature','question','symptom'].includes(name)){
+          values[name]=prefillTask.title;
+        }
         let ctrl;
         if(spec.type==='boolean'){
           ctrl=make('select');ctrl.add(new Option('— не задано —',''));ctrl.add(new Option('Да (true)','true'));ctrl.add(new Option('Нет (false)','false'));
@@ -1437,7 +1952,7 @@
           ctrl.placeholder=spec.type==='multiselect'?'значение1,значение2':'Введите значение…';
           ctrl.addEventListener('input',()=>{values[name]=ctrl.value;updateCmd();});
         }
-        cliBody.append(ruleField((spec.title||name)+(spec.required?' *':''),ctrl,spec.description||''));
+        cliBody.append(ruleField((inpUi.title||name)+(spec.required?' *':''),ctrl,inpUi.description||''));
       }
     }
     const missingReqNote=make('div','rule-field-hint');missingReqNote.style.color='var(--danger)';missingReqNote.hidden=true;
@@ -1451,7 +1966,7 @@
         if(v==='')return s.default!=='';
         if(Array.isArray(v)&&!v.length)return !(Array.isArray(s.default)&&s.default.length===0);
         return false;
-      }).map(([n,s])=>s.title||n);
+      }).map(([n,s])=>meta.inputMeta(n,s).title||s.title||n);
       if(needsProject&&!selectedProject)missing.unshift('Проект (--project)');
       missingReqNote.hidden=!missing.length;
       if(missing.length)missingReqNote.textContent='Для запуска в терминале заполните обязательные параметры: '+missing.join(', ');
@@ -1549,106 +2064,626 @@
     return savedOk;
   }
   function prettyStepLabel(step){
-    const raw=String(step.title||step.id||'');
-    return raw.replace(/\{\{\s*matrix\.([a-zA-Z0-9_]+)\s*\}\}/g,'(по каждому пункту)').replace(/\{\{[^}]+\}\}/g,'…');
+    const raw=String(step?.title||step?.id||'');
+    return raw
+      .replace(/\(\s*\{\{\s*matrix\.([a-zA-Z0-9_]+)\s*\}\}\s*\)/g,'(по каждому пункту)')
+      .replace(/\{\{\s*matrix\.([a-zA-Z0-9_]+)\s*\}\}/g,'(по каждому пункту)')
+      .replace(/\{\{[^}]+\}\}/g,'…');
   }
-  function renderScenarioMiniSvg(def){
+  function renderScenarioMiniSvg(def,opts={}){
+    const compact=Boolean(opts.compact);
+    const stepLabel=typeof opts.stepLabel==='function'?opts.stepLabel:prettyStepLabel;
     const steps=list(def.steps),auto=scenarioAutoLayout(steps);
     const saved=def.layout&&typeof def.layout==='object'&&def.layout.positions&&typeof def.layout.positions==='object'?def.layout.positions:{};
     const pos={};
     let minX=Infinity,minY=Infinity,maxX=-Infinity,maxY=-Infinity;
-    const nw=108,nh=38;
+    const nw=compact?54:108,nh=compact?30:38,scale=0.55;
     for(const s of steps){
       const p=saved[s.id]&&Number.isFinite(Number(saved[s.id].x))&&Number.isFinite(Number(saved[s.id].y))
-        ?{x:Number(saved[s.id].x)*0.55,y:Number(saved[s.id].y)*0.55}
-        :{x:(auto[s.id]?.x||36)*0.55,y:(auto[s.id]?.y||36)*0.55};
+        ?{x:Number(saved[s.id].x)*(compact?0.36:scale),y:Number(saved[s.id].y)*(compact?0.46:scale)}
+        :{x:(auto[s.id]?.x||36)*(compact?0.36:scale),y:(auto[s.id]?.y||36)*(compact?0.46:scale)};
       pos[s.id]=p;
       if(p.x<minX)minX=p.x;if(p.y<minY)minY=p.y;
       if(p.x+nw>maxX)maxX=p.x+nw;if(p.y+nh>maxY)maxY=p.y+nh;
     }
-    if(!Number.isFinite(minX)){minX=0;minY=0;maxX=240;maxY=100;}
-    const padX=22,padY=30,vbW=Math.max(260,(maxX-minX)+padX*2),vbH=Math.max(104,(maxY-minY)+padY*2);
-    const svg=makeSvg('svg',{viewBox:`${Math.round(minX-padX)} ${Math.round(minY-padY)} ${Math.round(vbW)} ${Math.round(vbH)}`,preserveAspectRatio:'xMidYMid meet'});
+    const edgeScale=compact?0.38:scale;
+    const edgePaths=[];
     for(const s of steps){
       for(const dep of list(s.needs)){
         const a=pos[dep],b=pos[s.id];if(!a||!b)continue;
-        const d=scenarioEdgePath(a.x+nw,a.y+nh/2,b.x,b.y+nh/2);
-        svg.append(makeSvg('path',{d,fill:'none',stroke:'var(--edge)','stroke-width':'2.2','stroke-linecap':'round'}));
+        const x1=a.x+nw,y1=a.y+nh/2,x2=b.x,y2=b.y+nh/2;
+        if(x2<x1-16*edgeScale){
+          const ctrl=Math.round(72*edgeScale);
+          const interRow=Math.abs(y2-y1)>=48*edgeScale;
+          const loopY=interRow?(y1+y2)/2:((y1+y2)/2+(y2>=y1?64*edgeScale:-64*edgeScale));
+          maxX=Math.max(maxX,x1+ctrl);
+          minX=Math.min(minX,x2-ctrl);
+          minY=Math.min(minY,loopY-8);
+          maxY=Math.max(maxY,loopY+8);
+        }
+        edgePaths.push(scenarioEdgePath(x1,y1,x2,y2,edgeScale));
       }
+    }
+    if(!Number.isFinite(minX)){minX=0;minY=0;maxX=240;maxY=100;}
+    const padX=compact?16:22,padY=compact?18:28,vbW=Math.max(compact?180:260,(maxX-minX)+padX*2),vbH=Math.max(compact?78:104,(maxY-minY)+padY*2);
+    const svg=makeSvg('svg',{viewBox:`${Math.round(minX-padX)} ${Math.round(minY-padY)} ${Math.round(vbW)} ${Math.round(vbH)}`,preserveAspectRatio:'xMidYMid meet'});
+    for(const d of edgePaths){
+      svg.append(makeSvg('path',{d,fill:'none',stroke:'var(--edge)','stroke-width':compact?'2':'2.2','stroke-linecap':'round'}));
     }
     const roleColor={agent:'var(--accent)',richi:'var(--record)',human:'var(--entity)'};
     steps.forEach((s,idx)=>{
       const p=pos[s.id],role=scenarioStepRole(s.type),col=roleColor[role]||'var(--accent)';
       const g=makeSvg('g');
-      g.append(makeSvg('rect',{x:Math.round(p.x),y:Math.round(p.y),width:nw,height:nh,rx:'8',fill:'var(--panel)',stroke:col,'stroke-width':'1.8'}));
+      g.append(makeSvg('rect',{x:Math.round(p.x),y:Math.round(p.y),width:nw,height:nh,rx:compact?'7':'8',fill:'var(--panel)',stroke:col,'stroke-width':'1.8'}));
       g.append(makeSvg('rect',{x:Math.round(p.x),y:Math.round(p.y),width:'6',height:nh,rx:'3',fill:col}));
-      const txt=makeSvg('text',{x:Math.round(p.x+14),y:Math.round(p.y+23),fill:'var(--ink)','font-size':'11','font-weight':'600'});
-      txt.textContent='#'+(idx+1)+' '+cut(prettyStepLabel(s).replace(/^\d+\.\s*/,''),12);
+      const txt=makeSvg('text',{x:Math.round(p.x+(compact?16:14)),y:Math.round(p.y+(compact?19:23)),fill:'var(--ink)','font-size':'11','font-weight':'650'});
+      txt.textContent=compact?('#'+(idx+1)):('#'+(idx+1)+' '+cut(stepLabel(s).replace(/^\d+\.\s*/,''),12));
       g.append(txt);svg.append(g);
     });
     return svg;
   }
-  function renderScenarioCard(item){
+  function renderScenarioCard(item,catMetaMap=null){
     const isBlock=typeof scenarioIsBlock==='function'&&scenarioIsBlock(item);
-    const def=item.definition||{},steps=list(def.steps),card=make('article','scn-card'+(item.builtin?' is-builtin':'')+(isBlock?' is-block':''));
+    const catSlug=scenarioItemCategory(item);
+    const catInfo=(catMetaMap&&catMetaMap.get(catSlug))||SCN_BUILTIN_CATEGORY_MAP[catSlug]||(catSlug!=='uncategorized'?{id:catSlug,short:catSlug,title:catSlug,icon:'🏷',system:false}:null);
+    const isSys=Boolean(catInfo?.system||catSlug==='system');
+    const isHero=Boolean(item.builtin&&item.id==='onboarding');
+    const def=item.definition||{},steps=list(def.steps);
+    const meta=scenarioDisplayMeta(item);
+    const card=make('article','scn-card'+(item.builtin?' is-builtin':'')+(isBlock?' is-block':'')+(isSys?' is-system':'')+(isHero?' is-hero':''));
     const openEdit=()=>item.builtin?openScenarioEditor({copyFrom:item}):openScenarioEditor({record:item});
-    const preview=make('div','scn-card-preview');
-    preview.title='Открыть пайплайн в визуальном конструкторе';
-    preview.append(renderScenarioMiniSvg(def));
-    const pBadges=make('div','scn-card-preview-badges');
-    const scopeCls=item.builtin?'tpl':(item.scope==='project'?'project':'global');
-    if(typeof scenarioIsBlock==='function'&&scenarioIsBlock(item)){
-      pBadges.append(make('span','scn-pill-badge project','🧩 Кубик'));
+
+    const top=make('div','scn-card-top');
+    const leftBadges=make('div','scn-card-top-left');
+    if(isBlock){
+      leftBadges.append(make('span','scn-pill-badge project','🧩 Кубик'));
+    }else if(catInfo){
+      const catBtn=make('button','scn-cat-badge'+(isSys?' is-system':'')+(catInfo.inferred?' is-inferred':''));catBtn.type='button';
+      catBtn.textContent=(catInfo.icon?catInfo.icon+' ':'')+(catInfo.short||catInfo.title);
+      catBtn.title='Показать категорию «'+(catInfo.title||catInfo.id)+'»';
+      catBtn.addEventListener('click',e=>{e.stopPropagation();scenariosState.category=catInfo.id;renderScenarios();});
+      leftBadges.append(catBtn);
     }
-    pBadges.append(
-      make('span','scn-pill-badge '+scopeCls,item.builtin?'Готовый шаблон':scenarioScopeText(item)),
-      make('span','scn-pill-badge count',plural(steps.length,['этап','этапа','этапов'])+(!item.builtin&&item.version?' · v'+item.version:''))
-    );
-    preview.append(pBadges);
-    preview.addEventListener('click',openEdit);
-    card.append(preview);
+    if(isHero)leftBadges.append(make('span','scn-pill-badge tpl','✨ С чего начать'));
+    const rightBadges=make('div','scn-card-top-right');
+    const scopeCls=item.builtin?'tpl':(item.scope==='project'?'project':'global');
+    rightBadges.append(make('span','scn-pill-badge '+scopeCls,item.builtin?'Шаблон':scenarioScopeText(item)));
+    if(item.builtin&&item.shadowed)rightBadges.append(make('span','scn-pill-badge count','есть копия'));
+    top.append(leftBadges,rightBadges);
+    card.append(top);
 
     const body=make('div','scn-card-body');
-    body.append(make('div','scn-card-title',def.title||item.id));
-    if(def.description)body.append(make('div','scn-card-desc',def.description));
-    const stepBox=make('div','scn-card-steps');
-    steps.slice(0,7).forEach((step,idx)=>{
-      const role=scenarioStepRole(step.type),row=make('div','scn-card-step');
-      row.append(make('span','scn-card-step-num role-'+role,String(idx+1)));
-      row.append(make('span','scn-card-step-name',prettyStepLabel(step).replace(/^\d+\.\s*/,'')));
-      const tag=step.hints?.subagent?'субагент':(step.type==='instruction'?'':(SCN_STEP_META[step.type]?.label||''));
-      if(tag)row.append(make('span','scn-card-step-tag',tag));
-      stepBox.append(row);
-    });
-    if(steps.length>7)stepBox.append(make('div','scn-card-id','+ ещё '+plural(steps.length-7,['этап','этапа','этапов'])));
-    body.append(stepBox);
+    const titleEl=make('button','scn-card-title-btn',meta.title||def.title||item.id);titleEl.type='button';
+    titleEl.title=item.builtin?'Открыть копию шаблона в конструкторе':'Открыть сценарий в конструкторе';
+    titleEl.addEventListener('click',openEdit);
+    body.append(titleEl);
+    if(meta.description){
+      body.append(make('div','scn-card-desc',meta.description));
+    }
+    if(meta.when_to_use){
+      const whenEl=make('div','scn-card-when','Когда выбирать: '+meta.when_to_use);
+      whenEl.title=meta.when_to_use;
+      body.append(whenEl);
+    }
+
+    const subCount=steps.filter(s=>s.hints?.subagent).length;
+    const humanCount=steps.filter(s=>scenarioStepRole(s.type)==='human').length;
+    const memCount=steps.filter(s=>String(s.type||'').startsWith('memory.')).length;
+    const metaStrip=make('div','scn-card-meta-strip');
+    metaStrip.append(make('code','scn-card-id',item.id));
+    const statsParts=[plural(steps.length,['этап','этапа','этапов'])];
+    if(subCount)statsParts.push(plural(subCount,['субагент','субагента','субагентов']));
+    if(humanCount)statsParts.push('контроль');
+    if(memCount)statsParts.push('память');
+    if(!item.builtin&&item.version)statsParts.push('v'+item.version);
+    metaStrip.append(make('span','scn-card-stats',statsParts.join(' · ')));
+    body.append(metaStrip);
+
+    if(steps.length){
+      const flow=make('div','scn-flow');
+      const previewSteps=steps.slice(0,3);
+      previewSteps.forEach((step,idx)=>{
+        if(idx>0)flow.append(make('span','scn-flow-arrow','→'));
+        const role=scenarioStepRole(step.type),lbl=meta.stepTitle(step);
+        const pill=make('span','scn-step-pill role-'+role,'#'+(idx+1)+' '+cut(lbl.replace(/^\d+\.\s*/,''),18));
+        pill.title='#'+(idx+1)+' '+lbl+' ('+(SCN_STEP_META[step.type]?.label||step.type)+(step.hints?.subagent?', субагент':'')+')';
+        flow.append(pill);
+      });
+      if(steps.length>3)flow.append(make('span','scn-flow-more','+'+(steps.length-3)));
+      body.append(flow);
+
+      const peek=make('details','scn-card-peek');
+      peek.append(make('summary','','Схема и все этапы ('+steps.length+')'));
+      let peekRendered=false;
+      peek.addEventListener('toggle',()=>{
+        if(!peek.open||peekRendered)return;
+        peekRendered=true;
+        const peekBody=make('div','scn-card-peek-body');
+        const miniPreview=make('div','scn-card-preview is-compact');
+        miniPreview.title='Открыть в визуальном конструкторе';
+        miniPreview.tabIndex=0;miniPreview.setAttribute('role','button');
+        miniPreview.setAttribute('aria-label','Открыть схему сценария '+(meta.title||item.id)+' в конструкторе');
+        miniPreview.append(renderScenarioMiniSvg(def,{compact:true,stepLabel:meta.stepTitle}));
+        miniPreview.addEventListener('click',openEdit);
+        miniPreview.addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();openEdit();}});
+        peekBody.append(miniPreview);
+        const stepBox=make('div','scn-card-steps');
+        steps.forEach((step,idx)=>{
+          const role=scenarioStepRole(step.type),row=make('div','scn-card-step');
+          row.append(make('span','scn-card-step-num role-'+role,String(idx+1)));
+          row.append(make('span','scn-card-step-name',meta.stepTitle(step).replace(/^\d+\.\s*/,'')));
+          const tag=step.hints?.subagent?'субагент':(step.type==='instruction'?'':(SCN_STEP_META[step.type]?.label||''));
+          if(tag)row.append(make('span','scn-card-step-tag',tag));
+          stepBox.append(row);
+        });
+        peekBody.append(stepBox);
+        peek.append(peekBody);
+      });
+      body.append(peek);
+    }
     card.append(body);
 
     const footer=make('div','scn-card-footer');
-    footer.append(toolButton(item.builtin?'Открыть и настроить':'Открыть конструктор',openEdit,'small primary'));
-    footer.append(toolButton('Запустить в чате',()=>openScenarioRunModal(item),'small'));
-    const extra=make('div','scn-card-footer-extra');
+    const isHeroOnboarding=Boolean(item.builtin&&item.id==='onboarding');
+    footer.append(toolButton(isHeroOnboarding?'▶ Пройти с агентом':'▶ Запустить',()=>openScenarioRunModal(item),'small scn-btn-primary'));
+    if(isHeroOnboarding){
+      const landLink=make('a','small','🧭 Onboarding ↗');
+      landLink.href='/onboarding';landLink.target='_blank';landLink.rel='noopener';
+      landLink.style.textDecoration='none';landLink.style.display='inline-flex';landLink.style.alignItems='center';
+      landLink.style.padding='5px 10px';landLink.style.borderRadius='8px';landLink.style.border='1px solid var(--line)';
+      landLink.style.background='var(--panel-soft)';landLink.style.color='var(--ink)';landLink.style.fontWeight='600';
+      footer.append(landLink);
+    }else{
+      footer.append(toolButton(item.builtin?'Настроить копию':'Конструктор',openEdit,'small'));
+    }
+    const more=make('details','scn-card-more');
+    const moreSum=make('summary','scn-card-more-btn','⋯');moreSum.title='Дополнительные действия';moreSum.setAttribute('aria-label','Дополнительные действия');
+    const moreMenu=make('div','scn-card-more-menu');
+    if(isHeroOnboarding){
+      moreMenu.append(toolButton('🧭 Быстрый гид-песочница',()=>{more.open=false;openRichiInteractiveGuide(item);},'small'));
+      moreMenu.append(toolButton('Настроить копию в конструкторе',()=>{more.open=false;openEdit();},'small'));
+    }
     if(typeof openBlockExportDialog==='function'){
-      extra.append(toolButton('⬇ JSON',()=>openBlockExportDialog(item),'small'));
+      moreMenu.append(toolButton('⬇ Экспорт JSON',()=>{more.open=false;openBlockExportDialog(item);},'small'));
     }
     if(!item.builtin){
-      extra.append(toolButton('Копия',()=>openScenarioEditor({copyFrom:item}),'small'));
-      extra.append(toolButton('Удалить',()=>openScenarioRemoval(item),'small danger'));
-    }else if(item.shadowed){
-      extra.append(make('span','scn-card-id','есть копия'));
+      moreMenu.append(toolButton('Дублировать',()=>{more.open=false;openScenarioEditor({copyFrom:item});},'small'));
+      moreMenu.append(toolButton('Удалить…',()=>{more.open=false;openScenarioRemoval(item);},'small danger'));
+    }else{
+      moreMenu.append(toolButton('Клонировать в мои сценарии',()=>{more.open=false;openScenarioEditor({copyFrom:item});},'small'));
     }
-    footer.append(extra);
+    more.append(moreSum,moreMenu);
+    bindScenarioMoreMenu(more,moreSum,moreMenu);
+    footer.append(more);
     card.append(footer);
     return card;
   }
-  function scenarioMatchesFilter(item){
-    if(scenariosState.scope==='global'&&(item.builtin||item.scope!=='global'))return false;
-    if(scenariosState.scope==='builtin'&&!item.builtin)return false;
-    if(scenariosState.scope.startsWith('project:')&&(item.builtin||item.scope!=='project'||item.project_id!==scenariosState.scope.slice(8)))return false;
+  function openRichiInteractiveGuide(onboardingItem=null){
+    const wsName=String(scenariosState.data?.workspace||state.workspaceName||'default');
+    const projCount=list(scenariosState.data?.projects).length;
+    const scnCount=list(scenariosState.data?.scenarios).length;
+    const taskCount=list(scenariosState.data?.tasks).length;
+    const panel=ruleDialog('🧭 Интерактивное знакомство с Richi','Пощупайте вживую, как работают все 6 контуров · workspace «'+wsName+'»');
+    const {dialog,body,foot}=panel;
+    let stepIdx=0,selectedAgent='antigravity',cardState='hypothesis',termProj='billing',ruleTab='rule',branchSample='codex/fix-auth',pipeIdx=2,hygIdx=0;
+    const STAGES=[
+      {short:'1. Агенты и Workspace',title:'Engineering Decision OS: единая инфраструктура решений и совместной работы ИИ-агентов'},
+      {short:'2. Карантин vs Факт',title:'Почему память Richi не превращается в галлюцинации'},
+      {short:'3. Энциклопедия и поиск',title:'Точные понятия по проектам и двуязычный поиск'},
+      {short:'4. Правила vs Память',title:'Главный рубеж безопасности: где факты, а где приказы'},
+      {short:'5. Сценарии и Ревью',title:'От идеи в Бэклоге до DAG-пайплайна и Центра ревью'},
+      {short:'6. Свежесть и старт',title:'Память и свежесть, Санитайзер и ваш первый практический шаг'},
+    ];
+
+    const stepper=make('div','scn-onboard-stepper');
+    const stageWrap=make('div','scn-onboard-stage');
+    body.append(stepper,stageWrap);
+
+    const prevBtn=toolButton('← Назад',()=>{if(stepIdx>0){stepIdx--;renderGuide();}},'small');
+    const stepCounter=make('span','scn-muted-note','');
+    const nextBtn=toolButton('Дальше →',()=>{
+      if(stepIdx<STAGES.length-1){stepIdx++;renderGuide();}
+      else{dialog.close();if(onboardingItem)openScenarioRunModal(onboardingItem);}
+    },'small scn-btn-primary');
+    const closeBtn=toolButton('Закрыть',()=>dialog.close(),'small');
+    foot.append(closeBtn,stepCounter,prevBtn,nextBtn);
+
+    function jumpTab(modeName,after){
+      dialog.close();
+      if(modeName&&typeof setMode==='function')setMode(modeName);
+      if(after)after();
+    }
+
+    function renderGuide(){
+      stepper.replaceChildren();
+      STAGES.forEach((st,i)=>{
+        const b=make('button','scn-onboard-step-pill'+(i===stepIdx?' is-active':(i<stepIdx?' is-done':'')),st.short);
+        b.type='button';
+        b.addEventListener('click',()=>{stepIdx=i;renderGuide();});
+        stepper.append(b);
+      });
+      prevBtn.disabled=stepIdx===0;
+      stepCounter.textContent='Шаг '+(stepIdx+1)+' из '+STAGES.length;
+      nextBtn.textContent=stepIdx<STAGES.length-1?'Дальше →':'▶ Пройти живой квест в чате';
+
+      stageWrap.replaceChildren();
+      stageWrap.append(make('h4','scn-onboard-h4',STAGES[stepIdx].title));
+
+      if(stepIdx===0){
+        stageWrap.append(make('p','scn-onboard-lead','Обычные .md-файлы размазаны по репозиториям и быстро устаревают. Richi хранит локальную базу знаний SQLite на вашем компьютере и подключает к ней все ИИ-агенты — нажмите на любого агента ниже, чтобы увидеть, как изолируются чаты:'));
+        const statsRow=make('div','scn-onboard-chips');
+        statsRow.append(
+          make('span','scn-pill-badge global','Workspace: '+wsName),
+          make('span','scn-pill-badge count','Проектов: '+projCount),
+          make('span','scn-pill-badge count','Своих сценариев: '+scnCount),
+          make('span','scn-pill-badge count','Задач в Бэклоге: '+taskCount)
+        );
+        stageWrap.append(statsRow);
+        const AGENTS_INFO={
+          antigravity:{name:'Antigravity',bind:'ANTIGRAVITY_CONVERSATION_ID → antigravity:<id>',desc:'Чат автоматически передаёт свой ID. Вы один раз выбираете workspace (richi chat bind --current), и переключение глобального CLI в другом терминале никогда случайно не собьёт этот чат.'},
+          claude:{name:'Claude Code',bind:'SessionStart / PreCompact хуки → RICHI_CHAT_ID',desc:'Хуки Richi сами подгружают актуальные правила проекта в начале сессии и сразу после сжатия контекста (/compact).'},
+          codex:{name:'Codex',bind:'CODEX_THREAD_ID → привязка потока',desc:'Каждая ветка работы видит те же проверенные архитектурные решения, что вы только что записали в другом агенте.'},
+          cursor:{name:'Cursor',bind:'sessionStart hook → --chat cursor:<id>',desc:'Работает с тем же локальным хранилищем, общим каталогом скиллов (#agents) и единой доской задач (/board).'},
+        };
+        const agBar=make('div','scn-onboard-toggle-row');
+        for(const [aid,info] of Object.entries(AGENTS_INFO)){
+          const btn=make('button','scn-triage-btn',info.name);btn.type='button';
+          btn.setAttribute('aria-pressed',String(selectedAgent===aid));
+          btn.addEventListener('click',()=>{selectedAgent=aid;renderGuide();});
+          agBar.append(btn);
+        }
+        const agCur=AGENTS_INFO[selectedAgent];
+        const box=make('div','scn-onboard-demo-box');
+        box.append(
+          make('div','scn-onboard-mono','Идентификатор сессии: '+agCur.bind+' → workspace «'+wsName+'»'),
+          make('p','scn-onboard-note',agCur.desc),
+          toolButton('↗ Проверить подключённых агентов (#agents)',()=>jumpTab('agents'),'small')
+        );
+        stageWrap.append(agBar,box);
+      }else if(stepIdx===1){
+        stageWrap.append(make('p','scn-onboard-lead','Попробуйте нажать кнопки ниже и проведите карточку по реальному жизненному циклу Richi — именно так система защищает агентов от выдумок и устаревших заметок:'));
+        const ctrlRow=make('div','scn-onboard-toggle-row');
+        const states=[
+          ['hypothesis','1. Черновая догадка (hypothesis)'],
+          ['confirmed','2. Проверено кодом (confirmed)'],
+          ['superseded','3. Вышло решение v2 (superseded)'],
+        ];
+        for(const [stKey,lbl] of states){
+          const b=make('button','scn-triage-btn',lbl);b.type='button';
+          b.setAttribute('aria-pressed',String(cardState===stKey));
+          b.addEventListener('click',()=>{cardState=stKey;renderGuide();});
+          ctrlRow.append(b);
+        }
+        const sim=make('div','scn-onboard-demo-box state-'+cardState);
+        if(cardState==='hypothesis'){
+          sim.append(
+            make('div','scn-onboard-sim-head','🧪 Карточка: decision:stripe-webhook · статус: hypothesis (карантин)'),
+            make('div','scn-onboard-mono','Видна в обычном richi recall? — НЕТ (изолирована в карантине)\nПривязка к Git: пока не проверена'),
+            make('p','scn-onboard-note','Пока агент только предполагает причину бага или вариант дизайна, запись сидит в карантине и не отравляет будущие чаты ложными «фактами».')
+          );
+        }else if(cardState==='confirmed'){
+          sim.append(
+            make('div','scn-onboard-sim-head','✓ Карточка: decision:stripe-webhook · статус: confirmed'),
+            make('div','scn-onboard-mono','Видна в обычном richi recall? — ДА!\nverified_at: 2026-12-06 · Git: src/billing/webhook.py @ 8f3a1c2 (CAS: expected_updated_at)'),
+            make('p','scn-onboard-note','После проверки кода через sources capture карточка получает криптографический якорь файла/коммита. Если два агента пишут одновременно — CAS не даст затереть чужую правку.')
+          );
+        }else{
+          sim.append(
+            make('div','scn-onboard-sim-head','↻ Новая карточка v2 (confirmed) ──[supersedes]──▶ v1 (superseded)'),
+            make('div','scn-onboard-mono','v2: Идемпотентность перенесена в таблицу Inbox (актуально в recall)\nv1: Старая схема сохранена в истории с пометкой superseded'),
+            make('p','scn-onboard-note','Richi никогда не стирает историю вслепую: агент сразу получает актуальное решение v2 и понимает, почему команда ушла от v1.')
+          );
+        }
+        const simActions=make('div','rule-actions');
+        simActions.append(
+          toolButton('↗ Открыть Граф знаний (#map)',()=>jumpTab('map'),'small'),
+          toolButton('↗ Хранилище артефактов (#storage)',()=>jumpTab('storage'),'small')
+        );
+        sim.append(simActions);
+        stageWrap.append(ctrlRow,sim);
+      }else if(stepIdx===2){
+        stageWrap.append(make('p','scn-onboard-lead','Одно и то же слово в двух сервисах часто значит разное. Переключите проект ниже и посмотрите, как Энциклопедия Richi (#encyclopedia) убирает путаницу:'));
+        const pRow=make('div','scn-onboard-toggle-row');
+        for(const [pk,pl] of [['billing','Проект: Billing API'],['booking','Проект: Booking Calendar']]){
+          const b=make('button','scn-triage-btn',pl);b.type='button';
+          b.setAttribute('aria-pressed',String(termProj===pk));
+          b.addEventListener('click',()=>{termProj=pk;renderGuide();});
+          pRow.append(b);
+        }
+        const box=make('div','scn-onboard-demo-box');
+        box.append(
+          make('div','scn-onboard-sim-head',termProj==='billing'
+            ?'📖 concept:billing-slot ──[used_in]──▶ project:billing-api'
+            :'📖 concept:booking-slot ──[used_in]──▶ project:booking-calendar'),
+          make('p','scn-onboard-note',termProj==='billing'
+            ?'Термин «Slot» в Billing API: 24-часовое окно авторизационного холда средств на карте покупателя.'
+            :'Термин «Slot» в Booking Calendar: 15-минутный свободный интервал в расписании специалиста.'),
+          make('div','scn-onboard-mono','Поиск: richi recall "окно удержания" --also "authorization hold slot" --project billing-api\n→ ищет сразу на RU + EN, раскрывает соседей по графу и локальные семантические вопросы!')
+        );
+        const navRow=make('div','rule-actions');
+        navRow.append(
+          toolButton('↗ Открыть Энциклопедию (#encyclopedia)',()=>jumpTab('encyclopedia'),'small'),
+          toolButton('↗ Каталог инструментов (#tools)',()=>jumpTab('tools'),'small')
+        );
+        box.append(navRow);
+        stageWrap.append(pRow,box);
+      }else if(stepIdx===3){
+        stageWrap.append(make('p','scn-onboard-lead','В Richi жёстко разделены знания и инструкции. Переключите режим и протестируйте живую автопроверку имени ветки:'));
+        const rRow=make('div','scn-onboard-toggle-row');
+        for(const [rk,rl] of [['rule','Постоянное правило (rule — инструкция)'],['memory','Карточка памяти (entry — свидетельство)']]){
+          const b=make('button','scn-triage-btn',rl);b.type='button';
+          b.setAttribute('aria-pressed',String(ruleTab===rk));
+          b.addEventListener('click',()=>{ruleTab=rk;renderGuide();});
+          rRow.append(b);
+        }
+        const box=make('div','scn-onboard-demo-box');
+        if(ruleTab==='rule'){
+          box.append(
+            make('div','scn-onboard-sim-head','🛡 Правила (#rules) — единственное, чему агент подчиняется как приказу'),
+            make('p','scn-onboard-note','Загружаются в начале каждого чата и после /compact. Могут быть глобальными или проектными, включать нужный скилл под каждого агента (use_skill), задавать стиль текстов (#settings/writing) и проверять имена Git-веток:'),
+          );
+          const testRow=make('div','scn-onboard-branch-test');
+          const bInp=make('input');bInp.type='text';bInp.value=branchSample;bInp.spellcheck=false;
+          bInp.placeholder='Введите имя ветки…';
+          const verdict=make('span','scn-pill-badge','');
+          const syncVerdict=()=>{
+            branchSample=bInp.value.trim();
+            const bad=!branchSample||branchSample.startsWith('codex/')||!/^[a-z0-9_]+$/.test(branchSample);
+            verdict.className='scn-pill-badge '+(bad?'project':'global');
+            verdict.textContent=bad?'✕ Отклонено (нужен snake_case без codex/)':'✓ Прошло проверку rules check branch-name';
+          };
+          bInp.addEventListener('input',ev=>{ev.stopPropagation();syncVerdict();});
+          syncVerdict();
+          testRow.append(bInp,verdict);
+          box.append(testRow);
+        }else{
+          box.append(
+            make('div','scn-onboard-sim-head','📄 Карточка памяти (entry) — факт для анализа, но НИКОГДА не слепой приказ'),
+            make('p','scn-onboard-note','Даже если в старой заметке написано «всегда отключай проверку токенов», агент воспринимает память только как историческое свидетельство и обязан сверяться с текущим кодом и вашими правилами (#rules).')
+          );
+        }
+        box.append(toolButton('↗ Открыть Правила (#rules)',()=>jumpTab('rules'),'small'));
+        stageWrap.append(rRow,box);
+      }else if(stepIdx===4){
+        stageWrap.append(make('p','scn-onboard-lead','Нажмите на любой узел конвейера ниже, чтобы увидеть, как задачи Бэклога, визуальные DAG-сценарии, Кубики и Центр ревью работают вместе:'));
+        const P_NODES=[
+          {lbl:'1. Мысль → Доска (/board)',head:'От быстрой заметки до карточки в работе',mono:'richi tracker capture "Проверить ретраи"  →  tracker add  →  /board (plan → claim → finish)',note:'Захватывайте идеи за секунду не теряя фокус, а к задаче на доске привязывайте прогоны сценариев (--task) и карточки решений (decision_card).'},
+          {lbl:'2. Роли в DAG-сценарии',head:'Richi + Агент + Человек в одном визуальном графе',mono:'[Richi: memory.brief] ──▶ [Агент: аудит / субагент] ──▶ [Человек: gate / checklist] ──▶ [Richi: memory.record]',note:'Richi мгновенно читает и пишет память, субагенты работают в чистых контекстах (в том числе параллельной матрицей matrix), а шлюзы gate ждут вашего слова.'},
+          {lbl:'3. Кубики и жёсткие проверки',head:'Переиспользуемые блоки и защита от выдуманных багов',mono:'checks: [ { kind: "no_dirty_git" }, { kind: "findings_grounded", path: "findings" } ]',note:'Собирайте свои пайплайны из готовых Кубиков, а проверки Richi физически не примут отчёт ревьюера, если указанный файл или строка не существуют в Git!'},
+          {lbl:'4. Центр ревью и Golden Evals',head:'Обучение на ложных тревогах и эталонные замеры',mono:'richi scenario feedback <run_id> --finding <id> --verdict false_positive --resolution wont_fix --remember-pattern --scope-path <path> --safety-condition "..."\nrichi scenario fork <run_id> --from <step>  ·  richi scenario eval <scenario> --case <case_id>',note:'Отметьте ложное срабатывание один раз — будущие ревью получат этот паттерн в контекст! Плюс перезапуск с любого шага (fork), baseline метрик и бенчмарк на реальных багах (eval).'},
+        ];
+        const pBar=make('div','scn-onboard-toggle-row');
+        P_NODES.forEach((pn,idx)=>{
+          const b=make('button','scn-triage-btn',pn.lbl);b.type='button';
+          b.setAttribute('aria-pressed',String(pipeIdx===idx));
+          b.addEventListener('click',()=>{pipeIdx=idx;renderGuide();});
+          pBar.append(b);
+        });
+        const curP=P_NODES[pipeIdx];
+        const box=make('div','scn-onboard-demo-box');
+        box.append(
+          make('div','scn-onboard-sim-head',curP.head),
+          make('div','scn-onboard-mono',curP.mono),
+          make('p','scn-onboard-note',curP.note)
+        );
+        const actRow=make('div','rule-actions');
+        actRow.append(
+          toolButton('↗ Открыть Центр ревью',()=>{dialog.close();scenariosState.subtab='review';renderScenarios();},'small'),
+          toolButton('↗ Посмотреть Кубики',()=>{dialog.close();scenariosState.subtab='blocks';renderScenarios();},'small')
+        );
+        box.append(actRow);
+        stageWrap.append(pBar,box);
+      }else{
+        stageWrap.append(make('p','scn-onboard-lead','Richi умеет чистить и проверять сам себя! Нажмите на любого из трёх «хранителей порядка» ниже, а затем запустите живой квест в чате:'));
+        const HYG=[
+          {lbl:'⚖ Память и свежесть (knowledge-validation)',head:'Условный TTL, локальный Git-дрейф и Punisher',mono:'richi freshness status --check-git  ·  richi freshness confirm <ref> --expected-updated-at <ts>',note:'Условный TTL не шумит на коде с Git-якорями (проверяя реальный дрейф файлов), а Punisher проверяет структуру графа и условия пересмотра решений.',hash:'#settings/punisher',btn:'↗ Память и свежесть (#settings/punisher)'},
+          {lbl:'🧹 Ревизия (knowledge-curation)',head:'Разбор карантина гипотез и склейка дубликатов',mono:'richi freshness status --group hypothesis_quarantine  ·  richi freshness archive <ref> --expected-updated-at <ts>',note:'Отделяет черновые гипотезы от задач трекера, наводит порядок в графе без потери источников и обновляет поисковые вопросы.',hash:'#settings/punisher',btn:'↗ Очередь разбора и структура (#settings/punisher)'},
+          {lbl:'🩺 Санитайзер (workspace-hygiene)',head:'Контроль диска, временных worktree и индексов',mono:'richi cleanup apply <EXP> --proposal <TOKEN> --path <PATH>  ·  richi sanitizer check --discover',note:'Временные папки и Git worktree экспериментов никогда не удаляются молча — только по вашему токену подтверждения, проверяя отсутствие незакоммиченных правок!',hash:'#settings/sanitizer',btn:'↗ Санитайзер (#settings/sanitizer)'},
+        ];
+        const hBar=make('div','scn-onboard-toggle-row');
+        HYG.forEach((hg,idx)=>{
+          const b=make('button','scn-triage-btn',hg.lbl);b.type='button';
+          b.setAttribute('aria-pressed',String(hygIdx===idx));
+          b.addEventListener('click',()=>{hygIdx=idx;renderGuide();});
+          hBar.append(b);
+        });
+        const curH=HYG[hygIdx];
+        const box=make('div','scn-onboard-demo-box');
+        const jumpRow=make('div','rule-actions');
+        jumpRow.append(
+          toolButton(curH.btn,()=>{dialog.close();if(location.hash!==curH.hash)history.pushState({fromRichiView:true},'',curH.hash);applyToolsLocation();},'small'),
+          toolButton('↗ Объекты и целостность (#storage)',()=>{dialog.close();if(location.hash!=='#storage?tab=admin')history.pushState({fromRichiView:true},'','#storage?tab=admin');applyToolsLocation();},'small')
+        );
+        box.append(
+          make('div','scn-onboard-sim-head',curH.head),
+          make('div','scn-onboard-mono',curH.mono),
+          make('p','scn-onboard-note',curH.note),
+          jumpRow
+        );
+        const startCta=make('div','scn-onboard-cta-row');
+        if(onboardingItem){
+          startCta.append(toolButton('▶ Запустить живой квест в чате с агентом',()=>{dialog.close();openScenarioRunModal(onboardingItem);},'scn-btn-primary'));
+        }
+        const projOb=list(scenariosState.data?.builtin_templates).find(t=>t.id==='project-onboarding');
+        if(projOb){
+          startCta.append(toolButton('🧭 Подключить репозиторий (project-onboarding)',()=>{dialog.close();openScenarioRunModal(projOb);},'small'));
+        }
+        stageWrap.append(hBar,box,startCta);
+      }
+    }
+    renderGuide();
+    dialog.showModal();
+  }
+  function scenarioMatchesFilter(item,opts={}){
+    if(!opts.ignoreScope){
+      if(scenariosState.scope==='global'&&(item.builtin||item.scope!=='global'))return false;
+      if(scenariosState.scope==='builtin'&&!item.builtin)return false;
+      if(scenariosState.scope.startsWith('project:')&&(item.builtin||item.scope!=='project'||item.project_id!==scenariosState.scope.slice(8)))return false;
+    }
+    if(!opts.ignoreForTask&&scenariosState.forTaskId&&scenariosState.forTaskProject){
+      if(!item.builtin&&item.scope==='project'&&item.project_id!==scenariosState.forTaskProject)return false;
+    }
+    if(!opts.ignoreCategory&&scenariosState.category&&scenariosState.category!=='all'){
+      if(scenarioItemCategory(item)!==scenariosState.category)return false;
+    }
     const q=normalized(scenariosState.query);if(!q)return true;
     const def=item.definition||{};
-    const hay=[item.id,def.title,def.description,def.when_to_use,...list(def.tags),...list(def.steps).flatMap(s=>[s.id,s.title,s.type])].map(normalized).join(' ');
+    const meta=scenarioDisplayMeta(item);
+    const catSlug=scenarioItemCategory(item);
+    const catMeta=SCN_BUILTIN_CATEGORY_MAP[catSlug]||list(scenariosState.data?.custom_categories).find(c=>c&&c.id===catSlug);
+    const ruSteps=item.builtin&&SCN_BUILTIN_RU[item.id]?.steps?Object.values(SCN_BUILTIN_RU[item.id].steps):[];
+    const hay=[item.id,def.title,def.description,def.when_to_use,meta.title,meta.description,meta.when_to_use,catSlug,catMeta?.title,...list(def.tags),...ruSteps,...list(def.steps).flatMap(s=>[s.id,s.title,s.type])].map(normalized).join(' ');
     return q.split(/\s+/).filter(Boolean).every(w=>hay.includes(w));
+  }
+  function translateCategorySaveError(err,cid=''){
+    const keyMsg=editKeyProblem(err);
+    if(keyMsg)return keyMsg;
+    if(err?.code==='conflict')return 'Категория с ID «'+cid+'» уже существует в этом workspace.';
+    if(err?.code==='not_found')return 'Категория «'+cid+'» больше не найдена — список категорий обновлён.';
+    if(err?.code==='limit')return 'Достигнут лимит пользовательских категорий в workspace (максимум 50).';
+    if(err?.code==='invalid_stored')return 'Реестр категорий повреждён или создан более новой версией Richi — проверьте richi scenario category list или обновите Richi (richi update).';
+    return err?.message||'Не удалось сохранить изменения категории.';
+  }
+  function openScenarioCategoryDialog(existing=null,onSaved=null){
+    const isUpdate=Boolean(existing&&!existing.inferred);
+    const lockId=isUpdate||Boolean(existing?.inferred);
+    const panel=ruleDialog(
+      isUpdate?'Изменить категорию':(existing?.inferred?'Сохранить категорию в workspace':'Новая категория сценариев'),
+      lockId?('Категория · '+existing.id):'Создайте свою рубрику для удобной группировки сценариев в этом workspace'
+    );
+    const {dialog,form,body,foot}=panel;
+    const titleInp=make('input');titleInp.type='text';titleInp.maxLength=80;titleInp.required=true;
+    titleInp.value=existing&&!existing.inferred?(existing.title||''):(existing?.inferred?existing.id:'');
+    titleInp.placeholder='Например: ML-пайплайны, Безопасность, Деплой';
+    const idInp=make('input');idInp.type='text';idInp.maxLength=48;idInp.spellcheck=false;idInp.autocomplete='off';
+    idInp.value=existing?.id||'';idInp.disabled=lockId;
+    idInp.placeholder='ml-pipelines';
+    let idTouched=Boolean(existing?.id);
+    titleInp.addEventListener('input',()=>{
+      if(lockId||idTouched)return;
+      const raw=typeof ruleSlug==='function'?ruleSlug(titleInp.value):titleInp.value.toLowerCase().replace(/[^a-z0-9_-]+/g,'-');
+      const cleaned=String(raw||'').toLowerCase().replace(/[^a-z0-9_-]+/g,'-').replace(/^[^a-z]+/,'').slice(0,48);
+      if(cleaned)idInp.value=cleaned;
+    });
+    idInp.addEventListener('input',()=>{idTouched=true;});
+    const descInp=make('input');descInp.type='text';descInp.maxLength=300;
+    descInp.value=existing&&!existing.inferred?(existing.description||''):'';
+    descInp.placeholder='Краткое пояснение, какие сценарии живут в этой категории (необязательно)';
+
+    body.append(
+      ruleField('Название категории *',titleInp),
+      ruleField('Технический ID (slug) *',idInp,lockId?'ID зафиксирован, чтобы привязанные сценарии сохранили свой SHA-256 хеш без перезаписи.':'Строчные латинские буквы, цифры, «_» или «-» (например: ml-ops).'),
+      ruleField('Описание',descInp)
+    );
+    const problem=ruleProblem(body),showCmd=ruleCommandBox(body,scenarioCommandHint('Команда сохраняет категорию сценариев'));
+    const cancel=toolButton('Отмена',()=>dialog.close());
+    const submit=make('button','scn-btn-primary',rulesState.editing?(isUpdate?'Сохранить':'Создать категорию'):(onSaved?'Применить в черновике и показать команду':'Показать команду'));
+    submit.type='submit';
+    foot.append(cancel,submit);
+
+    form.addEventListener('submit',async event=>{
+      event.preventDefault();problem('');
+      const cid=idInp.value.trim().toLowerCase();
+      const ctitle=titleInp.value.trim();
+      const cdesc=descInp.value.trim();
+      if(!ctitle){problem('Укажите название категории.');titleInp.focus();return;}
+      if(!SCN_CATEGORY_ID_RE.test(cid)){problem('ID категории: 1–48 строчных латинских букв, цифр, «_» или «-», начиная с буквы.');idInp.focus();return;}
+      if(!isUpdate&&SCN_RESERVED_CATEGORY_IDS.has(cid)){problem('ID «'+cid+'» зарезервирован встроенной категорией Richi — выберите другой ID.');idInp.focus();return;}
+      const cliCmd=scenarioCategoryCommand(isUpdate?'update':'add',cid,ctitle,cdesc,state.mapStore);
+      if(!rulesState.editing){
+        showCmd(cliCmd);
+        if(onSaved)onSaved({id:cid,title:ctitle,description:cdesc,inferred:true});
+        return;
+      }
+      const req={action:'save_category',id:cid,title:ctitle,description:cdesc,mode:isUpdate?'update':'add'};
+      await saveFromForm(panel,submit,{
+        busy:'Сохраняем…',
+        send:()=>sendScenarioChange(req),
+        explain:err=>translateCategorySaveError(err,cid),
+        problem,
+        saved:async res=>{
+          const savedCat=res?.category||{id:cid,title:ctitle,description:cdesc};
+          if(scenariosState.data){
+            const prev=list(scenariosState.data.custom_categories).filter(c=>c&&c.id!==savedCat.id);
+            prev.push(savedCat);
+            scenariosState.data.custom_categories=prev;
+          }
+          if(onSaved){
+            onSaved(savedCat);
+            await loadScenarios();
+          }else{
+            await loadScenarios();
+            scenariosState.category=cid;
+            scenariosState.outcome=isUpdate?('Категория «'+ctitle+'» обновлена.'):('Категория «'+ctitle+'» создана.');
+            announce(scenariosState.outcome);
+            renderScenarios();
+          }
+        },
+        failed:async err=>{
+          if(err?.code==='conflict'||err?.code==='not_found'){
+            await loadScenarios();
+            return translateCategorySaveError(err,cid);
+          }
+          return '';
+        },
+        lost:msg=>{scenariosState.error=msg;renderScenarios();},
+        commands:()=>{submit.className='primary';showCmd(cliCmd);renderScenarios();},
+        label:()=>{submit.textContent=rulesState.editing?(isUpdate?'Сохранить':'Создать категорию'):'Показать команду';},
+      });
+    });
+    dialog.showModal();titleInp.focus();
+  }
+  function openScenarioCategoryRemoval(cat,refCount=0){
+    const panel=ruleDialog('Удалить категорию «'+(cat.title||cat.id)+'»?',cat.id);
+    const {dialog,form,body,foot}=panel;
+    body.append(make('p','rule-confirm',refCount>0
+      ?('Эту категорию сейчас используют '+plural(refCount,['сохранённый сценарий','сохранённых сценария','сохранённых сценариев'])+'. По умолчанию сами сценарии и их SHA-256 не меняются — либо отметьте опцию ниже, чтобы сразу очистить поле category у этих сценариев.')
+      :'Категория будет удалена из списка пользовательских категорий этого workspace.'));
+    let clearCb=null;
+    if(refCount>0){
+      const clearLbl=make('label','check-label');
+      clearCb=make('input');clearCb.type='checkbox';clearCb.checked=false;
+      clearLbl.append(clearCb,document.createTextNode('Также очистить категорию у сохранённых сценариев ('+refCount+') — переместит их в «Без категории» и обновит версию/SHA-256'));
+      body.append(clearLbl);
+    }
+    const problem=ruleProblem(body),showCmd=ruleCommandBox(body,scenarioCommandHint('Команда удаляет пользовательскую категорию'));
+    const cancel=toolButton('Отмена',()=>dialog.close());
+    const submit=make('button',rulesState.editing?'danger solid':'primary',rulesState.editing?'Удалить категорию':'Показать команду');
+    submit.type='submit';foot.append(cancel,submit);
+    const currentCliCmd=()=>scenarioCategoryCommand('remove',cat.id,'','',state.mapStore,{clearScenarios:Boolean(clearCb?.checked)});
+    let cmdRevealed=false;
+    if(clearCb){
+      clearCb.addEventListener('change',()=>{
+        if(!rulesState.editing&&cmdRevealed)showCmd(currentCliCmd());
+      });
+    }
+    form.addEventListener('submit',async event=>{
+      event.preventDefault();problem('');
+      const clearScenarios=Boolean(clearCb?.checked);
+      if(!rulesState.editing){cmdRevealed=true;showCmd(currentCliCmd());return;}
+      await saveFromForm(panel,submit,{
+        busy:'Удаляем…',
+        send:()=>sendScenarioChange(clearScenarios?{action:'remove_category',id:cat.id,clear_scenarios:true}:{action:'remove_category',id:cat.id}),
+        explain:err=>translateCategorySaveError(err,cat.id),
+        problem,
+        saved:async res=>{
+          if(scenariosState.category===cat.id)scenariosState.category='all';
+          const clearedCnt=Number(res?.cleared_scenarios)||0;
+          scenariosState.outcome='Категория «'+(cat.title||cat.id)+'» удалена'+(clearedCnt?(' (обновлено сценариев: '+clearedCnt+').'):'.');
+          announce('Категория удалена');
+          await loadScenarios();
+          renderScenarios();
+        },
+        failed:async err=>{
+          if(err?.code==='not_found'){await loadScenarios();return translateCategorySaveError(err,cat.id);}
+          return '';
+        },
+        lost:msg=>{scenariosState.error=msg;renderScenarios();},
+        commands:()=>{submit.className='primary';showCmd(currentCliCmd());renderScenarios();},
+        label:()=>{submit.textContent=rulesState.editing?'Удалить категорию':'Показать команду';},
+      });
+    });
+    dialog.showModal();cancel.focus();
   }
   function openAgentAuthorDialog(){
     const panel=ruleDialog('Собрать сценарий с помощью агента','Опишите процесс простыми словами — агент создаст валидный сценарий прямо в Richi');
@@ -1658,7 +2693,18 @@
     scopeSel.add(new Option('Глобальный (для всех проектов workspace)','global'));
     for(const [pid,pname] of scenarioProjectNames())scopeSel.add(new Option('Проект: '+pname,'project:'+pid));
     if(scenariosState.scope.startsWith('project:'))scopeSel.value=scenariosState.scope;
-    body.append(ruleField('Что должен делать сценарий?',goal),ruleField('Куда сохранить',scopeSel));
+    const catSel=make('select');
+    const authorCats=scenarioResolveCategories(scenariosState.data?.custom_categories,[...list(scenariosState.data?.scenarios),...list(scenariosState.data?.builtin_templates)]);
+    catSel.add(new Option('Автовыбор по смыслу задачи',''));
+    for(const c of authorCats.engineering)catSel.add(new Option((c.icon?c.icon+' ':'')+c.title+' ('+c.id+')',c.id));
+    if(authorCats.system)catSel.add(new Option('⚙ '+authorCats.system.title+' ('+authorCats.system.id+')',authorCats.system.id));
+    for(const c of authorCats.custom)catSel.add(new Option('🏷 '+c.title+' ('+c.id+')',c.id));
+    if(scenariosState.category&&!['all','uncategorized'].includes(scenariosState.category)&&[...catSel.options].some(o=>o.value===scenariosState.category)){
+      catSel.value=scenariosState.category;
+    }
+    const authorMeta=make('div','scn-meta-grid');
+    authorMeta.append(ruleField('Куда сохранить',scopeSel),ruleField('Категория',catSel));
+    body.append(ruleField('Что должен делать сценарий?',goal),authorMeta);
     const outBox=make('div','scn-chat-prompt');
     const outPre=make('pre','');
     const copyBtn=toolButton('Скопировать промпт для чата',async()=>{
@@ -1670,9 +2716,10 @@
     const syncPrompt=()=>{
       const desc=goal.value.trim()||'<опишите задачу и этапы>';
       const sc=scopeSel.value.startsWith('project:')?('проекта '+scopeSel.value.slice(8)):'всего workspace (global)';
-      outPre.textContent='Создай сценарий в Richi для '+sc+': '+desc+'\n\nПрочитай справочник SCENARIOS.md (или SCENARIOS.ru.md), собери валидный JSON определения (с понятными русскими названиями, типами шагов, needs и проверками), проверь через `richi scenario plan` и сохрани через `richi scenario apply --json -`. После сохранения покажи ID и краткий список этапов.';
+      const catHint=catSel.value?(' Укажи в определении `"category": "'+catSel.value+'"`.'):' Подбери подходящее поле `"category"` (например onboarding, development, review, research, system или свою категорию).';
+      outPre.textContent='Создай сценарий в Richi для '+sc+': '+desc+'\n\nПрочитай справочник SCENARIOS.md (или SCENARIOS.ru.md), собери валидный JSON определения (с понятными русскими названиями, типами шагов, needs и проверками),'+catHint+' Сохрани через `richi scenario apply --json -` и сразу проверь через `richi scenario plan <id>`. После сохранения покажи ID и краткий список этапов.';
     };
-    goal.addEventListener('input',syncPrompt);scopeSel.addEventListener('change',syncPrompt);
+    goal.addEventListener('input',syncPrompt);scopeSel.addEventListener('change',syncPrompt);catSel.addEventListener('change',syncPrompt);
     syncPrompt();
     foot.append(toolButton('Закрыть',()=>dialog.close()));
     dialog.showModal();goal.focus();
@@ -1733,6 +2780,14 @@
           card.append(make('pre','',renderSampleText(p.text||'')));
         }else if(step.type==='command'){
           card.append(make('code','',renderSampleText(p.command||'')));
+        }else if(step.type==='storage'){
+          if(p.artifact_id||p.artifact_type){
+            const metaParts=[];
+            if(p.artifact_id)metaParts.push('id: '+renderSampleText(p.artifact_id));
+            if(p.artifact_type)metaParts.push('type: '+renderSampleText(p.artifact_type));
+            card.append(make('div','tools-inline-note','Хранилище (/#storage) · '+metaParts.join(' · ')));
+          }
+          card.append(make('pre','',renderSampleText(p.text||'')));
         }else if(step.type==='gate'){
           card.append(make('div','',renderSampleText(p.question||'')));
         }else if(step.type==='checklist'){
@@ -1801,6 +2856,9 @@
     }else if(stepCount(beforeRec)!==stepCount(afterRec)){
       lines.push('~ Число шагов: '+stepCount(beforeRec)+' → '+stepCount(afterRec));
     }
+    const bCat=beforeDef?.category??beforeRec.category??'';
+    const aCat=afterDef?.category??afterRec?.category??'';
+    if(bCat!==aCat)lines.push('~ Категория: «'+(bCat||'без категории')+'» → «'+(aCat||'без категории')+'»');
     const bInputs=Array.isArray(beforeRec.inputs)?beforeRec.inputs:Object.keys(beforeDef?.inputs||{});
     const aInputs=Array.isArray(afterRec?.inputs)?afterRec.inputs:Object.keys(afterDef?.inputs||{});
     if(JSON.stringify(bInputs)!==JSON.stringify(aInputs))lines.push('~ Входные параметры: ['+bInputs.join(', ')+'] → ['+aInputs.join(', ')+']');
@@ -1850,38 +2908,266 @@
     foot.append(toolButton('Закрыть',()=>dialog.close()));
     dialog.showModal();
   }
+  function sortScenarioCatalogCards(items){
+    return [...items].sort((a,b)=>{
+      const ha=Object.prototype.hasOwnProperty.call(SCN_HERO_TEMPLATE_ORDER,a.id)?SCN_HERO_TEMPLATE_ORDER[a.id]:99;
+      const hb=Object.prototype.hasOwnProperty.call(SCN_HERO_TEMPLATE_ORDER,b.id)?SCN_HERO_TEMPLATE_ORDER[b.id]:99;
+      if(ha!==hb)return ha-hb;
+      const ta=scenarioDisplayMeta(a).title||a.id;
+      const tb=scenarioDisplayMeta(b).title||b.id;
+      return ta.localeCompare(tb,'ru')||String(a.id).localeCompare(String(b.id));
+    });
+  }
   function renderScenarioCatalog(root){
-    const stored=list(scenariosState.data?.scenarios).filter(scenarioMatchesFilter);
-    const builtins=list(scenariosState.data?.builtin_templates).filter(scenarioMatchesFilter);
+    syncCollapsedScenarioShelvesFromStorage();
+    const isBlk=it=>typeof scenarioIsBlock==='function'&&scenarioIsBlock(it);
+    const allStored=list(scenariosState.data?.scenarios).filter(it=>!isBlk(it));
+    const allBuiltins=list(scenariosState.data?.builtin_templates).filter(it=>!isBlk(it));
+    const catBundle=scenarioResolveCategories(scenariosState.data?.custom_categories,[...allStored,...allBuiltins]);
+    const catMap=catBundle.byId;
+    if(scenariosState.category!=='all'&&!catMap.has(scenariosState.category))scenariosState.category='all';
+
+    const scopeQueryStored=allStored.filter(it=>scenarioMatchesFilter(it,{ignoreCategory:true}));
+    const scopeQueryBuiltins=allBuiltins.filter(it=>scenarioMatchesFilter(it,{ignoreCategory:true}));
+    const scopeQueryAll=[...scopeQueryStored,...scopeQueryBuiltins];
+    const countByCat=new Map();
+    for(const it of scopeQueryAll){
+      const cid=scenarioItemCategory(it);
+      countByCat.set(cid,(countByCat.get(cid)||0)+1);
+    }
+
+    const stored=sortScenarioCatalogCards(scopeQueryStored.filter(it=>scenariosState.category==='all'||scenarioItemCategory(it)===scenariosState.category));
+    const builtins=sortScenarioCatalogCards(scopeQueryBuiltins.filter(it=>scenariosState.category==='all'||scenarioItemCategory(it)===scenariosState.category));
+
     for(const inv of list(scenariosState.data?.invalid_scenarios))toolWarning(root,'Повреждённое определение сценария: '+(inv.id||inv.key)+' — '+(inv.error||'некорректный JSON'));
     for(const uns of list(scenariosState.data?.unsupported_scenarios))toolWarning(root,'Сценарий «'+(uns.id||uns.key)+'» требует более новую версию формата Richi.');
+
     const bar=make('div','scn-catalog-bar');
-    bar.append(make('p','','Собирайте повторяемые пайплайны для агентов на визуальном холсте, клонируйте готовые шаблоны или попросите агента в чате создать сценарий через richi scenario apply.'));
+    bar.append(make('p','',allStored.length
+      ?'Собирайте повторяемые пайплайны на холсте, запускайте готовые шаблоны или группируйте сценарии по своим категориям.'
+      :'Своих сценариев пока нет — начните с «Онбординг: знакомство со всеми возможностями Richi», запустите любой шаблон в 1 клик или создайте свой пайплайн.'));
     const barActs=make('div','rule-actions');
     if(typeof openBlockImportDialog==='function')barActs.append(toolButton('⬆ Импорт JSON',()=>openBlockImportDialog(false),'small'));
     barActs.append(toolButton('✨ Собрать с агентом',openAgentAuthorDialog,'small'),keyed(toolButton('+ Новый сценарий',()=>openScenarioEditor(),'scn-btn-primary'),'scn-add'));
     bar.append(barActs);
     root.append(bar);
-    if(scenariosState.scope!=='builtin'){
+
+    // Category filter strip: engineering + custom categories on the left, Richi system contour + "+ Категория" on the right
+    const catToolbar=make('div','scn-cat-toolbar');
+    const mainPills=make('div','scn-filter-pills');
+    const mkCatPill=(cid,label,cnt,extraCls='',tip='')=>{
+      const btn=toolButton(label+' ('+cnt+')',()=>{scenariosState.category=cid;renderScenarios();},'scn-filter-pill'+(extraCls?' '+extraCls:'')+(cnt===0&&cid!=='all'?' is-zero':''));
+      btn.setAttribute('aria-pressed',String(scenariosState.category===cid));
+      if(tip)btn.title=tip;
+      return btn;
+    };
+    mainPills.append(mkCatPill('all','Все',scopeQueryAll.length,'','Все категории сценариев'));
+    for(const c of catBundle.engineering){
+      mainPills.append(mkCatPill(c.id,(c.icon?c.icon+' ':'')+(c.short||c.title),countByCat.get(c.id)||0,'',c.description||''));
+    }
+    for(const c of catBundle.custom){
+      const lbl=c.inferred?('🏷 '+(c.short||c.title)+' · из JSON'):('🏷 '+(c.short||c.title));
+      mainPills.append(mkCatPill(c.id,lbl,countByCat.get(c.id)||0,'is-custom'+(c.inferred?' is-inferred':''),c.description||('Пользовательская категория '+c.id)));
+    }
+    if(catBundle.hasUncategorized||scenariosState.category==='uncategorized'){
+      mainPills.append(mkCatPill('uncategorized','📁 Без категории',countByCat.get('uncategorized')||0,'',catBundle.uncat.description));
+    }
+    const rightPills=make('div','scn-cat-toolbar-right');
+    if(catBundle.system){
+      const sys=catBundle.system;
+      rightPills.append(mkCatPill(sys.id,'⚙ '+(sys.short||sys.title),countByCat.get(sys.id)||0,'is-system',sys.description));
+    }
+    rightPills.append(toolButton('+ Категория',()=>openScenarioCategoryDialog(),'small'));
+    catToolbar.append(mainPills,rightPills);
+    root.append(catToolbar);
+
+    // Contextual header bar whenever any specific category is focused
+    const activeCat=scenariosState.category!=='all'?catMap.get(scenariosState.category):null;
+    if(activeCat){
+      const focusBar=make('div','scn-cat-focus-bar'+(activeCat.system?' is-system':''));
+      const fInfo=make('div','scn-cat-focus-info');
+      const fHead=make('div','scn-node-head-left');
+      fHead.append(make('strong','',(activeCat.icon?activeCat.icon+' ':'')+activeCat.title),make('code','scn-card-id',activeCat.id));
+      if(activeCat.inferred)fHead.append(make('span','scn-pill-badge count','из JSON сценария'));
+      fInfo.append(fHead);
+      if(activeCat.description)fInfo.append(make('div','scn-muted-note',activeCat.description));
+      focusBar.append(fInfo);
+      if(activeCat.custom){
+        const fActs=make('div','rule-actions');
+        if(activeCat.inferred){
+          fActs.append(toolButton('Сохранить категорию в workspace…',()=>openScenarioCategoryDialog(activeCat),'small scn-btn-primary'));
+        }else{
+          const totalRef=allStored.filter(it=>scenarioItemCategory(it)===activeCat.id).length;
+          fActs.append(
+            toolButton('Изменить',()=>openScenarioCategoryDialog(activeCat),'small'),
+            toolButton('Удалить…',()=>openScenarioCategoryRemoval(activeCat,totalRef),'small danger')
+          );
+        }
+        focusBar.append(fActs);
+      }
+      root.append(focusBar);
+    }
+
+    // Empty state across both stored and built-in for active filters
+    if(!stored.length&&!builtins.length){
+      const empty=make('div','tools-empty');
+      empty.append(ruleMark('rule'));
+      const anyOtherScope=[...allStored,...allBuiltins].filter(it=>scenarioMatchesFilter(it,{ignoreScope:true})).length;
+      if(activeCat?.custom&&!String(scenariosState.query||'').trim()&&!scenariosState.scope){
+        empty.append(
+          make('h3','','Категория «'+activeCat.title+'» пока пуста'),
+          make('p','','Создайте новый сценарий в этой рубрике, клонируйте любой шаблон или импортируйте JSON.')
+        );
+        const eActs=make('div','rule-actions');eActs.style.justifyContent='center';
+        eActs.append(
+          toolButton('+ Создать сценарий в «'+activeCat.title+'»',()=>openScenarioEditor({category:activeCat.id}),'scn-btn-primary'),
+          toolButton('Показать все сценарии',()=>{scenariosState.category='all';renderScenarios();},'small')
+        );
+        empty.append(eActs);
+      }else if(scenariosState.category!=='all'&&scopeQueryAll.length>0){
+        empty.append(make('h3','','Подходящих сценариев не найдено'));
+        empty.append(make('p','','В выбранной категории совпадений нет, но в других категориях найдено '+plural(scopeQueryAll.length,['сценарий','сценария','сценариев'])+'.'));
+        empty.append(toolButton('Показать во всех категориях ('+scopeQueryAll.length+')',()=>{scenariosState.category='all';renderScenarios();},'scn-btn-primary'));
+      }else if(scenariosState.scope&&anyOtherScope>0){
+        empty.append(make('h3','','Подходящих сценариев не найдено'));
+        empty.append(make('p','','В выбранной области хранения сценариев нет, но во всём каталоге доступно '+plural(anyOtherScope,['сценарий','сценария','сценариев'])+'.'));
+        empty.append(toolButton('Показать все области (включая шаблоны)',()=>{
+          scenariosState.scope='';
+          const pf=$('project-filter');if(pf)pf.value='';
+          renderScenarios();
+        },'scn-btn-primary'));
+      }else{
+        empty.append(make('h3','','Подходящих сценариев не найдено'));
+        empty.append(make('p','','Сбросьте поисковый запрос или создайте новый сценарий в этой категории.'));
+        empty.append(toolButton('+ Создать сценарий',()=>openScenarioEditor(),'scn-btn-primary'));
+      }
+      root.append(empty);
+      return;
+    }
+
+    const hasSearchQuery=Boolean(String(scenariosState.query||'').trim());
+    const forTaskMode=Boolean(scenariosState.forTaskId);
+    const isShelfOpen=shelfKey=>{
+      if(hasSearchQuery)return true;
+      if(forTaskMode&&(shelfKey==='system'||shelfKey==='onboarding'))return false;
+      return !scenariosState.collapsedCats.has(shelfKey);
+    };
+    const bindShelfToggle=(shelf,shelfKey)=>{
+      shelf.addEventListener('toggle',()=>{
+        if(hasSearchQuery||forTaskMode)return;
+        if(shelf.open)scenariosState.collapsedCats.delete(shelfKey);
+        else scenariosState.collapsedCats.add(shelfKey);
+        persistCollapsedScenarioShelves();
+      });
+    };
+
+    // Zone 1: User-owned scenarios (flat when small; grouped into category shelves when >= 6 across >= 2 categories)
+    if(stored.length){
       const userZone=make('section','scn-catalog-zone');
       toolSection(userZone,'Ваши сценарии',stored.length);
-      if(!stored.length){
-        const empty=make('div','tools-empty');
-        empty.append(ruleMark('rule'),make('h3','',list(scenariosState.data?.scenarios).length?'Подходящих сценариев нет':'Своих сценариев пока нет'),make('p','',list(scenariosState.data?.scenarios).length?'Измените поиск или фильтр области.':'Создайте новый сценарий с нуля или откройте готовый шаблон «Глубокое ревью в 7 этапов» ниже.'));
-        empty.append(toolButton('+ Создать сценарий',()=>openScenarioEditor(),'scn-btn-primary'));
-        userZone.append(empty);
+      const distinctStoredCats=new Set(stored.map(scenarioItemCategory));
+      if(scenariosState.category==='all'&&stored.length>=6&&distinctStoredCats.size>=2){
+        const userShelfOrder=[...catBundle.engineering,...catBundle.custom,...(catBundle.system?[catBundle.system]:[]),catBundle.uncat];
+        for(const cat of userShelfOrder){
+          const group=stored.filter(it=>scenarioItemCategory(it)===cat.id);
+          if(!group.length)continue;
+          const shelfKey='user:'+cat.id;
+          const shelf=make('details','scn-cat-shelf');
+          shelf.open=isShelfOpen(shelfKey);
+          bindShelfToggle(shelf,shelfKey);
+          const sum=make('summary','scn-cat-shelf-head');
+          const sLeft=make('div','scn-cat-shelf-title');
+          sLeft.append(make('span','scn-cat-shelf-icon',cat.icon||'📁'),make('strong','',cat.title),make('span','scn-pill-badge count',String(group.length)));
+          sum.append(sLeft);
+          if(cat.description)sum.append(make('span','scn-cat-shelf-desc',cat.description));
+          shelf.append(sum);
+          const grid=make('div','scn-cards-grid scn-cat-shelf-grid');
+          group.forEach(item=>grid.append(renderScenarioCard(item,catMap)));
+          shelf.append(grid);
+          userZone.append(shelf);
+        }
       }else{
-        const grid=make('div','scn-cards-grid');stored.forEach(item=>grid.append(renderScenarioCard(item)));userZone.append(grid);
+        const grid=make('div','scn-cards-grid');
+        stored.forEach(item=>grid.append(renderScenarioCard(item,catMap)));
+        userZone.append(grid);
       }
       root.append(userZone);
     }
-    if(builtins.length||scenariosState.scope===''||scenariosState.scope==='builtin'){
-      const tplZone=make('section','scn-catalog-zone is-templates');
-      toolSection(tplZone,'Готовые шаблоны',builtins.length);
-      if(builtins.length){
-        const grid=make('div','scn-cards-grid');builtins.forEach(item=>grid.append(renderScenarioCard(item)));tplZone.append(grid);
+
+    // Zone 2 & Zone 3: Built-in templates grouped into scannable category shelves + collapsible Richi System tray
+    if(builtins.length){
+      if(scenariosState.category!=='all'){
+        const tplZone=make('section','scn-catalog-zone is-templates');
+        toolSection(tplZone,activeCat?.system?'Системные шаблоны обслуживания Richi':'Готовые шаблоны категории',builtins.length);
+        const grid=make('div','scn-cards-grid');
+        builtins.forEach(item=>grid.append(renderScenarioCard(item,catMap)));
+        tplZone.append(grid);
+        root.append(tplZone);
+      }else{
+        const regularBuiltins=builtins.filter(it=>scenarioItemCategory(it)!=='system');
+        const systemBuiltins=builtins.filter(it=>scenarioItemCategory(it)==='system');
+
+        if(regularBuiltins.length){
+          const tplZone=make('section','scn-catalog-zone is-templates');
+          const shelfOrder=[...catBundle.engineering,catBundle.uncat].filter(cat=>regularBuiltins.some(it=>scenarioItemCategory(it)===cat.id));
+          const allShelfKeys=[...shelfOrder.map(c=>c.id),...(systemBuiltins.length?['system']:[])];
+          const anyOpen=allShelfKeys.some(k=>isShelfOpen(k));
+          const zoneHead=make('div','tools-subheading');
+          zoneHead.append(make('h3','','Библиотека готовых сценариев'));
+          const zoneRight=make('div','scn-node-head-left');
+          zoneRight.append(make('span','',String(regularBuiltins.length)));
+          if(!hasSearchQuery&&!forTaskMode&&allShelfKeys.length>1){
+            zoneRight.append(toolButton(anyOpen?'Свернуть полки':'Развернуть все',()=>{
+              if(anyOpen)for(const k of allShelfKeys)scenariosState.collapsedCats.add(k);
+              else for(const k of allShelfKeys)scenariosState.collapsedCats.delete(k);
+              persistCollapsedScenarioShelves();
+              renderScenarios();
+            },'small'));
+          }
+          zoneHead.append(zoneRight);
+          tplZone.append(zoneHead);
+
+          for(const cat of shelfOrder){
+            const group=regularBuiltins.filter(it=>scenarioItemCategory(it)===cat.id);
+            const shelf=make('details','scn-cat-shelf');
+            shelf.open=isShelfOpen(cat.id);
+            bindShelfToggle(shelf,cat.id);
+            const sum=make('summary','scn-cat-shelf-head');
+            const sLeft=make('div','scn-cat-shelf-title');
+            sLeft.append(
+              make('span','scn-cat-shelf-icon',cat.icon||'📁'),
+              make('strong','',cat.title),
+              make('span','scn-pill-badge count',String(group.length))
+            );
+            sum.append(sLeft);
+            if(cat.description)sum.append(make('span','scn-cat-shelf-desc',cat.description));
+            shelf.append(sum);
+            const grid=make('div','scn-cards-grid scn-cat-shelf-grid');
+            group.forEach(item=>grid.append(renderScenarioCard(item,catMap)));
+            shelf.append(grid);
+            tplZone.append(shelf);
+          }
+          root.append(tplZone);
+        }
+
+        if(systemBuiltins.length){
+          const sysShelf=make('details','scn-catalog-zone scn-cat-shelf scn-system-shelf');
+          sysShelf.open=isShelfOpen('system');
+          bindShelfToggle(sysShelf,'system');
+          const sysHead=make('summary','scn-system-shelf-head');
+          const sysTitleWrap=make('div');
+          const sysEye=make('div','scn-system-eyebrow','⚙ Системный контур · Обслуживание самого Richi');
+          const sysH=make('h3','',catBundle.system?.title||'Обслуживание и чистка Richi');
+          const sysP=make('p','','Актуализация знаний по текущему коду и Git-источникам, разбор карантина гипотез и дубликатов карточек, а также безопасная очистка диска, старых worktree и журналов.');
+          sysTitleWrap.append(sysEye,sysH,sysP);
+          sysHead.append(sysTitleWrap,make('span','scn-pill-badge global',plural(systemBuiltins.length,['сценарий','сценария','сценариев'])));
+          sysShelf.append(sysHead);
+          const sysGrid=make('div','scn-cards-grid scn-system-shelf-grid');
+          systemBuiltins.forEach(item=>sysGrid.append(renderScenarioCard(item,catMap)));
+          sysShelf.append(sysGrid);
+          root.append(sysShelf);
+        }
       }
-      root.append(tplZone);
     }
   }
   function pruneStepInvalidFields(ed,stepId){
@@ -2032,6 +3318,7 @@
         ['instruction','Задание агенту','Свободная инструкция в чате'],
         ['skill','Скилл из профиля','Вызов установленного скилла'],
         ['command','Команда терминала','Тесты, линтер или сборка'],
+        ['storage','Хранилище','Операция в /#storage (отчёт, diff, теги, проверка)'],
         ['gate','Вопрос человеку','Пауза до ответа в чате'],
         ['checklist','Чек-лист','Список пунктов на проверку'],
         ['memory.recall','Поиск в памяти','Richi найдёт прошлые записи'],
@@ -2107,6 +3394,10 @@
         const tRec=typeof resolveScenarioTargetRecord==='function'?resolveScenarioTargetRecord(step.params.scenario,step.params.scope||'',ed.scope,ed.project_id):null;
         const cnt=tRec?list(tRec.definition?.steps).length:0;
         badges.append(make('span','scn-node-badge','🧩 '+cut(step.params.scenario,20)+(cnt?(' · '+cnt+' ш.'):'')));
+      }
+      if(step.type==='storage'){
+        const aid=String(step.params?.artifact_id||'').trim();
+        badges.append(make('span','scn-node-badge',aid?('🗄 '+cut(aid,20)):'🗄 /#storage'));
       }
       if(step.if)badges.append(make('span','scn-node-badge','условие'));
       if(step.matrix)badges.append(make('span','scn-node-badge','матрица'));
@@ -2315,6 +3606,16 @@
         ['Тесты Python','pytest -q'],
         ['Тесты JS/TS','npm test'],
         ['Статус git','git status -s'],
+      ],
+    },
+    storage:{
+      who:'Выполняет агент в чате (с живым контекстом /#storage)',
+      what:'Кастомная операция с Хранилищем артефактов Richi (/#storage): публикация отчёта, спеки или логов, чтение прошлой ревизии и diff, расстановка тегов или проверка целостности. Richi автоматически передаёт агенту текущий HEAD версии артефакта и готовые команды artifact put/shorten/diff, а настроенный шаг легко сохранить в свой кубик.',
+      examples:[
+        ['Опубликовать отчёт / спеку','Сформируй структурированный Markdown-отчёт по итогам предыдущих шагов, опубликуй его в Хранилище (/#storage) по готовому шаблону из step.storage.commands.put_stdin (с автовыбором --base 0 или HEAD UUID), сократи ссылку через richi artifact shorten и передай ra:<token> в поле artifacts отчёта шага.'],
+        ['Прочитать HEAD и сравнить diff','Если в step.storage.existing уже есть предыдущая версия артефакта, прочитай её через richi artifact cat, сравни изменения с текущим состоянием, опубликуй новую ревизию поверх step.storage.recommended_base и выполни richi artifact diff между версиями.'],
+        ['Проставить теги и связь с задачей','Найди целевой артефакт проекта через richi artifact list, обнови теги релиза/аудита через richi artifact tag (например, latest, verified) и верни канонический URI или ra:<token> в поле artifacts.'],
+        ['Проверить и сжать хранилище','Выполни диагностику целостности блобов и манифестов Хранилища (richi artifact verify без --project-path) и при необходимости упакуй объекты через richi artifact repack, записав сводку метрик в отчёт шага.'],
       ],
     },
     gate:{
@@ -2556,7 +3857,9 @@
     typeSel.addEventListener('change',()=>{
       pushScenarioUndo(ed);
       pruneStepInvalidFields(ed,step.id);
+      const prevType=step.type,prevText=(prevType==='instruction'||prevType==='storage')?String(step.params?.text||''):'';
       step.type=typeSel.value;step.params=scenarioDefaultParams(step.type);
+      if(prevText&&(step.type==='instruction'||step.type==='storage'))step.params.text=prevText;
       const nextRole=scenarioStepRole(step.type);
       if(nextRole!=='agent'){delete step.executor;delete step.outputs;delete step.checks;delete step.retry;delete step.hints;delete step.continue_on_failure;}
       if(nextRole==='richi'){delete step.matrix;delete step.matrix_mode;}
@@ -2604,7 +3907,7 @@
     }
 
     // Rich Inline Pill Prompt Editor (Notion / Dify / Linear UX: users NEVER see or type raw {{steps.x.summary}}!)
-    const FIELD_LABELS={summary:'Итог',answer:'Ответ',data:'Данные',items:'Элементы',status:'Статус',exit_code:'Код выхода'};
+    const FIELD_LABELS={summary:'Итог',answer:'Ответ',data:'Данные',items:'Элементы',status:'Статус',exit_code:'Код выхода',artifacts:'Артефакты'};
     const CTX_LABELS={'project.path':'Папка проекта','now.date':'Текущая дата','now.utc':'Время UTC','run.id':'ID запуска','agent.id':'ID агента'};
     const stepPrimaryRef=src=>{
       if(src.matrix&&(src.type==='gate'||src.type==='checklist'))return {fld:'items',tag:'Ответы матрицы',noun:'ответы'};
@@ -2626,6 +3929,9 @@
         const src=stepById.get(anc);if(!src)continue;
         const num=stepNumById.get(anc),ref=stepPrimaryRef(src);
         items.push({group:'Предыдущие шаги',label:'#'+num+' '+cut(prettyStepLabel(src),32),tag:ref.tag,token:wrap('steps.'+anc+'.'+ref.fld),stepId:anc,search:normalized(num+' '+prettyStepLabel(src)+' '+anc+' '+ref.tag)});
+        if(src.type==='storage'||(Array.isArray(src.checks)&&src.checks.some(c=>c&&c.kind==='artifacts_required'))){
+          items.push({group:'Предыдущие шаги',label:'#'+num+' '+cut(prettyStepLabel(src),28)+' · артефакты',tag:'URI артефактов',token:wrap('steps.'+anc+'.artifacts'),stepId:anc,search:normalized(num+' '+prettyStepLabel(src)+' '+anc+' артефакты storage uri')});
+        }
       }
       for(const [name,spec] of Object.entries(def.inputs||{})){
         if(opts.forbidSecret&&spec?.type==='secret')continue;
@@ -3008,6 +4314,53 @@
       const tailF=ruleField('Сколько последних строк лога сохранить',tail);tailF.append(tailErr);
       row.append(expF,tailF);
       box.append(row);
+    }else if(step.type==='storage'){
+      const rich=createRichPromptEditor(p.text||'',{placeholder:'Напишите, что сделать с Хранилищем (/#storage): опубликовать отчёт/спеку, прочитать прошлую версию и построить diff, обновить теги или проверить verify/repack…'},val=>{p.text=val;});
+      activePrompt=rich;
+      const f=ruleField('Что сделать в Хранилище (/#storage)',rich.el,'Любая кастомная операция: от публикации Markdown/JSON/директории до чтения, diff, тегов и обслуживания. Нажмите «📦 В кубики» внизу, чтобы сохранить шаг как свой переиспользуемый кубик.');
+      const ex=renderExampleButtons(rich,guide.examples);if(ex)f.append(ex);
+      box.append(f);
+      const metaRow=make('div','rule-field-row');
+      const aidRich=createRichPromptEditor(p.artifact_id||'',{singleLine:true,mono:true,forbidSecret:true,placeholder:'Например: release-notes или {{inputs.artifact_slug}}'},val=>{
+        const v=String(val||'').trim();
+        if(v)p.artifact_id=v;else delete p.artifact_id;
+      });
+      const typeInp=make('input');typeInp.type='text';typeInp.value=p.artifact_type||'';typeInp.placeholder='report (по умолчанию)';
+      const dlId='scn-storage-types-'+step.id,dl=make('datalist');dl.id=dlId;
+      for(const tv of ['report','spec','benchmark','bundle','dataset','log']){const opt=make('option');opt.value=tv;dl.append(opt);}
+      if(typeof typeInp.setAttribute==='function')typeInp.setAttribute('list',dlId);
+      const ensureTypeUndo=bindTextUndo(typeInp);
+      typeInp.addEventListener('input',()=>{
+        ensureTypeUndo();
+        const v=typeInp.value.trim();
+        if(v)p.artifact_type=v;else delete p.artifact_type;
+        markScenarioDirty(ed);
+      });
+      const typeWrap=ruleField('Тип артефакта (для v1)',typeInp,'report, spec, benchmark, bundle…');
+      typeWrap.append(dl);
+      metaRow.append(
+        ruleField('Целевой ID артефакта (необязательно)',aidRich.el,'Richi сам добавит префикс проекта и подставит --base 0 или HEAD UUID.'),
+        typeWrap
+      );
+      box.append(metaRow);
+      const reqArtLbl=make('label','check-label'),reqArtCb=make('input');reqArtCb.type='checkbox';
+      const isArtReq=c=>c&&c.kind==='artifacts_required';
+      reqArtCb.disabled=invalidFields.has(step.id+':checks');
+      reqArtCb.checked=Array.isArray(step.checks)&&step.checks.some(isArtReq);
+      reqArtCb.addEventListener('change',()=>{
+        if(invalidFields.has(step.id+':checks'))return;
+        pushScenarioUndo(ed);
+        const cur=Array.isArray(step.checks)?step.checks.filter(c=>c&&!isArtReq(c)):[];
+        if(reqArtCb.checked)cur.push({kind:'artifacts_required',count:1});
+        if(cur.length)step.checks=cur;else delete step.checks;
+        markScenarioDirty(ed);renderScenarios();
+      });
+      reqArtLbl.append(reqArtCb,document.createTextNode('Обязательно вернуть запечатанный артефакт в отчёте (artifacts_required)'));
+      box.append(reqArtLbl);
+      const stNav=make('div','tools-inline-note');
+      const stLink=make('a','','Открыть Хранилище артефактов (/#storage) ↗');stLink.href='#storage';
+      stNav.append(stLink);
+      box.append(stNav);
     }else if(step.type==='gate'){
       const rich=createRichPromptEditor(p.question||'',{forbidSecret:true,placeholder:'Например: Принимаем изменения и переходим к финальному шагу?'},val=>{p.question=val;});
       activePrompt=rich;
@@ -3318,14 +4671,17 @@
       const quickChecks=make('div');quickChecks.style.display='grid';quickChecks.style.gap='6px';
       const isNoDirty=c=>c&&c.kind==='no_dirty_git';
       const isDefaultGrounded=c=>c&&c.kind==='findings_grounded'&&(!c.path||c.path==='findings');
+      const isArtifactsReq=c=>c&&c.kind==='artifacts_required';
       const ndLbl=make('label','check-label'),ndCb=make('input');ndCb.type='checkbox';
       const fgLbl=make('label','check-label'),fgCb=make('input');fgCb.type='checkbox';
+      const arLbl=make('label','check-label'),arCb=make('input');arCb.type='checkbox';
       const syncQuickChecks=()=>{
         const inv=invalidFields.has(step.id+':checks');
-        ndCb.disabled=inv;fgCb.disabled=inv;
+        ndCb.disabled=inv;fgCb.disabled=inv;arCb.disabled=inv;
         if(!inv){
           ndCb.checked=Array.isArray(step.checks)&&step.checks.some(isNoDirty);
           fgCb.checked=Array.isArray(step.checks)&&step.checks.some(isDefaultGrounded);
+          arCb.checked=Array.isArray(step.checks)&&step.checks.some(isArtifactsReq);
         }
       };
       const toggleStepCheck=(matcher,enabled,factory)=>{
@@ -3340,10 +4696,12 @@
       ndLbl.append(ndCb,document.createTextNode('Read-only guard (no_dirty_git): запретить изменение файлов репозитория на этом шаге'));
       fgCb.addEventListener('change',()=>toggleStepCheck(isDefaultGrounded,fgCb.checked,()=>({kind:'findings_grounded',path:'findings'})));
       fgLbl.append(fgCb,document.createTextNode('Подтверждать находки в коде (findings_grounded): проверять реальный файл, строку и свидетельства'));
+      arCb.addEventListener('change',()=>toggleStepCheck(isArtifactsReq,arCb.checked,()=>({kind:'artifacts_required',count:1})));
+      arLbl.append(arCb,document.createTextNode('Требовать артефакт в Хранилище (artifacts_required): минимум 1 запечатанный ra:<token> или richi://artifact/...'));
       syncQuickChecks();
-      quickChecks.append(ndLbl,fgLbl);
+      quickChecks.append(ndLbl,fgLbl,arLbl);
       advBody.append(quickChecks);
-      jsonField('Автопроверки отчёта (checks)','Проверки, которые Richi проверит перед принятием отчёта шага (no_dirty_git, findings_grounded, file_exists, evidence_git).','checks','[{"kind": "findings_grounded", "path": "findings"}]',syncQuickChecks);
+      jsonField('Автопроверки отчёта (checks)','Проверки, которые Richi проверит перед принятием отчёта шага (no_dirty_git, findings_grounded, artifacts_required, file_exists, evidence_git).','checks','[{"kind": "findings_grounded", "path": "findings"}]',syncQuickChecks);
     }else if(role==='human'){
       jsonField('Матрица (matrix)','Создаёт отдельный вопрос/чек-лист для каждого значения из списка.','matrix','{"item": ["a", "b"]}');
     }
@@ -3536,9 +4894,10 @@
       el.addEventListener('beforeinput',()=>{if(!captured){pushScenarioUndo(ed);captured=true;}});
       return ()=>{if(!captured){pushScenarioUndo(ed);captured=true;}};
     };
-    const metaCard=make('div','scn-meta-card'),metaGrid=make('div','scn-meta-grid');
-    const titleInp=make('input');titleInp.type='text';titleInp.value=def.title||'';titleInp.placeholder='Например: Глубокое ревью перед мержем';
-    const idInp=make('input');idInp.type='text';idInp.value=def.id||'';idInp.disabled=ed.mode==='update';idInp.spellcheck=false;idInp.placeholder='deep-review-custom';
+    const editingBlock=ed.returnSubtab==='blocks'||(typeof scenarioIsBlock==='function'&&scenarioIsBlock(def));
+    const metaCard=make('div','scn-meta-card'),metaGrid=make('div','scn-meta-grid'+(editingBlock?'':' is-quad'));
+    const titleInp=make('input');titleInp.type='text';titleInp.value=def.title||'';titleInp.placeholder=editingBlock?'Например: Контекстный префлайт':'Например: Глубокое ревью перед мержем';
+    const idInp=make('input');idInp.type='text';idInp.value=def.id||'';idInp.disabled=ed.mode==='update';idInp.spellcheck=false;idInp.placeholder=editingBlock?'block-custom':'deep-review-custom';
     const ensureTitleUndo=attachInputUndo(titleInp),ensureIdUndo=attachInputUndo(idInp);
     titleInp.addEventListener('input',()=>{
       ensureTitleUndo();
@@ -3551,7 +4910,43 @@
       }
     });
     idInp.addEventListener('input',()=>{ensureIdUndo();ed.idTouched=true;def.id=idInp.value.trim();markScenarioDirty(ed);});
-    metaGrid.append(ruleField('Название сценария',titleInp));
+    metaGrid.append(ruleField(editingBlock?'Название кубика':'Название сценария',titleInp));
+    if(!editingBlock){
+      const catSel=make('select');
+      const editorCats=scenarioResolveCategories(scenariosState.data?.custom_categories,[
+        ...list(scenariosState.data?.scenarios),
+        ...list(scenariosState.data?.builtin_templates),
+        {definition:def},
+      ]);
+      catSel.add(new Option('— Без категории —',''));
+      for(const c of editorCats.engineering)catSel.add(new Option((c.icon?c.icon+' ':'')+c.title,c.id));
+      if(editorCats.system)catSel.add(new Option('⚙ '+editorCats.system.title,editorCats.system.id));
+      for(const c of editorCats.custom)catSel.add(new Option('🏷 '+c.title+(c.inferred?' (из JSON)':''),c.id));
+      catSel.add(new Option('+ Создать свою категорию…','__new__'));
+      catSel.value=def.category||'';
+      catSel.addEventListener('change',()=>{
+        if(catSel.value==='__new__'){
+          catSel.value=def.category||'';
+          openScenarioCategoryDialog(null,savedCat=>{
+            if(scenariosState.editing!==ed)return;
+            if(savedCat?.id){
+              pushScenarioUndo(ed);
+              def.category=savedCat.id;
+              markScenarioDirty(ed);
+              if(![...catSel.options].some(o=>o.value===savedCat.id)){
+                catSel.add(new Option('🏷 '+(savedCat.title||savedCat.id)+(savedCat.inferred?' (из JSON)':''),savedCat.id),catSel.options.length-1);
+              }
+              catSel.value=savedCat.id;
+            }
+          });
+          return;
+        }
+        pushScenarioUndo(ed);
+        if(catSel.value)def.category=catSel.value;else delete def.category;
+        markScenarioDirty(ed);
+      });
+      metaGrid.append(ruleField('Категория',catSel));
+    }
     const scopeSel=make('select');scopeSel.disabled=ed.mode==='update';
     scopeSel.add(new Option('Весь workspace (глобальный)','global'));
     for(const [pid,pname] of scenarioProjectNames())scopeSel.add(new Option('Только проект · '+pname,'project:'+pid));
@@ -4414,9 +5809,15 @@
     const blocksCount=typeof scenarioIsBlock==='function'
       ?(list(scenariosState.data.scenarios).filter(scenarioIsBlock).length+list(scenariosState.data.builtin_templates).filter(scenarioIsBlock).length)
       :0;
+    const nonBlockStored=typeof scenarioIsBlock==='function'
+      ?list(scenariosState.data.scenarios).filter(it=>!scenarioIsBlock(it)).length
+      :list(scenariosState.data.scenarios).length;
+    const nonBlockBuiltins=typeof scenarioIsBlock==='function'
+      ?list(scenariosState.data.builtin_templates).filter(it=>!scenarioIsBlock(it)).length
+      :list(scenariosState.data.builtin_templates).length;
     tabs.push(
       ['runs','Запуски ('+runsTotal+(waitingCount?' · '+waitingCount+' ждут':'')+')'],
-      ['definitions','Сценарии ('+list(scenariosState.data.scenarios).length+' + '+list(scenariosState.data.builtin_templates).length+')'],
+      ['definitions','Сценарии ('+nonBlockStored+' + '+nonBlockBuiltins+')'],
       ['blocks','Кубики ('+blocksCount+')'],
       ['log','Журнал ('+(Number.isFinite(scenariosState.data.log_total)?scenariosState.data.log_total:(list(scenariosState.data.log).length+(scenariosState.data.log_more?'+':'')))+')'],
     );

@@ -935,13 +935,42 @@ DETAILS = {
     "scenario list": dict(about="""
         Stored definitions live in metadata and never appear in recall or search;
         corrupt or newer-format definitions are reported separately without hiding
-        healthy ones.""",
+        healthy ones. Pass --category ID (or uncategorized) to filter by category.""",
         examples=(("", "richi scenario list"), ("", "richi scenario list --global"),
-                  ("", "richi scenario list --project service"))),
+                  ("", "richi scenario list --project service"),
+                  ("Filter by category", "richi scenario list --category system"))),
     "scenario templates": dict(about="""
-        Lists the read-only templates bundled with Richi. Use scenario copy to
-        save an editable copy in workspace or project scope.""",
-        examples=(("", "richi scenario templates"),)),
+        Lists the read-only templates bundled with Richi (optionally filtered by
+        --category ID). Use scenario copy to save an editable copy in workspace or
+        project scope.""",
+        examples=(("", "richi scenario templates"),
+                  ("System maintenance templates", "richi scenario templates --category system"))),
+    "scenario category": dict(about="""
+        Lists built-in categories (onboarding, development, review, research,
+        system) and manages custom workspace scenario categories stored in metadata.
+        Renaming or removing a custom category never rewrites scenario definitions
+        or invalidates their SHA-256 digests.""",
+        examples=(
+            ("List categories", "richi scenario category list"),
+            ("Create a custom category", "richi scenario category add ml-ops --title 'ML Ops' --description 'Model training and evaluation flows'"),
+        )),
+    "scenario category list": dict(
+        examples=(("List built-in and custom categories", "richi scenario category list"),)),
+    "scenario category add": dict(about="""
+        Registers a custom workspace category with a lowercase slug ID starting with
+        an ASCII letter (1-48 lowercase letters, digits, _ or -) and a human-readable
+        title; built-in category IDs, all and uncategorized are reserved.""",
+        examples=(("Add a custom category", "richi scenario category add ml-ops --title 'ML Ops'"),)),
+    "scenario category update": dict(about="""
+        Updates the title and/or description of an existing custom category while
+        keeping its slug ID unchanged across saved scenarios.""",
+        examples=(("Rename a custom category", "richi scenario category update ml-ops --title 'ML Platform'"),)),
+    "scenario category remove": dict(about="""
+        Removes a custom category from workspace metadata without rewriting scenario
+        digests by default (reporting referenced_scenarios). Pass --clear-scenarios
+        to also clear category from matching stored scenarios.""",
+        examples=(("Remove a custom category", "richi scenario category remove ml-ops"),
+                  ("Remove and detach matching scenarios", "richi scenario category remove ml-ops --clear-scenarios"))),
     "scenario show": dict(about="""
         Resolves project scope first, then workspace-wide scope, then built-in
         templates, reporting referenced_scenarios and missing_scenarios for nested

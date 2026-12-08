@@ -9,7 +9,12 @@ import re
 import uuid
 
 from . import rules, scenario_registry, scenario_steps
-from .scenario_findings import _extract_run_findings, parse_feedback_json
+from .scenario_findings import (
+    _extract_run_findings,
+    default_finding_resolution,
+    parse_feedback_json,
+    remediated_files_by_step,
+)
 from .errors import ArtifactError
 from .scenario_steps import (
     _check_run_project,
@@ -518,13 +523,14 @@ def _summarize_run_findings(defn, run_row, step_rows):
     if not findings:
         return {"total": 0, "open": 0, "high": 0}
     fb_map = parse_feedback_json(run_row.get("feedback_json"))
+    rem_map = remediated_files_by_step(defn, step_rows)
     open_count = 0
     high_open = 0
     for item in findings:
         raw_fb = fb_map.get(item["finding_id"])
         fb = raw_fb if isinstance(raw_fb, dict) else {}
         verdict = fb.get("verdict")
-        resolution = fb.get("resolution", "open")
+        resolution = fb.get("resolution") or default_finding_resolution(item, rem_map)
         if verdict == "false_positive" or resolution in ("fixed", "wont_fix", "unreviewed_dismissed"):
             continue
         open_count += 1

@@ -1785,7 +1785,7 @@
     for(const item of list(scnData?.scenarios))knownScenarioIds.add(item.id);
     for(const item of list(scnData?.builtin_templates))knownScenarioIds.add(item.id);
     if(!knownScenarioIds.size){
-      for(const sid of ['baseline-check','block-context-preflight','block-human-signoff','bug-hunt','deep-review','incident-triage','pr-ready','pre-commit-review','release-notes','review','spec-feature'])knownScenarioIds.add(sid);
+      for(const sid of ['baseline-check','block-context-preflight','block-evidence-anchor','block-grounded-review','block-human-signoff','bug-hunt','deep-review','engineering-research','feature-development','incident-triage','knowledge-curation','knowledge-validation','onboarding','pre-commit-review','project-onboarding','release-notes','review','workspace-hygiene'])knownScenarioIds.add(sid);
       if(typeof scenariosState!=='undefined'&&!scenariosState.loading&&typeof loadScenarios==='function')loadScenarios();
     }
     for(const sid of [...knownScenarioIds].sort())scenarioList.append(new Option(sid,sid));
@@ -1955,7 +1955,7 @@
     if(rule.scenario){
       const scnRow=make('div','rule-meta');
       scnRow.append(make('span','','Рекомендуемый сценарий:'),toolButton(rule.scenario,()=>{
-        const openCatalog=()=>{scenariosState.subtab='definitions';scenariosState.scope='';state.scenarioQuery=rule.scenario;setMode('scenarios');};
+        const openCatalog=()=>{scenariosState.subtab='definitions';scenariosState.scope='';scenariosState.category='all';state.scenarioQuery=rule.scenario;setMode('scenarios');};
         if(typeof confirmLeaveScenarioEditor==='function'&&scenariosState?.editing)confirmLeaveScenarioEditor(openCatalog,'перейти к сценарию');
         else openCatalog();
       },'small'));

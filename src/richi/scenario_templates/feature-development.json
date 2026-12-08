@@ -1,0 +1,217 @@
+{
+  "format": "richi-scenario",
+  "format_version": 1,
+  "id": "feature-development",
+  "title": "End-to-end feature development with memory update",
+  "description": "Full engineering lifecycle: load memory context, publish a versioned /#storage spec for approval, implement with tests, run the embedded block-grounded-review block with remediation, and record verified decisions.",
+  "when_to_use": "When delivering a feature end to end from /#storage spec approval and implementation through verification, grounded block review and knowledge recording.",
+  "run_title": "Feature Delivery: {{inputs.feature}}",
+  "category": "development",
+  "tags": ["feature", "development", "daily"],
+  "inputs": {
+    "feature": {
+      "type": "string",
+      "title": "Feature or task goal",
+      "description": "Concise description of the capability to build",
+      "required": true
+    },
+    "test_cmd": {
+      "type": "string",
+      "title": "Verification test command",
+      "description": "Test command to run, or 'auto' to detect from project memory and repo manifests",
+      "default": "auto"
+    }
+  },
+  "steps": [
+    {
+      "id": "context",
+      "type": "memory.brief",
+      "title": "Load project context, rules and prior decisions",
+      "needs": [],
+      "params": {
+        "question": "{{inputs.feature}}",
+        "limit": 12,
+        "include_past_runs": true,
+        "include_learnings": true
+      }
+    },
+    {
+      "id": "design_plan",
+      "type": "instruction",
+      "title": "Impact analysis, technical design and /#storage spec",
+      "needs": ["context"],
+      "params": {
+        "text": "Analyze '{{inputs.feature}}' strictly in read-only mode without modifying repository files, using memory context ({{steps.context.summary}}) and `richi sources related --project <ID> --path <REL_PATH>` on touched modules. Define scope, data/API contracts, invariants, edge cases and the test plan. In prod runs (`artifact_put_hint` present), publish the technical spec via stdin (`richi artifact put - --name spec.md --id <PROJECT_SLUG>-spec-<FEATURE_SLUG> --title \"<SHORT_SPEC_TITLE>\" --type spec --base 0 --project <ID> --request-id <REQ_ID>`, following `artifact_put_hint`; keep `--title` <= 512 chars and omit `--title`/`--type` on `--base <HEAD_UUID>` v2+ updates) + `richi artifact shorten <URI>` and pass `artifacts: [\"<SHORT_URI>\"]`. Return data.affected_files (list) and data.invariants (list)."
+      },
+      "outputs": {
+        "data": {
+          "affected_files": {
+            "type": "list",
+            "required": true
+          },
+          "invariants": {
+            "type": "list",
+            "required": true
+          }
+        }
+      },
+      "checks": [
+        {
+          "kind": "no_dirty_git",
+          "mode": "unchanged"
+        },
+        {
+          "kind": "data_required",
+          "path": "affected_files"
+        }
+      ]
+    },
+    {
+      "id": "approve_design",
+      "type": "gate",
+      "title": "Approve feature design",
+      "needs": ["design_plan"],
+      "if": "steps.design_plan.status == 'done'",
+      "params": {
+        "question": "Technical plan for '{{inputs.feature}}':\n{{steps.design_plan.summary}}\n\nProceed to implementation?",
+        "options": ["implement", "defer"],
+        "allow_comment": true
+      }
+    },
+    {
+      "id": "implement",
+      "type": "instruction",
+      "title": "Implement feature and automated tests",
+      "needs": ["approve_design"],
+      "if": "steps.approve_design.status == 'done' and steps.approve_design.answer == 'implement'",
+      "params": {
+        "text": "Implement '{{inputs.feature}}' per the approved design ({{steps.design_plan.summary}}; notes: {{steps.approve_design.comment | default('none')}}). Add unit and edge-case tests covering happy paths, error paths and invariants. Return data.changed_files (list)."
+      },
+      "outputs": {
+        "data": {
+          "changed_files": {
+            "type": "list",
+            "required": true
+          }
+        }
+      },
+      "checks": [
+        {
+          "kind": "data_required",
+          "path": "changed_files"
+        }
+      ]
+    },
+    {
+      "id": "verify_tests",
+      "type": "instruction",
+      "title": "Run test suite and linters",
+      "needs": ["implement"],
+      "if": "steps.implement.status == 'done'",
+      "params": {
+        "text": "Verify {{steps.implement.summary}}: if '{{inputs.test_cmd}}' is 'auto', detect canonical test and lint commands from project memory ({{steps.context.summary}}) or repo manifests, otherwise run `{{inputs.test_cmd}}`. Resolve any regressions introduced by this feature and report data.tests_passed (true only when real tests ran and passed; false to escalate to human sign-off)."
+      },
+      "outputs": {
+        "data": {
+          "tests_passed": {
+            "type": "boolean",
+            "required": true
+          }
+        }
+      }
+    },
+    {
+      "id": "independent_review",
+      "type": "scenario",
+      "title": "Independent diff and contract review",
+      "needs": ["verify_tests"],
+      "if": "steps.verify_tests.status == 'done' and steps.verify_tests.data.tests_passed == true",
+      "params": {
+        "scenario": "block-grounded-review",
+        "scope": "builtin",
+        "inputs": {
+          "target": "{{inputs.feature}}",
+          "context_notes": "{{steps.design_plan.summary}}"
+        }
+      }
+    },
+    {
+      "id": "remediation_gate",
+      "type": "gate",
+      "title": "Triage review findings",
+      "needs": ["independent_review"],
+      "if": "steps.independent_review.status == 'done' and (steps.independent_review.data.has_issues == true or steps.independent_review.data.findings != [])",
+      "params": {
+        "question": "Independent review reported findings for '{{inputs.feature}}':\n{{steps.independent_review.summary}}\n\nFix findings before sign-off?",
+        "options": ["fix_now", "accept_as_is", "hold"],
+        "allow_comment": true
+      }
+    },
+    {
+      "id": "fix_and_retest",
+      "type": "instruction",
+      "title": "Fix review findings and re-run tests",
+      "needs": ["remediation_gate"],
+      "if": "steps.remediation_gate.status == 'done' and steps.remediation_gate.answer == 'fix_now'",
+      "params": {
+        "text": "Address the confirmed review findings ({{steps.independent_review.data.findings}}; guidance: {{steps.remediation_gate.comment | default('none')}}), re-run tests and linters to verify zero regressions, and return data.fixed_files (list)."
+      },
+      "outputs": {
+        "data": {
+          "fixed_files": {
+            "type": "list",
+            "required": true
+          }
+        }
+      },
+      "checks": [
+        {
+          "kind": "data_required",
+          "path": "fixed_files"
+        }
+      ]
+    },
+    {
+      "id": "signoff",
+      "type": "gate",
+      "title": "Final sign-off and memory update",
+      "needs": ["verify_tests", "independent_review", "remediation_gate", "fix_and_retest"],
+      "if": "(steps.verify_tests.status == 'done' and steps.verify_tests.data.tests_passed == false) or (steps.independent_review.status == 'done' and ((steps.independent_review.data.has_issues == false and steps.independent_review.data.findings == []) or (steps.remediation_gate.status == 'done' and steps.remediation_gate.answer != 'hold')))",
+      "params": {
+        "question": "Tests (passed={{steps.verify_tests.data.tests_passed}}): {{steps.verify_tests.summary}}\nIndependent review: {{steps.independent_review.summary | default('skipped due to test failures')}}\nRemediation: {{steps.fix_and_retest.summary | default('none')}}\n\nConfirm completion and save architectural outcomes to Richi memory? (After confirm, attach Git byte anchors via richi sources capture + richi sources attach.)",
+        "options": ["confirm", "hold"],
+        "allow_comment": true
+      }
+    },
+    {
+      "id": "record_outcome",
+      "type": "memory.record",
+      "title": "Record feature decision and contracts",
+      "needs": ["signoff"],
+      "if": "steps.signoff.status == 'done' and steps.signoff.answer == 'confirm' and steps.verify_tests.data.tests_passed == true",
+      "params": {
+        "kind": "decision",
+        "title": "Feature: {{inputs.feature}}",
+        "summary": "Design & invariants: {{steps.design_plan.summary}}\nImplementation: {{steps.implement.summary}}\nVerification: {{steps.verify_tests.summary}}\nRemediation: {{steps.fix_and_retest.summary | default('none')}}\nSign-off notes: {{steps.signoff.comment | default('none')}}",
+        "tags": ["feature", "implementation"],
+        "knowledge_state": "confirmed",
+        "verified_by": "signoff",
+        "link_task": true
+      }
+    }
+  ],
+  "layout": {
+    "positions": {
+      "context": {"x": 36, "y": 36},
+      "design_plan": {"x": 352, "y": 36},
+      "approve_design": {"x": 668, "y": 36},
+      "implement": {"x": 984, "y": 36},
+      "verify_tests": {"x": 1300, "y": 36},
+      "independent_review": {"x": 36, "y": 196},
+      "remediation_gate": {"x": 352, "y": 196},
+      "fix_and_retest": {"x": 668, "y": 196},
+      "signoff": {"x": 984, "y": 196},
+      "record_outcome": {"x": 1300, "y": 196}
+    }
+  }
+}

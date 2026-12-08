@@ -1,0 +1,175 @@
+{
+  "format": "richi-scenario",
+  "format_version": 1,
+  "id": "project-onboarding",
+  "title": "Project onboarding and initial knowledge base",
+  "description": "Explore an existing repository, map entry points and module boundaries, publish an onboarding architecture dossier to /#storage, and record Git-anchored foundational knowledge in Richi.",
+  "when_to_use": "When onboarding an existing repository into Richi or building the initial architecture, Encyclopedia concept base and /#storage map for a project.",
+  "run_title": "Onboarding: {{inputs.repo_target}}",
+  "category": "onboarding",
+  "tags": ["onboarding", "discovery", "knowledge"],
+  "inputs": {
+    "repo_target": {
+      "type": "string",
+      "title": "Repository or project target",
+      "eval_role": "input",
+      "description": "Repository path, project name or subsystem to onboard",
+      "default": "current repository"
+    },
+    "focus": {
+      "type": "string",
+      "title": "Discovery focus",
+      "description": "Key areas to emphasize during initial discovery",
+      "default": "architecture, module boundaries, data stores, build and test workflows"
+    }
+  },
+  "steps": [
+    {
+      "id": "existing_memory",
+      "type": "memory.recall",
+      "title": "Check existing workspace memory",
+      "needs": [],
+      "params": {
+        "query": "{{inputs.repo_target}} architecture components rules",
+        "limit": 12
+      }
+    },
+    {
+      "id": "structure_and_commands",
+      "type": "instruction",
+      "title": "Map entry points, build and test commands",
+      "needs": ["existing_memory"],
+      "params": {
+        "text": "Inspect '{{inputs.repo_target}}' strictly in read-only mode (do not dirty the worktree; prior memory: {{steps.existing_memory.summary}}). Run `richi project list` and `richi project check <PATH>` to check registration, then inspect manifests, Makefiles and CI configs to map entry points and canonical build, lint and test commands. Return data.entry_points (list) and data.commands (list)."
+      },
+      "outputs": {
+        "data": {
+          "entry_points": {
+            "type": "list",
+            "required": true
+          },
+          "commands": {
+            "type": "list",
+            "required": true
+          }
+        }
+      },
+      "checks": [
+        {
+          "kind": "data_required",
+          "path": "entry_points"
+        },
+        {
+          "kind": "data_required",
+          "path": "commands"
+        }
+      ]
+    },
+    {
+      "id": "architecture_and_concepts",
+      "type": "instruction",
+      "title": "Trace module boundaries and domain concepts",
+      "needs": ["existing_memory"],
+      "hints": {
+        "subagent": true
+      },
+      "params": {
+        "text": "In a clean read-only context without modifying repository files, trace '{{inputs.repo_target}}' focusing on '{{inputs.focus}}'. Map core modules/subsystems, data and storage ownership, external integrations, and ambiguous domain terms needing scoped Encyclopedia `concept` cards (`used_in -> project:<id>`). Return data.modules (list) and data.concepts (list)."
+      },
+      "outputs": {
+        "data": {
+          "modules": {
+            "type": "list",
+            "required": true
+          },
+          "concepts": {
+            "type": "list",
+            "required": true
+          }
+        }
+      },
+      "checks": [
+        {
+          "kind": "data_required",
+          "path": "modules"
+        },
+        {
+          "kind": "data_required",
+          "path": "concepts"
+        }
+      ]
+    },
+    {
+      "id": "synthesize_plan",
+      "type": "instruction",
+      "title": "Draft initial knowledge base plan",
+      "needs": ["structure_and_commands", "architecture_and_concepts"],
+      "if": "steps.structure_and_commands.status == 'done' and steps.architecture_and_concepts.status == 'done'",
+      "params": {
+        "text": "Combine entry points/commands ({{steps.structure_and_commands.summary}}), architecture/concepts ({{steps.architecture_and_concepts.summary}}) and prior memory ({{steps.existing_memory.summary}}) into a numbered onboarding plan: (1) `richi project add <PATH> --id <ID>` (omit `--project-path`) if unregistered, (2) verified `component`/`tool`/`concept` entities with `used_in -> project:<id>` edges, (3) Git-anchored architecture `fact`/`decision` entries, and (4) open questions kept as `hypothesis`. Return data.proposed_records (list)."
+      },
+      "outputs": {
+        "data": {
+          "proposed_records": {
+            "type": "list",
+            "required": true
+          }
+        }
+      },
+      "checks": [
+        {
+          "kind": "data_required",
+          "path": "proposed_records"
+        }
+      ]
+    },
+    {
+      "id": "approve_onboarding",
+      "type": "gate",
+      "title": "Review proposed knowledge base",
+      "needs": ["synthesize_plan"],
+      "if": "steps.synthesize_plan.status == 'done'",
+      "params": {
+        "question": "Proposed initial knowledge map for '{{inputs.repo_target}}':\n{{steps.synthesize_plan.summary}}\n\nWhich items should be saved to Richi?",
+        "options": ["save_all", "save_selected_in_comment", "report_only"],
+        "allow_comment": true
+      }
+    },
+    {
+      "id": "persist_knowledge",
+      "type": "storage",
+      "title": "Register project, publish /#storage dossier and save records",
+      "needs": ["approve_onboarding"],
+      "if": "steps.approve_onboarding.status == 'done' and steps.approve_onboarding.answer != 'report_only'",
+      "params": {
+        "text": "Apply '{{steps.approve_onboarding.answer}}' (notes: {{steps.approve_onboarding.comment | default('none')}}) from {{steps.synthesize_plan.summary}}: register the repo via `richi project add <PATH> --id <ID>` if needed (omit `--project-path` on `project add` and on `scenario report` if this run started workspace-wide), capture Git byte anchors via `richi sources capture --project <ID> --path <REL_PATH> --repo <PATH> --output <TMP_DIR>/src.json` (`source.git` enables `git_only` conditional TTL), check `richi entity get <ID>` before `entity/entry/edge put` with `expected_updated_at` CAS, and when `step.storage.commands.put_stdin` is present publish the onboarding architecture dossier to `/#storage` via `step.storage.commands.put_stdin` (or `--id <SLUG>-onboarding-map --base 0` after `project add`, omitting `--title`/`--type` on v2+ and omitting `--task` on workspace-wide runs) + `richi artifact shorten <URI>`, passing `artifacts: [\"<SHORT_URI>\"]` and data.saved_refs (list).",
+        "artifact_id": "onboarding-map",
+        "artifact_type": "report"
+      },
+      "outputs": {
+        "data": {
+          "saved_refs": {
+            "type": "list",
+            "required": true
+          }
+        }
+      },
+      "checks": [
+        {
+          "kind": "data_required",
+          "path": "saved_refs"
+        }
+      ]
+    }
+  ],
+  "layout": {
+    "positions": {
+      "existing_memory": {"x": 36, "y": 102},
+      "structure_and_commands": {"x": 352, "y": 36},
+      "architecture_and_concepts": {"x": 352, "y": 168},
+      "synthesize_plan": {"x": 668, "y": 102},
+      "approve_onboarding": {"x": 984, "y": 102},
+      "persist_knowledge": {"x": 1300, "y": 102}
+    }
+  }
+}

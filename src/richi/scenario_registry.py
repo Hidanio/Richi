@@ -94,9 +94,15 @@ CHECK_REGISTRY = {
         "project_bound": True,
         "description": (
             "Verify every finding in data.<path> (default: findings; max 100 items, empty [] allowed) "
-            "cites a relative repo file, line >= 1, severity (P0/P1/P2/nit), title (3-300 chars) "
+            "cites a relative repo file, line >= 1, severity (P0/P1/P2|nit), title (3-300 chars) "
             "and evidence (10-4000 chars), with optional end_line >= line and status."
-        ),
+        ).replace("P2|nit", "P2/nit"),
+    },
+    "artifacts_required": {
+        "required_fields": (),
+        "optional_fields": ("count",),
+        "project_bound": False,
+        "description": "Require report.artifacts to contain at least <count> (default 1) sealed richi://artifact/... or ra:<token> URI(s).",
     },
 }
 
@@ -129,6 +135,12 @@ STEP_BLOCK_CATALOG = (
         "label": "Command", "requires_capability": "scenarios", "authorable_without_tables": True,
         "description": "Run a shell command inside --project-path (templates require | shell).",
         "exposes": ["summary", "status", "data", "files", "artifacts", "exit_code"],
+    },
+    {
+        "type": "storage", "category": "storage", "role": "agent",
+        "label": "Artifact storage", "requires_capability": "artifacts", "authorable_without_tables": True,
+        "description": "Custom Richi Artifact Store (/#storage) operation executed by the agent with live catalog context (publish, read, diff, tag, link, verify or repack).",
+        "exposes": ["summary", "status", "data", "files", "artifacts"],
     },
     {
         "type": "gate", "category": "human", "role": "human",
@@ -219,6 +231,42 @@ DOMAIN_VIEWS = (
 )
 
 
+BUILTIN_CATEGORIES = (
+    {
+        "id": "onboarding",
+        "title": "Onboarding & quickstart",
+        "description": "Interactive tour of Richi capabilities for new installs, plus repository onboarding and initial project memory.",
+        "system": False,
+    },
+    {
+        "id": "development",
+        "title": "Feature delivery & releases",
+        "description": "Plan, implement, verify and ship features and releases while keeping project memory current.",
+        "system": False,
+    },
+    {
+        "id": "review",
+        "title": "Code & architecture review",
+        "description": "Review diffs, hunt defects and audit system architecture with grounded code evidence.",
+        "system": False,
+    },
+    {
+        "id": "research",
+        "title": "Engineering research & triage",
+        "description": "Formulate hypotheses, run tracked experiments, compare baselines and isolate incident root causes.",
+        "system": False,
+    },
+    {
+        "id": "system",
+        "title": "Richi maintenance & hygiene",
+        "description": "Validate stored knowledge, curate cards and clean up workspace files, worktrees and journals.",
+        "system": True,
+    },
+)
+BUILTIN_CATEGORY_IDS = frozenset(item["id"] for item in BUILTIN_CATEGORIES)
+RESERVED_CATEGORY_IDS = BUILTIN_CATEGORY_IDS | frozenset({"all", "uncategorized"})
+
+
 def platform_catalog(conn):
     """Build a self-describing platform snapshot for agents (`scenario catalog`) and Map UI."""
     caps = detect_capabilities(conn)
@@ -259,6 +307,7 @@ def platform_catalog(conn):
         "capabilities": caps,
         "step_blocks": blocks,
         "checks": checks,
+        "builtin_categories": [dict(item) for item in BUILTIN_CATEGORIES],
         "domain_views": views,
         "report_artifacts": {"references": ["canonical URI", "ra:<token>"],
                              "items": ["reference", {"uri": "reference", "kind": "optional", "title": "optional"}]},

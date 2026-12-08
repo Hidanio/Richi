@@ -77,11 +77,13 @@ SCENARIO_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,99}\Z")
 SCENARIO_ID_HELP = "Scenario ID: 1-100 letters, digits, '.', '_', ':' or '-', starting with a letter or digit"
 STEP_ID = re.compile(r"[a-z][a-z0-9_-]{0,47}\Z")
 STEP_ID_HELP = "Step ID: 1-48 lowercase letters, digits, '_' or '-', starting with a letter"
+CATEGORY_ID = re.compile(r"[a-z][a-z0-9_-]{0,47}\Z")
+CATEGORY_ID_HELP = "Category ID: 1-48 lowercase letters, digits, '_' or '-', starting with a letter"
 INPUT_NAME = re.compile(r"[a-z][a-z0-9_]{0,47}\Z")
 INPUT_NAME_HELP = "Input name: 1-48 lowercase letters, digits or '_', starting with a letter"
 
-TOP_FIELDS = {"format", "format_version", "id", "title", "description", "when_to_use", "run_title", "tags",
-              "inputs", "steps", "layout"}
+TOP_FIELDS = {"format", "format_version", "id", "title", "description", "when_to_use", "run_title", "category",
+              "tags", "inputs", "steps", "layout"}
 TOP_REQUIRED = ("format", "format_version", "id", "title", "steps")
 STEP_FIELDS = {"id", "type", "title", "params", "needs", "if", "matrix", "matrix_mode", "executor", "hints", "outputs", "checks",
                "retry", "continue_on_failure"}
@@ -113,6 +115,12 @@ STEP_KINDS = {
         "executor": "agent",
         "params": frozenset({"command", "cwd", "expect_exit", "tail_lines"}),
         "results": frozenset({"summary", "status", "data", "files", "artifacts", "exit_code"}),
+        "matrix": True, "outputs": True, "checks": True, "retry": True,
+    },
+    "storage": {
+        "executor": "agent",
+        "params": frozenset({"text", "artifact_id", "artifact_type"}),
+        "results": frozenset({"summary", "status", "data", "files", "artifacts"}),
         "matrix": True, "outputs": True, "checks": True, "retry": True,
     },
     "gate": {
@@ -491,6 +499,18 @@ def _params(step, here, found):
             _integer(params["expect_exit"], where + ".expect_exit", 0, 255)
         if "tail_lines" in params:
             _integer(params["tail_lines"], where + ".tail_lines", 0, 500)
+    elif kind == "storage":
+        text("text", "exec_param", empty=False)
+        for slug_key, slug_limit in (("artifact_id", 120), ("artifact_type", 64)):
+            if slug_key in params:
+                parsed_slug = _template(params[slug_key], where + "." + slug_key, slug_limit, line=True, empty=False)
+                for part in parsed_slug.parts:
+                    if isinstance(part, str) and not re.fullmatch(r"[A-Za-z0-9_-]*", part):
+                        raise FormatError(
+                            "must use only ASCII letters, digits, '-' or '_' outside {{...}} templates",
+                            where + "." + slug_key,
+                        )
+                found.append((where + "." + slug_key, "stored_param", parsed_slug))
     elif kind == "gate":
         text("question", "stored_param", limit=4000, empty=False)
         if "options" in params:
@@ -707,7 +727,7 @@ def _checks(value, where, step, found):
         allowed_fields = CHECK_KINDS[kind] | CHECK_OPTIONAL.get(kind, set()) | {"kind"}
         _object(check, spot, allowed_fields, tuple(sorted(CHECK_KINDS[kind])))
         if not STEP_KINDS[step["type"]]["checks"]:
-            raise FormatError("only instruction, skill and command steps report results to check", spot)
+            raise FormatError("only instruction, skill, command and storage steps report results to check", spot)
         if kind in ("data_required", "min_items"):
             _data_path(check["path"], spot + ".path")
         elif kind == "file_exists":
@@ -718,6 +738,9 @@ def _checks(value, where, step, found):
         elif kind == "findings_grounded":
             if "path" in check:
                 _data_path(check["path"], spot + ".path")
+        elif kind == "artifacts_required":
+            if "count" in check:
+                _integer(check["count"], spot + ".count", 1, 50)
         if kind == "min_items":
             _integer(check["count"], spot + ".count", 1, 10000)
             if check["path"] in declared_data and declared_data[check["path"]]["type"] != "list":
@@ -1136,6 +1159,11 @@ def normalize(definition, *, _allow_compiled=False):
         _prose(definition["when_to_use"], "when_to_use", 1000)
     if "run_title" in definition:
         top.append(("run_title", "run_title", _template(definition["run_title"], "run_title", MAX_TITLE, line=True, empty=False)))
+    if "category" in definition:
+        if not isinstance(definition["category"], str) or not CATEGORY_ID.fullmatch(definition["category"]):
+            raise FormatError(CATEGORY_ID_HELP, "category")
+        if definition["category"] in ("all", "uncategorized"):
+            raise FormatError("category %r is reserved" % definition["category"], "category")
     if "tags" in definition:
         _list(definition["tags"], "tags", MAX_TAGS)
         for index, tag in enumerate(definition["tags"]):

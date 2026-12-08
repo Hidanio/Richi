@@ -1453,7 +1453,7 @@ const repScan = scenarioReplaceStepsWithBlock(gateAndRecord, ['scan'], 'scan_nod
 assert.ok(repScan.draft.steps.find(s => s.id === 'verify_out').checks[0].path.includes('{{steps.scan_node.summary}}'), 'outer checks[].path rewritten on replace');
 
 """;
-        proc = subprocess.run([node, "-e", script], capture_output=True, text=True)
+        proc = subprocess.run([node, "-"], input=script, capture_output=True, text=True)
         self.assertEqual(proc.returncode, 0, f"Node pure JS tests failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}")
 
 

@@ -26,7 +26,10 @@ step reports.
   presets, and a `"scenario"` step embeds another scenario into the parent DAG
   (compiled into a single flat run up to nesting depth 5 and 100 steps, with the
   block step exposing aggregated `summary`, `status`, `data`, `files` and
-  `artifacts`).
+  `artifacts`). A `"storage"` step runs custom Richi Artifact Store
+  (`/#storage`) operations with auto-injected live HEAD version context
+  (`step.storage.recommended_base`, `step.storage.commands.put_stdin`) and an
+  optional `artifacts_required` check.
 - **Safe templating and secrets.** `{{path | filter}}` expressions and `if`
   conditions are parsed without `eval`. Every substitution inside
   `command.params.command` must end with `| shell`. Inputs of type `secret`
@@ -76,15 +79,30 @@ workflow:
   inside `/tracker` and `/board` task cards, links to the run's `task` node on
   the graph, and copyable `richi scenario answer` commands for waiting human
   gates (gates are answered in chat, not in the browser).
-- **Scenarios**: catalog of global, project and built-in definitions plus a
+- **Scenarios**: catalog of global, project and built-in definitions grouped by
+  category (`onboarding`, `development`, `review`, `research`, custom categories
+  managed via `richi scenario category list` / `add` / `update` / `remove` with
+  optional `--clear-scenarios`, and a collapsible `system` maintenance tray for
+  `knowledge-validation`, `knowledge-curation`, and `workspace-hygiene`) plus a
   visual DAG and list editor (including extracting selected steps into reusable
   blocks and unpacking a `scenario` block node into editable steps). If another
-  step reads the combined result of a block, edit that reference before unpacking.
-  Dependencies expressed in `needs` carry over to the unpacked steps. A page
-  opened by `richi map` saves definitions directly; a bookmarked page composes a
-  `richi scenario apply` command instead.
+  step reads the combined result of a block, edit that reference before
+  unpacking. Dependencies expressed in `needs` carry over to the unpacked steps.
+  A page opened by `richi map` saves definitions and categories directly; a
+  bookmarked page composes `richi scenario apply` and `richi scenario category`
+  commands instead.
+
+  | Category | Built-in templates | Typical use |
+  |---|---|---|
+  | `onboarding` | `onboarding`, `project-onboarding` | Interactive tour of all Richi capabilities (with the live `/onboarding` visual cockpit) for new installs, plus repository onboarding, `/#storage` architecture dossier & initial knowledge base |
+  | `development` | `feature-development`, `release-notes` | End-to-end feature delivery (`/#storage` spec, implementation, tests, embedded `block-grounded-review`, memory & Git anchors) and release readiness with `/#storage` changelogs |
+  | `review` | `pre-commit-review`, `review`, `deep-review`, `bug-hunt` | Fast pre-commit diff checks, multi-angle PR reviews, seven-stage code & architecture reviews with `/#storage` ADR reports, and replicated adversarial bug hunts with remediation |
+  | `research` | `engineering-research`, `incident-triage`, `baseline-check` | Hypotheses & cleanup-tracked experiments with `/#storage` benchmark traces, production RCA bundles, and baseline metric comparisons |
+  | `system` | `knowledge-validation`, `knowledge-curation`, `workspace-hygiene` | Periodic Richi maintenance (run in a dedicated clean service chat): Gate-D4 conditional TTL & Git-drift validation, hypothesis quarantine & provenance-safe deduplication, and SQLite / `/#storage` (`verify`/`repack`/`backup`) / worktree cleanup |
+
 - **Blocks**: library of reusable step sequences (`tags: ["block"]`, including
-  built-in starter blocks `block-context-preflight` and `block-human-signoff`),
+  built-in blocks `block-context-preflight`, `block-grounded-review`,
+  `block-evidence-anchor` and `block-human-signoff`),
   block authoring, inserting a block into a scenario as a linked `scenario` step
   or unpacked steps, and portable `.json` export/import with surface inspection
   (copying `richi scenario import --inspect` / `--trust-sha256` on a bookmarked

@@ -514,7 +514,7 @@ class ScenariosPageLogicTests(unittest.TestCase):
         source = MAP_SCENARIOS_JS.read_text(encoding="utf-8")
         block = source[source.index(BEGIN):source.index(END)]
         prelude = "const assert = require('node:assert/strict');\n"
-        result = subprocess.run([shutil.which("node"), "-e", prelude + block + "\n" + script],
+        result = subprocess.run([shutil.which("node"), "-"], input=prelude + block + "\n" + script,
                                 text=True, capture_output=True, timeout=20)
         self.assertEqual(result.returncode, 0, result.stderr)
         return json.loads(result.stdout) if result.stdout.strip() else None

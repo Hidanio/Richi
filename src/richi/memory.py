@@ -1053,6 +1053,8 @@ def global_option_rules(path, apply=False):
         rules["--project-path"] = "Notifications belong to the entire workspace; omit --project-path."
     elif command == "semantic-index":
         rules["--project-path"] = "The semantic index covers the whole workspace; omit --project-path."
+    elif command == "scenario" and action == "category":
+        rules["--project-path"] = "Scenario categories belong to the whole workspace; omit --project-path."
     return rules
 
 

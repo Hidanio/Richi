@@ -3,9 +3,10 @@
   "format_version": 1,
   "id": "pre-commit-review",
   "title": "Pre-commit diff review",
-  "description": "Read-only check of staged and unstaged changes against project memory, verifying file, line and code evidence for each finding.",
-  "when_to_use": "Before git commit or push when a focused read-only diff review is needed.",
+  "description": "Fast read-only check of staged and unstaged changes against project memory and false-positive learnings, verifying file, line and code evidence for each finding.",
+  "when_to_use": "Before git commit or push when a fast (<2 min) read-only diff check is needed.",
   "run_title": "Pre-commit: {{inputs.focus}}",
+  "category": "review",
   "tags": ["review", "pre-commit"],
   "inputs": {
     "target": {
@@ -26,6 +27,7 @@
       "id": "context",
       "type": "memory.brief",
       "title": "Load project memory and prior patterns",
+      "needs": [],
       "params": {
         "question": "{{inputs.focus}}",
         "limit": 8,
@@ -39,7 +41,7 @@
       "title": "Inspect Git diff (read-only)",
       "needs": ["context"],
       "params": {
-        "text": "Inspect {{inputs.target}} in read-only mode without modifying repository files. Memory context: {{steps.context.summary}}. Report only real bugs, regressions, leaks, security defects and missing checks. Return data.findings (may be empty [] if clean), where each item has file (relative POSIX path), line (>= 1), severity (P0|P1|P2|nit), title (3-300 chars) and evidence (>= 10 chars citing code or concrete facts)."
+        "text": "Inspect {{inputs.target}} in read-only mode without modifying repository files. Memory context & FP learnings: {{steps.context.summary}}. Flag only real bugs, regressions, leaks, security defects and missing checks. Return data.findings (may be empty [] if clean), where each item has file (relative POSIX path), line (>= 1), severity (P0|P1|P2|nit), title (3-300 chars) and evidence (>= 10 chars citing exact code)."
       },
       "outputs": {
         "data": {
@@ -65,6 +67,7 @@
       "type": "gate",
       "title": "Pre-commit decision",
       "needs": ["diff_check"],
+      "if": "steps.diff_check.status == 'done'",
       "params": {
         "question": "Review findings ({{steps.diff_check.summary}}). How should we proceed?",
         "options": ["commit_as_is", "fix_blockers", "abort"],

@@ -53,16 +53,12 @@ from . import (
 
 BASE = Path(__file__).resolve().parent
 MAP_ASSETS = {
-    "map.css": "text/css; charset=utf-8",
-    "core.js": "application/javascript; charset=utf-8",
-    "rules.js": "application/javascript; charset=utf-8",
-    "scenarios.js": "application/javascript; charset=utf-8",
-    "scenario_blocks.js": "application/javascript; charset=utf-8",
-    "scenario_tasks.js": "application/javascript; charset=utf-8",
-    "scenario_run_window.css": "text/css; charset=utf-8",
-    "scenario_run_window.js": "application/javascript; charset=utf-8",
-    "freshness.js": "application/javascript; charset=utf-8",
-    "boot.js": "application/javascript; charset=utf-8",
+    "map.css": "text/css; charset=utf-8", "onboarding.css": "text/css; charset=utf-8",
+    "core.js": "application/javascript; charset=utf-8", "onboarding.js": "application/javascript; charset=utf-8",
+    "rules.js": "application/javascript; charset=utf-8", "scenarios.js": "application/javascript; charset=utf-8",
+    "scenario_blocks.js": "application/javascript; charset=utf-8", "scenario_tasks.js": "application/javascript; charset=utf-8",
+    "scenario_run_window.css": "text/css; charset=utf-8", "scenario_run_window.js": "application/javascript; charset=utf-8",
+    "freshness.js": "application/javascript; charset=utf-8", "boot.js": "application/javascript; charset=utf-8",
 }
 API_VERSION = 4
 # The richi_launcher.maps protocol this runtime speaks (maps.API_VERSION).
@@ -1100,6 +1096,9 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
                     self.send_header("Content-Length", "0")
                     return self.end_headers()
                 return self.send_asset("map.html", "text/html; charset=utf-8", "map.html is unavailable")
+            if url.path in {"/onboarding", "/onboarding/"}:
+                err, _ = scenario_http.parse_onboarding_query(url.query)
+                return self.send_data(*err) if err else self.send_asset(Path("map_assets") / "onboarding.html", "text/html; charset=utf-8", "Onboarding page is unavailable")
             if url.path in {"/tracker", "/board", "/project"}:
                 return self.send_asset("tracker.html", "text/html; charset=utf-8", "Tracker page is unavailable", allow_inline_script=True)
             if url.path.startswith("/assets/") and not url.query:
@@ -1223,9 +1222,7 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
                 if editing is None:
                     return None
                 err, project_filter = scenario_http.parse_scenario_review_query(url.query)
-                if err:
-                    return self.send_data(*err)
-                return self.scenario_read("review", editing=editing, project_id=project_filter)
+                return self.send_data(*err) if err else self.scenario_read("review", editing=editing, project_id=project_filter)
             if url.path in {"/api/agents", "/api/skills", "/api/tracker/agents"} and not url.query:
                 editing = self.edit_key() if url.path == "/api/agents" else False
                 if editing is None:

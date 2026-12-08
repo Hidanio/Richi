@@ -6,7 +6,7 @@
   const stateNames = {confirmed:'Подтверждено',hypothesis:'Гипотеза',superseded:'Устарело'};
   const workNames = {planned:'Запланировано',in_progress:'В работе',implemented:'Реализовано',merged:'Влито',released:'Выпущено',blocked:'Заблокировано',done:'Завершено'};
   const relationNames = {depends_on:'зависит от',related_to:'связано с',implements:'реализует',explains:'объясняет',supersedes:'заменяет',variant_of:'вариант понятия',used_in:'используется в',contradicts:'противоречит',uses:'использует',uses_tool:'применяет инструмент',produces:'производит',consumes:'потребляет',part_of:'часть',belongs_to:'относится к',belongs_to_project:'относится к проекту',produced_artifact:'создала артефакт',used_artifact:'использовала артефакт',documented_by:'описано в',supported_by:'подтверждается',supports:'подтверждает',affects:'влияет на',references:'ссылается на',has_entry:'содержит запись',associated_with:'связано с',entry_project:'относится к проекту'};
-  const state = {mode:'map',mapQuery:'',conceptQuery:'',conceptProject:'',toolQuery:'',toolFilter:'',toolId:'',toolProject:'',toolRecord:null,toolsData:null,toolsLoading:false,toolsError:'',toolsRequest:0,toolsFlags:'',toolsRequestedFlags:'',toolDetails:new Map(),toolDetailLoading:false,toolDetailError:'',toolDetailMissing:'',toolDetailRequest:0,truncated:false,lastError:'',nodes:[],edges:[],nodeMap:new Map(),edgeMap:new Map(),adjacency:new Map(),kinds:new Set(),disabledKinds:new Set(),focus:null,selection:null,depth:1,positions:new Map(),visibleNodes:[],visibleEdges:[],camera:{x:0,y:0,k:1},loaded:false,loading:false,request:0,suppressClick:false,sidebarOpen:true};
+  const state = {mode:'map',mapStore:[],mapQuery:'',conceptQuery:'',conceptProject:'',toolQuery:'',toolFilter:'',toolId:'',toolProject:'',toolRecord:null,toolsData:null,toolsLoading:false,toolsError:'',toolsRequest:0,toolsFlags:'',toolsRequestedFlags:'',toolDetails:new Map(),toolDetailLoading:false,toolDetailError:'',toolDetailMissing:'',toolDetailRequest:0,truncated:false,lastError:'',nodes:[],edges:[],nodeMap:new Map(),edgeMap:new Map(),adjacency:new Map(),kinds:new Set(),disabledKinds:new Set(),focus:null,selection:null,depth:1,positions:new Map(),visibleNodes:[],visibleEdges:[],camera:{x:0,y:0,k:1},loaded:false,loading:false,request:0,suppressClick:false,sidebarOpen:true};
   const svg = $('graph');
   const make = (tag,cls,text) => {const el=document.createElement(tag);if(cls)el.className=cls;if(text!==undefined)el.textContent=String(text);return el;};
   const makeSvg = (tag,attrs={}) => {const el=document.createElementNS(NS,tag);for(const [k,v]of Object.entries(attrs))el.setAttribute(k,String(v));return el;};
@@ -636,6 +636,9 @@
     finally{clearTimeout(timeout);if(request===state.toolsRequest){state.toolsLoading=false;toolsController=null;$('tool-catalog').setAttribute('aria-busy','false');}}
   }
   function applyToolsLocation(){
+    if(!(location.hash==='#scenarios'||location.hash.startsWith('#scenarios?'))&&document.getElementById?.('run-dialog')?.open){
+      globalThis.window?.closeScenarioRunWindow?.({fromHistory:true});
+    }
     if(location.hash==='#tools'||location.hash.startsWith('#tools?')){const params=new URLSearchParams(location.hash.split('?')[1]||'');state.toolId=params.get('tool')||'';state.toolProject=params.get('project')||'';closeToolRecord();if(state.mode!=='tools')setMode('tools',false);else{renderTools();ensureToolDetail();}}
     else if(location.hash.startsWith('#map?')){
       if(state.mode!=='map')setMode('map',false);

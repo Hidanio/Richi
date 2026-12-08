@@ -591,6 +591,16 @@ def _rewrite_child_step(child_step, new_id, id_map, bindings, parent_needs, pare
             params["cwd"] = _rewrite_template_str(
                 params["cwd"], bindings, id_map, where_step + ".params.cwd", field_kind="cwd", **kw
             )
+    elif stype == "storage":
+        if "text" in params:
+            params["text"] = _rewrite_template_str(
+                params["text"], bindings, id_map, where_step + ".params.text", **kw
+            )
+        for fld in ("artifact_id", "artifact_type"):
+            if fld in params:
+                params[fld] = _rewrite_template_str(
+                    params[fld], bindings, id_map, f"{where_step}.params.{fld}", **kw
+                )
     elif stype == "gate" and "question" in params:
         params["question"] = _rewrite_template_str(
             params["question"], bindings, id_map, where_step + ".params.question", **kw

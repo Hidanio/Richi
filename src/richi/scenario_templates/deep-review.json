@@ -3,9 +3,15 @@
   "format_version": 1,
   "id": "deep-review",
   "title": "Multi-stage code and architecture review",
-  "description": "Seven-stage change review: self-review, independent review, cross-review, code critic, architecture review, architecture critic and multi-agent debate. Uses the active branch and chat context.",
-  "when_to_use": "When conducting a thorough multi-stage review of a branch, pull request or large change before merging.",
+  "description": "Seven-stage read-only code and architecture audit: self-review, independent review, cross-review, adversarial code critic, boundary/runtime architecture review, architecture critic, and final synthesis published to /#storage.",
+  "when_to_use": "Before merging high-stakes PRs, refactors or subsystem changes when both deep code verification and structural/runtime architecture review are needed.",
   "run_title": "Deep review ({{now.date}})",
+  "category": "review",
+  "tags": [
+    "review",
+    "architecture",
+    "multi-agent"
+  ],
   "inputs": {
     "target": {
       "type": "string",
@@ -14,11 +20,6 @@
       "default": "the current branch or working-tree changes"
     }
   },
-  "tags": [
-    "review",
-    "architecture",
-    "multi-agent"
-  ],
   "steps": [
     {
       "id": "self_review",
@@ -26,8 +27,14 @@
       "title": "Self-review",
       "needs": [],
       "params": {
-        "text": "Perform a thorough self-review of {{inputs.target}}. Check logic, edge cases, error handling, backward compatibility and tests. Produce a concrete list of findings with file paths and line numbers."
-      }
+        "text": "Perform a read-only self-review of {{inputs.target}} without modifying repository files (check `richi brief \"architecture invariants\"` for project constraints). Inspect logic, edge cases, error handling, backward compatibility and tests, citing exact file paths and line numbers."
+      },
+      "checks": [
+        {
+          "kind": "no_dirty_git",
+          "mode": "unchanged"
+        }
+      ]
     },
     {
       "id": "independent_review",
@@ -38,8 +45,14 @@
         "subagent": true
       },
       "params": {
-        "text": "Review target: {{inputs.target}}. Review the changes independently in a fresh context without relying on the author's reasoning. Look for hidden bugs, regressions, security issues and test gaps."
-      }
+        "text": "Review target: {{inputs.target}}. Review the changes independently in a clean read-only context without relying on the author's reasoning. Look for hidden bugs, regressions, security flaws, race conditions and test gaps, citing file paths and line numbers."
+      },
+      "checks": [
+        {
+          "kind": "no_dirty_git",
+          "mode": "unchanged"
+        }
+      ]
     },
     {
       "id": "cross_review",
@@ -50,8 +63,14 @@
         "independent_review"
       ],
       "params": {
-        "text": "Review target: {{inputs.target}}. Compare findings from self-review ({{steps.self_review.summary}}) and independent review ({{steps.independent_review.summary}}). Re-verify each finding against actual code, remove duplicates and clarify disputed items."
-      }
+        "text": "Review target: {{inputs.target}}. Compare self-review ({{steps.self_review.summary | default('skipped')}}) and independent review ({{steps.independent_review.summary | default('skipped')}}) in read-only mode. Re-verify each claim against actual code, remove duplicates and isolate disputed items."
+      },
+      "checks": [
+        {
+          "kind": "no_dirty_git",
+          "mode": "unchanged"
+        }
+      ]
     },
     {
       "id": "code_critic",
@@ -64,8 +83,14 @@
         "subagent": true
       },
       "params": {
-        "text": "Review target: {{inputs.target}}. Act as a code critic on the cross-review output ({{steps.cross_review.summary}}). Attempt to refute each code finding using repository code and tests, separating verified defects from false positives."
-      }
+        "text": "Review target: {{inputs.target}}. Act as an adversarial code critic in read-only mode on ({{steps.cross_review.summary | default('none')}}). Attempt to refute each finding using real repository code, callers and tests, separating proven defects from false positives."
+      },
+      "checks": [
+        {
+          "kind": "no_dirty_git",
+          "mode": "unchanged"
+        }
+      ]
     },
     {
       "id": "architecture_review",
@@ -76,8 +101,14 @@
         "subagent": true
       },
       "params": {
-        "text": "Review target: {{inputs.target}}. Perform an architectural review of the changes: check module boundaries, coupling, data and API contracts, security, performance and long-term maintainability."
-      }
+        "text": "Review target: {{inputs.target}}. Audit structural and runtime architecture in read-only mode (check `richi recall \"architecture boundaries invariants\"`): inspect module boundaries, coupling cycles, API/schema contract drift, state and lock ownership, security trust boundaries and scaling bottlenecks."
+      },
+      "checks": [
+        {
+          "kind": "no_dirty_git",
+          "mode": "unchanged"
+        }
+      ]
     },
     {
       "id": "architecture_critic",
@@ -90,8 +121,14 @@
         "subagent": true
       },
       "params": {
-        "text": "Review target: {{inputs.target}}. Act as a critic on the architecture findings ({{steps.architecture_review.summary}}). Challenge each item to distinguish real architectural risks from premature complexity."
-      }
+        "text": "Review target: {{inputs.target}}. Act as a skeptical principal architect in read-only mode on ({{steps.architecture_review.summary | default('none')}}). Challenge each item against code and recorded trade-offs to separate genuine architectural risks from premature complexity."
+      },
+      "checks": [
+        {
+          "kind": "no_dirty_git",
+          "mode": "unchanged"
+        }
+      ]
     },
     {
       "id": "agent_debates",
@@ -102,8 +139,14 @@
         "architecture_critic"
       ],
       "params": {
-        "text": "Review target: {{inputs.target}}. Synthesize positions from the reviewers, architect and critics on code ({{steps.code_critic.summary}}) and architecture ({{steps.architecture_critic.summary}}). Debate disputed items and produce a prioritized decision plan: what to fix now, what to track for follow-up and what to drop."
-      }
+        "text": "Review target: {{inputs.target}}. Synthesize verified code ({{steps.code_critic.summary | default('none')}}) and architecture ({{steps.architecture_critic.summary | default('none')}}) verdicts in read-only mode into `fix_now`, `backlog_followup` (with suggested `richi tracker add <TITLE> --outcome <DETAILS> --project <ID> --request-id <KEY>` commands; do not write tasks unprompted), and `drop`. In prod runs (`artifact_put_hint` present), publish the full review & ADR synthesis via stdin (`richi artifact put - --name deep-review.md --id <PROJECT_SLUG>-deep-review-<SLUG> --title \"Deep Review Synthesis\" --type report --base 0 --project <ID> --request-id <REQ_ID>`, following `artifact_put_hint`; omit `--title`/`--type` on `--base <HEAD_UUID>` updates) + `richi artifact shorten <URI>` and attach `artifacts: [\"<SHORT_URI>\"]`."
+      },
+      "checks": [
+        {
+          "kind": "no_dirty_git",
+          "mode": "unchanged"
+        }
+      ]
     }
   ],
   "layout": {
