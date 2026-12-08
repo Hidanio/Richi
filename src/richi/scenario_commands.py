@@ -9,7 +9,7 @@ import sys
 import tempfile
 
 from . import (
-    agents, rules, scenario_compose, scenario_eval, scenario_format, scenario_hooks,
+    agents, rules, scenario_compose, scenario_eval, scenario_findings, scenario_format, scenario_hooks,
     scenario_http, scenario_registry, scenario_review, scenario_runs, scenario_tasks, scenarios,
 )
 
@@ -1615,7 +1615,8 @@ def map_snapshot(conn, api, workspace=None, *, run_limit=50, log_limit=100):
             item["user_task_project"] = tinfo.get("project")
 
     journal = scenarios.log(conn, entries=log_limit)
-    return {
+    cat_prob = scenarios._categories_problem(conn)
+    out_snap = {
         "view": "scenario-map",
         "workspace": workspace,
         "schema_version": schema_version,
@@ -1640,6 +1641,9 @@ def map_snapshot(conn, api, workspace=None, *, run_limit=50, log_limit=100):
         "log_source": journal["source"],
         "limit_bytes": scenario_format.MAX_BYTES,
     }
+    if cat_prob:
+        out_snap["categories_problem"] = cat_prob
+    return out_snap
 
 
 def _map_worker_error(exc, api, *, expose=False):
@@ -1755,6 +1759,7 @@ def map_run_worker(database, run_id, api):
                                 rendered_items.append(_try_render(item, step_ctx, line=True, limit=1000))
                         step["checklist"] = {"items": rendered_items}
                 deduped, dmeta = scenario_review._extract_run_findings(definition, step_rows)
+                rem_map = scenario_findings.remediated_files_by_step(definition, step_rows)
                 fb_map = scenario_review.parse_feedback_json(run_dict.get("feedback_json"))
                 run_findings = []
                 for f in deduped[:200]:
@@ -1767,7 +1772,7 @@ def map_run_worker(database, run_id, api):
                         "scenario_title": run_data["scenario_title"],
                         "project_id": run_data.get("project_id"),
                         "verdict": fb.get("verdict"),
-                        "resolution": fb.get("resolution") or ("unreviewed_dismissed" if f.get("status") == "disproved" else "open"),
+                        "resolution": fb.get("resolution") or scenario_findings.default_finding_resolution(f, rem_map),
                         "note": fb.get("note") or "",
                         "pattern_entry_id": fb.get("pattern_entry_id"),
                     })

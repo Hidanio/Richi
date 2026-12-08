@@ -202,13 +202,20 @@ def _matches_category(record, category):
 # ---------------------------------------------------------------- categories
 
 
-def _parse_category_entry(raw_item, seen):
+_CATEGORY_ENTRY_KEYS = frozenset({"id", "title", "description", "updated_at"})
+
+
+def _parse_category_entry(raw_item, seen, *, strict=False):
     if not isinstance(raw_item, dict):
+        return None
+    if strict and (set(raw_item) - _CATEGORY_ENTRY_KEYS):
         return None
     cid = raw_item.get("id")
     raw_title = raw_item.get("title")
     raw_desc = raw_item.get("description", "")
     updated_at = raw_item.get("updated_at")
+    if strict and updated_at is not None and not _valid_version(updated_at):
+        return None
     if (
         not isinstance(cid, str)
         or cid in seen
@@ -275,9 +282,9 @@ def _load_categories_strict(conn, api):
     seen = set()
     items = []
     for raw_item in parsed:
-        entry = _parse_category_entry(raw_item, seen)
+        entry = _parse_category_entry(raw_item, seen, strict=True)
         if entry is None:
-            raise _failure(api, "Stored scenario categories contain an invalid entry; run richi scenario category list or richi update", "invalid_stored")
+            raise _failure(api, "Stored scenario categories contain an invalid or newer entry; run richi scenario category list or richi update", "invalid_stored")
         items.append(entry)
     items.sort(key=lambda item: (item["title"].lower(), item["id"]))
     return items
@@ -298,7 +305,7 @@ def _categories_problem(conn):
         return "Stored scenario categories use an unsupported or oversized format"
     seen = set()
     for raw_item in parsed:
-        if _parse_category_entry(raw_item, seen) is None:
+        if _parse_category_entry(raw_item, seen, strict=True) is None:
             return "Stored scenario categories contain an invalid or newer entry"
     return None
 
@@ -554,6 +561,9 @@ def listing(conn, api, workspace=None, *, global_scope=False, project=None, incl
         result["invalid_scenarios"] = invalid
     if unsupported:
         result["unsupported_scenarios"] = unsupported
+    cat_prob = _categories_problem(conn)
+    if cat_prob:
+        result["categories_problem"] = cat_prob
     return result
 
 

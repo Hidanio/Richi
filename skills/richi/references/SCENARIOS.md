@@ -253,10 +253,14 @@ as `run_started`, `claimed`, `report_accepted`, `report_rejected`, `answered`,
 ## Scenarios in the map
 
 The map's **Scenarios** tab shows Review findings and triage, Runs grouped by
-backlog task (with 1-click task linking/creation, task graph links and copyable
-`scenario answer` commands; human gates are read-only in the browser), the
-Scenarios catalog/editor, the Blocks (`tags: ["block"]`) library with portable
-JSON export/import, and the Journal. Backlog (`/tracker` and `/board`) task cards
-expand attached scenario runs inline. Pages opened by `richi map` save
-definitions, task links and finding verdicts directly; bookmarked pages compose
-CLI commands instead.
+backlog task (with 1-click task linking/creation, task graph links, artifact
+links into `#storage`, and copyable `scenario answer` commands; human gates are
+read-only in the browser), the Scenarios catalog/editor grouped into category
+shelves (`onboarding`, `development`, `review`, `research`, custom categories via
+`scenario category`, and a collapsible `system` maintenance tray), the Blocks
+(`tags: ["block"]`) library with portable JSON export/import, and the Journal
+(plus the `<MAP_URL>/onboarding` visual onboarding cockpit paired with the
+`onboarding` scenario). Backlog (`/tracker` and `/board`) task cards expand
+attached scenario runs inline. Pages opened by `richi map` save definitions,
+custom categories, task links and finding verdicts directly; bookmarked pages
+compose CLI commands instead.

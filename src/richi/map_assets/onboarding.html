@@ -33,27 +33,27 @@
         <a class="ob-btn small primary ob-top-scn" href="/#scenarios">Сценарии ↗</a>
         <details id="surfaces-menu" class="ob-surfaces-menu">
           <summary class="ob-btn small">Все разделы ▾</summary>
-          <div class="ob-surfaces-popover" role="menu" aria-label="Все разделы Richi">
+          <nav class="ob-surfaces-popover" aria-label="Все разделы Richi">
             <div class="ob-menu-col">
               <div class="ob-menu-head">Знания и хранилище</div>
-              <a role="menuitem" href="/#map"><strong>Граф знаний</strong><span>Карточки решений, связи и источники</span></a>
-              <a role="menuitem" href="/#encyclopedia"><strong>Энциклопедия</strong><span>Понятия предметной области по проектам</span></a>
-              <a role="menuitem" href="/#storage"><strong>Хранилище артефактов</strong><span>Дерево задач и версий, просмотр файлов и diff</span></a>
-              <a role="menuitem" href="/#tools"><strong>Инструменты и CLI</strong><span>Каталог всех команд Richi</span></a>
+              <a href="/#map"><strong>Граф знаний</strong><span>Карточки решений, связи и источники</span></a>
+              <a href="/#encyclopedia"><strong>Энциклопедия</strong><span>Понятия предметной области по проектам</span></a>
+              <a href="/#storage"><strong>Хранилище артефактов</strong><span>Дерево задач и версий, просмотр файлов и diff</span></a>
+              <a href="/#tools"><strong>Инструменты и CLI</strong><span>Каталог всех команд Richi</span></a>
             </div>
             <div class="ob-menu-col">
               <div class="ob-menu-head">Работа и сценарии</div>
-              <a role="menuitem" href="/tracker"><strong>Бэклог задач</strong><span>Захват идей, задачи и привязка к проектам</span></a>
-              <a role="menuitem" href="/board"><strong>Доска задач</strong><span>Статусы задач, эпики и карточки решений</span></a>
-              <a role="menuitem" href="/#scenarios"><strong>Сценарии и ревью</strong><span>Визуальные DAG, кубики и Центр ревью</span></a>
+              <a href="/tracker"><strong>Бэклог задач</strong><span>Захват идей, задачи и привязка к проектам</span></a>
+              <a href="/board"><strong>Доска задач</strong><span>Статусы задач, эпики и карточки решений</span></a>
+              <a href="/#scenarios"><strong>Сценарии и ревью</strong><span>Визуальные DAG, кубики и Центр ревью</span></a>
             </div>
             <div class="ob-menu-col">
-              <div class="ob-menu-head">Управление и чистота</div>
-              <a role="menuitem" href="/#rules"><strong>Правила и скиллы</strong><span>Ваши инструкции и проверки веток</span></a>
-              <a role="menuitem" href="/#agents"><strong>Агенты</strong><span>Claude Code, Codex, Cursor, Antigravity</span></a>
-              <a role="menuitem" href="/#settings"><strong>Настройки</strong><span>Punisher, Санитайзер и индексы поиска</span></a>
+              <div class="ob-menu-head">Управление и свежесть</div>
+              <a href="/#rules"><strong>Правила и скиллы</strong><span>Ваши инструкции и проверки веток</span></a>
+              <a href="/#agents"><strong>Агенты</strong><span>Claude Code, Codex, Cursor, Antigravity</span></a>
+              <a href="/#settings"><strong>Настройки</strong><span>Память и свежесть (TTL), Punisher и Санитайзер</span></a>
             </div>
-          </div>
+          </nav>
         </details>
       </div>
     </div>
@@ -171,7 +171,7 @@
         <div id="arch-pill-bar" class="ob-pill-tabs" role="tablist" aria-label="Элементы архитектуры Richi"></div>
 
         <div class="ob-svg-wrap">
-          <svg id="arch-svg" class="ob-svg-canvas" viewBox="0 0 1100 590" role="img" aria-label="Архитектура Richi: четыре ИИ-агента, ядро знаний и правил, проверка и самоочистка, локальное хранилище и плашка синхронизации">
+          <svg id="arch-svg" class="ob-svg-canvas" viewBox="0 0 1100 590" role="group" aria-label="Архитектура Richi: четыре ИИ-агента, ядро знаний и правил, проверка и самоочистка, локальное хранилище и плашка синхронизации">
             <defs>
               <marker id="arr-muted" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
                 <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="var(--wire-muted)"/>
@@ -290,11 +290,11 @@
 
             <g class="svg-node" data-arch="hygiene" tabindex="0" role="button" aria-pressed="false">
               <rect x="832" y="200" width="248" height="142" rx="14" class="svg-node-bg"/>
-              <text x="850" y="228" class="svg-title">6. Чистота и порядок</text>
-              <text x="850" y="253" class="svg-sub">• Punisher (сверка с Git)</text>
-              <text x="850" y="275" class="svg-sub">• Санитайзер (диск и папки)</text>
-              <text x="850" y="297" class="svg-sub">• Очистка строго по токену</text>
-              <text x="850" y="319" class="svg-sub">• 3 сценария обслуживания</text>
+              <text x="850" y="228" class="svg-title">6. Память и свежесть</text>
+              <text x="850" y="253" class="svg-sub">• Условный TTL и Git-дрейф</text>
+              <text x="850" y="275" class="svg-sub">• Punisher (структура графа)</text>
+              <text x="850" y="297" class="svg-sub">• Санитайзер (диск и папки)</text>
+              <text x="850" y="319" class="svg-sub">• Очистка строго по токену</text>
             </g>
 
             <!-- TIER B: WORKSPACE LOCAL STORAGE -->
@@ -339,7 +339,7 @@
         </div>
         <p class="ob-mobile-hint">Можно листать схему по горизонтали или переключать блоки кнопками выше.</p>
 
-        <div id="arch-inspector" class="ob-inspector" aria-live="polite">
+        <div id="arch-inspector" class="ob-inspector" role="tabpanel" aria-live="polite">
           <div class="ob-insp-head">
             <h3>Подключённые ИИ-агенты и изоляция Workspaces (#agents)</h3>
             <a class="ob-btn small primary" href="/#agents">Открыть «Агенты» (/#agents) ↗</a>
@@ -377,7 +377,7 @@
           <ul>
             <li><strong>Структурированная карточка решения (<code>decision_card</code>):</strong> фиксирует вопрос, наблюдения, принятый вердикт и явное условие <code>reconsider_when</code> — когда решение пора пересмотреть.</li>
             <li><strong>Карантин гипотез и память о тупиках:</strong> непроверенные идеи изолированы в статусе <code>hypothesis</code>, а опровергнутые эксперименты сохраняются как доказанные тупики с замерами.</li>
-            <li><strong>Привязка к Git и хранилище артефактов:</strong> факты привязаны к коммитам и строкам файлов (<code>Punisher</code> сразу заметит, если код изменился), а тяжёлые отчёты сжаты в <code>Artifact Store</code>.</li>
+            <li><strong>Привязка к Git, условный TTL и артефакты:</strong> факты привязаны к коммитам и строкам файлов (<code>richi freshness</code> отслеживает локальный Git-дрейф без календарного шума, а <code>Punisher</code> проверяет структуру графа), а тяжёлые отчёты сжаты в <code>Artifact Store</code>.</li>
             <li><strong>Жёсткий рубеж безопасности:</strong> карточки памяти — это только свидетельства; право диктовать инструкции есть исключительно у ваших правил <code>#rules</code> и доверенных сценариев.</li>
             <li><strong>Общая база для всех 4 агентов:</strong> все ваши ИИ-агенты локально синхронизированы на одной базе SQLite WAL с защитой версий от случайной перезаписи.</li>
           </ul>
@@ -404,7 +404,7 @@
         <div id="graph-pill-bar" class="ob-pill-tabs" role="tablist" aria-label="Узлы графа знаний"></div>
 
         <div class="ob-svg-wrap">
-          <svg id="graph-svg" class="ob-svg-canvas" viewBox="0 0 1100 468" role="img" aria-label="Граф знаний Richi и его связь с коммитом Git, диффом кода, артефактом и численными замерами">
+          <svg id="graph-svg" class="ob-svg-canvas" viewBox="0 0 1100 468" role="group" aria-label="Граф знаний Richi и его связь с коммитом Git, диффом кода, артефактом и численными замерами">
             <defs>
               <marker id="g-arr-muted" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
                 <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="var(--wire-muted)"/>
@@ -489,7 +489,7 @@
             <!-- NODE 4: CONFIRMED DECISION V2 -->
             <g class="svg-node" data-graph="decision_v2" tabindex="0" role="button" aria-pressed="false">
               <rect id="g-dec2-bg" x="316" y="276" width="274" height="80" rx="14" class="svg-node-bg green-fill"/>
-              <rect x="330" y="287" width="154" height="20" rx="10" class="svg-pill green"/>
+              <rect id="g-dec2-pill" x="330" y="287" width="154" height="20" rx="10" class="svg-pill green"/>
               <text id="g-dec2-state" x="407" y="301" text-anchor="middle" class="svg-pill-text green">confirmed · проверено</text>
               <text x="330" y="325" class="svg-title">Решение v2: PG UNIQUE(id)</text>
               <text x="330" y="344" class="svg-sub">Уникальный ключ в транзакции БД</text>
@@ -544,7 +544,7 @@
               <text x="756" y="177" class="svg-diff-add">+ DO NOTHING RETURNING id;</text>
 
               <rect id="g-punisher-box" x="748" y="192" width="312" height="54" rx="8" fill="#112b23" stroke="#52e5a8"/>
-              <text id="g-punisher-line1" x="760" y="213" class="svg-code-ok">✓ Punisher · git-check: код актуален</text>
+              <text id="g-punisher-line1" x="760" y="213" class="svg-code-ok">✓ Freshness · git-check: код актуален</text>
               <text id="g-punisher-line2" x="760" y="232" class="svg-code-sub">Хэш файла совпадает · 0 строк дрейфа</text>
             </g>
 
@@ -569,13 +569,13 @@
           </svg>
         </div>
 
-        <div id="graph-inspector" class="ob-split-inspector" aria-live="polite">
+        <div id="graph-inspector" class="ob-split-inspector" role="tabpanel" aria-live="polite">
           <div class="ob-split-left">
             <h3>Задача с карточкой инженерного решения (decision_card)</h3>
             <p>Статус выполнения задачи (work_state) живёт отдельно от достоверности знаний (knowledge_state), а decision_card хранит вопрос, проверенные наблюдения, принятое решение и условие пересмотра.</p>
           </div>
           <div class="ob-split-right">
-            <pre class="ob-json-box">{"id":"BILL-418","kind":"task","work_state":"implemented","knowledge_state":"confirmed"}</pre>
+            <pre class="ob-json-box">{"id":"BILL-418","kind":"task","title":"Защита вебхуков оплаты от повторных списаний","summary":"Идемпотентная обработка вебхуков через PostgreSQL UNIQUE(event_id).","project_ids":["billing"],"work_state":"implemented","knowledge_state":"confirmed"}</pre>
           </div>
         </div>
       </div>
@@ -614,10 +614,10 @@
         </div>
 
         <div class="ob-svg-wrap">
-          <svg id="dag-svg" class="ob-svg-canvas" viewBox="0 0 1140 340" role="img" aria-label="Визуальный граф шагов выбранного DAG-сценария"></svg>
+          <svg id="dag-svg" class="ob-svg-canvas" viewBox="0 0 1140 340" role="group" aria-label="Визуальный граф шагов выбранного DAG-сценария"></svg>
         </div>
 
-        <div id="dag-step-detail" class="ob-inspector" aria-live="polite">
+        <div id="dag-step-detail" class="ob-inspector" role="tabpanel" aria-live="polite">
           <div class="ob-insp-head">
             <h3>Шаг #1 · Контекст, правила и решения (context)</h3>
           </div>
@@ -627,7 +627,7 @@
         <div class="ob-catalog-open">
           <div class="ob-catalog-head">
             <h3>Все 17 сценариев и 2 кубика по полочкам — нажмите на любой, чтобы увидеть его DAG выше</h3>
-            <p>Плюс вы можете создавать собственные категории в своём workspace и сохранять определения сценариев в Git (<code>.richi/scenarios/*.json</code> с двухшаговой проверкой SHA-256, отдельно от личной базы знаний).</p>
+            <p>Плюс вы можете создавать собственные категории в своём workspace и экспортировать определения сценариев в Git (<code>.richi/scenarios/*.json</code> с двухшаговой проверкой SHA-256, отдельно от личной базы знаний).</p>
           </div>
           <div id="catalog-matrix" class="ob-catalog-matrix"></div>
         </div>
@@ -667,10 +667,10 @@
           <a href="/#scenarios">DAG-сценарии и Центр ревью (/#scenarios) ↗</a>
         </div>
         <div>
-          <h4>Управление и самоочистка</h4>
+          <h4>Управление и свежесть</h4>
           <a href="/#rules">Постоянные правила и скиллы (/#rules) ↗</a>
           <a href="/#agents">Подключённые ИИ-агенты (/#agents) ↗</a>
-          <a href="/#settings">Настройки, Punisher и Санитайзер (/#settings) ↗</a>
+          <a href="/#settings">Настройки: Память и свежесть, Punisher и Санитайзер (/#settings) ↗</a>
         </div>
       </div>
       <div class="ob-footer-colophon">

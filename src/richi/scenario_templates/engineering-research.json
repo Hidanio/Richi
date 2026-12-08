@@ -111,7 +111,7 @@
         "subagent": true
       },
       "params": {
-        "text": "In a clean context, audit the experiment results ({{steps.run_experiment.summary}}; measurements: {{steps.run_experiment.data.measurements}}) against the original kill criteria ({{steps.formulate_hypotheses.data.kill_criteria}}). Strictly separate verified observations from unverified explanations, check for measurement noise or missing edge cases, and prepare concrete options with trade-offs and reconsideration triggers (`reconsider_when`). Return data.verified_observations (list) and data.options (list)."
+        "text": "In a clean context, audit the experiment results ({{steps.run_experiment.summary}}; measurements: {{steps.run_experiment.data.measurements | default('[]')}}) against the original kill criteria ({{steps.formulate_hypotheses.data.kill_criteria | default('[]')}}). Strictly separate verified observations from unverified explanations, check for measurement noise or missing edge cases, and prepare concrete options with trade-offs and reconsideration triggers (`reconsider_when`). Return data.verified_observations (list) and data.options (list)."
       },
       "outputs": {
         "data": {

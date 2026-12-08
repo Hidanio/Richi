@@ -429,6 +429,28 @@ class BuiltinTemplatesAndCategoriesCLITests(unittest.TestCase):
         self.assertEqual(fd2_findings[0]["resolution"], "fixed")
         self.assertEqual(hub["kpis"]["open_blockers"]["total"], 0)
 
+        # 2b. Triaging `verdict` alone on a remediated finding MUST preserve `resolution == 'fixed'`,
+        # and task-linked run summaries (`scenario_tasks.runs_for_task`) must report 0 open/high findings!
+        from richi import scenario_tasks
+        fd2_fid = fd2_findings[0]["finding_id"]
+        self.cli(*pp, "scenario", "link-task", fd2_id, "--new-task", "Remediated feature task")
+        fd2_st_before_fb = self.cli("scenario", "status", fd2_id, "--findings")
+        linked_tid = fd2_st_before_fb["user_task_id"]
+        with closing(memory.connect(self.db)) as conn:
+            task_runs_before = scenario_tasks.runs_for_task(conn, linked_tid, project_id="svc")
+        self.assertEqual(task_runs_before["runs"][0]["findings"], {"total": 1, "open": 0, "high": 0})
+
+        fb_verdict_only = self.cli(
+            *pp, "scenario", "feedback", fd2_id, "--finding", fd2_fid, "--verdict", "actionable_bug",
+        )
+        self.assertEqual(fb_verdict_only["feedback"][fd2_fid]["resolution"], "fixed")
+        fd2_st_after_fb = self.cli("scenario", "status", fd2_id, "--findings")
+        self.assertEqual(fd2_st_after_fb["findings"][0]["verdict"], "actionable_bug")
+        self.assertEqual(fd2_st_after_fb["findings"][0]["resolution"], "fixed")
+        with closing(memory.connect(self.db)) as conn:
+            task_runs_after = scenario_tasks.runs_for_task(conn, linked_tid, project_id="svc")
+        self.assertEqual(task_runs_after["runs"][0]["findings"], {"total": 1, "open": 0, "high": 0})
+
         # 3. Custom review scenario with custom input `module` isolates `_scope_target_key` per module
         custom_rev = {
             "format": "richi-scenario",
@@ -452,15 +474,150 @@ class BuiltinTemplatesAndCategoriesCLITests(unittest.TestCase):
         self.assertEqual(len(mr1_f), 1)
         self.assertFalse(mr1_f[0]["likely_fixed"])
 
-        # 4. Control/bidi characters injected into stored category title are rejected on read with `categories_problem`
+        # 4. Control/bidi characters or forward-version keys injected into stored category entries surface `categories_problem` and fail closed on write
+        for bad_payload in (
+            {"version": 1, "categories": [{"id": "bad-cat", "title": "Bad\u202eTitle", "description": ""}]},
+            {"version": 1, "categories": [{"id": "ml-ops", "title": "ML Ops", "future_schema_key": 2}]},
+        ):
+            raw_bad = json.dumps(bad_payload)
+            with closing(memory.connect(self.db)) as conn, memory.transaction(conn):
+                conn.execute(
+                    "INSERT OR REPLACE INTO metadata(key, value) VALUES (?, ?)",
+                    (scenarios.CATEGORIES_KEY, raw_bad),
+                )
+            cat_prob = self.cli("scenario", "category", "list")
+            self.assertEqual(cat_prob["custom_categories"], [])
+            self.assertIn("categories_problem", cat_prob)
+            err_write = self.cli("scenario", "category", "add", "safe-cat", "--title", "Safe", ok=False)
+            self.assertEqual(err_write["code"], "invalid_stored")
+            with closing(memory.connect(self.db)) as conn:
+                still_raw = conn.execute(
+                    "SELECT value FROM metadata WHERE key = ?", (scenarios.CATEGORIES_KEY,)
+                ).fetchone()[0]
+            self.assertEqual(still_raw, raw_bad)
+
+        # Clean up corrupt metadata before running further scenarios
         with closing(memory.connect(self.db)) as conn, memory.transaction(conn):
-            conn.execute(
-                "INSERT OR REPLACE INTO metadata(key, value) VALUES (?, ?)",
-                (scenarios.CATEGORIES_KEY, json.dumps({"version": 1, "categories": [{"id": "bad-cat", "title": "Bad\u202eTitle", "description": ""}]})),
-            )
-        cat_prob = self.cli("scenario", "category", "list")
-        self.assertEqual(cat_prob["custom_categories"], [])
-        self.assertIn("categories_problem", cat_prob)
+            conn.execute("DELETE FROM metadata WHERE key = ?", (scenarios.CATEGORIES_KEY,))
+
+        # 5. Built-in `review` preserves `base` in `_scope_target_key` even when `branch` is identical
+        rev_b1_start = self.cli(
+            *pp, "scenario", "run", "review",
+            "--input", "branch=HEAD", "--input", "base=HEAD~1", "--input", "angles=security",
+        )
+        rev_b1 = rev_b1_start["run_id"]
+        angle_key_1 = [s["key"] for s in self.cli("scenario", "status", rev_b1)["steps"] if s["id"] == "angle"][0]
+        self.cli(*pp, "scenario", "claim", rev_b1, angle_key_1)
+        self.cli(
+            *pp, "scenario", "report", rev_b1, angle_key_1, "--json", "-",
+            stdin_text=json.dumps({"status": "done", "summary": "1 bug", "data": {"findings": [finding]}}),
+        )
+        self.cli(*pp, "scenario", "claim", rev_b1, "merge")
+        self.cli(
+            *pp, "scenario", "report", rev_b1, "merge", "--json", "-",
+            stdin_text=json.dumps({"status": "done", "summary": "Merged", "data": {"findings": [finding]}}),
+        )
+        self.cli(*pp, "scenario", "answer", rev_b1, "approve", "all")
+
+        rev_b2_start = self.cli(
+            *pp, "scenario", "run", "review",
+            "--input", "branch=HEAD", "--input", "base=HEAD", "--input", "angles=security",
+        )
+        rev_b2 = rev_b2_start["run_id"]
+        angle_key_2 = [s["key"] for s in self.cli("scenario", "status", rev_b2)["steps"] if s["id"] == "angle"][0]
+        self.cli(*pp, "scenario", "claim", rev_b2, angle_key_2)
+        self.cli(
+            *pp, "scenario", "report", rev_b2, angle_key_2, "--json", "-",
+            stdin_text=json.dumps({"status": "done", "summary": "Clean", "data": {"findings": []}}),
+        )
+        self.cli(*pp, "scenario", "claim", rev_b2, "merge")
+        self.cli(
+            *pp, "scenario", "report", rev_b2, "merge", "--json", "-",
+            stdin_text=json.dumps({"status": "done", "summary": "Clean", "data": {"findings": []}}),
+        )
+        self.cli(*pp, "scenario", "answer", rev_b2, "approve", "none")
+
+        hub_bases = self.cli("scenario", "review-hub", "--project", "svc")
+        b1_f = [f for f in hub_bases["findings"] if f["run_id"] == rev_b1]
+        self.assertEqual(len(b1_f), 1)
+        self.assertFalse(b1_f[0]["likely_fixed"], "Different `base` input must not mark earlier branch review likely_fixed")
+
+        # 6. File-path & DAG-ancestry aware `fixed_files` + cross-run `likely_fixed` after in-run remediation
+        other_finding = {
+            "severity": "P2",
+            "category": "bug",
+            "title": "Unchecked arithmetic overflow in calc()",
+            "file": "src/other.py",
+            "line": 2,
+            "evidence": "Line 2 adds 1 without type check.",
+        }
+        remed_def = {
+            "format": "richi-scenario",
+            "format_version": 1,
+            "id": "scoped-remed-review",
+            "title": "Scoped Remediation Review",
+            "category": "review",
+            "tags": ["review"],
+            "inputs": {"module": {"type": "string", "required": True}},
+            "steps": [
+                {
+                    "id": "early_prep",
+                    "type": "instruction",
+                    "title": "Prep",
+                    "needs": [],
+                    "params": {"text": "Prep {{inputs.module}}"},
+                    "outputs": {"data": {"fixed_files": {"type": "list"}}},
+                },
+                {
+                    "id": "audit",
+                    "type": "instruction",
+                    "title": "Audit",
+                    "needs": ["early_prep"],
+                    "params": {"text": "Audit {{inputs.module}}"},
+                    "outputs": {"data": {"findings": {"type": "list"}}},
+                },
+                {
+                    "id": "remediate",
+                    "type": "instruction",
+                    "title": "Fix",
+                    "needs": ["audit"],
+                    "params": {"text": "Fix {{inputs.module}}"},
+                    "outputs": {"data": {"fixed_files": {"type": "list"}}},
+                },
+            ],
+        }
+        self.cli("scenario", "apply", "--json", "-", stdin_text=json.dumps({"action": "add", "scope": "global", "definition": remed_def}))
+
+        # Run A: `early_prep` (BEFORE `audit`) reports `fixed_files: ["src/service.py"]`, `audit` reports both findings,
+        # and `remediate` (AFTER `audit`) only fixes `src/other.py` -> `src/service.py` MUST stay `open`, `src/other.py` becomes `fixed`!
+        sra = self.cli(*pp, "scenario", "run", "scoped-remed-review", "--input", "module=core")["run_id"]
+        self.cli(*pp, "scenario", "claim", sra, "early_prep")
+        self.cli(*pp, "scenario", "report", sra, "early_prep", "--json", "-", stdin_text=json.dumps({"status": "done", "summary": "Early", "data": {"fixed_files": ["src/service.py"]}}))
+        self.cli(*pp, "scenario", "claim", sra, "audit")
+        self.cli(*pp, "scenario", "report", sra, "audit", "--json", "-", stdin_text=json.dumps({"status": "done", "summary": "2 issues", "data": {"findings": [finding, other_finding]}}))
+        self.cli(*pp, "scenario", "claim", sra, "remediate")
+        self.cli(*pp, "scenario", "report", sra, "remediate", "--json", "-", stdin_text=json.dumps({"status": "done", "summary": "Fixed other.py only", "data": {"fixed_files": ["src/other.py"]}}))
+
+        sra_status = self.cli("scenario", "status", sra, "--findings")
+        by_file_a = {f["file"]: f["resolution"] for f in sra_status["findings"]}
+        self.assertEqual(by_file_a, {"src/service.py": "open", "src/other.py": "fixed"})
+
+        # Run B on same scope `module=core`: `audit` reports `src/service.py` and `remediate` fixes `src/service.py` ->
+        # Run B's finding is `fixed`, AND Run A's open `src/service.py` finding becomes `likely_fixed: True`!
+        srb = self.cli(*pp, "scenario", "run", "scoped-remed-review", "--input", "module=core")["run_id"]
+        self.cli(*pp, "scenario", "claim", srb, "early_prep")
+        self.cli(*pp, "scenario", "report", srb, "early_prep", "--json", "-", stdin_text=json.dumps({"status": "done", "summary": "Prep", "data": {}}))
+        self.cli(*pp, "scenario", "claim", srb, "audit")
+        self.cli(*pp, "scenario", "report", srb, "audit", "--json", "-", stdin_text=json.dumps({"status": "done", "summary": "1 issue", "data": {"findings": [finding]}}))
+        self.cli(*pp, "scenario", "claim", srb, "remediate")
+        self.cli(*pp, "scenario", "report", srb, "remediate", "--json", "-", stdin_text=json.dumps({"status": "done", "summary": "Fixed service.py", "data": {"fixed_files": ["src/service.py"]}}))
+
+        hub_remed = self.cli("scenario", "review-hub", "--project", "svc")
+        sra_svc = [f for f in hub_remed["findings"] if f["run_id"] == sra and f["file"] == "src/service.py"][0]
+        srb_svc = [f for f in hub_remed["findings"] if f["run_id"] == srb and f["file"] == "src/service.py"][0]
+        self.assertEqual(sra_svc["resolution"], "open")
+        self.assertTrue(sra_svc["likely_fixed"], "In-run remediation in newer same-scope run must mark older open finding likely_fixed")
+        self.assertEqual(srb_svc["resolution"], "fixed")
 
 
 class ScenarioCategoriesMapHTTPAndUITests(unittest.TestCase):
@@ -529,6 +686,12 @@ class ScenarioCategoriesMapHTTPAndUITests(unittest.TestCase):
             self.assertIn('Санитайзер', ob_html)
             for banned in ('мини-сайт', 'mini-site', 'инфограф', 'infograph', 'карател'):
                 self.assertNotIn(banned, ob_html.lower())
+
+            # Trailing slash `/onboarding/` also resolves cleanly with 200 OK
+            client.request("GET", "/onboarding/", headers={"Host": f"127.0.0.1:{self.port}"})
+            ob_slash = client.getresponse()
+            ob_slash.read()
+            self.assertEqual(ob_slash.status, 200)
 
             # Query validation on `/onboarding`: unknown params -> 400, oversized query -> 414
             client.request("GET", "/onboarding?foo=1", headers={"Host": f"127.0.0.1:{self.port}"})
@@ -750,6 +913,7 @@ const files = [
   'src/richi/map_assets/scenario_blocks.js',
   'src/richi/map_assets/scenario_tasks.js',
   'src/richi/map_assets/scenario_run_window.js',
+  'src/richi/map_assets/freshness.js',
   'src/richi/map_assets/boot.js',
 ];
 for (const f of files) vm.runInContext(fs.readFileSync(f, 'utf8'), ctx, {filename: f});
@@ -837,7 +1001,7 @@ for (let s = 0; s < 5; s++) {
   assert.ok(nxt, 'Missing Next button on stage ' + s);
   nxt.events.click();
 }
-assert.ok(walk(elements.get('rule-dialog')).some(n => String(n.textContent).includes('Punisher, Санитайзер и ваш первый практический шаг')));
+assert.ok(walk(elements.get('rule-dialog')).some(n => String(n.textContent).includes('Память и свежесть, Санитайзер и ваш первый практический шаг')));
 
 // Collapsible Richi system shelf is <details> open by default with 3 cards
 const sysShelf = allNodes.find(n => String(n.className || '').includes('scn-system-shelf'));
@@ -961,6 +1125,8 @@ function makeNode(tag, id = '') {
       const all = walk(this).slice(1);
       const mData = sel.match(/^\[([a-z0-9_-]+)="([^"]+)"\]$/i);
       if (mData) return all.filter(x => x.getAttribute && x.getAttribute(mData[1]) === mData[2]);
+      const mData2 = sel.match(/^\[([a-z0-9_-]+)="([^"]+)"\]\[([a-z0-9_-]+)="([^"]+)"\]$/i);
+      if (mData2) return all.filter(x => x.getAttribute && x.getAttribute(mData2[1]) === mData2[2] && x.getAttribute(mData2[3]) === mData2[4]);
       if (sel === 'summary') return all.filter(x => x.tagName === 'SUMMARY');
       if (sel === '.svg-node[data-arch]') return all.filter(x => x.getAttribute && x.getAttribute('data-arch'));
       if (sel === '.svg-node[data-graph]') return all.filter(x => x.getAttribute && x.getAttribute('data-graph'));
@@ -991,9 +1157,9 @@ function walk(root) {
   }
   for (const id of [
     'arch-pill-bar','arch-inspector','graph-phase-bar','graph-pill-bar','graph-inspector',
-    'g-badge-work','g-badge-card','g-dec2-bg','g-dec2-state','tether-dec-git','g-punisher-box','g-punisher-line1','g-punisher-line2',
+    'g-badge-work','g-badge-card','g-dec2-bg','g-dec2-pill','g-dec2-state','tether-dec-git','g-punisher-box','g-punisher-line1','g-punisher-line2',
     'playbook-shell','workbench-shell','dag-goal-picks','dag-shelves','dag-scenarios','dag-header-bar','dag-svg','dag-step-detail','dag-reset-focus','catalog-matrix',
-    'live-run-hud','stat-workspace','stat-projects','stat-rules-sub','stat-projects-cta','stat-scenarios-sub','stat-agents','stat-agents-sub','stat-agents-cta','surfaces-menu'
+    'live-run-hud','stat-workspace','stat-projects','stat-rules-sub','stat-projects-cta','stat-scenarios-sub','stat-agents','stat-agents-sub','stat-agents-cta','surfaces-menu','qs-cli-code'
   ]) ensure(id);
 
   const mockRunPayload = {
@@ -1024,7 +1190,7 @@ function walk(root) {
 
   const obCtx = vm.createContext({
     document: doc,
-    window: { location: { search: '?run=run_ob_42' } },
+    window: { location: { search: '?run=run_ob_42' }, addEventListener() {} },
     navigator: { clipboard: { writeText: async () => {} } },
     sessionStorage: { getItem: () => null, setItem() {} },
     URLSearchParams,
@@ -1032,7 +1198,7 @@ function walk(root) {
     clearTimeout() {},
     fetch: async (url) => {
       if (url === '/api/health') return { ok: true, json: async () => ({ workspace: 'sandbox', store_arguments: ['--workspace', 'sandbox'] }) };
-      if (url === '/api/scenarios') return { ok: true, json: async () => ({ workspace: 'sandbox', projects: [{id: 'alpha'}], scenarios: [], runs: [] }) };
+      if (url === '/api/scenarios') return { ok: true, json: async () => ({ workspace: 'sandbox', projects: [{id: 'alpha'}], custom_categories: [{id: 'ml-ops', title: 'ML Конвейеры'}], scenarios: [], runs: [] }) };
       if (url === '/api/tracker/agents') return { ok: true, json: async () => ({ agents: [{name: 'Codex', detected: true, connection: 'configured'}] }) };
       if (url === '/api/rules') return { ok: true, json: async () => ({ rules: [] }) };
       if (String(url).startsWith('/api/scenarios/run?id=run_ob_42')) return { ok: true, json: async () => mockRunPayload };
@@ -1059,6 +1225,38 @@ function walk(root) {
   cliChip.events.click();
   await new Promise(r => setImmediate(r));
   assert.equal(copiedCmd, 'richi --workspace sandbox scenario answer run_ob_42 choose_tour_style interactive_walkthrough');
+  assert.equal(byId.get('qs-cli-code').textContent, 'richi --workspace sandbox scenario run onboarding');
+  assert.equal(byId.get('stat-agents').textContent, '1 подкл. / 1 доступно');
+  assert.ok(byId.get('dag-shelves').children.some(b => b.textContent === 'ML Конвейеры (0)'), 'Custom category title from scn.custom_categories must hydrate');
+
+  // 1b. Roving tabindex + ArrowRight keyboard navigation on `#arch-pill-bar` + valid JSON in Workbench tab 2
+  const archTabs = byId.get('arch-pill-bar').children;
+  assert.equal(archTabs[0].getAttribute('tabindex'), '0');
+  assert.equal(archTabs[1].getAttribute('tabindex'), '-1');
+  archTabs[0].click = () => archTabs[0].events.click();
+  archTabs[1].click = () => archTabs[1].events.click();
+  byId.get('arch-pill-bar').events.keydown({ key: 'ArrowRight', target: archTabs[0], preventDefault() {} });
+  assert.equal(archTabs[0].getAttribute('tabindex'), '-1');
+  assert.equal(archTabs[1].getAttribute('tabindex'), '0');
+
+  const wbTabs = walk(byId.get('workbench-shell')).filter(n => n.getAttribute && n.getAttribute('role') === 'tab');
+  wbTabs[1].events.click();
+  const compactJsonPre = walk(byId.get('workbench-shell')).find(n => n.tagName === 'PRE');
+  const parsedCompact = JSON.parse(compactJsonPre.textContent);
+  assert.equal(parsedCompact.schema_version, 2);
+  assert.equal(parsedCompact.view, 'compact');
+  assert.ok(parsedCompact.nodes.some(n => n.id === 'entry:BILL-418'));
+
+  // 1c. Every GRAPH_NODES JSON payload rendered into `#graph-inspector` parses cleanly; export them to stdout for Python schema validation
+  const graphPayloads = {};
+  for (const btn of byId.get('graph-pill-bar').children) {
+    btn.events.click();
+    const pre = walk(byId.get('graph-inspector')).find(n => n.tagName === 'PRE');
+    assert.ok(pre, 'Missing JSON pre for ' + btn.textContent);
+    const parsed = JSON.parse(pre.textContent);
+    graphPayloads[btn.textContent] = parsed;
+  }
+  console.log('GRAPH_PAYLOADS_JSON=' + JSON.stringify(graphPayloads));
 
   // 2. Check all 19 DAG layouts in `#dag-svg` have zero overlapping node rectangles (especially `architecture-review` & `deep-review`)
   const catButtons = walk(byId.get('catalog-matrix')).filter(n => n.tagName === 'BUTTON');
@@ -1081,7 +1279,7 @@ function walk(root) {
   }
 
   // 3. `scenario_run_window.js` renders clickable `/#storage?uri=...` links for `ra:...` step artifacts
-  const rwElements = new Map();
+  const rwElements = new Map([['scenarios-panel', makeNode('div', 'scenarios-panel')]]);
   const rwDoc = {
     readyState: 'complete',
     hidden: false,
@@ -1144,7 +1342,14 @@ function walk(root) {
   assert.ok(dlg, 'run-dialog must exist');
   const artLinks = walk(dlg).filter(n => n.tagName === 'A' && String(n.className || '').includes('rw-artifact-link'));
   assert.equal(artLinks.length, 1);
-  assert.equal(artLinks[0].href, '/#storage?uri=ra%3A7c9e41b02f8a6d13&project=alpha&task=BILL-418');
+  assert.equal(artLinks[0].href, '#storage?uri=ra%3A7c9e41b02f8a6d13&project=alpha&task=BILL-418');
+
+  // 4. Navigating away from `#scenarios` closes `#run-dialog` without overwriting the destination `#storage` hash
+  assert.equal(dlg.open, true);
+  rwCtx.location.href = 'http://127.0.0.1/#storage?uri=ra%3A7c9e41b02f8a6d13';
+  rwWin.closeScenarioRunWindow({fromHistory: true});
+  assert.equal(dlg.open, false);
+  assert.equal(rwCtx.location.hash, '#storage?uri=ra%3A7c9e41b02f8a6d13');
 })().catch(err => {
   console.error(err);
   process.exit(1);
@@ -1152,6 +1357,76 @@ function walk(root) {
 """
         res = subprocess.run([node, "-e", script], cwd=str(REPO_ROOT), text=True, capture_output=True)
         self.assertEqual(res.returncode, 0, f"stdout={res.stdout}\nstderr={res.stderr}")
+
+        # 5. Validate extracted `onboarding.js` `GRAPH_NODES` payloads directly against canonical Richi Python schemas!
+        from richi import artifacts, freshness, git_evidence, graph
+        marker_line = [ln for ln in res.stdout.splitlines() if ln.startswith("GRAPH_PAYLOADS_JSON=")][0]
+        payloads = json.loads(marker_line[len("GRAPH_PAYLOADS_JSON="):])
+
+        schema_tmp = tempfile.TemporaryDirectory(prefix="richi-ob-schema-")
+        self.addCleanup(schema_tmp.cleanup)
+        schema_root = Path(schema_tmp.name).resolve()
+        schema_db = schema_root / "schema.db"
+        sample_file = schema_root / "k6.json"
+        sample_file.write_text('{"p99_ms": 6.4}\n', encoding="utf-8")
+
+        def _schema_cli(*cli_args):
+            buf_out = io.StringIO()
+            with (
+                mock.patch.dict(os.environ, cli_environment(schema_root), clear=True),
+                redirect_stdout(buf_out),
+            ):
+                rc = memory.main(["--compact-json", "--db", str(schema_db), *cli_args])
+            self.assertEqual(rc, 0)
+            return json.loads(buf_out.getvalue())
+
+        _schema_cli("init")
+
+        with closing(memory.connect(schema_db)) as conn:
+            with memory.transaction(conn):
+                # Project payload -> memory.project_put
+                proj_res = memory.project_put(conn, payloads["Проект: billing"])
+                self.assertEqual(proj_res["status"], "created")
+                # Concept payload -> graph.put(..., "entity", memory)
+                concept_res = graph.put(conn, payloads["Понятие: Slot"], "entity", memory)
+                self.assertEqual(concept_res["status"], "created")
+                # Task + decision_card, Decision v2, Decision v1, Hypothesis -> memory.entry_put
+                for label in (
+                    "Задача + decision_card",
+                    "Решение v2 (confirmed)",
+                    "Решение v1 (superseded)",
+                    "Гипотеза (карантин)",
+                ):
+                    ent_res = memory.entry_put(conn, payloads[label])
+                    self.assertEqual(ent_res["status"], "created", label)
+
+        # Publish a real artifact via CLI (`richi artifact put` / `richi artifact show`) so `exp_dead_end` validates through `entry_put`
+        published = _schema_cli(
+            "artifact", "put", str(sample_file),
+            "--id", "bill-418-k6",
+            "--project", "billing",
+            "--title", "Отчёт k6",
+            "--type", "report",
+            "--base", "0",
+            "--task", "BILL-418",
+            "--request-id", "bill-418-k6-v1",
+        )
+        shortened = _schema_cli("artifact", "shorten", published["version_uri"])
+        shown_art = _schema_cli("artifact", "show", shortened["short_uri"])
+        self.assertTrue(set(payloads["Артефакт ra:7c9e…"]).issubset(set(shown_art)))
+
+        dead_end_payload = json.loads(json.dumps(payloads["Тупиковый опыт"]))
+        self.assertRegex(dead_end_payload["sources"][0]["reference"], r"^ra:[0-9a-f]{16}$")
+        dead_end_payload["sources"][0]["reference"] = shortened["short_uri"]
+        with closing(memory.connect(schema_db)) as conn, memory.transaction(conn):
+            de_res = memory.entry_put(conn, dead_end_payload)
+            self.assertEqual(de_res["status"], "created")
+
+        # Verify `decision_v2` and `git_source` anchors satisfy `git_evidence.validate_anchor` & `freshness._inspect_sources` (`git_only`, not `unanchored_code`)
+        git_evidence.validate_anchor(payloads["Коммит и код в Git"])
+        src_info = freshness._inspect_sources(payloads["Решение v2 (confirmed)"]["sources"])
+        self.assertTrue(src_info["has_structured_git"])
+        self.assertFalse(src_info["unanchored_code"])
 
 
 if __name__ == "__main__":

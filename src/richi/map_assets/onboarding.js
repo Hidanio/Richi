@@ -56,6 +56,56 @@
     return chip;
   }
 
+  function syncTablist(container) {
+    if (!container) return;
+    const tabs = Array.prototype.slice.call(container.querySelectorAll('[role="tab"]'));
+    if (!tabs.length) return;
+    let activeTab = tabs.find(function (t) {
+      return t.getAttribute('aria-selected') === 'true' || t.classList.contains('is-active');
+    }) || tabs[0];
+    tabs.forEach(function (t) {
+      t.setAttribute('tabindex', t === activeTab ? '0' : '-1');
+    });
+  }
+
+  function bindTablist(container, opts) {
+    if (!container) return;
+    const vertical = Boolean(opts && opts.vertical);
+    if (vertical) container.setAttribute('aria-orientation', 'vertical');
+    syncTablist(container);
+    if (container._obTablistBound) return;
+    container._obTablistBound = true;
+    container.addEventListener('keydown', function (ev) {
+      const tabs = Array.prototype.slice.call(container.querySelectorAll('[role="tab"]'));
+      if (!tabs.length) return;
+      const curIdx = tabs.indexOf(ev.target);
+      if (curIdx === -1) return;
+      const nextKey = vertical ? 'ArrowDown' : 'ArrowRight';
+      const prevKey = vertical ? 'ArrowUp' : 'ArrowLeft';
+      let nextIdx = -1;
+      if (ev.key === nextKey) nextIdx = (curIdx + 1) % tabs.length;
+      else if (ev.key === prevKey) nextIdx = (curIdx - 1 + tabs.length) % tabs.length;
+      else if (ev.key === 'Home') nextIdx = 0;
+      else if (ev.key === 'End') nextIdx = tabs.length - 1;
+      else return;
+      ev.preventDefault();
+      const target = tabs[nextIdx];
+      target.click();
+      const inDom = (typeof document.contains === 'function')
+        ? document.contains(target)
+        : (typeof container.contains === 'function' && container.contains(target));
+      const boxInDom = (typeof document.contains === 'function')
+        ? document.contains(container)
+        : true;
+      if (inDom && typeof target.focus === 'function') {
+        target.focus();
+      } else if (boxInDom) {
+        const currentActive = container.querySelector('[role="tab"][aria-selected="true"]');
+        if (currentActive && typeof currentActive.focus === 'function') currentActive.focus();
+      }
+    });
+  }
+
   function initGlobalChrome() {
     document.querySelectorAll('[data-copy]').forEach(function (btn) {
       btn.addEventListener('click', function () {
@@ -122,18 +172,19 @@
     search: {
       pill: 'Энциклопедия и поиск',
       title: 'Энциклопедия понятий и двуязычный поиск (#encyclopedia)',
-      body: 'Энциклопедия хранит точные определения доменных терминов с привязкой к конкретным сервисам (used_in), чтобы агент не перепутал одноимённые сущности разных проектов. Поиск понимает русскую и английскую морфологию и умеет находить английские архитектурные решения по запросу на русском языке.',
+      body: 'Энциклопедия хранит точные определения доменных терминов с привязкой к конкретным сервисам (used_in), чтобы агент не перепутал одноимённые сущности разных проектов. Поиск сочетает индекс точных якорей кода (пути файлов, символы, ra:<16>, коммиты Git) с русской и английской морфологией, находя английские решения по запросу на русском языке.',
       cmds: [
         'richi query select --family entity --where "kind = \'concept\'"',
         'richi --project-path . recall "повторная отправка без дублей" --also "webhook retry"',
+        'richi search-index lexize "webhook.py повторная отправка"',
         'richi graph neighbors --view compact entry:webhook-unique-v2'
       ],
       href: '/#encyclopedia',
       linkText: 'Открыть Энциклопедию (/#encyclopedia) ↗',
       invariants: [
+        'Индекс точных идентификаторов (source_anchors) мгновенно находит карточки по путям файлов, символам кода, ссылкам ra:<16> и хэшам коммитов.',
         'Двуязычный поиск повышает точность нахождения карточек без общих слов с 2.7% до 62.2% за один вызов.',
-        'Компактный обход соседей графа richi graph neighbors --view compact сжимает контекст связанных узлов на 94.6%, экономя окно контекста агента.',
-        'Полный каталог доступных команд CLI всегда под рукой во вкладке Инструменты (/#tools).'
+        'Компактный обход соседей графа richi graph neighbors --view compact сжимает контекст связанных узлов на 94.6%, а полный каталог команд доступен во вкладке Инструменты (/#tools).'
       ]
     },
     rules: {
@@ -183,18 +234,22 @@
       ]
     },
     hygiene: {
-      pill: 'Punisher и Санитайзер',
-      title: 'Чистота и самоочистка системы: Punisher и Санитайзер (#settings)',
-      body: 'Richi следит за актуальностью знаний и порядком на диске: Punisher сверяет подтверждённые карточки с текущим кодом в Git и подсвечивает устаревшие утверждения, а Санитайзер находит забытые временные папки экспериментов и старые ветки worktree, очищая их строго с вашего согласия.',
-      cmds: ['richi --project-path . sources git-check --project billing', 'richi sanitizer status', 'richi scenario run knowledge-validation'],
+      pill: 'Память и свежесть',
+      title: 'Память и свежесть (условный TTL), Punisher и Санитайзер (#settings)',
+      body: 'Richi разделяет гигиену памяти на три точных контура: richi freshness проверяет условный TTL и локальный Git-дрейф карточек кода без календарного шума, Punisher ищет структурные аномалии графа в SQLite, а Санитайзер находит забытые временные папки экспериментов и старые ветки worktree, очищая их строго по токену подтверждения.',
+      cmds: [
+        'richi freshness status --project billing --check-git',
+        'richi punisher --project billing',
+        'richi sanitizer status'
+      ],
       href: '/#settings/punisher',
-      linkText: 'Открыть Punisher (/#settings/punisher) ↗',
+      linkText: 'Открыть «Память и свежесть» (/#settings/punisher) ↗',
       secondaryHref: '/#settings/sanitizer',
       secondaryLinkText: 'Санитайзер ↗',
       invariants: [
-        'Punisher находит карточки, чей исходный код изменился после рефакторинга, до того как агент совершит ошибку.',
-        'Санитайзер никогда ничего не удаляет молча: сначала формируется отчёт и одноразовый токен подтверждения для sanitizer clean.',
-        'Три встроенных системных сценария: проверка свежести знаний, ревизия карточек и гигиена workspace.'
+        'Условный TTL (richi freshness): код с якорем source.git проверяется в режиме git_only (только при реальном изменении файла), карантин гипотез — 14 дней, внешние источники — 90 дней.',
+        'Санитайзер никогда ничего не удаляет молча: очистка выполняется строго по одноразовому токену через richi cleanup apply <EXPERIMENT> --proposal <TOKEN> --path <PATH>.',
+        'Три встроенных системных сценария: проверка свежести знаний (knowledge-validation), ревизия карточек (knowledge-curation) и гигиена workspace (workspace-hygiene).'
       ]
     },
     sqlite: {
@@ -216,7 +271,7 @@
       body: 'Большие отчёты бенчмарков, логи прогонов и результаты шагов сценариев не захламляют чат и репозиторий: Richi сохраняет их в локальное контент-адресуемое хранилище со сжатием bzip2, выдаёт короткую ссылку ra:<16> и показывает дерево задач, версии и diff файлов прямо во вкладке #storage.',
       cmds: [
         'richi artifact list',
-        'richi artifact put report.json --id load-report --title "Отчёт нагрузочного теста" --type report --base 0 --request-id load-report-v1',
+        'richi artifact put report.json --id load-report --project billing --title "Отчёт нагрузочного теста" --type report --base 0 --request-id load-report-v1',
         'richi artifact verify'
       ],
       href: '/#storage',
@@ -247,8 +302,12 @@
     sync: {
       pill: 'Синхронизация',
       title: 'Локальная синхронизация ваших агентов и веток Git worktree + сценарии в Git',
-      body: 'Все ваши открытые окна Claude Code, Codex, Cursor, Antigravity, параллельные ветки Git worktree и веб-интерфейс richi map работают поверх общего локального хранилища в реальном времени: решение, записанное одним агентом, сразу доступно остальным, а определения сценариев сохраняются в репозиторий отдельно от личной базы знаний.',
-      cmds: ['richi tracker list', 'richi scenario export feature-development', 'richi scenario import .richi/scenarios/feature-development.json --inspect'],
+      body: 'Все ваши открытые окна Claude Code, Codex, Cursor, Antigravity, параллельные ветки Git worktree и веб-интерфейс richi map работают поверх общего локального хранилища в реальном времени: решение, записанное одним агентом, сразу доступно остальным, а определения сценариев из базы workspace можно экспортировать в репозиторий отдельно от личной базы знаний.',
+      cmds: [
+        'richi tracker list',
+        'richi scenario export feature-development --out .richi/scenarios/feature-development.json',
+        'richi scenario import .richi/scenarios/feature-development.json --inspect'
+      ],
       href: '/tracker',
       linkText: 'Открыть Бэклог задач (/tracker) ↗',
       invariants: [
@@ -344,6 +403,7 @@
         pillMap[k].classList.toggle('is-active', active);
         pillMap[k].setAttribute('aria-selected', active ? 'true' : 'false');
       });
+      syncTablist(pillBar);
       renderInspector(key);
     }
 
@@ -357,6 +417,7 @@
       pillMap[key] = btn;
       pillBar.append(btn);
     });
+    bindTablist(pillBar);
 
     nodes.forEach(function (n) {
       const key = n.getAttribute('data-arch');
@@ -405,7 +466,7 @@
     },
     {
       id: 'drift',
-      label: '4. Код изменился → Punisher',
+      label: '4. Код изменился → Git-дрейф',
       focusNode: 'git_source',
       workBadge: 'Задача: реализована',
       cardBadge: 'Решение: принято',
@@ -432,28 +493,33 @@
       schemaLabel: 'Запись проекта в Richi',
       payload: {
         id: 'billing',
-        kind: 'project',
-        title: 'Billing & Payment Webhooks Service',
-        repositories: ['/srv/monorepo/services/billing']
+        name: 'Billing & Payment Webhooks Service',
+        repo_path: '/srv/monorepo/services/billing',
+        description: 'Сервис оплаты и идемпотентных вебхуков',
+        source: '/srv/monorepo/services/billing',
+        verified_at: '2026-12-06'
       }
     },
     concept: {
       pill: 'Понятие: Slot',
       title: 'Понятие Энциклопедии (#encyclopedia) со связью used_in',
-      rationale: 'Одно и то же слово «Slot» в биллинге означает 24-часовой холд на карте, а в доставке — интервал курьера. Связь used_in привязывает термин к проекту billing и избавляет агентов от путаницы.',
+      rationale: 'Одно и то же слово «Slot» в биллинге означает 24-часовой холд на карте, а в доставке — интервал курьера. Ребро графа used_in привязывает термин к проекту billing и избавляет агентов от путаницы.',
       cmds: ['richi query select --family entity --where "kind = \'concept\'"', 'richi --project-path . brief "холд средств Slot"'],
       href: '/#encyclopedia',
       linkText: 'Открыть Энциклопедию (/#encyclopedia) ↗',
       schemaLabel: 'Понятие Энциклопедии (concept)',
       payload: {
-        id: 'billing-hold-slot',
+        id: 'concept:billing-hold-slot',
         kind: 'concept',
         title: 'Slot (24ч холд авторизации на карте)',
+        summary: '24-часовая блокировка суммы на карте покупателя до финального клиринга платежа в сервисе billing.',
         knowledge_state: 'confirmed',
-        used_in: ['billing'],
-        questions: [
-          'Что означает Slot в сервисе биллинга?',
-          'How long does a billing authorization slot last?'
+        verified_at: '2026-12-06',
+        sources: [
+          {
+            reference: 'docs/billing-glossary.md',
+            type: 'doc'
+          }
         ]
       }
     },
@@ -466,8 +532,9 @@
       payload: {
         id: 'BILL-418',
         kind: 'task',
-        project_id: 'billing',
+        project_ids: ['billing'],
         title: 'Защита вебхуков оплаты от повторных списаний',
+        summary: 'Идемпотентная обработка вебхуков оплаты через PostgreSQL UNIQUE(event_id) в одной транзакции со списанием.',
         work_state: 'implemented',
         knowledge_state: 'confirmed',
         decision_card: {
@@ -490,7 +557,7 @@
           decision: {
             status: 'accepted',
             text: 'Внедрён PostgreSQL UNIQUE(event_id) ON CONFLICT DO NOTHING.',
-            reference: 'git:8f3a1c2d4e9b',
+            reference: 'git:8f3a1c2d4e9b1034a7c8123490fedcba12345678',
             by: 'tech-lead'
           },
           reconsider_when: 'Поток входящих вебхуков превысит 15 000 RPS на основном шарде БД'
@@ -500,7 +567,7 @@
     decision_v2: {
       pill: 'Решение v2 (confirmed)',
       title: 'Подтверждённое решение (confirmed) с привязкой к Git',
-      rationale: 'Запись переведена в статус confirmed только после прикрепления реального исходного файла и коммита. Проверочные вопросы на русском и английском позволяют мгновенно находить это решение в обоих языках.',
+      rationale: 'Запись переведена в статус confirmed только после прикрепления реального исходного файла и структурированного якоря source.git. Благодаря синонимам aliases и морфологии RU↔EN карточка мгновенно находится в обоих языках, а при обновлении защищена проверкой expected_updated_at (CAS).',
       cmds: ['richi --project-path . recall "повторная отправка вебхука без дублей"', 'richi entry get webhook-unique-v2'],
       href: '/#map',
       linkText: 'Открыть Граф знаний (/#map) ↗',
@@ -508,14 +575,12 @@
       payload: {
         id: 'webhook-unique-v2',
         kind: 'decision',
-        project_id: 'billing',
+        project_ids: ['billing'],
         title: 'Идемпотентность вебхуков через PostgreSQL UNIQUE(event_id)',
+        summary: 'Дедупликация повторных вебхуков оплаты обеспечивается уникальным ключом UNIQUE(event_id) ON CONFLICT DO NOTHING внутри транзакции списания.',
         knowledge_state: 'confirmed',
-        expected_updated_at: '2026-12-06T18:20:00Z',
-        questions: [
-          'Как защититься от повторной отправки вебхука оплаты без дублей?',
-          'How are duplicate payment webhooks prevented in billing?'
-        ],
+        verified_at: '2026-12-06T18:20:00Z',
+        aliases: ['webhook retry dedup', 'payment webhook idempotency'],
         sources: [
           {
             reference: 'src/billing/webhook.py',
@@ -523,7 +588,16 @@
             revision: 'git:8f3a1c2d4e9b1034a7c8123490fedcba12345678',
             locator: 'lines:42-68',
             observed_at: '2026-12-06T18:20:00Z',
-            sha256: 'e4b91a0c7f2d8e3145a901c2b7d84f1290ab34cd56ef7890123456789abcdef0'
+            sha256: 'e4b91a0c7f2d8e3145a901c2b7d84f1290ab34cd56ef7890123456789abcdef0',
+            git: {
+              version: 1,
+              repo_id: 'billing',
+              path: 'src/billing/webhook.py',
+              commit: '8f3a1c2d4e9b1034a7c8123490fedcba12345678',
+              blob: '9c01ab34ef56781290ab34cd56ef789012345678',
+              mode: 'commit',
+              dirty: false
+            }
           }
         ]
       }
@@ -531,16 +605,22 @@
     decision_v1: {
       pill: 'Решение v1 (superseded)',
       title: 'Устаревшая версия (superseded) и сохранение истории',
-      rationale: 'Мы не удаляем старое решение бесследно — иначе через полгода кто-нибудь снова предложит «быстрый лок в Redis». Связь supersedes убирает v1 из обычной выдачи, но сохраняет историю причин замены.',
+      rationale: 'Мы не удаляем старое решение бесследно — иначе через полгода кто-нибудь снова предложит «быстрый лок в Redis». Статус superseded и ребро графа supersedes убирают v1 из обычной выдачи, сохраняя историю причин замены.',
       cmds: ['richi entry get --history redis-lock-v1', 'richi --project-path . recall "redis lock" --include-superseded'],
       schemaLabel: 'Заменённая карточка в архиве истории',
       payload: {
         id: 'redis-lock-v1',
         kind: 'decision',
-        project_id: 'billing',
+        project_ids: ['billing'],
         title: 'Дедупликация вебхуков через 5-секундный лок в Redis',
+        summary: 'Устаревшая схема блокировки повторных вебхуков в Redis с TTL 5 секунд; заменена на уникальный ключ в транзакции PostgreSQL (ребро supersedes от entry:webhook-unique-v2).',
         knowledge_state: 'superseded',
-        superseded_by: 'webhook-unique-v2'
+        sources: [
+          {
+            reference: 'docs/adr/0004-redis-webhook-lock.md',
+            type: 'doc'
+          }
+        ]
       }
     },
     exp_dead_end: {
@@ -552,7 +632,7 @@
       payload: {
         id: 'redis-ttl-bench',
         kind: 'experiment',
-        project_id: 'billing',
+        project_ids: ['billing'],
         title: 'Тест Redis-лока на 5 сек при паузах сборщика мусора',
         knowledge_state: 'confirmed',
         summary: 'Тупик подтверждён: при паузе воркера в 6 сек лок истекает до коммита, вызывая 3.2% повторных списаний.',
@@ -576,13 +656,13 @@
     exp_hypothesis: {
       pill: 'Гипотеза (карантин)',
       title: 'Карантин гипотез (hypothesis) — защита от сырых догадок',
-      rationale: 'Пока идея не проверена тестами и кодом, она живёт в карантине hypothesis. Стандартный поиск для других агентов её не подмешивает, поэтому сырая гипотеза не превратится в ложный «факт».',
+      rationale: 'Пока идея не проверена тестами и кодом, она живёт в карантине hypothesis (с 14-дневным напоминанием в richi freshness). Стандартный поиск её не подмешивает, поэтому сырая гипотеза не превратится в ложный «факт».',
       cmds: ['richi --project-path . recall "батч-ответ" --include-hypotheses'],
       schemaLabel: 'Черновая запись в карантине hypothesis',
       payload: {
         id: 'batch-ack-draft',
         kind: 'note',
-        project_id: 'billing',
+        project_ids: ['billing'],
         title: 'Идея: группировать подтверждения вебхуков пачками по 50 штук',
         knowledge_state: 'hypothesis',
         summary: 'Черновик без замеров: нужно проверить задержку хвостовых запросов перед внедрением.',
@@ -595,32 +675,40 @@
       rationale: 'Вместо того чтобы вставлять двухмегабайтный JSON-лог в чат или коммитить его в Git, агент кладёт файл в Artifact Store: он сжимается на 92%, остаётся привязанным к задаче короткой ссылкой ra:<16> и открывается во вкладке #storage.',
       cmds: [
         'richi artifact show ra:7c9e41b02f8a6d13',
-        'richi artifact put k6.json --id bill-418-k6 --title "Отчёт k6" --type report --base 0 --task BILL-418 --request-id bill-418-k6-v1'
+        'richi artifact put k6.json --id bill-418-k6 --project billing --title "Отчёт k6" --type report --base 0 --task BILL-418 --request-id bill-418-k6-v1'
       ],
       href: '/#storage',
       linkText: 'Открыть Хранилище артефактов (/#storage) ↗',
-      schemaLabel: 'Метаданные артефакта в хранилище',
+      schemaLabel: 'Метаданные артефакта (richi artifact show)',
       payload: {
-        id: 'bill-418-k6',
-        short_uri: 'ra:7c9e41b02f8a6d13',
-        uri: 'richi://artifact/0194f0a0-0000-7000-8000-000000000001/bill-418-k6/versions/0194f0a0-0000-7000-8000-000000000002',
-        title: 'Отчёт нагрузочного прогона k6 (50 000 повторов)',
-        compression: 'bzip2-9',
-        logical_bytes: 1843200,
-        stored_bytes: 140083,
-        task_links: [{ task_id: 'BILL-418', role: 'produced' }]
+        status: 'ok',
+        artifact_id: 'bill-418-k6',
+        version: 1,
+        version_uid: '0194f0a0-0000-7000-8000-000000000002',
+        version_uri: 'richi://artifact/0194f0a0-0000-7000-8000-000000000001/bill-418-k6/versions/0194f0a0-0000-7000-8000-000000000002',
+        entry_path: 'k6.json',
+        repo_project: 'billing',
+        commit_oid: '8f3a1c2d4e9b1034a7c8123490fedcba12345678',
+        files: [
+          {
+            path: 'k6.json',
+            size: 1843200,
+            stored_bytes: 140083,
+            compression: 'bzip2-9'
+          }
+        ]
       }
     },
     git_source: {
       pill: 'Коммит и код в Git',
-      title: 'Привязка к точным строкам и коммиту в Git + контроль Punisher',
-      rationale: 'Команда sources capture фиксирует путь к файлу, строки 42–68, коммит и контрольную сумму SHA-256. Если позже этот участок кода перепишут, Punisher и git-check сразу предупредят, что карточку пора перепроверить.',
+      title: 'Привязка к точным строкам и коммиту в Git + контроль свежести',
+      rationale: 'Команда sources capture фиксирует путь к файлу, строки 42–68, коммит, blob OID и контрольную сумму SHA-256. С таким якорем source.git контур richi freshness включает политику git_only: карточка не шумит по календарю, но сразу сигнализирует при реальном изменении файла.',
       cmds: [
         'richi --project-path . sources capture --project billing --path src/billing/webhook.py',
-        'richi --project-path . sources git-check --project billing'
+        'richi freshness status --project billing --check-git'
       ],
       href: '/#settings/punisher',
-      linkText: 'Открыть Punisher (/#settings/punisher) ↗',
+      linkText: 'Открыть «Память и свежесть» (/#settings/punisher) ↗',
       schemaLabel: 'Криптографический якорь source.git',
       payload: {
         reference: 'src/billing/webhook.py',
@@ -635,9 +723,8 @@
           path: 'src/billing/webhook.py',
           commit: '8f3a1c2d4e9b1034a7c8123490fedcba12345678',
           blob: '9c01ab34ef56781290ab34cd56ef789012345678',
-          mode: 'worktree',
-          dirty: true,
-          snapshot: 'e4b91a0c7f2d8e3145a901c2b7d84f1290ab34cd56ef7890123456789abcdef0.blob'
+          mode: 'commit',
+          dirty: false
         }
       }
     },
@@ -685,6 +772,7 @@
       const wBadge = document.getElementById('g-badge-work');
       const cBadge = document.getElementById('g-badge-card');
       const decBg = document.getElementById('g-dec2-bg');
+      const decPill = document.getElementById('g-dec2-pill');
       const decState = document.getElementById('g-dec2-state');
       const tether = document.getElementById('tether-dec-git');
       const pBox = document.getElementById('g-punisher-box');
@@ -697,6 +785,8 @@
 
       if (phaseObj.drift) {
         if (decBg) decBg.setAttribute('class', 'svg-node-bg drift-alert');
+        if (decPill) decPill.setAttribute('class', 'svg-pill amber');
+        if (decState) decState.setAttribute('class', 'svg-pill-text amber');
         if (tether) tether.setAttribute('class', 'svg-tether danger');
         if (pBox) {
           pBox.setAttribute('fill', '#361720');
@@ -704,13 +794,15 @@
         }
         if (pLine1) {
           pLine1.setAttribute('class', 'svg-code-warn');
-          pLine1.textContent = '! Punisher · git-check: КОД ИЗМЕНИЛСЯ';
+          pLine1.textContent = '! Freshness · git-check: КОД ИЗМЕНИЛСЯ';
         }
         if (pLine2) {
           pLine2.textContent = 'webhook.py:42-68 переписан · нужна проверка';
         }
       } else {
         if (decBg) decBg.setAttribute('class', 'svg-node-bg green-fill');
+        if (decPill) decPill.setAttribute('class', 'svg-pill green');
+        if (decState) decState.setAttribute('class', 'svg-pill-text green');
         if (tether) tether.setAttribute('class', 'svg-tether green');
         if (pBox) {
           pBox.setAttribute('fill', '#112b23');
@@ -718,7 +810,7 @@
         }
         if (pLine1) {
           pLine1.setAttribute('class', 'svg-code-ok');
-          pLine1.textContent = '✓ Punisher · git-check: код актуален';
+          pLine1.textContent = '✓ Freshness · git-check: код актуален';
         }
         if (pLine2) {
           pLine2.textContent = 'Хэш файла совпадает · 0 строк дрейфа';
@@ -734,7 +826,7 @@
       left.append(el('h3', '', info.title));
       let rationaleText = info.rationale;
       if (currentPhase === 'drift' && key === 'git_source') {
-        rationaleText = 'Симуляция дрейфа: в новом коммите кто-то изменил строки 42–68 в файле src/billing/webhook.py. Punisher сразу замечает расхождение контрольной суммы файла и предупреждает, что решение нужно перепроверить.';
+        rationaleText = 'Симуляция дрейфа: в новом коммите изменились строки 42–68 в файле src/billing/webhook.py. Контур «Память и свежесть» (richi freshness status --check-git) замечает расхождение Git-якоря и предупреждает, что решение нужно перепроверить или перепривязать.';
       }
       left.append(el('p', '', rationaleText));
 
@@ -779,6 +871,7 @@
         pillMap[k].classList.toggle('is-active', active);
         pillMap[k].setAttribute('aria-selected', active ? 'true' : 'false');
       });
+      syncTablist(pillBar);
       renderGraphInspector(key);
     }
 
@@ -808,6 +901,7 @@
       pillMap[key] = btn;
       pillBar.append(btn);
     });
+    bindTablist(pillBar);
 
     nodes.forEach(function (n) {
       const key = n.getAttribute('data-graph');
@@ -850,7 +944,7 @@
       pain: 'После сложного расследования выводы теряются в переписке, а файлы нагрузочных замеров пропадают во временных папках.',
       fix: 'Отчёт сжимается во вкладке «Хранилище» (#storage, короткая ссылка ra:<16>), код фиксируется через sources capture, а на задаче остаётся карточка решения.',
       cmds: [
-        'richi artifact put k6.json --id bill-418-k6 --title "Отчёт k6" --type report --base 0 --task BILL-418 --request-id bill-418-k6-v1',
+        'richi artifact put k6.json --id bill-418-k6 --project billing --title "Отчёт k6" --type report --base 0 --task BILL-418 --request-id bill-418-k6-v1',
         'richi --project-path . sources capture --project billing --path src/billing/webhook.py'
       ],
       href: '/#storage',
@@ -866,7 +960,7 @@
       fix: 'Энциклопедия хранит точные определения терминов и связывает их с конкретными проектами через used_in.',
       cmds: [
         'richi query select --family entity --where "kind = \'concept\'"',
-        'richi graph neighbors --view compact entity:billing-hold-slot'
+        'richi graph neighbors --view compact entity:concept:billing-hold-slot'
       ],
       href: '/#encyclopedia',
       linkText: 'Открыть Энциклопедию (/#encyclopedia) ↗'
@@ -901,17 +995,17 @@
     },
     {
       num: '06',
-      short: 'Punisher и Санитайзер (#settings)',
-      title: 'Автоматическая проверка свежести знаний и порядок на диске',
+      short: 'Память и свежесть, Санитайзер (#settings)',
+      title: 'Условный TTL, контроль Git-дрейфа и порядок на диске',
       pain: 'Код меняется, старые карточки устаревают, а на диске копятся временные папки и забытые ветки экспериментов.',
-      fix: 'Punisher находит карточки, чей код в Git изменился, а Санитайзер предлагает безопасную очистку мусора строго по токену подтверждения.',
+      fix: 'Контур «Память и свежесть» (richi freshness) проверяет условный TTL и локальный Git-дрейф без календарного шума, Punisher ищет структурные аномалии графа, а Санитайзер предлагает безопасную очистку строго по токену подтверждения.',
       cmds: [
-        'richi --project-path . sources git-check --project billing',
+        'richi freshness status --project billing --check-git',
         'richi sanitizer status',
         'richi capabilities list'
       ],
       href: '/#settings/punisher',
-      linkText: 'Открыть Punisher (/#settings/punisher) ↗',
+      linkText: 'Открыть «Память и свежесть» (/#settings/punisher) ↗',
       secondaryHref: '/#settings/sanitizer',
       secondaryLinkText: 'Открыть Санитайзер ↗'
     }
@@ -933,6 +1027,7 @@
         b.classList.toggle('is-active', i === idx);
         b.setAttribute('aria-selected', i === idx ? 'true' : 'false');
       });
+      syncTablist(listCol);
       const item = PLAYBOOKS[idx];
       stageCol.replaceChildren();
       stageCol.append(el('h3', '', item.num + ' · ' + item.title));
@@ -977,6 +1072,7 @@
 
     pbShell.replaceChildren(listCol, stageCol);
     renderPlaybook(0);
+    bindTablist(listCol, { vertical: true });
 
     let wbTab = 'branch';
     let compactMode = true;
@@ -1000,6 +1096,7 @@
       t1.addEventListener('click', function () { wbTab = 'branch'; renderWorkbench('tab-branch'); });
       t2.addEventListener('click', function () { wbTab = 'recall'; renderWorkbench('tab-recall'); });
       tabs.append(t1, t2);
+      bindTablist(tabs);
       head.append(tabs);
 
       const body = el('div', 'ob-wb-body');
@@ -1065,7 +1162,55 @@
         controls.append(btnFull, btnComp);
 
         const sampleOut = compactMode
-          ? '{"ref":"entry:webhook-unique-v2","state":"confirmed","title":"Webhook idempotency via PostgreSQL UNIQUE(event_id)","neighbors":["task:BILL-418(accepted)","entity:billing-hold-slot(billing)","ra:7c9e41b02f8a6d13(0.0% dups, 6.4ms)"]}\n// Соседи узла в richi graph neighbors --view compact сжаты на 94.6% без потери ключевых фактов и цифр'
+          ? JSON.stringify({
+              schema_version: 2,
+              view: 'compact',
+              view_schema_version: 1,
+              nodes: [
+                {
+                  id: 'entry:webhook-unique-v2',
+                  native_id: 'webhook-unique-v2',
+                  node_type: 'entry',
+                  kind: 'decision',
+                  knowledge_state: 'confirmed',
+                  title: 'Webhook idempotency via PostgreSQL UNIQUE(event_id)',
+                  source_count: 1,
+                  sources_omitted: 0
+                },
+                {
+                  id: 'entry:BILL-418',
+                  native_id: 'BILL-418',
+                  node_type: 'entry',
+                  kind: 'task',
+                  work_state: 'implemented',
+                  knowledge_state: 'confirmed',
+                  title: 'Prevent duplicate payment webhook charges'
+                },
+                {
+                  id: 'entity:concept:billing-hold-slot',
+                  native_id: 'concept:billing-hold-slot',
+                  node_type: 'entity',
+                  kind: 'concept',
+                  knowledge_state: 'confirmed',
+                  title: 'Slot (24h card authorization hold)'
+                },
+                {
+                  id: 'entity:artifact:bill-418-k6',
+                  native_id: 'artifact:bill-418-k6',
+                  node_type: 'entity',
+                  kind: 'artifact',
+                  knowledge_state: 'confirmed',
+                  title: 'k6 replay report (0.0% duplicates, 6.4ms p99)'
+                }
+              ],
+              edges: [
+                { from_ref: 'entry:BILL-418', to_ref: 'entry:webhook-unique-v2', kind: 'records_decision' },
+                { from_ref: 'entry:BILL-418', to_ref: 'entity:artifact:bill-418-k6', kind: 'produced_artifact' },
+                { from_ref: 'entity:concept:billing-hold-slot', to_ref: 'project:billing', kind: 'used_in' }
+              ],
+              truncated: false,
+              budget: { max_chars: 16000, output_chars: 1184, omitted_nodes: 0, omitted_edges: 0 }
+            }, null, 2)
           : JSON.stringify({
               query: 'повторная отправка вебхука без дублей',
               results: [
@@ -1074,17 +1219,20 @@
                   kind: 'decision',
                   knowledge_state: 'confirmed',
                   title: 'Webhook idempotency via PostgreSQL UNIQUE(event_id)',
-                  matched_question: 'Как защититься от повторной отправки вебхука оплаты без дублей?',
+                  aliases: ['webhook retry dedup', 'payment webhook idempotency'],
                   neighbors_expanded: [
-                    { ref: 'task:BILL-418', work_state: 'implemented', decision_status: 'accepted', reconsider_when: '> 15000 RPS' },
-                    { ref: 'entry:redis-ttl-bench', kind: 'experiment', note: 'Доказанный тупик: 3.2% дублей при паузе GC' },
-                    { ref: 'entity:billing-hold-slot', kind: 'concept', used_in: ['billing'] }
+                    { ref: 'entry:BILL-418', kind: 'task', work_state: 'implemented', decision_status: 'accepted', reconsider_when: '> 15000 RPS' },
+                    { ref: 'entry:redis-ttl-bench', kind: 'experiment', summary: 'Доказанный тупик: 3.2% дублей при паузе GC' },
+                    { ref: 'entity:concept:billing-hold-slot', kind: 'concept', project: 'billing' }
                   ]
                 }
               ]
             }, null, 2);
 
         const pre = el('pre', 'ob-json-box', sampleOut);
+        const modeNote = el('p', 'ob-qs-note', compactMode
+          ? 'В режиме --view compact соседи узла сжимаются на 94.6% в чистый JSON со связями и бюджетом символов без потери ключевых фактов.'
+          : 'Развёрнутый режим включает полные описания карточек, синонимы aliases и подробные поля соседних вершин.');
 
         const cmdRow = el('div', 'ob-cmd-row');
         cmdRow.append(
@@ -1101,7 +1249,7 @@
         m3.append(el('strong', '', '0.29 мс'), el('span', '', 'Мгновенный доступ по точным ключам и ID задач'));
         metrics.append(m1, m2, m3);
 
-        body.append(controls, pre, cmdRow, metrics);
+        body.append(controls, pre, modeNote, cmdRow, metrics);
       }
 
       wbShell.append(head, body);
@@ -1133,7 +1281,7 @@
     { label: 'Глубокое ревью с дебатами', id: 'deep-review' },
     { label: 'Исследование и бенчмарк', id: 'engineering-research' },
     { label: 'Быстрая проверка до коммита', id: 'pre-commit-review' },
-    { label: 'Свежесть знаний (Punisher)', id: 'knowledge-validation' }
+    { label: 'Свежесть знаний (TTL и Git)', id: 'knowledge-validation' }
   ];
 
   const BUILTIN_DAGS = {
@@ -1142,13 +1290,14 @@
       title: 'Интерактивное знакомство с Richi',
       when: 'Сразу после установки Richi: проверка готовности окружения, прогулка по возможностям системы без изменения кода и первая карточка на графе.',
       cmd: 'richi scenario run onboarding',
+      bypass: { from: 'welcome_and_live_radar', to: 'choose_hands_on', label: 'Быстрый переход сразу к практической миссии' },
       steps: [
         { id: 'check_workspace_memory', title: 'Проверить память', role: 'richi', type: 'memory.recall', needs: [], checks: [], summary: 'Проверяет текущее состояние базы знаний и подключённых проектов.' },
         { id: 'welcome_and_live_radar', title: 'Открыть Onboarding', role: 'agent', type: 'instruction', needs: ['check_workspace_memory'], checks: ['data_required'], summary: 'Проверяет подключённых агентов и открывает страницу Richi · Onboarding с трекером прогона.' },
         { id: 'choose_tour_style', title: 'Выбрать темп тура', role: 'human', type: 'gate', needs: ['welcome_and_live_radar'], cond: 'interactive', checks: [], options: ['Пошаговый тур', 'Шпаргалка', 'Сразу к практике'], summary: 'Вы выбираете удобный формат знакомства.' },
         { id: 'tour_memory_and_graph', title: 'Акт 1: Граф и поиск', role: 'agent', type: 'instruction', needs: ['choose_tour_style'], cond: 'interactive', checks: ['min_items'], summary: 'На живых командах показывает карантин гипотез, Энциклопедию и двуязычный поиск.' },
         { id: 'memory_checkpoint', title: 'Фокус Акта 2', role: 'human', type: 'gate', needs: ['tour_memory_and_graph'], cond: 'interactive', checks: [], options: ['Сценарии и ревью', 'Правила и доска', 'Чистота базы'], summary: 'Можно задать вопрос и выбрать интересную тему.' },
-        { id: 'tour_workflows_and_hygiene', title: 'Акт 2: Правила и DAG', role: 'agent', type: 'instruction', needs: ['memory_checkpoint'], cond: 'interactive', checks: ['min_items'], summary: 'Показывает правила #rules, доску задач, DAG-сценарии, Punisher и Санитайзер.' },
+        { id: 'tour_workflows_and_hygiene', title: 'Акт 2: Правила и DAG', role: 'agent', type: 'instruction', needs: ['memory_checkpoint'], cond: 'interactive', checks: ['min_items'], summary: 'Показывает правила #rules, доску задач, DAG-сценарии, Память и свежесть (TTL/Git) и Санитайзер.' },
         { id: 'choose_hands_on', title: 'Выбрать практику', role: 'human', type: 'gate', needs: ['tour_workflows_and_hygiene'], checks: [], options: ['Сохранить шпаргалку', 'Подключить репо', 'Завершить'], summary: 'Выбор первого практического шага.' },
         { id: 'execute_hands_on', title: 'Выполнить миссию', role: 'agent', type: 'instruction', needs: ['choose_hands_on'], cond: 'active', checks: ['data_required'], summary: 'Выполняет выбранное вами стартовое действие.' },
         { id: 'record_cheatsheet', title: 'Записать карточку', role: 'richi', type: 'memory.record', needs: ['execute_hands_on'], cond: 'save_card', checks: [], summary: 'Сохраняет первую подтверждённую карточку на граф знаний.' }
@@ -1182,7 +1331,7 @@
         { id: 'verify_tests', title: 'Прогон всех тестов', role: 'agent', type: 'instruction', needs: ['implement'], checks: [], summary: 'Проверяет прохождение тестов и линтеров.' },
         { id: 'independent_review', title: 'Независимое ревью', role: 'subagent', type: 'instruction', needs: ['verify_tests'], checks: ['no_dirty_git', 'findings_grounded'], summary: 'Свежий субагент проверяет diff; каждая находка сверяется с реальными строками в Git.' },
         { id: 'remediation_gate', title: 'Решение по правкам', role: 'human', type: 'gate', needs: ['independent_review'], cond: 'has_issues', checks: [], options: ['Исправить', 'Принять', 'Стоп'], summary: 'Срабатывает, только если ревьюер нашёл реальные замечания.' },
-        { id: 'fix_and_retest', title: 'Доработка и тесты', role: 'agent', type: 'instruction', needs: ['remediation_gate'], cond: 'fix_now', checks: [], summary: 'Исправляет замечания и заново проверяет тесты.' },
+        { id: 'fix_and_retest', title: 'Доработка и тесты', role: 'agent', type: 'instruction', needs: ['remediation_gate'], cond: 'fix_now', checks: ['data_required'], summary: 'Исправляет замечания и заново проверяет тесты.' },
         { id: 'signoff', title: 'Финальная приёмка', role: 'human', type: 'gate', needs: ['fix_and_retest'], checks: [], options: ['Подтвердить', 'Отложить'], summary: 'Финальное подтверждение перед записью итогов в память.' },
         { id: 'record_outcome', title: 'Записать решение', role: 'richi', type: 'memory.record', needs: ['signoff'], cond: 'confirmed', checks: [], summary: 'Сохраняет принятое архитектурное решение в граф знаний.' }
       ]
@@ -1332,12 +1481,12 @@
     },
     'knowledge-validation': {
       shelf: 'system',
-      title: 'Проверка актуальности знаний через Punisher и Git',
-      when: 'Системный сценарий: находит карточки, чей код в репозитории изменился, перепроверяет факты и обновляет их.',
+      title: 'Проверка актуальности знаний через Freshness, Punisher и Git',
+      when: 'Системный сценарий: проверяет условный TTL, находит карточки, чей код в Git изменился, перепроверяет факты и обновляет их.',
       cmd: 'richi scenario run knowledge-validation',
       steps: [
         { id: 'prior_audits', title: 'Прошлые проверки', role: 'richi', type: 'memory.brief', needs: [], checks: [], summary: 'Проверяет историю прошлых ревизий базы знаний.' },
-        { id: 'diagnostic_sweep', title: 'Punisher и git-check', role: 'agent', type: 'instruction', needs: ['prior_audits'], checks: ['data_required'], summary: 'Ищет карточки, чьи исходные файлы изменились в Git.' },
+        { id: 'diagnostic_sweep', title: 'Freshness и Punisher', role: 'agent', type: 'instruction', needs: ['prior_audits'], checks: ['data_required'], summary: 'Проверяет условный TTL, локальный Git-дрейф (richi freshness) и структуру графа (Punisher).' },
         { id: 'code_reverification', title: 'Сверка с кодом', role: 'subagent', type: 'instruction', needs: ['diagnostic_sweep'], checks: ['data_required'], summary: 'Читает свежий код и проверяет, остаётся ли утверждение верным.' },
         { id: 'approve_updates', title: 'Одобрить обновления', role: 'human', type: 'gate', needs: ['code_reverification'], checks: [], options: ['Обновить', 'Отмена'], summary: 'Вы подтверждаете список обновляемых карточек.' },
         { id: 'apply_validated_changes', title: 'Записать с CAS', role: 'agent', type: 'instruction', needs: ['approve_updates'], cond: 'approved', checks: ['data_required'], summary: 'Аккуратно обновляет источники или помечает старые записи superseded.' }
@@ -1402,23 +1551,31 @@
   let dagController = null;
 
   function wrapTwoLines(text, maxChars) {
-    const words = String(text || '').split(/\s+/).filter(Boolean);
+    const raw = String(text || '').trim();
+    if (!raw) return ['', ''];
+    const words = raw.split(/\s+/).filter(Boolean);
     let line1 = '';
     let line2 = '';
     words.forEach(function (w) {
-      if (!line2 && (line1.length + (line1 ? 1 : 0) + w.length <= maxChars)) {
-        line1 = line1 ? (line1 + ' ' + w) : w;
+      if (!line1) {
+        if (w.length > maxChars) {
+          line1 = w.slice(0, Math.max(1, maxChars - 1)) + '…';
+        } else {
+          line1 = w;
+        }
+      } else if (!line2 && (line1.length + 1 + w.length <= maxChars)) {
+        line1 = line1 + ' ' + w;
       } else {
         line2 = line2 ? (line2 + ' ' + w) : w;
       }
     });
-    if (line1.length > maxChars + 2) {
-      line1 = line1.slice(0, maxChars) + '…';
+    if (line1.length > maxChars) {
+      line1 = line1.slice(0, Math.max(1, maxChars - 1)) + '…';
     }
-    if (line2.length > maxChars + 2) {
-      line2 = line2.slice(0, maxChars) + '…';
+    if (line2.length > maxChars) {
+      line2 = line2.slice(0, Math.max(1, maxChars - 1)) + '…';
     }
-    return [line1 || text, line2];
+    return [line1, line2];
   }
 
   function computeDagLayout(steps, hasBypass) {
@@ -1482,54 +1639,83 @@
       cols.forEach(function (c) { if (c.length > maxColCount) maxColCount = c.length; });
       const baseH = Math.max(226, maxColCount * nodeH + (maxColCount - 1) * vGap + 68);
       const canvasH = baseH + (hasBypass ? 44 : 0);
+      let minTop = baseH;
+      let maxBot = 0;
 
       cols.forEach(function (colSteps, r) {
         const colH = colSteps.length * nodeH + (colSteps.length - 1) * vGap;
         const startY = Math.floor((baseH - colH) / 2);
         const x = startX + r * (nodeW + corridor);
         colSteps.forEach(function (s, i) {
-          positions[s.id] = { x: x, y: startY + i * (nodeH + vGap), w: nodeW, h: nodeH, band: 0, rank: r };
+          const ny = startY + i * (nodeH + vGap);
+          if (ny < minTop) minTop = ny;
+          if (ny + nodeH > maxBot) maxBot = ny + nodeH;
+          positions[s.id] = {
+            x: x, y: ny, w: nodeW, h: nodeH,
+            band: 0, col: r, row: i, colCount: colSteps.length, rank: r
+          };
         });
       });
-      return { positions: positions, height: canvasH, serpentine: false, corridorY: 0 };
+      return {
+        positions: positions,
+        height: canvasH,
+        serpentine: false,
+        corridorY: 0,
+        bandBounds: [{ top: minTop, bottom: maxBot, corridorY: 0 }]
+      };
     }
 
     const nodeW = 186;
     const xGrid = [21, 249, 477, 705, 933];
-    const band1Cols = [[], [], [], [], []];
-    const band2Cols = [[], [], [], [], []];
+    const numBands = Math.ceil(totalRanks / 5);
+    const bands = [];
+    for (let b = 0; b < numBands; b++) {
+      bands.push([[], [], [], [], []]);
+    }
 
     steps.forEach(function (s) {
       const r = byId[s.id].rank;
-      if (r < 5) {
-        band1Cols[r].push(s);
-      } else {
-        band2Cols[Math.min(4, r - 5)].push(s);
-      }
+      const b = Math.min(numBands - 1, Math.floor(r / 5));
+      const c = r % 5;
+      bands[b][c].push(s);
     });
 
-    let maxB1 = 1;
-    band1Cols.forEach(function (c) { if (c.length > maxB1) maxB1 = c.length; });
-    let maxB2 = 1;
-    band2Cols.forEach(function (c) { if (c.length > maxB2) maxB2 = c.length; });
-
-    const band1H = maxB1 * nodeH + (maxB1 - 1) * 18;
-    const corridorY = 28 + band1H + 38;
-    const band2Top = corridorY + 38;
-    const band2Bottom = band2Top + maxB2 * nodeH + (maxB2 - 1) * 18;
-    const totalH = band2Bottom + (hasBypass ? 68 : 28);
-
-    band1Cols.forEach(function (colSteps, c) {
-      colSteps.forEach(function (s, i) {
-        positions[s.id] = { x: xGrid[c], y: 28 + i * (nodeH + 18), w: nodeW, h: nodeH, band: 0, rank: c };
+    const bandBounds = [];
+    let curTop = 28;
+    for (let b = 0; b < numBands; b++) {
+      let maxRows = 1;
+      bands[b].forEach(function (c) { if (c.length > maxRows) maxRows = c.length; });
+      const bandH = maxRows * nodeH + (maxRows - 1) * 18;
+      const bandBottom = curTop + bandH;
+      const corridorBelow = (b < numBands - 1) ? (bandBottom + 38) : 0;
+      bandBounds.push({ top: curTop, bottom: bandBottom, corridorY: corridorBelow });
+      bands[b].forEach(function (colSteps, c) {
+        colSteps.forEach(function (s, i) {
+          positions[s.id] = {
+            x: xGrid[c],
+            y: curTop + i * (nodeH + 18),
+            w: nodeW,
+            h: nodeH,
+            band: b,
+            col: c,
+            row: i,
+            colCount: colSteps.length,
+            rank: b * 5 + c
+          };
+        });
       });
-    });
-    band2Cols.forEach(function (colSteps, c) {
-      colSteps.forEach(function (s, i) {
-        positions[s.id] = { x: xGrid[c], y: band2Top + i * (nodeH + 18), w: nodeW, h: nodeH, band: 1, rank: 5 + c };
-      });
-    });
-    return { positions: positions, height: totalH, serpentine: true, corridorY: corridorY };
+      curTop = corridorBelow + 38;
+    }
+
+    const lastBandBottom = bandBounds[numBands - 1].bottom;
+    const totalH = lastBandBottom + (hasBypass ? 68 : 28);
+    return {
+      positions: positions,
+      height: totalH,
+      serpentine: true,
+      corridorY: bandBounds[0] ? bandBounds[0].corridorY : 0,
+      bandBounds: bandBounds
+    };
   }
 
   function initScenariosDag() {
@@ -1611,7 +1797,8 @@
         ['dag-arr', 'var(--wire-muted)'],
         ['dag-arr-green', 'var(--green)'],
         ['dag-arr-amber', 'var(--amber)'],
-        ['dag-arr-accent', 'var(--accent)']
+        ['dag-arr-accent', 'var(--accent)'],
+        ['dag-arr-rose', 'var(--danger)']
       ].forEach(function (pair) {
         const mk = svgEl('marker', {
           id: pair[0], viewBox: '0 0 10 10', refX: '8', refY: '5',
@@ -1647,29 +1834,52 @@
           let cls = 'svg-wire';
           let marker = 'url(#dag-arr)';
 
-          if (src.band === 0 && target.band === 1) {
-            const x1 = src.x + Math.floor(src.w / 2);
-            const y1 = src.y + src.h;
+          if (src.band !== target.band) {
+            const hasLowerSibling = src.row < ((src.colCount || 1) - 1);
+            const x1 = hasLowerSibling ? (src.x + src.w) : (src.x + Math.floor(src.w / 2));
+            const y1 = hasLowerSibling ? (src.y + Math.floor(src.h / 2)) : (src.y + src.h);
             const x2 = target.x + Math.floor(target.w / 2);
             const y2 = target.y;
-            const cy = layout.corridorY || 168;
-            const midX = Math.floor((x1 + x2) / 2);
-            const dir = x1 >= x2 ? 1 : -1;
-            d = 'M ' + x1 + ' ' + y1 +
-              ' L ' + x1 + ' ' + Math.max(y1, cy - 18) +
-              ' C ' + x1 + ' ' + cy + ', ' + (midX + dir * 60) + ' ' + cy + ', ' + midX + ' ' + cy +
-              ' C ' + (midX - dir * 60) + ' ' + cy + ', ' + x2 + ' ' + cy + ', ' + x2 + ' ' + y2;
+            const srcBandInfo = (layout.bandBounds && layout.bandBounds[src.band]) || null;
+            const tgtBandInfo = (layout.bandBounds && layout.bandBounds[target.band]) || null;
+            const cy = (srcBandInfo && srcBandInfo.corridorY) || layout.corridorY || (y1 + 38);
+            if (target.band === src.band + 1) {
+              const dropX = hasLowerSibling ? Math.min(1128, src.x + src.w + 18) : x1;
+              const midX = Math.floor((dropX + x2) / 2);
+              const dir = dropX >= x2 ? 1 : -1;
+              d = 'M ' + x1 + ' ' + y1 +
+                (hasLowerSibling ? (' L ' + dropX + ' ' + y1) : '') +
+                ' L ' + dropX + ' ' + Math.max(y1, cy - 18) +
+                ' C ' + dropX + ' ' + cy + ', ' + (midX + dir * 60) + ' ' + cy + ', ' + midX + ' ' + cy +
+                ' C ' + (midX - dir * 60) + ' ' + cy + ', ' + x2 + ' ' + cy + ', ' + x2 + ' ' + y2;
+            } else {
+              const marginX = 1128;
+              const targetEntryY = tgtBandInfo ? (tgtBandInfo.top - 24) : (y2 - 24);
+              d = 'M ' + x1 + ' ' + y1 +
+                ' L ' + x1 + ' ' + cy +
+                ' L ' + marginX + ' ' + cy +
+                ' L ' + marginX + ' ' + targetEntryY +
+                ' L ' + x2 + ' ' + targetEntryY +
+                ' L ' + x2 + ' ' + y2;
+            }
             cls = 'svg-wire accent';
             marker = 'url(#dag-arr-accent)';
           } else {
-            const x1 = src.x + src.w;
-            const y1 = src.y + Math.floor(src.h / 2);
-            const x2 = target.x;
-            const y2 = target.y + Math.floor(target.h / 2);
             if (target.rank > src.rank + 1) {
-              const bowY = y1 <= Math.floor(layout.height / 2) ? 12 : (layout.height - 12);
-              d = 'M ' + x1 + ' ' + y1 + ' C ' + (x1 + 56) + ' ' + bowY + ', ' + (x2 - 56) + ' ' + bowY + ', ' + x2 + ' ' + y2;
+              const bInfo = (layout.bandBounds && layout.bandBounds[src.band]) || { top: 28, bottom: layout.height - 28 };
+              const bandMid = Math.floor((bInfo.top + bInfo.bottom) / 2);
+              const bowAbove = (src.y + Math.floor(src.h / 2)) <= bandMid;
+              const sx = src.x + src.w - 22;
+              const sy = bowAbove ? src.y : (src.y + src.h);
+              const tx = target.x + 22;
+              const ty = bowAbove ? target.y : (target.y + target.h);
+              const bowY = bowAbove ? Math.max(8, bInfo.top - 22) : Math.min(layout.height - 8, bInfo.bottom + 22);
+              d = 'M ' + sx + ' ' + sy + ' C ' + (sx + 24) + ' ' + bowY + ', ' + (tx - 24) + ' ' + bowY + ', ' + tx + ' ' + ty;
             } else {
+              const x1 = src.x + src.w;
+              const y1 = src.y + Math.floor(src.h / 2);
+              const x2 = target.x;
+              const y2 = target.y + Math.floor(target.h / 2);
               const dx = Math.max(26, Math.floor((x2 - x1) * 0.5));
               d = 'M ' + x1 + ' ' + y1 + ' C ' + (x1 + dx) + ' ' + y1 + ', ' + (x2 - dx) + ' ' + y2 + ', ' + x2 + ' ' + y2;
             }
@@ -1687,29 +1897,58 @@
         });
       });
 
-      /* Fast-path bypass arc (label placed cleanly below curve apex) */
+      /* Fast-path bypass arc (cleanly routed whether same-band or cross-band) */
       if (dag.bypass && layout.positions[dag.bypass.from] && layout.positions[dag.bypass.to]) {
         const bFrom = layout.positions[dag.bypass.from];
         const bTo = layout.positions[dag.bypass.to];
-        const x1 = bFrom.x + Math.floor(bFrom.w / 2);
-        const y1 = bFrom.y + bFrom.h;
-        const x2 = bTo.x + Math.floor(bTo.w / 2);
-        const y2 = bTo.y + bTo.h;
-        const baseBottom = Math.max(y1, y2);
-        const ctrlY = baseBottom + 40;
-        const apexY = Math.round(0.25 * baseBottom + 0.75 * ctrlY);
-        const arcD = 'M ' + x1 + ' ' + y1 + ' C ' + x1 + ' ' + ctrlY + ', ' + x2 + ' ' + ctrlY + ', ' + x2 + ' ' + y2;
-        svg.append(svgEl('path', {
-          d: arcD,
-          class: 'svg-wire green' + (focusedStepId ? ' is-dim-wire' : ''),
-          'marker-end': 'url(#dag-arr-green)'
-        }));
-        svg.append(svgEl('text', {
-          x: Math.floor((x1 + x2) / 2),
-          y: apexY + 19,
-          'text-anchor': 'middle',
-          class: 'svg-pill-text green'
-        }, '✓ ' + dag.bypass.label));
+        if (bFrom.band === bTo.band) {
+          const x1 = bFrom.x + Math.floor(bFrom.w / 2);
+          const y1 = bFrom.y + bFrom.h;
+          const x2 = bTo.x + Math.floor(bTo.w / 2);
+          const y2 = bTo.y + bTo.h;
+          const baseBottom = Math.max(y1, y2);
+          const ctrlY = baseBottom + 40;
+          const apexY = Math.round(0.25 * baseBottom + 0.75 * ctrlY);
+          const arcD = 'M ' + x1 + ' ' + y1 + ' C ' + x1 + ' ' + ctrlY + ', ' + x2 + ' ' + ctrlY + ', ' + x2 + ' ' + y2;
+          svg.append(svgEl('path', {
+            d: arcD,
+            class: 'svg-wire green' + (focusedStepId ? ' is-dim-wire' : ''),
+            'marker-end': 'url(#dag-arr-green)'
+          }));
+          svg.append(svgEl('text', {
+            x: Math.floor((x1 + x2) / 2),
+            y: apexY + 19,
+            'text-anchor': 'middle',
+            class: 'svg-pill-text green'
+          }, '✓ ' + dag.bypass.label));
+        } else {
+          const sx = bFrom.x + 28;
+          const sy = bFrom.y + bFrom.h;
+          const tx = bTo.x + Math.floor(bTo.w / 2);
+          const ty = bTo.y + bTo.h;
+          const b0 = (layout.bandBounds && layout.bandBounds[bFrom.band]) || { bottom: sy };
+          const bLast = (layout.bandBounds && layout.bandBounds[bTo.band]) || { bottom: ty };
+          const railTop = b0.bottom + 14;
+          const railLeft = 10;
+          const railBottom = bLast.bottom + 26;
+          const crossD = 'M ' + sx + ' ' + sy +
+            ' L ' + sx + ' ' + railTop +
+            ' L ' + railLeft + ' ' + railTop +
+            ' L ' + railLeft + ' ' + railBottom +
+            ' L ' + tx + ' ' + railBottom +
+            ' L ' + tx + ' ' + ty;
+          svg.append(svgEl('path', {
+            d: crossD,
+            class: 'svg-wire green' + (focusedStepId ? ' is-dim-wire' : ''),
+            'marker-end': 'url(#dag-arr-green)'
+          }));
+          svg.append(svgEl('text', {
+            x: Math.max(240, tx),
+            y: railBottom + 20,
+            'text-anchor': 'middle',
+            class: 'svg-pill-text green'
+          }, '✓ ' + dag.bypass.label));
+        }
       }
 
       const liveStepStates = {};
@@ -1753,16 +1992,33 @@
 
         const liveSt = liveStepStates[s.id];
         if (liveSt) {
-          const stLabel = liveSt === 'done'
-            ? '✓'
-            : ((liveSt === 'waiting_human' || liveSt === 'waiting')
-                ? 'ждёт'
-                : ((liveSt === 'claimed' || liveSt === 'running')
-                    ? '▶'
-                    : (liveSt === 'skipped' ? 'пропуск' : liveSt)));
+          let stLabel = 'очередь';
+          let stCls = 'muted';
+          if (liveSt === 'done' || liveSt === 'completed') {
+            stLabel = '✓';
+            stCls = 'green';
+          } else if (liveSt === 'waiting_human' || liveSt === 'waiting') {
+            stLabel = 'ждёт';
+            stCls = 'amber';
+          } else if (liveSt === 'claimed' || liveSt === 'running') {
+            stLabel = '▶';
+            stCls = 'amber';
+          } else if (liveSt === 'failed' || liveSt === 'error') {
+            stLabel = 'ошибка';
+            stCls = 'rose';
+          } else if (liveSt === 'blocked') {
+            stLabel = 'блок';
+            stCls = 'rose';
+          } else if (liveSt === 'skipped') {
+            stLabel = 'пропуск';
+            stCls = 'muted';
+          } else if (liveSt === 'cancelled' || liveSt === 'canceled') {
+            stLabel = 'отменён';
+            stCls = 'muted';
+          }
           g.append(svgEl('text', {
             x: pos.x + pos.w - 10, y: pos.y + 17, 'text-anchor': 'end',
-            class: 'svg-pill-text ' + (liveSt === 'done' ? 'green' : 'amber')
+            class: 'svg-pill-text ' + stCls
           }, stLabel));
         } else if (s.role === 'block') {
           g.append(svgEl('circle', { cx: pos.x, cy: pos.y + 46, r: 5, fill: 'var(--green)' }));
@@ -1910,6 +2166,9 @@
         scnBox.append(pill);
       });
 
+      syncTablist(shelfBox);
+      syncTablist(scnBox);
+
       if (restoreKey) {
         if (restoreKey.indexOf('shelf:') === 0) {
           const sb = shelfBox.querySelector('[data-shelf-tab="' + restoreKey.slice(6) + '"]');
@@ -1951,6 +2210,8 @@
 
     renderCatalogMatrix();
     renderShelfControls();
+    bindTablist(shelfBox);
+    bindTablist(scnBox);
     drawDag();
 
     dagController = {
@@ -1960,50 +2221,74 @@
         const liveRun = (detail && detail.run) ? detail.run : detail;
         if (liveRun && liveRun.scenario_id === activeId) drawDag();
       },
-      hydrateCustomScenarios: function (apiScenarios) {
-        if (!Array.isArray(apiScenarios)) return;
-        let addedCustom = false;
-        apiScenarios.forEach(function (s) {
-          if (!s || !s.id || BUILTIN_DAGS[s.id]) return;
-          const def = s.definition || {};
-          const rawSteps = Array.isArray(def.steps) ? def.steps : [];
-          if (!rawSteps.length) return;
-          const tags = Array.isArray(def.tags) ? def.tags : (Array.isArray(s.tags) ? s.tags : []);
-          const isBlockDef = tags.indexOf('block') !== -1;
-          const targetShelf = isBlockDef ? 'blocks' : 'custom';
-          if (targetShelf === 'custom' && !SHELVES.some(function (sh) { return sh.id === 'custom'; })) {
-            SHELVES.push({ id: 'custom', title: 'Ваши сценарии', system: false });
-          }
-          BUILTIN_DAGS[s.id] = {
-            shelf: targetShelf,
-            title: def.title || s.id,
-            when: def.when_to_use || def.description || 'Пользовательский сценарий вашего workspace.',
-            cmd: (isBlockDef ? 'richi scenario show ' : 'richi scenario run ') + obShellQuote(s.id),
-            isBlock: isBlockDef,
-            steps: rawSteps.map(function (st) {
-              const isSub = Boolean((st.hints && st.hints.subagent) || (st.execution && st.execution.subagent));
-              let role = 'agent';
-              if (st.type === 'gate' || st.type === 'checklist') role = 'human';
-              else if (isBlockDef || st.type === 'scenario') role = 'block';
-              else if (st.type === 'compare' || (st.type && st.type.indexOf('memory.') === 0)) role = 'richi';
-              else if (isSub) role = 'subagent';
-              return {
-                id: st.id,
-                title: st.title || st.id,
-                role: role,
-                type: st.type || 'instruction',
-                needs: Array.isArray(st.needs) ? st.needs : [],
-                cond: st.if ? 'if' : '',
-                checks: Array.isArray(st.checks) ? st.checks.map(function (c) { return c.kind; }) : [],
-                summary: st.title || st.id
-              };
-            })
-          };
-          addedCustom = true;
-        });
-        if (addedCustom) {
+      hydrateCustomScenarios: function (apiScenarios, apiCategories, wsArgs) {
+        let changed = false;
+        if (Array.isArray(apiCategories)) {
+          apiCategories.forEach(function (cat) {
+            if (!cat || !cat.id || cat.builtin) return;
+            if (!SHELVES.some(function (sh) { return sh.id === cat.id; })) {
+              SHELVES.push({ id: cat.id, title: cat.title || cat.id, system: false });
+              changed = true;
+            }
+          });
+        }
+        if (Array.isArray(apiScenarios)) {
+          const wsPrefix = (Array.isArray(wsArgs) && wsArgs.length)
+            ? ('richi ' + wsArgs.map(obShellQuote).join(' ') + ' ')
+            : 'richi ';
+          apiScenarios.forEach(function (s) {
+            if (!s || !s.id) return;
+            const isStoredOverride = !s.builtin || Boolean(s.shadowed_builtin) || s.source === 'stored';
+            if (!isStoredOverride && BUILTIN_DAGS[s.id]) return;
+            const def = s.definition || {};
+            const rawSteps = Array.isArray(def.steps) ? def.steps : [];
+            if (!rawSteps.length) return;
+            const tags = Array.isArray(def.tags) ? def.tags : (Array.isArray(s.tags) ? s.tags : []);
+            const isBlockDef = tags.indexOf('block') !== -1;
+            const rawCat = def.category || s.category || '';
+            const targetShelf = isBlockDef ? 'blocks' : (rawCat || 'custom');
+            if (!SHELVES.some(function (sh) { return sh.id === targetShelf; })) {
+              SHELVES.push({
+                id: targetShelf,
+                title: targetShelf === 'custom' ? 'Ваши сценарии' : targetShelf,
+                system: false
+              });
+            }
+            const projFlag = (s.scope === 'project' && s.project_id)
+              ? (' --project ' + obShellQuote(s.project_id))
+              : '';
+            BUILTIN_DAGS[s.id] = {
+              shelf: targetShelf,
+              title: def.title || s.id,
+              when: def.when_to_use || def.description || 'Пользовательский сценарий вашего workspace.',
+              cmd: wsPrefix + (isBlockDef ? 'scenario show ' : 'scenario run ') + obShellQuote(s.id) + projFlag,
+              isBlock: isBlockDef,
+              steps: rawSteps.map(function (st) {
+                const isSub = Boolean((st.hints && st.hints.subagent) || (st.execution && st.execution.subagent));
+                let role = 'agent';
+                if (st.type === 'gate' || st.type === 'checklist') role = 'human';
+                else if (isBlockDef || st.type === 'scenario') role = 'block';
+                else if (st.type === 'compare' || (st.type && st.type.indexOf('memory.') === 0)) role = 'richi';
+                else if (isSub) role = 'subagent';
+                return {
+                  id: st.id,
+                  title: st.title || st.id,
+                  role: role,
+                  type: st.type || 'instruction',
+                  needs: Array.isArray(st.needs) ? st.needs : [],
+                  cond: st.if ? 'if' : '',
+                  checks: Array.isArray(st.checks) ? st.checks.map(function (c) { return c.kind; }) : [],
+                  summary: st.title || st.id
+                };
+              })
+            };
+            changed = true;
+          });
+        }
+        if (changed) {
           renderCatalogMatrix();
           renderShelfControls();
+          drawDag();
         }
       }
     };
@@ -2019,7 +2304,7 @@
     jump_to_practice: 'Сразу перейти к практической миссии',
     focus_scenarios_and_review: 'Сценарии DAG и Центр ревью',
     focus_rules_and_backlog: 'Постоянные правила #rules и Доска задач',
-    focus_maintenance_and_cleanup: 'Punisher, Санитайзер и уборка базы',
+    focus_maintenance_and_cleanup: 'Память и свежесть (TTL), Санитайзер и уборка базы',
     skip_to_practice: 'Пропустить к практической миссии',
     mini_quest_and_save_card: 'Пройти мини-миссию и сохранить карточку в граф',
     connect_current_repo: 'Подключить текущий репозиторий (project-onboarding)',
@@ -2035,8 +2320,15 @@
     { num: 4, title: '4. Первая миссия и DAG', stepIds: ['choose_hands_on', 'execute_hands_on', 'record_cheatsheet'], section: 'scenarios-dag' }
   ];
 
+  function syncLiveHudOffset(hud) {
+    const h = (!hud || hud.hidden) ? 0 : (hud.offsetHeight || 96);
+    if (document.documentElement && document.documentElement.style) {
+      document.documentElement.style.setProperty('--live-hud-h', h ? (h + 'px') : '0px');
+    }
+  }
+
   function clearSectionFocus() {
-    document.querySelectorAll('.ob-section.is-run-focus').forEach(function (sec) {
+    document.querySelectorAll('.ob-section.is-run-focus, .ob-hero.is-run-focus').forEach(function (sec) {
       sec.classList.remove('is-run-focus');
     });
   }
@@ -2045,7 +2337,9 @@
     clearSectionFocus();
     const target = document.getElementById(secId);
     if (target) {
-      if (target.classList.contains('ob-section')) target.classList.add('is-run-focus');
+      if (target.classList.contains('ob-section') || target.classList.contains('ob-hero')) {
+        target.classList.add('is-run-focus');
+      }
       target.scrollIntoView({ behavior: 'smooth', block: 'start' });
     }
     if (secId === 'scenarios-dag' && dagController) {
@@ -2066,6 +2360,7 @@
       hud.hidden = true;
       hud.className = 'ob-live-hud';
       document.body.classList.remove('has-live-hud');
+      syncLiveHudOffset(hud);
       clearSectionFocus();
       if (dagController) dagController.setLiveRunDetail(null);
       return;
@@ -2077,6 +2372,7 @@
       if (sessionStorage.getItem(dismissKey) === '1') {
         hud.hidden = true;
         document.body.classList.remove('has-live-hud');
+        syncLiveHudOffset(hud);
         clearSectionFocus();
         return;
       }
@@ -2097,6 +2393,7 @@
       try { sessionStorage.setItem(dismissKey, '1'); } catch (_e3) {}
       hud.hidden = true;
       document.body.classList.remove('has-live-hud');
+      syncLiveHudOffset(hud);
       clearSectionFocus();
     }
 
@@ -2120,6 +2417,7 @@
       staleRow.append(acts);
       inner.append(staleRow);
       hud.append(inner);
+      syncLiveHudOffset(hud);
       return;
     }
 
@@ -2223,6 +2521,7 @@
     }
 
     hud.append(inner);
+    syncLiveHudOffset(hud);
   }
 
   function initLiveState() {
@@ -2231,6 +2530,7 @@
     let pollTimer = null;
     let pollSeq = 0;
     let wsArgsCache = [];
+    let lastTrackedRunId = '';
 
     function clearPoll() {
       if (pollTimer) {
@@ -2244,6 +2544,7 @@
       if (document.hidden) return;
       const seq = ++pollSeq;
       let nextDelay = 15000;
+      let stopPolling = false;
       try {
         let targetRun = null;
         let detail = null;
@@ -2263,10 +2564,10 @@
                 started_at: detail.run.started_at || ''
               };
             }
+          } else if (detResp.status === 404) {
+            stopPolling = true;
           }
-        }
-
-        if (!targetRun) {
+        } else {
           const scnResp = await fetch('/api/scenarios', { cache: 'no-store' });
           if (seq !== pollSeq) return;
           if (!scnResp.ok) return;
@@ -2277,20 +2578,42 @@
             return r.scenario_id === 'onboarding' && (r.status === 'running' || r.status === 'waiting');
           }) || null;
           if (targetRun) {
-            const detResp2 = await fetch('/api/scenarios/run?id=' + encodeURIComponent(targetRun.id), { cache: 'no-store' });
+            lastTrackedRunId = targetRun.id || targetRun.run_id || '';
+            const detResp2 = await fetch('/api/scenarios/run?id=' + encodeURIComponent(lastTrackedRunId), { cache: 'no-store' });
             if (seq !== pollSeq) return;
             if (detResp2.ok) detail = await detResp2.json();
             if (seq !== pollSeq) return;
+          } else if (lastTrackedRunId) {
+            const detRespDone = await fetch('/api/scenarios/run?id=' + encodeURIComponent(lastTrackedRunId), { cache: 'no-store' });
+            if (seq !== pollSeq) return;
+            if (detRespDone.ok) {
+              detail = await detRespDone.json();
+              if (seq !== pollSeq) return;
+              if (detail && detail.run) {
+                targetRun = {
+                  id: detail.run.run_id || detail.run.id || lastTrackedRunId,
+                  scenario_id: detail.run.scenario_id || 'onboarding',
+                  status: detail.run.status || 'done',
+                  updated_at: detail.run.updated_at || '',
+                  started_at: detail.run.started_at || ''
+                };
+              }
+            } else {
+              lastTrackedRunId = '';
+            }
           }
         }
 
         renderLiveHud(targetRun, detail, Boolean(requestedRunId), wsArgsCache);
         const effStatus = (detail && detail.run && detail.run.status) || (targetRun && targetRun.status) || '';
+        if (effStatus === 'done' || effStatus === 'completed' || effStatus === 'failed' || effStatus === 'cancelled') {
+          if (requestedRunId || lastTrackedRunId) stopPolling = true;
+        }
         nextDelay = (effStatus === 'running' || effStatus === 'waiting') ? 3000 : 15000;
       } catch (_err) {
         nextDelay = 15000;
       } finally {
-        if (seq === pollSeq && !document.hidden) {
+        if (!stopPolling && seq === pollSeq && !document.hidden) {
           pollTimer = setTimeout(pollRunOnly, nextDelay);
         }
       }
@@ -2310,9 +2633,23 @@
         const rl = results[3];
 
         if (health && Array.isArray(health.store_arguments)) {
-          wsArgsCache = health.store_arguments;
+          wsArgsCache = health.store_arguments.filter(function (a) { return typeof a === 'string' && a.length > 0; });
         } else if (scn && scn.workspace && scn.workspace !== 'default') {
           wsArgsCache = ['--workspace', scn.workspace];
+        }
+
+        const wsPrefix = wsArgsCache.length
+          ? ('richi ' + wsArgsCache.map(obShellQuote).join(' ') + ' ')
+          : 'richi ';
+
+        if (wsArgsCache.length) {
+          const qsCli = document.getElementById('qs-cli-code');
+          if (qsCli) {
+            const fullQsCmd = wsPrefix + 'scenario run onboarding';
+            qsCli.textContent = fullQsCmd;
+            const qsBtn = qsCli.parentElement ? qsCli.parentElement.querySelector('[data-copy]') : null;
+            if (qsBtn) qsBtn.setAttribute('data-copy', fullQsCmd);
+          }
         }
 
         if (scn) {
@@ -2328,26 +2665,33 @@
           if (pEl) pEl.textContent = pCount + ' репо · ' + rCount + ' правил';
           if (pCount === 0 && pCta) {
             if (pSub) pSub.textContent = 'Подключите первый репозиторий:';
-            pCta.replaceChildren(makeCmdChip('richi project add .'));
+            pCta.replaceChildren(makeCmdChip(wsPrefix + 'project add .'));
             pCta.hidden = false;
           }
 
           const allScn = Array.isArray(scn.scenarios) ? scn.scenarios : [];
+          const allCats = Array.isArray(scn.custom_categories)
+            ? scn.custom_categories
+            : (Array.isArray(scn.categories) ? scn.categories : []);
           const customCount = allScn.filter(function (s) { return !s.builtin; }).length;
           const sSub = document.getElementById('stat-scenarios-sub');
           if (sSub && customCount > 0) {
             sSub.textContent = '6 рубрик + ' + customCount + ' пользовательских';
           }
-          if (dagController) dagController.hydrateCustomScenarios(allScn);
+          if (dagController) dagController.hydrateCustomScenarios(allScn, allCats, wsArgsCache);
         }
 
         if (ag && Array.isArray(ag.agents)) {
           const connected = ag.agents.filter(function (a) { return a.connection === 'configured'; });
-          const detected = ag.agents.filter(function (a) { return a.detected; });
+          const relevant = ag.agents.filter(function (a) { return a.detected || a.connection === 'configured'; });
           const aEl = document.getElementById('stat-agents');
           const aSub = document.getElementById('stat-agents-sub');
           const aCta = document.getElementById('stat-agents-cta');
-          if (aEl) aEl.textContent = connected.length + ' подкл. / ' + detected.length + ' найдено';
+          if (aEl) {
+            aEl.textContent = relevant.length > 0
+              ? (connected.length + ' подкл. / ' + relevant.length + ' доступно')
+              : ('0 подкл. / ' + ag.agents.length + ' поддерживается');
+          }
           if (connected.length > 0) {
             if (aSub) aSub.textContent = connected.map(function (a) { return a.name; }).join(', ');
           } else if (aCta) {
@@ -2359,6 +2703,13 @@
       } catch (_e) {}
 
       pollRunOnly();
+    }
+
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      window.addEventListener('resize', function () {
+        const hud = document.getElementById('live-run-hud');
+        if (hud && !hud.hidden) syncLiveHudOffset(hud);
+      });
     }
 
     document.addEventListener('visibilitychange', function () {

@@ -97,11 +97,12 @@
       "type": "instruction",
       "title": "Adversarial architecture critic",
       "needs": ["structural_audit", "runtime_risk_audit"],
+      "if": "steps.structural_audit.status == 'done' or steps.runtime_risk_audit.status == 'done'",
       "hints": {
         "subagent": true
       },
       "params": {
-        "text": "Act as a skeptical principal architect in read-only mode (do not modify repository files). Challenge every candidate finding from structural audit ({{steps.structural_audit.data.findings}}) and runtime audit ({{steps.runtime_risk_audit.data.findings}}) against actual code, tests and recorded trade-offs ({{steps.context.summary}}). Separate proven architectural problems in data.findings (status='confirmed') from intentional trade-offs or speculative over-engineering in data.disproved (status='disproved'), and summarize a prioritized remediation roadmap."
+        "text": "Act as a skeptical principal architect in read-only mode (do not modify repository files). Challenge every candidate finding from structural audit ({{steps.structural_audit.data.findings | default('[]')}}) and runtime audit ({{steps.runtime_risk_audit.data.findings | default('[]')}}) against actual code, tests and recorded trade-offs ({{steps.context.summary}}). Separate proven architectural problems in data.findings (status='confirmed') from intentional trade-offs or speculative over-engineering in data.disproved (status='disproved'), and summarize a prioritized remediation roadmap."
       },
       "outputs": {
         "data": {
@@ -135,6 +136,7 @@
       "type": "gate",
       "title": "Confirm architectural priorities",
       "needs": ["architecture_critic"],
+      "if": "steps.architecture_critic.status == 'done'",
       "params": {
         "question": "Verified architectural findings & roadmap for '{{inputs.target}}':\n{{steps.architecture_critic.summary}}\n\nHow should we proceed?",
         "options": ["adopt_roadmap", "record_findings_only", "dismiss"],

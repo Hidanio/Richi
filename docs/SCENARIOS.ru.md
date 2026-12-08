@@ -94,7 +94,7 @@ richi --project-path /path/to/service-example scenario answer run-pre-commit-rev
   | `development` | `feature-development`, `spec-feature`, `pr-ready`, `release-notes` | Спроектировать спецификацию, провести полный цикл разработки фичи с ревью и записью знаний, подготовить PR или релиз |
   | `review` | `pre-commit-review`, `review`, `deep-review`, `bug-hunt`, `architecture-review` | Быстрая самопроверка перед коммитом, ревью PR, глубокий поиск багов с критиком и архитектурный аудит границ системы |
   | `research` | `engineering-research`, `incident-triage`, `baseline-check` | Гипотезы и воспроизводимые эксперименты, разбор инцидентов и сверка с эталонным запуском |
-  | `system` | `knowledge-validation`, `knowledge-curation`, `workspace-hygiene` | Сверить знания Richi с кодом, разобрать гипотезы/дубликаты в графе и очистить хранилище, временные папки и журнал |
+  | `system` | `knowledge-validation`, `knowledge-curation`, `workspace-hygiene` | Проверить условный TTL и локальный Git-дрейф (`richi freshness`) вместе со структурой графа (`punisher`), разобрать гипотезы/дубликаты и очистить хранилище, индексы, временные папки и журнал |
 
 - **Кубики**: библиотека переиспользуемых последовательностей шагов
   (`tags: ["block"]`, включая встроенные `block-context-preflight` и

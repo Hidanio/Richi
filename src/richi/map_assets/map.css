@@ -443,7 +443,8 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
 @media(prefers-color-scheme:dark){.scn-filter-pill.is-system[aria-pressed=true]{background:var(--record);border-color:var(--record);color:#081614}}
 .scn-cat-focus-bar{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:11px 15px;margin-bottom:16px;border:1px solid var(--line);border-left:3px solid var(--accent);border-radius:11px;background:var(--panel)}
 .scn-cat-focus-bar.is-system{border-left-color:var(--record);background:var(--panel-soft)}
-.scn-cat-focus-info{display:grid;gap:3px}
+.scn-cat-focus-info{display:grid;gap:3px;min-width:0}
+.scn-cat-focus-info .scn-node-head-left{flex-wrap:wrap;overflow-wrap:anywhere}
 .scn-cat-shelf{margin-top:12px;border:1px solid var(--line);border-radius:13px;background:var(--panel);overflow:visible}
 .scn-cat-shelf+.scn-cat-shelf:not(.scn-system-shelf){margin-top:12px}
 .scn-cat-shelf-head{list-style:none;cursor:pointer;display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:11px 16px;user-select:none;border-radius:12px}

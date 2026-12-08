@@ -237,19 +237,19 @@
       },
     },
     'knowledge-validation':{
-      title:'Проверка актуальности и достоверности знаний',
-      description:'Сверить подтверждённые карточки Richi с текущим кодом, Git-источниками и условиями пересмотра решений через Punisher и git-check, перепроверить факты и обновить даты верификации.',
+      title:'Проверка актуальности и свежести знаний',
+      description:'Проверить условный TTL, локальный Git-дрейф и структуру карточек через richi freshness и Punisher, перепроверить спорные утверждения по текущему коду и обновить даты с защитой CAS.',
       when_to_use:'Периодически или после крупных рефакторингов — убедиться, что память не отстала от кода',
       inputs:{
         scope_hint:{title:'Проект или тема для проверки',description:'ID проекта, раздел знаний или весь workspace'},
-        stale_days:{title:'Порог давности проверки (дней)',description:'Флагать записи старше указанного числа дней (<= 0 — проверить все)'},
+        stale_days:{title:'Переопределение календарного TTL (дней)',description:'Необязательный порог в днях для living_confirmed (0 — использовать политики TTL из «Память и свежесть»)'},
       },
       steps:{
         prior_audits:'Проверить прошлые ревизии знаний',
-        diagnostic_sweep:'Прогнать Punisher и проверку Git-источников',
+        diagnostic_sweep:'Прогнать richi freshness, Punisher и проверку Git-дрейфа',
         code_reverification:'Сверить спорные утверждения с текущим кодом',
         approve_updates:'Одобрить обновления карточек',
-        apply_validated_changes:'Применить обновления с защитой версий (CAS)',
+        apply_validated_changes:'Применить обновления и перепривязку с CAS',
       },
     },
     'knowledge-curation':{
@@ -2256,7 +2256,7 @@
       {short:'3. Энциклопедия и поиск',title:'Точные понятия по проектам и двуязычный поиск'},
       {short:'4. Правила vs Память',title:'Главный рубеж безопасности: где факты, а где приказы'},
       {short:'5. Сценарии и Ревью',title:'От идеи в Бэклоге до DAG-пайплайна и Центра ревью'},
-      {short:'6. Самоочистка и старт',title:'Punisher, Санитайзер и ваш первый практический шаг'},
+      {short:'6. Свежесть и старт',title:'Память и свежесть, Санитайзер и ваш первый практический шаг'},
     ];
 
     const stepper=make('div','scn-onboard-stepper');
@@ -2460,9 +2460,9 @@
       }else{
         stageWrap.append(make('p','scn-onboard-lead','Richi умеет чистить и проверять сам себя! Нажмите на любого из трёх «хранителей порядка» ниже, а затем запустите живой квест в чате:'));
         const HYG=[
-          {lbl:'⚖ Punisher (knowledge-validation)',head:'Проверка свежести знаний по реальному Git-коду',mono:'richi punisher --stale-days 90  ·  richi sources git-check --project <id>',note:'Находит карточки, чьи исходные файлы в репозитории изменились или давно не проверялись, перепроверяет их в чистом контексте и обновляет с защитой CAS.'},
-          {lbl:'🧹 Ревизия (knowledge-curation)',head:'Разбор карантина гипотез и склейка дубликатов',mono:'richi backup  →  entity/entry get  →  put (expected_updated_at)  →  semantic-index questions',note:'Наводит порядок в графе без потери источников, чинит изолированные понятия Энциклопедии и обновляет поисковые вопросы.'},
-          {lbl:'🩺 Санитайзер (workspace-hygiene)',head:'Контроль диска, временных worktree и журналов',mono:'richi cleanup start / report / apply --proposal <TOKEN>  ·  richi sanitizer check --discover',note:'Временные папки и Git worktree экспериментов никогда не удаляются молча — только по вашему токену подтверждения, проверяя отсутствие незакоммиченных правок!'},
+          {lbl:'⚖ Память и свежесть (knowledge-validation)',head:'Условный TTL, локальный Git-дрейф и Punisher',mono:'richi freshness status --check-git  ·  richi freshness confirm <ref> --expected-updated-at <ts>',note:'Условный TTL не шумит на коде с Git-якорями (проверяя реальный дрейф файлов), а Punisher проверяет структуру графа и условия пересмотра решений.',hash:'#settings/punisher',btn:'↗ Память и свежесть (#settings/punisher)'},
+          {lbl:'🧹 Ревизия (knowledge-curation)',head:'Разбор карантина гипотез и склейка дубликатов',mono:'richi freshness status --group hypothesis_quarantine  ·  richi freshness archive <ref> --expected-updated-at <ts>',note:'Отделяет черновые гипотезы от задач трекера, наводит порядок в графе без потери источников и обновляет поисковые вопросы.',hash:'#settings/punisher',btn:'↗ Очередь разбора и структура (#settings/punisher)'},
+          {lbl:'🩺 Санитайзер (workspace-hygiene)',head:'Контроль диска, временных worktree и индексов',mono:'richi cleanup apply <EXP> --proposal <TOKEN> --path <PATH>  ·  richi sanitizer check --discover',note:'Временные папки и Git worktree экспериментов никогда не удаляются молча — только по вашему токену подтверждения, проверяя отсутствие незакоммиченных правок!',hash:'#settings/sanitizer',btn:'↗ Санитайзер (#settings/sanitizer)'},
         ];
         const hBar=make('div','scn-onboard-toggle-row');
         HYG.forEach((hg,idx)=>{
@@ -2473,11 +2473,16 @@
         });
         const curH=HYG[hygIdx];
         const box=make('div','scn-onboard-demo-box');
+        const jumpRow=make('div','rule-actions');
+        jumpRow.append(
+          toolButton(curH.btn,()=>{dialog.close();if(location.hash!==curH.hash)history.pushState({fromRichiView:true},'',curH.hash);applyToolsLocation();},'small'),
+          toolButton('↗ Объекты и целостность (#storage)',()=>{dialog.close();if(location.hash!=='#storage?tab=admin')history.pushState({fromRichiView:true},'','#storage?tab=admin');applyToolsLocation();},'small')
+        );
         box.append(
           make('div','scn-onboard-sim-head',curH.head),
           make('div','scn-onboard-mono',curH.mono),
           make('p','scn-onboard-note',curH.note),
-          toolButton('↗ Объекты и целостность (#storage)',()=>{dialog.close();if(location.hash!=='#storage?tab=admin')history.pushState({fromRichiView:true},'','#storage?tab=admin');applyToolsLocation();},'small')
+          jumpRow
         );
         const startCta=make('div','scn-onboard-cta-row');
         if(onboardingItem){
@@ -2582,10 +2587,16 @@
         problem,
         saved:async res=>{
           const savedCat=res?.category||{id:cid,title:ctitle,description:cdesc};
-          await loadScenarios();
+          if(scenariosState.data){
+            const prev=list(scenariosState.data.custom_categories).filter(c=>c&&c.id!==savedCat.id);
+            prev.push(savedCat);
+            scenariosState.data.custom_categories=prev;
+          }
           if(onSaved){
             onSaved(savedCat);
+            await loadScenarios();
           }else{
+            await loadScenarios();
             scenariosState.category=cid;
             scenariosState.outcome=isUpdate?('Категория «'+ctitle+'» обновлена.'):('Категория «'+ctitle+'» создана.');
             announce(scenariosState.outcome);
@@ -4821,12 +4832,16 @@
         if(catSel.value==='__new__'){
           catSel.value=def.category||'';
           openScenarioCategoryDialog(null,savedCat=>{
+            if(scenariosState.editing!==ed)return;
             if(savedCat?.id){
               pushScenarioUndo(ed);
               def.category=savedCat.id;
               markScenarioDirty(ed);
+              if(![...catSel.options].some(o=>o.value===savedCat.id)){
+                catSel.add(new Option('🏷 '+(savedCat.title||savedCat.id)+(savedCat.inferred?' (из JSON)':''),savedCat.id),catSel.options.length-1);
+              }
+              catSel.value=savedCat.id;
             }
-            renderScenarios();
           });
           return;
         }

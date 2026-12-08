@@ -18,9 +18,9 @@
     },
     "stale_days": {
       "type": "number",
-      "title": "Verification age threshold (days)",
-      "description": "Flag records verified longer ago than this threshold (>= 1 day; <= 0 audits all confirmed records)",
-      "default": 90
+      "title": "Optional calendar TTL override (days)",
+      "description": "Optional override in days for living_confirmed calendar TTL (0 uses workspace/project conditional TTL policies from richi freshness)",
+      "default": 0
     }
   },
   "steps": [
@@ -38,10 +38,10 @@
     {
       "id": "diagnostic_sweep",
       "type": "instruction",
-      "title": "Run Punisher and Git provenance sweep (read-only)",
+      "title": "Run Freshness, Punisher and Git provenance sweep (read-only)",
       "needs": ["prior_audits"],
       "params": {
-        "text": "Audit '{{inputs.scope_hint}}' strictly in read-only mode without modifying Richi records or repository files (prior context: {{steps.prior_audits.summary}}). Check `richi status --projects` first for missing or relocated repository paths, run `richi punisher` with `--stale-days <MAX(1, INT({{inputs.stale_days}}))>` (if `{{inputs.stale_days}} <= 0`, also list recently verified confirmed records via `richi query select`), run `richi sources git-check --project <ID>` for the target project (or each registered project from `richi project list` on workspace-wide runs), inspect `decision_card.reconsider_when` triggers, and check aged (>90d) `false-positive` review patterns. Return data.candidates (list of flagged refs/reasons) and data.git_drift (list of changed or missing source refs)."
+        "text": "Audit '{{inputs.scope_hint}}' strictly in read-only mode without modifying Richi records or repository files (prior context: {{steps.prior_audits.summary}}). Check `richi status --projects` first for missing or relocated repository paths, run `richi freshness status --check-git` (add `--project <ID>` when targeting a registered project; omit `--project-path` on workspace-wide runs) to evaluate conditional TTL buckets (`git_drift`, `ttl_expired`, `hypothesis_quarantine`, `unverified`) and update `.freshness.json`, and run `richi punisher` (passing `--stale-days <INT>` only when `{{inputs.stale_days}} >= 1`; add `--project <ID>` when project-scoped) for structural graph checks, `decision_card.reconsider_when` triggers and aged (>90d) `false-positive` review patterns. Use `richi freshness show <REF> --check-git` or `richi sources git-check --project <ID>` when inspecting specific drifted refs. Return data.candidates (list of flagged refs/reasons) and data.git_drift (list of changed or missing source refs)."
       },
       "outputs": {
         "data": {
@@ -71,11 +71,12 @@
       "type": "instruction",
       "title": "Verify flagged claims against current sources",
       "needs": ["diagnostic_sweep"],
+      "if": "steps.diagnostic_sweep.status == 'done'",
       "hints": {
         "subagent": true
       },
       "params": {
-        "text": "In a clean context without writing to Richi or repository files, read full payloads (`entry/entity/edge get`) and inspect current repository code/docs for each item in {{steps.diagnostic_sweep.data.candidates}} and {{steps.diagnostic_sweep.data.git_drift}}. Classify every inspected record into: `still_valid` (verified against current source, safe to refresh `verified_at`), `needs_supersede_or_edit` (behaviour changed; preserve historical record), `broken_contract_backlog` (code broke a confirmed invariant — candidate for project backlog), or `leave_unchanged` (historical measurement or uncertain evidence per MEMORY_AUDIT.md). Return data.verdicts (list)."
+        "text": "In a clean context without writing to Richi or repository files, read full payloads (`entry/entity/edge get`) and inspect current repository code/docs for each item in {{steps.diagnostic_sweep.data.candidates | default('[]')}} and {{steps.diagnostic_sweep.data.git_drift | default('[]')}}. Classify every inspected record into: `still_valid` (verified against current source, safe to refresh `verified_at` or reanchor cosmetic Git changes), `needs_supersede_or_edit` (behaviour changed; preserve historical record), `broken_contract_backlog` (code broke a confirmed invariant — candidate for project backlog), or `leave_unchanged` (historical measurement or uncertain evidence per MEMORY_AUDIT.md). Return data.verdicts (list)."
       },
       "outputs": {
         "data": {
@@ -97,6 +98,7 @@
       "type": "gate",
       "title": "Approve knowledge validation actions",
       "needs": ["code_reverification"],
+      "if": "steps.code_reverification.status == 'done'",
       "params": {
         "question": "Knowledge validation verdicts for '{{inputs.scope_hint}}':\n{{steps.code_reverification.summary}}\n\nWhich updates should be applied?",
         "options": ["apply_approved", "refresh_dates_only", "report_only"],
@@ -110,7 +112,7 @@
       "needs": ["approve_updates"],
       "if": "steps.approve_updates.status == 'done' and steps.approve_updates.answer != 'report_only'",
       "params": {
-        "text": "Execute '{{steps.approve_updates.answer}}' (notes: {{steps.approve_updates.comment}}) for {{steps.code_reverification.summary}} following MAINTENANCE.md: if editing content or superseding records, run `richi backup` first (omit `--project-path` on `backup`); read each approved record in full (`entry/entity/edge get`), preserve sources and history, and write updates with `expected_updated_at` optimistic concurrency (recording a `supersedes` edge before marking a replaced card `superseded`). Escalate to the project backlog via `richi tracker add <TITLE> --outcome <BROKEN_CONTRACT_DETAILS> --project <ID> --request-id <KEY>` (or `richi tracker capture <TEXT> --source entry:<ID> --project <ID> --request-id <KEY>`) only when `apply_approved` includes a confirmed broken code contract. Run `richi check` and return data.updated_refs (list)."
+        "text": "Execute '{{steps.approve_updates.answer}}' (notes: {{steps.approve_updates.comment}}) for {{steps.code_reverification.summary}} following MAINTENANCE.md and FRESHNESS.md: (1) for `still_valid` records without Git drift, refresh verification dates via `richi freshness confirm <REF> --expected-updated-at <TIMESTAMP>`; when a `source.git` file had only cosmetic/non-behavioral changes, reanchor cleanly via `richi freshness confirm <REF> --expected-updated-at <TIMESTAMP> --reanchor-git --reason <TEXT>` (for drifted legacy `git:<commit>:<path>` sources, capture a fresh anchor via `richi sources capture` and `put`; use `richi freshness set <REF> --pin --reason <TEXT>` only when explicit pinning is approved); (2) when `apply_approved` edits content or supersedes records, run `richi backup` first (omit `--project-path` on `backup`), read each record in full (`entry/entity/edge get`), preserve sources and history, and write updates with `expected_updated_at` optimistic concurrency (recording a `supersedes` edge before marking a replaced card `superseded`); (3) escalate to the project backlog via `richi tracker add <TITLE> --outcome <BROKEN_CONTRACT_DETAILS> --project <ID> --request-id <KEY>` (or `richi tracker capture <TEXT> --source entry:<ID> --project <ID> --request-id <KEY>`) only when `apply_approved` includes a confirmed broken code contract. Run `richi check` and return data.updated_refs (list)."
       },
       "outputs": {
         "data": {

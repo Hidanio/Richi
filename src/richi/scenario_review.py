@@ -261,13 +261,19 @@ def record_feedback(conn, api, run_id, items, *, checked_project=None, author=No
         raise scenario_runs._failure(api, f"At most {MAX_BATCH_ITEMS} feedback items per request", "invalid_input")
 
     known_fids = None
+    findings_by_id = {}
+    rem_map = {}
     try:
         run_defn = json.loads(run_row["definition_json"])
         run_steps = scenario_runs._load_steps(conn, run_id)
         extracted_findings, _ = _extract_run_findings(run_defn, run_steps)
-        known_fids = {f["finding_id"] for f in extracted_findings}
+        findings_by_id = {f["finding_id"]: f for f in extracted_findings}
+        known_fids = set(findings_by_id)
+        rem_map = scenario_findings.remediated_files_by_step(run_defn, run_steps)
     except (ValueError, TypeError, KeyError):
         known_fids = None
+        findings_by_id = {}
+        rem_map = {}
 
     current = parse_feedback_json(run_row.get("feedback_json"))
     pending_patterns = []
@@ -296,9 +302,10 @@ def record_feedback(conn, api, run_id, items, *, checked_project=None, author=No
             note = note.strip()
 
         prev = current.get(fid) if isinstance(current.get(fid), dict) else {}
+        explicit_res = resolution if resolution is not None else prev.get("resolution")
         entry = {
             "verdict": verdict if verdict is not None else prev.get("verdict"),
-            "resolution": resolution if resolution is not None else (prev.get("resolution") or "open"),
+            "resolution": explicit_res,
             "updated_at": at_iso,
             "by": author.by,
         }
@@ -341,11 +348,15 @@ def record_feedback(conn, api, run_id, items, *, checked_project=None, author=No
             pending_patterns.append((fid, dict(item, finding_id=fid)))
             entry["pattern_entry_id"] = "fact:fp-000000000000"
 
+        eff_res = entry["resolution"] or (
+            scenario_findings.default_finding_resolution(findings_by_id[fid], rem_map)
+            if fid in findings_by_id else "open"
+        )
         current[fid] = entry
         audit_items.append({
             "finding_id": fid,
             "verdict": entry["verdict"],
-            "resolution": entry["resolution"],
+            "resolution": eff_res,
         })
 
     if len(current) > MAX_FEEDBACK_ITEMS:
@@ -369,12 +380,23 @@ def record_feedback(conn, api, run_id, items, *, checked_project=None, author=No
         conn, at_iso, run_row["scenario_id"], run_id, None, "finding_feedback",
         author.by, author.agent, {"items": audit_items[:30], "count": len(audit_items)},
     )
+    visible_feedback = {
+        k: dict(
+            v,
+            resolution=v.get("resolution") or (
+                scenario_findings.default_finding_resolution(findings_by_id[k], rem_map)
+                if k in findings_by_id else "open"
+            ),
+        )
+        if isinstance(v, dict) else v
+        for k, v in current.items()
+    }
     res = {
         "view": "scenario-feedback",
         "status": "recorded",
         "run_id": run_id,
         "count": len(audit_items),
-        "feedback": current,
+        "feedback": visible_feedback,
         "recorded_patterns": recorded_patterns,
     }
     if known_fids is not None:
@@ -410,54 +432,51 @@ def _is_review_definition(defn):
 _TUNING_INPUTS = frozenset({"focus", "strict", "angles", "passes", "focus_areas", "test_cmd"})
 
 
+def _clean_scope_val(val):
+    if val is None or isinstance(val, bool):
+        return None
+    txt = str(val).strip()
+    return txt or None
+
+
+_PRIMARY_SCOPE_KEYS = frozenset({"branch", "target", "scope_target", "feature"})
+
+
 def _scope_target_key(inputs_json, defn=None):
-    """Extract normalized branch/target scope for cross-run likely_fixed grouping (ignoring free-text focus)."""
+    """Extract normalized branch/target/input scope for cross-run likely_fixed grouping (ignoring tuning/secret inputs)."""
     try:
         inp = json.loads(inputs_json or "{}")
     except (ValueError, TypeError):
         return None
     if not isinstance(inp, dict):
         return None
-    branch = (str(inp.get("branch")).strip() or None) if inp.get("branch") else None
-    raw_target = inp.get("target") or inp.get("scope_target") or inp.get("feature")
-    target = (str(raw_target).strip() or None) if raw_target else None
-    if branch is None and target is None and isinstance(defn, dict):
-        decl_inputs = defn.get("inputs")
-        if isinstance(decl_inputs, dict):
-            if any(k in decl_inputs for k in ("branch", "target", "scope_target", "feature")):
-                return None
-            extra = tuple(
-                (k, str(inp.get(k)).strip())
-                for k in sorted(decl_inputs)
-                if k not in _TUNING_INPUTS and inp.get(k) not in (None, "")
-            )
-            if extra:
-                return (None, extra)
-            if any(k not in _TUNING_INPUTS for k in decl_inputs):
-                return None
-    return (branch, target)
-
-
-def _has_completed_remediation_after(defn, step_rows):
-    """Return set of finding-emitting step IDs followed by a completed `fixed_files` remediation step."""
-    steps_def = defn.get("steps") or ()
-    remediation_positions = set()
-    step_pos_by_id = {}
-    for idx, st in enumerate(steps_def):
-        sid = st.get("id")
-        if sid:
-            step_pos_by_id[sid] = idx
-        out_data = (st.get("outputs") or {}).get("data") or {}
-        if "fixed_files" in out_data:
-            remediation_positions.add((sid, idx))
-    if not remediation_positions:
-        return frozenset()
-    done_ids = {srow["step_id"] for srow in step_rows if srow["status"] == "done"}
-    active_rem_pos = [pos for sid, pos in remediation_positions if sid in done_ids]
-    if not active_rem_pos:
-        return frozenset()
-    max_rem_pos = max(active_rem_pos)
-    return frozenset(sid for sid, pos in step_pos_by_id.items() if pos < max_rem_pos)
+    branch = _clean_scope_val(inp.get("branch"))
+    target = (
+        _clean_scope_val(inp.get("target"))
+        or _clean_scope_val(inp.get("scope_target"))
+        or _clean_scope_val(inp.get("feature"))
+    )
+    extra = ()
+    has_scope_inputs = False
+    if isinstance(defn, dict) and isinstance(defn.get("inputs"), dict):
+        decl_inputs = defn["inputs"]
+        extra_pairs = []
+        for k in sorted(decl_inputs):
+            if k in _TUNING_INPUTS:
+                continue
+            spec = decl_inputs.get(k)
+            if isinstance(spec, dict) and spec.get("type") == "secret":
+                continue
+            has_scope_inputs = True
+            if k in _PRIMARY_SCOPE_KEYS:
+                continue
+            cleaned = _clean_scope_val(inp.get(k))
+            if cleaned is not None:
+                extra_pairs.append((k, cleaned))
+        extra = tuple(extra_pairs)
+    if branch is None and target is None and not extra and has_scope_inputs:
+        return None
+    return (branch, target, extra)
 
 
 def review_hub_snapshot(conn, api=None, *, project_id=None, limit=30, strict_cli=False, checked_project=None):
@@ -560,18 +579,27 @@ def review_hub_snapshot(conn, api=None, *, project_id=None, limit=30, strict_cli
         ).fetchall():
             steps_by_run.setdefault(srow["run_id"], []).append(srow)
 
-    # Track newest done run per (scenario_id, project_id, branch, target) with its chronological index
+    # Track newest done run per (scenario_id, project_id, scope_key) with its chronological index
     latest_done_findings = {}
     per_run_extracted = []
+    remediated_by_run = {}
     for run_idx, (r, defn) in enumerate(review_runs):
         step_rows = steps_by_run.get(r["id"], [])
         deduped, dmeta = _extract_run_findings(defn, step_rows)
+        rem_map = scenario_findings.remediated_files_by_step(defn, step_rows)
+        remediated_by_run[r["id"]] = rem_map
         per_run_extracted.append((run_idx, r, defn, deduped, dmeta))
         scope_key = _scope_target_key(r["inputs_json"], defn)
         group_key = (r["scenario_id"], r["project_id"], scope_key) if scope_key is not None else None
         if (group_key is not None and r["status"] == "done" and dmeta.get("has_emitting_step")
                 and group_key not in latest_done_findings):
-            active_in_done = [f for f in deduped if f["status"] != "disproved"]
+            run_fb_done = fb_map.get(r["id"]) or {}
+            active_in_done = [
+                f for f in deduped
+                if f["status"] != "disproved"
+                and ((run_fb_done.get(f["finding_id"]) or {}).get("resolution")
+                     or scenario_findings.default_finding_resolution(f, rem_map)) != "fixed"
+            ]
             latest_done_findings[group_key] = (
                 run_idx,
                 r["id"],
@@ -593,16 +621,12 @@ def review_hub_snapshot(conn, api=None, *, project_id=None, limit=30, strict_cli
             disp_rem += dmeta["disproved"]
         scope_key = _scope_target_key(r["inputs_json"], defn)
         newest_done = latest_done_findings.get((r["scenario_id"], r["project_id"], scope_key)) if scope_key is not None else None
-        remediated_steps = _has_completed_remediation_after(defn, steps_by_run.get(rid, ()))
+        rem_map = remediated_by_run.get(rid) or {}
 
         for f in deduped:
             fb = run_fb.get(f["finding_id"]) or {}
             verdict = fb.get("verdict")
-            default_res = (
-                "unreviewed_dismissed"
-                if f["status"] == "disproved"
-                else ("fixed" if f.get("step_id") in remediated_steps else "open")
-            )
+            default_res = scenario_findings.default_finding_resolution(f, rem_map)
             resolution = fb.get("resolution") or default_res
             likely_fixed = False
             # Only flag likely_fixed for runs STRICTLY OLDER than newest_done (run_idx > newest_done_idx)

@@ -636,6 +636,9 @@
     finally{clearTimeout(timeout);if(request===state.toolsRequest){state.toolsLoading=false;toolsController=null;$('tool-catalog').setAttribute('aria-busy','false');}}
   }
   function applyToolsLocation(){
+    if(!(location.hash==='#scenarios'||location.hash.startsWith('#scenarios?'))&&document.getElementById?.('run-dialog')?.open){
+      globalThis.window?.closeScenarioRunWindow?.({fromHistory:true});
+    }
     if(location.hash==='#tools'||location.hash.startsWith('#tools?')){const params=new URLSearchParams(location.hash.split('?')[1]||'');state.toolId=params.get('tool')||'';state.toolProject=params.get('project')||'';closeToolRecord();if(state.mode!=='tools')setMode('tools',false);else{renderTools();ensureToolDetail();}}
     else if(location.hash.startsWith('#map?')){
       if(state.mode!=='map')setMode('map',false);

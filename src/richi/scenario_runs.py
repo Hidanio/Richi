@@ -1846,6 +1846,7 @@ def run_status(conn, api, run_id, *, checked_project=None, include_findings=Fals
     out = _format_status(run_row, step_rows, definition, is_baseline=is_base)
     if include_findings:
         deduped, _ = scenario_findings._extract_run_findings(definition, step_rows)
+        rem_map = scenario_findings.remediated_files_by_step(definition, step_rows)
         fb_map = scenario_findings.parse_feedback_json(run_row.get("feedback_json"))
         enriched = []
         for f in deduped:
@@ -1862,7 +1863,7 @@ def run_status(conn, api, run_id, *, checked_project=None, include_findings=Fals
                 "corroborated_by": list(f.get("corroborated_by") or ()),
                 "consensus_ratio": f.get("consensus_ratio"),
                 "verdict": fb.get("verdict"),
-                "resolution": fb.get("resolution") or ("unreviewed_dismissed" if f["status"] == "disproved" else "open"),
+                "resolution": fb.get("resolution") or scenario_findings.default_finding_resolution(f, rem_map),
             }
             if f.get("end_line") is not None:
                 item["end_line"] = f["end_line"]

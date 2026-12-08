@@ -95,7 +95,7 @@ workflow:
   | `development` | `feature-development`, `spec-feature`, `pr-ready`, `release-notes` | Plan specs, deliver features end to end with review & memory update, verify PRs, draft release notes |
   | `review` | `pre-commit-review`, `review`, `deep-review`, `bug-hunt`, `architecture-review` | Quick pre-commit checks, PR diff reviews, adversarial multi-angle/module bug hunts, and system architecture audits |
   | `research` | `engineering-research`, `incident-triage`, `baseline-check` | Hypotheses & reproducible experiments, production root-cause triage, and regression baseline comparisons |
-  | `system` | `knowledge-validation`, `knowledge-curation`, `workspace-hygiene` | Verify stored Richi knowledge against code, deduplicate/curate hypotheses & graph links, and clean workspace storage/worktrees |
+  | `system` | `knowledge-validation`, `knowledge-curation`, `workspace-hygiene` | Audit conditional TTL & Git-drift freshness (`richi freshness`) and structural hygiene (`punisher`), curate quarantined hypotheses & graph links, and clean workspace storage/indexes/worktrees |
 
 - **Blocks**: library of reusable step sequences (`tags: ["block"]`, including
   built-in starter blocks `block-context-preflight` and `block-human-signoff`),
