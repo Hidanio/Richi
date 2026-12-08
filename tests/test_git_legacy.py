@@ -224,7 +224,7 @@ class LegacyGitTests(unittest.TestCase):
                         "runtime_selection", "runtime_reload", "workspace_selection", "tool_catalog",
                         "rules_editor", "agents_editor", "scenarios_editor", "search_index_status",
                         "search_index_build", "project_tracker", "tracker_board",
-                        "project_page", "punisher_report", "sanitizer", "writing_skill", "notifications", "artifact_storage", "installation_handoff"]
+                        "project_page", "punisher_report", "freshness", "sanitizer", "writing_skill", "notifications", "artifact_storage", "installation_handoff"]
         health = {"application": "project-memory-map", "database": str(self.db),
                   "api_version": 4, "capabilities": capabilities,
                   "runtime": serve.current_runtime().as_dict(), "config_file": None,

@@ -173,7 +173,7 @@ class SanitizerBrowserTests(unittest.TestCase):
     def test_maintenance_navigation_saved_alert_copy_dismiss_and_individual_thresholds(self):
         html = (serve.BASE / "map.html").read_text(encoding="utf-8")
         rules_js = (serve.BASE / "map_assets" / "rules.js").read_text(encoding="utf-8")
-        for text in ('id="maintenance-label">Обслуживание', 'href="#settings/punisher">Punisher — качество памяти',
+        for text in ('id="maintenance-label">Обслуживание', 'href="#settings/punisher">Память и свежесть',
                      'href="#settings/sanitizer">Санитайзер — место на диске'):
             self.assertIn(text, html)
         functions = (rules_js[rules_js.index("  const settingsSection="):rules_js.index("  let writingSelection=")]

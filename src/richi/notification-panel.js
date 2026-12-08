@@ -58,7 +58,7 @@
   const sources = {
     schema: () => text('База workspace', 'Workspace database'),
     storage: () => text('Хранилище файлов', 'File storage'),
-    punisher: () => 'Punisher',
+    punisher: () => text('Память и свежесть', 'Memory & Freshness'),
     sanitizer: () => text('Санитайзер', 'Sanitizer')
   };
   function sourceName(row) { return Object.hasOwn(sources,row.source) ? sources[row.source]() : 'Richi'; }
@@ -355,9 +355,23 @@
   }
   function punisherDetails(host, row) {
     const d = row.details || {};
-    host.append(element('h3', text('Сводка проверки Punisher', 'Punisher review summary')));
+    host.append(element('h3', text('Сводка: Память и свежесть', 'Memory & Freshness summary')));
     host.append(element('p', Number.isInteger(d.actionable_count)
       ? text('Требуют проверки: ', 'Items requiring review: ') + d.actionable_count + '.' : messageFor(row)));
+    if (d.freshness_summary && typeof d.freshness_summary === 'object') {
+      const fs = d.freshness_summary;
+      const parts = [];
+      if (fs.should_notify) {
+        if (fs.git_drift) parts.push(text('Git-дрейф: ', 'Git drift: ') + fs.git_drift);
+        const aging = (fs.stale || 0) + (fs.quarantine_expired || 0);
+        if (aging) parts.push(text('истёк TTL / карантин: ', 'TTL / quarantine expired: ') + aging);
+      }
+      const structural = fs.should_notify
+        ? Math.max(0, (fs.structural_actionable || 0) - (fs.unverified_git_drift_overlap || 0))
+        : (fs.structural_actionable || 0);
+      if (structural) parts.push(text('структура: ', 'structure: ') + structural);
+      if (parts.length) host.append(element('p', parts.join(' · ') + '.', 'notice-meta'));
+    }
     if (d.checked_at) host.append(element('p', text('Проверено: ', 'Checked: ') + dateLabel(d.checked_at), 'notice-meta'));
     if (typeof d.coverage?.complete === 'boolean') {
       host.append(element('p', d.coverage.complete ? text('Охват проверки: полный.', 'Review coverage: complete.')

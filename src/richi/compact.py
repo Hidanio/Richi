@@ -197,6 +197,17 @@ def fit_response(response, maximum):
         value["ambiguity"]["candidates"].pop()
     while measure() > maximum and value.get("edges"):
         value["edges"].pop()
+    if measure() > maximum:
+        for item in cards():
+            item.pop("freshness", None)
+    if measure() > maximum:
+        for item in cards():
+            reasons = item.get("recheck_reasons")
+            if reasons:
+                kept = [r for r in reasons if "TTL expired (" not in r and "quarantine expired (" not in r]
+                if not kept and item.get("needs_recheck"):
+                    kept = ["Quarantine expired." if any("quarantine expired (" in r for r in reasons) else "TTL expired."]
+                item["recheck_reasons"] = kept
     while len(value.get("results", [])) > 1 and measure() > maximum:
         value["results"].pop()
     if value.get("read_order"):

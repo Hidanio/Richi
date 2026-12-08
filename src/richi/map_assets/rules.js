@@ -9,7 +9,8 @@
     invalid_git_anchor:'Некорректная привязка к Git',git_evidence_available:'Доступна проверка по Git',
     missing_sources:'Отсутствуют источники',verification_date_missing:'Нет даты проверки',
     invalid_verification_date:'Некорректная дата проверки',verification_after_as_of:'Дата проверки в будущем',
-    verification_age:'Давно не проверялось',nonconfirmed_knowledge:'Гипотезы и заменённые записи',
+    verification_age:'Давно не проверялось',hypothesis_quarantine_expired:'Карантин гипотез истёк',
+    nonconfirmed_knowledge:'Гипотезы и заменённые записи',
     graph_node_missing:'Отсутствует узел графа',long_summary:'Длинные описания',
     malformed_aliases:'Некорректные псевдонимы',orphan_entity:'Сущности без связей',
     exact_content_candidate:'Группы с идентичным текстом',shared_alias:'Общие псевдонимы',
@@ -27,7 +28,7 @@
       if(section===active)$(section+'-link').setAttribute('aria-current','page');
       else $(section+'-link').removeAttribute('aria-current');
     }
-    if(active==='punisher')runPunisher(punisherMode);
+    if(active==='punisher'){runPunisher(punisherMode);if(typeof loadFreshness==='function')loadFreshness(punisherMode==='refresh');}
     else if(active==='sanitizer')loadSanitizer();
     else if(active==='writing')loadWritingSkill();
     else loadIndexes();
@@ -774,30 +775,39 @@
   function rememberPunisher(){
     const report=audit.report;
     if(!report)return;
+    const sig=report.notification_signature||report.signature;
     const saved=lastViewedReport();
     if(saved?.at&&(!audit.seen||saved.at>audit.seen.at))audit.seen=saved;
     if(audit.seen?.at>=report.checked_at)return;
-    audit.seen={signature:report.signature,at:report.checked_at};
+    audit.seen={signature:sig,at:report.checked_at};
     saveAuditPreference('seen',JSON.stringify(audit.seen));
   }
   function acknowledgeVisibleReport(){
     if(audit&&!document.hidden&&inPunisher()){
       rememberPunisher();
       if(audit.report)globalThis.dispatchEvent?.(new CustomEvent('richi-punisher-viewed',{detail:{
-        workspace:audit.workspace,signature:audit.report.signature,checkedAt:audit.report.checked_at
+        workspace:audit.workspace,signature:audit.report.notification_signature||audit.report.signature,checkedAt:audit.report.checked_at
       }}));
       if(audit.error)audit.errorSeen=true;
     }
   }
+  function effectivePunisherCount(report){
+    const fs=report?.freshness_summary;
+    if(!fs)return report?.actionable||0;
+    const fresh=fs.should_notify?Math.max(0,(fs.total||0)-(fs.unverified_git_drift_overlap||0)):0;
+    return (fs.structural_actionable||0)+fresh;
+  }
   function updatePunisherNotice(){
     const report=audit?.report;
     const seen=audit?.seen;
-    const unread=report?.actionable>0&&report.signature!==seen?.signature&&!(seen?.at>report.checked_at);
-    const covered=report?.signature&&document.documentElement?.getAttribute('data-notification-punisher')===report.signature&&report.coverage?.complete!==false;
+    const sig=report?.notification_signature||report?.signature;
+    const count=effectivePunisherCount(report);
+    const unread=count>0&&sig!==seen?.signature&&!(seen?.at>report.checked_at);
+    const covered=sig&&document.documentElement?.getAttribute('data-notification-punisher')===sig&&report.coverage?.complete!==false;
     const show=audit?.enabled&&!inPunisher()&&((unread&&!covered)||(audit.error&&!audit.errorSeen));
     $('punisher-notice').hidden=!show;
     if(show){
-      const message=unread?'Punisher · требуют разбора: '+report.actionable:'Punisher';
+      const message=unread?'Punisher · требуют разбора: '+count:'Punisher';
       const previous=report?' Последняя проверка: '+new Date(report.checked_at).toLocaleString('ru-RU')+'.':'';
       $('punisher-notice-text').textContent=audit.notificationError?message+'. '+audit.notificationError+previous:
         audit.error?message+'. Проверка недоступна.'+previous:message;
@@ -874,7 +884,8 @@
         current.checked=checked;
         if(!(Number(storePreference('checked'))>=checked))saveStorePreference('checked',String(checked));
       }
-      if(data.report&&!data.report.actionable)rememberPunisher();
+      const effActionable=effectivePunisherCount(data.report);
+      if(data.report&&!effActionable)rememberPunisher();
     }catch(error){
       if(current!==audit)return;
       if(error.status===409)return reconnectPunisher();
@@ -925,10 +936,12 @@
       const scanned=report.coverage.scanned;
       root.append(make('p','index-detail',(report.coverage.complete?'Проверено':'Частичный обход')+' · записи: '+scanned.entries+', сущности: '+scanned.entities+', рёбра: '+scanned.edges+', отношения: '+scanned.relations+'. SQLite: '+(report.health==='ok'?'в порядке.':'ошибка.')));
       if(!report.coverage.complete)root.append(make('p','tools-warning','Достигнут лимит обхода. Счётчики относятся к проверенной части базы.'));
-      root.append(make('p','',report.actionable?'Требуют разбора: '+report.actionable:'В проверенной части находок для разбора нет.'));
+      const structGroups=report.groups.filter(g=>g.code!=='verification_age'&&g.code!=='hypothesis_quarantine_expired');
+      const structActionable=report.freshness_summary?report.freshness_summary.structural_actionable:report.actionable;
+      root.append(make('p','',structActionable?'Требуют разбора: '+structActionable:'В проверенной части структурных находок нет.'));
       const info=make('details');
       info.append(make('summary','','Справочные сведения · '+report.info));
-      for(const group of report.groups){
+      for(const group of structGroups){
         const row=make('div','punisher-group',reportGroup(group));
         if(group.level==='error')row.prepend(make('strong','','Ошибка · '));
         if(group.refs.length)row.append(make('small','','Примеры: '+group.refs.join(', ')));
@@ -1534,7 +1547,7 @@
     }catch{if(request===ticketRequest)rulesState.notice='unavailable';}
     finally{
       clearTimeout(timeout);
-      if(request===ticketRequest){if(typeof scenariosState!=='undefined'&&(state.mode==='scenarios'||scenariosState.data))loadScenarios();if(state.mode==='rules'||rulesState.data)loadRules();if(state.mode==='agents'||agentsState.data)loadAgents();if(state.mode==='settings' && settingsSection()!=='punisher')showSettingsSection();if(state.mode==='storage')globalThis.RichiStorage?.refresh();}
+      if(request===ticketRequest){if(typeof scenariosState!=='undefined'&&(state.mode==='scenarios'||scenariosState.data))loadScenarios();if(state.mode==='rules'||rulesState.data)loadRules();if(state.mode==='agents'||agentsState.data)loadAgents();if(state.mode==='settings' && settingsSection()!=='punisher')showSettingsSection();else if(state.mode==='settings' && settingsSection()==='punisher' && typeof loadFreshness==='function')loadFreshness();if(state.mode==='storage')globalThis.RichiStorage?.refresh();}
     }
   }
   const sendRuleChange=change=>sendMapChange('/api/rules',change);

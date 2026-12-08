@@ -551,3 +551,8 @@ def diff(source, repo, target="HEAD", worktree=False, artifact_dir=None, context
         length += len(line)
     result.update({"binary": False, "patch": "".join(patch), "truncated": truncated})
     return result
+
+
+normalize_path = _path
+resolve_commit = _resolve
+commit_blob_oid = _blob

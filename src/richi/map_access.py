@@ -63,7 +63,11 @@ def view_query(query):
         return ""
     clean = re.sub(r"(?:\\|%5[cC])&", "&", query)
     patterns = {"section": r"files|tasks|growth|scope", "task_files": r"[1-9][0-9]{0,17}",
-                "disk_group": r"candidate|review|keep", "disk_page": r"[1-9][0-9]{0,2}"}
+                "disk_group": r"candidate|review|keep", "disk_page": r"[1-9][0-9]{0,2}",
+                "k_tab": r"queue|policies|structure",
+                "k_group": r"all|git_drift|ttl_expired|hypothesis_quarantine|unverified",
+                "k_page": r"10000|[1-9][0-9]{0,3}",
+                "k_project": r"[A-Za-z0-9._:-]{1,100}"}
     try:
         fields = parse_qs(clean, keep_blank_values=True, strict_parsing=True, max_num_fields=len(patterns))
     except ValueError:

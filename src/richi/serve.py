@@ -61,6 +61,7 @@ MAP_ASSETS = {
     "scenario_tasks.js": "application/javascript; charset=utf-8",
     "scenario_run_window.css": "text/css; charset=utf-8",
     "scenario_run_window.js": "application/javascript; charset=utf-8",
+    "freshness.js": "application/javascript; charset=utf-8",
     "boot.js": "application/javascript; charset=utf-8",
 }
 API_VERSION = 4
@@ -114,7 +115,7 @@ def handoff_supported():
 CAPABILITIES = (["git_source_viewer", "legacy_git_source_viewer", "standalone_runtime",
                  "runtime_selection", "runtime_reload", "workspace_selection", "tool_catalog", "rules_editor",
                  "agents_editor", "scenarios_editor", "search_index_status", "search_index_build",
-                 "project_tracker", "tracker_board", "project_page", "punisher_report", "sanitizer", "writing_skill", "notifications", "artifact_storage"]
+                 "project_tracker", "tracker_board", "project_page", "punisher_report", "freshness", "sanitizer", "writing_skill", "notifications", "artifact_storage"]
                 + ([maps.HANDOFF_CAPABILITY] if handoff_supported() else []))
 
 
@@ -195,7 +196,7 @@ CHANGE_ERROR_STATUS = {
 # How long a request waits for its turn: reading for another reading, a change for another change.
 TURN_TIMEOUT = RULES_WORKER_TIMEOUT + 5
 RULES_SOURCE = "richi map"
-CHANGES_ONLY = "The map changes only notification read state, tracker items, standing rules, scenarios, finding triage feedback, agent settings, the writing skill, sanitizer settings, search indexes and artifact storage"
+CHANGES_ONLY = "The map changes only notification read state, tracker items, standing rules, scenarios, finding triage feedback, agent settings, the writing skill, freshness policies/actions, sanitizer settings, search indexes and artifact storage"
 # What a page that may not edit is told about agent settings that cannot be used: the full text names the file.
 SETTINGS_PROBLEM = "The agent settings cannot be used now"
 # No change the page sends nests deeper; a deeper body is refused before anything else reads it.
@@ -592,7 +593,7 @@ def _report_worker(operation, database):
 
     with closing(memory.connect_workspace(Path(database), readonly=True)) as conn, memory.transaction(conn, write=False):
         if operation == "_punisher_report":
-            report = punisher.workspace_map_report(conn, memory)
+            report = punisher.workspace_map_report(conn, memory, database=Path(database))
         else:
             memory.backend(conn)
             report = {"search": search_index.status(conn), "semantic": semantic_index.status(conn)}
@@ -618,39 +619,8 @@ def _run_report(operation, database, runtime, config_file, workspace, config_req
 
 
 def _index_operation(body):
-    """Translate the form into one fixed CLI operation for the server-selected database."""
     from . import memory, semantic_index
-
-    if body == {"index": "search"}:
-        return ["search-index", "build"]
-    if (not isinstance(body, dict) or body.get("index") != "semantic"
-            or set(body) - {"index", "endpoint", "model", "template", "rebuild"}):
-        raise ValueError("Неизвестные параметры индекса.")
-    operation = ["semantic-index", "build"]
-    for field, limit in (("endpoint", 2048), ("model", 512), ("template", 32)):
-        if field not in body:
-            continue
-        value = body[field]
-        if not isinstance(value, str) or not value.strip() or len(value) > limit or not value.isprintable():
-            raise ValueError("Проверьте поле " + field + ".")
-        value = value.strip()
-        if field == "endpoint":
-            try:
-                address = urlsplit(value)
-                if (address.username is not None or address.query or address.fragment or address.port == 0
-                        or "\\" in value or any(c.isspace() for c in value)):
-                    raise ValueError()
-                semantic_index.check_endpoint(value, memory)
-            except (ValueError, MemoryError):
-                raise ValueError("Укажите локальный HTTP(S)-адрес сервера эмбеддингов, например http://127.0.0.1:1234/v1.")
-        if field == "template" and value not in semantic_index.TEMPLATES:
-            raise ValueError("Неизвестный формат модели.")
-        operation.append("--" + field + "=" + value)
-    if not isinstance(body.get("rebuild", False), bool):
-        raise ValueError("Некорректный режим пересборки.")
-    if body.get("rebuild"):
-        operation.append("--rebuild")
-    return operation
+    return semantic_index.build_command(body, memory)
 
 
 def _build_index(database, operation, runtime, config_file, workspace, config_required, closing):
@@ -779,8 +749,8 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
     # A running map may withdraw a capability it can no longer provide.
     capabilities = list(CAPABILITIES) if capabilities is None else capabilities
     export_lock, sanitizer_lock, punisher_lock = threading.Lock(), threading.Lock(), threading.Lock()
-    tools_lock, index_lock, build_lock, git_lock = threading.Lock(), threading.Lock(), threading.Lock(), threading.Lock()
-    scan_progress = ScanProgress()
+    tools_lock, index_lock, build_lock, git_lock, freshness_lock = (threading.Lock() for _ in range(5))
+    scan_progress, freshness_progress = ScanProgress(), ScanProgress()
     store_identity = json.dumps([workspace, str(database)], ensure_ascii=True, separators=(",", ":"))
     punisher_store_key = hashlib.sha256(store_identity.encode("ascii")).hexdigest()
     last_punisher_report = punisher_error = punisher_finished = punisher_notification_error = None
@@ -958,6 +928,24 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
                 if changing:
                     sanitizer_lock.release()
             return self.send_data(200, dict(payload, editing=editing))
+
+        def freshness_request(self, action, body=None, query=""):
+            from . import freshness_ops
+            editing = True if action in ("check", "action", "policy") else self.edit_key()
+            if editing is not None:
+                status, payload = freshness_ops.map_freshness_request(
+                    action, api=memory, settings=settings, database=database, workspace=workspace, store_key=punisher_store_key,
+                    expected_store=self.headers.get("X-Richi-Freshness-Store"), body=body, query=query, editing=editing,
+                    progress=freshness_progress, lock=freshness_lock, db_matches=self.notification_database_matches,
+                    on_refresh=self.refresh_punisher_from_freshness)
+                self.send_data(status, payload)
+
+        def refresh_punisher_from_freshness(self, report):
+            nonlocal last_punisher_report, punisher_error, punisher_finished, punisher_attempts, punisher_notification_error
+            with punisher_lock:
+                if not last_punisher_report or str(report.get("observed_at", "")) > str(last_punisher_report.get("observed_at", "")):
+                    last_punisher_report, punisher_error, punisher_finished, punisher_attempts = report, None, time.time(), punisher_attempts + 1
+                    punisher_notification_error = self.record_notification_report(report)
 
         def notification_database_matches(self):
             try:
@@ -1144,6 +1132,10 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
             if url.path == "/api/sanitizer" and (not url.query or re.fullmatch(r"task_files=[1-9][0-9]{0,17}", url.query)):
                 receipt = int(url.query.split("=")[1]) if url.query else None
                 return self.sanitizer_request("status", receipt=receipt)
+            if url.path == "/api/freshness/progress" and not url.query:
+                return self.freshness_request("progress")
+            if url.path == "/api/freshness/status":
+                return self.freshness_request("status", query=url.query)
             if url.path == "/api/punisher":
                 return self.punisher_report(url.query)
             if url.path == "/favicon.ico":
@@ -1334,6 +1326,7 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
             if path.path not in ({"/api/session", "/api/notifications/read", "/api/rules", "/api/agents",
                                  "/api/scenarios", "/api/scenarios/inline", "/api/scenarios/feedback", "/api/scenario-feedback",
                                  "/api/search-indexes/build", "/api/tracker", "/api/writing-skill",
+                                 "/api/freshness/check", "/api/freshness/action", "/api/freshness/policy", "/api/freshness/handoff",
                                  "/api/sanitizer/configure", "/api/sanitizer/check",
                                  "/api/sanitizer/prepare-delete", "/api/sanitizer/delete", "/api/sanitizer/trash"} | serve_artifacts.POST_PATHS) or path.query:
                 return self.send_data(405, {"error": CHANGES_ONLY})
@@ -1360,6 +1353,9 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
                 return None
             if path.path == "/api/notifications/read":
                 return self.notification_snapshot(raw)
+            if path.path == "/api/freshness/handoff":
+                body = self.parse_change(raw)
+                return None if body is INVALID else self.freshness_request("handoff", body)
             if path.path == "/api/session":
                 # A ticket is 64 hexadecimal characters: nothing longer is parsed without the secret.
                 body = self.parse_change(raw) if len(raw) <= 256 else {}
@@ -1380,6 +1376,8 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
             body = self.parse_change(raw, max_depth=SCENARIOS_BODY_DEPTH if scenario_request else BODY_DEPTH)
             if body is INVALID:
                 return None
+            if path.path in {"/api/freshness/check", "/api/freshness/action", "/api/freshness/policy"}:
+                return self.freshness_request(path.path.rsplit("/", 1)[1], body)
             if path.path in {"/api/sanitizer/configure", "/api/sanitizer/check", "/api/sanitizer/prepare-delete", "/api/sanitizer/delete", "/api/sanitizer/trash"}:
                 return self.sanitizer_request(path.path.rsplit("/", 1)[1], body)
             if path.path in serve_artifacts.POST_PATHS:

@@ -34,7 +34,7 @@ GROUPS = (
     ("files and code evidence", ("artifact", "sources")),
     ("projects, workspaces and chats", ("project", "workspace", "use", "chat", "rules", "scenario", "skill-sources")),
     ("configuration and updates", ("config", "update")),
-    ("maintenance", ("check", "backup", "storage", "cleanup", "sanitizer", "search-index", "semantic-index", "migrate")),
+    ("maintenance", ("check", "backup", "storage", "cleanup", "sanitizer", "freshness", "search-index", "semantic-index", "migrate")),
     ("help", ("help", "capabilities")),
 )
 
@@ -606,6 +606,85 @@ DETAILS = {
         examples=(("", "richi notifications list"), ("Check Punisher now", "richi notifications list --check-punisher")), guide="DIAGNOSTICS.md"),
     "notifications read": dict(about="Use an ID from the list or --all for the current active set. Reading a notice leaves the underlying condition active.",
         examples=(("Mark the active set", "richi notifications read --all"),), guide="DIAGNOSTICS.md"),
+    "freshness": dict(about="""
+        Conditional TTL and local Git-drift freshness management with zero LLM calls.
+        Policies, group rules and per-record overrides live in the SQLite metadata
+        table without changing tags[] or requiring a schema migration.""",
+        examples=(("Inspect actionable cards", "richi freshness status --project service-example"),
+                  ("Check local Git drift against HEAD", "richi freshness status --project service-example --check-git"),
+                  ("Confirm a card in one command",
+                   "richi freshness confirm entry:fact:api-limits --expected-updated-at 2026-01-02T03:04:05.000000Z")),
+        see=("punisher", "sources git-check", "brief"), guide="FRESHNESS.md"),
+    "freshness status": dict(about="""
+        Returns freshness bucket counts and a budgeted queue of actionable records
+        (git_drift, ttl_expired, hypothesis_quarantine, unverified). Add --check-git
+        to compare attached Git anchors with local HEAD without checkout.""",
+        examples=(("", "richi freshness status --project service-example"),
+                  ("Refresh local Git drift", "richi freshness status --project service-example --check-git")),
+        guide="FRESHNESS.md"),
+    "freshness show": dict(about="""
+        Shows the full freshness evaluation, matched rule or override and optional
+        local Git checks for one entry:, entity: or edge: reference.""",
+        examples=(("", "richi freshness show entry:decision:cache-policy --check-git"),),
+        guide="FRESHNESS.md"),
+    "freshness confirm": dict(about="""
+        Updates verified_at (default today in UTC) with optimistic concurrency while
+        preserving full history, measurements and decision_card. Add --reanchor-git
+        with --reason to update structured Git anchors to clean committed bytes;
+        deleted files in HEAD are refused.""",
+        examples=(("", "richi freshness confirm entry:fact:api-limits --expected-updated-at 2026-01-02T03:04:05.000000Z"),
+                  ("Re-anchor after cosmetic refactor",
+                   'richi freshness confirm entry:decision:cache-policy --expected-updated-at 2026-01-02T03:04:05.000000Z '
+                   '--reanchor-git --reason "Comment-only refactor verified"')),
+        guide="FRESHNESS.md"),
+    "freshness set": dict(about="""
+        Sets or clears a per-record freshness override in metadata: --pin disables
+        calendar aging permanently while keeping Git drift active; --snooze-days or
+        --snooze-until temporarily defers calendar checks without modifying verified_at.""",
+        examples=(("Pin an invariant", 'richi freshness set entry:decision:core-invariant --pin --reason "Architectural invariant"'),
+                  ("Snooze for 30 days", 'richi freshness set entry:note:draft-idea --snooze-days 30 --reason "Revisit after release"'),
+                  ("Remove override", "richi freshness set entry:decision:core-invariant --clear")),
+        guide="FRESHNESS.md"),
+    "freshness archive": dict(about="""
+        Transitions a non-tracker draft hypothesis to knowledge_state='superseded'
+        with full history preservation. Confirmed records and tracker items are refused.""",
+        examples=(("", 'richi freshness archive entry:note:stale-hypothesis --expected-updated-at 2026-01-02T03:04:05.000000Z --reason "Superseded hypothesis"'),),
+        guide="FRESHNESS.md"),
+    "freshness policy": dict(about="""
+        Inspect or edit workspace/project freshness defaults and scoped group rules
+        stored in metadata.""",
+        examples=(("", "richi freshness policy show --project service-example"),
+                  ("", "richi freshness policy set --workspace --external-days 60 --hypothesis-days 14")),
+        guide="FRESHNESS.md"),
+    "freshness policy show": dict(about="""
+        Prints effective auto-class defaults, stored group rules, overrides and any
+        unreadable or newer-format policy rows.""",
+        examples=(("", "richi freshness policy show --project service-example"),),
+        guide="FRESHNESS.md"),
+    "freshness policy set": dict(about="""
+        Updates workspace or project defaults for auto-classes and workspace notification thresholds.""",
+        examples=(("", "richi freshness policy set --workspace --external-days 60 --hypothesis-days 14 --notify-threshold 5"),),
+        guide="FRESHNESS.md"),
+    "freshness policy reset": dict(about="""
+        Deletes a stored workspace or project freshness policy row so settings inherit
+        cleanly from workspace or built-in defaults.""",
+        examples=(("", "richi freshness policy reset --project service-example"),),
+        guide="FRESHNESS.md"),
+    "freshness policy rule-add": dict(about="""
+        Adds or replaces a group freshness rule matched by path globs, record kinds,
+        source types or reserved richi arch selectors.""",
+        examples=(("", 'richi freshness policy rule-add core-schemas --project service-example --mode pinned --path "src/schema*.sql" --kind decision --reason "Core storage invariants"'),),
+        guide="FRESHNESS.md"),
+    "freshness policy rule-remove": dict(about="""
+        Deletes a stored group freshness rule after checking its expected updated_at.""",
+        examples=(("", "richi freshness policy rule-remove core-schemas --expected-updated-at 2026-01-02T03:04:05.000000Z"),),
+        guide="FRESHNESS.md"),
+    "freshness handoff": dict(about="""
+        Generates a deterministic review prompt and JSON packet with expected_updated_at
+        and git-diff commands for a Knowledge Auditor service chat.""",
+        examples=(("", "richi freshness handoff --project service-example"),
+                  ("Single card JSON", "richi freshness handoff --ref entry:decision:cache-policy --format json")),
+        guide="FRESHNESS.md"),
     "punisher": dict(about="""
         A read-only report: database health plus candidates for manual review, such
         as old verification dates (--stale-days), missing sources, duplicate-looking

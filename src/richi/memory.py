@@ -114,6 +114,20 @@ def dumps(value):
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
 
 
+def git_helpers():
+    """Return (git_sources, git_legacy) without forcing leaf callers into the core import cycle."""
+    from . import git_legacy, git_sources
+    return git_sources, git_legacy
+
+
+def resolve_project_checkout(conn, project_path, expected_id=None):
+    """Return (checked_project_id, checked_checkout_root) for --project-path."""
+    from .projects import checkout_root, ensure_project_match
+    matched = ensure_project_match(conn, project_path, expected_id=expected_id)
+    project = matched["project"]
+    return project["id"], checkout_root(matched, project_path)
+
+
 def string(value, field, nullable=False, empty=False):
     if value is None and nullable:
         return None
@@ -1105,7 +1119,7 @@ def run(args, cli=None):
             from . import punisher
             with database_guard(settings.database) as database:
                 with closing(connect_workspace(database, readonly=True)) as conn, transaction(conn, write=False):
-                    report = punisher.workspace_map_report(conn, api)
+                    report = punisher.workspace_map_report(conn, api, database=database)
                 return notifications.list_notifications(settings, punisher_report=report, api=api)
         return notifications.list_notifications(settings, api=api)
     if (
@@ -1220,12 +1234,13 @@ def _run_store(args, cli, settings, held_guards):
     building_index = args.command == "search-index" and args.action == "build"
     semantic_write = args.command == "semantic-index" and (args.action in {"build", "drop"} or
                                                             (args.action == "questions" and args.json is not None))
-    from . import rules, scenario_commands
+    from . import freshness, rules, scenario_commands
     writing_rules = rules.writes(args)
+    writing_freshness = freshness.writes(args)
     writing_tracker = args.command == "tracker" and args.action not in {"list", "history"}
     writing_scenarios = scenario_commands.writes(args)
     project_path = getattr(args, "project_path", None)
-    writing = args.command in {"init", "migrate"} or getattr(args, "action", None) in {"put", "upsert"} or source_attach or adding_project or applying_scan or storage_apply or building_index or writing_rules or semantic_write or writing_scenarios
+    writing = args.command in {"init", "migrate"} or getattr(args, "action", None) in {"put", "upsert"} or source_attach or adding_project or applying_scan or storage_apply or building_index or writing_rules or writing_freshness or semantic_write or writing_scenarios
     # Provisioning performs its own registration check and recovers interrupted legacy migrations.
     open_store = connect if args.command in {"init", "migrate"} else connect_workspace
     conn = open_store(database, create=args.command == "init", readonly=not (writing or writing_tracker))
@@ -1279,6 +1294,11 @@ def _run_store(args, cli, settings, held_guards):
             # Manages its own transactions: embeddings are computed without holding a write lock.
             from . import semantic_index
             return semantic_index.run(conn, args, sys.modules[__name__])
+        if args.command == "freshness":
+            # Manages its own short read/write transactions so Git subprocesses never hold SQLite locks.
+            from . import freshness_ops
+            return freshness_ops.run_cli(conn, args, sys.modules[__name__], database, settings,
+                                         project_path=project_path)
         writing = getattr(args, "action", None) in {"put", "upsert"}
         items = payload(args.json) if writing else None
         # Like a payload, a rule or scenario change is read before the store is locked: it may wait for stdin.
@@ -1295,7 +1315,7 @@ def _run_store(args, cli, settings, held_guards):
         infer_hook_scope = args.command == "scenario" and args.action == "hook" and args.project is None
         scenario_post_export = None
         scenario_post_reject = None
-        with transaction(conn, write=writing or source_attach or adding_project or applying_scan or building_index or writing_rules or writing_tracker or writing_scenarios):
+        with transaction(conn, write=writing or source_attach or adding_project or applying_scan or building_index or writing_rules or writing_freshness or writing_tracker or writing_scenarios):
             if project_path is not None:
                 from .projects import checkout_root, ensure_project_match
                 try:

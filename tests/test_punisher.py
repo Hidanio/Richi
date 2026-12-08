@@ -150,13 +150,18 @@ WHERE 1=1
         self.assertNotIn("entry:recent", self.refs(result))
 
     def test_nonconfirmed_states_are_info_and_never_age_based_defects(self):
-        self.entry("guess", knowledge_state="hypothesis", sources=[], verified_at="2000-01-01")
+        self.entry("recent-guess", knowledge_state="hypothesis", sources=[], verified_at="2026-09-25")
+        self.entry("stale-guess", knowledge_state="hypothesis", sources=[], verified_at="2000-01-01")
         self.entry("old-version", knowledge_state="superseded", sources=[], verified_at=None)
         result = self.report()
-        self.assertEqual(result["knowledge_states"], {"hypothesis": 1, "superseded": 1})
-        self.assertTrue(all(item["level"] == "info" for item in result["findings"]))
+        self.assertEqual(result["knowledge_states"], {"hypothesis": 2, "superseded": 1})
         self.assertFalse(self.findings(result, "verification_age"))
         self.assertFalse(self.findings(result, "verification_date_missing"))
+        quarantine = self.findings(result, "hypothesis_quarantine_expired")
+        self.assertEqual([item["refs"] for item in quarantine], [["entry:stale-guess"]])
+        self.assertEqual(quarantine[0]["level"], "review")
+        other_findings = [item for item in result["findings"] if item["code"] != "hypothesis_quarantine_expired"]
+        self.assertTrue(all(item["level"] == "info" for item in other_findings))
 
     def test_missing_and_malformed_provenance_are_objective_for_confirmed(self):
         self.entry("empty-source")

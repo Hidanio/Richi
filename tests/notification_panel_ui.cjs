@@ -131,8 +131,32 @@ async function checkHistory() {
   assert.equal(reopened.updates.at(-1).readSanitizerAlert, 'current-alert');
 }
 
+async function checkPunisherOverlap() {
+  const stamp = '2026-01-01T10:00:00Z';
+  const item = {
+    id: 'pun-overlap', source: 'punisher', kind: 'punisher_findings', action: 'punisher',
+    title: 'Хранитель: 1 проблема', message: 'Git-расхождения: 1.',
+    details: {
+      actionable: 1,
+      freshness_summary: {
+        should_notify: true, git_drift: 1, stale: 0, quarantine_expired: 0,
+        structural_actionable: 1, unverified_git_drift_overlap: 1,
+      },
+      checked_at: stamp,
+    },
+    read_at: null, created_at: stamp, resolved_at: null,
+  };
+  const page = await openPage({...oldSchema, active: [item], history: [], unread_count: 1});
+  await page.click('bell');
+  await page.click('open:pun-overlap');
+  const words = page.body.texts().join('\n');
+  assert.match(words, /Git-расхождения: 1/);
+  assert.doesNotMatch(words, /структура:/);
+}
+
 (async () => {
   await checkMigration(oldSchema);
   await checkMigration(earlySeven, 'task_corrections');
   await checkHistory();
+  await checkPunisherOverlap();
 })().catch(error => { console.error(error); process.exitCode = 1; });

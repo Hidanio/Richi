@@ -11,6 +11,7 @@ import hashlib
 import json
 import unicodedata
 
+from . import freshness
 from .output import rendered as _render
 
 
@@ -175,9 +176,10 @@ def punisher(conn, args, api):
 
 
 def _inspect(conn, args, api, *, full_group_refs=False):
-    stale_days = getattr(args, "stale_days", 180)
+    raw_stale_days = getattr(args, "stale_days", None)
     summary_warn_chars = getattr(args, "summary_warn_chars", 6000)
-    if not isinstance(stale_days, int) or isinstance(stale_days, bool) or not 1 <= stale_days <= 36500:
+    if raw_stale_days is not None and (
+            not isinstance(raw_stale_days, int) or isinstance(raw_stale_days, bool) or not 1 <= raw_stale_days <= 36500):
         raise api.MemoryError("stale_days must be between 1 and 36500")
     if (not isinstance(summary_warn_chars, int) or isinstance(summary_warn_chars, bool)
             or not 1 <= summary_warn_chars <= 1000000):
@@ -196,6 +198,9 @@ def _inspect(conn, args, api, *, full_group_refs=False):
     version = conn.execute("PRAGMA user_version").fetchone()[0]
     if version not in api.SUPPORTED_VERSIONS:
         raise api.MemoryError("Unsupported database schema for Punisher; no migration was attempted")
+    freshness_store = freshness.load_store(conn)
+    eff_settings = freshness.effective_workspace_settings(freshness_store, project)
+    stale_days = raw_stale_days if raw_stale_days is not None else eff_settings["defaults"]["living_confirmed"]["ttl_days"]
 
     tables = ("projects", "entries", "relations") + (("entities", "graph_edges") if version >= 2 else ())
     totals = {}
@@ -291,12 +296,28 @@ WHERE 1=1
     # Sources are parsed before using edges for scope. Malformed/empty evidence
     # cannot silently turn a related entity into this project's own concept.
     scopes = defaultdict(set)
+    tool_scopes = defaultdict(set)
+    entry_proj_map = defaultdict(list)
+    if freshness._table_exists(conn, "entry_projects"):
+        for eid, pid in conn.execute("SELECT entry_id, project_id FROM entry_projects ORDER BY entry_id, project_id"):
+            entry_proj_map[eid].append(pid)
+    artifact_scopes = defaultdict(set)
+    if freshness._table_exists(conn, "artifact_projects"):
+        for ent_id, pid in conn.execute("SELECT entity_id, project_id FROM artifact_projects"):
+            artifact_scopes["entity:" + ent_id].add(pid)
     for edge in raw_edges:
         valid_sources, sources_well_formed = _source_list(edge["sources"])
-        if (edge["kind"] == "used_in" and edge["knowledge_state"] == "confirmed"
-                and valid_sources and sources_well_formed and edge["from_ref"].startswith("entity:")
-                and edge["to_ref"].startswith("project:")):
-            scopes[edge["from_ref"]].add(edge["to_ref"][len("project:"):])
+        if edge["knowledge_state"] == "confirmed" and valid_sources and sources_well_formed:
+            if (edge["kind"] == "used_in" and edge["from_ref"].startswith("entity:")
+                    and edge["to_ref"].startswith("project:")):
+                scopes[edge["from_ref"]].add(edge["to_ref"][len("project:"):])
+            elif (edge["kind"] == "uses_tool" and edge["from_ref"].startswith("entry:")
+                    and edge["to_ref"].startswith("entity:")):
+                from_eid = edge["from_ref"][6:]
+                st_row = conn.execute("SELECT knowledge_state FROM entries WHERE id = ?", (from_eid,)).fetchone()
+                if st_row and st_row[0] == "confirmed":
+                    for pid in entry_proj_map.get(from_eid, ()):
+                        tool_scopes[edge["to_ref"]].add(pid)
     scoped_entities = [record for record in entities if project is None or project in scopes["entity:" + record["id"]]]
     records = []
     for family, members in (("entry", entries), ("entity", scoped_entities)):
@@ -305,15 +326,16 @@ WHERE 1=1
             record["family"] = family
             if family == "entity":
                 record["project_ids"] = sorted(scopes[record["ref"]])
+                kind = record.get("kind")
+                if kind == "artifact":
+                    record["_freshness_pids"] = sorted(artifact_scopes[record["ref"]])
+                elif kind == "tool":
+                    record["_freshness_pids"] = sorted(scopes[record["ref"]] | tool_scopes[record["ref"]])
+                else:
+                    record["_freshness_pids"] = record["project_ids"]
             else:
-                record["project_ids"] = [row[0] for row in conn.execute("""
-SELECT
-    project_id
-FROM entry_projects
-WHERE 1=1
-    AND entry_id = ?
-ORDER BY project_id
-;""", (record["id"],))]
+                record["project_ids"] = list(entry_proj_map.get(record["id"], ()))
+                record["_freshness_pids"] = record["project_ids"]
             records.append(record)
     selected = {record["ref"] for record in records}
     if project is not None:
@@ -362,23 +384,28 @@ ORDER BY project_id
                 else "No source is recorded; this state does not assert confirmed knowledge.", ref,
                 knowledge_state=state)
         verified = record.get("verified_at")
-        if not verified:
-            if state == "confirmed":
-                add("verification_date_missing", "review", "No verification date is recorded; relevance needs a contextual check.", ref)
-            return
-        try:
-            verified_date = _when(verified)
-        except (TypeError, ValueError, OverflowError):
+        ev = freshness.evaluate_record(
+            record, ref, freshness_store, as_of=as_of, stale_days_override=raw_stale_days,
+            project_ids=record.get("_freshness_pids", record.get("project_ids")),
+        )
+        status = ev["status"]
+        if status == "invalid_date":
             add("invalid_verification_date", "error", "verified_at is not a valid ISO date or timezone-aware timestamp.", ref,
                 verified_at=_short(verified))
-            return
-        age = (as_of - verified_date).days
-        if age < 0:
+        elif status == "future_date":
             add("verification_after_as_of", "review", "Verification is later than the report date; check chronology or as_of.", ref,
-                verified_at=verified, age_days=age)
-        elif state == "confirmed" and age >= stale_days:
+                verified_at=verified, age_days=ev["age_days"])
+        elif status == "unverified":
+            add("verification_date_missing", "review", "No verification date is recorded; relevance needs a contextual check.", ref)
+        elif status == "stale":
             add("verification_age", "review", "Recorded verification is old; age alone does not invalidate this knowledge.", ref,
-                verified_at=verified, age_days=age)
+                verified_at=verified, age_days=ev["age_days"], ttl_days=ev["ttl_days"],
+                freshness_class=ev["class"], policy_source=ev["policy_source"], expires_at=ev["expires_at"])
+        elif status == "quarantine_expired":
+            add("hypothesis_quarantine_expired", "review",
+                "Unconfirmed hypothesis has exceeded its quarantine window; review, snooze, or archive it.", ref,
+                anchor_date=ev["anchor_date"], age_days=ev["age_days"], ttl_days=ev["ttl_days"],
+                freshness_class=ev["class"], policy_source=ev["policy_source"])
 
     for record in records:
         ref = record["ref"]
@@ -502,23 +529,29 @@ LIMIT 1
     return response
 
 
-def workspace_map_report(conn, api):
+def workspace_map_report(conn, api, *, database=None, as_of=None):
     """Timestamp the snapshot before the first transaction read, independently of scan duration."""
     observed_at = datetime.now(timezone.utc).isoformat()
     api.backend(conn)
-    report = map_report(conn, api)
+    report = map_report(conn, api, database=database, as_of=as_of)
     report["observed_at"] = observed_at
     return report
 
 
-def map_report(conn, api):
+def map_report(conn, api, *, database=None, as_of=None):
     """Count findings before CLI truncation; reveal only a few example refs per group."""
     from types import SimpleNamespace
 
-    report = _inspect(conn, SimpleNamespace(), api, full_group_refs=True)
+    report = _inspect(conn, SimpleNamespace(as_of=as_of), api, full_group_refs=True)
     groups = {}
     levels = Counter()
-    signature = hashlib.sha256()
+    structural_actionable = 0
+    stale_refs = set()
+    quarantine_refs = set()
+    unverified_refs = set()
+    unverified_drift_refs = set()
+    structural_signature = hashlib.sha256()
+    full_signature = hashlib.sha256()
     for finding in report["findings"]:
         level, code, refs = finding["level"], finding["code"], finding["refs"]
         levels[level] += 1
@@ -526,12 +559,87 @@ def map_report(conn, api):
         group["count"] += 1
         group["refs"].extend(refs[:3 - len(group["refs"])])
         if level != "info":
-            # Elapsed days change on every check of the same aging card.
             identity = [level, code, refs]
             details = finding.get("details", {})
             identity.extend(details.get(key) for key in ("member_count", "summary_sha256", "count", "endpoints"))
-            signature.update(json.dumps(identity, ensure_ascii=True).encode("ascii"))
+            encoded = json.dumps(identity, ensure_ascii=True).encode("ascii")
+            full_signature.update(encoded)
+            if code == "verification_age":
+                stale_refs.update(refs)
+            elif code == "hypothesis_quarantine_expired":
+                quarantine_refs.update(refs)
+            else:
+                if code == "verification_date_missing":
+                    unverified_refs.update(refs)
+                structural_actionable += 1
+                structural_signature.update(encoded)
+
+    store = freshness.load_store(conn)
+    eff = freshness.effective_workspace_settings(store)
+    git_drift = 0
+    decision_git_drift = 0
+    if database is not None:
+        cache = freshness.load_cache(database, conn=conn)
+        if cache:
+            drift_identities = []
+            for ref, cached in sorted(cache.get("records", {}).items()):
+                if not isinstance(cached, dict) or not cached.get("results"):
+                    continue
+                family, _, ident = ref.partition(":")
+                table = {"entry": "entries", "entity": "entities", "edge": "graph_edges"}.get(family)
+                if not table or not freshness._table_exists(conn, table):
+                    continue
+                cur = conn.execute("SELECT * FROM " + table + " WHERE id = ?", (ident,))
+                raw_row = cur.fetchone()
+                if not raw_row:
+                    continue
+                rec = dict(zip([c[0] for c in cur.description], raw_row))
+                git_res = freshness.cached_git_for(ref, rec, cache)
+                if not git_res:
+                    continue
+                pids = freshness.freshness_project_ids(conn, ref, rec)
+                ev = freshness.evaluate_record(rec, ref, store, as_of=report["as_of"],
+                                               git_results=git_res, project_ids=pids)
+                if ev["status"] != "git_drift":
+                    continue
+                stale_refs.discard(ref)
+                quarantine_refs.discard(ref)
+                if ref in unverified_refs:
+                    unverified_drift_refs.add(ref)
+                git_drift += 1
+                if family == "entry" and rec.get("kind") in ("decision", "procedure"):
+                    decision_git_drift += 1
+                drifted_paths = (ev.get("git_summary") or {}).get("drifted_paths") or []
+                drift_identities.append([ref, drifted_paths])
+            if drift_identities:
+                full_signature.update(json.dumps(["git_drift", drift_identities], ensure_ascii=True).encode("ascii"))
+
+    freshness_stale = len(stale_refs)
+    freshness_quarantine = len(quarantine_refs)
+    threshold = eff["notify_threshold"]
+    notify_drift = eff["notify_on_decision_git_drift"]
+    total_freshness = freshness_stale + freshness_quarantine + git_drift
+    freshness_should_notify = bool(
+        (threshold > 0 and total_freshness >= threshold)
+        or (notify_drift and decision_git_drift >= 1)
+    )
+    freshness_summary = {
+        "stale": freshness_stale,
+        "quarantine_expired": freshness_quarantine,
+        "git_drift": git_drift,
+        "decision_git_drift": decision_git_drift,
+        "total": total_freshness,
+        "structural_actionable": structural_actionable,
+        "unverified_git_drift_overlap": len(unverified_drift_refs),
+        "notify_threshold": threshold,
+        "notify_on_decision_git_drift": notify_drift,
+        "should_notify": freshness_should_notify,
+    }
+    full_sig = full_signature.hexdigest()
+    notif_sig = full_sig if freshness_should_notify else structural_signature.hexdigest()
     return {"checked_at": datetime.now(timezone.utc).isoformat(), "as_of": report["as_of"], "coverage": report["coverage"],
             "health": report["health"]["status"], "groups": list(groups.values()),
             "actionable": levels["review"] + levels["error"], "info": levels["info"],
-            "signature": signature.hexdigest()}
+            "freshness_summary": freshness_summary,
+            "notification_signature": notif_sig,
+            "signature": full_sig}

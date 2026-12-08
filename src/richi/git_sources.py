@@ -440,3 +440,7 @@ def run(conn, args, api, database):
     if args.action == "related":
         return related(conn, args, api, database)
     raise api.MemoryError("Unknown Git source command")
+
+
+load_record = _record
+resolve_repository = _repository

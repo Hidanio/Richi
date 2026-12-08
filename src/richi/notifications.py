@@ -173,7 +173,37 @@ def _punisher(state, report):
             or not signature or type(complete) is not bool):
         raise ValueError("Invalid Punisher report")
     previous = state["active"].get("punisher")
-    if count and (complete or previous is None or previous["signature"] == signature):
+    fs = report.get("freshness_summary")
+    if isinstance(fs, dict):
+        structural = fs.get("structural_actionable", 0)
+        fresh_total = fs.get("total", 0)
+        fresh_notify = bool(fs.get("should_notify"))
+        overlap = int(fs.get("unverified_git_drift_overlap", 0))
+        should_alert = structural > 0 or fresh_notify
+        notif_sig = report.get("notification_signature") or signature
+        if not isinstance(notif_sig, str) or not notif_sig:
+            raise ValueError("Invalid Punisher notification signature")
+        if should_alert and (complete or previous is None or previous["signature"] == notif_sig):
+            parts = []
+            if fresh_notify:
+                if fs.get("git_drift"):
+                    parts.append("Git-дрейф: {}".format(fs["git_drift"]))
+                aging = fs.get("stale", 0) + fs.get("quarantine_expired", 0)
+                if aging:
+                    parts.append("истёк TTL / карантин: {}".format(aging))
+            eff_structural = max(0, structural - overlap) if fresh_notify else structural
+            if eff_structural:
+                parts.append("структура: {}".format(eff_structural))
+            shown_count = structural + (max(0, fresh_total - overlap) if fresh_notify else 0)
+            summary_text = " · ".join(parts) + "." if parts else "Требуют проверки: {}.".format(shown_count)
+            details = dict(signature=notif_sig, actionable_count=shown_count,
+                           checked_at=stamp, coverage={"complete": complete}, freshness_summary=fs)
+            _observe(state, "punisher", notif_sig, kind="punisher_findings",
+                     title="Память и свежесть требуют внимания",
+                     message=summary_text, action="punisher", details=details)
+        elif complete:
+            _observe(state, "punisher")
+    elif count and (complete or previous is None or previous["signature"] == signature):
         details = dict(signature=signature, actionable_count=count, checked_at=stamp, coverage={"complete": complete})
         _observe(state, "punisher", signature, kind="punisher_findings", title="Punisher нашёл замечания",
                  message="Требуют проверки: {}.".format(count), action="punisher", details=details)
