@@ -1785,7 +1785,7 @@
     for(const item of list(scnData?.scenarios))knownScenarioIds.add(item.id);
     for(const item of list(scnData?.builtin_templates))knownScenarioIds.add(item.id);
     if(!knownScenarioIds.size){
-      for(const sid of ['architecture-review','baseline-check','block-context-preflight','block-human-signoff','bug-hunt','deep-review','engineering-research','feature-development','incident-triage','knowledge-curation','knowledge-validation','onboarding','pr-ready','pre-commit-review','project-onboarding','release-notes','review','spec-feature','workspace-hygiene'])knownScenarioIds.add(sid);
+      for(const sid of ['baseline-check','block-context-preflight','block-evidence-anchor','block-grounded-review','block-human-signoff','bug-hunt','deep-review','engineering-research','feature-development','incident-triage','knowledge-curation','knowledge-validation','onboarding','pre-commit-review','project-onboarding','release-notes','review','workspace-hygiene'])knownScenarioIds.add(sid);
       if(typeof scenariosState!=='undefined'&&!scenariosState.loading&&typeof loadScenarios==='function')loadScenarios();
     }
     for(const sid of [...knownScenarioIds].sort())scenarioList.append(new Option(sid,sid));

@@ -47,12 +47,13 @@ richi --compact-json scenario apply --json change.json
 отчётов, `builtin_categories` (`onboarding`, `development`, `review`,
 `research`, `system`), `artifact_uri_contract` и предметные разделы. Встроенные
 шаблоны охватывают онбординг (`onboarding`, `project-onboarding`), разработку и релизы
-(`feature-development`, `spec-feature`, `pr-ready`, `release-notes`), ревью
-(`architecture-review`, `deep-review`, `review`, `pre-commit-review`,
-`bug-hunt`), исследования (`engineering-research`, `incident-triage`,
-`baseline-check`), системное обслуживание самого Richi (`knowledge-validation`,
-`knowledge-curation`, `workspace-hygiene`) и переиспользуемые кубики
-(`block-context-preflight`, `block-human-signoff`). В определении сценария
+(`feature-development`, `release-notes`), ревью (`deep-review`, `review`,
+`pre-commit-review`, `bug-hunt`), исследования (`engineering-research`,
+`incident-triage`, `baseline-check`), периодическое системное обслуживание самого
+Richi (`knowledge-validation`, `knowledge-curation`, `workspace-hygiene` — для
+запуска в отдельном чистом сервисном чате) и переиспользуемые кубики
+(`block-context-preflight`, `block-grounded-review`, `block-evidence-anchor`,
+`block-human-signoff`). В определении сценария
 можно указать необязательное поле `category` (строчный slug `1-48` символов
 латиницы, цифр, `_` или `-`, начинающийся со строчной буквы; `all` и
 `uncategorized` зарезервированы, при этом `--category uncategorized` фильтрует
@@ -100,7 +101,8 @@ richi --compact-json scenario apply --json change.json
   подстановка `{{...}}` внутри `command.params.command` обязана заканчиваться на
   `| shell`).
 - Помечай переиспользуемые заготовки тегом `"block"` (как встроенные
-  `block-context-preflight` и `block-human-signoff`) и встраивай другой сценарий
+  `block-context-preflight`, `block-grounded-review`, `block-evidence-anchor` и
+  `block-human-signoff`) и встраивай другой сценарий
   одним узлом с `type: "scenario"` и
   `params: {"scenario": "<id>", "scope": "project"|"global"|"builtin", "inputs": {...}}`
   (секретные входы дочернего блока требуют `{{inputs.<parent_secret>}}`). При

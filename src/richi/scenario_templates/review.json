@@ -3,8 +3,8 @@
   "format_version": 1,
   "id": "review",
   "title": "Branch review",
-  "description": "Review the full diff of a branch against its target with project memory context and parallel review angles.",
-  "when_to_use": "When the user asks to review a branch, diff or pull request.",
+  "description": "Review the full diff of a branch against its target across parallel review angles with project memory context and a consolidated /#storage PR review report.",
+  "when_to_use": "When reviewing a branch, diff or pull request across orthogonal specialist angles (security, tests, API, migrations, performance).",
   "run_title": "Review: {{inputs.branch}}",
   "category": "review",
   "tags": ["review"],
@@ -42,9 +42,11 @@
       "id": "context",
       "type": "memory.brief",
       "title": "Load prior memory for the diff",
+      "needs": [],
       "params": {
         "question": "{{inputs.branch}}",
         "limit": 12,
+        "include_past_runs": true,
         "include_learnings": true
       }
     },
@@ -60,7 +62,7 @@
         "skill": {
           "default": "code-review"
         },
-        "instruction": "Review the full diff {{inputs.base}}...{{inputs.branch}} focusing on {{matrix.angle}} (strict={{inputs.strict}}). Prior memory context: {{steps.context.summary}}. Return data.findings as a list of objects (may be empty []), each with file (relative path), line (>= 1), severity (P0|P1|P2|nit), title (3-300 chars) and evidence (>= 10 chars)."
+        "instruction": "Review the full diff {{inputs.base}}...{{inputs.branch}} focusing on {{matrix.angle}} (strict={{inputs.strict}}). Prior memory & FP learnings: {{steps.context.summary}}. Return data.findings as a list of objects (may be empty []), each with file (relative path), line (>= 1), severity (P0|P1|P2|nit), title (3-300 chars) and evidence (>= 10 chars)."
       },
       "hints": {
         "subagent": true
@@ -83,10 +85,11 @@
     {
       "id": "merge",
       "type": "instruction",
-      "title": "Merge and rank findings",
+      "title": "Merge, rank and publish PR review report",
       "needs": ["angle"],
+      "if": "steps.angle.status == 'done'",
       "params": {
-        "text": "Deduplicate and rank all findings from {{steps.angle.data.findings}} by severity. Present a concise review summary and return the final list in data.findings as objects with file, line (>= 1), severity (P0|P1|P2|nit), title (3-300 chars) and evidence (>= 10 chars)."
+        "text": "Deduplicate and rank all findings from {{steps.angle.data.findings}} by severity. In prod runs with a registered project (`artifact_put_hint` present), publish the consolidated PR review report via stdin (`richi artifact put - --name pr-review.md --id pr-review-report --title \"PR Review: {{inputs.branch}}\" --type report --base <0_OR_HEAD_UUID> --project <ID> --request-id <REQ_ID>`, following `artifact_put_hint`) + `richi artifact shorten <URI>` and attach `artifacts: [\"<SHORT_URI>\"]`. Return ranked data.findings."
       },
       "outputs": {
         "data": {
@@ -108,8 +111,9 @@
       "type": "gate",
       "title": "Review decision",
       "needs": ["merge"],
+      "if": "steps.merge.status == 'done'",
       "params": {
-        "question": "Which review findings should be accepted for {{inputs.branch}}?",
+        "question": "Merged findings for {{inputs.branch}} ({{steps.merge.summary}}). Which review findings should be accepted?",
         "options": ["all", "selected", "none"],
         "allow_comment": true
       }

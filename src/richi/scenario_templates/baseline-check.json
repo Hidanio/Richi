@@ -3,7 +3,7 @@
   "format_version": 1,
   "id": "baseline-check",
   "title": "Baseline metric comparison",
-  "description": "Measure key metrics (latency, bundle size, warning count or test failures) and compare them automatically against a pinned baseline in Richi.",
+  "description": "Measure quantitative metrics (latency, bundle size, warning count or test failures), archive raw output in /#storage, and compare automatically against a pinned baseline in Richi.",
   "when_to_use": "Before optimization, migration or release to verify there is no numerical regression.",
   "run_title": "Baseline: {{inputs.target}}",
   "category": "research",
@@ -22,6 +22,7 @@
       "id": "context",
       "type": "memory.brief",
       "title": "Load prior measurement history",
+      "needs": [],
       "params": {
         "question": "baseline {{inputs.target}}",
         "limit": 8,
@@ -31,10 +32,10 @@
     {
       "id": "measure",
       "type": "instruction",
-      "title": "Measure metrics",
+      "title": "Measure metrics and archive /#storage raw output",
       "needs": ["context"],
       "params": {
-        "text": "Run the measurement for '{{inputs.target}}' (context: {{steps.context.summary}}). Return numeric values in data.duration_ms (number) and data.warnings_count (number)."
+        "text": "Run the measurement for '{{inputs.target}}' (context: {{steps.context.summary}}). In prod runs with a registered project (`artifact_put_hint` present), publish raw metrics output via stdin (`richi artifact put - --name metrics.json --id baseline-metrics --title \"Baseline: {{inputs.target}}\" --type report --base <0_OR_HEAD_UUID> --project <ID> --request-id <REQ_ID>`, following `artifact_put_hint`) + `richi artifact shorten <URI>` and attach `artifacts: [\"<SHORT_URI>\"]`. Return numeric values in data.duration_ms (number) and data.warnings_count (number)."
       },
       "outputs": {
         "data": {
@@ -54,6 +55,7 @@
       "type": "compare",
       "title": "Compare against baseline",
       "needs": ["measure"],
+      "if": "steps.measure.status == 'done'",
       "params": {
         "step": "measure",
         "metrics": ["duration_ms", "warnings_count"]
@@ -64,8 +66,9 @@
       "type": "gate",
       "title": "Accept metric delta?",
       "needs": ["compare_base"],
+      "if": "steps.compare_base.status == 'done'",
       "params": {
-        "question": "Baseline delta: {{steps.compare_base.summary}}. Accept these results?",
+        "question": "Baseline delta: {{steps.compare_base.summary}}. Accept these results? (Pin a new prod baseline via richi scenario baseline {{run.id}}.)",
         "options": ["accept", "investigate_regression"],
         "allow_comment": true
       }

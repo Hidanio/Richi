@@ -3,8 +3,8 @@
   "format_version": 1,
   "id": "incident-triage",
   "title": "Incident and defect triage",
-  "description": "Check prior incidents in memory, reproduce and isolate the root cause, agree on mitigation and record the investigation.",
-  "when_to_use": "When investigating an incident, alert or defect where proven root cause must stay separate from hypotheses.",
+  "description": "Check prior incidents in memory, reproduce and isolate the root cause with a /#storage RCA bundle, agree on mitigation and record the investigation.",
+  "when_to_use": "When investigating an incident, outage or defect where proven root cause must stay separate from unverified hypotheses.",
   "run_title": "Incident: {{inputs.symptom}}",
   "category": "research",
   "tags": ["incident", "debug", "daily"],
@@ -21,6 +21,7 @@
       "id": "prior",
       "type": "memory.brief",
       "title": "Check similar incidents in memory",
+      "needs": [],
       "params": {
         "question": "{{inputs.symptom}}",
         "limit": 12,
@@ -30,10 +31,10 @@
     {
       "id": "rca",
       "type": "instruction",
-      "title": "Reproduce and isolate root cause",
+      "title": "Reproduce, isolate root cause and publish /#storage RCA",
       "needs": ["prior"],
       "params": {
-        "text": "Investigate '{{inputs.symptom}}' using prior records ({{steps.prior.summary}}). Keep proven root cause separate from hypotheses. Return data.root_cause (string) and data.reproduced (boolean)."
+        "text": "Investigate '{{inputs.symptom}}' using prior records ({{steps.prior.summary}}) and `git log` / `richi sources related --project <ID> --path <REL_PATH>` / `richi sources history --ref <REF>`. Keep proven root cause strictly separate from hypotheses. In prod runs with a registered project (`artifact_put_hint` present), publish reproduction traces/logs via stdin (`richi artifact put - --name rca.md --id incident-rca --title \"RCA: {{inputs.symptom}}\" --type report --base <0_OR_HEAD_UUID> --project <ID> --request-id <REQ_ID>`, following `artifact_put_hint`) + `richi artifact shorten <URI>` and attach `artifacts: [\"<SHORT_URI>\"]`. Return data.root_cause (string) and data.reproduced (boolean)."
       },
       "outputs": {
         "data": {
@@ -67,19 +68,19 @@
       "needs": ["mitigate_gate"],
       "if": "steps.rca.status == 'done' and steps.mitigate_gate.status == 'done' and steps.mitigate_gate.answer != 'document_only'",
       "params": {
-        "text": "Execute the agreed strategy '{{steps.mitigate_gate.answer}}' (comment: {{steps.mitigate_gate.comment}}) for root cause '{{steps.rca.data.root_cause}}', verify with tests and report the outcome."
+        "text": "Execute mitigation '{{steps.mitigate_gate.answer}}' (notes: {{steps.mitigate_gate.comment | default('none')}}) for root cause '{{steps.rca.data.root_cause}}', verify with regression tests, and when a code fix is applied capture Git evidence via `richi sources capture --project <ID> --path <REL_PATH> --output <TMP_DIR>/src.json` for postmortem confirmation."
       }
     },
     {
       "id": "record_rca",
       "type": "memory.record",
       "title": "Record investigation in memory",
-      "needs": ["apply_fix"],
+      "needs": ["mitigate_gate", "apply_fix"],
       "if": "steps.rca.status == 'done' and steps.mitigate_gate.status == 'done'",
       "params": {
         "kind": "investigation",
         "title": "RCA: {{inputs.symptom}}",
-        "summary": "Root cause: {{steps.rca.data.root_cause}}\nDetails: {{steps.rca.summary}}\nMitigation: {{steps.mitigate_gate.answer}} ({{steps.mitigate_gate.comment}})",
+        "summary": "Root cause: {{steps.rca.data.root_cause}}\nDetails: {{steps.rca.summary}}\nMitigation: {{steps.mitigate_gate.answer}} ({{steps.mitigate_gate.comment | default('none')}})",
         "tags": ["incident", "rca"],
         "knowledge_state": "hypothesis"
       }

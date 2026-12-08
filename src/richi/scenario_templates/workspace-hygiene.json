@@ -2,9 +2,9 @@
   "format": "richi-scenario",
   "format_version": 1,
   "id": "workspace-hygiene",
-  "title": "Workspace storage, worktree and journal cleanup",
-  "description": "Inspect SQLite storage footprint, experiment scratch folders, linked Git worktrees and scenario journals, then run only human-approved cleanup actions.",
-  "when_to_use": "When disk usage grows, old experiment worktrees or scratch directories accumulate, or Richi indexes and scenario journals need maintenance.",
+  "title": "Workspace storage, Artifact Store, worktree and journal cleanup",
+  "description": "Monthly Richi maintenance scenario: inspect SQLite, indexes, Artifact Store (/#storage) integrity and compression, experiment worktrees and scenario journals, then run human-approved maintenance and publish a longitudinal growth snapshot.",
+  "when_to_use": "Monthly in a dedicated clean service chat when SQLite or Artifact Store footprint grows or experiment worktrees, scratch folders and scenario journals accumulate.",
   "run_title": "Workspace Hygiene ({{now.date}})",
   "category": "system",
   "tags": ["system", "maintenance", "cleanup", "storage", "richi"],
@@ -26,10 +26,10 @@
     {
       "id": "inspect_footprint",
       "type": "instruction",
-      "title": "Measure storage, Sanitizer leftovers and journal size",
+      "title": "Measure SQLite, Artifact Store, Sanitizer leftovers and journal size",
       "needs": [],
       "params": {
-        "text": "Run a non-destructive workspace storage and disk audit (do not delete any files, WAL/SHM, history or Git blobs; `sanitizer check` only updates `.sanitizer.json`). Omit `--project-path` on workspace-level commands (`storage optimize`, `search-index`, `sanitizer`, `notifications`, `artifact verify`, and `scenario report` when running workspace-wide). Run `richi storage stats --deep --files --max-chars 8000`, `richi storage optimize` (read-only plan), `richi search-index status`, `richi sanitizer status`, and `richi sanitizer check` (add `--discover` when {{inputs.discover_disk}} is true). For each registered experiment ID listed in Sanitizer (`last_check.items` / `task_files`), run `richi cleanup report <EXPERIMENT>`. Also inspect `richi scenario log --entries 20`, `richi scenario runs --active`, `richi scenario runs --unlinked`, `richi notifications list`, `richi artifact verify` (only when `artifact_objects` is present in `storage stats`), and `richi check`. Return data.reclaimable_items (list), data.review_only_items (list) and data.index_plan (object)."
+        "text": "Run a non-destructive storage and disk audit (omit `--project-path` and `--project` on workspace-only commands `storage optimize --apply`, `search-index`, `semantic-index`, `sanitizer`, `notifications`, and bare `artifact verify`/`repack`/`backup`). Execute `richi storage stats --deep --files --max-chars 8000`, `richi storage optimize`, `richi search-index status`, `richi semantic-index status`, `richi sanitizer status`, and `richi sanitizer check` (add `--discover` when {{inputs.discover_disk}} is true). Run `richi cleanup report <EXPERIMENT>` for each tracked experiment, plus `richi scenario log --entries 20`, `richi scenario runs --active`, `richi notifications list`, `richi artifact verify` (when `artifact_objects` exists), and `richi check`. Return data.reclaimable_items (list), data.review_only_items (list) and data.index_plan (object)."
       },
       "outputs": {
         "data": {
@@ -65,14 +65,14 @@
     {
       "id": "classify_safety",
       "type": "instruction",
-      "title": "Audit worktree and file deletion safety",
+      "title": "Audit worktree, database and Artifact Store maintenance safety",
       "needs": ["inspect_footprint"],
       "if": "steps.inspect_footprint.status == 'done'",
       "hints": {
         "subagent": true
       },
       "params": {
-        "text": "In a clean context, review the storage and disk findings ({{steps.inspect_footprint.summary}}; reclaimable: {{steps.inspect_footprint.data.reclaimable_items | default('[]')}}; review-only: {{steps.inspect_footprint.data.review_only_items | default('[]')}}) using CLEANUP.md, SANITIZER.md and STORAGE.md. Flag any repository or worktree with uncommitted edits, stashes, unmerged commits, active processes or unique unsaved outputs as keep/manual-review. Group safe actions into: (1) database/index/journal maintenance (`storage optimize --apply`, `search-index build` when `search_index`/`source_anchors` is installed and dirty or drifted, and `scenario log --clear --older-than-hours <INT>` when `{{inputs.journal_keep_hours}} >= 1` or bare `scenario log --clear` when `<= 0`), and (2) exact `cleanup apply <EXPERIMENT> --proposal <TOKEN> --path <PATH>` commands with estimated space. Return data.safe_commands (list)."
+        "text": "In a clean context, audit {{steps.inspect_footprint.summary}} (reclaimable: {{steps.inspect_footprint.data.reclaimable_items | default('[]')}}; review-only: {{steps.inspect_footprint.data.review_only_items | default('[]')}}). Keep any worktree or folder with uncommitted edits, stashes, unmerged commits or active processes as manual-review. Group safe commands into: (1) DB/index/artifact/journal maintenance (`richi storage optimize --apply`, `richi search-index build` if dirty, `richi artifact repack` if uncompressed/legacy blobs exist, optional `richi artifact backup --output <NEW_DIR>`, and `richi scenario log --clear --older-than-hours <INT>` when `{{inputs.journal_keep_hours}} >= 1` or bare `richi scenario log --clear` when `<= 0`), and (2) exact token-gated `richi cleanup apply <EXPERIMENT> --proposal <TOKEN> --path <PATH>` commands. Return data.safe_commands (list)."
       },
       "outputs": {
         "data": {
@@ -96,7 +96,7 @@
       "needs": ["classify_safety"],
       "if": "steps.classify_safety.status == 'done'",
       "params": {
-        "question": "Workspace hygiene summary:\n{{steps.classify_safety.summary}}\n\nWhich cleanup actions do you approve?",
+        "question": "Workspace hygiene summary:\n{{steps.classify_safety.summary}}\n\nWhich cleanup actions do you approve? (Optionally specify a new bundle directory <NEW_DIR> for artifact backup --output in comment.)",
         "options": ["db_and_journal_only", "all_approved_items", "none"],
         "allow_comment": true
       }
@@ -104,11 +104,11 @@
     {
       "id": "execute_cleanup",
       "type": "instruction",
-      "title": "Execute approved cleanup and verify store health",
+      "title": "Execute approved cleanup, repack artifacts and verify store health",
       "needs": ["approve_cleanup"],
       "if": "steps.classify_safety.status == 'done' and steps.approve_cleanup.status == 'done' and steps.approve_cleanup.answer != 'none'",
       "params": {
-        "text": "Execute only the actions approved by '{{steps.approve_cleanup.answer}}' (notes: {{steps.approve_cleanup.comment}}) from {{steps.classify_safety.data.safe_commands | default('[]')}}: prune old finished-run events via `richi scenario log --clear --older-than-hours <INT>` (when `{{inputs.journal_keep_hours}} >= 1`, or bare `richi scenario log --clear` when `<= 0`), run `richi storage optimize --apply` if recommended (omit `--project-path`; Richi backs up SQLite automatically), run `richi search-index build` if `search_index`/`source_anchors` was installed and reported dirty/drifted (omit `--project-path`), and — only when `steps.approve_cleanup.answer == 'all_approved_items'` — run `richi cleanup apply <EXPERIMENT> --proposal <TOKEN> --path <APPROVED_PATH>` for explicitly approved experiment items. Never manually delete WAL/SHM, Git blobs or unapproved paths. Re-run `richi check` and `richi storage stats` and return data.completed_actions (list)."
+        "text": "Execute only actions approved by '{{steps.approve_cleanup.answer}}' (notes: {{steps.approve_cleanup.comment | default('none')}}) from {{steps.classify_safety.data.safe_commands | default('[]')}} (omit `--project-path` and `--project` on workspace-only commands): prune journal via `richi scenario log --clear` (add `--older-than-hours <INT>` when `{{inputs.journal_keep_hours}} >= 1`), run `richi storage optimize --apply` if planned, `richi search-index build` if dirty, `richi artifact repack` if artifacts exist, `richi artifact backup --output <NEW_DIR>` if a bundle path was requested in `comment`, and — ONLY when `answer == 'all_approved_items'` — `richi cleanup apply <EXPERIMENT> --proposal <TOKEN> --path <APPROVED_PATH>`. Re-run `richi check` and `richi storage stats`; when >= 1 project exists (`richi project list`), publish the longitudinal footprint snapshot via `richi artifact put - --name hygiene.json --id workspace-hygiene-report --title \"Workspace Hygiene Snapshot\" --type report --base <0_OR_HEAD_UUID> --project <ID> --request-id <REQ_ID>` (omit `--task` if workspace-wide; run `richi artifact diff <PREV_URI> <NEW_URI>` if v2+) + `richi artifact shorten <URI>` and attach `artifacts: [\"<SHORT_URI>\"]`. Return data.completed_actions (list)."
       },
       "outputs": {
         "data": {

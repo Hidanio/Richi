@@ -91,14 +91,15 @@ workflow:
 
   | Category | Built-in templates | Typical use |
   |---|---|---|
-  | `onboarding` | `onboarding`, `project-onboarding` | Interactive tour of all Richi capabilities (with the live `/onboarding` visual cockpit) for new installs, plus repository onboarding & initial knowledge base |
-  | `development` | `feature-development`, `spec-feature`, `pr-ready`, `release-notes` | Plan specs, deliver features end to end with review & memory update, verify PRs, draft release notes |
-  | `review` | `pre-commit-review`, `review`, `deep-review`, `bug-hunt`, `architecture-review` | Quick pre-commit checks, PR diff reviews, adversarial multi-angle/module bug hunts, and system architecture audits |
-  | `research` | `engineering-research`, `incident-triage`, `baseline-check` | Hypotheses & reproducible experiments, production root-cause triage, and regression baseline comparisons |
-  | `system` | `knowledge-validation`, `knowledge-curation`, `workspace-hygiene` | Audit conditional TTL & Git-drift freshness (`richi freshness`) and structural hygiene (`punisher`), curate quarantined hypotheses & graph links, and clean workspace storage/indexes/worktrees |
+  | `onboarding` | `onboarding`, `project-onboarding` | Interactive tour of all Richi capabilities (with the live `/onboarding` visual cockpit) for new installs, plus repository onboarding, `/#storage` architecture dossier & initial knowledge base |
+  | `development` | `feature-development`, `release-notes` | End-to-end feature delivery (`/#storage` spec, implementation, tests, embedded `block-grounded-review`, memory & Git anchors) and release readiness with `/#storage` changelogs |
+  | `review` | `pre-commit-review`, `review`, `deep-review`, `bug-hunt` | Fast pre-commit diff checks, multi-angle PR reviews, seven-stage code & architecture reviews with `/#storage` ADR reports, and replicated adversarial bug hunts with remediation |
+  | `research` | `engineering-research`, `incident-triage`, `baseline-check` | Hypotheses & cleanup-tracked experiments with `/#storage` benchmark traces, production RCA bundles, and baseline metric comparisons |
+  | `system` | `knowledge-validation`, `knowledge-curation`, `workspace-hygiene` | Periodic Richi maintenance (run in a dedicated clean service chat): Gate-D4 conditional TTL & Git-drift validation, hypothesis quarantine & provenance-safe deduplication, and SQLite / `/#storage` (`verify`/`repack`/`backup`) / worktree cleanup |
 
 - **Blocks**: library of reusable step sequences (`tags: ["block"]`, including
-  built-in starter blocks `block-context-preflight` and `block-human-signoff`),
+  built-in blocks `block-context-preflight`, `block-grounded-review`,
+  `block-evidence-anchor` and `block-human-signoff`),
   block authoring, inserting a block into a scenario as a linked `scenario` step
   or unpacked steps, and portable `.json` export/import with surface inspection
   (copying `richi scenario import --inspect` / `--trust-sha256` on a bookmarked

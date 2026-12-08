@@ -3,7 +3,7 @@
   "format_version": 1,
   "id": "block-context-preflight",
   "title": "Memory brief & read-only preflight",
-  "description": "Reusable building block that loads relevant Richi project memory and performs a read-only risk preflight before main work.",
+  "description": "Reusable building block that loads relevant Richi project memory and performs a read-only Git-anchored risk preflight before main work.",
   "when_to_use": "Embed at the start of implementation, refactoring, or release scenarios as a reusable preflight block.",
   "tags": ["block", "preflight", "memory"],
   "inputs": {
@@ -33,7 +33,7 @@
       "title": "Read-only risk preflight",
       "needs": ["brief"],
       "params": {
-        "text": "Using memory context ({{steps.brief.summary}}) for '{{inputs.topic}}', inspect relevant files in read-only mode without modifying the worktree and list concrete invariants or risks in data.risks."
+        "text": "Using memory context ({{steps.brief.summary}}) for '{{inputs.topic}}', inspect relevant files and Git-anchored records (`richi sources related --project <ID> --path <REL_PATH>` when `--project` is active) in read-only mode without modifying the worktree, and list concrete invariants or risks in data.risks."
       },
       "outputs": {
         "data": {

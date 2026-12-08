@@ -3,8 +3,8 @@
   "format_version": 1,
   "id": "knowledge-curation",
   "title": "Knowledge curation, deduplication and graph hygiene",
-  "description": "Review quarantined hypotheses, plan safe deduplication without losing provenance, repair missing scoped graph links, and refresh semantic question hints.",
-  "when_to_use": "When curating Richi cards: cleaning up duplicate notes, triaging accumulated hypotheses, linking isolated concepts, or improving recall coverage.",
+  "description": "Weekly Richi maintenance scenario: triage quarantined hypotheses, plan safe deduplication with /#storage provenance maps, link Encyclopedia concepts, review pending preferences and refresh bilingual question hints.",
+  "when_to_use": "Weekly in a dedicated clean service chat to triage expired hypotheses, consolidate duplicates without losing provenance, link Encyclopedia concepts and review pending preferences.",
   "run_title": "Knowledge Curation: {{inputs.scope_hint}}",
   "category": "system",
   "tags": ["system", "maintenance", "curation", "richi"],
@@ -21,10 +21,10 @@
     {
       "id": "inventory",
       "type": "instruction",
-      "title": "Inventory hypothesis quarantine, duplicates and graph gaps",
+      "title": "Inventory hypothesis quarantine, duplicates, preferences and graph gaps",
       "needs": [],
       "params": {
-        "text": "Inspect knowledge hygiene in '{{inputs.scope_hint}}' strictly in read-only mode (do not modify any records). Run `richi freshness status --group hypothesis_quarantine` (add `--project <ID>` when project-scoped) to list expired non-tracker draft hypotheses, `richi query facets --family all --by knowledge_state --include-hypotheses`, `richi tracker list --view all` (so open `tracker_todo` and active `tracker_task` items are never mistaken for unverified knowledge drafts), `richi query select --family all --where \"knowledge_state = 'hypothesis' AND id NOT LIKE 'task:scenario-%'\" --include-hypotheses` (filtering out active tracker items and internal `scenario-run` entries), and `richi punisher --limit 20` (with `--project <ID>` when applicable). Read full candidate records (`entry/entity/edge get` and `graph neighbors`) to inspect duplicate text, shared aliases, isolated entities and `concept` cards missing `used_in -> project:<id>` edges. Return data.quarantine_items (list), data.consolidation_groups (list) and data.graph_gaps (list)."
+        "text": "Inspect '{{inputs.scope_hint}}' strictly in read-only mode (omit `--project-path` on workspace-wide runs). Run `richi freshness status --group hypothesis_quarantine` (add `--project <ID>` when project-scoped), `richi query facets --family all --by knowledge_state --include-hypotheses`, `richi tracker list --view all` (never treat `tracker_todo`/`tracker_task` or `task:scenario-%` as draft knowledge), `richi query select --family all --where \"knowledge_state = 'hypothesis' AND id NOT LIKE 'task:scenario-%' AND NOT (tags HAS 'scenario-run')\" --include-hypotheses`, `richi punisher --limit 20`, and `richi rules review-preferences`. Read full candidates (`richi entry get <ID>`, `richi entity get <ID>`, `richi graph neighbors --view compact <REF>`) to find duplicate cards, isolated entities and `concept` cards missing `used_in -> project:<id>` edges. Return data.quarantine_items (list), data.consolidation_groups (list) and data.graph_gaps (list)."
       },
       "outputs": {
         "data": {
@@ -67,7 +67,7 @@
         "subagent": true
       },
       "params": {
-        "text": "In a clean context, apply MEMORY_AUDIT.md, FRESHNESS.md and ENCYCLOPEDIA.md rules to the inventory ({{steps.inventory.summary}}). Reject unsafe merges: keep different versions, failed experiments, distinct contracts and backlog/tracker items separate; never promote `hypothesis` to `confirmed` without verified source content. Draft a numbered reversible plan covering: (1) true duplicates to consolidate with full claim/source preservation and `supersedes` edges, (2) verified `used_in` or semantic edges to add, (3) non-tracker draft hypotheses to keep/snooze (`richi freshness set <REF> --snooze-days <N> --reason <TEXT>`), archive (`richi freshness archive <REF> --expected-updated-at <TIMESTAMP> --reason <TEXT>`), or promote with verified sources, and (4) bilingual `semantic-index questions` hints for consolidated cards. Return data.planned_actions (list)."
+        "text": "In a clean context, audit {{steps.inventory.summary}} against MEMORY_AUDIT.md, FRESHNESS.md and ENCYCLOPEDIA.md. Reject unsafe merges (keep distinct versions, failed dead-end experiments, numbers and tracker items separate; never promote `hypothesis` to `confirmed` without verified sources — Gate D4). Draft a reversible plan: (1) true duplicates to consolidate with `supersedes` edges, (2) verified `used_in` / semantic edges to add, (3) non-tracker draft hypotheses to snooze (`richi freshness set <REF> --snooze-days <N> --reason <TEXT>`) or archive (`richi freshness archive <REF> --expected-updated-at <TIMESTAMP> --reason <TEXT>`), (4) reviewed `preference:*` promotion candidates, and (5) bilingual `semantic-index questions` hints. Return data.planned_actions (list)."
       },
       "outputs": {
         "data": {
@@ -91,7 +91,7 @@
       "needs": ["curation_plan"],
       "if": "steps.curation_plan.status == 'done'",
       "params": {
-        "question": "Proposed knowledge curation plan for '{{inputs.scope_hint}}':\n{{steps.curation_plan.summary}}\n\nSafety invariants: (1) preserve all unique claims, numbers, rejected approaches and sources; (2) never promote hypothesis to confirmed without verified source content; (3) create a SQLite backup first.\n\nWhich actions should be applied?",
+        "question": "Proposed knowledge curation plan for '{{inputs.scope_hint}}':\n{{steps.curation_plan.summary}}\n\nSafety invariants: (1) preserve all unique claims, numbers, rejected approaches and sources; (2) never promote unverified hypotheses; (3) create a SQLite backup first.\n\nWhich actions should be applied?",
         "options": ["apply_all_planned", "apply_selected_in_comment", "report_only"],
         "allow_comment": true
       }
@@ -99,11 +99,11 @@
     {
       "id": "apply_curation",
       "type": "instruction",
-      "title": "Backup store, apply CAS updates and refresh question hints",
+      "title": "Backup store, apply CAS updates and publish /#storage provenance map",
       "needs": ["approve_curation"],
       "if": "steps.approve_curation.status == 'done' and steps.approve_curation.answer != 'report_only'",
       "params": {
-        "text": "Apply '{{steps.approve_curation.answer}}' (selection/notes: {{steps.approve_curation.comment}}) from {{steps.curation_plan.summary}} following MAINTENANCE.md and FRESHNESS.md: (1) run `richi backup` first (omit `--project-path`); (2) for obsolete non-tracker draft hypotheses, archive via `richi freshness archive <REF> --expected-updated-at <TIMESTAMP> --reason <TEXT>` (or defer via `richi freshness set <REF> --snooze-days <N> --reason <TEXT>`); (3) for any record consolidation, snapshot provenance before writing via `richi sources snapshot --ref <REF> --output <TMP_DIR>/manifest.json` and verify against live code/docs via `richi sources check --manifest <TMP_DIR>/manifest.json`, then execute `entry/entity/edge put` using fresh `get` payloads and `expected_updated_at` optimistic concurrency (creating `supersedes` edges before setting `knowledge_state: \"superseded\"`); (4) update bilingual question hints via `richi semantic-index questions --json -` (omit `--project-path`); and (5) verify store integrity with `richi check` (plus `richi semantic-index status`, running `semantic-index build` only if an embedding endpoint is configured and reachable). Return data.applied_actions (list)."
+        "text": "Apply '{{steps.approve_curation.answer}}' (notes: {{steps.approve_curation.comment | default('none')}}) from {{steps.curation_plan.summary}}: (1) run `richi backup` (omit `--project-path`); (2) archive or snooze approved non-tracker hypotheses via `richi freshness archive <REF> --expected-updated-at <TIMESTAMP> --reason <TEXT>` or `richi freshness set <REF> --snooze-days <N> --reason <TEXT>`; (3) before merges, run `richi sources snapshot --ref <REF> --output <TMP_DIR>/manifest.json` + `richi sources check --manifest <TMP_DIR>/manifest.json`, apply CAS `entry/entity/edge put` (`supersedes` edge before `superseded`), and when >= 1 project exists (`richi project list`) publish the provenance map to `/#storage` (`richi artifact put - --name curation-map.md --id knowledge-curation-log --title \"Curation Provenance Map\" --type report --base <0_OR_HEAD_UUID> --project <ID> --request-id <REQ_ID>` + `richi artifact shorten <URI>`, omitting `--task` if workspace-wide); (4) run `richi rules promote <PREF_ID> --expected-updated-at <TIMESTAMP> --global` only for explicitly approved preferences and `richi semantic-index questions --json -` (omit `--project-path`), then `richi check`. Return data.applied_actions (list)."
       },
       "outputs": {
         "data": {

@@ -342,11 +342,12 @@ class ScenarioCliTests(unittest.TestCase):
         self.assertEqual(
             [item["id"] for item in templates["templates"]],
             [
-                "architecture-review", "baseline-check", "block-context-preflight", "block-human-signoff",
-                "bug-hunt", "deep-review", "engineering-research", "feature-development",
-                "incident-triage", "knowledge-curation", "knowledge-validation",
-                "onboarding", "pr-ready", "pre-commit-review", "project-onboarding",
-                "release-notes", "review", "spec-feature", "workspace-hygiene",
+                "baseline-check", "block-context-preflight", "block-evidence-anchor",
+                "block-grounded-review", "block-human-signoff", "bug-hunt", "deep-review",
+                "engineering-research", "feature-development", "incident-triage",
+                "knowledge-curation", "knowledge-validation", "onboarding",
+                "pre-commit-review", "project-onboarding", "release-notes",
+                "review", "workspace-hygiene",
             ],
         )
         copied = self.cli("--project-path", str(self.repo), "scenario", "copy", "review",

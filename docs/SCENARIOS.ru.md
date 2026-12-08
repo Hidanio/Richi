@@ -90,14 +90,15 @@ richi --project-path /path/to/service-example scenario answer run-pre-commit-rev
 
   | Категория | Встроенные шаблоны | Когда выбирать |
   |---|---|---|
-  | `onboarding` | `onboarding`, `project-onboarding` | Интерактивное знакомство со всеми возможностями Richi после установки (со страницей `/onboarding`), а также изучение существующего репозитория и формирование стартовой базы знаний |
-  | `development` | `feature-development`, `spec-feature`, `pr-ready`, `release-notes` | Спроектировать спецификацию, провести полный цикл разработки фичи с ревью и записью знаний, подготовить PR или релиз |
-  | `review` | `pre-commit-review`, `review`, `deep-review`, `bug-hunt`, `architecture-review` | Быстрая самопроверка перед коммитом, ревью PR, глубокий поиск багов с критиком и архитектурный аудит границ системы |
-  | `research` | `engineering-research`, `incident-triage`, `baseline-check` | Гипотезы и воспроизводимые эксперименты, разбор инцидентов и сверка с эталонным запуском |
-  | `system` | `knowledge-validation`, `knowledge-curation`, `workspace-hygiene` | Проверить условный TTL и локальный Git-дрейф (`richi freshness`) вместе со структурой графа (`punisher`), разобрать гипотезы/дубликаты и очистить хранилище, индексы, временные папки и журнал |
+  | `onboarding` | `onboarding`, `project-onboarding` | Интерактивное знакомство со всеми возможностями Richi после установки (со страницей `/onboarding`), а также изучение существующего репозитория, досье архитектуры в `/#storage` и стартовая база знаний |
+  | `development` | `feature-development`, `release-notes` | Полный цикл разработки фичи (спецификация в `/#storage`, код и тесты, встроенный кубик `block-grounded-review`, запись решений и Git-привязок) и выпуск релизов с changelog в `/#storage` |
+  | `review` | `pre-commit-review`, `review`, `deep-review`, `bug-hunt` | Быстрая самопроверка перед коммитом, параллельное ревью PR, семиэтапное ревью кода и архитектуры с ADR-отчётом в `/#storage` и охота на баги с критиком и доработкой |
+  | `research` | `engineering-research`, `incident-triage`, `baseline-check` | Гипотезы и эксперименты с отчётами замеров в `/#storage`, разбор инцидентов (RCA) и сверка метрик с эталонным запуском |
+  | `system` | `knowledge-validation`, `knowledge-curation`, `workspace-hygiene` | Периодическое обслуживание самого Richi (в отдельном чистом сервисном чате): проверка условного TTL и Git-дрейфа (Gate D4), ревизия карантина гипотез и дубликатов, а также чистка SQLite, `/#storage` (`verify`/`repack`/`backup`), временных папок и журналов |
 
 - **Кубики**: библиотека переиспользуемых последовательностей шагов
-  (`tags: ["block"]`, включая встроенные `block-context-preflight` и
+  (`tags: ["block"]`, включая встроенные `block-context-preflight`,
+  `block-grounded-review`, `block-evidence-anchor` и
   `block-human-signoff`), создание заготовок, вставка кубика в сценарий единым
   узлом `scenario` или развёрнутыми шагами, а также переносимый экспорт и импорт
   `.json` с проверкой поверхности безопасности (на странице из закладки формируются

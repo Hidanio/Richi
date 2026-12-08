@@ -641,7 +641,7 @@ console.log('JS_OK');
         self.assertIn("10-4000", fg["description"])
 
         tpls = scenarios.builtin_templates()
-        self.assertEqual(len(tpls), 19)
+        self.assertEqual(len(tpls), 18)
         for tid, defn in tpls.items():
             raw = json.dumps(defn, ensure_ascii=False)
             for forbidden in ("OhMyBug", "ДОКАЗАТЬ", "~2 мин", "Spec-Driven Development"):

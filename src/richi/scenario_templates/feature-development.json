@@ -3,8 +3,8 @@
   "format_version": 1,
   "id": "feature-development",
   "title": "End-to-end feature development with memory update",
-  "description": "Full engineering lifecycle: load memory context, design and approve contracts, implement with tests, run an independent grounded diff review with remediation, and update project memory.",
-  "when_to_use": "When delivering a feature end to end from design and implementation through verification, independent review and knowledge recording.",
+  "description": "Full engineering lifecycle: load memory context, publish a versioned /#storage spec for approval, implement with tests, run the embedded block-grounded-review block with remediation, and record verified decisions.",
+  "when_to_use": "When delivering a feature end to end from /#storage spec approval and implementation through verification, grounded block review and knowledge recording.",
   "run_title": "Feature Delivery: {{inputs.feature}}",
   "category": "development",
   "tags": ["feature", "development", "daily"],
@@ -38,10 +38,10 @@
     {
       "id": "design_plan",
       "type": "instruction",
-      "title": "Impact analysis and technical design",
+      "title": "Impact analysis, technical design and /#storage spec",
       "needs": ["context"],
       "params": {
-        "text": "Analyze '{{inputs.feature}}' in read-only mode without modifying repository files, using memory context ({{steps.context.summary}}). Identify affected modules, data/API contracts, backward-compatibility invariants, edge cases and the test plan. Return data.affected_files (list) and data.invariants (list)."
+        "text": "Analyze '{{inputs.feature}}' strictly in read-only mode without modifying repository files, using memory context ({{steps.context.summary}}) and `richi sources related --project <ID> --path <REL_PATH>` on touched modules. Define scope, data/API contracts, invariants, edge cases and the test plan. In prod runs (`artifact_put_hint` present), publish the technical spec via stdin (`richi artifact put - --name spec.md --id feature-spec --title \"Spec: {{inputs.feature}}\" --type spec --base <0_OR_HEAD_UUID> --project <ID> --request-id <REQ_ID>`, following `artifact_put_hint`) + `richi artifact shorten <URI>` and pass `artifacts: [\"<SHORT_URI>\"]`. Return data.affected_files (list) and data.invariants (list)."
       },
       "outputs": {
         "data": {
@@ -71,6 +71,7 @@
       "type": "gate",
       "title": "Approve feature design",
       "needs": ["design_plan"],
+      "if": "steps.design_plan.status == 'done'",
       "params": {
         "question": "Technical plan for '{{inputs.feature}}':\n{{steps.design_plan.summary}}\n\nProceed to implementation?",
         "options": ["implement", "defer"],
@@ -84,7 +85,7 @@
       "needs": ["approve_design"],
       "if": "steps.approve_design.status == 'done' and steps.approve_design.answer == 'implement'",
       "params": {
-        "text": "Implement '{{inputs.feature}}' according to the approved design ({{steps.design_plan.summary}}; notes: {{steps.approve_design.comment}}). Add unit and edge-case tests covering happy paths, error paths and invariants. Return data.changed_files (list)."
+        "text": "Implement '{{inputs.feature}}' per the approved design ({{steps.design_plan.summary}}; notes: {{steps.approve_design.comment | default('none')}}). Add unit and edge-case tests covering happy paths, error paths and invariants. Return data.changed_files (list)."
       },
       "outputs": {
         "data": {
@@ -108,7 +109,7 @@
       "needs": ["implement"],
       "if": "steps.implement.status == 'done'",
       "params": {
-        "text": "Verify the changes from {{steps.implement.summary}}: if '{{inputs.test_cmd}}' is 'auto', detect the canonical test and lint commands from project memory ({{steps.context.summary}}) or repository manifests (`pyproject.toml`, `package.json`, `Cargo.toml`, `go.mod`, `Makefile`), otherwise run `{{inputs.test_cmd}}`. Resolve any failures introduced by the feature and report data.tests_passed (true only when real tests executed and passed; if unresolvable test failures remain, report the step with --status failed, or set data.tests_passed to false to escalate to human sign-off)."
+        "text": "Verify {{steps.implement.summary}}: if '{{inputs.test_cmd}}' is 'auto', detect canonical test and lint commands from project memory ({{steps.context.summary}}) or repo manifests, otherwise run `{{inputs.test_cmd}}`. Resolve any regressions introduced by this feature and report data.tests_passed (true only when real tests ran and passed; false to escalate to human sign-off)."
       },
       "outputs": {
         "data": {
@@ -121,38 +122,18 @@
     },
     {
       "id": "independent_review",
-      "type": "instruction",
+      "type": "scenario",
       "title": "Independent diff and contract review",
       "needs": ["verify_tests"],
       "if": "steps.verify_tests.status == 'done' and steps.verify_tests.data.tests_passed == true",
-      "hints": {
-        "subagent": true
-      },
       "params": {
-        "text": "In a clean context without modifying repository files, review the full diff for '{{inputs.feature}}' against design invariants ({{steps.design_plan.summary}}) and project memory ({{steps.context.summary}}). Return data.findings (may be empty []) with file (relative POSIX path), line (>= 1), severity (P0|P1|P2|nit), title (3-300 chars) and evidence (>= 10 chars), and set data.has_issues (true when data.findings is non-empty, false when empty)."
-      },
-      "outputs": {
-        "data": {
-          "findings": {
-            "type": "list",
-            "required": true
-          },
-          "has_issues": {
-            "type": "boolean",
-            "required": true
-          }
+        "scenario": "block-grounded-review",
+        "scope": "builtin",
+        "inputs": {
+          "target": "{{inputs.feature}}",
+          "context_notes": "{{steps.design_plan.summary}}"
         }
-      },
-      "checks": [
-        {
-          "kind": "no_dirty_git",
-          "mode": "unchanged"
-        },
-        {
-          "kind": "findings_grounded",
-          "path": "findings"
-        }
-      ]
+      }
     },
     {
       "id": "remediation_gate",
@@ -173,7 +154,7 @@
       "needs": ["remediation_gate"],
       "if": "steps.remediation_gate.status == 'done' and steps.remediation_gate.answer == 'fix_now'",
       "params": {
-        "text": "Address the confirmed review findings ({{steps.independent_review.data.findings}}; guidance: {{steps.remediation_gate.comment}}), re-run the test suite and linters to verify zero regressions, and return data.fixed_files (list)."
+        "text": "Address the confirmed review findings ({{steps.independent_review.data.findings}}; guidance: {{steps.remediation_gate.comment | default('none')}}), re-run tests and linters to verify zero regressions, and return data.fixed_files (list)."
       },
       "outputs": {
         "data": {
@@ -197,7 +178,7 @@
       "needs": ["verify_tests", "independent_review", "remediation_gate", "fix_and_retest"],
       "if": "(steps.verify_tests.status == 'done' and steps.verify_tests.data.tests_passed == false) or (steps.independent_review.status == 'done' and ((steps.independent_review.data.has_issues == false and steps.independent_review.data.findings == []) or (steps.remediation_gate.status == 'done' and steps.remediation_gate.answer != 'hold')))",
       "params": {
-        "question": "Tests (passed={{steps.verify_tests.data.tests_passed}}): {{steps.verify_tests.summary}}\nIndependent review: {{steps.independent_review.summary | default('skipped due to test failures')}}\nRemediation: {{steps.fix_and_retest.summary | default('none')}}\n\nConfirm completion and save architectural outcomes to Richi memory?",
+        "question": "Tests (passed={{steps.verify_tests.data.tests_passed}}): {{steps.verify_tests.summary}}\nIndependent review: {{steps.independent_review.summary | default('skipped due to test failures')}}\nRemediation: {{steps.fix_and_retest.summary | default('none')}}\n\nConfirm completion and save architectural outcomes to Richi memory? (After confirm, attach Git byte anchors via richi sources capture + richi sources attach.)",
         "options": ["confirm", "hold"],
         "allow_comment": true
       }
@@ -211,7 +192,7 @@
       "params": {
         "kind": "decision",
         "title": "Feature: {{inputs.feature}}",
-        "summary": "Design & invariants: {{steps.design_plan.summary}}\nImplementation: {{steps.implement.summary}}\nVerification: {{steps.verify_tests.summary}}\nRemediation: {{steps.fix_and_retest.summary | default('none')}}\nSign-off notes: {{steps.signoff.comment}}",
+        "summary": "Design & invariants: {{steps.design_plan.summary}}\nImplementation: {{steps.implement.summary}}\nVerification: {{steps.verify_tests.summary}}\nRemediation: {{steps.fix_and_retest.summary | default('none')}}\nSign-off notes: {{steps.signoff.comment | default('none')}}",
         "tags": ["feature", "implementation"],
         "knowledge_state": "confirmed",
         "verified_by": "signoff",

@@ -1,0 +1,67 @@
+{
+  "format": "richi-scenario",
+  "format_version": 1,
+  "id": "block-evidence-anchor",
+  "title": "Publish /#storage artifact & Git source anchors",
+  "description": "Reusable building block that publishes a versioned report to Richi Artifact Store (/#storage) with a short ra:<16> URI and attaches Git byte anchors (git_only conditional TTL) to memory records.",
+  "when_to_use": "Embed after verification, research or audit steps to persist versioned /#storage dossiers and anchor confirmed records to exact Git commit and blob bytes.",
+  "tags": ["block", "storage", "provenance", "memory"],
+  "inputs": {
+    "artifact_slug": {
+      "type": "string",
+      "title": "Artifact ID",
+      "description": "Stable artifact slug in /#storage",
+      "default": "run-evidence-report"
+    },
+    "report_title": {
+      "type": "string",
+      "title": "Report title",
+      "description": "Display title for new /#storage artifact",
+      "default": "Verification & provenance report"
+    },
+    "evidence_summary": {
+      "type": "text",
+      "title": "Outcome & files to anchor",
+      "description": "Upstream summary, metrics or record refs to back with artifacts and Git bytes",
+      "required": true
+    }
+  },
+  "steps": [
+    {
+      "id": "anchor",
+      "type": "instruction",
+      "title": "Publish /#storage dossier and attach Git anchors",
+      "needs": [],
+      "params": {
+        "text": "Package durable provenance for ({{inputs.evidence_summary}}): when >= 1 project is registered (`richi project list`), (1) check `richi artifact list --id {{inputs.artifact_slug}} --project <ID>` for the current head UUID (or `0`), publish the full report via stdin (`richi artifact put - --name report.md --id {{inputs.artifact_slug}} --title \"{{inputs.report_title}}\" --type report --base <0_OR_HEAD_UUID> --project <ID> --request-id <REQ_ID>`; include `--task` only when `artifact_task_id` is present) + `richi artifact shorten <URI>` and attach `artifacts: [\"<SHORT_URI>\"]`; (2) capture committed or worktree code anchors via `richi sources capture --project <ID> --path <REL_PATH> --output <TMP_DIR>/src.json` and attach to target `entry:`/`entity:`/`edge:` records via `richi sources attach --ref <REF> --json <TMP_DIR>/src.json --expected-updated-at <TIMESTAMP>` (`git_only` conditional TTL). Return data.artifact_uris (list) and data.source_refs (list)."
+      },
+      "outputs": {
+        "data": {
+          "artifact_uris": {
+            "type": "list",
+            "required": true
+          },
+          "source_refs": {
+            "type": "list",
+            "required": true
+          }
+        }
+      },
+      "checks": [
+        {
+          "kind": "data_required",
+          "path": "artifact_uris"
+        },
+        {
+          "kind": "data_required",
+          "path": "source_refs"
+        }
+      ]
+    }
+  ],
+  "layout": {
+    "positions": {
+      "anchor": {"x": 36, "y": 80}
+    }
+  }
+}

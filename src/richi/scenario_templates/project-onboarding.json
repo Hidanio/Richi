@@ -3,8 +3,8 @@
   "format_version": 1,
   "id": "project-onboarding",
   "title": "Project onboarding and initial knowledge base",
-  "description": "Explore an existing repository, map entry points and module boundaries, verify build and test commands, and record approved foundational knowledge in Richi.",
-  "when_to_use": "When onboarding an existing repository into Richi or building the initial architecture and concept base for a project.",
+  "description": "Explore an existing repository, map entry points and module boundaries, publish an onboarding architecture dossier to /#storage, and record Git-anchored foundational knowledge in Richi.",
+  "when_to_use": "When onboarding an existing repository into Richi or building the initial architecture, Encyclopedia concept base and /#storage map for a project.",
   "run_title": "Onboarding: {{inputs.repo_target}}",
   "category": "onboarding",
   "tags": ["onboarding", "discovery", "knowledge"],
@@ -40,7 +40,7 @@
       "title": "Map entry points, build and test commands",
       "needs": ["existing_memory"],
       "params": {
-        "text": "Inspect '{{inputs.repo_target}}' strictly in read-only mode (do not modify repository files or run install/codegen commands that dirty the worktree). Check `richi project list` and `richi project check <PATH>` (e.g. `richi project check .`) to see whether this checkout is already registered, inspect manifests/Makefiles/CI configs, and identify canonical build, lint and test entry points (existing context: {{steps.existing_memory.summary}}). Return data.entry_points (list of key files/services) and data.commands (list of verified or documented developer commands)."
+        "text": "Inspect '{{inputs.repo_target}}' strictly in read-only mode (do not dirty the worktree; prior memory: {{steps.existing_memory.summary}}). Run `richi project list` and `richi project check <PATH>` to check registration, then inspect manifests, Makefiles and CI configs to map entry points and canonical build, lint and test commands. Return data.entry_points (list) and data.commands (list)."
       },
       "outputs": {
         "data": {
@@ -74,7 +74,7 @@
         "subagent": true
       },
       "params": {
-        "text": "In a clean context without modifying repository files, trace the architecture of '{{inputs.repo_target}}' focusing on '{{inputs.focus}}'. Identify core modules/subsystems, data ownership and storage boundaries, external dependencies, and ambiguous domain terms that warrant scoped Encyclopedia `concept` cards. Return data.modules (list) and data.concepts (list)."
+        "text": "In a clean read-only context without modifying repository files, trace '{{inputs.repo_target}}' focusing on '{{inputs.focus}}'. Map core modules/subsystems, data and storage ownership, external integrations, and ambiguous domain terms needing scoped Encyclopedia `concept` cards (`used_in -> project:<id>`). Return data.modules (list) and data.concepts (list)."
       },
       "outputs": {
         "data": {
@@ -104,8 +104,9 @@
       "type": "instruction",
       "title": "Draft initial knowledge base plan",
       "needs": ["structure_and_commands", "architecture_and_concepts"],
+      "if": "steps.structure_and_commands.status == 'done' and steps.architecture_and_concepts.status == 'done'",
       "params": {
-        "text": "Combine structure/commands ({{steps.structure_and_commands.summary}}) and architecture/concepts ({{steps.architecture_and_concepts.summary}}) with prior memory ({{steps.existing_memory.summary}}). Propose a concise numbered initial knowledge plan: (1) project registration (`richi project add` without `--project-path` if unregistered), (2) verified component/tool/concept entities (with `used_in -> project:<id>` edges), (3) foundational architecture `fact`/`decision` entries backed by exact source files, and (4) candidate standing rules or open questions to keep as `hypothesis`. Return data.proposed_records (list)."
+        "text": "Combine entry points/commands ({{steps.structure_and_commands.summary}}), architecture/concepts ({{steps.architecture_and_concepts.summary}}) and prior memory ({{steps.existing_memory.summary}}) into a numbered onboarding plan: (1) `richi project add <PATH> --id <ID>` (omit `--project-path`) if unregistered, (2) verified `component`/`tool`/`concept` entities with `used_in -> project:<id>` edges, (3) Git-anchored architecture `fact`/`decision` entries, and (4) open questions kept as `hypothesis`. Return data.proposed_records (list)."
       },
       "outputs": {
         "data": {
@@ -127,6 +128,7 @@
       "type": "gate",
       "title": "Review proposed knowledge base",
       "needs": ["synthesize_plan"],
+      "if": "steps.synthesize_plan.status == 'done'",
       "params": {
         "question": "Proposed initial knowledge map for '{{inputs.repo_target}}':\n{{steps.synthesize_plan.summary}}\n\nWhich items should be saved to Richi?",
         "options": ["save_all", "save_selected_in_comment", "report_only"],
@@ -136,11 +138,11 @@
     {
       "id": "persist_knowledge",
       "type": "instruction",
-      "title": "Register project and save verified records",
+      "title": "Register project, publish /#storage dossier and save records",
       "needs": ["approve_onboarding"],
       "if": "steps.approve_onboarding.status == 'done' and steps.approve_onboarding.answer != 'report_only'",
       "params": {
-        "text": "Apply '{{steps.approve_onboarding.answer}}' (selection/notes: {{steps.approve_onboarding.comment}}) from {{steps.synthesize_plan.summary}}: register the repository via `richi project add` if not yet registered (omit `--project-path` on `project add`, `project scan`, and on `scenario report` if this onboarding run started workspace-wide), capture verified Git source evidence via `richi --project-path <PATH> sources capture --project <ID> --path <REL_PATH>`, check `richi entity get <ID>` before `entity put` so existing shared workspace entities use their `expected_updated_at` CAS version rather than `null`, create approved `entry` records (linking `concept` cards via confirmed sourced `used_in -> project:<id>` edges), and keep any unverified assumptions in `knowledge_state: \"hypothesis\"`. Return data.saved_refs (list of created or updated Richi refs)."
+        "text": "Apply '{{steps.approve_onboarding.answer}}' (notes: {{steps.approve_onboarding.comment | default('none')}}) from {{steps.synthesize_plan.summary}}: register the repo via `richi project add <PATH> --id <ID>` if needed (omit `--project-path` on `project add` and on `scenario report` if this run started workspace-wide), capture Git byte anchors via `richi sources capture --project <ID> --path <REL_PATH> --repo <PATH> --output <TMP_DIR>/src.json` (`source.git` enables `git_only` conditional TTL), check `richi entity get <ID>` before `entity/entry/edge put` with `expected_updated_at` CAS, and publish the onboarding architecture dossier to `/#storage` via `richi artifact put - --name onboarding.md --id project-onboarding-map --title \"Onboarding Map\" --type report --base <0_OR_HEAD_UUID> --project <ID> --request-id <REQ_ID>` (omit `--task` on workspace-wide runs) + `richi artifact shorten <URI>`, passing `artifacts: [\"<SHORT_URI>\"]` and data.saved_refs (list)."
       },
       "outputs": {
         "data": {

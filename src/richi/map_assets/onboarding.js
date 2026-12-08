@@ -211,7 +211,7 @@
       secondaryHref: '/#scenarios',
       secondaryLinkText: 'Вкладка «Сценарии» (/#scenarios) ↗',
       invariants: [
-        '17 готовых сценариев и 2 переиспользуемых кубика из коробки, разложенные по понятным рубрикам (плюс свои категории).',
+        '14 готовых сценариев (11 рабочих + 3 периодических для обслуживания Richi) и 4 переиспользуемых кубика по понятным рубрикам.',
         'Защита от гонок на доске задач через проверку ревизии (--revision) и аренду шагов сценариев.',
         'Возможность продолжить или переиграть сценарий с любого шага командой richi scenario fork.'
       ]
@@ -222,7 +222,7 @@
       body: 'Когда агент проверяет свой же код в том же окне чата, он часто пропускает баги или выдумывает несуществующие строки. Richi запускает проверку в чистом контексте субагента и автоматически сверяет каждое замечание с реальными файлами и строками в Git.',
       cmds: [
         'richi --project-path . scenario run pre-commit-review',
-        'richi --project-path . scenario run architecture-review --input target="src/billing"',
+        'richi --project-path . scenario run bug-hunt --input target="src/billing"',
         'richi --project-path . scenario run deep-review'
       ],
       href: '/#scenarios',
@@ -1264,7 +1264,7 @@
 
   /* =========================================================================
    * 4. INTERACTIVE DRAWN SVG DAG SCENARIO EXPLORER (#scenarios-dag)
-   *    All 19 built-in templates (17 scenarios + 2 blocks), crisp short labels
+   *    All 18 built-in templates (14 scenarios + 4 blocks), crisp short labels
    * ========================================================================= */
   const SHELVES = [
     { id: 'onboarding', title: 'Старт и онбординг', system: false },
@@ -1277,7 +1277,7 @@
 
   const GOAL_PICKS = [
     { label: 'Разработка фичи под ключ', id: 'feature-development' },
-    { label: 'Аудит архитектуры', id: 'architecture-review' },
+    { label: 'Охота на баги в модуле', id: 'bug-hunt' },
     { label: 'Глубокое ревью с дебатами', id: 'deep-review' },
     { label: 'Исследование и бенчмарк', id: 'engineering-research' },
     { label: 'Быстрая проверка до коммита', id: 'pre-commit-review' },
@@ -1325,82 +1325,42 @@
       bypass: { from: 'independent_review', to: 'signoff', label: 'Замечаний нет — прямой переход к приёмке' },
       steps: [
         { id: 'context', title: 'Контекст и правила', role: 'richi', type: 'memory.brief', needs: [], checks: [], summary: 'Поднимает прошлые решения, понятия Энциклопедии и правила проекта.' },
-        { id: 'design_plan', title: 'Проект и контракты', role: 'agent', type: 'instruction', needs: ['context'], checks: ['no_dirty_git', 'data_required'], summary: 'Продумывает архитектуру фичи в режиме чтения без правки файлов.' },
+        { id: 'design_plan', title: 'ТЗ в /#storage и план', role: 'agent', type: 'instruction', needs: ['context'], checks: ['no_dirty_git', 'data_required'], summary: 'Продумывает архитектуру фичи в режиме чтения и публикует спецификацию в /#storage (ra:<16>).' },
         { id: 'approve_design', title: 'Согласовать дизайн', role: 'human', type: 'gate', needs: ['design_plan'], checks: [], options: ['Утвердить', 'Уточнить', 'Стоп'], summary: 'Точка согласования архитектуры до написания кода.' },
         { id: 'implement', title: 'Код и автотесты', role: 'agent', type: 'instruction', needs: ['approve_design'], cond: 'approved', checks: ['data_required'], summary: 'Реализует функциональность и добавляет тесты.' },
         { id: 'verify_tests', title: 'Прогон всех тестов', role: 'agent', type: 'instruction', needs: ['implement'], checks: [], summary: 'Проверяет прохождение тестов и линтеров.' },
-        { id: 'independent_review', title: 'Независимое ревью', role: 'subagent', type: 'instruction', needs: ['verify_tests'], checks: ['no_dirty_git', 'findings_grounded'], summary: 'Свежий субагент проверяет diff; каждая находка сверяется с реальными строками в Git.' },
+        { id: 'independent_review', title: 'Кубик grounded-ревью', role: 'block', type: 'scenario', needs: ['verify_tests'], checks: ['no_dirty_git', 'findings_grounded'], summary: 'Вызывает встроенный кубик block-grounded-review: память FP-исключений + ревью субагента в чистом контексте со сверкой строк Git.' },
         { id: 'remediation_gate', title: 'Решение по правкам', role: 'human', type: 'gate', needs: ['independent_review'], cond: 'has_issues', checks: [], options: ['Исправить', 'Принять', 'Стоп'], summary: 'Срабатывает, только если ревьюер нашёл реальные замечания.' },
-        { id: 'fix_and_retest', title: 'Доработка и тесты', role: 'agent', type: 'instruction', needs: ['remediation_gate'], cond: 'fix_now', checks: ['data_required'], summary: 'Исправляет замечания и заново проверяет тесты.' },
-        { id: 'signoff', title: 'Финальная приёмка', role: 'human', type: 'gate', needs: ['fix_and_retest'], checks: [], options: ['Подтвердить', 'Отложить'], summary: 'Финальное подтверждение перед записью итогов в память.' },
+        { id: 'fix_and_retest', title: 'Доработка и тесты', role: 'agent', type: 'instruction', needs: ['remediation_gate'], cond: 'fix_now', checks: ['data_required'], summary: 'Исправляет замечания, повторяет тесты и закрывает находки в Центре ревью.' },
+        { id: 'signoff', title: 'Финальная приёмка', role: 'human', type: 'gate', needs: ['fix_and_retest'], checks: [], options: ['Подтвердить', 'Отложить'], summary: 'Финальное подтверждение перед записью итогов и Git-якорей в память.' },
         { id: 'record_outcome', title: 'Записать решение', role: 'richi', type: 'memory.record', needs: ['signoff'], cond: 'confirmed', checks: [], summary: 'Сохраняет принятое архитектурное решение в граф знаний.' }
-      ]
-    },
-    'spec-feature': {
-      shelf: 'development',
-      title: 'Согласование ТЗ и реализация',
-      when: 'Когда нужно сначала подготовить и утвердить чёткую спецификацию, а затем писать код.',
-      cmd: 'richi --project-path . scenario run spec-feature --input feature="Batch ack"',
-      steps: [
-        { id: 'context', title: 'Контекст проекта', role: 'richi', type: 'memory.brief', needs: [], checks: [], summary: 'Извлекает действующие контракты и ограничения.' },
-        { id: 'spec', title: 'Черновик ТЗ и плана', role: 'agent', type: 'instruction', needs: ['context'], checks: ['no_dirty_git'], summary: 'Готовит спецификацию без модификации кода.' },
-        { id: 'approve_spec', title: 'Утвердить ТЗ', role: 'human', type: 'gate', needs: ['spec'], checks: [], options: ['Утвердить', 'Доработать'], summary: 'Человек утверждает контракт до начала разработки.' },
-        { id: 'implement', title: 'Код и тестирование', role: 'agent', type: 'instruction', needs: ['approve_spec'], cond: 'approved', checks: [], summary: 'Реализует задачу строго по согласованной спеке.' },
-        { id: 'record_decision', title: 'Записать в память', role: 'richi', type: 'memory.record', needs: ['implement'], cond: 'approved', checks: [], summary: 'Фиксирует принятую спецификацию в базе знаний.' }
-      ]
-    },
-    'pr-ready': {
-      shelf: 'development',
-      title: 'Проверка готовности ветки к Pull Request',
-      when: 'Финальный контроль перед открытием PR: память, тесты и осмотр diff с проверкой строк в Git.',
-      cmd: 'richi --project-path . scenario run pr-ready',
-      steps: [
-        { id: 'context', title: 'Контекст и правила', role: 'richi', type: 'memory.brief', needs: [], checks: [], summary: 'Загружает правила оформления PR и прошлые паттерны.' },
-        { id: 'tests', title: 'Тесты и проверки', role: 'agent', type: 'instruction', needs: ['context'], checks: [], summary: 'Запускает тестовый набор проекта.' },
-        { id: 'diff_review', title: 'Осмотр Git diff', role: 'agent', type: 'instruction', needs: ['tests'], checks: ['no_dirty_git', 'findings_grounded'], summary: 'Проверяет изменения без правки файлов с проверкой строк по Git.' },
-        { id: 'ready_gate', title: 'Открываем PR?', role: 'human', type: 'gate', needs: ['diff_review'], checks: [], options: ['Открыть PR', 'Доработать'], summary: 'Решение разработчика по итогам проверки.' }
       ]
     },
     'release-notes': {
       shelf: 'development',
       title: 'Подготовка заметок релиза и чек-лист',
-      when: 'При выпуске новой версии: сборка changelog из решений и коммитов и финальный чек-лист.',
+      when: 'При выпуске новой версии: сборка changelog в /#storage с проверкой Git-привязок и финальный чек-лист.',
       cmd: 'richi --project-path . scenario run release-notes --input version="v1.5.0"',
       steps: [
         { id: 'context', title: 'Решения релиза', role: 'richi', type: 'memory.brief', needs: [], checks: [], summary: 'Собирает ключевые изменения и миграции.' },
-        { id: 'draft_notes', title: 'Собрать changelog', role: 'agent', type: 'instruction', needs: ['context'], checks: ['no_dirty_git'], summary: 'Формирует структурированные заметки релиза.' },
+        { id: 'draft_notes', title: 'Changelog в /#storage', role: 'agent', type: 'instruction', needs: ['context'], checks: ['no_dirty_git'], summary: 'Формирует заметки релиза и публикует версионированный артефакт в /#storage.' },
         { id: 'release_checklist', title: 'Чек-лист релиза', role: 'human', type: 'checklist', needs: ['draft_notes'], checks: [], summary: 'Проверка миграций, документации и совместимости.' },
         { id: 'save_release', title: 'Записать релиз', role: 'richi', type: 'memory.record', needs: ['release_checklist'], cond: 'checked', checks: [], summary: 'Сохраняет карточку выпущенной версии в память.' }
       ]
     },
-    'architecture-review': {
-      shelf: 'review',
-      title: 'Системное ревью архитектуры с критиком-оппонентом',
-      when: 'Глубокий аудит подсистемы: два параллельных обхода (границы и рантайм-риски), отсев ложных тревог критиком и задачи в бэклог.',
-      cmd: 'richi --project-path . scenario run architecture-review --input target="src/billing"',
-      steps: [
-        { id: 'context', title: 'Инварианты системы', role: 'richi', type: 'memory.brief', needs: [], checks: [], summary: 'Загружает действующие архитектурные решения и границы.' },
-        { id: 'structural_audit', title: 'Границы и связность', role: 'agent', type: 'instruction', needs: ['context'], checks: ['no_dirty_git', 'findings_grounded'], summary: 'Проверяет зависимости между модулями и чистоту контрактов.' },
-        { id: 'runtime_risk_audit', title: 'Данные и надёжность', role: 'subagent', type: 'instruction', needs: ['context'], checks: ['no_dirty_git', 'findings_grounded'], summary: 'Параллельно в чистом контексте ищет гонки, узкие места и риски БД.' },
-        { id: 'architecture_critic', title: 'Критик-оппонент', role: 'subagent', type: 'instruction', needs: ['structural_audit', 'runtime_risk_audit'], checks: ['no_dirty_git', 'findings_grounded'], summary: 'Проверяет каждую находку по коду и отбрасывает надуманные проблемы.' },
-        { id: 'roadmap_gate', title: 'Выбор приоритетов', role: 'human', type: 'gate', needs: ['architecture_critic'], checks: [], options: ['Завести задачи', 'Только в память', 'Отклонить'], summary: 'Вы утверждаете список реальных улучшений.' },
-        { id: 'create_roadmap_tasks', title: 'Задачи в Бэклог', role: 'agent', type: 'instruction', needs: ['roadmap_gate'], cond: 'adopt_roadmap', checks: ['data_required'], summary: 'Создаёт задачи на доске Richi по выбранным пунктам.' },
-        { id: 'record_review', title: 'Сохранить выводы', role: 'richi', type: 'memory.record', needs: ['roadmap_gate', 'create_roadmap_tasks'], cond: 'saved', checks: [], summary: 'Записывает подтверждённый обзор архитектуры в граф.' }
-      ]
-    },
     'deep-review': {
       shelf: 'review',
-      title: 'Глубокое ревью из 7 стадий с критиками и дебатами',
-      when: 'Для самых ответственных PR: параллельные ветки код-ревью и архитектурного ревью, два критика и финальные дебаты.',
+      title: 'Глубокое ревью кода и архитектуры из 7 стадий с дебатами',
+      when: 'Для ответственных PR и рефакторингов: параллельные ветки код-ревью и аудита архитектуры/границ, два критика и ADR-вердикт в /#storage.',
       cmd: 'richi --project-path . scenario run deep-review',
       steps: [
-        { id: 'self_review', title: 'Self-review кода', role: 'agent', type: 'instruction', needs: [], checks: [], summary: 'Первичный разбор логики и граничных случаев.' },
-        { id: 'independent_review', title: 'Независимое ревью', role: 'subagent', type: 'instruction', needs: [], checks: [], summary: 'Взгляд второго агента в полностью чистом контексте.' },
-        { id: 'architecture_review', title: 'Ревью архитектуры', role: 'subagent', type: 'instruction', needs: [], checks: [], summary: 'Параллельная оценка влияния на архитектуру и схемы данных.' },
-        { id: 'cross_review', title: 'Кросс-сверка выводов', role: 'agent', type: 'instruction', needs: ['self_review', 'independent_review'], checks: [], summary: 'Сравнивает находки двух независимых ревьюеров кода.' },
-        { id: 'code_critic', title: 'Функциональный критик', role: 'subagent', type: 'instruction', needs: ['cross_review'], checks: [], summary: 'Отсеивает замечания без реального сценария поломки.' },
-        { id: 'architecture_critic', title: 'Критик архитектуры', role: 'subagent', type: 'instruction', needs: ['architecture_review'], checks: [], summary: 'Проверяет обоснованность архитектурных замечаний.' },
-        { id: 'agent_debates', title: 'Дебаты и вердикт', role: 'agent', type: 'instruction', needs: ['code_critic', 'architecture_critic'], checks: [], summary: 'Формирует итоговое взвешенное решение по PR.' }
+        { id: 'self_review', title: 'Self-review кода', role: 'agent', type: 'instruction', needs: [], checks: ['no_dirty_git'], summary: 'Первичный разбор логики, инвариантов и граничных случаев без правки файлов.' },
+        { id: 'independent_review', title: 'Независимое ревью', role: 'subagent', type: 'instruction', needs: [], checks: ['no_dirty_git'], summary: 'Взгляд второго агента в полностью чистом контексте.' },
+        { id: 'architecture_review', title: 'Аудит архитектуры', role: 'subagent', type: 'instruction', needs: [], checks: ['no_dirty_git'], summary: 'Параллельный аудит границ модулей, связности, владения данными и рантайм-рисков.' },
+        { id: 'cross_review', title: 'Кросс-сверка выводов', role: 'agent', type: 'instruction', needs: ['self_review', 'independent_review'], checks: ['no_dirty_git'], summary: 'Сравнивает находки двух независимых ревьюеров кода.' },
+        { id: 'code_critic', title: 'Функциональный критик', role: 'subagent', type: 'instruction', needs: ['cross_review'], checks: ['no_dirty_git'], summary: 'Отсеивает замечания без реального сценария поломки.' },
+        { id: 'architecture_critic', title: 'Критик архитектуры', role: 'subagent', type: 'instruction', needs: ['architecture_review'], checks: ['no_dirty_git'], summary: 'Проверяет обоснованность архитектурных замечаний по коду и компромиссам.' },
+        { id: 'agent_debates', title: 'Дебаты и ADR в /#storage', role: 'agent', type: 'instruction', needs: ['code_critic', 'architecture_critic'], checks: ['no_dirty_git'], summary: 'Формирует итоговый вердикт и публикует сводный отчёт ревью в /#storage.' }
       ]
     },
     'review': {
@@ -1417,14 +1377,15 @@
     },
     'bug-hunt': {
       shelf: 'review',
-      title: 'Охота на баги с попыткой опровержения',
-      when: 'Целенаправленный поиск скрытых дефектов в важном модуле с проверкой каждого кандидата.',
+      title: 'Охота на баги с попыткой опровержения и фиксом',
+      when: 'Целенаправленный поиск скрытых дефектов в важном модуле с опровержением ложных тревог, отчётом в /#storage и починкой блокеров.',
       cmd: 'richi --project-path . scenario run bug-hunt',
       steps: [
         { id: 'context', title: 'Память и исключения', role: 'richi', type: 'memory.brief', needs: [], checks: [], summary: 'Загружает контекст и известные ложные паттерны.' },
         { id: 'sweep', title: 'Поиск багов в коде', role: 'subagent', type: 'instruction', needs: ['context'], checks: ['no_dirty_git', 'findings_grounded'], summary: 'Ищет дефекты с точной привязкой к строкам Git.' },
-        { id: 'disprove', title: 'Попытка опровергнуть', role: 'subagent', type: 'instruction', needs: ['sweep'], checks: ['no_dirty_git', 'findings_grounded'], summary: 'Пытается доказать, что баг невозможен, оставляя только реальные.' },
-        { id: 'triage', title: 'Отбор багов в фикс', role: 'human', type: 'gate', needs: ['disprove'], checks: [], options: ['Чинить', 'Скрыть паттерн'], summary: 'Выбор подтверждённых багов для исправления.' }
+        { id: 'disprove', title: 'Попытка опровергнуть', role: 'subagent', type: 'instruction', needs: ['sweep'], checks: ['no_dirty_git', 'findings_grounded'], summary: 'Опровергает ложные гипотезы и публикует досье аудита в /#storage.' },
+        { id: 'triage', title: 'Отбор багов в фикс', role: 'human', type: 'gate', needs: ['disprove'], checks: [], options: ['Чинить', 'Скрыть паттерн'], summary: 'Выбор подтверждённых багов для исправления.' },
+        { id: 'fix_and_verify', title: 'Фикс и проверка', role: 'agent', type: 'instruction', needs: ['triage'], cond: 'fix_blockers', checks: ['data_required'], summary: 'Исправляет подтверждённые баги, запускает тесты и закрывает находки в Центре ревью.' }
       ]
     },
     'pre-commit-review': {
@@ -1482,49 +1443,70 @@
     'knowledge-validation': {
       shelf: 'system',
       title: 'Проверка актуальности знаний через Freshness, Punisher и Git',
-      when: 'Системный сценарий: проверяет условный TTL, находит карточки, чей код в Git изменился, перепроверяет факты и обновляет их.',
+      when: 'Периодический сценарий Richi (отдельный сервисный чат после релизов/рефакторингов): условный TTL, Git-дрейф, Gate D4 и diff-отчёт в /#storage.',
       cmd: 'richi scenario run knowledge-validation',
       steps: [
         { id: 'prior_audits', title: 'Прошлые проверки', role: 'richi', type: 'memory.brief', needs: [], checks: [], summary: 'Проверяет историю прошлых ревизий базы знаний.' },
-        { id: 'diagnostic_sweep', title: 'Freshness и Punisher', role: 'agent', type: 'instruction', needs: ['prior_audits'], checks: ['data_required'], summary: 'Проверяет условный TTL, локальный Git-дрейф (richi freshness) и структуру графа (Punisher).' },
-        { id: 'code_reverification', title: 'Сверка с кодом', role: 'subagent', type: 'instruction', needs: ['diagnostic_sweep'], checks: ['data_required'], summary: 'Читает свежий код и проверяет, остаётся ли утверждение верным.' },
+        { id: 'diagnostic_sweep', title: 'Freshness и триггеры', role: 'agent', type: 'instruction', needs: ['prior_audits'], checks: ['data_required'], summary: 'Проверяет условный TTL, Git-дрейф, триггеры пересмотра решений, правила и устаревшие FP-паттерны.' },
+        { id: 'code_reverification', title: 'Gate D4 и /#storage', role: 'subagent', type: 'instruction', needs: ['diagnostic_sweep'], checks: ['data_required'], summary: 'Читает полные карточки и свежий код, публикуя сравнительный отчёт в /#storage.' },
         { id: 'approve_updates', title: 'Одобрить обновления', role: 'human', type: 'gate', needs: ['code_reverification'], checks: [], options: ['Обновить', 'Отмена'], summary: 'Вы подтверждаете список обновляемых карточек.' },
-        { id: 'apply_validated_changes', title: 'Записать с CAS', role: 'agent', type: 'instruction', needs: ['approve_updates'], cond: 'approved', checks: ['data_required'], summary: 'Аккуратно обновляет источники или помечает старые записи superseded.' }
+        { id: 'apply_validated_changes', title: 'Записать с CAS', role: 'agent', type: 'instruction', needs: ['approve_updates'], cond: 'approved', checks: ['data_required'], summary: 'Обновляет якоря с CAS и заводит задачу на /board только при подтверждённом broken_contract.' }
       ]
     },
     'knowledge-curation': {
       shelf: 'system',
       title: 'Ревизия карточек, карантина гипотез и дубликатов',
-      when: 'Системный сценарий: разбор накопившихся гипотез, безопасное объединение дублей и обновление связей графа.',
+      when: 'Еженедельный сценарий Richi (отдельный сервисный чат): карантин гипотез, дедупликация с картой в /#storage, связи Энциклопедии и предпочтения.',
       cmd: 'richi scenario run knowledge-curation',
       steps: [
-        { id: 'inventory', title: 'Инвентаризация базы', role: 'agent', type: 'instruction', needs: [], checks: ['data_required'], summary: 'Находит старые гипотезы в карантине, дубли и оторванные узлы.' },
-        { id: 'curation_plan', title: 'План слияний и связей', role: 'subagent', type: 'instruction', needs: ['inventory'], checks: ['data_required'], summary: 'Проверяет, чтобы при объединении карточек не потерялись источники.' },
+        { id: 'inventory', title: 'Инвентаризация базы', role: 'agent', type: 'instruction', needs: [], checks: ['data_required'], summary: 'Находит старые гипотезы в карантине, дубли, предпочтения и оторванные понятия.' },
+        { id: 'curation_plan', title: 'План слияний и связей', role: 'subagent', type: 'instruction', needs: ['inventory'], checks: ['data_required'], summary: 'Проверяет по Gate D4, чтобы при объединении карточек не потерялись источники и цифры.' },
         { id: 'approve_curation', title: 'Согласовать план', role: 'human', type: 'gate', needs: ['curation_plan'], checks: [], options: ['Применить', 'Отмена'], summary: 'Человек проверяет план ревизии до изменения базы.' },
-        { id: 'apply_curation', title: 'Бэкап и обновление', role: 'agent', type: 'instruction', needs: ['approve_curation'], cond: 'approved', checks: ['data_required'], summary: 'Создаёт резервную копию базы и применяет обновления с CAS.' }
+        { id: 'apply_curation', title: 'Бэкап и /#storage', role: 'agent', type: 'instruction', needs: ['approve_curation'], cond: 'approved', checks: ['data_required'], summary: 'Делает бэкап, применяет CAS-слияния и сохраняет карту происхождения в /#storage.' }
       ]
     },
     'workspace-hygiene': {
       shelf: 'system',
-      title: 'Чистка хранилища, папок экспериментов и журналов',
-      when: 'Системный сценарий: проверка диска через Санитайзер и безопасная уборка временных worktree по токену.',
+      title: 'Чистка хранилища, артефактов, папок экспериментов и журналов',
+      when: 'Ежемесячный сценарий Richi (отдельный сервисный чат): SQLite, verify/repack/backup в /#storage, уборка worktree по токену и снимок роста базы.',
       cmd: 'richi scenario run workspace-hygiene',
       steps: [
-        { id: 'inspect_footprint', title: 'Замер и Санитайзер', role: 'agent', type: 'instruction', needs: [], checks: ['data_required'], summary: 'Оценивает размер базы, артефактов, журналов и временных папок.' },
-        { id: 'classify_safety', title: 'Проверка безопасности', role: 'subagent', type: 'instruction', needs: ['inspect_footprint'], checks: ['data_required'], summary: 'Проверяет отсутствие незакоммиченных правок во временных worktree.' },
-        { id: 'approve_cleanup', title: 'Одобрить очистку', role: 'human', type: 'gate', needs: ['classify_safety'], checks: [], options: ['Очистить', 'Пропустить'], summary: 'Показывает точный список папок и освобождаемое место.' },
-        { id: 'execute_cleanup', title: 'Очистка по токену', role: 'agent', type: 'instruction', needs: ['approve_cleanup'], cond: 'approved', checks: ['data_required'], summary: 'Удаляет только одобренный список и проверяет целостность базы.' }
+        { id: 'inspect_footprint', title: 'Замер и /#storage verify', role: 'agent', type: 'instruction', needs: [], checks: ['data_required'], summary: 'Оценивает размер SQLite, индексов, целостность /#storage, журналы и временные папки.' },
+        { id: 'classify_safety', title: 'Проверка безопасности', role: 'subagent', type: 'instruction', needs: ['inspect_footprint'], checks: ['data_required'], summary: 'Отделяет безопасные операции repack/optimize от worktree с незакоммиченными правками.' },
+        { id: 'approve_cleanup', title: 'Одобрить очистку', role: 'human', type: 'gate', needs: ['classify_safety'], checks: [], options: ['Очистить', 'Пропустить'], summary: 'Показывает точный список команд обслуживания и папок.' },
+        { id: 'execute_cleanup', title: 'Очистка и repack', role: 'agent', type: 'instruction', needs: ['approve_cleanup'], cond: 'approved', checks: ['data_required'], summary: 'Выполняет repack/очистку по токену и сохраняет снимок динамики объёма в /#storage.' }
       ]
     },
     'block-context-preflight': {
       shelf: 'blocks',
       title: 'Кубик: Контекст из памяти + разведка рисков',
-      when: 'Готовый стартовый блок для конструктора сценариев: поднимает память проекта и осматривает код без правок.',
+      when: 'Готовый стартовый блок для конструктора сценариев: поднимает память проекта и проверяет Git-привязки (sources related) без правок.',
       cmd: 'richi scenario show block-context-preflight',
       isBlock: true,
       steps: [
         { id: 'brief', title: 'Контекст из памяти', role: 'block', type: 'memory.brief', needs: [], checks: [], summary: 'Подтягивает релевантные решения, понятия и правила проекта.' },
-        { id: 'preflight', title: 'Разведка рисков', role: 'block', type: 'instruction', needs: ['brief'], checks: ['no_dirty_git'], summary: 'Оценивает затрагиваемые модули в режиме чтения.' }
+        { id: 'preflight', title: 'Разведка рисков', role: 'block', type: 'instruction', needs: ['brief'], checks: ['no_dirty_git'], summary: 'Оценивает затрагиваемые модули и привязанные карточки в режиме чтения.' }
+      ]
+    },
+    'block-grounded-review': {
+      shelf: 'blocks',
+      title: 'Кубик: Независимое grounded-ревью в чистом контексте',
+      when: 'Готовый блок проверки кода и инвариантов (встроен в feature-development): память FP-исключений + субагент со сверкой строк в Git.',
+      cmd: 'richi scenario show block-grounded-review',
+      isBlock: true,
+      steps: [
+        { id: 'brief', title: 'Память и исключения', role: 'block', type: 'memory.brief', needs: [], checks: [], summary: 'Загружает контекст и отклонённые ранее ложные паттерны.' },
+        { id: 'audit', title: 'Grounded-ревью кода', role: 'subagent', type: 'instruction', needs: ['brief'], checks: ['no_dirty_git', 'findings_grounded'], summary: 'Проверяет diff в чистом контексте со строгой привязкой каждой находки к строкам Git.' }
+      ]
+    },
+    'block-evidence-anchor': {
+      shelf: 'blocks',
+      title: 'Кубик: Досье в /#storage + привязка к строкам Git',
+      when: 'Готовый блок фиксации доказательств: публикует отчёт в /#storage с короткой ссылкой ra:<16> и крепит байты Git (git_only TTL) к карточкам.',
+      cmd: 'richi scenario show block-evidence-anchor',
+      isBlock: true,
+      steps: [
+        { id: 'anchor', title: 'Артефакт и Git-якоря', role: 'block', type: 'instruction', needs: [], checks: ['data_required'], summary: 'Публикует версионированное досье в /#storage и привязывает карточки к коммиту и строкам Git.' }
       ]
     },
     'block-human-signoff': {

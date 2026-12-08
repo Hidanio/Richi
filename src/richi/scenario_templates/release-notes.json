@@ -3,7 +3,7 @@
   "format_version": 1,
   "id": "release-notes",
   "title": "Release preparation and notes",
-  "description": "Compile changes since the last tag, complete a human release checklist and record the release notes in Richi memory.",
+  "description": "Compile changes and Git-anchored memory impact since the last tag, publish a versioned /#storage changelog, complete a human release checklist and record the release in Richi memory.",
   "when_to_use": "Before tagging or publishing a new release version.",
   "run_title": "Release: {{inputs.version}}",
   "category": "development",
@@ -27,6 +27,7 @@
       "id": "context",
       "type": "memory.brief",
       "title": "Load release decisions and known risks",
+      "needs": [],
       "params": {
         "question": "release {{inputs.version}}",
         "limit": 10,
@@ -36,10 +37,10 @@
     {
       "id": "draft_notes",
       "type": "instruction",
-      "title": "Draft release notes",
+      "title": "Draft release notes and /#storage changelog",
       "needs": ["context"],
       "params": {
-        "text": "Review git log {{inputs.since_ref}}..HEAD and memory context ({{steps.context.summary}}) without modifying repository files. Draft structured release notes for {{inputs.version}} covering changes, fixes, breaking changes and migrations."
+        "text": "Inspect `git log {{inputs.since_ref}}..HEAD`, `richi sources impact --project <ID> --base {{inputs.since_ref}}` (when `--project` is active), and memory ({{steps.context.summary}}) in read-only mode without modifying repository files. Draft structured release notes for {{inputs.version}} covering features, fixes, breaking changes and migrations. In prod runs with a registered project (`artifact_put_hint` present), publish via stdin (`richi artifact put - --name release-{{inputs.version}}.md --id release-notes --title \"Release Notes\" --type report --base <0_OR_HEAD_UUID> --project <ID> --request-id <REQ_ID>`, following `artifact_put_hint`; check `richi artifact list --id release-notes --project <ID>` for existing head UUID) + `richi artifact shorten <URI>` and attach `artifacts: [\"<SHORT_URI>\"]`."
       },
       "checks": [
         {
@@ -53,11 +54,12 @@
       "type": "checklist",
       "title": "Release readiness checklist for {{inputs.version}}",
       "needs": ["draft_notes"],
+      "if": "steps.draft_notes.status == 'done'",
       "params": {
         "items": [
           {"text": "Tests and linters pass on the release commit", "required": true},
           {"text": "Breaking changes and migrations verified", "required": true},
-          {"text": "Release notes reviewed", "required": true}
+          {"text": "Release notes and /#storage changelog reviewed", "required": true}
         ]
       }
     },
@@ -73,7 +75,8 @@
         "summary": "{{steps.draft_notes.summary}}",
         "tags": ["release"],
         "knowledge_state": "confirmed",
-        "verified_by": "release_checklist"
+        "verified_by": "release_checklist",
+        "link_task": true
       }
     }
   ],

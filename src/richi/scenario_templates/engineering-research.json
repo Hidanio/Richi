@@ -3,7 +3,7 @@
   "format_version": 1,
   "id": "engineering-research",
   "title": "Engineering research, experiments and decision",
-  "description": "Recall prior experiments, formulate falsifiable hypotheses with kill criteria, run reproducible experiments with tracked cleanup, critique evidence, and record the decision.",
+  "description": "Recall prior experiments, formulate falsifiable hypotheses with kill criteria, run cleanup-tracked experiments, publish raw benchmark evidence to /#storage, critique results, and record the decision.",
   "when_to_use": "When investigating design trade-offs, benchmarks, unfamiliar behaviour or technical feasibility before committing to an implementation.",
   "run_title": "Research: {{inputs.question}}",
   "category": "research",
@@ -40,7 +40,7 @@
       "title": "Formulate hypotheses and kill criteria",
       "needs": ["prior_work"],
       "params": {
-        "text": "Using prior memory ({{steps.prior_work.summary}}) and criteria ({{inputs.criteria}}), formulate 1-3 falsifiable hypotheses for '{{inputs.question}}'. Define baseline measurements, reproduction controls and explicit refutation/kill criteria before running experiments. Return data.hypotheses (list, >= 1 item) and data.kill_criteria (list)."
+        "text": "Using prior memory ({{steps.prior_work.summary}}) and criteria ({{inputs.criteria}}), formulate 1-3 falsifiable hypotheses for '{{inputs.question}}' with baseline controls and explicit refutation/kill criteria before running benchmarks. Return data.hypotheses (list, >= 1) and data.kill_criteria (list)."
       },
       "outputs": {
         "data": {
@@ -71,6 +71,7 @@
       "type": "gate",
       "title": "Approve experiment plan",
       "needs": ["formulate_hypotheses"],
+      "if": "steps.formulate_hypotheses.status == 'done'",
       "params": {
         "question": "Hypotheses & experiment design for '{{inputs.question}}':\n{{steps.formulate_hypotheses.summary}}\n\nRun the experiments?",
         "options": ["run_experiments", "stop"],
@@ -80,11 +81,11 @@
     {
       "id": "run_experiment",
       "type": "instruction",
-      "title": "Execute reproducible experiment and measurements",
+      "title": "Execute reproducible experiment and publish /#storage trace",
       "needs": ["approve_experiment"],
       "if": "steps.approve_experiment.status == 'done' and steps.approve_experiment.answer == 'run_experiments'",
       "params": {
-        "text": "Execute the approved experiment plan ({{steps.formulate_hypotheses.summary}}; notes: {{steps.approve_experiment.comment}}). If creating temporary benchmark folders or linked Git worktrees, start an experiment tracker via `richi cleanup start`, register external paths with `richi cleanup track <EXPERIMENT> <PATH> --kind temp|worktree`, and run `richi cleanup report <EXPERIMENT>` without deleting files yet. Record exact conditions and measurements in data.measurements (list)."
+        "text": "Execute the approved experiment ({{steps.formulate_hypotheses.summary}}; notes: {{steps.approve_experiment.comment | default('none')}}). Track any scratch folders or worktrees via `richi cleanup start`, `richi cleanup track <EXPERIMENT> <PATH> --kind temp` (or `--kind worktree`), and `richi cleanup report <EXPERIMENT>` without deleting yet. When >= 1 project exists (`richi project list`), publish raw benchmark/trace data to `/#storage` via `richi artifact put - --name benchmark.md --id research-evidence --title \"Experiment: {{inputs.question}}\" --type report --base <0_OR_HEAD_UUID> --project <ID> --request-id <REQ_ID>` (include `--task` only when `artifact_task_id` is present) + `richi artifact shorten <URI>` and attach `artifacts: [\"<SHORT_URI>\"]`. Return data.measurements (list)."
       },
       "outputs": {
         "data": {
@@ -111,7 +112,7 @@
         "subagent": true
       },
       "params": {
-        "text": "In a clean context, audit the experiment results ({{steps.run_experiment.summary}}; measurements: {{steps.run_experiment.data.measurements | default('[]')}}) against the original kill criteria ({{steps.formulate_hypotheses.data.kill_criteria | default('[]')}}). Strictly separate verified observations from unverified explanations, check for measurement noise or missing edge cases, and prepare concrete options with trade-offs and reconsideration triggers (`reconsider_when`). Return data.verified_observations (list) and data.options (list)."
+        "text": "In a clean context, audit {{steps.run_experiment.summary}} ({{steps.run_experiment.data.measurements | default('[]')}}) against kill criteria ({{steps.formulate_hypotheses.data.kill_criteria | default('[]')}}). Separate proven observations (including confirmed dead-end experiments) from speculation, and prepare options with explicit `reconsider_when` triggers. Return data.verified_observations (list) and data.options (list)."
       },
       "outputs": {
         "data": {
@@ -143,7 +144,7 @@
       "needs": ["evidence_critic"],
       "if": "steps.evidence_critic.status == 'done'",
       "params": {
-        "question": "Evidence critique & options for '{{inputs.question}}':\n{{steps.evidence_critic.summary}}\n\nWhich outcome should be recorded? (Add any approved `cleanup` scratch paths in comment if ready to delete.)",
+        "question": "Evidence critique & options for '{{inputs.question}}':\n{{steps.evidence_critic.summary}}\n\nWhich outcome should be recorded? (List any approved cleanup scratch paths in comment.)",
         "options": ["adopt_recommendation", "record_experiment_only", "save_followup_hypothesis", "discard"],
         "allow_comment": true
       }
@@ -155,7 +156,7 @@
       "needs": ["decision_gate"],
       "if": "steps.decision_gate.status == 'done' and steps.decision_gate.answer != 'discard'",
       "params": {
-        "text": "Finalize outcome '{{steps.decision_gate.answer}}' (notes: {{steps.decision_gate.comment}}) for '{{inputs.question}}': (1) if `adopt_recommendation`, record a separate confirmed `decision` entry (writing `reconsider_when` triggers from {{steps.evidence_critic.summary}} in its `summary` with verified `sources`; attach a `decision_card` object only if also updating a linked `task` backlog entry, since `decision_card` is valid only on `kind: \"task\"`); (2) if `save_followup_hypothesis`, record the next falsifiable hypothesis (`knowledge_state: \"hypothesis\"`) and note `richi scenario fork <run_id> --from run_experiment` for the follow-up pass; (3) if `run_experiment` tracked scratch paths via `richi cleanup` and the user explicitly approved deleting specific paths in `decision_gate.comment`, execute `richi cleanup apply <EXPERIMENT> --proposal <TOKEN> --path <APPROVED_PATH>` (leave any unapproved paths intact). Return data.finalized_items (list)."
+        "text": "Finalize '{{steps.decision_gate.answer}}' (notes: {{steps.decision_gate.comment | default('none')}}): (1) if `adopt_recommendation`, record a `confirmed` `decision` entry citing any `ra:<16>` artifact and `richi sources capture --project <ID> --path <REL_PATH> --output <TMP_DIR>/src.json` Git anchors (and if linked to a backlog `task` entry, update that `kind: \"task\"` entry's `decision_card` with `question`, `observations`, `recommendation`, `decision` and `reconsider_when` — never set `decision_card` on non-`task` entries); (2) if `save_followup_hypothesis`, save a `hypothesis` entry and note `richi scenario fork {{run.id}} --from run_experiment`; (3) run `richi cleanup apply <EXPERIMENT> --proposal <TOKEN> --path <APPROVED_PATH>` only for paths explicitly approved in `comment`. Return data.finalized_items (list)."
       },
       "outputs": {
         "data": {
@@ -181,7 +182,7 @@
       "params": {
         "kind": "experiment",
         "title": "Research: {{inputs.question}}",
-        "summary": "Hypotheses & criteria: {{steps.formulate_hypotheses.summary}}\nMeasurements: {{steps.run_experiment.summary}}\nVerified observations & trade-offs: {{steps.evidence_critic.summary}}\nOutcome ({{steps.decision_gate.answer}}): {{steps.decision_gate.comment}}",
+        "summary": "Hypotheses & criteria: {{steps.formulate_hypotheses.summary}}\nMeasurements: {{steps.run_experiment.summary}}\nVerified observations & trade-offs: {{steps.evidence_critic.summary}}\nOutcome ({{steps.decision_gate.answer}}): {{steps.decision_gate.comment | default('none')}}",
         "tags": ["research", "experiment"],
         "knowledge_state": "confirmed",
         "verified_by": "decision_gate",

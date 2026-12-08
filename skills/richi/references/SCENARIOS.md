@@ -47,12 +47,12 @@ richi --compact-json scenario apply --json change.json
 `builtin_categories` (`onboarding`, `development`, `review`, `research`,
 `system`), `artifact_uri_contract` and domain views. Built-in templates cover
 onboarding (`onboarding`, `project-onboarding`), delivery (`feature-development`,
-`spec-feature`, `pr-ready`, `release-notes`), review (`architecture-review`,
-`deep-review`, `review`, `pre-commit-review`, `bug-hunt`), research
-(`engineering-research`, `incident-triage`, `baseline-check`), Richi system
-maintenance (`knowledge-validation`, `knowledge-curation`,
-`workspace-hygiene`), and composable blocks (`block-context-preflight`,
-`block-human-signoff`). Each scenario definition may declare an optional
+`release-notes`), review (`deep-review`, `review`, `pre-commit-review`,
+`bug-hunt`), research (`engineering-research`, `incident-triage`,
+`baseline-check`), periodic Richi system maintenance (`knowledge-validation`,
+`knowledge-curation`, `workspace-hygiene` — run in a dedicated clean service
+chat), and composable blocks (`block-context-preflight`,
+`block-grounded-review`, `block-evidence-anchor`, `block-human-signoff`). Each scenario definition may declare an optional
 lowercase `category` slug starting with an ASCII letter (`1-48` lowercase
 letters, digits, `_` or `-`; `all` and `uncategorized` are reserved, while
 `--category uncategorized` filters uncategorized scenarios), and
@@ -98,7 +98,8 @@ files, always use `scenario import` rather than `scenario apply`):
   `matrix_mode`: `orthogonal` or `replicated`, explicit `needs` arrays; every
   `{{...}}` inside `command.params.command` must end with `| shell`).
 - Tag reusable building blocks with `"block"` (such as built-in
-  `block-context-preflight` and `block-human-signoff`) and embed another
+  `block-context-preflight`, `block-grounded-review`, `block-evidence-anchor`
+  and `block-human-signoff`) and embed another
   scenario as one node with `type: "scenario"` and
   `params: {"scenario": "<id>", "scope": "project"|"global"|"builtin", "inputs": {...}}`
   (secret child inputs require `{{inputs.<parent_secret>}}`). At `plan` and

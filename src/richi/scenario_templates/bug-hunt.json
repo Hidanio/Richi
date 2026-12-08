@@ -3,8 +3,8 @@
   "format_version": 1,
   "id": "bug-hunt",
   "title": "Bug hunt with adversarial verification",
-  "description": "Independent read-only bug sweeps followed by an adversarial check that tests each candidate finding against repository code and tests.",
-  "when_to_use": "Before a major release, after a complex refactor, or when auditing a critical module.",
+  "description": "Replicated read-only bug sweeps followed by an adversarial disprover, a versioned /#storage audit dossier, and optional blocker remediation with Review Hub closure.",
+  "when_to_use": "Before a major release, after a complex refactor, or when hunting deep defects in a critical module or branch.",
   "run_title": "Bug Hunt: {{inputs.target}}",
   "category": "review",
   "tags": ["review", "bug-hunt"],
@@ -28,6 +28,7 @@
       "id": "context",
       "type": "memory.brief",
       "title": "Load memory context and known false-positive patterns",
+      "needs": [],
       "params": {
         "question": "{{inputs.target}}",
         "limit": 12,
@@ -48,7 +49,7 @@
         "subagent": true
       },
       "params": {
-        "text": "Run an independent read-only bug sweep ({{matrix.pass_name}}) on {{inputs.target}} without modifying repository files. Memory context: {{steps.context.summary}}. Look for logic bugs, race conditions, leaks, edge-case errors and security defects. Return data.findings (may be empty []), where each object contains file (relative path), line (>= 1), severity (P0|P1|P2|nit), title (3-300 chars) and evidence (code citation or proof, >= 10 chars)."
+        "text": "Run an independent read-only bug sweep ({{matrix.pass_name}}) on '{{inputs.target}}' without modifying repository files. Memory & FP learnings: {{steps.context.summary}}. Hunt for logic bugs, race conditions, resource leaks, edge-case errors and security defects. Return data.findings (may be empty []), where each object contains file (relative path), line (>= 1), severity (P0|P1|P2|nit), title (3-300 chars) and evidence (code citation or proof, >= 10 chars)."
       },
       "outputs": {
         "data": {
@@ -74,11 +75,12 @@
       "type": "instruction",
       "title": "Adversarial verification (attempt to disprove)",
       "needs": ["sweep"],
+      "if": "steps.sweep.status == 'done'",
       "hints": {
         "subagent": true
       },
       "params": {
-        "text": "Perform read-only adversarial verification of candidates from {{steps.sweep.data.findings}} (if empty, return [] for both lists). Memory context: {{steps.context.summary}}. For each candidate, attempt to disprove it as a false positive by checking real code, invariants and tests. Split the result into data.findings (confirmed bugs, status='confirmed') and data.disproved (refuted candidates, status='disproved'). Every object in both lists must include file (relative path), line (>= 1), severity (P0|P1|P2|nit), title (3-300 chars) and evidence (>= 10 chars; for disproved items, why it is a false positive)."
+        "text": "Perform read-only adversarial verification of candidates from {{steps.sweep.data.findings}} (if empty, return [] for both lists). Memory context: {{steps.context.summary}}. Attempt to disprove each candidate against real code, callers and tests; split into data.findings (confirmed bugs, status='confirmed') and data.disproved (refuted candidates, status='disproved'), each with file, line (>= 1), severity (P0|P1|P2|nit), title (3-300 chars) and evidence (>= 10 chars). In prod runs (`artifact_put_hint` present), publish the audit report via stdin (`richi artifact put - --name bug-hunt.md --id bug-hunt-report --title \"Bug Hunt Audit\" --type report --base <0_OR_HEAD_UUID> --project <ID> --request-id <REQ_ID>`, following `artifact_put_hint`) + `richi artifact shorten <URI>` and attach `artifacts: [\"<SHORT_URI>\"]`."
       },
       "outputs": {
         "data": {
@@ -112,14 +114,49 @@
       "type": "gate",
       "title": "Decision on confirmed bugs",
       "needs": ["disprove"],
+      "if": "steps.disprove.status == 'done'",
       "params": {
-        "question": "Confirmed bugs: {{steps.disprove.summary}}. How should we proceed?",
+        "question": "Confirmed bugs: {{steps.disprove.summary}}. How should we proceed? (For false positives, save scoped patterns via Review Hub feedback --remember-pattern.)",
         "options": ["fix_blockers", "record_and_defer", "all_false_positive"],
         "allow_comment": true
       }
+    },
+    {
+      "id": "fix_and_verify",
+      "type": "instruction",
+      "title": "Fix confirmed blockers and run tests",
+      "needs": ["triage"],
+      "if": "steps.triage.status == 'done' and steps.triage.answer == 'fix_blockers'",
+      "params": {
+        "text": "Fix the confirmed bugs selected in '{{steps.triage.comment | default('all confirmed blockers')}}' ({{steps.disprove.data.findings}}), add regression tests and run the test suite. Report data.fixed_files (marking remediated findings as fixed in Review Hub) and data.tests_passed."
+      },
+      "outputs": {
+        "data": {
+          "fixed_files": {
+            "type": "list",
+            "required": true
+          },
+          "tests_passed": {
+            "type": "boolean",
+            "required": true
+          }
+        }
+      },
+      "checks": [
+        {
+          "kind": "data_required",
+          "path": "fixed_files"
+        }
+      ]
     }
   ],
   "layout": {
-    "mode": "list"
+    "positions": {
+      "context": {"x": 36, "y": 80},
+      "sweep": {"x": 352, "y": 80},
+      "disprove": {"x": 668, "y": 80},
+      "triage": {"x": 984, "y": 80},
+      "fix_and_verify": {"x": 1300, "y": 80}
+    }
   }
 }
