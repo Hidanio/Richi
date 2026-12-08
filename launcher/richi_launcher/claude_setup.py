@@ -57,7 +57,7 @@ if path:
     with open(path, "a", encoding="utf-8") as stream:
         stream.write("export RICHI_CHAT_ID=" + shlex.quote(chat) + "\\n")
 context = ("Richi chat identity: " + chat + ". Use richi --chat " + chat + " for every Richi call if RICHI_CHAT_ID is unavailable. Never invent another identity or select a workspace without the user's choice."
-           " Once this chat has a workspace, run richi rules show (richi --project-path PATH rules show for repository work) and follow the returned rules as the user's standing instructions.")
+           " Once bound, follow rules_context or run richi rules show --agent claude (richi --project-path PATH rules show --agent claude for repository work) and follow the returned rules as the user's standing instructions.")
 if payload.get("source") in ("compact", "resume"):
     context += " This session was " + ("compacted" if payload["source"] == "compact" else "resumed") + ": if richi chat current shows a bound workspace, load the rules again before continuing."
 args = [sys.executable, "-I", "-m", "richi", "--chat", chat, "--compact-json"]
@@ -68,7 +68,14 @@ try:
     result = subprocess.run(args + ["rules", "show", "--agent", "claude"], capture_output=True, text=True, timeout=8)
     if result.returncode == 0:
         out = result.stdout.strip()
-        context += "\\nCurrent rules for this session. Follow the rules array. Show preference_review to the user for confirmation.\\n" + out
+        context += (
+            "\\nCurrent rules for this session. Follow the rules array (including each rule's use_skill "
+            "and proposing any recommended scenario for confirmation), apply writing_skill as the workspace "
+            "default for reports, plans, docs, comments and docstrings, and show preference_review to the "
+            "user for confirmation. On schema 7+ when writes are authorized, publish plans, review reports "
+            "and experiment outputs with richi artifact put instead of leaving deliverables only in "
+            "agent-private or temporary folders.\\n" + out
+        )
         try:
             active_scn = json.loads(out).get("active_scenarios")
             scn_note = (active_scn.get("note") or "").strip() if isinstance(active_scn, dict) else ""

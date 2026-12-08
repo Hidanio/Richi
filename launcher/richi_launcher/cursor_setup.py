@@ -30,16 +30,23 @@ def detected():
     return False
 
 
+RULE_NAME = "richi.mdc"
+# Legacy pre-1.5 rule filename; remove after the 1.5.1 migration window.
+LEGACY_RULE_NAME = "richi-project-memory.mdc"
+
+
 def paths(current=None):
     profile = profile_dir()
-    instructions = files.safe_path(profile / "rules/richi-project-memory.mdc")
-    if current and Path(current["instructions"]) != instructions:
+    instructions = files.safe_path(profile / "rules" / RULE_NAME)
+    legacy = instructions.with_name(LEGACY_RULE_NAME)
+    if current and Path(current["instructions"]) not in {instructions, legacy}:
         raise ConfigError("Setup belongs to another Cursor profile; use its original home")
     return profile, instructions, profile / "skills/richi"
 
 
 def instruction_file(block):
-    return b"""---
+    if b"\n## Richi project memory\n" in block:
+        preamble = b"""---
 description: Use Richi project memory in this Cursor chat
 alwaysApply: true
 globs:
@@ -51,7 +58,22 @@ includes the first chat and workspace checks. If that identity is unavailable,
 continue without accessing Richi memory until Cursor supplies it. Never use an
 inherited environment ID or a different agent's hook to identify a Cursor chat.
 
-""" + block + b"\n"
+"""
+    else:
+        preamble = b"""---
+description: Use Richi workspace memory, rules, artifacts, tasks and scenarios in this Cursor chat
+alwaysApply: true
+globs:
+---
+
+For every Richi command below, insert the exact `--chat cursor:...` supplied by
+the native Cursor sessionStart hook immediately after the executable name. This
+includes the first chat and workspace checks. If that identity is unavailable,
+continue without calling Richi until Cursor supplies it. Never use an inherited
+environment ID or a different agent's hook to identify a Cursor chat.
+
+"""
+    return preamble + block + b"\n"
 
 
 # Cursor guarantees env for subsequent hooks. The agent's shell gets its
@@ -72,10 +94,11 @@ context = (
     "read the skill from ~/.cursor/skills/project-memory/SKILL.md. Use " + command +
     " for every Richi command, even if other agent hooks or environment variables provide an ID. "
     "If richi is absent from PATH, use ~/.local/bin/" + command + ". "
-    "Start with " + command + " chat current and " + command + " workspace list. "
+    "Start with " + command + " chat current --with-rules PATH and " + command + " workspace list "
+    "(omit PATH for workspace-wide work; on older launchers omit --with-rules). "
     "If unbound, ask the user once to select a workspace unless they have already chosen one "
-    "in this chat. Bind their choice before accessing memory and reuse it across turns. "
-    "Once bound, load the user's standing rules with " + command + " rules show --agent cursor "
+    "in this chat. Bind their choice before workspace operations and reuse it across turns. "
+    "Once bound, follow rules_context or load standing rules with " + command + " rules show --agent cursor "
     "(for repository work: " + command + " --project-path PATH rules show --agent cursor)."
 )
 args = [sys.executable, "-I", "-m", "richi", "--chat", chat, "--compact-json"]
@@ -86,7 +109,14 @@ try:
     result = subprocess.run(args + ["rules", "show", "--agent", "cursor"], capture_output=True, text=True, timeout=8)
     if result.returncode == 0:
         out = result.stdout.strip()
-        context += "\\nCurrent rules for this session. Follow the rules array. Show preference_review to the user for confirmation.\\n" + out
+        context += (
+            "\\nCurrent rules for this session. Follow the rules array (including each rule's use_skill "
+            "and proposing any recommended scenario for confirmation), apply writing_skill as the workspace "
+            "default for reports, plans, docs, comments and docstrings, and show preference_review to the "
+            "user for confirmation. On schema 7+ when writes are authorized, publish plans, review reports "
+            "and experiment outputs with richi artifact put instead of leaving deliverables only in "
+            "agent-private or temporary folders.\\n" + out
+        )
         try:
             active_scn = json.loads(out).get("active_scenarios")
             scn_note = (active_scn.get("note") or "").strip() if isinstance(active_scn, dict) else ""

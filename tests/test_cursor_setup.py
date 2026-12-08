@@ -18,7 +18,8 @@ class CursorSetupTests(test_agent_setup.AgentSetupFixture, unittest.TestCase):
         super().setUp()
         self.profile = self.home / ".cursor"
         self.settings = self.profile / "hooks.json"
-        self.rule = self.profile / "rules/richi-project-memory.mdc"
+        self.rule = self.profile / "rules/richi.mdc"
+        self.legacy_rule = self.profile / "rules/richi-project-memory.mdc"
         self.script = self.profile / "richi/session_start.py"
         self.skill = self.profile / "skills/richi"
 
@@ -203,3 +204,40 @@ class CursorSetupTests(test_agent_setup.AgentSetupFixture, unittest.TestCase):
                 installation._activate(self.ctx, candidate, "updated")
         self.assertEqual(self.skill.read_text(), "user replacement")
         self.assertEqual(installation._state(self.ctx)["current"], previous["current"])
+
+    def test_automatic_activation_migrates_legacy_cursor_rule_on_next_ecosystem_update(self):
+        skill_140 = "---\nname: richi\ndescription: Richi 1.4.0\n---\n# Richi\nchat current --with-rules PATH\n"
+        (self.site / "richi_launcher/agent_skill/SKILL.md").write_text(skill_140, encoding="utf-8")
+        self.connect()
+        self.assertTrue(self.legacy_rule.is_file())
+        self.assertFalse(self.rule.exists())
+
+        first = self.next_state()
+        first_site = Path(first["generations"][first["current"]]["site"])
+        for site in (self.site, first_site):
+            launcher = site / "richi_launcher"
+            shutil.copyfile(Path(cursor_setup.__file__), launcher / "cursor_setup.py")
+            (launcher / "agent_adapters.py").write_text("AGENTS = {'cursor': ('cursor_setup', 1)}\n")
+        with patch.object(installation, "_collect", return_value={}):
+            installation._activate(self.ctx, first, "updated")
+        # Same-schema rollback window retains richi-project-memory.mdc while previous is 1.4.0-like.
+        self.assertTrue(self.legacy_rule.is_file())
+        self.assertFalse(self.rule.exists())
+        self.assertEqual(agent_setup.command(["--agent", "cursor", "--status"])["status"], "configured")
+
+        # Next update (both previous and current have 1.5+ ecosystem skill) migrates to richi.mdc automatically.
+        generation = "v0.3.0-test"
+        prefix = self.root / "versions" / generation
+        second_site = prefix / "site"
+        self.package(second_site, "0.3.0")
+        shutil.copyfile(Path(cursor_setup.__file__), second_site / "richi_launcher/cursor_setup.py")
+        (second_site / "richi_launcher/agent_adapters.py").write_text("AGENTS = {'cursor': ('cursor_setup', 1)}\n")
+        first["generations"][generation] = {"kind": "release", "version": "0.3.0",
+                                            "prefix": str(prefix), "site": str(second_site)}
+        first["previous"], first["current"] = first["current"], generation
+        with patch.object(installation, "_collect", return_value={}):
+            installation._activate(self.ctx, first, "updated")
+        self.assertFalse(self.legacy_rule.exists())
+        self.assertTrue(self.rule.is_file())
+        self.assertIn("richi artifact put", self.rule.read_text(encoding="utf-8"))
+        self.assertEqual(agent_setup.command(["--agent", "cursor", "--status"])["status"], "configured")
