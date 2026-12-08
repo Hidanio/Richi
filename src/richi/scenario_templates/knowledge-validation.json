@@ -68,7 +68,7 @@
     },
     {
       "id": "code_reverification",
-      "type": "instruction",
+      "type": "storage",
       "title": "Gate D4 code reverification and /#storage audit report",
       "needs": ["diagnostic_sweep"],
       "if": "steps.diagnostic_sweep.status == 'done'",
@@ -76,7 +76,9 @@
         "subagent": true
       },
       "params": {
-        "text": "In a clean read-only context, enforce Gate D4 (never confirm from metadata, age or passing tests alone): read full payloads (`richi entry get <ID>`, `richi entity get <ID>`, `richi edge get <ID>`), `richi sources diff --ref <REF>` and current repository files for {{steps.diagnostic_sweep.data.candidates | default('[]')}} and {{steps.diagnostic_sweep.data.git_drift | default('[]')}}. Classify each into `still_valid`, `needs_supersede_or_edit`, `broken_contract_backlog` (code broke a confirmed invariant), or `leave_unchanged`. When >= 1 project exists (`richi project list`), check `richi artifact list --id <PROJECT_SLUG>-knowledge-validation --project <ID>` and publish a diffable report: create v1 via `richi artifact put - --name validation.md --id <PROJECT_SLUG>-knowledge-validation --title \"Knowledge Validation\" --type report --base 0 --project <ID> --request-id <REQ_ID>` or update v2+ with `--base <HEAD_UUID>` omitting `--title`/`--type` (omit `--task` if workspace-wide; run `richi artifact diff <PREV_URI> <NEW_URI>` on v2+) + `richi artifact shorten <NEW_URI>` and attach `artifacts: [\"<SHORT_URI>\"]`. Return data.verdicts (list)."
+        "text": "In a clean read-only context, enforce Gate D4 (never confirm from metadata, age or passing tests alone): read full payloads (`richi entry get <ID>`, `richi entity get <ID>`, `richi edge get <ID>`), `richi sources diff --ref <REF>` and current repository files for {{steps.diagnostic_sweep.data.candidates | default('[]')}} and {{steps.diagnostic_sweep.data.git_drift | default('[]')}}. Classify each into `still_valid`, `needs_supersede_or_edit`, `broken_contract_backlog` (code broke a confirmed invariant), or `leave_unchanged`. When >= 1 project exists (`step.storage.registered_projects`), publish a diffable report via `step.storage.commands.put_stdin` (`--name validation.md`, `--base` from `step.storage.recommended_base`, omitting `--title`/`--type` on v2+ and omitting `--task` if workspace-wide; run `richi artifact diff <PREV_URI> <NEW_URI>` when `step.storage.existing` is present) + `richi artifact shorten <NEW_URI>` and attach `artifacts: [\"<SHORT_URI>\"]`. Return data.verdicts (list).",
+        "artifact_id": "knowledge-validation",
+        "artifact_type": "report"
       },
       "outputs": {
         "data": {

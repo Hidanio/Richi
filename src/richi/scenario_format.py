@@ -117,6 +117,12 @@ STEP_KINDS = {
         "results": frozenset({"summary", "status", "data", "files", "artifacts", "exit_code"}),
         "matrix": True, "outputs": True, "checks": True, "retry": True,
     },
+    "storage": {
+        "executor": "agent",
+        "params": frozenset({"text", "artifact_id", "artifact_type"}),
+        "results": frozenset({"summary", "status", "data", "files", "artifacts"}),
+        "matrix": True, "outputs": True, "checks": True, "retry": True,
+    },
     "gate": {
         "executor": "human",
         "params": frozenset({"question", "options", "allow_comment"}),
@@ -493,6 +499,18 @@ def _params(step, here, found):
             _integer(params["expect_exit"], where + ".expect_exit", 0, 255)
         if "tail_lines" in params:
             _integer(params["tail_lines"], where + ".tail_lines", 0, 500)
+    elif kind == "storage":
+        text("text", "exec_param", empty=False)
+        for slug_key, slug_limit in (("artifact_id", 120), ("artifact_type", 64)):
+            if slug_key in params:
+                parsed_slug = _template(params[slug_key], where + "." + slug_key, slug_limit, line=True, empty=False)
+                for part in parsed_slug.parts:
+                    if isinstance(part, str) and not re.fullmatch(r"[A-Za-z0-9_-]*", part):
+                        raise FormatError(
+                            "must use only ASCII letters, digits, '-' or '_' outside {{...}} templates",
+                            where + "." + slug_key,
+                        )
+                found.append((where + "." + slug_key, "stored_param", parsed_slug))
     elif kind == "gate":
         text("question", "stored_param", limit=4000, empty=False)
         if "options" in params:
@@ -709,7 +727,7 @@ def _checks(value, where, step, found):
         allowed_fields = CHECK_KINDS[kind] | CHECK_OPTIONAL.get(kind, set()) | {"kind"}
         _object(check, spot, allowed_fields, tuple(sorted(CHECK_KINDS[kind])))
         if not STEP_KINDS[step["type"]]["checks"]:
-            raise FormatError("only instruction, skill and command steps report results to check", spot)
+            raise FormatError("only instruction, skill, command and storage steps report results to check", spot)
         if kind in ("data_required", "min_items"):
             _data_path(check["path"], spot + ".path")
         elif kind == "file_exists":
@@ -720,6 +738,9 @@ def _checks(value, where, step, found):
         elif kind == "findings_grounded":
             if "path" in check:
                 _data_path(check["path"], spot + ".path")
+        elif kind == "artifacts_required":
+            if "count" in check:
+                _integer(check["count"], spot + ".count", 1, 50)
         if kind == "min_items":
             _integer(check["count"], spot + ".count", 1, 10000)
             if check["path"] in declared_data and declared_data[check["path"]]["type"] != "list":

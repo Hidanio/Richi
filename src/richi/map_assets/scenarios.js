@@ -317,6 +317,7 @@
     {id:'instruction',label:'Инструкция',role:'agent',desc:'Свободная инструкция агенту'},
     {id:'skill',label:'Скилл',role:'agent',desc:'Вызов скилла агента'},
     {id:'command',label:'Команда',role:'agent',desc:'Запуск shell-команды (шаблоны через | shell)'},
+    {id:'storage',label:'Хранилище',role:'agent',desc:'Операция с Хранилищем артефактов Richi (/#storage): публикация, чтение, diff, теги, проверка'},
     {id:'gate',label:'Вопрос человеку',role:'human',desc:'Останавливает запуск до ответа в чате'},
     {id:'checklist',label:'Чек-лист',role:'human',desc:'Контрольный список для подтверждения человеком'},
     {id:'memory.recall',label:'Поиск в памяти',role:'richi',desc:'Автоматический поиск в Richi'},
@@ -338,6 +339,7 @@
   function scenarioDefaultParams(type){
     if(type==='skill')return {skill:{default:''},instruction:''};
     if(type==='command')return {command:''};
+    if(type==='storage')return {text:''};
     if(type==='gate')return {question:'',options:['Да','Нет'],allow_comment:true};
     if(type==='checklist')return {items:[{text:'Проверить результат',required:true}]};
     if(type==='memory.recall')return {query:'',limit:10};
@@ -499,6 +501,10 @@
         const expExit=scnInt(p.expect_exit),tailLines=scnInt(p.tail_lines);
         if(expExit!==null)params.expect_exit=expExit;
         if(tailLines!==null)params.tail_lines=tailLines;
+      }else if(type==='storage'){
+        params={text:String(p.text||'')};
+        if(String(p.artifact_id||'').trim())params.artifact_id=String(p.artifact_id).trim();
+        if(String(p.artifact_type||'').trim())params.artifact_type=String(p.artifact_type).trim();
       }else if(type==='gate'){
         params={question:String(p.question||'')};
         const opts=Array.isArray(p.options)?[...new Set(p.options.map(v=>String(v||'').trim()).filter(Boolean))]:[];
@@ -641,6 +647,20 @@
         if(/[\r\n]/.test(String(p.command||'')))return 'Шаг «'+step.id+'»: команда должна быть в одну строку (без переносов).';
         if(p.expect_exit!==undefined&&(p.expect_exit<0||p.expect_exit>255))return 'Шаг «'+step.id+'»: ожидаемый код выхода должен быть от 0 до 255.';
         if(p.tail_lines!==undefined&&(p.tail_lines<0||p.tail_lines>500))return 'Шаг «'+step.id+'»: число строк лога должно быть от 0 до 500.';
+      }
+      if(step.type==='storage'){
+        if(!String(p.text||'').trim())return 'Шаг «'+step.id+'»: опишите операцию с Хранилищем артефактов.';
+        for(const [k,lim,lbl] of [['artifact_id',120,'ID артефакта'],['artifact_type',64,'Тип артефакта']]){
+          if(p[k]!==undefined){
+            const sv=String(p[k]);
+            if(/[\r\n]/.test(sv)||sv.length>lim)return 'Шаг «'+step.id+'»: поле «'+lbl+'» должно быть в одну строку (до '+lim+' симв.).';
+            for(const pt of scenarioParseTokens(sv)){
+              if(pt.type==='text'&&!/^[A-Za-z0-9_-]*$/.test(pt.value)){
+                return 'Шаг «'+step.id+'»: поле «'+lbl+'» вне {{...}} может содержать только латинские буквы, цифры, «-» и «_».';
+              }
+            }
+          }
+        }
       }
       if(step.type==='gate'){
         if(!String(p.question||'').trim())return 'Шаг «'+step.id+'»: укажите вопрос человеку.';
@@ -926,7 +946,7 @@
     template(step,'title');
     if(step.if)step.if=condition(step.if);
     if(step.type==='condition'&&p.expr)p.expr=condition(p.expr);
-    for(const key of ['text','instruction','command','cwd','question','query','title','summary','entry_id','baseline_run'])template(p,key);
+    for(const key of ['text','instruction','command','cwd','artifact_id','artifact_type','question','query','title','summary','entry_id','baseline_run'])template(p,key);
     for(const item of p.items||[])template(item,'text');
     for(const key of Object.keys(p.inputs||{}))template(p.inputs,key);
     for(const key of Object.keys(step.matrix||{}))template(step.matrix,key);
@@ -1055,6 +1075,21 @@
         }
         if(p.expect_exit!==undefined&&(p.expect_exit<0||p.expect_exit>255))push(step.id,'err','Ожидаемый код выхода должен быть от 0 до 255.');
         if(p.tail_lines!==undefined&&(p.tail_lines<0||p.tail_lines>500))push(step.id,'err','Число строк лога должно быть от 0 до 500.');
+      }else if(step.type==='storage'){
+        if(!String(p.text||'').trim())push(step.id,'err','Опишите операцию с Хранилищем артефактов для агента.');
+        else checkTemplates(step,p.text);
+        for(const [k,lim,lbl] of [['artifact_id',120,'ID артефакта'],['artifact_type',64,'Тип артефакта']]){
+          if(typeof p[k]==='string'&&p[k].trim()){
+            if(/[\r\n]/.test(p[k])||p[k].length>lim)push(step.id,'err','Поле «'+lbl+'» должно быть в одну строку (до '+lim+' симв.).');
+            for(const pt of scenarioParseTokens(p[k])){
+              if(pt.type==='text'&&!/^[A-Za-z0-9_-]*$/.test(pt.value)){
+                push(step.id,'err','Поле «'+lbl+'» вне {{...}} может содержать только латинские буквы, цифры, «-» и «_».');
+                break;
+              }
+            }
+            checkTemplates(step,p[k],{forbidSecret:true});
+          }
+        }
       }else if(step.type==='gate'){
         if(!String(p.question||'').trim())push(step.id,'err','Укажите вопрос пользователю.');
         else checkTemplates(step,p.question,{forbidSecret:true});
@@ -2745,6 +2780,14 @@
           card.append(make('pre','',renderSampleText(p.text||'')));
         }else if(step.type==='command'){
           card.append(make('code','',renderSampleText(p.command||'')));
+        }else if(step.type==='storage'){
+          if(p.artifact_id||p.artifact_type){
+            const metaParts=[];
+            if(p.artifact_id)metaParts.push('id: '+renderSampleText(p.artifact_id));
+            if(p.artifact_type)metaParts.push('type: '+renderSampleText(p.artifact_type));
+            card.append(make('div','tools-inline-note','Хранилище (/#storage) · '+metaParts.join(' · ')));
+          }
+          card.append(make('pre','',renderSampleText(p.text||'')));
         }else if(step.type==='gate'){
           card.append(make('div','',renderSampleText(p.question||'')));
         }else if(step.type==='checklist'){
@@ -3275,6 +3318,7 @@
         ['instruction','Задание агенту','Свободная инструкция в чате'],
         ['skill','Скилл из профиля','Вызов установленного скилла'],
         ['command','Команда терминала','Тесты, линтер или сборка'],
+        ['storage','Хранилище','Операция в /#storage (отчёт, diff, теги, проверка)'],
         ['gate','Вопрос человеку','Пауза до ответа в чате'],
         ['checklist','Чек-лист','Список пунктов на проверку'],
         ['memory.recall','Поиск в памяти','Richi найдёт прошлые записи'],
@@ -3350,6 +3394,10 @@
         const tRec=typeof resolveScenarioTargetRecord==='function'?resolveScenarioTargetRecord(step.params.scenario,step.params.scope||'',ed.scope,ed.project_id):null;
         const cnt=tRec?list(tRec.definition?.steps).length:0;
         badges.append(make('span','scn-node-badge','🧩 '+cut(step.params.scenario,20)+(cnt?(' · '+cnt+' ш.'):'')));
+      }
+      if(step.type==='storage'){
+        const aid=String(step.params?.artifact_id||'').trim();
+        badges.append(make('span','scn-node-badge',aid?('🗄 '+cut(aid,20)):'🗄 /#storage'));
       }
       if(step.if)badges.append(make('span','scn-node-badge','условие'));
       if(step.matrix)badges.append(make('span','scn-node-badge','матрица'));
@@ -3558,6 +3606,16 @@
         ['Тесты Python','pytest -q'],
         ['Тесты JS/TS','npm test'],
         ['Статус git','git status -s'],
+      ],
+    },
+    storage:{
+      who:'Выполняет агент в чате (с живым контекстом /#storage)',
+      what:'Кастомная операция с Хранилищем артефактов Richi (/#storage): публикация отчёта, спеки или логов, чтение прошлой ревизии и diff, расстановка тегов или проверка целостности. Richi автоматически передаёт агенту текущий HEAD версии артефакта и готовые команды artifact put/shorten/diff, а настроенный шаг легко сохранить в свой кубик.',
+      examples:[
+        ['Опубликовать отчёт / спеку','Сформируй структурированный Markdown-отчёт по итогам предыдущих шагов, опубликуй его в Хранилище (/#storage) по готовому шаблону из step.storage.commands.put_stdin (с автовыбором --base 0 или HEAD UUID), сократи ссылку через richi artifact shorten и передай ra:<token> в поле artifacts отчёта шага.'],
+        ['Прочитать HEAD и сравнить diff','Если в step.storage.existing уже есть предыдущая версия артефакта, прочитай её через richi artifact cat, сравни изменения с текущим состоянием, опубликуй новую ревизию поверх step.storage.recommended_base и выполни richi artifact diff между версиями.'],
+        ['Проставить теги и связь с задачей','Найди целевой артефакт проекта через richi artifact list, обнови теги релиза/аудита через richi artifact tag (например, latest, verified) и верни канонический URI или ra:<token> в поле artifacts.'],
+        ['Проверить и сжать хранилище','Выполни диагностику целостности блобов и манифестов Хранилища (richi artifact verify без --project-path) и при необходимости упакуй объекты через richi artifact repack, записав сводку метрик в отчёт шага.'],
       ],
     },
     gate:{
@@ -3799,7 +3857,9 @@
     typeSel.addEventListener('change',()=>{
       pushScenarioUndo(ed);
       pruneStepInvalidFields(ed,step.id);
+      const prevType=step.type,prevText=(prevType==='instruction'||prevType==='storage')?String(step.params?.text||''):'';
       step.type=typeSel.value;step.params=scenarioDefaultParams(step.type);
+      if(prevText&&(step.type==='instruction'||step.type==='storage'))step.params.text=prevText;
       const nextRole=scenarioStepRole(step.type);
       if(nextRole!=='agent'){delete step.executor;delete step.outputs;delete step.checks;delete step.retry;delete step.hints;delete step.continue_on_failure;}
       if(nextRole==='richi'){delete step.matrix;delete step.matrix_mode;}
@@ -3847,7 +3907,7 @@
     }
 
     // Rich Inline Pill Prompt Editor (Notion / Dify / Linear UX: users NEVER see or type raw {{steps.x.summary}}!)
-    const FIELD_LABELS={summary:'Итог',answer:'Ответ',data:'Данные',items:'Элементы',status:'Статус',exit_code:'Код выхода'};
+    const FIELD_LABELS={summary:'Итог',answer:'Ответ',data:'Данные',items:'Элементы',status:'Статус',exit_code:'Код выхода',artifacts:'Артефакты'};
     const CTX_LABELS={'project.path':'Папка проекта','now.date':'Текущая дата','now.utc':'Время UTC','run.id':'ID запуска','agent.id':'ID агента'};
     const stepPrimaryRef=src=>{
       if(src.matrix&&(src.type==='gate'||src.type==='checklist'))return {fld:'items',tag:'Ответы матрицы',noun:'ответы'};
@@ -3869,6 +3929,9 @@
         const src=stepById.get(anc);if(!src)continue;
         const num=stepNumById.get(anc),ref=stepPrimaryRef(src);
         items.push({group:'Предыдущие шаги',label:'#'+num+' '+cut(prettyStepLabel(src),32),tag:ref.tag,token:wrap('steps.'+anc+'.'+ref.fld),stepId:anc,search:normalized(num+' '+prettyStepLabel(src)+' '+anc+' '+ref.tag)});
+        if(src.type==='storage'||(Array.isArray(src.checks)&&src.checks.some(c=>c&&c.kind==='artifacts_required'))){
+          items.push({group:'Предыдущие шаги',label:'#'+num+' '+cut(prettyStepLabel(src),28)+' · артефакты',tag:'URI артефактов',token:wrap('steps.'+anc+'.artifacts'),stepId:anc,search:normalized(num+' '+prettyStepLabel(src)+' '+anc+' артефакты storage uri')});
+        }
       }
       for(const [name,spec] of Object.entries(def.inputs||{})){
         if(opts.forbidSecret&&spec?.type==='secret')continue;
@@ -4251,6 +4314,53 @@
       const tailF=ruleField('Сколько последних строк лога сохранить',tail);tailF.append(tailErr);
       row.append(expF,tailF);
       box.append(row);
+    }else if(step.type==='storage'){
+      const rich=createRichPromptEditor(p.text||'',{placeholder:'Напишите, что сделать с Хранилищем (/#storage): опубликовать отчёт/спеку, прочитать прошлую версию и построить diff, обновить теги или проверить verify/repack…'},val=>{p.text=val;});
+      activePrompt=rich;
+      const f=ruleField('Что сделать в Хранилище (/#storage)',rich.el,'Любая кастомная операция: от публикации Markdown/JSON/директории до чтения, diff, тегов и обслуживания. Нажмите «📦 В кубики» внизу, чтобы сохранить шаг как свой переиспользуемый кубик.');
+      const ex=renderExampleButtons(rich,guide.examples);if(ex)f.append(ex);
+      box.append(f);
+      const metaRow=make('div','rule-field-row');
+      const aidRich=createRichPromptEditor(p.artifact_id||'',{singleLine:true,mono:true,forbidSecret:true,placeholder:'Например: release-notes или {{inputs.artifact_slug}}'},val=>{
+        const v=String(val||'').trim();
+        if(v)p.artifact_id=v;else delete p.artifact_id;
+      });
+      const typeInp=make('input');typeInp.type='text';typeInp.value=p.artifact_type||'';typeInp.placeholder='report (по умолчанию)';
+      const dlId='scn-storage-types-'+step.id,dl=make('datalist');dl.id=dlId;
+      for(const tv of ['report','spec','benchmark','bundle','dataset','log']){const opt=make('option');opt.value=tv;dl.append(opt);}
+      if(typeof typeInp.setAttribute==='function')typeInp.setAttribute('list',dlId);
+      const ensureTypeUndo=bindTextUndo(typeInp);
+      typeInp.addEventListener('input',()=>{
+        ensureTypeUndo();
+        const v=typeInp.value.trim();
+        if(v)p.artifact_type=v;else delete p.artifact_type;
+        markScenarioDirty(ed);
+      });
+      const typeWrap=ruleField('Тип артефакта (для v1)',typeInp,'report, spec, benchmark, bundle…');
+      typeWrap.append(dl);
+      metaRow.append(
+        ruleField('Целевой ID артефакта (необязательно)',aidRich.el,'Richi сам добавит префикс проекта и подставит --base 0 или HEAD UUID.'),
+        typeWrap
+      );
+      box.append(metaRow);
+      const reqArtLbl=make('label','check-label'),reqArtCb=make('input');reqArtCb.type='checkbox';
+      const isArtReq=c=>c&&c.kind==='artifacts_required';
+      reqArtCb.disabled=invalidFields.has(step.id+':checks');
+      reqArtCb.checked=Array.isArray(step.checks)&&step.checks.some(isArtReq);
+      reqArtCb.addEventListener('change',()=>{
+        if(invalidFields.has(step.id+':checks'))return;
+        pushScenarioUndo(ed);
+        const cur=Array.isArray(step.checks)?step.checks.filter(c=>c&&!isArtReq(c)):[];
+        if(reqArtCb.checked)cur.push({kind:'artifacts_required',count:1});
+        if(cur.length)step.checks=cur;else delete step.checks;
+        markScenarioDirty(ed);renderScenarios();
+      });
+      reqArtLbl.append(reqArtCb,document.createTextNode('Обязательно вернуть запечатанный артефакт в отчёте (artifacts_required)'));
+      box.append(reqArtLbl);
+      const stNav=make('div','tools-inline-note');
+      const stLink=make('a','','Открыть Хранилище артефактов (/#storage) ↗');stLink.href='#storage';
+      stNav.append(stLink);
+      box.append(stNav);
     }else if(step.type==='gate'){
       const rich=createRichPromptEditor(p.question||'',{forbidSecret:true,placeholder:'Например: Принимаем изменения и переходим к финальному шагу?'},val=>{p.question=val;});
       activePrompt=rich;
@@ -4561,14 +4671,17 @@
       const quickChecks=make('div');quickChecks.style.display='grid';quickChecks.style.gap='6px';
       const isNoDirty=c=>c&&c.kind==='no_dirty_git';
       const isDefaultGrounded=c=>c&&c.kind==='findings_grounded'&&(!c.path||c.path==='findings');
+      const isArtifactsReq=c=>c&&c.kind==='artifacts_required';
       const ndLbl=make('label','check-label'),ndCb=make('input');ndCb.type='checkbox';
       const fgLbl=make('label','check-label'),fgCb=make('input');fgCb.type='checkbox';
+      const arLbl=make('label','check-label'),arCb=make('input');arCb.type='checkbox';
       const syncQuickChecks=()=>{
         const inv=invalidFields.has(step.id+':checks');
-        ndCb.disabled=inv;fgCb.disabled=inv;
+        ndCb.disabled=inv;fgCb.disabled=inv;arCb.disabled=inv;
         if(!inv){
           ndCb.checked=Array.isArray(step.checks)&&step.checks.some(isNoDirty);
           fgCb.checked=Array.isArray(step.checks)&&step.checks.some(isDefaultGrounded);
+          arCb.checked=Array.isArray(step.checks)&&step.checks.some(isArtifactsReq);
         }
       };
       const toggleStepCheck=(matcher,enabled,factory)=>{
@@ -4583,10 +4696,12 @@
       ndLbl.append(ndCb,document.createTextNode('Read-only guard (no_dirty_git): запретить изменение файлов репозитория на этом шаге'));
       fgCb.addEventListener('change',()=>toggleStepCheck(isDefaultGrounded,fgCb.checked,()=>({kind:'findings_grounded',path:'findings'})));
       fgLbl.append(fgCb,document.createTextNode('Подтверждать находки в коде (findings_grounded): проверять реальный файл, строку и свидетельства'));
+      arCb.addEventListener('change',()=>toggleStepCheck(isArtifactsReq,arCb.checked,()=>({kind:'artifacts_required',count:1})));
+      arLbl.append(arCb,document.createTextNode('Требовать артефакт в Хранилище (artifacts_required): минимум 1 запечатанный ra:<token> или richi://artifact/...'));
       syncQuickChecks();
-      quickChecks.append(ndLbl,fgLbl);
+      quickChecks.append(ndLbl,fgLbl,arLbl);
       advBody.append(quickChecks);
-      jsonField('Автопроверки отчёта (checks)','Проверки, которые Richi проверит перед принятием отчёта шага (no_dirty_git, findings_grounded, file_exists, evidence_git).','checks','[{"kind": "findings_grounded", "path": "findings"}]',syncQuickChecks);
+      jsonField('Автопроверки отчёта (checks)','Проверки, которые Richi проверит перед принятием отчёта шага (no_dirty_git, findings_grounded, artifacts_required, file_exists, evidence_git).','checks','[{"kind": "findings_grounded", "path": "findings"}]',syncQuickChecks);
     }else if(role==='human'){
       jsonField('Матрица (matrix)','Создаёт отдельный вопрос/чек-лист для каждого значения из списка.','matrix','{"item": ["a", "b"]}');
     }

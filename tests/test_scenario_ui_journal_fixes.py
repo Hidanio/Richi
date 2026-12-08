@@ -147,7 +147,7 @@ function ensureDraftPositions(def) {{
   return def.layout.positions;
 }}
 function availableScenarioStepTypes() {{
-  return ['instruction','skill','command','gate','checklist','memory.recall','memory.brief','memory.record','compare','condition','scenario'].map(id => ({{ id, label: id }}));
+  return SCN_STEP_TYPES;
 }}
 function uniqueStepId(steps, base) {{ return base + '_' + (steps.length + 1); }}
 function pushScenarioUndo() {{}}
@@ -309,7 +309,7 @@ assert(maxHPx <= 320, 'maxHeight clamped to viewport height - 20: ' + maxHPx);
 assert(topPx >= 10 && topPx + maxHPx <= 330, 'top clamped so bottom does not overflow: ' + topPx);
 
 const itemButtons = menu.children.filter(c => c.tagName === 'BUTTON');
-assert.strictEqual(itemButtons.length, 11, 'all 11 step types including scenario block are listed');
+assert.strictEqual(itemButtons.length, 12, 'all 12 step types including storage and scenario block are listed');
 
 // CRITICAL BUG 2 CHECK: Scrolling wheel on an option button inside .scn-wire-menu MUST NOT preventDefault, MUST NOT close menu, MUST NOT zoom canvas!
 const prevZoom = scenariosState.camera.k;

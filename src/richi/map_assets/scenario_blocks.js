@@ -124,6 +124,10 @@
       else if(st.type==='command'){
         if(p.command!==undefined)p.command=scanAndRewriteText(p.command,true);
         if(p.cwd!==undefined)p.cwd=scanAndRewriteText(p.cwd,false);
+      }else if(st.type==='storage'){
+        if(p.text!==undefined)p.text=scanAndRewriteText(p.text,false);
+        if(p.artifact_id!==undefined)p.artifact_id=scanAndRewriteText(p.artifact_id,false);
+        if(p.artifact_type!==undefined)p.artifact_type=scanAndRewriteText(p.artifact_type,false);
       }else if(st.type==='gate'&&p.question!==undefined)p.question=scanAndRewriteText(p.question,false);
       else if(st.type==='checklist'&&Array.isArray(p.items)){
         p.items=p.items.map(it=>Object.assign({},it,{text:scanAndRewriteText(it.text||'',false)}));
@@ -246,7 +250,7 @@
   }
   function scenarioSummarizeImportSurface(def){
     const steps=listFallback(def?.steps);
-    const commands=[],skills=[],instructions=[],prompts=[],memoryReads=[],memoryRecords=[],subScenarios=[],conditions=[],checks=new Set();
+    const commands=[],skills=[],instructions=[],storageSteps=[],prompts=[],memoryReads=[],memoryRecords=[],subScenarios=[],conditions=[],checks=new Set();
     for(const st of steps){
       const p=st.params||{};
       if(st.if)conditions.push({stepId:st.id,kind:'if',expr:String(st.if)});
@@ -260,6 +264,14 @@
         skills.push({stepId:st.id,skill:allSk.join(' / ')||'?',instruction:String(p.instruction||'')});
       }else if(st.type==='instruction'){
         instructions.push({stepId:st.id,text:String(p.text||''),preview:String(p.text||'').slice(0,240)});
+      }else if(st.type==='storage'){
+        storageSteps.push({
+          stepId:st.id,
+          text:String(p.text||''),
+          preview:String(p.text||'').slice(0,240),
+          artifactId:p.artifact_id?String(p.artifact_id):'',
+          artifactType:p.artifact_type?String(p.artifact_type):'',
+        });
       }else if(st.type==='gate'){
         prompts.push({stepId:st.id,kind:'gate',text:String(p.question||'')});
       }else if(st.type==='checklist'){
@@ -279,12 +291,12 @@
     }
     const secrets=Object.entries(def?.inputs||{}).filter(([,s])=>s?.type==='secret').map(([k])=>k);
     const requiresTrust=Boolean(
-      steps.length||commands.length||skills.length||instructions.length||prompts.length
+      steps.length||commands.length||skills.length||instructions.length||storageSteps.length||prompts.length
       ||memoryReads.length||memoryRecords.length||subScenarios.length
       ||conditions.length||secrets.length||checks.size||def?.run_title
     );
     return {
-      commands,skills,instructions,prompts,memoryReads,memoryRecords,
+      commands,skills,instructions,storageSteps,prompts,memoryReads,memoryRecords,
       subScenarios,conditions,secrets,checks:[...checks].sort(),requiresTrust,
     };
   }
@@ -568,6 +580,10 @@
         if(surf.instructions.length){
           appendSurfaceDetail(previewBox,'Инструкции агенту ('+surf.instructions.length+'):',
             surf.instructions.map(i=>'['+i.stepId+'] '+i.text));
+        }
+        if(surf.storageSteps.length){
+          appendSurfaceDetail(previewBox,'Операции с Хранилищем артефактов ('+surf.storageSteps.length+'):',
+            surf.storageSteps.map(s=>'['+s.stepId+(s.artifactId?' · id='+s.artifactId:'')+(s.artifactType?' · type='+s.artifactType:'')+'] '+s.text));
         }
         if(surf.prompts.length){
           appendSurfaceDetail(previewBox,'Вопросы и чек-листы человеку ('+surf.prompts.length+'):',

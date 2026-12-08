@@ -755,7 +755,7 @@ assert(msgs.includes('missing_key'), 'undeclared bracket input caught: ' + msgs)
 assert(msgs.includes('data.foo'), 'matrix gate invalid quoted-dot field caught: ' + msgs);
 console.log('NODE_R8_OK');
 """
-        proc = subprocess.run([node, "-e", node_test], capture_output=True, text=True)
+        proc = subprocess.run([node, "-"], input=node_test, capture_output=True, text=True)
         self.assertEqual(proc.returncode, 0, proc.stderr or proc.stdout)
         self.assertIn("NODE_R8_OK", proc.stdout)
 

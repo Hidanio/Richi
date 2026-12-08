@@ -1314,7 +1314,7 @@
         { id: 'architecture_and_concepts', title: 'Модули и понятия', role: 'subagent', type: 'instruction', needs: ['existing_memory'], checks: ['data_required'], summary: 'Параллельно в чистом контексте выделяет границы слоёв и термины Энциклопедии.' },
         { id: 'synthesize_plan', title: 'Собрать план знаний', role: 'agent', type: 'instruction', needs: ['structure_and_commands', 'architecture_and_concepts'], checks: ['data_required'], summary: 'Объединяет находки в аккуратный список карточек и понятий.' },
         { id: 'approve_onboarding', title: 'Согласовать базу', role: 'human', type: 'gate', needs: ['synthesize_plan'], checks: [], options: ['Сохранить всё', 'Только проект', 'Отмена'], summary: 'Вы проверяете список знаний перед сохранением.' },
-        { id: 'persist_knowledge', title: 'Сохранить в Richi', role: 'agent', type: 'instruction', needs: ['approve_onboarding'], cond: 'approved', checks: ['data_required'], summary: 'Регистрирует проект и записывает подтверждённые карточки.' }
+        { id: 'persist_knowledge', title: 'Сохранить в Richi', role: 'agent', type: 'storage', needs: ['approve_onboarding'], cond: 'approved', checks: ['data_required'], summary: 'Регистрирует проект, публикует архитектурное досье в /#storage и записывает подтверждённые карточки.' }
       ]
     },
     'feature-development': {
@@ -1343,7 +1343,7 @@
       cmd: 'richi --project-path . scenario run release-notes --input version="v1.5.0"',
       steps: [
         { id: 'context', title: 'Решения релиза', role: 'richi', type: 'memory.brief', needs: [], checks: [], summary: 'Собирает ключевые изменения и миграции.' },
-        { id: 'draft_notes', title: 'Changelog в /#storage', role: 'agent', type: 'instruction', needs: ['context'], checks: ['no_dirty_git'], summary: 'Формирует заметки релиза и публикует версионированный артефакт в /#storage.' },
+        { id: 'draft_notes', title: 'Changelog в /#storage', role: 'agent', type: 'storage', needs: ['context'], checks: ['no_dirty_git'], summary: 'Формирует заметки релиза и публикует версионированный артефакт в /#storage.' },
         { id: 'release_checklist', title: 'Чек-лист релиза', role: 'human', type: 'checklist', needs: ['draft_notes'], checks: [], summary: 'Проверка миграций, документации и совместимости.' },
         { id: 'save_release', title: 'Записать релиз', role: 'richi', type: 'memory.record', needs: ['release_checklist'], cond: 'checked', checks: [], summary: 'Сохраняет карточку выпущенной версии в память.' }
       ]
@@ -1448,7 +1448,7 @@
       steps: [
         { id: 'prior_audits', title: 'Прошлые проверки', role: 'richi', type: 'memory.brief', needs: [], checks: [], summary: 'Проверяет историю прошлых ревизий базы знаний.' },
         { id: 'diagnostic_sweep', title: 'Freshness и триггеры', role: 'agent', type: 'instruction', needs: ['prior_audits'], checks: ['data_required'], summary: 'Проверяет условный TTL, Git-дрейф, триггеры пересмотра решений, правила и устаревшие FP-паттерны.' },
-        { id: 'code_reverification', title: 'Gate D4 и /#storage', role: 'subagent', type: 'instruction', needs: ['diagnostic_sweep'], checks: ['data_required'], summary: 'Читает полные карточки и свежий код, публикуя сравнительный отчёт в /#storage.' },
+        { id: 'code_reverification', title: 'Gate D4 и /#storage', role: 'subagent', type: 'storage', needs: ['diagnostic_sweep'], checks: ['data_required'], summary: 'Читает полные карточки и свежий код, публикуя сравнительный отчёт в /#storage.' },
         { id: 'approve_updates', title: 'Одобрить обновления', role: 'human', type: 'gate', needs: ['code_reverification'], checks: [], options: ['Обновить', 'Отмена'], summary: 'Вы подтверждаете список обновляемых карточек.' },
         { id: 'apply_validated_changes', title: 'Записать с CAS', role: 'agent', type: 'instruction', needs: ['approve_updates'], cond: 'approved', checks: ['data_required'], summary: 'Обновляет якоря с CAS и заводит задачу на /board только при подтверждённом broken_contract.' }
       ]
@@ -1462,7 +1462,7 @@
         { id: 'inventory', title: 'Инвентаризация базы', role: 'agent', type: 'instruction', needs: [], checks: ['data_required'], summary: 'Находит старые гипотезы в карантине, дубли, предпочтения и оторванные понятия.' },
         { id: 'curation_plan', title: 'План слияний и связей', role: 'subagent', type: 'instruction', needs: ['inventory'], checks: ['data_required'], summary: 'Проверяет по Gate D4, чтобы при объединении карточек не потерялись источники и цифры.' },
         { id: 'approve_curation', title: 'Согласовать план', role: 'human', type: 'gate', needs: ['curation_plan'], checks: [], options: ['Применить', 'Отмена'], summary: 'Человек проверяет план ревизии до изменения базы.' },
-        { id: 'apply_curation', title: 'Бэкап и /#storage', role: 'agent', type: 'instruction', needs: ['approve_curation'], cond: 'approved', checks: ['data_required'], summary: 'Делает бэкап, применяет CAS-слияния и сохраняет карту происхождения в /#storage.' }
+        { id: 'apply_curation', title: 'Бэкап и /#storage', role: 'agent', type: 'storage', needs: ['approve_curation'], cond: 'approved', checks: ['data_required'], summary: 'Делает бэкап, применяет CAS-слияния и сохраняет карту происхождения в /#storage.' }
       ]
     },
     'workspace-hygiene': {
@@ -1471,10 +1471,10 @@
       when: 'Ежемесячный сценарий Richi (отдельный сервисный чат): SQLite, verify/repack/backup в /#storage, уборка worktree по токену и снимок роста базы.',
       cmd: 'richi scenario run workspace-hygiene',
       steps: [
-        { id: 'inspect_footprint', title: 'Замер и /#storage verify', role: 'agent', type: 'instruction', needs: [], checks: ['data_required'], summary: 'Оценивает размер SQLite, индексов, целостность /#storage, журналы и временные папки.' },
+        { id: 'inspect_footprint', title: 'Замер и /#storage verify', role: 'agent', type: 'storage', needs: [], checks: ['data_required'], summary: 'Оценивает размер SQLite, индексов, целостность /#storage, журналы и временные папки.' },
         { id: 'classify_safety', title: 'Проверка безопасности', role: 'subagent', type: 'instruction', needs: ['inspect_footprint'], checks: ['data_required'], summary: 'Отделяет безопасные операции repack/optimize от worktree с незакоммиченными правками.' },
         { id: 'approve_cleanup', title: 'Одобрить очистку', role: 'human', type: 'gate', needs: ['classify_safety'], checks: [], options: ['Очистить', 'Пропустить'], summary: 'Показывает точный список команд обслуживания и папок.' },
-        { id: 'execute_cleanup', title: 'Очистка и repack', role: 'agent', type: 'instruction', needs: ['approve_cleanup'], cond: 'approved', checks: ['data_required'], summary: 'Выполняет repack/очистку по токену и сохраняет снимок динамики объёма в /#storage.' }
+        { id: 'execute_cleanup', title: 'Очистка и repack', role: 'agent', type: 'storage', needs: ['approve_cleanup'], cond: 'approved', checks: ['data_required'], summary: 'Выполняет repack/очистку по токену и сохраняет снимок динамики объёма в /#storage.' }
       ]
     },
     'block-context-preflight': {
@@ -1506,7 +1506,7 @@
       cmd: 'richi scenario show block-evidence-anchor',
       isBlock: true,
       steps: [
-        { id: 'anchor', title: 'Артефакт и Git-якоря', role: 'block', type: 'instruction', needs: [], checks: ['data_required'], summary: 'Публикует версионированное досье в /#storage и привязывает карточки к коммиту и строкам Git.' }
+        { id: 'anchor', title: 'Артефакт и Git-якоря', role: 'block', type: 'storage', needs: [], checks: ['data_required'], summary: 'Публикует версионированное досье в /#storage и привязывает карточки к коммиту и строкам Git.' }
       ]
     },
     'block-human-signoff': {
@@ -1724,7 +1724,8 @@
       const head = el('div', 'ob-insp-head');
       head.append(el('h3', '', 'Шаг #' + stepNum + ' · ' + step.title + ' (' + step.id + ')'));
       const badges = el('div', 'ob-cmd-row');
-      badges.append(el('span', 'ob-tab-pill is-active', 'Исполнитель: ' + roleInfo.label + ' · ' + step.type));
+      const typeLabel = step.type === 'storage' ? 'storage (Хранилище /#storage)' : step.type;
+      badges.append(el('span', 'ob-tab-pill is-active', 'Исполнитель: ' + roleInfo.label + ' · ' + typeLabel));
       head.append(badges);
 
       const desc = el('p', 'ob-insp-body', step.summary || dag.when);
@@ -1741,7 +1742,9 @@
       (step.checks || []).forEach(function (chk) {
         const explain = chk === 'findings_grounded'
           ? 'Проверка реальных строк в Git (findings_grounded)'
-          : (chk === 'no_dirty_git' ? 'Защита чистоты дерева (no_dirty_git)' : 'Проверка структуры ответа');
+          : (chk === 'no_dirty_git'
+            ? 'Защита чистоты дерева (no_dirty_git)'
+            : (chk === 'artifacts_required' ? 'Запечатанный артефакт в /#storage (artifacts_required)' : 'Проверка структуры ответа'));
         metaRow.append(el('span', 'ob-tab-pill', '✓ ' + explain));
       });
       if (step.options && step.options.length) {
@@ -1970,7 +1973,7 @@
         g.append(svgEl('text', {
           x: pos.x + 11, y: pos.y + 17,
           class: 'svg-pill-text ' + roleInfo.color
-        }, '#' + (idx + 1) + ' · ' + roleInfo.label));
+        }, '#' + (idx + 1) + ' · ' + roleInfo.label + (s.type === 'storage' ? ' · 🗄' : '')));
 
         const liveSt = liveStepStates[s.id];
         if (liveSt) {
@@ -2256,7 +2259,7 @@
                 let role = 'agent';
                 if (st.type === 'gate' || st.type === 'checklist') role = 'human';
                 else if (isBlockDef || st.type === 'scenario') role = 'block';
-                else if (st.type === 'compare' || (st.type && st.type.indexOf('memory.') === 0)) role = 'richi';
+                else if (st.type === 'compare' || st.type === 'condition' || (st.type && st.type.indexOf('memory.') === 0)) role = 'richi';
                 else if (isSub) role = 'subagent';
                 return {
                   id: st.id,

@@ -36,11 +36,13 @@
     },
     {
       "id": "draft_notes",
-      "type": "instruction",
+      "type": "storage",
       "title": "Draft release notes and /#storage changelog",
       "needs": ["context"],
       "params": {
-        "text": "Inspect `git log {{inputs.since_ref}}..HEAD`, `richi sources impact --project <ID> --base {{inputs.since_ref}}` (when `--project` is active), and memory ({{steps.context.summary}}) in read-only mode without modifying repository files. Draft structured release notes for {{inputs.version}} covering features, fixes, breaking changes and migrations. In prod runs with a registered project (`artifact_put_hint` present), check `richi artifact list --id <PROJECT_SLUG>-release-notes --project <ID>`: create v1 via `richi artifact put - --name release-{{inputs.version}}.md --id <PROJECT_SLUG>-release-notes --title \"Release Notes\" --type report --base 0 --project <ID> --request-id <REQ_ID>` or update v2+ via `richi artifact put - --name release-{{inputs.version}}.md --id <PROJECT_SLUG>-release-notes --base <HEAD_UUID> --project <ID> --request-id <REQ_ID>` (omitting `--title`/`--type` on v2+; follow `artifact_put_hint`) + `richi artifact shorten <URI>` and attach `artifacts: [\"<SHORT_URI>\"]`."
+        "text": "Inspect `git log {{inputs.since_ref}}..HEAD`, `richi sources impact --project <ID> --base {{inputs.since_ref}}` (when `--project` is active), and memory ({{steps.context.summary}}) in read-only mode without modifying repository files. Draft structured release notes for {{inputs.version}} covering features, fixes, breaking changes and migrations. In prod runs with a registered project (`step.storage.initialized` and `artifact_put_hint` present), publish to `/#storage` via `step.storage.commands.put_stdin` (`--name release-{{inputs.version}}.md`, `--base` from `step.storage.recommended_base`, omitting `--title`/`--type` when `step.storage.existing` is present) + `richi artifact shorten <URI>` and attach `artifacts: [\"<SHORT_URI>\"]`.",
+        "artifact_id": "release-notes",
+        "artifact_type": "report"
       },
       "checks": [
         {

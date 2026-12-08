@@ -137,12 +137,14 @@
     },
     {
       "id": "persist_knowledge",
-      "type": "instruction",
+      "type": "storage",
       "title": "Register project, publish /#storage dossier and save records",
       "needs": ["approve_onboarding"],
       "if": "steps.approve_onboarding.status == 'done' and steps.approve_onboarding.answer != 'report_only'",
       "params": {
-        "text": "Apply '{{steps.approve_onboarding.answer}}' (notes: {{steps.approve_onboarding.comment | default('none')}}) from {{steps.synthesize_plan.summary}}: register the repo via `richi project add <PATH> --id <ID>` if needed (omit `--project-path` on `project add` and on `scenario report` if this run started workspace-wide), capture Git byte anchors via `richi sources capture --project <ID> --path <REL_PATH> --repo <PATH> --output <TMP_DIR>/src.json` (`source.git` enables `git_only` conditional TTL), check `richi entity get <ID>` before `entity/entry/edge put` with `expected_updated_at` CAS, and publish the onboarding architecture dossier to `/#storage`: check `richi artifact list --id <PROJECT_SLUG>-onboarding-map --project <ID>`, create v1 via `richi artifact put - --name onboarding.md --id <PROJECT_SLUG>-onboarding-map --title \"Onboarding Map\" --type report --base 0 --project <ID> --request-id <REQ_ID>` (or update v2+ via `--base <HEAD_UUID>` omitting `--title`/`--type`, and omit `--task` on workspace-wide runs) + `richi artifact shorten <URI>`, passing `artifacts: [\"<SHORT_URI>\"]` and data.saved_refs (list)."
+        "text": "Apply '{{steps.approve_onboarding.answer}}' (notes: {{steps.approve_onboarding.comment | default('none')}}) from {{steps.synthesize_plan.summary}}: register the repo via `richi project add <PATH> --id <ID>` if needed (omit `--project-path` on `project add` and on `scenario report` if this run started workspace-wide), capture Git byte anchors via `richi sources capture --project <ID> --path <REL_PATH> --repo <PATH> --output <TMP_DIR>/src.json` (`source.git` enables `git_only` conditional TTL), check `richi entity get <ID>` before `entity/entry/edge put` with `expected_updated_at` CAS, and publish the onboarding architecture dossier to `/#storage` via `step.storage.commands.put_stdin` (or `--id <ID>-onboarding-map --base 0` after `project add`, omitting `--title`/`--type` on v2+ and omitting `--task` on workspace-wide runs) + `richi artifact shorten <URI>`, passing `artifacts: [\"<SHORT_URI>\"]` and data.saved_refs (list).",
+        "artifact_id": "onboarding-map",
+        "artifact_type": "report"
       },
       "outputs": {
         "data": {

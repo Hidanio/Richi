@@ -42,7 +42,7 @@ richi --compact-json scenario apply --json change.json
 ```
 
 `scenario catalog` returns `step_blocks` (`type`, `role`, `available`,
-`authorable`, `exposes`: 11 authorable step types plus 2 reserved
+`authorable`, `exposes`: 12 authorable step types plus 2 reserved
 `status: "planned"` `artifact.*` slots), report check schemas,
 `builtin_categories` (`onboarding`, `development`, `review`, `research`,
 `system`), `artifact_uri_contract` and domain views. Built-in templates cover
@@ -94,7 +94,7 @@ files, always use `scenario import` rather than `scenario apply`):
 - Add `inputs` only for genuine user choices (do not ask for `branch` or
   `project_path` when the agent can inspect them in chat).
 - Inspect available step blocks and check schemas via `scenario catalog` and
-  concrete step `params` via `scenario show <template>` (11 step types,
+  concrete step `params` via `scenario show <template>` (12 step types,
   `matrix_mode`: `orthogonal` or `replicated`, explicit `needs` arrays; every
   `{{...}}` inside `command.params.command` must end with `| shell`).
 - Tag reusable building blocks with `"block"` (such as built-in
@@ -111,6 +111,13 @@ files, always use `scenario import` rather than `scenario apply`):
 - For read-only review steps, add `no_dirty_git` (`mode: "unchanged"`) and
   `findings_grounded` (`path: "findings"`). For independent reviewers or
   critics, set `hints: {"subagent": true}`.
+- For Richi Artifact Store (`/#storage`) workflows — publishing reports/specs,
+  diffing against the previous version, updating tags or running `artifact verify` /
+  `repack` — use `type: "storage"` (`params.text`, optional single-line
+  `artifact_id` <= 120 chars and `artifact_type` <= 64 chars using ASCII
+  `[A-Za-z0-9_-]` outside `{{...}}`; secrets forbidden in `artifact_id` and
+  `artifact_type`). Add check `{"kind": "artifacts_required", "count": 1}` (1–50)
+  when the step must return sealed `ra:<token>` or `richi://artifact/...` URIs.
 - `memory.record` defaults `knowledge_state` to `"hypothesis"` and attaches
   `scenario:<id>@v<version>` and `scenario-run:<run_id>` provenance
   automatically. If `params.verified_by` names an upstream `gate` or `checklist`
@@ -180,7 +187,11 @@ Rules inside the loop:
    matching workspace `<store_uuid>`, skipping catalog lookup). On
    project-scoped `prod` runs, `ready` and `claimed` step payloads expose
    `artifact_task_id` and `artifact_put_hint` so `artifact put` links outputs to
-   the run's task entry.
+   the run's task entry. On `type: "storage"` steps, `step.storage` also
+   provides `effective_artifact_id`, `existing` (current HEAD UUID/URI/version
+   when present), `recommended_base` (`"0"` for v1 or HEAD UUID for v2+ omitting
+   `--title`/`--type`), and `commands.put_stdin`, while `artifacts_required`
+   (`count`, default 1) rejects reports missing sealed artifact URIs.
 
 Parallel steps, explicit lease handoff, human gates and resuming after compaction:
 

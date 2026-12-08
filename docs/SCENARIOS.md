@@ -26,7 +26,10 @@ step reports.
   presets, and a `"scenario"` step embeds another scenario into the parent DAG
   (compiled into a single flat run up to nesting depth 5 and 100 steps, with the
   block step exposing aggregated `summary`, `status`, `data`, `files` and
-  `artifacts`).
+  `artifacts`). A `"storage"` step runs custom Richi Artifact Store
+  (`/#storage`) operations with auto-injected live HEAD version context
+  (`step.storage.recommended_base`, `step.storage.commands.put_stdin`) and an
+  optional `artifacts_required` check.
 - **Safe templating and secrets.** `{{path | filter}}` expressions and `if`
   conditions are parsed without `eval`. Every substitution inside
   `command.params.command` must end with `| shell`. Inputs of type `secret`

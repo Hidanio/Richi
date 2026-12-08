@@ -201,6 +201,7 @@
     role_richi:['Система Richi','Richi runtime'],
     role_agent:['ИИ-агент','AI agent'],
     role_human:['Человек','Human'],
+    storageBadge:['🗄 Хранилище','🗄 Storage'],
     linkModalTitle:['Привязка прогона к задаче','Link run to Backlog task'],
     linkTabExisting:['Выбрать существующую','Choose existing'],
     linkTabNew:['Создать новую задачу','Create new task'],
@@ -608,7 +609,7 @@
       node.style.left=p.x+'px';node.style.top=p.y+'px';
       node.style.textAlign='left';
       const top=el('div','scn-run-top');
-      const num=el('span','scn-node-num',(ds.block_parent||ds.type==='scenario'?'🧩 #':'#')+(idx+1));
+      const num=el('span','scn-node-num',(ds.block_parent||ds.type==='scenario'?'🧩 #':ds.type==='storage'?'🗄 #':'#')+(idx+1));
       const stTxt=rows.length>1
         ?(rows.filter(x=>x.status==='done'||x.status==='skipped').length+'/'+rows.length)
         :wt('st_'+st);
@@ -1246,6 +1247,7 @@
         );
         if(step.block_parent)sLeft.append(el('span','rw-badge',wt('blockStep')+step.block_parent));
         else if(step.type==='scenario')sLeft.append(el('span','rw-badge rw-badge-accent',wt('blockSummary')));
+        else if(step.type==='storage')sLeft.append(el('span','rw-badge',wt('storageBadge')));
         if(!det.open&&step.summary){
           sLeft.append(el('span','rw-step-preview','— '+step.summary.slice(0,80)+(step.summary.length>80?'…':'')));
         }

@@ -486,7 +486,7 @@ class ReviewR4RegressionTests(unittest.TestCase):
         self.assertEqual(set(active_blocks), set(scenario_format.STEP_KINDS))
         for stype, spec in scenario_format.STEP_KINDS.items():
             self.assertEqual(set(active_blocks[stype]["exposes"]), set(spec["results"]), stype)
-            if stype in ("instruction", "skill", "command"):
+            if stype in ("instruction", "skill", "command", "storage"):
                 self.assertIn("artifacts", spec["results"])
 
         # CR-30: scenario_schema.sql is idempotent when re-executed

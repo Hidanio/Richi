@@ -98,12 +98,14 @@
     },
     {
       "id": "apply_curation",
-      "type": "instruction",
+      "type": "storage",
       "title": "Backup store, apply CAS updates and publish /#storage provenance map",
       "needs": ["approve_curation"],
       "if": "steps.approve_curation.status == 'done' and steps.approve_curation.answer != 'report_only'",
       "params": {
-        "text": "Apply '{{steps.approve_curation.answer}}' (notes: {{steps.approve_curation.comment | default('none')}}) from {{steps.curation_plan.summary}}: (1) run `richi backup` (omit `--project-path`); (2) archive or snooze approved non-tracker hypotheses via `richi freshness archive <REF> --expected-updated-at <TIMESTAMP> --reason <TEXT>` or `richi freshness set <REF> --snooze-days <N> --reason <TEXT>`; (3) before merges, run `richi sources snapshot --ref <REF> --output <TMP_DIR>/manifest.json` + `richi sources check --manifest <TMP_DIR>/manifest.json`, apply CAS `entry/entity/edge put` (`supersedes` edge before `superseded`), and when >= 1 project exists (`richi project list`) check `richi artifact list --id <PROJECT_SLUG>-knowledge-curation --project <ID>` and publish the provenance map to `/#storage` (`richi artifact put - --name curation-map.md --id <PROJECT_SLUG>-knowledge-curation --title \"Curation Provenance Map\" --type report --base 0 --project <ID> --request-id <REQ_ID>`, or `--base <HEAD_UUID>` without `--title`/`--type` on v2+, omitting `--task` if workspace-wide) + `richi artifact shorten <URI>`; (4) run `richi rules promote <PREF_ID> --expected-updated-at <TIMESTAMP> --global` only for explicitly approved preferences and `richi semantic-index questions --json -` (omit `--project-path`), then `richi check`. Return data.applied_actions (list)."
+        "text": "Apply '{{steps.approve_curation.answer}}' (notes: {{steps.approve_curation.comment | default('none')}}) from {{steps.curation_plan.summary}}: (1) run `richi backup` (omit `--project-path`); (2) archive or snooze approved non-tracker hypotheses via `richi freshness archive <REF> --expected-updated-at <TIMESTAMP> --reason <TEXT>` or `richi freshness set <REF> --snooze-days <N> --reason <TEXT>`; (3) before merges, run `richi sources snapshot --ref <REF> --output <TMP_DIR>/manifest.json` + `richi sources check --manifest <TMP_DIR>/manifest.json`, apply CAS `entry/entity/edge put` (`supersedes` edge before `superseded`), and when >= 1 project exists (`step.storage.registered_projects`) publish the provenance map to `/#storage` via `step.storage.commands.put_stdin` (`--name curation-map.md`, `--base` from `step.storage.recommended_base`, omitting `--title`/`--type` on v2+ and omitting `--task` if workspace-wide) + `richi artifact shorten <URI>`; (4) run `richi rules promote <PREF_ID> --expected-updated-at <TIMESTAMP> --global` only for explicitly approved preferences and `richi semantic-index questions --json -` (omit `--project-path`), then `richi check`. Return data.applied_actions (list).",
+        "artifact_id": "knowledge-curation",
+        "artifact_type": "report"
       },
       "outputs": {
         "data": {

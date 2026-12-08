@@ -94,9 +94,15 @@ CHECK_REGISTRY = {
         "project_bound": True,
         "description": (
             "Verify every finding in data.<path> (default: findings; max 100 items, empty [] allowed) "
-            "cites a relative repo file, line >= 1, severity (P0/P1/P2/nit), title (3-300 chars) "
+            "cites a relative repo file, line >= 1, severity (P0/P1/P2|nit), title (3-300 chars) "
             "and evidence (10-4000 chars), with optional end_line >= line and status."
-        ),
+        ).replace("P2|nit", "P2/nit"),
+    },
+    "artifacts_required": {
+        "required_fields": (),
+        "optional_fields": ("count",),
+        "project_bound": False,
+        "description": "Require report.artifacts to contain at least <count> (default 1) sealed richi://artifact/... or ra:<token> URI(s).",
     },
 }
 
@@ -129,6 +135,12 @@ STEP_BLOCK_CATALOG = (
         "label": "Command", "requires_capability": "scenarios", "authorable_without_tables": True,
         "description": "Run a shell command inside --project-path (templates require | shell).",
         "exposes": ["summary", "status", "data", "files", "artifacts", "exit_code"],
+    },
+    {
+        "type": "storage", "category": "storage", "role": "agent",
+        "label": "Artifact storage", "requires_capability": "artifacts", "authorable_without_tables": True,
+        "description": "Custom Richi Artifact Store (/#storage) operation executed by the agent with live catalog context (publish, read, diff, tag, link, verify or repack).",
+        "exposes": ["summary", "status", "data", "files", "artifacts"],
     },
     {
         "type": "gate", "category": "human", "role": "human",

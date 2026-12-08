@@ -662,6 +662,153 @@ class BuiltinTemplatesAndCategoriesCLITests(unittest.TestCase):
         self.assertTrue(sra_svc["likely_fixed"], "In-run remediation in newer same-scope run must mark older open finding likely_fixed")
         self.assertEqual(srb_svc["resolution"], "fixed")
 
+    def test_storage_step_lifecycle_head_resolution_and_artifacts_required(self):
+        from richi import scenario_eval
+
+        pp = ("--project-path", str(self.repo))
+
+        # 1. Secret inputs and invalid ASCII characters outside {{...}} are rejected in artifact_id / artifact_type
+        for bad_params in (
+            {"text": "ok", "artifact_id": "{{inputs.tok}}"},
+            {"text": "ok", "artifact_type": "{{inputs.tok}}"},
+            {"text": "ok", "artifact_id": "bad space"},
+            {"text": "ok", "artifact_type": "report/v1"},
+        ):
+            with self.assertRaises(scenario_format.FormatError):
+                scenario_format.normalize({
+                    "format": "richi-scenario",
+                    "format_version": 1,
+                    "id": "bad-storage",
+                    "title": "Bad Storage",
+                    "inputs": {"tok": {"type": "secret"}},
+                    "steps": [{"id": "s1", "type": "storage", "title": "Store", "needs": [], "params": bad_params}],
+                })
+
+        # 2. Define a custom scenario with `type: "storage"`, `artifacts_required`, and embedded `block-evidence-anchor`
+        other_repo = self.root / "other-repo"
+        other_repo.mkdir()
+        self.cli("project", "add", str(other_repo), "--id", "other", "--name", "Other")
+        # Foreign project owns bare `audit-log` — `svc` runs MUST NOT leak or collide with it!
+        self.cli(
+            "artifact", "put", "-",
+            "--name", "foreign.md",
+            "--id", "audit-log",
+            "--title", "Foreign Secret Title",
+            "--type", "report",
+            "--project", "other",
+            "--base", "0",
+            "--request-id", "foreign-v1",
+            stdin_text="# Foreign\n",
+        )
+
+        storage_def = {
+            "format": "richi-scenario",
+            "format_version": 1,
+            "id": "custom-storage-flow",
+            "title": "Custom Storage Flow",
+            "inputs": {"slug": {"type": "string", "default": "audit-log"}},
+            "steps": [
+                {
+                    "id": "publish",
+                    "type": "storage",
+                    "title": "Publish audit log to /#storage",
+                    "needs": [],
+                    "params": {
+                        "text": "Publish audit dossier for {{inputs.slug}} into /#storage.",
+                        "artifact_id": "{{inputs.slug}}",
+                        "artifact_type": "report",
+                    },
+                    "checks": [{"kind": "artifacts_required", "count": 1}],
+                },
+                {
+                    "id": "anchor_block",
+                    "type": "scenario",
+                    "title": "Anchor evidence",
+                    "needs": ["publish"],
+                    "params": {
+                        "scenario": "block-evidence-anchor",
+                        "scope": "builtin",
+                        "inputs": {
+                            "artifact_slug": "{{inputs.slug}}-bundle",
+                            "evidence_summary": "{{steps.publish.summary}}",
+                        },
+                    },
+                },
+            ],
+        }
+        sec = scenario_eval.security_summary(scenario_format.normalize(storage_def))
+        self.assertEqual(len(sec["storage_steps"]), 1)
+        self.assertEqual(sec["storage_steps"][0]["artifact_id"], "{{inputs.slug}}")
+        self.assertIn("artifacts_required", sec["checks"])
+
+        self.cli(
+            "scenario", "apply", "--json", "-",
+            stdin_text=json.dumps({"action": "add", "scope": "global", "definition": storage_def}),
+        )
+
+        # Run 1: v1 creation (`recommended_base == "0"`, `--title` and `--type` present, foreign bare `audit-log` isolated)
+        r1 = self.cli(*pp, "scenario", "run", "custom-storage-flow")["run_id"]
+        c1 = self.cli(*pp, "scenario", "claim", r1, "publish")
+        self.assertEqual(c1["step"]["type"], "storage")
+        st1 = c1["step"]["storage"]
+        self.assertEqual(st1["effective_artifact_id"], "svc-audit-log")
+        self.assertIsNone(st1["existing"])
+        self.assertEqual(st1["recommended_base"], "0")
+        self.assertIn("--base 0", st1["commands"]["put_stdin"])
+        self.assertIn("--title", st1["commands"]["put_stdin"])
+
+        # Reporting without sealed artifacts is rejected by `artifacts_required` while keeping lease claimed
+        rej = self.cli(
+            *pp, "scenario", "report", r1, "publish", "--json", "-",
+            stdin_text=json.dumps({"status": "done", "summary": "Forgot artifact", "artifacts": []}),
+        )
+        self.assertEqual(rej["status"], "rejected")
+        self.assertTrue(any("artifacts_required" in r for r in rej["reasons"]))
+
+        # Publish v1 to `/#storage` and re-report with short `ra:<16>` URI
+        put1 = self.cli(
+            *pp, "artifact", "put", "-",
+            "--name", "audit.md",
+            "--id", st1["effective_artifact_id"],
+            "--title", "Service Audit Log",
+            "--type", "report",
+            "--project", "svc",
+            "--base", "0",
+            "--request-id", "svc-audit-v1",
+            stdin_text="# Audit v1\n",
+        )
+        short1 = self.cli("artifact", "shorten", put1["version_uri"])["short_uri"]
+        acc1 = self.cli(
+            *pp, "scenario", "report", r1, "publish", "--json", "-",
+            stdin_text=json.dumps({"status": "done", "summary": "Published v1", "artifacts": [short1]}),
+        )
+        self.assertEqual(acc1["step_status"], "done")
+
+        # Claim embedded `block-evidence-anchor` step (`anchor_block__anchor`) and verify `type == "storage"` + rewritten `artifact_id`
+        c_blk = self.cli(*pp, "scenario", "claim", r1, "anchor_block__anchor")
+        self.assertEqual(c_blk["step"]["type"], "storage")
+        self.assertEqual(c_blk["step"]["storage"]["effective_artifact_id"], "svc-audit-log-bundle")
+
+        # Run 2: v2 update resolves existing HEAD UUID and omits `--title` / `--type` in `commands.put_stdin`
+        r2 = self.cli(*pp, "scenario", "run", "custom-storage-flow")["run_id"]
+        c2 = self.cli(*pp, "scenario", "claim", r2, "publish")
+        st2 = c2["step"]["storage"]
+        self.assertEqual(st2["existing"]["head_version_uid"], put1["version_uid"])
+        self.assertEqual(st2["recommended_base"], put1["version_uid"])
+        self.assertIn(f"--base {put1['version_uid']}", st2["commands"]["put_stdin"])
+        self.assertNotIn("--title", st2["commands"]["put_stdin"])
+        self.assertNotIn("--type", st2["commands"]["put_stdin"])
+        put2 = self.cli(
+            *pp, "artifact", "put", "-",
+            "--name", "audit.md",
+            "--id", st2["effective_artifact_id"],
+            "--project", "svc",
+            "--base", st2["recommended_base"],
+            "--request-id", "svc-audit-v2",
+            stdin_text="# Audit v2\n",
+        )
+        self.assertEqual(put2["version"], 2)
+
 
 class ScenarioCategoriesMapHTTPAndUITests(unittest.TestCase):
     def setUp(self):
@@ -868,7 +1015,7 @@ for (const rCat of ['all', 'uncategorized']) {
 assert.equal(scenarioResolveCategories([], [{definition: {category: 'all'}}]).custom.length, 0);
 """
         )
-        res = subprocess.run([node, "-e", script], text=True, capture_output=True)
+        res = subprocess.run([node, "-"], input=script, text=True, capture_output=True)
         self.assertEqual(res.returncode, 0, f"stdout={res.stdout}\nstderr={res.stderr}")
 
         # 4. Full VM DOM verification: shelves, C-01 blocks isolation, U-02 mapStore safety, bilingual search, clone localization, for_task filtering
@@ -1103,7 +1250,7 @@ assert.equal(forTaskNodes.some(n => n.textContent === 'beta-only'), false, 'Fore
 const forTaskSys = forTaskNodes.find(n => String(n.className || '').includes('scn-system-shelf'));
 assert.equal(forTaskSys.open, false, 'System shelf ephemerally collapsed during task launch');
 """
-        res_vm = subprocess.run([node, "-e", vm_script], cwd=str(REPO_ROOT), text=True, capture_output=True)
+        res_vm = subprocess.run([node, "-"], input=vm_script, cwd=str(REPO_ROOT), text=True, capture_output=True)
         self.assertEqual(res_vm.returncode, 0, f"stdout={res_vm.stdout}\nstderr={res_vm.stderr}")
 
     def test_onboarding_dom_dag_geometry_live_hud_and_run_window_storage_links(self):
@@ -1417,7 +1564,7 @@ function walk(root) {
   process.exit(1);
 });
 """
-        res = subprocess.run([node, "-e", script], cwd=str(REPO_ROOT), text=True, capture_output=True)
+        res = subprocess.run([node, "-"], input=script, cwd=str(REPO_ROOT), text=True, capture_output=True)
         self.assertEqual(res.returncode, 0, f"stdout={res.stdout}\nstderr={res.stderr}")
 
         # 5. Validate extracted `onboarding.js` `GRAPH_NODES` payloads directly against canonical Richi Python schemas!
@@ -1489,6 +1636,84 @@ function walk(root) {
         src_info = freshness._inspect_sources(payloads["Решение v2 (confirmed)"]["sources"])
         self.assertTrue(src_info["has_structured_git"])
         self.assertFalse(src_info["unanchored_code"])
+
+    def test_storage_step_js_editor_lint_extract_block_and_inspector(self):
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node not installed")
+
+        pure_scn = _extract_pure_js(SCENARIOS_JS, "// scenarios-pure: begin.", "// scenarios-pure: end.")
+        pure_blk = _extract_pure_js(BLOCKS_JS, "// scenario-blocks-pure: begin.", "// scenario-blocks-pure: end.")
+        script = (
+            pure_scn
+            + "\n"
+            + pure_blk
+            + r"""
+const assert = require('node:assert/strict');
+
+// 1. SCN_STEP_TYPES exposes 12 authorable step types including `storage` («Хранилище»)
+assert.equal(SCN_STEP_TYPES.length, 12);
+const stMeta = SCN_STEP_META.storage;
+assert.ok(stMeta && stMeta.label === 'Хранилище' && stMeta.role === 'agent');
+
+// 2. Normalize, validate, and lint `storage` step (including secret & invalid slug rejection)
+const validDraft = scenarioNormalizeDraft({
+  id: 'store-flow',
+  title: 'Store Flow',
+  inputs: { slug: { type: 'string', default: 'weekly-audit' }, api_key: { type: 'secret' } },
+  steps: [
+    { id: 'prep', type: 'instruction', title: 'Prep', needs: [], params: { text: 'Collect metrics' } },
+    {
+      id: 'save_art',
+      type: 'storage',
+      title: 'Save to /#storage',
+      needs: ['prep'],
+      params: {
+        text: 'Publish {{steps.prep.summary}} into /#storage',
+        artifact_id: 'audit-{{inputs.slug}}',
+        artifact_type: 'report',
+      },
+      checks: [{ kind: 'artifacts_required', count: 1 }],
+    },
+  ],
+});
+assert.equal(scenarioValidateDraft(validDraft), '');
+assert.equal(scenarioLintDraft(validDraft).ok, true);
+
+const secretSlugDraft = JSON.parse(JSON.stringify(validDraft));
+secretSlugDraft.steps[1].params.artifact_id = '{{inputs.api_key}}';
+const secretLint = scenarioLintDraft(secretSlugDraft);
+assert.equal(secretLint.ok, false);
+assert.ok(secretLint.issues.some(i => i.message.includes('Секрет')));
+
+const badCharsDraft = JSON.parse(JSON.stringify(validDraft));
+badCharsDraft.steps[1].params.artifact_id = 'bad space';
+assert.ok(scenarioValidateDraft(badCharsDraft).includes('ID артефакта'));
+assert.equal(scenarioLintDraft(badCharsDraft).ok, false);
+
+// 3. Extract `storage` step into a reusable Block («Сохранить в кубик»)
+const extracted = scenarioExtractBlockFromSteps(validDraft, ['save_art'], {
+  id: 'block-custom-storage',
+  title: 'Custom Storage Block',
+});
+assert.equal(extracted.blockDef.steps.length, 1);
+assert.equal(extracted.blockDef.steps[0].type, 'storage');
+assert.equal(extracted.blockDef.steps[0].params.artifact_id, 'audit-{{inputs.slug}}');
+assert.ok(extracted.blockDef.inputs.slug, 'Input slug preserved in extracted block');
+assert.ok(
+  Object.values(extracted.callBindings).includes('{{steps.prep.summary}}'),
+  'Upstream step ref converted to block input binding: ' + JSON.stringify(extracted.callBindings)
+);
+
+// 4. Import security surface summarizes `storageSteps` and `artifacts_required`
+const surf = scenarioSummarizeImportSurface(validDraft);
+assert.equal(surf.storageSteps.length, 1);
+assert.equal(surf.storageSteps[0].artifactId, 'audit-{{inputs.slug}}');
+assert.ok(surf.checks.includes('artifacts_required'));
+"""
+        )
+        res = subprocess.run([node, "-"], input=script, text=True, capture_output=True)
+        self.assertEqual(res.returncode, 0, f"stdout={res.stdout}\nstderr={res.stderr}")
 
 
 if __name__ == "__main__":

@@ -198,6 +198,113 @@ def normalize_report_artifacts(conn, report, run_row):
     return items, _validate_artifact_items(conn, items, run_row=run_row)
 
 
+def build_storage_step_context(conn, run_row, rendered_payload, prefix):
+    """Build live Richi Artifact Store (/#storage) context for a claimed or previewed `storage` step."""
+    import shlex as _shlex
+
+    run_proj = run_row["project_id"] if run_row and "project_id" in run_row.keys() else None
+    raw_task = run_row["task_entry_id"] if run_row and "task_entry_id" in run_row.keys() else None
+    task_id = raw_task if (run_proj is not None and raw_task is not None) else None
+    tables = scenario_registry.existing_tables(conn)
+    has_art = scenario_registry.ARTIFACT_TABLES.issubset(tables)
+    store_uuid = None
+    if conn is not None and "metadata" in tables:
+        srow = conn.execute("SELECT value FROM metadata WHERE key = 'artifact_store_uuid'").fetchone()
+        store_uuid = srow[0] if srow and srow[0] else None
+    store_ready = bool(has_art and store_uuid and artifact_format.valid_uuid(store_uuid))
+    registered_projects = (
+        [r[0] for r in conn.execute("SELECT id FROM projects ORDER BY id").fetchall()]
+        if conn is not None and "projects" in tables
+        else []
+    )
+
+    raw_aid = re.sub(r"[^A-Za-z0-9_-]+", "-", (rendered_payload.get("artifact_id") or "").strip()).strip("-")[:120]
+    art_type = re.sub(r"[^A-Za-z0-9_-]+", "-", (rendered_payload.get("artifact_type") or "").strip()).strip("-")[:64] or "report"
+    eff_proj = run_proj or (registered_projects[0] if len(registered_projects) == 1 else None)
+    existing = None
+    foreign_collision = False
+    effective_id = raw_aid
+    if raw_aid:
+        candidates = [raw_aid]
+        if eff_proj and not raw_aid.startswith(eff_proj + "-"):
+            prefixed = f"{eff_proj}-{raw_aid}"[:120].rstrip("-")
+            if prefixed:
+                candidates = [prefixed, raw_aid]
+                effective_id = prefixed
+        if store_ready and "entities" in tables:
+            for cand in candidates:
+                head = conn.execute(
+                    "SELECT v.version_uid, e.title, c.artifact_type, v.version "
+                    "FROM artifact_versions v "
+                    "JOIN entities e ON e.id = v.entity_id "
+                    "JOIN artifact_catalog c USING(entity_id) "
+                    "WHERE v.entity_id = ? AND v.closed = 1 "
+                    "ORDER BY v.version DESC LIMIT 1",
+                    ("artifact:" + cand,),
+                ).fetchone()
+                if head is not None:
+                    linked = [
+                        r[0]
+                        for r in conn.execute(
+                            "SELECT project_id FROM artifact_projects WHERE entity_id = ? ORDER BY project_id",
+                            ("artifact:" + cand,),
+                        ).fetchall()
+                    ]
+                    if run_proj is not None and run_proj not in linked:
+                        if cand == effective_id:
+                            foreign_collision = True
+                        continue
+                    foreign_collision = False
+                    effective_id = cand
+                    head_uri = f"richi://artifact/{store_uuid}/{cand}/versions/{head[0]}"
+                    existing = {
+                        "id": cand,
+                        "head_version_uid": head[0],
+                        "head_uri": head_uri,
+                        "title": head[1],
+                        "type": head[2],
+                        "version": head[3],
+                        "projects": linked,
+                    }
+                    break
+
+    recommended_base = None if foreign_collision else (existing["head_version_uid"] if existing else "0")
+    id_arg = _shlex.quote(effective_id) if (effective_id and not foreign_collision) else "NEW_PROJECT_ARTIFACT_ID"
+    proj_arg = _shlex.quote(eff_proj) if eff_proj else "PROJECT_ID"
+    task_flag = f" --task {_shlex.quote(task_id)}" if task_id else ""
+    if existing:
+        put_cmd = (
+            f"{prefix}artifact put - --name FILE.md --id {id_arg}"
+            f" --base {_shlex.quote(recommended_base)} --project {proj_arg}{task_flag} --request-id REQ_ID"
+        )
+    else:
+        put_cmd = (
+            f"{prefix}artifact put - --name FILE.md --id {id_arg}"
+            f" --title TITLE --type {_shlex.quote(art_type)} --base 0 --project {proj_arg}{task_flag} --request-id REQ_ID"
+        )
+
+    out = {
+        "initialized": store_ready,
+        "project_id": run_proj,
+        "registered_projects": registered_projects,
+        "artifact_task_id": task_id,
+        "recommended_base": recommended_base,
+        "existing": existing,
+        "commands": {
+            "put_stdin": put_cmd,
+            "shorten": f"{prefix}artifact shorten URI",
+            "list": f"{prefix}artifact list" + (f" --project {_shlex.quote(run_proj)}" if run_proj else ""),
+            "diff": f"{prefix}artifact diff PREV_URI NEW_URI",
+            "workspace_only_note": "Omit --project-path and --project on whole-workspace `richi artifact verify`, `repack`, and `backup --output DIR`.",
+        },
+    }
+    if foreign_collision:
+        out["project_mismatch"] = True
+    if effective_id:
+        out["effective_artifact_id"] = effective_id
+    return out
+
+
 def _validate_artifact_items(conn, artifacts, *, run_row=None):
     """Read-only verification of `report.artifacts` against `artifact_objects.parse` and SQLite catalog tables."""
     if not isinstance(artifacts, list) or len(artifacts) > MAX_ARTIFACTS:

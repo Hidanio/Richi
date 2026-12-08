@@ -73,6 +73,7 @@ from .scenario_steps import (
     _r4_baseline_key,
     _record_event,
     _release_all_claims,
+    build_storage_step_context,
     _render_field,
     _revert_unowned_run_if_unclaimed,
     _run_richi_step,
@@ -598,6 +599,15 @@ def _render_step_payload(run_row, step_row, step_spec, ctx, definition, *, proje
             payload["expect_exit"] = params["expect_exit"]
         if "tail_lines" in params:
             payload["tail_lines"] = params["tail_lines"]
+    elif kind == "storage":
+        payload["text"] = _render_field(params["text"], step_ctx, line=False,
+                                        limit=templating.MAX_RENDERED, field="params.text", empty=False)
+        if "artifact_id" in params:
+            payload["artifact_id"] = _render_field(params["artifact_id"], title_ctx, line=True,
+                                                   limit=120, field="params.artifact_id", empty=False)
+        if "artifact_type" in params:
+            payload["artifact_type"] = _render_field(params["artifact_type"], title_ctx, line=True,
+                                                     limit=64, field="params.artifact_type", empty=False)
     elif kind == "gate":
         payload["question"] = _render_field(params["question"], title_ctx, line=False,
                                             limit=4000, field="params.question", empty=False)
@@ -883,6 +893,8 @@ def next_step(conn, api, database, run_id, *, claim=False, step_key=None, checke
     else:
         rendered["report_command"] = "%sscenario report %s %s --json -" % (prefix, run_id, chosen["step_key"])
         _attach_artifact_task_hint(rendered, run_row, prefix)
+        if spec["type"] == "storage":
+            rendered["storage"] = build_storage_step_context(conn, run_row, rendered, prefix)
 
     parallel_ready = [row["step_key"] for row in ready_for_me if row["step_key"] != chosen["step_key"]]
     return {
@@ -999,6 +1011,8 @@ def claim_step(conn, api, database, run_id, step_key, *, checked_project=None, p
     rendered["lease_until"] = lease_until
     rendered["report_command"] = "%sscenario report %s %s --json -" % (prefix, run_id, step_key)
     _attach_artifact_task_hint(rendered, run_row, prefix)
+    if spec["type"] == "storage":
+        rendered["storage"] = build_storage_step_context(conn, run_row, rendered, prefix)
     return {"status": "claimed", "run_id": run_id, "step_key": step_key, "lease_until": lease_until, "step": rendered}
 
 
@@ -1392,6 +1406,15 @@ def _validate_report(report, step_row, step_spec, ctx, project_path, preflight_i
                     )
                 elif wt.get("fingerprint") != eff_fp:
                     reasons.append("check no_dirty_git (unchanged) failed: repository worktree changed during read-only step")
+        elif kind == "artifacts_required":
+            need_count = check.get("count", 1)
+            art_list = report.get("artifacts")
+            actual_count = len(art_list) if isinstance(art_list, list) else 0
+            if actual_count < need_count:
+                reasons.append(
+                    "check artifacts_required failed: report.artifacts needs at least %d sealed artifact URI(s) (got %d)"
+                    % (need_count, actual_count)
+                )
         elif kind == "findings_grounded":
             path = check.get("path") or "findings"
             if (preflight_matches_root and path in (preflight_io.get("findings_grounded") or {})
