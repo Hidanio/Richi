@@ -2201,7 +2201,10 @@
       setLiveRunDetail: function (detail) {
         liveRunDetail = detail;
         const liveRun = (detail && detail.run) ? detail.run : detail;
-        if (liveRun && liveRun.scenario_id === activeId) drawDag();
+        const projKey = (liveRun && liveRun.project_id && liveRun.scenario_id)
+          ? (liveRun.project_id + ':' + liveRun.scenario_id)
+          : '';
+        if (liveRun && (liveRun.scenario_id === activeId || (projKey && projKey === activeId))) drawDag();
       },
       hydrateCustomScenarios: function (apiScenarios, apiCategories, wsArgs) {
         let changed = false;
@@ -2236,12 +2239,15 @@
                 system: false
               });
             }
-            const projFlag = (s.scope === 'project' && s.project_id)
+            const isProjectScoped = s.scope === 'project' && Boolean(s.project_id);
+            const dagKey = isProjectScoped ? (s.project_id + ':' + s.id) : s.id;
+            const projFlag = isProjectScoped
               ? (' --project ' + obShellQuote(s.project_id))
               : '';
-            BUILTIN_DAGS[s.id] = {
+            const baseTitle = def.title || s.id;
+            BUILTIN_DAGS[dagKey] = {
               shelf: targetShelf,
-              title: def.title || s.id,
+              title: isProjectScoped ? (baseTitle + ' [' + s.project_id + ']') : baseTitle,
               when: def.when_to_use || def.description || 'Пользовательский сценарий вашего workspace.',
               cmd: wsPrefix + (isBlockDef ? 'scenario show ' : 'scenario run ') + obShellQuote(s.id) + projFlag,
               isBlock: isBlockDef,

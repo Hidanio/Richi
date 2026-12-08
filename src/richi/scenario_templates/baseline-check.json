@@ -35,7 +35,7 @@
       "title": "Measure metrics and archive /#storage raw output",
       "needs": ["context"],
       "params": {
-        "text": "Run the measurement for '{{inputs.target}}' (context: {{steps.context.summary}}). In prod runs with a registered project (`artifact_put_hint` present), publish raw metrics output via stdin (`richi artifact put - --name metrics.json --id baseline-metrics --title \"Baseline: {{inputs.target}}\" --type report --base <0_OR_HEAD_UUID> --project <ID> --request-id <REQ_ID>`, following `artifact_put_hint`) + `richi artifact shorten <URI>` and attach `artifacts: [\"<SHORT_URI>\"]`. Return numeric values in data.duration_ms (number) and data.warnings_count (number)."
+        "text": "Run the measurement for '{{inputs.target}}' (context: {{steps.context.summary}}). In prod runs with a registered project (`artifact_put_hint` present), check `richi artifact list --id <PROJECT_SLUG>-baseline-<TARGET_SLUG> --project <ID>`: create v1 via `richi artifact put - --name metrics.json --id <PROJECT_SLUG>-baseline-<TARGET_SLUG> --title \"Baseline Metrics\" --type report --base 0 --project <ID> --request-id <REQ_ID>` or update v2+ with `--base <HEAD_UUID>` omitting `--title`/`--type` (follow `artifact_put_hint`) + `richi artifact shorten <URI>` and attach `artifacts: [\"<SHORT_URI>\"]`. Return numeric values in data.duration_ms (number) and data.warnings_count (number)."
       },
       "outputs": {
         "data": {

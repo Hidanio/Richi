@@ -1282,8 +1282,6 @@
             if(uri.startsWith('richi://artifact/')||uri.startsWith('ra:')){
               const qp=new URLSearchParams({uri});
               if(r?.project_id)qp.set('project',r.project_id);
-              const taskRef=r?.user_task_id||r?.task_entry_id||'';
-              if(taskRef)qp.set('task',taskRef);
               const link=el('a','rw-artifact-link',label);
               link.href=(isMapPage()?'#storage?':'/#storage?')+qp.toString();
               link.addEventListener('click',ev=>{

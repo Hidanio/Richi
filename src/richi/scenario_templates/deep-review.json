@@ -139,7 +139,7 @@
         "architecture_critic"
       ],
       "params": {
-        "text": "Review target: {{inputs.target}}. Synthesize verified code ({{steps.code_critic.summary | default('none')}}) and architecture ({{steps.architecture_critic.summary | default('none')}}) verdicts in read-only mode into `fix_now`, `backlog_followup` (with suggested `richi tracker add <TITLE> --outcome <DETAILS> --project <ID> --request-id <KEY>` commands; do not write tasks unprompted), and `drop`. In prod runs (`artifact_put_hint` present), publish the full review & ADR synthesis via stdin (`richi artifact put - --name deep-review.md --id deep-review-report --title \"Deep Review Synthesis\" --type report --base <0_OR_HEAD_UUID> --project <ID> --request-id <REQ_ID>`, following `artifact_put_hint`) + `richi artifact shorten <URI>` and attach `artifacts: [\"<SHORT_URI>\"]`."
+        "text": "Review target: {{inputs.target}}. Synthesize verified code ({{steps.code_critic.summary | default('none')}}) and architecture ({{steps.architecture_critic.summary | default('none')}}) verdicts in read-only mode into `fix_now`, `backlog_followup` (with suggested `richi tracker add <TITLE> --outcome <DETAILS> --project <ID> --request-id <KEY>` commands; do not write tasks unprompted), and `drop`. In prod runs (`artifact_put_hint` present), publish the full review & ADR synthesis via stdin (`richi artifact put - --name deep-review.md --id <PROJECT_SLUG>-deep-review-<SLUG> --title \"Deep Review Synthesis\" --type report --base 0 --project <ID> --request-id <REQ_ID>`, following `artifact_put_hint`; omit `--title`/`--type` on `--base <HEAD_UUID>` updates) + `richi artifact shorten <URI>` and attach `artifacts: [\"<SHORT_URI>\"]`."
       },
       "checks": [
         {

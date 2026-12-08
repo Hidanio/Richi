@@ -41,7 +41,7 @@
       "title": "Impact analysis, technical design and /#storage spec",
       "needs": ["context"],
       "params": {
-        "text": "Analyze '{{inputs.feature}}' strictly in read-only mode without modifying repository files, using memory context ({{steps.context.summary}}) and `richi sources related --project <ID> --path <REL_PATH>` on touched modules. Define scope, data/API contracts, invariants, edge cases and the test plan. In prod runs (`artifact_put_hint` present), publish the technical spec via stdin (`richi artifact put - --name spec.md --id feature-spec --title \"Spec: {{inputs.feature}}\" --type spec --base <0_OR_HEAD_UUID> --project <ID> --request-id <REQ_ID>`, following `artifact_put_hint`) + `richi artifact shorten <URI>` and pass `artifacts: [\"<SHORT_URI>\"]`. Return data.affected_files (list) and data.invariants (list)."
+        "text": "Analyze '{{inputs.feature}}' strictly in read-only mode without modifying repository files, using memory context ({{steps.context.summary}}) and `richi sources related --project <ID> --path <REL_PATH>` on touched modules. Define scope, data/API contracts, invariants, edge cases and the test plan. In prod runs (`artifact_put_hint` present), publish the technical spec via stdin (`richi artifact put - --name spec.md --id <PROJECT_SLUG>-spec-<FEATURE_SLUG> --title \"<SHORT_SPEC_TITLE>\" --type spec --base 0 --project <ID> --request-id <REQ_ID>`, following `artifact_put_hint`; keep `--title` <= 512 chars and omit `--title`/`--type` on `--base <HEAD_UUID>` v2+ updates) + `richi artifact shorten <URI>` and pass `artifacts: [\"<SHORT_URI>\"]`. Return data.affected_files (list) and data.invariants (list)."
       },
       "outputs": {
         "data": {

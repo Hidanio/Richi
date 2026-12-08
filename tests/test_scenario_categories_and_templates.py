@@ -228,12 +228,32 @@ class BuiltinTemplatesAndCategoriesCLITests(unittest.TestCase):
         self.assertIn("artifact_put_hint", claimed_dp["step"])
         art_task = claimed_dp["step"]["artifact_task_id"]
         art_res = self.cli(
-            *pp, "artifact", "put", "-", "--name", "spec.md", "--id", "rate-limiter-spec",
+            *pp, "artifact", "put", "-", "--name", "spec.md", "--id", "svc-spec-rate-limiter",
             "--title", "Spec: Add rate limiter", "--type", "spec", "--base", "0",
             "--project", "svc", "--task", art_task, "--request-id", "req-spec-1",
             stdin_text="# Rate Limiter Spec\n- Token bucket per tenant\n",
         )
-        short_spec = self.cli("artifact", "shorten", art_res["version_uri"])["short_uri"]
+        # v2 update on same artifact omitting --title/--type + multi-project isolation (`svc2-spec-rate-limiter`)
+        art_v2 = self.cli(
+            *pp, "artifact", "put", "-", "--name", "spec.md", "--id", "svc-spec-rate-limiter",
+            "--base", art_res["version_uid"],
+            "--project", "svc", "--task", art_task, "--request-id", "req-spec-2",
+            stdin_text="# Rate Limiter Spec\n- Token bucket per tenant\n- Burst cap 50\n",
+        )
+        diff_res = self.cli("artifact", "diff", art_res["version_uri"], art_v2["version_uri"])
+        self.assertEqual(diff_res["files"][0]["change"], "changed")
+        repo2 = self.root / "svc2-repo"
+        repo2.mkdir()
+        subprocess.run(["git", "init", "-q"], cwd=str(repo2), check=True)
+        self.cli("project", "add", str(repo2), "--id", "svc2", "--name", "Service 2")
+        art_proj2 = self.cli(
+            "artifact", "put", "-", "--name", "spec.md", "--id", "svc2-spec-rate-limiter",
+            "--title", "Spec: Service 2 limiter", "--type", "spec", "--base", "0",
+            "--project", "svc2", "--request-id", "req-spec-svc2",
+            stdin_text="# Service 2 Spec\n",
+        )
+        self.assertTrue(art_proj2["version_uri"].startswith("richi://artifact/"))
+        short_spec = self.cli("artifact", "shorten", art_v2["version_uri"])["short_uri"]
         self.assertTrue(short_spec.startswith("ra:"))
         self.cli(
             *pp, "scenario", "report", fd_id, "design_plan", "--json", "-",
@@ -1226,7 +1246,17 @@ function walk(root) {
     clearTimeout() {},
     fetch: async (url) => {
       if (url === '/api/health') return { ok: true, json: async () => ({ workspace: 'sandbox', store_arguments: ['--workspace', 'sandbox'] }) };
-      if (url === '/api/scenarios') return { ok: true, json: async () => ({ workspace: 'sandbox', projects: [{id: 'alpha'}], custom_categories: [{id: 'ml-ops', title: 'ML Конвейеры'}], scenarios: [], runs: [] }) };
+      if (url === '/api/scenarios') return { ok: true, json: async () => ({
+        workspace: 'sandbox',
+        projects: [{id: 'alpha'}, {id: 'beta'}],
+        custom_categories: [{id: 'ml-ops', title: 'ML Конвейеры'}],
+        scenarios: [
+          {id: 'review', scope: 'project', project_id: 'alpha', source: 'stored', definition: {title: 'Alpha Review', category: 'review', steps: [{id: 's1', type: 'instruction', title: 'Audit'}]}},
+          {id: 'deploy', scope: 'project', project_id: 'alpha', source: 'stored', definition: {title: 'Deploy Flow', category: 'ml-ops', steps: [{id: 'd1', type: 'instruction', title: 'Ship'}]}},
+          {id: 'deploy', scope: 'project', project_id: 'beta', source: 'stored', definition: {title: 'Deploy Flow', category: 'ml-ops', steps: [{id: 'd1', type: 'instruction', title: 'Ship'}]}},
+        ],
+        runs: []
+      }) };
       if (url === '/api/tracker/agents') return { ok: true, json: async () => ({ agents: [{name: 'Codex', detected: true, connection: 'configured'}] }) };
       if (url === '/api/rules') return { ok: true, json: async () => ({ rules: [] }) };
       if (String(url).startsWith('/api/scenarios/run?id=run_ob_42')) return { ok: true, json: async () => mockRunPayload };
@@ -1255,7 +1285,7 @@ function walk(root) {
   assert.equal(copiedCmd, 'richi --workspace sandbox scenario answer run_ob_42 choose_tour_style interactive_walkthrough');
   assert.equal(byId.get('qs-cli-code').textContent, 'richi --workspace sandbox scenario run onboarding');
   assert.equal(byId.get('stat-agents').textContent, '1 подкл. / 1 доступно');
-  assert.ok(byId.get('dag-shelves').children.some(b => b.textContent === 'ML Конвейеры (0)'), 'Custom category title from scn.custom_categories must hydrate');
+  assert.ok(byId.get('dag-shelves').children.some(b => b.textContent === 'ML Конвейеры (2)'), 'Custom category title and project-scoped scenarios from both alpha and beta must hydrate without colliding');
 
   // 1b. Roving tabindex + ArrowRight keyboard navigation on `#arch-pill-bar` + valid JSON in Workbench tab 2
   const archTabs = byId.get('arch-pill-bar').children;
@@ -1286,9 +1316,13 @@ function walk(root) {
   }
   console.log('GRAPH_PAYLOADS_JSON=' + JSON.stringify(graphPayloads));
 
-  // 2. Check all 18 DAG layouts in `#dag-svg` have zero overlapping node rectangles
+  // 2. Check all 18 built-in + 3 project-scoped DAG layouts in `#dag-svg` have zero overlapping node rectangles and preserve built-in `review`
   const catButtons = walk(byId.get('catalog-matrix')).filter(n => n.tagName === 'BUTTON');
-  assert.equal(catButtons.length, 18, 'All 18 built-ins must appear in catalog matrix');
+  assert.equal(catButtons.length, 21, 'All 18 built-ins + 3 project-scoped custom scenarios must coexist without colliding');
+  const catCodes = catButtons.map(b => walk(b).find(n => n.tagName === 'CODE')?.textContent);
+  assert.ok(catCodes.includes('review'), 'Built-in review must not be clobbered by project-scoped alpha:review');
+  assert.ok(catCodes.includes('alpha:review'));
+  assert.ok(catCodes.includes('alpha:deploy') && catCodes.includes('beta:deploy'));
   for (const btn of catButtons) {
     btn.events.click();
     const dagSvg = byId.get('dag-svg');
@@ -1370,7 +1404,7 @@ function walk(root) {
   assert.ok(dlg, 'run-dialog must exist');
   const artLinks = walk(dlg).filter(n => n.tagName === 'A' && String(n.className || '').includes('rw-artifact-link'));
   assert.equal(artLinks.length, 1);
-  assert.equal(artLinks[0].href, '#storage?uri=ra%3A7c9e41b02f8a6d13&project=alpha&task=BILL-418');
+  assert.equal(artLinks[0].href, '#storage?uri=ra%3A7c9e41b02f8a6d13&project=alpha');
 
   // 4. Navigating away from `#scenarios` closes `#run-dialog` without overwriting the destination `#storage` hash
   assert.equal(dlg.open, true);

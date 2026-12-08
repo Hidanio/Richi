@@ -34,7 +34,7 @@
       "title": "Reproduce, isolate root cause and publish /#storage RCA",
       "needs": ["prior"],
       "params": {
-        "text": "Investigate '{{inputs.symptom}}' using prior records ({{steps.prior.summary}}) and `git log` / `richi sources related --project <ID> --path <REL_PATH>` / `richi sources history --ref <REF>`. Keep proven root cause strictly separate from hypotheses. In prod runs with a registered project (`artifact_put_hint` present), publish reproduction traces/logs via stdin (`richi artifact put - --name rca.md --id incident-rca --title \"RCA: {{inputs.symptom}}\" --type report --base <0_OR_HEAD_UUID> --project <ID> --request-id <REQ_ID>`, following `artifact_put_hint`) + `richi artifact shorten <URI>` and attach `artifacts: [\"<SHORT_URI>\"]`. Return data.root_cause (string) and data.reproduced (boolean)."
+        "text": "Investigate '{{inputs.symptom}}' using prior records ({{steps.prior.summary}}) and `git log` / `richi sources related --project <ID> --path <REL_PATH>` / `richi sources history --ref <REF>`. Keep proven root cause strictly separate from hypotheses. In prod runs with a registered project (`artifact_put_hint` present), publish reproduction traces/logs via stdin (`richi artifact put - --name rca.md --id <PROJECT_SLUG>-rca-<INCIDENT_SLUG> --title \"<SHORT_RCA_TITLE>\" --type report --base 0 --project <ID> --request-id <REQ_ID>`, following `artifact_put_hint`; omit `--title`/`--type` on `--base <HEAD_UUID>` updates) + `richi artifact shorten <URI>` and attach `artifacts: [\"<SHORT_URI>\"]`. Return data.root_cause (string) and data.reproduced (boolean)."
       },
       "outputs": {
         "data": {

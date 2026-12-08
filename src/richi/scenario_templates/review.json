@@ -89,7 +89,7 @@
       "needs": ["angle"],
       "if": "steps.angle.status == 'done'",
       "params": {
-        "text": "Deduplicate and rank all findings from {{steps.angle.data.findings}} by severity. In prod runs with a registered project (`artifact_put_hint` present), publish the consolidated PR review report via stdin (`richi artifact put - --name pr-review.md --id pr-review-report --title \"PR Review: {{inputs.branch}}\" --type report --base <0_OR_HEAD_UUID> --project <ID> --request-id <REQ_ID>`, following `artifact_put_hint`) + `richi artifact shorten <URI>` and attach `artifacts: [\"<SHORT_URI>\"]`. Return ranked data.findings."
+        "text": "Deduplicate and rank all findings from {{steps.angle.data.findings}} by severity. In prod runs with a registered project (`artifact_put_hint` present), publish the consolidated PR review report via stdin (`richi artifact put - --name pr-review.md --id <PROJECT_SLUG>-pr-review-<BRANCH_SLUG> --title \"<SHORT_REVIEW_TITLE>\" --type report --base 0 --project <ID> --request-id <REQ_ID>`, following `artifact_put_hint`; omit `--title`/`--type` on `--base <HEAD_UUID>` v2+ updates) + `richi artifact shorten <URI>` and attach `artifacts: [\"<SHORT_URI>\"]`. Return ranked data.findings."
       },
       "outputs": {
         "data": {
