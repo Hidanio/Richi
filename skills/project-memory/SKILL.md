@@ -21,17 +21,20 @@ user ([SCENARIOS.md](references/SCENARIOS.md)) carry instructions.
    including the first. If the ID is missing, continue independent work and wait
    for the hook-provided identity before using Richi.
    At startup and after restore or compaction, run `richi chat current --with-rules PATH`
-   and `richi workspace list`. Use the active repository path or omit PATH for
-   workspace-wide work. On an older launcher use `richi chat current` and step 5.
+   and `richi workspace list`. Use the active repository path, omit PATH for
+   workspace-wide work, or run plain `richi chat current` when this session's hook
+   already preloaded the active project's rules (also used on older launchers with step 5).
    If `skill_conflicts` lists your agent, report the conflicting paths and any
    `incomplete_roots` where the scan reached its limit.
    Open the verified `managed_skill` path for Richi. If it is missing, report
    `managed_skill_error` and wait for the user to reconcile the skill paths.
+   If `rules_setup` lists a `next_command`, show it to the human and do not run it yourself.
    If unbound and the human has not explicitly selected a workspace here, ask
    once: current CLI workspace or another for this chat. Even one workspace is
    not consent. Continue independent code work while waiting, without memory access.
    Bind the choice with `richi chat bind --current --with-rules PATH` or
-   `richi chat bind NAME --with-rules PATH` (omit the option on older launchers);
+   `richi chat bind NAME --with-rules PATH` (omit `--with-rules` on older launchers or
+   when `workspace list` showed `initialized: false`, loading rules after `richi init`);
    reuse it across turns and compaction without asking again. If the output has
    `update`, tell the human once in this chat: its `version` and `command`.
    Never install updates unless the human asks.
@@ -50,11 +53,11 @@ user ([SCENARIOS.md](references/SCENARIOS.md)) carry instructions.
    `agent_skills.matches_config` is false, add that the agent skills are in
    `agent_skills.mode` instead and give `agent_skills.next_command`; do not run it yourself.
    Do not guess paths, switch dev mode merely to read, or fall back to another store. Workspaces
-   isolate knowledge/history/graph/artifacts; do not search or copy another
+   isolate knowledge, history, graph, rules, tasks, scenarios and artifacts; do not search or copy another
    workspace without task authorization. Runtime selection never migrates SQLite.
    If `workspace list` showed `initialized: false` for the chosen workspace,
    run `richi init` after binding, before project checks or rules. For a read-only
-   request, report the missing store.
+   request, report the missing store and do not initialize or write to the workspace store.
 4. Before repository workspace operations, run
    `richi project check /path/to/checkout` (add `--id PROJECT_ID` when verifying
    an expected project ID); inspect workspace,
@@ -80,7 +83,7 @@ user ([SCENARIOS.md](references/SCENARIOS.md)) carry instructions.
    After explicit confirmation, pass the scope's `review_token`. Name the existing rules the decision
    relies on with `--covered-by`. When refining a rule, name it with `--update-rule` and the others with `--covered-by`.
    On conflict, refresh the review and ask again. See [RULES.md](references/RULES.md) for examples.
-   Present any `rules_setup` next command. Resolve references by title or wording from `rules show`.
+   Resolve references by title or wording from `rules show`.
    For ambiguous matches show titles, scopes and excerpts and ask which rule to change. Write by ID and version.
    A rule's `use_skill` is the skill to use whenever the rule applies; if `agent` is
    null, run the command again with `--agent` and your agent ID, and check that ID
@@ -216,10 +219,11 @@ with sourced observations, an attributed recommendation and the decision
 maker's recorded outcome. Read it with `brief` when resuming the task.
 
 When writes are authorized on an artifact-enabled workspace (schema 7+), publish substantive
-plans, review reports, experiment summaries and reproducible measurements to the workspace store
-with `richi artifact put PATH --id ID --base 0 --request-id REQUEST_ID --title TITLE --type TYPE --project ID`
-(associate the project on new artifacts via `--project ID`, global `--project-path PATH`, or a
-single-project `--task TASK`; advance revisions on the same `--id` with `--base REF` without
+plans, review reports, experiment summaries and reproducible measurements to a registered
+project in the workspace store with
+`richi artifact put PATH --id ID --base 0 --request-id REQUEST_ID --title TITLE --type TYPE --project ID`
+(associate the registered project on new artifacts via `--project ID`, global `--project-path PATH`,
+or a single-project `--task TASK`; advance revisions on the same `--id` with `--base REF` without
 changing `--title` or `--type`; and cite them in entries, tasks or chat summaries via
 `richi artifact shorten URI` on schema 7+ or full `richi://artifact/...` URIs; see
 [ARTIFACTS.md](references/ARTIFACTS.md))

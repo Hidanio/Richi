@@ -232,12 +232,21 @@ class CursorSetupTests(test_agent_setup.AgentSetupFixture, unittest.TestCase):
         self.package(second_site, "0.3.0")
         shutil.copyfile(Path(cursor_setup.__file__), second_site / "richi_launcher/cursor_setup.py")
         (second_site / "richi_launcher/agent_adapters.py").write_text("AGENTS = {'cursor': ('cursor_setup', 1)}\n")
+        prev_gen = first["current"]
         first["generations"][generation] = {"kind": "release", "version": "0.3.0",
                                             "prefix": str(prefix), "site": str(second_site)}
-        first["previous"], first["current"] = first["current"], generation
+        first["previous"], first["current"] = prev_gen, generation
         with patch.object(installation, "_collect", return_value={}):
             installation._activate(self.ctx, first, "updated")
         self.assertFalse(self.legacy_rule.exists())
         self.assertTrue(self.rule.is_file())
         self.assertIn("richi artifact put", self.rule.read_text(encoding="utf-8"))
+        self.assertEqual(agent_setup.command(["--agent", "cursor", "--status"])["status"], "configured")
+
+        # Rollback between two 1.5.x releases keeps richi.mdc intact.
+        rolled = dict(first, current=prev_gen, previous=None)
+        with patch.object(installation, "_collect", return_value={}):
+            installation._activate(self.ctx, rolled, "rolled_back")
+        self.assertTrue(self.rule.is_file())
+        self.assertFalse(self.legacy_rule.exists())
         self.assertEqual(agent_setup.command(["--agent", "cursor", "--status"])["status"], "configured")

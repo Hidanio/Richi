@@ -88,14 +88,19 @@ unattended run without an explicit `--chat` skip Richi startup checks and
 workspace access.
 Claude Code supplies `RICHI_CHAT_ID` or an explicit ID in its hook output.
 At startup, resume, and compaction, inspect `richi chat current --with-rules PATH`
-(`--with-rules` alone if workspace-wide) and `richi workspace list` before
-workspace access. If unbound and the human has not explicitly selected a workspace
+(`--with-rules` alone if workspace-wide, or plain `richi chat current` when this
+session's hook already preloaded the active project's rules) and `richi workspace list`
+before workspace access. If unbound and the human has not explicitly selected a workspace
 in this chat, ask whether to use the current CLI workspace or a chat-only
 override and continue independent non-Richi work while waiting. After the answer,
 `richi chat bind --current --with-rules PATH` or
-`richi chat bind NAME --with-rules PATH` saves that choice; apply `rules_context`
-(`rules`, `use_skill`, `scenario`, `writing_skill`, `active_scenarios`, `preference_review`)
-and reuse the binding in later turns. A global CLI switch does not redirect
+`richi chat bind NAME --with-rules PATH` saves that choice (omit `--with-rules`
+when `initialized: false`, running `richi init` first when writes are authorized
+and then loading rules with `richi rules show` or
+`richi --project-path PATH rules show`); apply `rules_context`
+(`rules`, `use_skill`, `scenario`, `writing_skill`, `active_scenarios`, `preference_review`),
+fall back to `rules show` on `rules_problem`, and reuse the binding in later turns.
+A global CLI switch does not redirect
 the chat; only an explicit human request permits `chat bind NAME --replace`.
 Custom integrations must supply a stable `RICHI_CHAT_ID` or `--chat ID`.
 Do not bypass a binding by changing/unsetting the chat ID or storage selectors.
@@ -103,7 +108,7 @@ Do not bypass a binding by changing/unsetting the chat ID or storage selectors.
 For repository work run `project check PATH` (adding `--id PROJECT` when
 verifying an expected ID), then place global `--project-path PATH` before
 project-scoped subcommands to validate membership again.
-Workspaces isolate memory, tasks, scenarios, and artifacts, not shared source files. `project scan ROOT`
+Workspaces isolate memory, rules, tasks, scenarios, and artifacts, not shared source files. `project scan ROOT`
 previews discovery; --apply registers a complete conflict-free result atomically.
 Never copy another workspace's knowledge without a specific request.
 

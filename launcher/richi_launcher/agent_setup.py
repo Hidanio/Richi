@@ -16,6 +16,8 @@ MULTI_AGENT_PROTOCOL = 1
 # Releases declaring this literal keep managed skill links on a development
 # checkout across activation. Older managers only accept their bundled skill.
 DEV_SKILL_PROTOCOL = 1
+# Releases declaring this literal use dedicated richi.{md,mdc} rules and the 1.5 block.
+ECOSYSTEM_PROTOCOL = 1
 SKILL_NAME = "richi"
 LEGACY_NAME = "project-memory"
 MANIFEST = "agent-setup.json"
@@ -84,7 +86,7 @@ def _skill_rules(text):
 
 
 def _skill_ecosystem(text):
-    return _skill_rules(text) and "richi artifact put" in text
+    return _skill_rules(text) and "migration_required" in text
 
 
 def _installed_rules(site, fallback):
@@ -101,6 +103,11 @@ def _installed_rules(site, fallback):
 
 # Legacy pre-1.5 rule-path and instruction-block migration helpers (remove after 1.5.1).
 def _installed_ecosystem(site, fallback):
+    try:
+        if agent_adapters.literal(Path(site) / "richi_launcher/agent_setup.py", "ECOSYSTEM_PROTOCOL") == 1:
+            return True
+    except ConfigError:
+        pass
     skill = Path(site) / "richi_launcher/agent_skill/SKILL.md"
     try:
         if skill.is_file() and skill.stat().st_size <= files.MAX_FILE:
@@ -129,7 +136,7 @@ def _managed_rules(records):
     return modes.pop() if len(modes) == 1 else False
 
 
-def _record_is_ecosystem(agent, record):
+def _record_has_ecosystem_block(agent, record):
     if not record or Path(record["skill"]).name != SKILL_NAME:
         return False
     rule_name = getattr(agent_adapters.get(agent), "RULE_NAME", None)
@@ -138,10 +145,19 @@ def _record_is_ecosystem(agent, record):
     return record.get("block_sha256") == _block_digest(record["command"], agent, SKILL_NAME, True, True)
 
 
+def _record_uses_ecosystem_layout(agent, record):
+    if not record or Path(record["skill"]).name != SKILL_NAME:
+        return False
+    rule_name = getattr(agent_adapters.get(agent), "RULE_NAME", None)
+    if rule_name and Path(record["instructions"]).name == rule_name:
+        return True
+    return _record_has_ecosystem_block(agent, record)
+
+
 def _managed_ecosystem(records):
     if not records:
         return False
-    modes = {_record_is_ecosystem(agent, record) for agent, record in records.items()}
+    modes = {_record_uses_ecosystem_layout(agent, record) for agent, record in records.items()}
     return modes.pop() if len(modes) == 1 else False
 
 
@@ -323,6 +339,8 @@ def _parse_records(data, ctx):
             if not isinstance(item, dict) or item.get("adapter_version", 1) != agent_adapters.AGENTS[agent][1]:
                 raise ValueError("unsupported adapter version for " + agent)
             for key in ("skill", "command", "instructions"):
+                if not isinstance(item[key], str):
+                    raise ValueError("invalid " + key + " for " + agent)
                 files.safe_path(item[key])
             if Path(item["skill"]).name not in {SKILL_NAME, LEGACY_NAME}:
                 raise ValueError("unsupported managed skill directory for " + agent)
@@ -390,25 +408,27 @@ checks, binding prompts and workspace access.
   this chat, ask once (current CLI workspace vs another) and continue independent
   non-Richi work while waiting. After the user chooses, save and reuse it with
   `richi chat bind NAME --with-rules PATH` or
-  `richi chat bind --current --with-rules PATH`. Never infer a workspace from
-  cwd, run global `richi use`, or bypass a binding.
+  `richi chat bind --current --with-rules PATH` (omit `--with-rules` when
+  `workspace list` showed `initialized: false`, loading rules after `richi init`).
+  Never infer a workspace from cwd, run global `richi use`, or bypass a binding.
 - **Post-bind setup & diagnostics**: On read-only requests, never initialize or
-  write to Richi (if `initialized: false`, report the uninitialized store). When
-  writes are authorized and `initialized: false`, run `richi init`. Then inspect
-  `richi config show` (report `dev` vs `release` mode once, and surface
-  `agent_skills.matches_config: false` with `next_command` without running it).
-  For repositories, check membership with `richi project check PATH` (add
-  `--id PROJECT_ID` when verifying an expected ID) and place global
+  write to the workspace store (if `initialized: false`, report the uninitialized
+  store). When writes are authorized and `initialized: false`, run `richi init`.
+  Then inspect `richi config show` (report `dev` vs `release` mode once, and
+  surface `agent_skills.matches_config: false` with `next_command` without
+  running it). For repositories, check membership with `richi project check PATH`
+  (add `--id PROJECT_ID` when verifying an expected ID) and place global
   `--project-path PATH` before project-scoped subcommands.
 - **Standing rules**: Follow `rules_context.rules` (if missing, `rules_problem`
   is present, or `rules_context.agent` is null, run
   `richi --project-path PATH rules show --agent {agent_id}` or
   `richi rules show --agent {agent_id}`). Surface any `*_problem`,
-  `invalid_rules` or `unsupported_rules`. Apply each rule's `use_skill`; propose
-  any `scenario` for confirmation; use `writing_skill` (read built-in skills at
-  `path`) as the default for reports, plans, docs, code comments and docstrings
-  unless overridden; honor `active_scenarios` without claiming `unclaimed_runs`
-  unasked; and present `preference_review` per `SKILL.md` for user confirmation.
+  `invalid_rules` or `unsupported_rules` from the active rules load. Apply each
+  rule's `use_skill`; propose any `scenario` for confirmation; use
+  `writing_skill` (read built-in skills at `path`) as the default for reports,
+  plans, docs, code comments and docstrings unless overridden; honor
+  `active_scenarios` without claiming `unclaimed_runs` unasked; and present
+  `preference_review` per `SKILL.md` for user confirmation.
 - **Task triggers** (read `SKILL.md` for full contracts):
   - *Before creating a Git branch*: run
     `richi --project-path PATH rules check branch-name NAME` when a rule checks branches.
@@ -425,11 +445,12 @@ checks, binding prompts and workspace access.
     read-only requests, unbound chats, short inline replies, live UI progress
     checklists, or while blocked in a read-only IDE plan mode—publish once writes
     are permitted), publish substantive plans, review reports, experiment
-    summaries and measurement tables with
+    summaries and measurement tables to a registered workspace project with
     `richi artifact put PATH --id ID --base 0 --request-id KEY --title TITLE --type TYPE --project PROJECT_ID`
-    (or global `--project-path PATH` / `--task TASK` to associate the project; on
-    revisions pass `--base HEAD_UUID` and omit `--title`/`--type`; on
-    `migration_required` tell the user to run `richi migrate`). Keep any host IDE
+    (or global `--project-path PATH` / single-project `--task TASK` to associate
+    the registered project; on revisions pass `--base HEAD_UUID` and omit
+    `--title`/`--type`; on `migration_required` tell the user to run
+    `richi migrate`). Keep any host IDE
     preview/plan file in its native local-path format alongside Richi's canonical
     copy, and cite `richi://artifact/...` or `artifact shorten` `ra:` links in
     Richi records and chat summaries.
@@ -561,7 +582,7 @@ def plan(ctx, *, replace_skill=False, no_path=False, agent="codex", inspect_only
     rules = _profile_rules(state, name, _managed_rules(records))
     current = records.get(agent)
     fallback_ecosystem = _managed_ecosystem(records)
-    if _record_is_ecosystem(agent, current):
+    if _record_uses_ecosystem_layout(agent, current):
         ecosystem = True
     elif inspect_only:
         ecosystem = _profile_ecosystem(state, name, rules, fallback_ecosystem)
@@ -881,28 +902,35 @@ def rules_setup_notices():
         state_path = Path(ctx["root"]) / "state.json"
         state = (richi_bootstrap.read_state(ctx) if state_path.exists()
                  else {"current": "seed", "previous": None, "generations": {"seed": {"site": ctx["site"]}}})
+        notices = []
+        fallback = _managed_rules(records)
+        fallback_ecosystem = _managed_ecosystem(records)
+        active_ecosystem = _installed_ecosystem(state["generations"][state["current"]]["site"], fallback_ecosystem)
+        for agent, record in records.items():
+            name = Path(record["skill"]).name
+            if not _profile_rules(state, name, fallback):
+                # This block is deliberately frozen during the rollback window.
+                # The bundled skill already carries the current startup procedure.
+                continue
+            want_ecosystem = _can_migrate_ecosystem(state, name, True, fallback_ecosystem)
+            current_ok = ((active_ecosystem and _record_has_ecosystem_block(agent, record))
+                          or (not want_ecosystem
+                              and record.get("block_sha256") == _block_digest(record["command"], agent, name, True, False)))
+            if not current_ok:
+                adapter_mod = agent_adapters.get(agent)
+                env_prefix = ""
+                profile_env = getattr(adapter_mod, "PROFILE_ENV", None)
+                if profile_env:
+                    recorded_dir = Path(record["instructions"]).parent
+                    if recorded_dir != adapter_mod.profile_dir():
+                        env_prefix = profile_env + "=" + shlex.quote(str(recorded_dir)) + " "
+                notices.append({"agent": agent, "next_command": env_prefix + "richi setup --agent " + agent + " --yes",
+                                "message": "Show the user the setup command to refresh this agent's startup instructions "
+                                           "(and migrate any legacy rule path); do not run it yourself. If rules_context "
+                                           "was not already loaded, load standing rules after binding with rules show."})
+        return notices
     except (ImportError, ValueError, OSError, RuntimeError, KeyError, TypeError):
         return []
-    notices = []
-    fallback = _managed_rules(records)
-    fallback_ecosystem = _managed_ecosystem(records)
-    active_ecosystem = _installed_ecosystem(state["generations"][state["current"]]["site"], fallback_ecosystem)
-    for agent, record in records.items():
-        name = Path(record["skill"]).name
-        if not _profile_rules(state, name, fallback):
-            # This block is deliberately frozen during the rollback window.
-            # The bundled skill already carries the current startup procedure.
-            continue
-        want_ecosystem = _can_migrate_ecosystem(state, name, True, fallback_ecosystem)
-        current_ok = ((active_ecosystem and _record_is_ecosystem(agent, record))
-                      or (not want_ecosystem
-                          and record.get("block_sha256") == _block_digest(record["command"], agent, name, True, False)))
-        if not current_ok:
-            notices.append({"agent": agent, "next_command": "richi setup --agent " + agent + " --yes",
-                            "message": "Show the user the setup command to refresh this agent's startup instructions "
-                                       "(and migrate any legacy rule path); do not run it yourself. If rules_context "
-                                       "was not already loaded, load standing rules after binding with rules show."})
-    return notices
 
 
 def activation_operations(ctx, state):
@@ -938,7 +966,7 @@ def activation_operations(ctx, state):
         alternate = _alternate_skill_paths(agent, record, registered)
         profile, profile_ops = _move_profile(
             agent, records, skill, link, before, foreign, alternate,
-            rules=rules, ecosystem=ecosystem or (active_ecosystem and _record_is_ecosystem(agent, record)))
+            rules=rules, ecosystem=ecosystem or (active_ecosystem and _record_uses_ecosystem_layout(agent, record)))
         ops.extend(profile_ops)
         records[agent] = dict(record, skill_target=str(target), skill_hashes=hashes, generation=state["current"], **profile)
         records[agent].pop("dev_source", None)
@@ -974,7 +1002,7 @@ def _switch_operations(ctx, state, source):
                 alternate = _alternate_skill_paths(agent, record, registered)
                 profile, profile_ops = _move_profile(
                     agent, records, skill, link, _verify_skill(record), foreign, alternate,
-                    rules=rules, ecosystem=ecosystem or (active_ecosystem and _record_is_ecosystem(agent, record)))
+                    rules=rules, ecosystem=ecosystem or (active_ecosystem and _record_uses_ecosystem_layout(agent, record)))
                 updated.update(profile)
                 ops.extend(profile_ops)
                 changed = True

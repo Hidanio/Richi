@@ -311,8 +311,9 @@ richi setup --agent cursor --status
 ```
 
 Setup создаёт ссылку `~/.cursor/skills/richi`, устанавливает пользовательское
-правило `~/.cursor/rules/richi.mdc` (автоматически перенося неизменённый прежний
-файл `richi-project-memory.mdc` от Richi 1.2–1.4) и добавляет хук `sessionStart`
+правило `~/.cursor/rules/richi.mdc` (перенося неизменённый прежний файл
+`richi-project-memory.mdc` от Richi 1.2.2–1.4 сразу, а от 1.2.0–1.2.1 — при
+следующем обновлении) и добавляет хук `sessionStart`
 в `~/.cursor/hooks.json`, сохраняя другие хуки. Хук запускает скрипт
 `~/.cursor/richi/session_start.py`. [Skills в Cursor](https://cursor.com/docs/skills)
 и [пользовательские правила](https://cursor.com/help/customization/rules).

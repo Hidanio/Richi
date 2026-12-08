@@ -1,4 +1,6 @@
 """Exercise local Antigravity setup, detection and rule protection in disposable profiles."""
+import copy
+import json
 from pathlib import Path
 import shutil
 import sys
@@ -265,8 +267,12 @@ class AntigravitySetupTests(test_agent_setup.AgentSetupFixture, unittest.TestCas
         self.legacy_rule.unlink()
 
     def test_mixed_multi_agent_migration_new_agent_setup_dev_switch_and_next_update(self):
-        # Start on 1.4.0 (SCHEMA = 7) with codex and a custom CLAUDE_CONFIG_DIR connected.
-        skill_140 = "---\nname: richi\ndescription: Richi 1.4.0\n---\n# Richi\nchat current --with-rules PATH\n"
+        # Start on pre-PR 1.4/main skill (even with "richi artifact put" present, no ECOSYSTEM_PROTOCOL)
+        # with codex and a custom CLAUDE_CONFIG_DIR connected.
+        skill_140 = (
+            "---\nname: richi\ndescription: Richi 1.4.0\n---\n# Richi\n"
+            "chat current --with-rules PATH\nrichi artifact put\n"
+        )
         (self.site / "richi_launcher/agent_skill/SKILL.md").write_text(skill_140, encoding="utf-8")
         (self.site / "richi/memory.py").write_text("VERSION = 2\nSCHEMA = 7\n", encoding="utf-8")
         (self.site / "richi_launcher/agent_setup.py").write_text("PROTOCOL = 1\nDEV_SKILL_PROTOCOL = 1\n")
@@ -275,11 +281,12 @@ class AntigravitySetupTests(test_agent_setup.AgentSetupFixture, unittest.TestCas
             self.configure()
             self.configure("--agent", "claude")
 
-        # Frozen 1.4.0 updater activates 1.5.0 (SCHEMA = 8).
+        # Frozen 1.4.0 updater activates 1.5.0 (SCHEMA = 8, ECOSYSTEM_PROTOCOL = 1).
         first = self.next_state()
         first_site = Path(first["generations"][first["current"]]["site"])
         (first_site / "richi/memory.py").write_text("VERSION = 2\nSCHEMA = 8\n", encoding="utf-8")
-        (first_site / "richi_launcher/agent_setup.py").write_text("PROTOCOL = 1\nDEV_SKILL_PROTOCOL = 1\n")
+        (first_site / "richi_launcher/agent_setup.py").write_text(
+            "PROTOCOL = 1\nDEV_SKILL_PROTOCOL = 1\nECOSYSTEM_PROTOCOL = 1\n")
         for site in (self.site, first_site):
             launcher = site / "richi_launcher"
             for mod in ("codex_setup.py", "antigravity_setup.py"):
@@ -296,11 +303,27 @@ class AntigravitySetupTests(test_agent_setup.AgentSetupFixture, unittest.TestCas
         self.assertTrue(self.rule.is_file())
         self.assertFalse(self.legacy_rule.exists())
         self.assertIn("richi artifact put", self.rule.read_text(encoding="utf-8"))
-        self.assertEqual([n["agent"] for n in agent_setup.rules_setup_notices()], ["claude"])
+        claude_notices = agent_setup.rules_setup_notices()
+        self.assertEqual([n["agent"] for n in claude_notices], ["claude"])
+        self.assertIn("CLAUDE_CONFIG_DIR=", claude_notices[0]["next_command"])
+        self.assertIn(str(custom_claude), claude_notices[0]["next_command"])
         self.assertEqual(agent_setup.command(["--status"])["status"], "configured")
         self.assertEqual(agent_setup.command(["--agent", "antigravity", "--status"])["status"], "configured")
         with patch.dict("os.environ", {"CLAUDE_CONFIG_DIR": str(custom_claude)}):
             self.assertEqual(agent_setup.command(["--agent", "claude", "--status"])["status"], "configured")
+            self.assertEqual(agent_setup.rules_setup_notices()[0]["next_command"],
+                             "richi setup --agent claude --yes")
+
+        # Damaged non-string instructions in manifest must not crash rules_setup_notices().
+        manifest_path = self.root / agent_setup.MANIFEST
+        saved_manifest = manifest_path.read_bytes()
+        damaged = json.loads(saved_manifest)
+        damaged["agents"]["antigravity"]["instructions"] = 123
+        manifest_path.write_text(json.dumps(damaged), encoding="utf-8")
+        self.assertEqual(agent_setup.rules_setup_notices(), [])
+        with self.assertRaises(ConfigError):
+            agent_setup._records(self.ctx)
+        manifest_path.write_bytes(saved_manifest)
 
         # Dev skill switching preserves the mixed instruction states cleanly.
         checkout = self.home / "checkout"
@@ -313,26 +336,42 @@ class AntigravitySetupTests(test_agent_setup.AgentSetupFixture, unittest.TestCas
         self.assertTrue(self.rule.is_file())
         self.assertFalse(self.legacy_rule.exists())
 
-        # Next update (1.5.0 -> 1.5.1) upgrades remaining unmigrated claude automatically even without CLAUDE_CONFIG_DIR.
+        # Next update (1.5.0 -> 1.5.1) upgrades remaining unmigrated claude automatically even without CLAUDE_CONFIG_DIR
+        # and even if SKILL.md rewords migration_required (thanks to ECOSYSTEM_PROTOCOL = 1).
         generation = "v0.3.0-test"
         prefix = self.root / "versions" / generation
         second_site = prefix / "site"
         self.package(second_site, "0.3.0")
+        reworded = (second_site / "richi_launcher/agent_skill/SKILL.md").read_text(encoding="utf-8").replace(
+            "migration_required", "schema_upgrade_needed"
+        )
+        (second_site / "richi_launcher/agent_skill/SKILL.md").write_text(reworded, encoding="utf-8")
         (second_site / "richi/memory.py").write_text("VERSION = 2\nSCHEMA = 8\n", encoding="utf-8")
-        (second_site / "richi_launcher/agent_setup.py").write_text("PROTOCOL = 1\nDEV_SKILL_PROTOCOL = 1\n")
+        (second_site / "richi_launcher/agent_setup.py").write_text(
+            "PROTOCOL = 1\nDEV_SKILL_PROTOCOL = 1\nECOSYSTEM_PROTOCOL = 1\n")
         for mod in ("codex_setup.py", "antigravity_setup.py"):
             shutil.copyfile(Path(antigravity_setup.__file__).parent / mod, second_site / "richi_launcher" / mod)
         (second_site / "richi_launcher/agent_adapters.py").write_text(
             "AGENTS = {'codex': ('codex_setup', 1), 'claude': ('claude_setup', 1), "
             "'antigravity': ('antigravity_setup', 1)}\n")
+        prev_gen = first["current"]
         first["generations"][generation] = {"kind": "release", "version": "0.3.0",
                                             "prefix": str(prefix), "site": str(second_site)}
-        first["previous"], first["current"] = first["current"], generation
+        first["previous"], first["current"] = prev_gen, generation
         with patch.dict("os.environ", {"CLAUDE_CONFIG_DIR": str(self.home / "ambient-other")}), \
              patch.object(installation, "_collect", return_value={}):
             installation._activate(self.ctx, first, "updated")
         self.assertIn("richi artifact put", (custom_claude / "CLAUDE.md").read_text(encoding="utf-8"))
         self.assertEqual(agent_setup.rules_setup_notices(), [])
+
+        # Rollback from 1.5.1 back to 1.5.0 keeps richi.md and ecosystem blocks intact.
+        rolled = copy.deepcopy(first)
+        rolled["current"], rolled["previous"] = prev_gen, None
+        with patch.object(installation, "_collect", return_value={}):
+            installation._activate(self.ctx, rolled, "rolled_back")
+        self.assertTrue(self.rule.is_file())
+        self.assertFalse(self.legacy_rule.exists())
+        self.assertIn("richi artifact put", self.rule.read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

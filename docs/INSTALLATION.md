@@ -333,9 +333,9 @@ directory, including its `references/` files, to the agent's skill directory.
 
 Make sure the agent process can find the `richi` executable and the selected
 configuration. In Cursor, insert the `--chat` argument from this chat's
-`sessionStart` hook after `richi` on every call. First run `richi chat current` and `richi workspace list`. If the
+`sessionStart` hook after `richi` on every call. At startup, resume and compaction, run `richi chat current --with-rules PATH` and `richi workspace list`. If the
 chat is unbound, ask the user whether to use the current CLI workspace or another
-one for this chat; save the answer with `chat bind --current` or `chat bind NAME`.
+one for this chat; save the answer with `chat bind --current --with-rules PATH` or `chat bind NAME --with-rules PATH`.
 Then check `richi config show` and `richi check`: the mode, source and database
 must match expectations. Terminal configuration does not guarantee the same
 environment in an IDE or desktop application.
@@ -344,22 +344,29 @@ Example project instructions that explicitly authorize local updates:
 
 ```markdown
 In Cursor, add this chat's exact `--chat` argument from the `sessionStart` hook
-after `richi` on every call. If no ID is available yet, defer memory work.
-At the start of a new chat, inspect `richi chat current` and `richi workspace list`.
+after `richi` on every call. If no ID is available yet, defer Richi calls.
+At startup, resume and compaction, inspect `richi chat current --with-rules PATH`
+(`--with-rules` alone for workspace-wide work) and `richi workspace list`.
 If unbound, ask once whether to use the current CLI workspace or another one for
-this chat. An explicit workspace already named by the user is sufficient.
-Save the answer with `richi chat bind --current` or `richi chat bind NAME`.
+this chat and continue independent code work while waiting. An explicit workspace
+already named by the user is sufficient.
+Save the answer with `richi chat bind --current --with-rules PATH` or
+`richi chat bind NAME --with-rules PATH` (omit `--with-rules` if `initialized: false`,
+running `richi init` first and then loading rules).
 Reuse the binding in later turns and after compaction; do not change the global
 CLI default. Rebinding requires the user's explicit request and `--replace`.
-After binding, load the workspace's standing rules with `richi rules show`.
-For repository work, verify `richi project check PATH --id PROJECT_ID`, then use
-`--project-path PATH` on the rules check and knowledge operations. In Cursor,
-request rules with `rules show --agent cursor`. Do not infer a workspace from cwd.
-Use the `richi` skill to recall prior engineering work and save reusable
-findings, decisions, failed experiments, and task outcomes. Use the configured
-Richi store; inspect `richi config show` if its location is unclear. Local memory
-updates are authorized during this project's work. Search before creating a new
-record, preserve sources and scope, and use expected_updated_at for updates.
+Follow `rules_context` (or load rules with `richi rules show`; in Cursor pass
+`rules show --agent cursor`). For repository work, verify `richi project check PATH`
+(adding `--id PROJECT_ID` when verifying an expected ID), then place global
+`--project-path PATH` before rules, memory, tracker and artifact subcommands.
+Do not infer a workspace from cwd.
+Use the `richi` skill to recall prior engineering work, manage tracker tasks,
+track temporary experiment files with `richi cleanup start`, publish plans and
+reports to the registered project with `richi artifact put`, and save reusable
+findings, decisions, failed experiments, and task outcomes. Inspect
+`richi config show` if the store's location is unclear. Local workspace updates
+are authorized during this project's work. Search before creating a new record,
+preserve sources and scope, and use expected_updated_at for updates.
 Code, task trackers, and pull requests remain authoritative for current state.
 This authorization does not permit external messages or unrelated changes.
 ```

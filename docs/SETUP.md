@@ -290,7 +290,8 @@ richi setup --agent cursor --status
 
 Setup links `~/.cursor/skills/richi`, installs the user rule
 `~/.cursor/rules/richi.mdc` (migrating an unedited legacy
-`richi-project-memory.mdc` rule from Richi 1.2–1.4 automatically) and adds a
+`richi-project-memory.mdc` rule from Richi 1.2.2–1.4 immediately, or on the
+next update from 1.2.0–1.2.1) and adds a
 `sessionStart` hook to `~/.cursor/hooks.json` alongside your existing hooks. The hook runs
 `~/.cursor/richi/session_start.py`. [Cursor skills](https://cursor.com/docs/skills)
 and [user rules](https://cursor.com/help/customization/rules).

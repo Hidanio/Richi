@@ -95,21 +95,30 @@ scoped = isinstance(roots, list) and len(roots) == 1 and isinstance(roots[0], st
 if scoped:
     args += ["--project-path", roots[0]]
 preloaded = None
+has_project = False
 try:
     result = subprocess.run(args + ["rules", "show", "--agent", "cursor"], capture_output=True, text=True, timeout=8)
     if result.returncode == 0:
-        preloaded = result.stdout.strip()
-except (OSError, ValueError, subprocess.TimeoutExpired):
+        out = result.stdout.strip()
+        if out:
+            preloaded = out
+            has_project = bool(json.loads(out).get("project"))
+except (OSError, ValueError, TypeError, AttributeError, subprocess.TimeoutExpired):
     pass
 if preloaded:
-    scope_hint = "" if scoped else " (global scope only; run " + command + " --project-path PATH rules show --agent cursor for a specific repository)"
+    scope_hint = (
+        "" if has_project else
+        " (global scope only; for a repository run " + command + " --project-path PATH rules show --agent cursor "
+        "and report any *_problem)"
+    )
     context = (
         "Use the richi skill in this Cursor chat (if the managed Richi rule still names project-memory, "
         "read ~/.cursor/skills/project-memory/SKILL.md). Pass " + command + " before the subcommand on every "
         "Richi call. This chat is already bound: honor rules, writing_skill, active_scenarios and "
-        "preference_review below, and run " + command + " chat current (without --with-rules or repeating "
-        "rules show unless switching projects; use " + command + " workspace list only when listing stores) "
-        "to check notices. Current rules for this session" + scope_hint + ":\\n" + preloaded
+        "preference_review below (surface any *_problem, invalid_rules or unsupported_rules), and run "
+        + command + " chat current (without --with-rules or repeating rules show unless switching projects) "
+        "and " + command + " workspace list to check notices. Current rules for this session"
+        + scope_hint + ":\\n" + preloaded
     )
 else:
     context = (
