@@ -1,215 +1,295 @@
-# Richi
+<p align="right">English | <a href="README.ru.md">Русский</a></p>
 
-English | [Русский](README.ru.md)
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/hero-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/hero-light.svg">
+    <img alt="Richi — Engineering Decision Operating System (EDOS) for AI Agents" src="docs/assets/hero-light.svg" width="100%">
+  </picture>
+</p>
 
-**Engineering memory for AI agents.**
+<p align="center">
+  <a href="#quick-start">Quick Start</a> ·
+  <a href="#see-it-in-action">Live UI</a> ·
+  <a href="#architecture--two-independent-lifecycles">EDOS Architecture</a> ·
+  <a href="#comparison-across-the-decision-lifecycle">Comparison</a> ·
+  <a href="#measured-not-hyped">Benchmarks</a> ·
+  <a href="#license">Free Individual License</a>
+</p>
 
-Richi turns individual tasks into accumulated engineering experience. It stores
-project decisions, investigations, mistakes and knowledge so agents can use them
-in later work.
+> **Agent memory asks *"what happened before?"* An Engineering Decision Operating System (EDOS) asks *"why did we decide this — and does it still hold?"***
+>
+> Richi decouples **swappable LLMs** and **task execution** from your **compounding engineering judgment**: engineering decisions, task-attached `decision_card` records, rejected dead ends, Git byte-level SHA-256 anchors, isolated standing `#rules`, immutable `/#storage` artifacts, and mechanically verified DAG workflows — in one local SQLite store (`Python 3.9+` stdlib, zero cloud) shared across **Claude Code**, **Codex**, **Cursor**, and **Antigravity**. Built for *mind engineering* — deliberate architectural design amplified by LLMs, not vibe coding.
 
-Human time and attention are limited. Work can be shared among agents, but they
-need memory, context and an understanding of how tasks relate. Richi preserves
-that context together with sources and the conditions under which knowledge applies.
+```sh
+curl -fsSL --proto '=https' --proto-redir '=https' https://github.com/Hidanio/Richi/releases/latest/download/install.sh | sh -s -- --agent claude --yes
+```
 
+*Replace `claude` with `codex`, `cursor`, or `antigravity` (connect more clients anytime via `richi agents` or by rerunning with another `--agent`). Prefer a manual `pip` install? See [docs/INSTALLATION.md](docs/INSTALLATION.md). Next: run `richi init`, `richi project scan ~/code --apply`, and `richi map`.*
+
+---
+
+## Why an EDOS — Not Just Agent Memory
+
+Models and chat sessions are disposable; **your engineering judgment should compound independently of any single LLM.** Memory is just one subsystem inside Richi — the primary object is a **verified engineering decision** backed by evidence, rejected alternatives, and a lifecycle that flags drift when code changes.
+
+| Where Memory-Only Tools Break Down | How Richi (EDOS) Handles It |
+|---|---|
+| **Repeated dead ends:** your agent pitches the advisory-lock design you rejected 3 weeks ago | Decisions (`kind="decision"`), task `decision_card`s (`reconsider_when`), RCAs, and dead-end experiments stay linked with `supersedes` history. |
+| **Silently rotting docs:** chat summaries and `CLAUDE.md` drift after every refactor | Claims bind to exact `(repo, path, commit SHA, Git blob, SHA-256)` bytes — `richi freshness status --check-git` flags real drift read-only. |
+| **Context loss across tools:** switching from Cursor to Claude Code or Codex resets everything | **Model-agnostic local SQLite store** shared across Claude Code, Codex, Cursor, and Antigravity — with per-chat isolation so repos never bleed. |
+| **Instruction hijacking:** retrieved notes or pasted PR snippets subtly alter agent behavior | **Hard trust wall**: standing `#rules` stay isolated from `recall`/`brief`/artifacts, and unverified LLM conclusions remain quarantined as `hypothesis`. |
+| **Unverified AI reviews:** ad-hoc prompts skip checklists and overwrite last week's spec | **14 built-in DAG scenarios** (`11` delivery/review/research + `3` system maintenance) + **4 blocks** enforce human gates, 8 mechanical report checks (`findings_grounded`, `no_dirty_git`, etc.), and SHA-256 artifacts in `/#storage`. |
+
+### The Decision Lifecycle in 60 Seconds
+
+```sh
+# 1. Before coding — collect active decisions, dead ends & task decision_card inline
+richi --compact-json --project-path ~/code/atlas-billing brief "idempotency advisory lock" --project atlas-billing
+# -> Returns entry:task:BILL-418 (decision_card with reconsider_when: "> 15k tx/s")
+#    and entry:decision:outbox-idempotency-v2 anchored to src/idempotency.py @ 38eb2f1
+
+# 2. Before merge — check which recorded decisions your branch diff actually touches
+richi --project-path ~/code/atlas-billing sources impact --project atlas-billing --base main
+# -> Maps changed files to Git-anchored decisions & specs (strictly read-only)
+
+# 3. Two sprints later — catch byte-level code drift & stale hypotheses in one queue
+richi --project-path ~/code/atlas-billing freshness status --project atlas-billing --check-git
+# -> Flags exact commit/blob SHA-256 drift under `git_drift` (zero calendar noise)
+```
+
+## See It in Action
+
+Run `richi map` to open the local `127.0.0.1` workbench (7 tabs + `/tracker`, `/board`, `/onboarding`). Everything below runs locally on a synthetic demo workspace (`Atlas Billing` and `Horizon Gateway`).
+
+> [!NOTE]
+> **Language support:** CLI search/stemming, docs, agent skills, `/board`, `/tracker`, and all stored engineering records support English and Russian; CLI help/messages are English, and the main `richi map` sidebar/tab chrome is currently in Russian (screenshots below display English `Atlas Billing` data).
+
+### 1. Decision & Evidence Knowledge Graph (`/#map`)
+Inspect active and superseded decisions, rejected experiments, RCAs, and project-scoped Encyclopedia terms — each linked to read-only Git commit snapshots.
+
+<img alt="Richi Knowledge Graph showing Atlas Billing decisions, RCAs, dead-end experiments, and Git commit sources" src="docs/assets/ui-map.png" width="100%">
+
+*Right panel: confirmed decision `Outbox + unique key` (`48 ms → 6.4 ms p99`), its reconsider trigger, and pinned Git commit actions (`Code`, `History`, `Diff`, `Check`).*
+
+### 2. Visual DAG Scenarios & Multi-Agent Reviews (`/#scenarios`)
+Run and customize **11 delivery/review/research workflows** (`feature-development`, `deep-review`, `bug-hunt`, `incident-triage`, etc.) alongside **3 system maintenance scenarios** (`knowledge-validation`, `knowledge-curation`, `workspace-hygiene`) with drag-and-wire steps, reusable Blocks, `storage` steps, and human approval gates. Unlike external workflow runners (LangGraph, n8n), Richi stays zero-daemon and never executes arbitrary shell code or spawns hidden agents — it governs step state, Git/report gates, and decision provenance for your existing coding agent.
+
+<img alt="Richi Visual DAG Scenarios editor showing parallel reviewers, critics, and ADR verdict step" src="docs/assets/ui-scenarios.png" width="100%">
+
+*Visual DAG canvas for `deep-review`: parallel independent reviewers and critics converging on an ADR verdict stored in `/#storage`, with typed step inputs on the right.*
+
+### 3. Immutable Versioned Artifact Store (`/#storage`)
+Preserve specs, ADRs, benchmarks, and audit dossiers as SHA-256 content-addressed bundles (adaptive `bzip2-9` compression) with `v1 → v2` diffs, `ra:` short URIs, and file-level `--uses` dependency lineage.
+
+<img alt="Richi Artifact Store Explorer showing versioned Markdown spec v1 to v2 with SHA-256 verification" src="docs/assets/ui-storage.png" width="100%">
+
+<details>
+<summary><strong>4. Project Backlog &amp; Kanban Board (<code>/board</code>) — click to expand</strong></summary>
+
+<br>
+
+Capture thoughts (`tracker capture`), promote them into outcome-driven tasks, and coordinate Planned / In progress / Done work across agents with optimistic revisions and exclusive claim IDs.
+
+<img alt="Richi Kanban Board showing Planned, In progress, and Done tasks across projects" src="docs/assets/ui-board.png" width="100%">
+
+</details>
+
+## Architecture & Two Independent Lifecycles
+
+Richi separates **model intelligence** (swappable LLMs), **execution orchestration** (agents running tasks), and **accumulated engineering competence** (local decisions, evidence, rules, and verified scenarios) — running two independent loops over the same local store: **delivery** and **knowledge maintenance**.
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/architecture-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/architecture-light.svg">
+    <img alt="Richi EDOS Architecture: Swappable Agents, Per-Chat Isolation, Hard Trust Wall, Two Independent Lifecycles, 100% Local Engine" src="docs/assets/architecture-light.svg" width="100%">
+  </picture>
+</p>
+
+<a id="what-richi-stores"></a>
 <a id="что-сохраняет-richi"></a>
-## What Richi stores
+### What Ships in the Local Core Today
 
-- Project thoughts and backlog tasks, with assignments and results on the [project board](skills/richi/references/TRACKER.md).
-- Task outcomes, decisions, investigations and failed attempts.
-- Definitions and technical concepts scoped to a project and context.
-- [Tools](docs/TOOLS.md), practical recipes, configurations and linked project tasks.
-- Explicit links between knowledge, components and projects.
-- Source references and code revisions that support conclusions.
-- [Standing rules](skills/richi/references/RULES.md) the user sets for a
-  workspace or one project; agents load them in every chat and follow them. A
-  rule may name the skill to use, for every agent or
-  [one per agent](skills/richi/references/AGENT_SKILLS.md), or recommend a
-  scenario; the map's Rules and Agents tabs edit rules and the agents' skill
-  sources.
-- [Scenarios](docs/SCENARIOS.md): reusable multi-step agent procedures with
-  verified step reports, human gates, run history, finding triage, and visual
-  editing on the map's Scenarios tab.
+- **Decision Graph & Scoped Encyclopedia**: Engineering decisions (`kind="decision"`), structured `decision_card`s attached to tasks (`question`, `observations`, `recommendation`, `decision`, `reconsider_when` returned inline by `richi brief` and `entry get`), RCAs, confirmed dead-end experiments, cross-project dependencies, tools, and project-scoped term definitions.
+- **Git Byte-Level Provenance**: `sources capture` records `(repo, path, commit SHA, Git blob, byte SHA-256)` — including read-only snapshots of uncommitted files — while `sources impact`, `sources git-check`, and `sources diff` inspect code drift without mutating branches.
+- **Standing `#rules` & Safety Gates**: Global or per-project instructions isolated from `recall`/`brief` (audit-logged in `rule-log:`), automated branch-name checks (`richi rules check branch-name`), per-agent skill resolution, and SHA-256 trust pinning (`--trust-sha256`) on imported scenarios.
+- **Visual DAG Scenarios & Composable Blocks**: **14 built-in scenarios** (`11` onboarding/delivery/review/research + `3` system maintenance) + **4 reusable blocks**, **12 step types** (including customizable `storage` steps), and **8 mechanical report checks** (such as `findings_grounded` verifying cited file paths/line ranges against the repository and `no_dirty_git` enforcing read-only reviews). Richi owns state and gates — never executes arbitrary shell commands or spawns hidden agents.
+- **Immutable Artifact Store (`/#storage`)**: Content-addressed SHA-256 bundles, adaptive `bzip2-9` compression, workspace-local short URIs (`ra:<token>`), diffs, and `artifact verify` / `repack` / `backup` / `restore`.
+- **Knowledge Maintenance & Hygiene**: Orthogonal `knowledge_state` (`hypothesis` quarantine / `confirmed` / `superseded`) vs. `work_state`, conditional TTL & Git-drift auditing (`richi freshness` — zero calendar noise on untouched code), structural graph hygiene checks (**Punisher**), token-confirmed cleanup of temp folders & stale Git worktrees (**Sanitizer**), and a built-in bilingual `engineering-writing` skill.
 
-The implementation uses SQLite, text search, a relationship graph, an interactive
-map and Git sources with history and revision comparison. Source checks help
-identify code changes; matching bytes alone do not establish that a conclusion
-is correct or that a release has shipped.
+## Comparison Across the Decision Lifecycle
+
+Compare how each category handles the **full lifecycle of an engineering decision** — not just past chat recall:
+
+| Dimension | Static Markdown (`CLAUDE.md`) | Agent Memory (`Mem0`, `Graphiti`, `claude-mem`) | Task Trackers (`Beads`) | **Richi (EDOS)** |
+|---|---|---|---|---|
+| **Core unit of value** | Static repo prose | Past chat / session facts | Unblocked work-item queue | **Engineering decision + evidence lifecycle** |
+| **Central question** | *"What static rules apply?"* | *"What happened before?"* | *"What task runs next?"* | ***"Why did we decide this — and does it still hold?"*** |
+| **Drift & invalidation** | Manual edits; rots silently | Bi-temporal / recency chat graphs | Git-tracked issue status | **Git byte SHA-256 anchors** + `reconsider_when` + `freshness` queue |
+| **Trust boundary** | None (all text = rules) | Memory mixed into context | Notes mixed into context | **Hard trust wall**: `#rules` isolated from data + `hypothesis` quarantine |
+| **Lifecycles & artifacts** | Checklists & repo files | Memory layer only | Issue dependency tracker | **14 DAGs (11 delivery + 3 maintenance)**, 4 blocks, 8 checks, CAS `/#storage` |
+| **Context footprint** | Root files loaded every turn | RAG chunks / session digests | Queryable ready queues | **Split guides (`−26%`)**, `--compact-json`, `discover`+`fetch`, `query` |
+| **Local core & deps** | Local files, 0 deps | SaaS or DB / vector / LLM stack | Go binary + SQLite/Dolt/JSONL | **100% local SQLite**, `Python 3.9+` stdlib (`0` deps), **4 adapters** + 12 presets |
+| **Best fit / Trade-off** | Zero setup, Git-diffable team docs | Managed cloud (`Mem0`/`Zep`) or passive hooks (`claude-mem`) | Git-native team issue sync | Free for solo (incl. commercial) work; paid only for shared team stores; macOS/Linux CLI-first |
+
+## Measured, Not Hyped
+
+An EDOS only compounds if agents locate prior decisions without burning context or hallucinating stale facts — every retrieval and token claim below links to its published eval report.
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/benchmarks-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/benchmarks-light.svg">
+    <img alt="Richi Verified Benchmarks: zero-word-overlap Hit@8 recall and o200k token reductions against strong baselines" src="docs/assets/benchmarks-light.svg" width="100%">
+  </picture>
+</p>
+
+| Benchmark | Verified Result | Scope & Honest Caveat | Report |
+|---|---|---|---|
+| **Zero-word-overlap recall (1 call)** | **2.7% → 62.2%** Top-8 (`35.1%` zero-ML via `--also`) | 74 zero-word-overlap holdout queries on one private 297-card store; `62.2%` requires optional local `bge-m3` (`127.0.0.1`) + stored Qs. | [Report ↗](docs/SEMANTIC_RECALL_EVAL.md) |
+| **Blind holdout agent efficiency** | **88.3%** accuracy (`98/111`), **−33%** searches, **−17%** tokens | 24 Claude Sonnet agents vs. multi-call hybrid `bge-m3` retry baseline (Stage 4); accuracy delta (`85.6% → 88.3%`) is not stat-sig (`p=0.55`). | [Report ↗](docs/SEMANTIC_RECALL_EVAL.md) |
+| **Batch `discover` + `fetch`** | **−27.1%** `o200k` tokens, **−50%** calls (`4→2`), **−71.5%** latency | Synthetic fixture, oracle card selection, warm OS cache (`819 → 233 ms`). | [Report ↗](docs/RETRIEVAL_STORAGE_EVAL.md) |
+| **Split per-operation guides** | **−26.1%** `o200k` / **−33.4%** `cl100k` workflow tokens | Identical 40 CLI calls, `12/12` validated; private 2-session, 1-model sample on top of already-trimmed `SKILL.md` (EN condensation helped `cl100k`). | [Report ↗](docs/COMPACT_OUTPUT.md) |
+| **Native `query` vs. Python & dumps** | **−9.9% to −23.7%** vs. Python (**−94.3% to −98.7%** vs. raw dumps) | Op-only visible tokens on 80 synthetic cards (`0%` on known-ref lookup); cold bound chats pay a one-time guide load. | [Report ↗](docs/AGENT_WORKFLOW_EVAL.md) |
+| **Compact JSON stdout** | **−21.8%** `o200k` / **−19.6%** `cl100k` across 7 recall calls | Synthetic 5-card corpus under generous output-char budget, `0` invariant violations; `tiktoken` text proxy. | [Report ↗](docs/COMPACT_OUTPUT.md) |
+| **Local CLI & recall latency** | **22–39 ms** in-process `recall` (10k); **261.5–287.8 ms** release CLI median | macOS arm64, Python 3.9.6, SQLite 3.43.2, warm cache (in-process via instrumented `cProfile`; `dev` CLI median `275.7–304.5 ms`; not an SLA). | [Report ↗](docs/CLI_STARTUP.md) |
 
 <a id="быстрый-старт"></a>
-## Quick start
+## Quick Start
 
-Richi is under active development. The standalone distribution includes the CLI,
-SQLite store, Git navigation, local map and a portable agent skill. Supported
-platforms are **macOS or Linux with Python 3.9+**. Code history features require
-Git. The `richi use` menu provides quick workspace selection. An MCP server is
-not included in this distribution yet.
-
-The example connects Codex. For Claude Code, replace `codex` with `claude`.
+**Requirements**: macOS or Linux, **Python 3.9+**, `git` (for Git provenance). Zero third-party Python dependencies.
 
 ```sh
-curl -fsSL --proto '=https' --proto-redir '=https' https://github.com/Hidanio/Richi/releases/latest/download/install.sh | sh -s -- --agent codex --yes
+# 1. Install Richi and connect your primary AI agent
+curl -fsSL --proto '=https' --proto-redir '=https' https://github.com/Hidanio/Richi/releases/latest/download/install.sh | sh -s -- --agent claude --yes
+
+# 2. Initialize the local store and register your repositories
+richi init
+richi project scan ~/code --apply
+
+# 3. Launch the local web workbench (Graph, Scenarios, /#storage, /board, /onboarding)
+richi map
 ```
 
-Local Cursor Agent requires Richi 1.2.0 or later, and Antigravity requires 1.2.2
-or later. To check the latest stable installer, replace
-`--agent codex --yes` in the command above with `--help`. If the agent list
-includes `cursor` or `antigravity`, run the command with `--agent cursor --yes`
-or `--agent antigravity --yes`. If your agent is missing from the published
-installer, [install Richi from source](docs/INSTALLATION.md).
+Start a new chat with your agent and ask it to run the built-in **`onboarding`** scenario (or open `/onboarding` from `richi map`) for a 3-minute guided tour of EDOS on your own store. To connect additional agents (`codex`, `cursor`, `antigravity`), run `richi agents` or rerun the installer with `--agent <name>`.
 
-The installer downloads a stable release from GitHub. Open a new chat in the
-selected agent to choose its workspace and a new terminal to run `richi`.
-Installation requires curl and Python with venv, ensurepip and sqlite3.
-[Connect an existing installation or recover one](docs/SETUP.md).
-
-For stable releases, use `richi update check`, `richi update apply` and
-`richi update rollback`. Updates retain the previous version, dev settings and
-workspace data. Enable background checks explicitly with
-`richi update auto enable --interval 6h`; inspect results with
-`richi update auto status`. This only records release availability. Automatic
-installation is off by default; add `--install` to `auto enable` to authorize it
-separately. See [updates](docs/UPDATES.md) and [releasing](docs/RELEASING.md).
-For a first trial with colleagues, use the [installation and two-chat test](docs/TESTING.md).
-
-For development, set the source checkout and enable the shared dev mode:
+<details>
+<summary><strong>Updates, rollback, dev mode, and offline install</strong></summary>
 
 ```sh
+# Check config and active runtime
+richi config show
+
+# Update to latest release or roll back safely (never deletes memory)
+richi update apply
+richi update rollback
+
+# Upgrade SQLite schema forward-only (automatic backup first)
+richi migrate
+
+# Run from a local Git checkout (dev mode)
 richi config set development.source /path/to/Richi
 richi config set dev true
+richi config set dev false
 ```
 
-The CLI, agents and map use the checkout's runtime. Agents connected by
-`richi setup` read its skill from `skills/richi`, or from `skills/project-memory`
-when the rollback release or a pinned checkout requires the old name. The CLI picks up
-changes on its next invocation; the map reloads its server after source changes.
-Refresh the browser page to update the interface. Use `richi config set dev false`
-to return to the installed version. Both modes share settings and the knowledge
-database within the selected workspace. Launcher changes still require
-reinstallation. See the [installation guide](docs/INSTALLATION.md).
+See [docs/INSTALLATION.md](docs/INSTALLATION.md) (manual `pip` install), [docs/SETUP.md](docs/SETUP.md) (offline install & agent integrations), [docs/UPDATES.md](docs/UPDATES.md), and [docs/MIGRATION.md](docs/MIGRATION.md).
 
-Run `richi` for a short overview of the most common commands, `richi help` for
-every command grouped by purpose, and `richi help COMMAND` for a command's options
-and examples; `richi help start` walks through the first steps. See
-[built-in help](docs/CLI.md#справка).
+</details>
 
-For a new installation, `init` creates an empty database in the user data
-directory, outside the source checkout. Examples do not preload an encyclopedia:
-users or agents add knowledge as they work. Richi does not read chats, issue
-trackers or repositories in the background.
-
-**If you already have a database**, configure its path first and run `richi check`.
-Standalone installation does not move or replace existing memory. The
-[migration guide](docs/MIGRATION.md) covers moving data, shortcuts and agent
-instructions to direct `richi` invocation.
-
+<a id="workspaces"></a>
 <a id="рабочие-области"></a>
-## Workspaces
+## Workspaces & Multi-Agent Isolation
 
-Each workspace groups projects and keeps their knowledge in a separate database.
-The same repository can belong to several workspaces with independent memory.
-An existing default database remains in `default`.
+Keep personal experiments, employer repos, and client projects in completely separate SQLite stores while sharing the same Richi CLI across all four built-in clients:
 
 ```sh
 richi workspace create work
-richi -w work init
-richi -w work project add /path/to/service-example
 richi use work
-richi map
-# Quick selection in a terminal:
-richi use
+richi init
+richi project add ~/code/atlas-billing --id atlas-billing
 ```
 
-In Cursor the agent adds the `--chat` argument supplied by this chat's
-`sessionStart` hook to each Richi command. In a new chat, the agent asks once whether to use the current CLI workspace or
-another workspace for that chat. `richi chat bind --current` saves the current
-choice; `richi chat bind NAME` selects a chat-specific workspace. Later changes
-through `richi use` do not redirect the chat. A detected unbound chat cannot
-access memory.
+- **Per-chat workspace binding**: Each agent conversation binds explicitly to one workspace (`richi chat bind work` or `richi chat bind --current`). Switching the global CLI workspace (`richi use`) never redirects an already-bound chat.
+- **Repository guard**: `richi project check /path/to/repo --id atlas-billing` and `--project-path` verify repository membership before memory operations so worktrees and nested clones never write to the wrong project.
 
-Preview repository discovery with `richi project scan PATH`, then register the
-found projects with `--apply`. `richi status` shows the chat context, workspace,
-runtime and current directory's project membership; `richi status --projects`
-checks registered paths. Before workspace selection, the chat receives only a
-prompt to choose one. See the [workspace guide](docs/WORKSPACES.md) for isolation,
-shared repositories and settings.
+Full details in [docs/WORKSPACES.md](docs/WORKSPACES.md).
 
+<a id="agent-setup-and-workflow"></a>
 <a id="настройка-и-работа-агента"></a>
-## Agent setup and workflow
+## Documentation Hub
 
-- [Installation and configuration](docs/INSTALLATION.md): database, data directory,
-  map port, environment variables and invocation from different directories.
-- [Commands and data formats](docs/CLI.md): search, recording outcomes, the graph,
-  definitions, source checks and manual maintenance.
-- [Richi skill](skills/richi/SKILL.md): retrieving context and
-  accumulating engineering knowledge with sources, history and concurrency checks.
-- [Compact agent output](docs/COMPACT_OUTPUT.md): `--compact-json`, progressive
-  loading of instructions and measured limits of token savings.
-- [Discovery and batch retrieval](skills/richi/references/RETRIEVAL_TOOLS.md):
-  short `discover` cards and complete records through `fetch`.
-- [Metadata without loading cards](skills/richi/references/QUERY_TOOLS.md):
-  `query count`, `exists`, `facets`, `select`; operation catalog: `capabilities list`.
-- [Search index setup](skills/richi/references/SEMANTIC.md#opting-in). Open the gear in the top-right corner of the map to build or refresh this workspace’s exact-search and semantic indexes.
-- The map setting **Настройки → Технические тексты** (Settings → Technical writing) selects the workspace’s default skill for reports, plans, documentation, code comments and docstrings. The built-in `engineering-writing` includes English and Russian guides. Comments follow the codebase’s language conventions unless you request another language. The current request and applicable standing rules take precedence. You can select an installed skill or turn the preference off.
-- [Punisher in map settings](skills/richi/references/DIAGNOSTICS.md#map-punisher). The visible map checks the workspace weekly by default. Choose a different interval or run a check now in Settings → Maintenance → Punisher. [Sanitizer](skills/richi/references/SANITIZER.md#map-sanitizer) in the same group monitors disk space and experiment leftovers. Open the notification to see the report and copy an agent prompt for the findings.
-- [Composed filters and indexed search](skills/richi/references/FILTERS.md):
-  strict `--where` filters and explicit construction of a derived index.
-- [Token and context measurements](docs/AGENT_WORKFLOW_EVAL.md): comparing built-in
-  operations with card reads and working Python scripts.
-- [Semantic recall evaluation](docs/SEMANTIC_RECALL_EVAL.md): held-out results for multiple query formulations,
-  local embeddings and stored questions.
-- [Storage growth and index maintenance](docs/STORAGE.md): current records,
-  history and files; preview and backup before optimization.
+All guides are maintained in **English** and **Russian** (`*.md` / `*.ru.md`) and validated automatically in CI.
 
-To connect another local client, open the `richi agents` menu in a terminal.
-For other agents, copy the entire `skills/richi` directory and configure
-access to the installed CLI. Scope memory authorization in agent/project
-instructions. See [setup](docs/SETUP.md) and the
-[agent integration example](docs/INSTALLATION.md#подключение-агента).
+| Area | Guides |
+|---|---|
+| **Setup & CLI** | [Installation](docs/INSTALLATION.md) · [Agent Setup & Offline Install](docs/SETUP.md) · [CLI Reference](docs/CLI.md) · [Workspaces](docs/WORKSPACES.md) · [Updates](docs/UPDATES.md) · [Migration](docs/MIGRATION.md) |
+| **Workflows & Storage** | [Scenarios & Visual DAGs](docs/SCENARIOS.md) · [Artifact Store & SQLite Storage](docs/STORAGE.md) · [Tools Catalog](docs/TOOLS.md) · [Agent Skill (`SKILL.md`)](skills/richi/SKILL.md) |
+| **Benchmarks & Evals** | [Semantic Recall Eval](docs/SEMANTIC_RECALL_EVAL.md) · [Compact Output Eval](docs/COMPACT_OUTPUT.md) · [Agent Workflow Eval](docs/AGENT_WORKFLOW_EVAL.md) · [Retrieval & Storage Eval](docs/RETRIEVAL_STORAGE_EVAL.md) · [CLI Startup](docs/CLI_STARTUP.md) |
+| **Development** | [Testing Guide](docs/TESTING.md) · [Releasing](docs/RELEASING.md) · [Evaluation Harness](evals/README.md) |
 
-The database, backups, local Git snapshots and configuration belong to the user
-and are not part of the repository. Public tests use synthetic data; real work
-records and private evaluation sets are not published.
+## Frequently Asked Questions
 
-## Documentation languages
+<details>
+<summary><strong>How is an EDOS different from agent memory tools like Mem0, Graphiti, or claude-mem?</strong></summary>
 
-Guides and skill references are available in English (`*.md`) and Russian
-(`*.ru.md`), with a language link at the top of each page. Command names, API
-fields and examples retain their technical spelling. The installed skill entry
-point remains `SKILL.md`; `SKILL.ru.md` is its reference translation, not a second
-skill. Repository `AGENTS.md` remains the agent instruction entry point. The
-original English license is authoritative; its explanatory guide is bilingual.
+Memory tools focus on storing and retrieving past chat observations. In Richi, memory is only one layer: the primary object is an **engineering decision** linked to Git byte anchors, immutable versioned artifacts (`/#storage`), rejected dead ends, `reconsider_when` triggers, isolated standing `#rules`, and mechanically checked DAG workflows (including 3 dedicated maintenance scenarios that audit drift and hypotheses).
+
+</details>
+
+<details>
+<summary><strong>Why not just use <code>CLAUDE.md</code> or <code>AGENTS.md</code>?</strong></summary>
+
+Static Markdown loads root files on every turn (even nested or glob rules stay static prose), silently rots as code changes, and mixes standing instructions with project notes. Richi keeps `#rules` isolated from searchable evidence, verifies claims against exact Git commit/blob SHA-256 anchors, and runs checked DAG scenarios.
+
+</details>
+
+<details>
+<summary><strong>Does Richi run a background daemon or mutate my Git repo?</strong></summary>
+
+No. There is no always-on daemon and no background repository scanning. Richi runs on demand via CLI (`richi map` runs a local loopback server until `richi map stop`; optional update/disk checks are opt-in via OS scheduler), inspects Git strictly read-only, and owns scenario state/gates without executing arbitrary shell commands or spawning hidden agents.
+
+</details>
+
+<details>
+<summary><strong>Is any of my code or knowledge sent to a cloud?</strong></summary>
+
+No. SQLite data, Git snapshots, and SHA-256 artifacts stay 100% local on your machine. Optional semantic search only connects to loopback (`127.0.0.1`) embedding servers.
+
+</details>
+
+<details>
+<summary><strong>Does it bloat my agent's context window?</strong></summary>
+
+No. Richi uses split per-operation guides (`−26.1%` `o200k` / `−33.4%` `cl100k` workflow tokens), `--compact-json` (`−21.8%` stdout tokens), batch `discover` + `fetch` (`−27.1%` tokens, `−50%` calls), bounded outputs (`--max-chars`), and native `query` aggregations.
+
+</details>
+
+<details>
+<summary><strong>What's the license catch?</strong></summary>
+
+Individual developers use Richi free on personal or employer laptops — including commercial work and cloud AI agents working on your personal store. A paid license is only needed for shared team stores, centralized IT rollout, team CI/bots/APIs, or commercial hosting/bundling.
+
+</details>
 
 <a id="лицензия"></a>
 ## License
 
-Richi is source-available under the [Richi Source-Available License 3.0](LICENSE.md).
-Individual developers and specialists can use it for free on their own personal
-or employer-provided machines — for personal projects, study, nonprofit work,
-client consulting, or internal engineering work, including when building
-commercial software. Using Richi with cloud AI agents such as Codex or Claude
-Code is also free. Colleagues at a company may each install Richi independently
-for their own work.
+Richi is distributed under the **Richi Source-Available License 3.0** (see [LICENSE.md](LICENSE.md) and the plain-language summary in [LICENSING.md](LICENSING.md)).
 
-A paid plan or prior written permission is required to:
+- **Free for Individual Use**: Personal or employer devices, commercial software development, consulting, and cloud AI agents working on your personal store.
+- **Commercial License Required**: Shared stores across multiple users, centralized IT deployment or policy-enforced rollout, team CI/bots/APIs/MCP bridges, or commercial hosting/bundling.
 
-- share a knowledge store in a team or synchronize stores across people;
-- give colleagues access to your Richi through a bot, API, or MCP endpoint;
-- run Richi on a shared server, in CI of a team project, or under a service account;
-- install or administer Richi centrally for a team or company;
-- sell, host, or bundle Richi in a commercial product or service.
-
-See the [license](LICENSE.md) and [examples](LICENSING.md).
+Copyright © 2026 Richardas Kuchinskas.
 
 <a id="участие"></a>
 ## Contributing
 
-Pull requests are welcome for code and documentation. Open one directly, or open
-an issue to suggest an idea or report a bug. See the [contributor guide](CONTRIBUTING.md).
+Bug reports, ideas, and pull requests are welcome. Please read [CONTRIBUTING.md](CONTRIBUTING.md) before opening a PR (code contributions require agreement to the contributor terms in that file).
 
+<a id="author-and-contact"></a>
 <a id="автор-и-контакт"></a>
-## Author and contact
+## Author & Contact
 
-**Richardas Kuchinskas** — Telegram [@hidanio](https://t.me/hidanio), [LinkedIn](https://linkedin.com/in/hidanio/).
-
-Copyright © 2026 Richardas Kuchinskas.
+**Richardas Kuchinskas** — [Telegram `@hidanio`](https://t.me/hidanio) · [LinkedIn](https://linkedin.com/in/hidanio/)

@@ -1,0 +1,59 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 840 246" width="840" height="246" role="img" aria-label="Richi — Engineering Decision Operating System (EDOS) for AI Agents">
+  <defs>
+    <radialGradient id="g1" cx="86%" cy="14%" r="54%">
+      <stop offset="0%" stop-color="#3b5bdb" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#0d1117" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="g2" cx="12%" cy="90%" r="44%">
+      <stop offset="0%" stop-color="#248a78" stop-opacity="0.18"/>
+      <stop offset="100%" stop-color="#0d1117" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+
+  <rect x="1" y="1" width="838" height="244" rx="16" fill="#0d1117" stroke="#2f4059" stroke-width="1.2"/>
+  <rect x="1" y="1" width="838" height="244" rx="16" fill="url(#g1)"/>
+  <rect x="1" y="1" width="838" height="244" rx="16" fill="url(#g2)"/>
+
+  <!-- Decorative decision-graph motif (top right) -->
+  <g opacity="0.68" stroke="#43597a" stroke-width="1.5" fill="none">
+    <line x1="654" y1="68" x2="704" y2="38"/>
+    <line x1="704" y1="38" x2="764" y2="32"/>
+    <line x1="764" y1="32" x2="804" y2="68"/>
+    <line x1="704" y1="38" x2="738" y2="86"/>
+    <line x1="738" y1="86" x2="804" y2="68"/>
+    <line x1="654" y1="68" x2="738" y2="86"/>
+    <circle cx="654" cy="68" r="5" fill="#6ee2c5" stroke="#0d1117" stroke-width="2"/>
+    <circle cx="704" cy="38" r="6" fill="#8ea5ff" stroke="#0d1117" stroke-width="2"/>
+    <circle cx="764" cy="32" r="5" fill="#6ee2c5" stroke="#0d1117" stroke-width="2"/>
+    <circle cx="738" cy="86" r="5.5" fill="#8ea5ff" stroke="#0d1117" stroke-width="2"/>
+    <circle cx="804" cy="68" r="6" fill="#f2c16b" stroke="#0d1117" stroke-width="2"/>
+  </g>
+
+  <!-- Brand monogram -->
+  <rect x="36" y="30" width="44" height="44" rx="12" fill="#1f2d4d" stroke="#8ea5ff" stroke-width="1.4"/>
+  <g stroke="#8ea5ff" stroke-width="2" fill="none" stroke-linecap="round">
+    <line x1="50" y1="44" x2="66" y2="44"/>
+    <line x1="50" y1="44" x2="50" y2="62"/>
+    <line x1="50" y1="53" x2="66" y2="62"/>
+    <line x1="66" y1="44" x2="58" y2="53"/>
+  </g>
+  <circle cx="50" cy="44" r="3.2" fill="#8ea5ff"/>
+  <circle cx="66" cy="44" r="3.2" fill="#6ee2c5"/>
+  <circle cx="50" cy="62" r="3.2" fill="#f2c16b"/>
+  <circle cx="66" cy="62" r="3.2" fill="#8ea5ff"/>
+
+  <!-- Title + centered EDOS badge -->
+  <text x="94" y="61" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="30" font-weight="800" letter-spacing="-0.6" fill="#e6ecf5">Richi</text>
+  <rect x="176" y="39" width="234" height="26" rx="13" fill="#122c2a" stroke="#265952" stroke-width="1"/>
+  <text x="293" y="56" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#6ee2c5">EDOS · LOCAL-FIRST · SQLITE</text>
+
+  <!-- Canonical EDOS Headline & Core Thesis -->
+  <text x="36" y="109" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="22" font-weight="700" letter-spacing="-0.3" fill="#e6ecf5">Engineering Decision Operating System for AI Agents</text>
+  <text x="36" y="135" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" fill="#93a5be">Models are swappable. Your verified decisions, rejected dead ends, and Git proofs compound locally.</text>
+
+  <!-- Agent pills (bottom left, bottom y=216) -->
+  <rect x="36" y="186" width="108" height="30" rx="15" fill="#141d2c" stroke="#2f4059" stroke-width="1"/><circle cx="50" cy="201" r="3.5" fill="#6ee2c5"/><text x="97.0" y="205" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" font-weight="600" fill="#e6ecf5">Claude Code</text><rect x="150" y="186" width="72" height="30" rx="15" fill="#141d2c" stroke="#2f4059" stroke-width="1"/><circle cx="164" cy="201" r="3.5" fill="#6ee2c5"/><text x="193.0" y="205" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" font-weight="600" fill="#e6ecf5">Codex</text><rect x="228" y="186" width="76" height="30" rx="15" fill="#141d2c" stroke="#2f4059" stroke-width="1"/><circle cx="242" cy="201" r="3.5" fill="#6ee2c5"/><text x="273.0" y="205" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" font-weight="600" fill="#e6ecf5">Cursor</text><rect x="310" y="186" width="98" height="30" rx="15" fill="#141d2c" stroke="#2f4059" stroke-width="1"/><circle cx="324" cy="201" r="3.5" fill="#6ee2c5"/><text x="366.0" y="205" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" font-weight="600" fill="#e6ecf5">Antigravity</text><rect x="414" y="186" width="92" height="30" rx="15" fill="#121a28" stroke="#223047" stroke-width="1"/><text x="460.0" y="205" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" font-weight="600" fill="#93a5be">+12 presets</text>
+
+  <!-- EDOS Proof stat cards (bottom right, bottom y=216, right edge x=804) -->
+  <rect x="532" y="160" width="130" height="56" rx="10" fill="#1a2538" stroke="#2f4059" stroke-width="1"/><text x="545" y="185" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="18" font-weight="700" fill="#6ee2c5">0 deps</text><text x="545" y="204" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" fill="#93a5be">Python 3.9+ stdlib</text><rect x="672" y="160" width="132" height="56" rx="10" fill="#1a2538" stroke="#2f4059" stroke-width="1"/><text x="685" y="185" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="18" font-weight="700" fill="#8ea5ff">Git SHA-256</text><text x="685" y="204" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" fill="#93a5be">Drift-verified</text>
+</svg>

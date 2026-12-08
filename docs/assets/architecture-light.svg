@@ -1,0 +1,62 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 840 494" width="840" height="494" role="img" aria-label="Richi EDOS Architecture: Swappable Agents, Trust Wall, Two Independent Lifecycles, Local Engine">
+  <rect x="1" y="1" width="838" height="492" rx="16" fill="#ffffff" stroke="#cfd7e3" stroke-width="1.2"/>
+
+  <!-- Tier 1: Swappable Models & Execution Clients -->
+  <text x="36" y="32" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="11" font-weight="700" letter-spacing="0.5" fill="#526074">SWAPPABLE AGENTS &amp; MODELS (4 BUILT-IN ADAPTERS + 12 SKILL-FOLDER PRESETS)</text>
+  <rect x="36" y="46" width="180" height="42" rx="10" fill="#ffffff" stroke="#cfd7e3" stroke-width="1.2"/><circle cx="54" cy="67" r="4" fill="#3b5bdb"/><text x="66" y="71" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="600" fill="#141e2e">Claude Code</text><line x1="126" y1="88" x2="126" y2="112" stroke="#94a3b8" stroke-width="1.4"/><polygon points="122,108 130,108 126,114" fill="#3b5bdb"/><rect x="232" y="46" width="180" height="42" rx="10" fill="#ffffff" stroke="#cfd7e3" stroke-width="1.2"/><circle cx="250" cy="67" r="4" fill="#3b5bdb"/><text x="262" y="71" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="600" fill="#141e2e">Codex</text><line x1="322" y1="88" x2="322" y2="112" stroke="#94a3b8" stroke-width="1.4"/><polygon points="318,108 326,108 322,114" fill="#3b5bdb"/><rect x="428" y="46" width="180" height="42" rx="10" fill="#ffffff" stroke="#cfd7e3" stroke-width="1.2"/><circle cx="446" cy="67" r="4" fill="#3b5bdb"/><text x="458" y="71" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="600" fill="#141e2e">Cursor</text><line x1="518" y1="88" x2="518" y2="112" stroke="#94a3b8" stroke-width="1.4"/><polygon points="514,108 522,108 518,114" fill="#3b5bdb"/><rect x="624" y="46" width="180" height="42" rx="10" fill="#ffffff" stroke="#cfd7e3" stroke-width="1.2"/><circle cx="642" cy="67" r="4" fill="#3b5bdb"/><text x="654" y="71" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="600" fill="#141e2e">Antigravity</text><line x1="714" y1="88" x2="714" y2="112" stroke="#94a3b8" stroke-width="1.4"/><polygon points="710,108 718,108 714,114" fill="#3b5bdb"/>
+
+  <!-- Tier 2: Per-Chat Workspace Isolation -->
+  <rect x="36" y="116" width="768" height="36" rx="9" fill="#edf2ff" stroke="#3b5bdb" stroke-width="1.1"/>
+  <text x="52" y="138" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="700" fill="#3b5bdb">Per-Chat Workspace Isolation</text>
+  <text x="256" y="138" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" fill="#141e2e">Chat-bound store (--chat) · Repo guard (--project-path) · Zero cross-workspace bleed</text>
+
+  <!-- Arrows down into BOTH trusted & untrusted zones -->
+  <line x1="137" y1="152" x2="137" y2="176" stroke="#9ed6c8" stroke-width="1.5"/>
+  <polygon points="133,172 141,172 137,178" fill="#1c7c6b"/>
+  <line x1="561" y1="152" x2="561" y2="176" stroke="#94a3b8" stroke-width="1.5"/>
+  <polygon points="557,172 565,172 561,178" fill="#3b5bdb"/>
+
+  <!-- Tier 3 Left: Trusted Rules Zone (x=36..238, w=202, h=222) -->
+  <rect x="36" y="180" width="202" height="222" rx="12" fill="#e6f6f2" stroke="#9ed6c8" stroke-width="1.3"/>
+  <text x="50" y="204" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#1c7c6b">TRUSTED RULES</text>
+  <text x="50" y="227" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="15" font-weight="700" fill="#141e2e">Standing #rules</text>
+  <text x="50" y="247" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" fill="#526074">Explicit user request only.</text>
+  <text x="50" y="263" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" fill="#526074">Isolated from recall · Logged.</text>
+
+  <rect x="48" y="280" width="178" height="106" rx="8" fill="#ffffff" stroke="#9ed6c8" stroke-width="1"/>
+  <text x="60" y="301" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="11" fill="#1c7c6b">richi rules show</text>
+  <text x="60" y="321" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" fill="#141e2e">• Global &amp; project scope</text>
+  <text x="60" y="339" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" fill="#141e2e">• Branch-name checks</text>
+  <text x="60" y="357" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" fill="#141e2e">• Per-agent skill map</text>
+  <text x="60" y="375" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" fill="#141e2e">• SHA-256 scenario trust</text>
+
+  <!-- Hard Trust Boundary (x=278, badge x=246..310 => 8px clean gap on BOTH sides!) -->
+  <line x1="278" y1="182" x2="278" y2="400" stroke="#b4232c" stroke-width="2" stroke-dasharray="5 4"/>
+  <rect x="246" y="265" width="64" height="52" rx="8" fill="#ffffff" stroke="#b4232c" stroke-width="1.2"/>
+  <text x="278" y="283" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.5" font-weight="700" fill="#b4232c">TRUST</text>
+  <text x="278" y="296" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.5" font-weight="700" fill="#b4232c">WALL</text>
+  <text x="278" y="310" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="9.5" font-weight="600" fill="#526074">ISOLATED</text>
+
+  <!-- Tier 3 Right: EDOS Two Independent Lifecycles (x=318..804, w=486, h=222) -->
+  <rect x="318" y="180" width="486" height="222" rx="12" fill="#f5f7fb" stroke="#cfd7e3" stroke-width="1.2"/>
+  <text x="332" y="203" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#b45309">EDOS · TWO LIFECYCLES (DATA, NEVER INSTRUCTIONS)</text>
+
+  <!-- Lifecycle 1 Label & Steps -->
+  <text x="332" y="225" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#3b5bdb">1. Delivery — verified decisions, DAG workflows &amp; /board tasks</text>
+  <rect x="332" y="234" width="142" height="52" rx="8" fill="#ffffff" stroke="#cfd7e3" stroke-width="1"/><circle cx="344" cy="253" r="3.5" fill="#3b5bdb"/><text x="353" y="257" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#141e2e">Decision Cards</text><text x="344" y="274" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.5" fill="#526074">reconsider_when</text><line x1="474" y1="260" x2="486" y2="260" stroke="#3b5bdb" stroke-width="1.4"/><polygon points="483,256 483,264 488,260" fill="#3b5bdb"/><rect x="490" y="234" width="142" height="52" rx="8" fill="#ffffff" stroke="#cfd7e3" stroke-width="1"/><circle cx="502" cy="253" r="3.5" fill="#1c7c6b"/><text x="511" y="257" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#141e2e">DAG Scenarios</text><text x="502" y="274" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.5" fill="#526074">11 flows · 8 checks</text><line x1="632" y1="260" x2="644" y2="260" stroke="#3b5bdb" stroke-width="1.4"/><polygon points="641,256 641,264 646,260" fill="#3b5bdb"/><rect x="648" y="234" width="142" height="52" rx="8" fill="#ffffff" stroke="#cfd7e3" stroke-width="1"/><circle cx="660" cy="253" r="3.5" fill="#d97706"/><text x="669" y="257" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#141e2e">Artifacts</text><text x="660" y="274" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.5" fill="#526074">/#storage · ra: URI</text>
+
+  <!-- Lifecycle 2 Label & Steps -->
+  <text x="332" y="317" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#1c7c6b">2. Maintenance — detect Git drift, audit quarantine &amp; supersede</text>
+  <rect x="332" y="326" width="142" height="52" rx="8" fill="#ffffff" stroke="#cfd7e3" stroke-width="1"/><circle cx="344" cy="345" r="3.5" fill="#1c7c6b"/><text x="353" y="349" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#141e2e">Git Anchors</text><text x="344" y="366" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.5" fill="#526074">commit + blob SHA</text><line x1="474" y1="352" x2="486" y2="352" stroke="#1c7c6b" stroke-width="1.4"/><polygon points="483,348 483,356 488,352" fill="#1c7c6b"/><rect x="490" y="326" width="142" height="52" rx="8" fill="#ffffff" stroke="#cfd7e3" stroke-width="1"/><circle cx="502" cy="345" r="3.5" fill="#d97706"/><text x="511" y="349" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#141e2e">Drift &amp; Queue</text><text x="502" y="366" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.5" fill="#526074">freshness · check</text><line x1="632" y1="352" x2="644" y2="352" stroke="#1c7c6b" stroke-width="1.4"/><polygon points="641,348 641,356 646,352" fill="#1c7c6b"/><rect x="648" y="326" width="142" height="52" rx="8" fill="#ffffff" stroke="#cfd7e3" stroke-width="1"/><circle cx="660" cy="345" r="3.5" fill="#3b5bdb"/><text x="669" y="349" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#141e2e">Re-Verify</text><text x="660" y="366" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.5" fill="#526074">3 system scenarios</text>
+
+  <!-- Connectors with arrowheads from BOTH zones into Local Storage Engine -->
+  <line x1="137" y1="402" x2="137" y2="422" stroke="#9ed6c8" stroke-width="1.5"/>
+  <polygon points="133,419 141,419 137,425" fill="#1c7c6b"/>
+  <line x1="561" y1="402" x2="561" y2="422" stroke="#94a3b8" stroke-width="1.5"/>
+  <polygon points="557,419 565,419 561,425" fill="#3b5bdb"/>
+
+  <!-- Tier 4: 100% Local Storage Engine -->
+  <rect x="36" y="426" width="768" height="48" rx="10" fill="#ffffff" stroke="#cfd7e3" stroke-width="1.2"/>
+  <text x="52" y="447" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#3b5bdb">100% LOCAL ENGINE (ZERO CLOUD · NO ALWAYS-ON DAEMON · PYTHON 3.9+ STDLIB)</text>
+  <text x="52" y="465" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" fill="#526074">SQLite WAL + FTS5 + RU/EN Snowball · Read-only Git snapshots · Adaptive bzip2-9 CAS · Optional 127.0.0.1 bge-m3</text>
+</svg>
