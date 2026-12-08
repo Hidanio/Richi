@@ -809,6 +809,107 @@ class BuiltinTemplatesAndCategoriesCLITests(unittest.TestCase):
         )
         self.assertEqual(put2["version"], 2)
 
+        # 3. [P1] Dotted, non-ASCII, and >110-char `project_id`s produce valid `[A-Za-z0-9_-]{1,120}` artifact IDs without colliding slugs
+        dotted_repo = self.root / "api.v2"
+        dotted_repo.mkdir()
+        subprocess.run(["git", "init", "-q"], cwd=str(dotted_repo), check=True)
+        subprocess.run(["git", "config", "user.email", "dev@example.test"], cwd=str(dotted_repo), check=True)
+        subprocess.run(["git", "config", "user.name", "Dev"], cwd=str(dotted_repo), check=True)
+        subprocess.run(["git", "commit", "--allow-empty", "-qm", "init"], cwd=str(dotted_repo), check=True)
+        self.cli("project", "add", str(dotted_repo), "--id", "api.v2", "--name", "API v2")
+        long_pid = "enterprise.service." + ("x" * 115)
+        long_repo = self.root / "long-repo"
+        long_repo.mkdir()
+        self.cli("project", "add", str(long_repo), "--id", long_pid, "--name", "Long Project")
+
+        r_dot = self.cli("--project-path", str(dotted_repo), "scenario", "run", "release-notes", "--input", "version=v1.0.0")["run_id"]
+        c_dot = self.cli("--project-path", str(dotted_repo), "scenario", "next", r_dot, "--claim")
+        dot_aid = c_dot["step"]["storage"]["effective_artifact_id"]
+        self.assertRegex(dot_aid, r"^[A-Za-z0-9_-]{1,120}$")
+        self.assertIn("release-notes", dot_aid)
+        dot_put = self.cli(
+            "--project-path", str(dotted_repo), "artifact", "put", "-",
+            "--name", "rel.md", "--id", dot_aid, "--title", "API v2 Release",
+            "--type", "report", "--project", "api.v2", "--base", "0", "--request-id", "dot-v1",
+            stdin_text="# v1.0.0\n",
+        )
+        self.assertEqual(dot_put["version"], 1)
+
+        r_long1 = self.cli("--project-path", str(long_repo), "scenario", "run", "custom-storage-flow", "--input", "slug=alpha-report")["run_id"]
+        r_long2 = self.cli("--project-path", str(long_repo), "scenario", "run", "custom-storage-flow", "--input", "slug=beta-report")["run_id"]
+        aid_l1 = self.cli("--project-path", str(long_repo), "scenario", "claim", r_long1, "publish")["step"]["storage"]["effective_artifact_id"]
+        aid_l2 = self.cli("--project-path", str(long_repo), "scenario", "claim", r_long2, "publish")["step"]["storage"]["effective_artifact_id"]
+        self.assertRegex(aid_l1, r"^[A-Za-z0-9_-]{1,120}$")
+        self.assertRegex(aid_l2, r"^[A-Za-z0-9_-]{1,120}$")
+        self.assertNotEqual(aid_l1, aid_l2, "Distinct slugs under long project IDs must not truncate into collisions")
+
+        # 4. [P1] `fork` runs isolate `effective_artifact_id` (`-fork-<hash>`) instead of overwriting live production singleton,
+        #         and `eval` (`memory_mode=clean`) runs hide live `/#storage` HEAD metadata and return dry-run URI with `put_stdin: None`
+        self.cli(
+            *pp, "scenario", "report", r2, "publish", "--json", "-",
+            stdin_text=json.dumps({"status": "done", "summary": "Published v2", "artifacts": [short1]}),
+        )
+        forked = self.cli(*pp, "scenario", "fork", r2, "--from", "publish")
+        c_fork = self.cli(*pp, "scenario", "claim", forked["run_id"], "publish")
+        st_fork = c_fork["step"]["storage"]
+        self.assertEqual(st_fork["mode"], "fork_isolated")
+        self.assertIn("-fork-", st_fork["effective_artifact_id"])
+        self.assertNotEqual(st_fork["effective_artifact_id"], "svc-audit-log")
+        self.assertIsNone(st_fork["existing"])
+        self.assertEqual(st_fork["recommended_base"], "0")
+
+        head_rev = subprocess.run(["git", "rev-parse", "HEAD"], cwd=str(self.repo), check=True, text=True, capture_output=True).stdout.strip()
+        self.cli(
+            "scenario", "golden", "add", "--json", "-",
+            stdin_text=json.dumps({
+                "id": "storage-clean-case",
+                "project": "svc",
+                "base_rev": head_rev,
+                "head_rev": head_rev,
+                "inputs": {"slug": "audit-log"},
+                "expected_bugs": [{"file": "src/service.py", "line_range": [1, 3], "description": "Boundary check"}],
+            }),
+        )
+        ev_run = self.cli(*pp, "scenario", "eval", "custom-storage-flow", "--case", "storage-clean-case", "--memory-mode", "clean")
+        c_ev = self.cli(*pp, "scenario", "claim", ev_run["run_id"], "publish")
+        st_ev = c_ev["step"]["storage"]
+        self.assertEqual(st_ev["mode"], "eval_dry_run")
+        self.assertIsNone(st_ev["existing"], "clean eval must not leak live production /#storage artifact metadata")
+        self.assertIsNone(st_ev["commands"]["put_stdin"], "eval run must not instruct agent to mutate live /#storage")
+        ev_rep = self.cli(
+            *pp, "scenario", "report", ev_run["run_id"], "publish", "--json", "-",
+            stdin_text=json.dumps({"status": "done", "summary": "Dry-run eval", "artifacts": [st_ev["dry_run_artifact_uri"]]}),
+        )
+        self.assertEqual(ev_rep["step_status"], "done")
+
+        # 5. [P2] Foreign collision auto-disambiguates `effective_artifact_id` when another project already squatted `<proj>-<slug>`,
+        #         and workspace-wide v2+ updates in multi-project stores resolve `--project` from `existing["projects"][0]`
+        self.cli(
+            "artifact", "put", "-",
+            "--name", "squatted.md", "--id", "svc-squatted-slug", "--title", "Foreign Squat",
+            "--type", "report", "--project", "other", "--base", "0", "--request-id", "squat-v1",
+            stdin_text="# Squatted by other\n",
+        )
+        r_squat = self.cli(*pp, "scenario", "run", "custom-storage-flow", "--input", "slug=squatted-slug")["run_id"]
+        st_squat = self.cli(*pp, "scenario", "claim", r_squat, "publish")["step"]["storage"]
+        self.assertTrue(st_squat.get("disambiguated_from_foreign"))
+        self.assertNotEqual(st_squat["effective_artifact_id"], "svc-squatted-slug")
+        self.assertIsNone(st_squat["existing"])
+        self.assertEqual(st_squat["recommended_base"], "0")
+        squat_put = self.cli(
+            *pp, "artifact", "put", "-",
+            "--name", "safe.md", "--id", st_squat["effective_artifact_id"], "--title", "Disambiguated",
+            "--type", "report", "--project", "svc", "--base", "0", "--request-id", "squat-safe-v1",
+            stdin_text="# Safe\n",
+        )
+        self.assertEqual(squat_put["version"], 1)
+
+        # Workspace-wide v2+ update (`run_proj is None`, `len(registered_projects) >= 2`) resolves `--project other` for `audit-log`
+        r_ws = self.cli("scenario", "run", "custom-storage-flow", "--input", "slug=audit-log")["run_id"]
+        st_ws = self.cli("scenario", "claim", r_ws, "publish")["step"]["storage"]
+        self.assertIsNotNone(st_ws["existing"])
+        self.assertIn("--project other", st_ws["commands"]["put_stdin"])
+
 
 class ScenarioCategoriesMapHTTPAndUITests(unittest.TestCase):
     def setUp(self):

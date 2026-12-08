@@ -1,5 +1,6 @@
 """Scenario run primitives, context rendering, built-in Richi steps, baselines and waiting gates."""
 from datetime import datetime, timedelta, timezone
+import hashlib
 import json
 from pathlib import Path
 import re
@@ -198,14 +199,31 @@ def normalize_report_artifacts(conn, report, run_row):
     return items, _validate_artifact_items(conn, items, run_row=run_row)
 
 
+def _project_artifact_prefix(proj_id):
+    """Map an arbitrary `projects.id` (`<= 200` printable chars) to a collision-safe `[A-Za-z0-9_-]{1,50}` slug."""
+    if not proj_id:
+        return ""
+    if re.fullmatch(r"[A-Za-z0-9_-]{1,50}", proj_id):
+        return proj_id
+    ascii_part = re.sub(r"[^A-Za-z0-9_-]+", "-", proj_id).strip("-")[:40].rstrip("-") or "proj"
+    digest6 = hashlib.sha256(proj_id.encode("utf-8")).hexdigest()[:6]
+    return f"{ascii_part}-{digest6}"
+
+
 def build_storage_step_context(conn, run_row, rendered_payload, prefix):
     """Build live Richi Artifact Store (/#storage) context for a claimed or previewed `storage` step."""
-    import shlex as _shlex
-
-    run_proj = run_row["project_id"] if run_row and "project_id" in run_row.keys() else None
-    raw_task = run_row["task_entry_id"] if run_row and "task_entry_id" in run_row.keys() else None
-    task_id = raw_task if (run_proj is not None and raw_task is not None) else None
+    run_keys = set(run_row.keys()) if run_row else set()
+    run_id = str(run_row["id"]) if ("id" in run_keys and run_row["id"]) else ""
+    run_kind = (run_row["run_kind"] if ("run_kind" in run_keys and run_row["run_kind"]) else None) or "prod"
+    run_proj = run_row["project_id"] if "project_id" in run_keys else None
+    raw_task = run_row["task_entry_id"] if "task_entry_id" in run_keys else None
+    task_id = raw_task if (run_kind == "prod" and run_proj is not None and raw_task is not None) else None
     tables = scenario_registry.existing_tables(conn)
+    run_meta = (
+        decode_run_meta(run_row)
+        if "meta_json" in run_keys
+        else (get_run_meta(conn, run_id) if (conn is not None and run_id and "scenario_runs" in tables) else {})
+    )
     has_art = scenario_registry.ARTIFACT_TABLES.issubset(tables)
     store_uuid = None
     if conn is not None and "metadata" in tables:
@@ -221,70 +239,167 @@ def build_storage_step_context(conn, run_row, rendered_payload, prefix):
     raw_aid = re.sub(r"[^A-Za-z0-9_-]+", "-", (rendered_payload.get("artifact_id") or "").strip()).strip("-")[:120]
     art_type = re.sub(r"[^A-Za-z0-9_-]+", "-", (rendered_payload.get("artifact_type") or "").strip()).strip("-")[:64] or "report"
     eff_proj = run_proj or (registered_projects[0] if len(registered_projects) == 1 else None)
+    proj_slug = _project_artifact_prefix(eff_proj)
     existing = None
     foreign_collision = False
+    disambiguated = False
     effective_id = raw_aid
+
+    allow_catalog_read = bool(store_ready and "entities" in tables)
+    as_of_cutoff_iso = None
+    if run_kind == "eval":
+        mem_mode = run_meta.get("memory_mode") or "clean"
+        if mem_mode in ("clean", "with_fp_only"):
+            allow_catalog_read = False
+        elif mem_mode == "as_of_commit":
+            as_of_dt = scenario_findings._parse_utc(run_meta.get("commit_time"))
+            if as_of_dt is None:
+                allow_catalog_read = False
+            else:
+                max_dt = datetime(9999, 12, 31, 23, 59, 59, tzinfo=timezone.utc)
+                as_of_cutoff_iso = _format_iso(min(max_dt, as_of_dt + timedelta(seconds=1)))
+
+    def _lookup_head(cand_id):
+        if as_of_cutoff_iso is not None:
+            head_row = conn.execute(
+                "SELECT v.version_uid, e.title, c.artifact_type, v.version "
+                "FROM artifact_versions v "
+                "JOIN entities e ON e.id = v.entity_id "
+                "JOIN artifact_catalog c USING(entity_id) "
+                "WHERE v.entity_id = ? AND v.closed = 1 AND v.created_at <= ? "
+                "ORDER BY v.version DESC LIMIT 1",
+                ("artifact:" + cand_id, as_of_cutoff_iso),
+            ).fetchone()
+        else:
+            head_row = conn.execute(
+                "SELECT v.version_uid, e.title, c.artifact_type, v.version "
+                "FROM artifact_versions v "
+                "JOIN entities e ON e.id = v.entity_id "
+                "JOIN artifact_catalog c USING(entity_id) "
+                "WHERE v.entity_id = ? AND v.closed = 1 "
+                "ORDER BY v.version DESC LIMIT 1",
+                ("artifact:" + cand_id,),
+            ).fetchone()
+        if head_row is None:
+            return None, []
+        linked_projs = [
+            r[0]
+            for r in conn.execute(
+                "SELECT project_id FROM artifact_projects WHERE entity_id = ? ORDER BY project_id",
+                ("artifact:" + cand_id,),
+            ).fetchall()
+        ]
+        return head_row, linked_projs
+
     if raw_aid:
-        candidates = [raw_aid]
-        if eff_proj and not raw_aid.startswith(eff_proj + "-"):
-            prefixed = f"{eff_proj}-{raw_aid}"[:120].rstrip("-")
-            if prefixed:
-                candidates = [prefixed, raw_aid]
-                effective_id = prefixed
-        if store_ready and "entities" in tables:
+        prefixed_base = (
+            f"{proj_slug}-{raw_aid}"[:120].rstrip("-")
+            if (proj_slug and not raw_aid.startswith(proj_slug + "-"))
+            else raw_aid
+        )
+        if run_kind == "fork":
+            fork_hash = hashlib.sha256((run_id or "fork").encode("utf-8")).hexdigest()[:8]
+            fork_stem = (prefixed_base or "artifact")[:106].rstrip("-") or "artifact"
+            effective_id = f"{fork_stem}-fork-{fork_hash}"
+            candidates = [effective_id]
+        elif prefixed_base and prefixed_base != raw_aid:
+            candidates = [prefixed_base, raw_aid]
+            effective_id = prefixed_base
+        else:
+            candidates = [raw_aid]
+            effective_id = raw_aid
+
+        if allow_catalog_read:
             for cand in candidates:
-                head = conn.execute(
-                    "SELECT v.version_uid, e.title, c.artifact_type, v.version "
-                    "FROM artifact_versions v "
-                    "JOIN entities e ON e.id = v.entity_id "
-                    "JOIN artifact_catalog c USING(entity_id) "
-                    "WHERE v.entity_id = ? AND v.closed = 1 "
-                    "ORDER BY v.version DESC LIMIT 1",
-                    ("artifact:" + cand,),
-                ).fetchone()
+                head, linked = _lookup_head(cand)
                 if head is not None:
-                    linked = [
-                        r[0]
-                        for r in conn.execute(
-                            "SELECT project_id FROM artifact_projects WHERE entity_id = ? ORDER BY project_id",
-                            ("artifact:" + cand,),
-                        ).fetchall()
-                    ]
                     if run_proj is not None and run_proj not in linked:
                         if cand == effective_id:
                             foreign_collision = True
                         continue
                     foreign_collision = False
                     effective_id = cand
-                    head_uri = f"richi://artifact/{store_uuid}/{cand}/versions/{head[0]}"
                     existing = {
                         "id": cand,
                         "head_version_uid": head[0],
-                        "head_uri": head_uri,
+                        "head_uri": f"richi://artifact/{store_uuid}/{cand}/versions/{head[0]}",
                         "title": head[1],
                         "type": head[2],
                         "version": head[3],
                         "projects": linked,
                     }
                     break
+            if foreign_collision and run_proj is not None and run_kind != "eval":
+                disambig_hash = hashlib.sha256(f"project:{run_proj}:{raw_aid}".encode("utf-8")).hexdigest()[:6]
+                disambig_id = f"{effective_id[:113].rstrip('-')}-{disambig_hash}"
+                head_d, linked_d = _lookup_head(disambig_id)
+                if head_d is None:
+                    effective_id = disambig_id
+                    foreign_collision = False
+                    disambiguated = True
+                elif run_proj in linked_d:
+                    effective_id = disambig_id
+                    foreign_collision = False
+                    disambiguated = True
+                    existing = {
+                        "id": disambig_id,
+                        "head_version_uid": head_d[0],
+                        "head_uri": f"richi://artifact/{store_uuid}/{disambig_id}/versions/{head_d[0]}",
+                        "title": head_d[1],
+                        "type": head_d[2],
+                        "version": head_d[3],
+                        "projects": linked_d,
+                    }
+                else:
+                    effective_id = ""
+            elif foreign_collision:
+                effective_id = ""
+
+    if run_kind == "eval":
+        eval_store_uid = store_uuid if (store_uuid and artifact_format.valid_uuid(store_uuid)) else "00000000-0000-4000-8000-000000000000"
+        dry_slug = effective_id or "eval-artifact"
+        dry_uri = f"richi://artifact/{eval_store_uid}/{dry_slug}/versions/00000000-0000-4000-8000-000000000001"
+        out = {
+            "initialized": store_ready,
+            "mode": "eval_dry_run",
+            "project_id": run_proj,
+            "registered_projects": registered_projects,
+            "artifact_task_id": None,
+            "recommended_base": existing["head_version_uid"] if existing else "0",
+            "existing": existing,
+            "dry_run_artifact_uri": dry_uri,
+            "commands": {
+                "put_stdin": None,
+                "eval_note": (
+                    "Eval runs are read-only against /#storage: do NOT execute `richi artifact put`; "
+                    "pass `dry_run_artifact_uri` in `report.artifacts` when an artifact URI is required."
+                ),
+                "workspace_only_note": "Eval runs must not mutate workspace /#storage state.",
+            },
+        }
+        if effective_id:
+            out["effective_artifact_id"] = effective_id
+        return out
 
     recommended_base = None if foreign_collision else (existing["head_version_uid"] if existing else "0")
-    id_arg = _shlex.quote(effective_id) if (effective_id and not foreign_collision) else "NEW_PROJECT_ARTIFACT_ID"
-    proj_arg = _shlex.quote(eff_proj) if eff_proj else "PROJECT_ID"
-    task_flag = f" --task {_shlex.quote(task_id)}" if task_id else ""
+    id_arg = shlex.quote(effective_id) if (effective_id and not foreign_collision) else "NEW_PROJECT_ARTIFACT_ID"
+    resolved_proj = eff_proj or (existing["projects"][0] if (existing and existing.get("projects")) else None)
+    proj_arg = shlex.quote(resolved_proj) if resolved_proj else "PROJECT_ID"
+    task_flag = f" --task {shlex.quote(task_id)}" if task_id else ""
     if existing:
         put_cmd = (
             f"{prefix}artifact put - --name FILE.md --id {id_arg}"
-            f" --base {_shlex.quote(recommended_base)} --project {proj_arg}{task_flag} --request-id REQ_ID"
+            f" --base {shlex.quote(recommended_base)} --project {proj_arg}{task_flag} --request-id REQ_ID"
         )
     else:
         put_cmd = (
             f"{prefix}artifact put - --name FILE.md --id {id_arg}"
-            f" --title TITLE --type {_shlex.quote(art_type)} --base 0 --project {proj_arg}{task_flag} --request-id REQ_ID"
+            f" --title TITLE --type {shlex.quote(art_type)} --base 0 --project {proj_arg}{task_flag} --request-id REQ_ID"
         )
 
     out = {
         "initialized": store_ready,
+        "mode": "fork_isolated" if run_kind == "fork" else "live",
         "project_id": run_proj,
         "registered_projects": registered_projects,
         "artifact_task_id": task_id,
@@ -293,14 +408,16 @@ def build_storage_step_context(conn, run_row, rendered_payload, prefix):
         "commands": {
             "put_stdin": put_cmd,
             "shorten": f"{prefix}artifact shorten URI",
-            "list": f"{prefix}artifact list" + (f" --project {_shlex.quote(run_proj)}" if run_proj else ""),
+            "list": f"{prefix}artifact list" + (f" --project {shlex.quote(run_proj)}" if run_proj else ""),
             "diff": f"{prefix}artifact diff PREV_URI NEW_URI",
             "workspace_only_note": "Omit --project-path and --project on whole-workspace `richi artifact verify`, `repack`, and `backup --output DIR`.",
         },
     }
+    if disambiguated:
+        out["disambiguated_from_foreign"] = True
     if foreign_collision:
         out["project_mismatch"] = True
-    if effective_id:
+    if effective_id and not foreign_collision:
         out["effective_artifact_id"] = effective_id
     return out
 
