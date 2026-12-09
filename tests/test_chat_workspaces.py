@@ -302,6 +302,38 @@ class ChatCliTests(unittest.TestCase):
                 context = event.get("additional_context") or event["hookSpecificOutput"]["additionalContext"]
                 self.assertEqual("Name branches EX-<number>_<description>." in context, bound, context)
                 self.assertEqual("Keep global release notes." in context, bound, context)
+        unscoped = subprocess.run(
+            [python, "-I", "-c", cursor_setup.HOOK],
+            input=json.dumps({"hook_event_name": "sessionStart", "session_id": "bound",
+                              "workspace_roots": [str(repo), str(self.root)]}),
+            text=True, capture_output=True, cwd=self.root, env=self.environment, check=True,
+        )
+        unscoped_ctx = json.loads(unscoped.stdout)["additional_context"]
+        self.assertIn("Keep global release notes.", unscoped_ctx)
+        self.assertNotIn("Name branches EX-<number>_<description>.", unscoped_ctx)
+        self.assertIn("global scope only", unscoped_ctx)
+        # Unregistered parent cwd in Claude (project == null) and unwritable CLAUDE_ENV_FILE both degrade cleanly.
+        bad_env = dict(self.environment, CLAUDE_ENV_FILE=str(self.root / "no-such-dir/claude.env"))
+        unreg = subprocess.run(
+            [python, "-I", "-c", claude_setup.HOOK],
+            input=json.dumps({"hook_event_name": "SessionStart", "session_id": "bound", "cwd": str(self.root)}),
+            text=True, capture_output=True, cwd=self.root, env=bad_env, check=True,
+        )
+        unreg_ctx = json.loads(unreg.stdout)["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("Keep global release notes.", unreg_ctx)
+        self.assertIn("global scope only", unreg_ctx)
+        # Bound chat on an uninitialized workspace degrades cleanly to the fallback branch.
+        self.command("workspace", "create", "uninit")
+        self.command("--chat", "claude:bound-uninit", "chat", "bind", "uninit")
+        uninit_hook = subprocess.run(
+            [python, "-I", "-c", claude_setup.HOOK],
+            input=json.dumps({"hook_event_name": "SessionStart", "source": "compact",
+                              "session_id": "bound-uninit", "cwd": str(repo)}),
+            text=True, capture_output=True, cwd=self.root, env=self.environment, check=True,
+        )
+        uninit_ctx = json.loads(uninit_hook.stdout)["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("compacted", uninit_ctx)
+        self.assertIn("chat current --with-rules PATH", uninit_ctx)
 
     def test_unbound_cannot_read_write_or_select_around_choice_but_metadata_and_help_work(self):
         self.command("workspace", "create", "alpha", chat="new")

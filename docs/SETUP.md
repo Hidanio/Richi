@@ -206,8 +206,8 @@ Offline mode uses ensurepip without an online pip upgrade. Repeating the same
 initial wheel is idempotent; a different wheel requires a new prefix or the
 verified `richi update apply --version X.Y.Z` path. Online installer `--version`
 pins the wheel version, not the bootstrap download. The release workflow tests
-the exact wheel and installer on Python 3.9, 3.12, 3.13 and 3.14, macOS/Linux
-before publishing; see [RELEASING.md](RELEASING.md).
+the exact wheel and installer on Python 3.9, 3.12, 3.13 and 3.14 on Linux and
+Python 3.9 and 3.14 on macOS before publishing; see [RELEASING.md](RELEASING.md).
 
 <a id="резервные-копии-восстановление-и-удаление"></a>
 ## Backups, recovery and removal
@@ -221,10 +221,11 @@ crash, back up both versions and reconcile the reported path before retrying;
 automatic recovery refuses to overwrite those edits.
 
 To remove this Richi installation manually, first disable automatic updates. For
-Antigravity, remove the dedicated `~/.gemini/config/rules/richi-project-memory.md`
-rule file. For Cursor, remove the Richi `sessionStart` entry from `~/.cursor/hooks.json` and the dedicated
-`~/.cursor/richi/session_start.py` and `~/.cursor/rules/richi-project-memory.mdc`
-files. For Codex or Claude Code, remove only the `richi:project-memory` block
+Antigravity, remove the dedicated `~/.gemini/config/rules/richi.md` rule file
+(or legacy `richi-project-memory.md` on unmigrated 1.2–1.4 profiles). For Cursor,
+remove the Richi `sessionStart` entry from `~/.cursor/hooks.json` and the dedicated
+`~/.cursor/richi/session_start.py` and `~/.cursor/rules/richi.mdc` (or legacy
+`richi-project-memory.mdc`) files. For Codex or Claude Code, remove only the `richi:project-memory` block
 from the reported global instruction file. For Claude Code also remove the Richi
 `SessionStart` entry from its `settings.json` and the managed session script.
 Remove the `richi:path` blocks from the reported shell profiles. Verify targets before removing
@@ -260,8 +261,9 @@ richi setup --agent antigravity --status
 ```
 
 Setup links `~/.gemini/config/skills/richi` and installs the dedicated global
-rule `~/.gemini/config/rules/richi-project-memory.md` (`trigger: always_on`),
-leaving `~/.gemini/config/AGENTS.md` and `GEMINI.md` untouched. Existing custom
+rule `~/.gemini/config/rules/richi.md` (`trigger: always_on`), migrating an
+unedited legacy `richi-project-memory.md` rule from Richi 1.2–1.4 automatically
+and leaving `~/.gemini/config/AGENTS.md` and `GEMINI.md` untouched. Existing custom
 skills are backed up under `~/.gemini/config/richi-skill-backups/` when
 `--replace-skill` is supplied.
 
@@ -269,7 +271,8 @@ Open a new Antigravity chat. Antigravity passes `ANTIGRAVITY_CONVERSATION_ID`
 and `ANTIGRAVITY_AGENT=1` to command shells, and Richi identifies the chat as
 `antigravity:<id>`. Choose a workspace once per chat. Delegated subagents
 receive their own conversation IDs, so the parent agent passes
-`--chat antigravity:<id>` when delegating memory work. If Antigravity's
+`--chat antigravity:<id>` when delegating Richi work (memory, artifacts, tasks
+or scenarios). If Antigravity's
 terminal sandbox restricts files outside the workspace, such as Richi's user
 directories or a linked worktree's main `.git` directory, allow access in
 Antigravity settings or approve running `richi` outside the sandbox.
@@ -286,8 +289,10 @@ richi setup --agent cursor --status
 ```
 
 Setup links `~/.cursor/skills/richi`, installs the user rule
-`~/.cursor/rules/richi-project-memory.mdc` and adds a `sessionStart` hook to
-`~/.cursor/hooks.json` alongside your existing hooks. The hook runs
+`~/.cursor/rules/richi.mdc` (migrating an unedited legacy
+`richi-project-memory.mdc` rule from Richi 1.2.2–1.4 immediately, or on the
+next update from 1.2.0–1.2.1) and adds a
+`sessionStart` hook to `~/.cursor/hooks.json` alongside your existing hooks. The hook runs
 `~/.cursor/richi/session_start.py`. [Cursor skills](https://cursor.com/docs/skills)
 and [user rules](https://cursor.com/help/customization/rules).
 

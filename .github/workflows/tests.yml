@@ -80,7 +80,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Spread macOS checks across hosted pools; exercise the newest Python on Apple Silicon.
+        # Linux exercises every supported Python series; macOS runs the floor and
+        # ceiling on the hosted Intel pool to stay within macOS concurrency limits
+        # and avoid arm64 runner-acquisition timeouts.
         os: [ubuntu-latest, macos-15-intel]
         python: ['3.9', '3.12', '3.13', '3.14']
         # setup-python has no Python 3.9 for the Ubuntu 26.04 image behind ubuntu-latest.
@@ -88,12 +90,12 @@ jobs:
           - os: ubuntu-latest
             python: '3.9'
           - os: macos-15-intel
-            python: '3.14'
+            python: '3.12'
+          - os: macos-15-intel
+            python: '3.13'
         include:
           - os: ubuntu-24.04
             python: '3.9'
-          - os: macos-latest
-            python: '3.14'
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -111,7 +113,7 @@ jobs:
   legacy-update:
     # Installed updaters are frozen; every published release must update to this
     # branch in place, directly and through each intermediate release. The oldest
-    # and newest supported Python here; the release workflow also runs the others.
+    # and newest supported Python run on Linux and macOS.
     strategy:
       fail-fast: false
       matrix:
@@ -121,13 +123,9 @@ jobs:
         exclude:
           - os: ubuntu-latest
             python: '3.9'
-          - os: macos-15-intel
-            python: '3.14'
         include:
           - os: ubuntu-24.04
             python: '3.9'
-          - os: macos-latest
-            python: '3.14'
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4

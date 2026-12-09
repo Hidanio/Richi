@@ -140,8 +140,8 @@ class InstallerLifecycleTests(unittest.TestCase):
                       for profile in (".agents", ".claude", ".cursor", ".gemini/config")]
             protected = {path: path.read_bytes() for path in (
                 home / ".codex/AGENTS.md", home / ".claude/CLAUDE.md", home / ".claude/settings.json",
-                home / ".cursor/hooks.json", home / ".cursor/rules/richi-project-memory.mdc",
-                home / ".gemini/config/rules/richi-project-memory.md")}
+                home / ".cursor/hooks.json", home / ".cursor/rules/richi.mdc",
+                home / ".gemini/config/rules/richi.md")}
             # A synthetic Richi checkout: runtime sources and the canonical skill.
             checkout = self.root / "checkout"
             shutil.copytree(Path(lifecycle.richi.__file__).resolve().parent, checkout / "src/richi",

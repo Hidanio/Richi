@@ -30,16 +30,23 @@ def detected():
     return False
 
 
+RULE_NAME = "richi.mdc"
+# Legacy pre-1.5 rule filename; remove after the 1.5.1 migration window.
+LEGACY_RULE_NAME = "richi-project-memory.mdc"
+
+
 def paths(current=None):
     profile = profile_dir()
-    instructions = files.safe_path(profile / "rules/richi-project-memory.mdc")
-    if current and Path(current["instructions"]) != instructions:
+    instructions = files.safe_path(profile / "rules" / RULE_NAME)
+    legacy = instructions.with_name(LEGACY_RULE_NAME)
+    if current and Path(current["instructions"]) not in {instructions, legacy}:
         raise ConfigError("Setup belongs to another Cursor profile; use its original home")
     return profile, instructions, profile / "skills/richi"
 
 
 def instruction_file(block):
-    return b"""---
+    if b"\n## Richi project memory\n" in block:
+        preamble = b"""---
 description: Use Richi project memory in this Cursor chat
 alwaysApply: true
 globs:
@@ -51,7 +58,22 @@ includes the first chat and workspace checks. If that identity is unavailable,
 continue without accessing Richi memory until Cursor supplies it. Never use an
 inherited environment ID or a different agent's hook to identify a Cursor chat.
 
-""" + block + b"\n"
+"""
+    else:
+        preamble = b"""---
+description: Use Richi workspace memory, rules, artifacts, tasks and scenarios in this Cursor chat
+alwaysApply: true
+globs:
+---
+
+For every Richi command below, insert the exact `--chat cursor:...` supplied by
+the native Cursor sessionStart hook immediately after the executable name. This
+includes the first chat and workspace checks. If that identity is unavailable,
+continue without calling Richi until Cursor supplies it. Never use an inherited
+environment ID or a different agent's hook to identify a Cursor chat.
+
+"""
+    return preamble + block + b"\n"
 
 
 # Cursor guarantees env for subsequent hooks. The agent's shell gets its
@@ -67,35 +89,49 @@ if payload.get("conversation_id", session) != session:
     raise SystemExit("Richi: conflicting Cursor session and conversation identities")
 chat = "cursor:" + session
 command = "richi --chat " + chat
-context = (
-    "Use the richi skill in this Cursor chat. If the managed Richi rule names project-memory, "
-    "read the skill from ~/.cursor/skills/project-memory/SKILL.md. Use " + command +
-    " for every Richi command, even if other agent hooks or environment variables provide an ID. "
-    "If richi is absent from PATH, use ~/.local/bin/" + command + ". "
-    "Start with " + command + " chat current and " + command + " workspace list. "
-    "If unbound, ask the user once to select a workspace unless they have already chosen one "
-    "in this chat. Bind their choice before accessing memory and reuse it across turns. "
-    "Once bound, load the user's standing rules with " + command + " rules show --agent cursor "
-    "(for repository work: " + command + " --project-path PATH rules show --agent cursor)."
-)
 args = [sys.executable, "-I", "-m", "richi", "--chat", chat, "--compact-json"]
 roots = payload.get("workspace_roots")
-if isinstance(roots, list) and len(roots) == 1 and isinstance(roots[0], str) and os.path.isabs(roots[0]):
+scoped = isinstance(roots, list) and len(roots) == 1 and isinstance(roots[0], str) and os.path.isabs(roots[0])
+if scoped:
     args += ["--project-path", roots[0]]
+preloaded = None
+has_project = False
 try:
     result = subprocess.run(args + ["rules", "show", "--agent", "cursor"], capture_output=True, text=True, timeout=8)
     if result.returncode == 0:
         out = result.stdout.strip()
-        context += "\\nCurrent rules for this session. Follow the rules array. Show preference_review to the user for confirmation.\\n" + out
-        try:
-            active_scn = json.loads(out).get("active_scenarios")
-            scn_note = (active_scn.get("note") or "").strip() if isinstance(active_scn, dict) else ""
-            if scn_note:
-                context += "\\n" + scn_note
-        except (ValueError, TypeError, AttributeError):
-            pass
-except (OSError, ValueError, subprocess.TimeoutExpired):
-    pass  # The instructions above give the CLI fallback.
+        if out:
+            preloaded = out
+            has_project = bool(json.loads(out).get("project"))
+except (OSError, ValueError, TypeError, AttributeError, subprocess.TimeoutExpired):
+    pass
+if preloaded:
+    scope_hint = (
+        "" if has_project else
+        " (global scope only; for a repository run " + command + " --project-path PATH rules show --agent cursor "
+        "and report any *_problem)"
+    )
+    context = (
+        "Use the richi skill in this Cursor chat (if the managed Richi rule still names project-memory, "
+        "read ~/.cursor/skills/project-memory/SKILL.md). Pass " + command + " before the subcommand on every "
+        "Richi call. This chat is already bound: honor rules, writing_skill, active_scenarios and "
+        "preference_review below (surface any *_problem, invalid_rules or unsupported_rules), and run "
+        + command + " chat current (without --with-rules or repeating rules show unless switching projects) "
+        "and " + command + " workspace list to check notices. Current rules for this session"
+        + scope_hint + ":\\n" + preloaded
+    )
+else:
+    context = (
+        "Use the richi skill in this Cursor chat (if the managed Richi rule still names project-memory, "
+        "read ~/.cursor/skills/project-memory/SKILL.md). Pass " + command + " before the subcommand on every "
+        "Richi call, even if other agent hooks or environment variables provide an ID. "
+        "Start with " + command + " chat current --with-rules PATH (--with-rules alone if workspace-wide; "
+        "on older launchers omit --with-rules) and " + command + " workspace list. "
+        "If unbound, ask the user once to select a workspace unless already chosen in this chat, "
+        "continue independent non-Richi work while waiting, and bind their choice before workspace operations. "
+        "Once bound, follow rules_context or run " + command + " rules show --agent cursor "
+        "(for repository work: " + command + " --project-path PATH rules show --agent cursor)."
+    )
 print(json.dumps({"env": {"RICHI_CHAT_ID": chat}, "additional_context": context}))
 '''
 

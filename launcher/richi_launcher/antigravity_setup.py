@@ -62,16 +62,23 @@ def detected():
     return False
 
 
+RULE_NAME = "richi.md"
+# Legacy pre-1.5 rule filename; remove after the 1.5.1 migration window.
+LEGACY_RULE_NAME = "richi-project-memory.md"
+
+
 def paths(current=None):
     profile = profile_dir()
-    instructions = files.safe_path(profile / "rules/richi-project-memory.md")
-    if current and Path(current["instructions"]) != instructions:
+    instructions = files.safe_path(profile / "rules" / RULE_NAME)
+    legacy = instructions.with_name(LEGACY_RULE_NAME)
+    if current and Path(current["instructions"]) not in {instructions, legacy}:
         raise ConfigError("Setup belongs to another Antigravity profile; use its original home")
     return profile, instructions, files.safe_path(profile / "skills/richi")
 
 
 def instruction_file(block):
-    content = b"""---
+    if b"\n## Richi project memory\n" in block:
+        preamble = b"""---
 trigger: always_on
 ---
 
@@ -87,7 +94,29 @@ memory access). If sandboxing blocks Richi's user directories, `~/.gemini/config
 or a worktree's main `.git` directory, request unsandboxed execution instead of
 overriding `HOME`, storage options or chat variables.
 
-""" + block + b"\n"
+"""
+    else:
+        preamble = b"""---
+trigger: always_on
+---
+
+Richi reads `ANTIGRAVITY_CONVERSATION_ID` as `antigravity:<conversation_id>`.
+If unavailable or Richi reports `chat_id_required`, place global
+`--chat antigravity:<conversation_id>` immediately after `richi` (before the
+subcommand) on every call; never use another agent's ID. Subagents, workflows,
+swarm workers and `/automation` runs receive a fresh `ANTIGRAVITY_CONVERSATION_ID`:
+pass `--chat antigravity:<conversation_id>` when delegating Richi work (memory,
+artifacts, tasks or scenarios), and in a delegated or `/automation` run call
+Richi only when given an explicit `--chat`. For Antigravity `<artifacts>` in
+`<appDataDir>/brain/<conversation-id>`, keep native local paths inside `brain/`
+files (do not publish live `task.md` progress ticks) and also publish substantive
+plans, walkthroughs and reports to Richi when workspace writes are authorized.
+If sandboxing blocks Richi's user directories, `~/.gemini/config` or a worktree's
+main `.git` directory, request unsandboxed execution instead of overriding `HOME`,
+storage options or chat variables.
+
+"""
+    content = preamble + block + b"\n"
     if len(content) > INSTRUCTION_LIMIT:
         raise ConfigError("Managed Antigravity rule exceeds the 24 KB rule limit")
     return content

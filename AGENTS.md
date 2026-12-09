@@ -62,11 +62,17 @@ automatically. Stores upgrade forward only: a new schema need not be readable by
 earlier releases, and `migrate` backs the store up before it changes anything
 (`docs/UPDATES.md#forward-only`).
 
-For authorized work with an existing knowledge store, use the `richi`
+For authorized work with an existing workspace, use the `richi`
 skill and inspect `richi config show` to resolve its location. Search relevant
-records before repeating investigations; preserve evidence, scope, historical
-qualifications, and optimistic concurrency when recording outcomes. Code and
-external task systems remain authoritative for current state.
+records before repeating investigations (rechecking `needs_recheck` items);
+preserve evidence, scope, historical qualifications, and optimistic concurrency
+when recording outcomes. When writes are authorized on schema 7+, publish plans,
+review reports, experiment summaries, and reproducible measurements to Richi
+with `richi artifact put` (mirroring local UI preview files only alongside the
+canonical Richi copy), and track temporary experiment files or linked Git
+worktrees with `richi cleanup start`. Code and external task systems remain
+authoritative for current state; only the user's standing rules and explicitly
+user-authorized scenarios carry instructions.
 
 Keep SQLite stores, backups, captured Git bytes, private evaluation corpora,
 local configuration, credentials, and runtime files outside committed source.
@@ -74,24 +80,37 @@ Public examples must be synthetic. Preserve copyright and licensing attribution.
 
 In Cursor, use the exact `--chat cursor:<id>` from this conversation's
 `sessionStart` hook for every Richi call, including the first. If the ID is
-unavailable, wait for it before accessing memory. Codex supplies `CODEX_THREAD_ID`.
+unavailable, wait for it before calling Richi. Codex supplies `CODEX_THREAD_ID`.
 Antigravity supplies `ANTIGRAVITY_CONVERSATION_ID` (used as `antigravity:<id>`)
 and `ANTIGRAVITY_AGENT=1`; pass `--chat antigravity:<id>` to delegated subagents
-that share this chat's confirmed workspace.
+that share this chat's confirmed workspace, and in any delegated subagent or
+unattended run without an explicit `--chat` skip Richi startup checks and
+workspace access.
 Claude Code supplies `RICHI_CHAT_ID` or an explicit ID in its hook output.
-At each new chat, inspect `richi chat current` and `richi workspace list` before
-memory access. If unbound and the human has not explicitly selected a workspace
+At startup, resume, and compaction, inspect `richi chat current --with-rules PATH`
+(`--with-rules` alone if workspace-wide, or plain `richi chat current` when this
+session's hook already preloaded the active project's rules) and `richi workspace list`
+before workspace access. If unbound and the human has not explicitly selected a workspace
 in this chat, ask whether to use the current CLI workspace or a chat-only
-override. After the answer, `richi chat bind --current` or `richi chat bind NAME`
-saves that choice. Reuse it in later turns. A global CLI switch does not redirect
+override and continue independent non-Richi work while waiting. After the answer,
+`richi chat bind --current --with-rules PATH` or
+`richi chat bind NAME --with-rules PATH` saves that choice (omit `--with-rules`
+when `initialized: false`, running `richi init` first when writes are authorized
+and then loading rules with `richi rules show` or
+`richi --project-path PATH rules show`); apply `rules_context`
+(`rules`, `use_skill`, `scenario`, `writing_skill`, `active_scenarios`, `preference_review`),
+fall back to `rules show` on `rules_problem`, and reuse the binding in later turns.
+A global CLI switch does not redirect
 the chat; only an explicit human request permits `chat bind NAME --replace`.
 Custom integrations must supply a stable `RICHI_CHAT_ID` or `--chat ID`.
 Do not bypass a binding by changing/unsetting the chat ID or storage selectors.
 
-For repository work run `project check PATH --id PROJECT`, then use
-`--project-path PATH` on relevant memory operations to validate membership again.
-Workspaces isolate knowledge, not shared source files. `project scan ROOT`
+For repository work run `project check PATH` (adding `--id PROJECT` when
+verifying an expected ID), then place global `--project-path PATH` before
+project-scoped subcommands to validate membership again.
+Workspaces isolate memory, rules, tasks, scenarios, and artifacts, not shared source files. `project scan ROOT`
 previews discovery; --apply registers a complete conflict-free result atomically.
-Never copy another workspace's knowledge without a specific request. Use
-synthetic homes/registries in tests, clearing inherited chat IDs and agent markers in tests
+Never copy another workspace's knowledge without a specific request.
+
+Use synthetic homes/registries in tests, clearing inherited chat IDs and agent markers in tests
 that are not exercising chat behavior. Test same-project isolation and worktrees.

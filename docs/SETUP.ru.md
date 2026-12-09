@@ -224,7 +224,8 @@ python3 -I richi-installer.pyz --yes --wheel richi-X.Y.Z-py3-none-any.whl --mani
 или проверенный путь `richi update apply --version X.Y.Z`. Параметр `--version`
 онлайн-установщика закрепляет версию wheel, а не загрузку bootstrap. Перед
 публикацией release workflow проверяет точные wheel и установщик на Python
-3.9, 3.12, 3.13 и 3.14 в macOS и Linux; см. [RELEASING.md](RELEASING.ru.md).
+3.9, 3.12, 3.13 и 3.14 в Linux и на Python 3.9 и 3.14 в macOS; см.
+[RELEASING.md](RELEASING.ru.md).
 
 <a id="backups-recovery-and-removal"></a>
 ## Резервные копии, восстановление и удаление
@@ -239,10 +240,11 @@ python3 -I richi-installer.pyz --yes --wheel richi-X.Y.Z-py3-none-any.whl --mani
 автоматическое восстановление откажется перезаписывать такие изменения.
 
 Перед ручным удалением этой установки Richi выключите автоматические обновления.
-В Antigravity удалите отдельный файл правила
-`~/.gemini/config/rules/richi-project-memory.md`. В Cursor
+В Antigravity удалите отдельный файл правила `~/.gemini/config/rules/richi.md`
+(или прежний `richi-project-memory.md` на немигрированных профилях 1.2–1.4). В Cursor
 удалите запись Richi из `sessionStart` в `~/.cursor/hooks.json` и отдельные файлы
-`~/.cursor/richi/session_start.py` и `~/.cursor/rules/richi-project-memory.mdc`.
+`~/.cursor/richi/session_start.py` и `~/.cursor/rules/richi.mdc` (или прежний
+`richi-project-memory.mdc`).
 В файле глобальных инструкций Codex или Claude Code удалите только блок
 `richi:project-memory`. Для Claude Code также удалите запись Richi из
 `SessionStart` в `settings.json` и управляемый скрипт сессии.
@@ -281,16 +283,18 @@ richi setup --agent antigravity --status
 ```
 
 Setup создаёт ссылку `~/.gemini/config/skills/richi` и устанавливает отдельное
-глобальное правило `~/.gemini/config/rules/richi-project-memory.md`
-(`trigger: always_on`), не затрагивая `~/.gemini/config/AGENTS.md` и `GEMINI.md`.
+глобальное правило `~/.gemini/config/rules/richi.md` (`trigger: always_on`),
+автоматически перенося неизменённый прежний файл `richi-project-memory.md` от
+Richi 1.2–1.4 и не затрагивая `~/.gemini/config/AGENTS.md` и `GEMINI.md`.
 Существующий пользовательский skill при передаче `--replace-skill` сохраняется в
 `~/.gemini/config/richi-skill-backups/`.
 
 Откройте новый чат Antigravity. Antigravity передаёт в оболочку
 `ANTIGRAVITY_CONVERSATION_ID` и `ANTIGRAVITY_AGENT=1`, и Richi определяет чат
 как `antigravity:<id>`. Выберите workspace один раз для каждого чата.
-Делегированные субагенты получают собственный ID, поэтому для работы с памятью
-родительский агент передаёт им `--chat antigravity:<id>`. Если песочница
+Делегированные субагенты получают собственный ID, поэтому при делегировании
+задач Richi (память, артефакты, трекер или сценарии) родительский агент
+передаёт им `--chat antigravity:<id>`. Если песочница
 терминала Antigravity закрывает чтение вне рабочей папки — например,
 пользовательских каталогов Richi или основного `.git` связанного worktree, —
 разрешите доступ в настройках Antigravity или одобрите запуск `richi` вне
@@ -308,7 +312,9 @@ richi setup --agent cursor --status
 ```
 
 Setup создаёт ссылку `~/.cursor/skills/richi`, устанавливает пользовательское
-правило `~/.cursor/rules/richi-project-memory.mdc` и добавляет хук `sessionStart`
+правило `~/.cursor/rules/richi.mdc` (перенося неизменённый прежний файл
+`richi-project-memory.mdc` от Richi 1.2.2–1.4 сразу, а от 1.2.0–1.2.1 — при
+следующем обновлении) и добавляет хук `sessionStart`
 в `~/.cursor/hooks.json`, сохраняя другие хуки. Хук запускает скрипт
 `~/.cursor/richi/session_start.py`. [Skills в Cursor](https://cursor.com/docs/skills)
 и [пользовательские правила](https://cursor.com/help/customization/rules).
