@@ -381,7 +381,210 @@ class InstalledArtifactTests(unittest.TestCase):
                 self.assertIn("entity:artifact:report", {node["id"] for node in view["nodes"]})
                 self.assertIn("artifact_task", {edge["origin"] for edge in view["edges"]})
                 self.assertEqual(
-                    command("-w", "alpha", "artifact", "restore", bundle, ok=False)["code"], "busy"
+                    command("-w", "alpha", "artifact", "restore", bundle, ok=False)["code"],
+                    "restore_conflict",
                 )
+                with urllib.request.urlopen(
+                    started["url"].rstrip("/") + "/api/health", timeout=10
+                ) as response:
+                    resumed_health = json.load(response)
+                self.assertEqual(resumed_health["database"], str(Path(db).resolve()))
+
+                # Cold restore while an orphaned background map still holds the lock pauses
+                # the map, restores the database and restarts the map with fresh inode identity.
+                for suffix in ("", "-wal", "-shm", "-journal"):
+                    Path(str(db) + suffix).unlink(missing_ok=True)
+                self.assertEqual(
+                    command("-w", "alpha", "artifact", "restore", bundle)["status"],
+                    "restored",
+                )
+                with urllib.request.urlopen(
+                    started["url"].rstrip("/") + "/api/storage/overview", timeout=10
+                ) as response:
+                    overview = json.load(response)
+                self.assertEqual(overview["store_status"], "ready")
+                with urllib.request.urlopen(
+                    started["url"].rstrip("/") + "/api/storage/tree", timeout=10
+                ) as response:
+                    tree = json.load(response)
+                self.assertEqual(tree["status"], "ok")
             finally:
                 stop_test_map(started, db)
+
+    def test_migrate_pauses_and_resumes_background_map_preserving_edit_secret(self):
+        import fcntl
+        from contextlib import closing
+        from artifact_legacy_fixture import previous_artifact_layout
+        from richi import artifact_workspace, launch_map, map_access, memory
+        from richi_launcher import maps
+        from richi_launcher.config import resolve_settings
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            env = cli_environment(root)
+
+            def command(*args, ok=True):
+                proc = subprocess.run(
+                    [sys.executable, "-I", "-m", "richi", *map(str, args)],
+                    env=env,
+                    cwd=root,
+                    capture_output=True,
+                    timeout=30,
+                    text=True,
+                )
+                self.assertEqual(proc.returncode, 0 if ok else 1, proc.stderr + proc.stdout)
+                return json.loads(proc.stdout if ok else proc.stderr)
+
+            command("workspace", "create", "alpha")
+            command("workspace", "create", "beta")
+            alpha_db = Path(command("-w", "alpha", "init")["database"]).resolve()
+            beta_db = Path(command("-w", "beta", "init")["database"]).resolve()
+
+            # Downgrade alpha to schema 7 so it triggers migration_required while map is live.
+            with closing(memory.connect(alpha_db)) as conn, memory.transaction(conn):
+                previous_artifact_layout(conn, 7)
+
+            alpha_map = beta_map = None
+            decoy_server = None
+            try:
+                from http.server import BaseHTTPRequestHandler, HTTPServer
+                import threading
+
+                # Start a decoy listener on an adjacent port returning forged NUL/dead-PID health
+                # to ensure unverified ports never crash or DoS exclusive operations.
+                class DecoyHandler(BaseHTTPRequestHandler):
+                    def do_GET(self):
+                        body = json.dumps({
+                            "application": "project-memory-map",
+                            "pid": 999999,
+                            "runtime": {"identity": "forged"},
+                            "capabilities": [],
+                            "database": "/forged\x00path",
+                        }).encode("utf-8")
+                        self.send_response(200)
+                        self.send_header("Content-Type", "application/json")
+                        self.send_header("Content-Length", str(len(body)))
+                        self.end_headers()
+                        self.wfile.write(body)
+
+                    def log_message(self, *_args):
+                        pass
+
+                decoy_server = HTTPServer(("127.0.0.1", 0), DecoyHandler)
+                decoy_port = decoy_server.server_address[1]
+                threading.Thread(target=decoy_server.serve_forever, daemon=True).start()
+
+                alpha_port = free_port()
+                alpha_map = command("-w", "alpha", "map", "--port", alpha_port, "--no-open")
+                beta_port = free_port()
+                beta_map = command("-w", "beta", "map", "--port", beta_port, "--no-open")
+                base_url = alpha_map["url"].rstrip("/")
+                origin = base_url
+
+                # Redeem a real edit ticket on alpha's background map.
+                ticket = map_access.issue_ticket(alpha_db)
+                session_req = urllib.request.Request(
+                    base_url + "/api/session",
+                    data=json.dumps({"ticket": ticket}).encode("utf-8"),
+                    headers={"Content-Type": "application/json", "Origin": origin},
+                    method="POST",
+                )
+                with urllib.request.urlopen(session_req, timeout=10) as response:
+                    edit_secret = json.load(response)["secret"]
+
+                rules_req = urllib.request.Request(
+                    base_url + "/api/rules",
+                    headers={map_access.HEADER: edit_secret},
+                )
+                with urllib.request.urlopen(rules_req, timeout=10) as response:
+                    self.assertTrue(json.load(response)["editing"])
+
+                # Notification center offers a single migrate command without manual map stop/start.
+                with urllib.request.urlopen(base_url + "/api/notifications", timeout=10) as response:
+                    before_notices = json.load(response)
+                migration_card, = [c for c in before_notices["active"] if c["action"] == "migration"]
+                self.assertEqual(migration_card["details"]["commands"], ["richi --workspace alpha migrate"])
+
+                # Migrate alpha while decoy listener, alpha map, and beta map are all live.
+                env_with_decoy_port = dict(env, RICHI_PORT=str(decoy_port))
+                proc = subprocess.run(
+                    [sys.executable, "-I", "-m", "richi", "-w", "alpha", "migrate"],
+                    env=env_with_decoy_port,
+                    cwd=root,
+                    capture_output=True,
+                    timeout=30,
+                    text=True,
+                )
+                self.assertEqual(proc.returncode, 0, proc.stderr + proc.stdout)
+                migrated = json.loads(proc.stdout)
+                self.assertEqual(
+                    (migrated["status"], migrated["from_version"], migrated["schema_version"]),
+                    ("migrated", 7, memory.SCHEMA),
+                )
+
+                # Alpha's map automatically restarted on the exact same port, upgraded and editable.
+                with urllib.request.urlopen(base_url + "/api/health", timeout=10) as response:
+                    alpha_after = json.load(response)
+                self.assertNotEqual(alpha_after["pid"], alpha_map["pid"])
+                self.assertEqual(alpha_after["workspace"], "alpha")
+                self.assertEqual(alpha_after["data_dir"], str(alpha_db.parent))
+
+                with urllib.request.urlopen(rules_req, timeout=10) as response:
+                    self.assertTrue(json.load(response)["editing"])
+
+                overview_req = urllib.request.Request(
+                    base_url + "/api/storage/overview",
+                    headers={map_access.HEADER: edit_secret},
+                )
+                with urllib.request.urlopen(overview_req, timeout=10) as response:
+                    ov = json.load(response)
+                self.assertEqual((ov["store_status"], ov["editing"], ov["schema_version"]), ("ready", True, memory.SCHEMA))
+
+                with urllib.request.urlopen(base_url + "/api/notifications", timeout=10) as response:
+                    after_notices = json.load(response)
+                self.assertEqual([c for c in after_notices["active"] if c["action"] == "migration"], [])
+
+                # Beta's running map was never touched.
+                with urllib.request.urlopen(beta_map["url"].rstrip("/") + "/api/health", timeout=10) as response:
+                    beta_after = json.load(response)
+                self.assertEqual(beta_after["pid"], beta_map["pid"])
+
+                # forget_secret(own_only=False) clears any leftover crashed handoff file.
+                map_access.stage_resumed_secret(beta_db, beta_port, "a" * 64)
+                self.assertTrue(map_access.handoff_secret_path(beta_db).is_file())
+                map_access.forget_secret(beta_db)
+                self.assertFalse(map_access.handoff_secret_path(beta_db).exists())
+
+                # Foreground terminal maps (verified.terminal=True) are not killed silently.
+                with patch.dict(os.environ, env, clear=True):
+                    alpha_settings = artifact_workspace.canonical_settings(resolve_settings(workspace="alpha"))
+                    terminal_verified = maps.Verified(str(Path(maps.__file__).resolve().parent.parent), True)
+                    with patch.object(maps, "verify", return_value=(terminal_verified, None)):
+                        with self.assertRaises(artifact_workspace.ArtifactError) as ctx:
+                            with launch_map.pause_for_exclusive(alpha_settings):
+                                pass
+                        self.assertEqual(ctx.exception.code, "busy")
+                        self.assertIn("foreground richi map serve", str(ctx.exception))
+
+                    # Genuine non-map exclusive lock contention still fails closed with busy.
+                    guard = artifact_workspace.guard_path(alpha_settings)
+                stop_test_map(alpha_map, alpha_db)
+                with guard.open("r+b") as holder:
+                    fcntl.flock(holder.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    try:
+                        busy = command("-w", "alpha", "migrate", ok=False)
+                        self.assertEqual((busy["code"], busy["complete"]), ("busy", False))
+                    finally:
+                        fcntl.flock(holder.fileno(), fcntl.LOCK_UN)
+            finally:
+                try:
+                    if decoy_server is not None:
+                        decoy_server.shutdown()
+                        decoy_server.server_close()
+                finally:
+                    try:
+                        if alpha_map is not None:
+                            stop_test_map(alpha_map, alpha_db)
+                    finally:
+                        if beta_map is not None:
+                            stop_test_map(beta_map, beta_db)

@@ -824,7 +824,9 @@ def backup(conn, database, output, label=None):
     destination = _backup_destination(database, output, label)
     _check_backup_destination(destination, database)
     _ensure_backup_directory(destination.parent)
-    with artifact_workspace.flat_backup_destination(destination) as (destination, registration), \
+    with artifact_workspace.flat_backup_destination(
+        destination, lock=lambda target: _exclusive_workspace_lock(target, create=True)
+    ) as (destination, registration), \
             _directory_fd(destination.parent) as directory, \
             tempfile.TemporaryDirectory(dir=destination.parent, prefix=".richi-backup-") as staging:
         # SQLite may create sidecars. Keep all of them private until the snapshot is closed.
@@ -1138,9 +1140,39 @@ def run(args, cli=None):
         return _run_artifact(settings, args)
     settings = artifact_workspace.canonical_settings(settings)
     provisioning = args.command in {"init", "migrate"}
-    with artifact_workspace.operation_lock(settings, exclusive=provisioning, create=provisioning) as held_guards:
+    lock_ctx = (
+        _exclusive_workspace_lock(settings, create=True)
+        if provisioning
+        else artifact_workspace.operation_lock(settings)
+    )
+    with lock_ctx as held_guards:
         artifact_workspace.check_pending(settings)
         return _run_store(args, cli, settings, held_guards)
+
+
+@contextmanager
+def _exclusive_workspace_lock(settings, *, create):
+    """Acquire an exclusive workspace guard, pausing this workspace's background map when needed."""
+    from contextlib import ExitStack
+    from . import artifact_workspace
+
+    with ExitStack() as stack:
+        try:
+            held = stack.enter_context(
+                artifact_workspace.operation_lock(settings, exclusive=True, create=create, wait=0.15)
+            )
+        except artifact_workspace.ArtifactError as exc:
+            if exc.code != "busy":
+                raise
+            from . import launch_map
+
+            paused = stack.enter_context(launch_map.pause_for_exclusive(settings))
+            held = stack.enter_context(
+                artifact_workspace.operation_lock(
+                    settings, exclusive=True, create=create, wait=1.0 if paused else 0.0
+                )
+            )
+        yield held
 
 
 def historical_card_filter(expression, project_id, ancestry):
@@ -1205,7 +1237,12 @@ def _run_artifact(settings, args):
         settings = workspace.canonical_settings(settings)
         if restoring:
             workspace.registration(settings)
-        with workspace.operation_lock(settings, exclusive=restoring, create=restoring):
+        lock_ctx = (
+            _exclusive_workspace_lock(settings, create=True)
+            if restoring
+            else workspace.operation_lock(settings)
+        )
+        with lock_ctx:
             return artifact_commands.run(settings, args, sys.modules[__name__])
     except workspace.ArtifactError as exc:
         if args.action == "verify" and exc.code in {"busy", "io_error"}:

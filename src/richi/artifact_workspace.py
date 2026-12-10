@@ -12,6 +12,7 @@ import re
 import stat
 import sys
 from types import SimpleNamespace
+import time
 import uuid
 
 from richi_launcher.config import ConfigError, _platform_dirs
@@ -272,14 +273,18 @@ def _registered_artifact_catalog(conn, record):
 
 
 @contextlib.contextmanager
-def flat_backup_destination(destination):
+def flat_backup_destination(destination, *, lock=None):
     """Returning SQLite to a registered name shares its lock with full restore and ordinary readers."""
     _, record = database_registration(destination, registry())
     if not record:
         yield destination, None
         return
-    settings = SimpleNamespace(database=Path(record["database"]))
-    with operation_lock(settings, exclusive=True, create=True):
+    settings = SimpleNamespace(
+        database=Path(record["database"]),
+        data_dir=Path(record["data_dir"]) if record.get("data_dir") else None,
+    )
+    acquire = (lambda target: operation_lock(target, exclusive=True, create=True)) if lock is None else lock
+    with acquire(settings):
         if database_registration(settings.database, registry())[1] != record:
             raise ArtifactError("busy", "Workspace registration changed; retry the recovery")
         check_pending(settings)
@@ -366,8 +371,13 @@ def guard_path(settings):
     return _legacy_inode_guard(settings) or _named_guard(settings)
 
 
+def guard_paths(settings):
+    """All workspace guard lock paths associated with SETTINGS."""
+    return frozenset(filter(None, (_legacy_inode_guard(settings), _named_guard(settings))))
+
+
 @contextlib.contextmanager
-def operation_lock(settings, *, exclusive=False, create=False, inventory=False):
+def operation_lock(settings, *, exclusive=False, create=False, inventory=False, wait=0.0):
     legacy = None if inventory else _legacy_inode_guard(settings)
     named = _named_guard(settings)
     with contextlib.ExitStack() as locks:
@@ -375,10 +385,10 @@ def operation_lock(settings, *, exclusive=False, create=False, inventory=False):
             # Until registration, aliases of an existing file share its inode.
             # Provisioning holds both guards through activation. Older processes
             # may already hold a named guard under the selected spelling.
-            locks.enter_context(_locked(settings, legacy, exclusive=exclusive, create=True))
+            locks.enter_context(_locked(settings, legacy, exclusive=exclusive, create=True, wait=wait))
         if not legacy or create or named.exists():
             path = named.with_suffix(".inventory.lock") if inventory else named
-            locks.enter_context(_locked(settings, path, exclusive=exclusive, create=create))
+            locks.enter_context(_locked(settings, path, exclusive=exclusive, create=create, wait=wait))
         if legacy and _named_guard(settings) != named:
             raise ArtifactError("busy", "Workspace registration changed; retry the operation")
         yield named, legacy
@@ -402,7 +412,7 @@ def initialization_lock(settings, held_guards):
 
 
 @contextlib.contextmanager
-def _locked(settings, path, *, exclusive, create):
+def _locked(settings, path, *, exclusive, create, wait=0.0):
     flags = (os.O_RDWR if create else os.O_RDONLY) | os.O_NOFOLLOW
     try:
         fd = os.open(path, flags)
@@ -419,10 +429,15 @@ def _locked(settings, path, *, exclusive, create):
         path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         fd = private_files.open_lock(path, flags)
     try:
-        try:
-            fcntl.flock(fd, (fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH) | fcntl.LOCK_NB)
-        except BlockingIOError as exc:
-            raise ArtifactError("busy", "The artifact workspace is busy", complete=False) from exc
+        deadline = time.monotonic() + max(0.0, float(wait))
+        while True:
+            try:
+                fcntl.flock(fd, (fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH) | fcntl.LOCK_NB)
+                break
+            except BlockingIOError as exc:
+                if time.monotonic() >= deadline:
+                    raise ArtifactError("busy", "The artifact workspace is busy", complete=False) from exc
+                time.sleep(min(0.025, max(0.001, deadline - time.monotonic())))
         yield
     finally:
         os.close(fd)

@@ -990,15 +990,11 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
                 return self.send_data(503, {"error": "Уведомления временно недоступны", "code": "unavailable"})
             for card in snapshot["active"]:
                 if card["action"] == "migration":
-                    port = str(self.server.server_address[1])
                     # Explicit database selection must preserve the artifact directory as well.
                     command = ["richi", *store]
                     if "--db" in store:
                         command = ["env", "RICHI_DATA_DIR=" + str(settings.data_dir), *command]
-                    card["details"]["commands"] = [
-                        shlex.join([*command, *args])
-                        for args in (["map", "stop", "--port", port], ["migrate"], ["map", "--port", port, "--no-open"])
-                    ]
+                    card["details"]["commands"] = [shlex.join([*command, "migrate"])]
                 elif card["action"] == "update" and settings.dev and settings.development_source:
                     card["details"]["development_source"] = str(settings.development_source)
             return self.send_data(200, dict(snapshot, read_token=read_token))
@@ -1171,6 +1167,7 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
                 return
             if url.path == "/api/health" and not url.query:
                 return self.send_data(200, {"application": "project-memory-map", "database": str(database),
+                                            "data_dir": str(settings.data_dir) if settings is not None else None,
                                             "punisher_store_key": punisher_store_key, "maintenance_store_key": punisher_store_key,
                                             "api_version": API_VERSION, "capabilities": list(capabilities),
                                             "runtime": runtime.as_dict(), "workspace": workspace, "pid": os.getpid(),

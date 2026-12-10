@@ -29,6 +29,7 @@ snap or flatpak package) cannot read that file, so when the ticket is still
 unused after FALLBACK_SECONDS the map's plain address is opened as well: the
 map always appears, there composing commands instead of saving.
 """
+from contextlib import suppress
 import errno
 import hashlib
 import hmac
@@ -80,6 +81,8 @@ def view_query(query):
 
 def runtime_dir(database, create=False):
     directory = Path(database).resolve().parent / "runtime"
+    if directory.is_symlink():
+        raise OSError(errno.ELOOP, "Refusing symbolic link for runtime directory", str(directory))
     if create:
         directory.mkdir(mode=0o700, exist_ok=True)
     return directory
@@ -97,6 +100,10 @@ def ticket_path(database, create=False):
 
 def secret_path(database, create=False):
     return _file(database, "map-edit-secret", create=create)
+
+
+def handoff_secret_path(database, create=False):
+    return _file(database, "map-edit-handoff", create=create)
 
 
 def redirect_path(database, create=False):
@@ -144,12 +151,76 @@ def _store_secret(database, value):
     private_files.replace(secret_path(database, create=True), json.dumps({"pid": os.getpid(), "secret": value}))
 
 
+def read_process_secret(database, pid):
+    """The active key owned by verified map process PID, or None."""
+    path = secret_path(database)
+    if not path.parent.is_dir() or type(pid) is not int or pid <= 1:
+        return None
+    with private_files.locked(ticket_path(database), FORGET_LOCK_SECONDS):
+        raw = (_read_private(path) or "").strip()
+        try:
+            record = json.loads(raw)
+        except (ValueError, RecursionError):
+            return None
+        if not isinstance(record, dict) or record.get("pid") != pid:
+            return None
+        value = record.get("secret")
+        return value if isinstance(value, str) and _TOKEN.fullmatch(value) else None
+
+
+def stage_resumed_secret(database, port, value):
+    """Stage a verified map's active edit key for its immediate replacement on PORT."""
+    if not isinstance(value, str) or not _TOKEN.fullmatch(value):
+        return
+    path = handoff_secret_path(database, create=True)
+    with private_files.locked(ticket_path(database), FORGET_LOCK_SECONDS):
+        private_files.replace(path, json.dumps({
+            "port": port,
+            "secret": value,
+            "expires": time.time() + LOCK_SECONDS,
+        }))
+
+
+def clear_staged_secret(database):
+    path = handoff_secret_path(database)
+    if not path.parent.is_dir():
+        return
+    try:
+        with private_files.locked(ticket_path(database), FORGET_LOCK_SECONDS):
+            os.unlink(str(path))
+    except FileNotFoundError:
+        pass
+
+
 def resume_secret(database, port):
-    """Claim a previous-format key only on exec by the map registered for this store and port."""
+    """Claim a staged replacement key or previous-format exec key for this store and port."""
     path = secret_path(database)
     if not path.parent.is_dir():
         return
     with private_files.locked(ticket_path(database), FORGET_LOCK_SECONDS):
+        staged_path = handoff_secret_path(database)
+        if secret(database) is not None:
+            with suppress(FileNotFoundError):
+                os.unlink(str(staged_path))
+            return
+        if os.path.lexists(staged_path):
+            staged_raw = (_read_private(staged_path) or "").strip()
+            with suppress(FileNotFoundError):
+                os.unlink(str(staged_path))
+            try:
+                staged = json.loads(staged_raw)
+                staged_secret = staged["secret"]
+                staged_port = staged["port"]
+                expires = float(staged["expires"])
+            except (ValueError, TypeError, KeyError, RecursionError):
+                staged = None
+            if (staged is not None and staged_port == port and expires >= time.time()
+                    and isinstance(staged_secret, str) and _TOKEN.fullmatch(staged_secret)):
+                _store_secret(database, staged_secret)
+                return
+            with suppress(FileNotFoundError):
+                os.unlink(str(path))
+            return
         value = (_read_private(path) or "").strip()
         if not _TOKEN.fullmatch(value):
             return
@@ -208,12 +279,13 @@ def forget_secret(database, *, own_only=False):
     path = secret_path(database)
     if not path.parent.is_dir():
         return
-    try:
-        with private_files.locked(ticket_path(database), FORGET_LOCK_SECONDS):
-            if not own_only or secret(database) is not None:
+    with private_files.locked(ticket_path(database), FORGET_LOCK_SECONDS):
+        if not own_only:
+            with suppress(FileNotFoundError):
+                os.unlink(str(handoff_secret_path(database)))
+        if not own_only or secret(database) is not None:
+            with suppress(FileNotFoundError):
                 os.unlink(str(path))
-    except FileNotFoundError:
-        pass
 
 
 def authorized(database, value):
@@ -262,6 +334,8 @@ def redeem(database, ticket, now=None):
             return None
         # The secret first: a ticket is spent only once there is something to give for it.
         value = _new_secret(database)
+        with suppress(FileNotFoundError):
+            os.unlink(str(handoff_secret_path(database)))
         try:
             os.unlink(str(path))
         except FileNotFoundError:
