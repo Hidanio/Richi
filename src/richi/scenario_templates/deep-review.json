@@ -3,8 +3,8 @@
   "format_version": 1,
   "id": "deep-review",
   "title": "Multi-stage code and architecture review",
-  "description": "Seven-stage read-only code and architecture audit: self-review, independent review, cross-review, adversarial code critic, boundary/runtime architecture review, architecture critic, and final synthesis published to /#storage.",
-  "when_to_use": "Before merging high-stakes PRs, refactors or subsystem changes when both deep code verification and structural/runtime architecture review are needed.",
+  "description": "Nine-stage research code, test and architecture review with pinned SHAs, clean-context subagents (independent review, user-journey verification, test-suite review), ID-routed cross-review, functional and architectural critics checking neighboring working scenarios, and structured multi-agent debates published to /#storage.",
+  "when_to_use": "Before merging high-stakes PRs, refactors or subsystem changes when empirical user-journey checks, test-suite adequacy review, adversarial critics and structural/runtime architecture debates are needed.",
   "run_title": "Deep review ({{now.date}})",
   "category": "review",
   "tags": [
@@ -24,10 +24,10 @@
     {
       "id": "self_review",
       "type": "instruction",
-      "title": "Self-review",
+      "title": "1. Self-review",
       "needs": [],
       "params": {
-        "text": "Perform a read-only self-review of {{inputs.target}} without modifying repository files (check `richi brief \"architecture invariants\"` for project constraints). Inspect logic, edge cases, error handling, backward compatibility and tests, citing exact file paths and line numbers."
+        "text": "Pin the target base SHA and PR head SHA and perform a read-only author self-review of the full diff for {{inputs.target}} without modifying repository files (check `richi brief \"architecture invariants\"` for project constraints). Walk through the change from the author's perspective: what must work, what was actually verified, and where doubts or unverified assumptions remain. Pass your concrete findings (`file:line`) and check results to cross-review."
       },
       "checks": [
         {
@@ -39,13 +39,49 @@
     {
       "id": "independent_review",
       "type": "instruction",
-      "title": "Independent code review",
+      "title": "2. Independent agent review",
       "needs": [],
       "hints": {
         "subagent": true
       },
       "params": {
-        "text": "Review target: {{inputs.target}}. Review the changes independently in a clean read-only context without relying on the author's reasoning. Look for hidden bugs, regressions, security flaws, race conditions and test gaps, citing file paths and line numbers."
+        "text": "Review target: {{inputs.target}}. In a clean read-only subagent context—given only the PR goal, requirements, pinned base/head SHAs and full branch diff/code without other reviewers' notes—independently investigate the branch. Pass every discovered bug to cross-review with exact trigger conditions, who/what it affects, and concrete code proof (`file:line`)."
+      },
+      "checks": [
+        {
+          "kind": "no_dirty_git",
+          "mode": "unchanged"
+        }
+      ]
+    },
+    {
+      "id": "user_journey_check",
+      "type": "instruction",
+      "title": "3. User-perspective verification",
+      "needs": [],
+      "hints": {
+        "subagent": true
+      },
+      "params": {
+        "text": "Review target: {{inputs.target}}. In a clean subagent context—given only the PR goal, requirements and code without other reviewers' notes, and keeping repository files untouched (use a disposable temporary directory/store for any live run)—choose an important user scenario, record the expected observable result in advance, execute the action, and verify its actual effect with a subsequent call. Pass the exact steps, prior expectation and observed result to cross-review."
+      },
+      "checks": [
+        {
+          "kind": "no_dirty_git",
+          "mode": "unchanged"
+        }
+      ]
+    },
+    {
+      "id": "test_suite_review",
+      "type": "instruction",
+      "title": "4. Review of the tests",
+      "needs": [],
+      "hints": {
+        "subagent": true
+      },
+      "params": {
+        "text": "Review target: {{inputs.target}}. In a clean read-only subagent context—given only the PR goal, requirements and code without other reviewers' notes—audit both changed tests and all existing test callers of touched functions, contracts and endpoints across `tests/`. Choose plausible breakages (including partial/mock caller objects, error paths and OS/Python matrix differences) and verify which concrete test catches each breakage without modifying tracked files. Pass the breakage variant, catching test name and check outcome—or the exact test gap—to cross-review."
       },
       "checks": [
         {
@@ -57,13 +93,15 @@
     {
       "id": "cross_review",
       "type": "instruction",
-      "title": "Cross-review",
+      "title": "5. Cross-review and ID routing",
       "needs": [
         "self_review",
-        "independent_review"
+        "independent_review",
+        "user_journey_check",
+        "test_suite_review"
       ],
       "params": {
-        "text": "Review target: {{inputs.target}}. Compare self-review ({{steps.self_review.summary | default('skipped')}}) and independent review ({{steps.independent_review.summary | default('skipped')}}) in read-only mode. Re-verify each claim against actual code, remove duplicates and isolate disputed items."
+        "text": "Review target: {{inputs.target}}. Exchange and compare the reports from stages 1–4 in read-only mode: self-review ({{steps.self_review.summary | default('skipped')}}), independent review ({{steps.independent_review.summary | default('skipped')}}), user-perspective check ({{steps.user_journey_check.summary | default('skipped')}}) and test review ({{steps.test_suite_review.summary | default('skipped')}}). Re-verify claims against code on the pinned SHAs, resolve discrepancies, assign stable IDs (`F-1..` for functional bugs and test gaps, `A-1..` for system-structure questions), route functional/test items to `code_critic`, and route system-design questions to `architecture_review`."
       },
       "checks": [
         {
@@ -75,7 +113,7 @@
     {
       "id": "code_critic",
       "type": "instruction",
-      "title": "Code critic verification",
+      "title": "6. Functional findings critic",
       "needs": [
         "cross_review"
       ],
@@ -83,7 +121,7 @@
         "subagent": true
       },
       "params": {
-        "text": "Review target: {{inputs.target}}. Act as an adversarial code critic in read-only mode on ({{steps.cross_review.summary | default('none')}}). Attempt to refute each finding using real repository code, callers and tests, separating proven defects from false positives."
+        "text": "Review target: {{inputs.target}}. Act as an adversarial functional critic in read-only mode on ({{steps.cross_review.summary | default('none')}}). Attempt to refute every substantive functional and test-gap ID: check preconditions, reproduce the scenario, test counterexamples, and verify whether any proposed fix breaks existing callers or tests. Pass per-ID verdict, proof and exact conditions under which the conclusion holds to debates."
       },
       "checks": [
         {
@@ -95,13 +133,15 @@
     {
       "id": "architecture_review",
       "type": "instruction",
-      "title": "Architecture review",
-      "needs": [],
+      "title": "7. Architecture review",
+      "needs": [
+        "cross_review"
+      ],
       "hints": {
         "subagent": true
       },
       "params": {
-        "text": "Review target: {{inputs.target}}. Audit structural and runtime architecture in read-only mode (check `richi recall \"architecture boundaries invariants\"`): inspect module boundaries, coupling cycles, API/schema contract drift, state and lock ownership, security trust boundaries and scaling bottlenecks."
+        "text": "Review target: {{inputs.target}}. Addressing system-structure questions from cross-review ({{steps.cross_review.summary | default('none')}}) and checking `richi recall \"architecture boundaries invariants\"` in read-only mode, trace key operations end-to-end across components and verify who owns data, locks, contracts and outcomes. Pass every architectural finding to `architecture_critic` with its ID (`A-1..`), violated guarantee and concrete scenario in which the problem manifests."
       },
       "checks": [
         {
@@ -113,7 +153,7 @@
     {
       "id": "architecture_critic",
       "type": "instruction",
-      "title": "Architecture critic verification",
+      "title": "8. Architectural findings critic",
       "needs": [
         "architecture_review"
       ],
@@ -121,7 +161,7 @@
         "subagent": true
       },
       "params": {
-        "text": "Review target: {{inputs.target}}. Act as a skeptical principal architect in read-only mode on ({{steps.architecture_review.summary | default('none')}}). Challenge each item against code and recorded trade-offs to separate genuine architectural risks from premature complexity."
+        "text": "Review target: {{inputs.target}}. Act as a skeptical architectural critic in read-only mode on ({{steps.architecture_review.summary | default('none')}}). Attempt to refute the architect's conclusions across valid configurations and event orderings. Whenever a fix is proposed, verify neighboring working scenarios and all existing callers of touched interfaces (including test fixtures and older/cross-runtime callers) so the fix introduces no regression. Pass counterexamples and separate verdicts on the problem vs its proposed fix to debates."
       },
       "checks": [
         {
@@ -133,13 +173,13 @@
     {
       "id": "agent_debates",
       "type": "instruction",
-      "title": "Multi-agent debate and final decision",
+      "title": "9. Debates and merge verdict",
       "needs": [
         "code_critic",
         "architecture_critic"
       ],
       "params": {
-        "text": "Review target: {{inputs.target}}. Synthesize verified code ({{steps.code_critic.summary | default('none')}}) and architecture ({{steps.architecture_critic.summary | default('none')}}) verdicts in read-only mode into `fix_now`, `backlog_followup` (with suggested `richi tracker add <TITLE> --outcome <DETAILS> --project <ID> --request-id <KEY>` commands; do not write tasks unprompted), and `drop`. In prod runs (`artifact_put_hint` present), publish the full review & ADR synthesis via stdin (`richi artifact put - --name deep-review.md --id <PROJECT_SLUG>-deep-review-<SLUG> --title \"Deep Review Synthesis\" --type report --base 0 --project <ID> --request-id <REQ_ID>`, following `artifact_put_hint`; omit `--title`/`--type` on `--base <HEAD_UUID>` updates) + `richi artifact shorten <URI>` and attach `artifacts: [\"<SHORT_URI>\"]`."
+        "text": "Review target: {{inputs.target}}. Conduct the final debate between finding authors and both critics—functional critic ({{steps.code_critic.summary | default('none')}}) and architectural critic ({{steps.architecture_critic.summary | default('none')}})—on all contested and blocking IDs in read-only mode: address the strongest counterexample for each ID, evaluate the response, and if an available check resolves a dispute, run it on the same pinned SHA (without dirtying tracked files). Return the merge recommendation, grounds, blocker closure criteria (`fix_now`, `backlog_followup` with suggested `richi tracker add <TITLE> --outcome <DETAILS> --project <ID> --request-id <KEY>` commands without writing tasks unprompted, and `drop`) and substantive open questions; after any later `fix_now` edits, re-run all impacted test callers across `tests/` and re-check the full branch diff. In prod runs (`artifact_put_hint` present), publish the synthesis via stdin (`richi artifact put - --name deep-review.md --id <PROJECT_SLUG>-deep-review-<SLUG> --title \"Deep Review Synthesis\" --type report --base 0 --project <ID> --request-id <REQ_ID>`, following `artifact_put_hint`; omit `--title`/`--type` on `--base <HEAD_UUID>` updates) + `richi artifact shorten <URI>` and attach `artifacts: [\"<SHORT_URI>\"]`."
       },
       "checks": [
         {
@@ -159,25 +199,33 @@
         "x": 36,
         "y": 168
       },
+      "user_journey_check": {
+        "x": 36,
+        "y": 300
+      },
+      "test_suite_review": {
+        "x": 36,
+        "y": 432
+      },
       "cross_review": {
         "x": 340,
-        "y": 102
+        "y": 234
       },
       "code_critic": {
         "x": 644,
-        "y": 102
+        "y": 132
       },
       "architecture_review": {
-        "x": 36,
-        "y": 318
+        "x": 644,
+        "y": 336
       },
       "architecture_critic": {
-        "x": 340,
-        "y": 318
+        "x": 948,
+        "y": 336
       },
       "agent_debates": {
-        "x": 948,
-        "y": 210
+        "x": 1252,
+        "y": 234
       }
     }
   }

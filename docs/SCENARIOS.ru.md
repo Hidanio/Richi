@@ -96,7 +96,7 @@ richi --project-path /path/to/service-example scenario answer run-pre-commit-rev
   |---|---|---|
   | `onboarding` | `onboarding`, `project-onboarding` | Интерактивное знакомство со всеми возможностями Richi после установки (со страницей `/onboarding`), а также изучение существующего репозитория, досье архитектуры в `/#storage` и стартовая база знаний |
   | `development` | `feature-development`, `release-notes` | Полный цикл разработки фичи (спецификация в `/#storage`, код и тесты, встроенный кубик `block-grounded-review`, запись решений и Git-привязок) и выпуск релизов с changelog в `/#storage` |
-  | `review` | `pre-commit-review`, `review`, `deep-review`, `bug-hunt` | Быстрая самопроверка перед коммитом, параллельное ревью PR, семиэтапное ревью кода и архитектуры с ADR-отчётом в `/#storage` и охота на баги с критиком и доработкой |
+  | `review` | `pre-commit-review`, `review`, `deep-review`, `bug-hunt` | Быстрая самопроверка перед коммитом, параллельное ревью PR, девятиэтапное исследовательское ревью кода, тестов и архитектуры с ADR-отчётом в `/#storage` и охота на баги с критиком и доработкой |
   | `research` | `engineering-research`, `incident-triage`, `baseline-check` | Гипотезы и эксперименты с отчётами замеров в `/#storage`, разбор инцидентов (RCA) и сверка метрик с эталонным запуском |
   | `system` | `knowledge-validation`, `knowledge-curation`, `workspace-hygiene` | Периодическое обслуживание самого Richi (в отдельном чистом сервисном чате): проверка условного TTL и Git-дрейфа (Gate D4), ревизия карантина гипотез и дубликатов, а также чистка SQLite, `/#storage` (`verify`/`repack`/`backup`), временных папок и журналов |
 

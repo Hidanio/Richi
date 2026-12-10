@@ -231,7 +231,7 @@ class ScenarioPhase3Tests(unittest.TestCase):
         prod = self.cli(*prefix, "run", "deep-review")["run_id"]
         self.assertIn("current branch or working-tree changes", self.cli(*prefix, "next", prod)["step"]["text"])
         modern = self.cli(*args)["run_id"]
-        for _ in range(7):
+        for _ in range(9):
             step = self.cli(*prefix, "next", modern, "--claim")["step"]
             self.assertIn(target, step["text"])
             self.assertNotIn("working-tree changes", step["text"])

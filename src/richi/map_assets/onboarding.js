@@ -1350,17 +1350,19 @@
     },
     'deep-review': {
       shelf: 'review',
-      title: 'Глубокое ревью кода и архитектуры из 7 стадий с дебатами',
-      when: 'Для ответственных PR и рефакторингов: параллельные ветки код-ревью и аудита архитектуры/границ, два критика и ADR-вердикт в /#storage.',
+      title: 'Глубокое ревью кода и архитектуры из 9 стадий с дебатами',
+      when: 'Для ответственных PR и рефакторингов: 4 независимых ракурса (автор, чистый агент, сценарий пользователя, ревью тестов), кросс-ревью с ID, функциональный и архитектурный критики и дебаты с ADR-вердиктом в /#storage.',
       cmd: 'richi --project-path . scenario run deep-review',
       steps: [
-        { id: 'self_review', title: 'Self-review кода', role: 'agent', type: 'instruction', needs: [], checks: ['no_dirty_git'], summary: 'Первичный разбор логики, инвариантов и граничных случаев без правки файлов.' },
-        { id: 'independent_review', title: 'Независимое ревью', role: 'subagent', type: 'instruction', needs: [], checks: ['no_dirty_git'], summary: 'Взгляд второго агента в полностью чистом контексте.' },
-        { id: 'architecture_review', title: 'Аудит архитектуры', role: 'subagent', type: 'instruction', needs: [], checks: ['no_dirty_git'], summary: 'Параллельный аудит границ модулей, связности, владения данными и рантайм-рисков.' },
-        { id: 'cross_review', title: 'Кросс-сверка выводов', role: 'agent', type: 'instruction', needs: ['self_review', 'independent_review'], checks: ['no_dirty_git'], summary: 'Сравнивает находки двух независимых ревьюеров кода.' },
-        { id: 'code_critic', title: 'Функциональный критик', role: 'subagent', type: 'instruction', needs: ['cross_review'], checks: ['no_dirty_git'], summary: 'Отсеивает замечания без реального сценария поломки.' },
-        { id: 'architecture_critic', title: 'Критик архитектуры', role: 'subagent', type: 'instruction', needs: ['architecture_review'], checks: ['no_dirty_git'], summary: 'Проверяет обоснованность архитектурных замечаний по коду и компромиссам.' },
-        { id: 'agent_debates', title: 'Дебаты и ADR в /#storage', role: 'agent', type: 'instruction', needs: ['code_critic', 'architecture_critic'], checks: ['no_dirty_git'], summary: 'Формирует итоговый вердикт и публикует сводный отчёт ревью в /#storage.' }
+        { id: 'self_review', title: '1. Self-review', role: 'agent', type: 'instruction', needs: [], checks: ['no_dirty_git'], summary: 'Фиксация SHA и разбор логики, проверок и сомнений с позиции автора.' },
+        { id: 'independent_review', title: '2. Независимое ревью', role: 'subagent', type: 'instruction', needs: [], checks: ['no_dirty_git'], summary: 'Исследование ветки в чистом контексте без чужих замечаний.' },
+        { id: 'user_journey_check', title: '3. Глазами пользователя', role: 'subagent', type: 'instruction', needs: [], checks: ['no_dirty_git'], summary: 'Запись ожидания заранее, выполнение сценария во временной среде и сверка следующим вызовом.' },
+        { id: 'test_suite_review', title: '4. Ревью самих тестов', role: 'subagent', type: 'instruction', needs: [], checks: ['no_dirty_git'], summary: 'Проверка всех вызовов в tests/, правдоподобных поломок и пробелов в покрытии.' },
+        { id: 'cross_review', title: '5. Кросс-ревью', role: 'agent', type: 'instruction', needs: ['self_review', 'independent_review', 'user_journey_check', 'test_suite_review'], checks: ['no_dirty_git'], summary: 'Сверка этапов 1–4, присвоение ID и маршрутизация замечаний критикам и архитектору.' },
+        { id: 'code_critic', title: '6. Функциональный критик', role: 'subagent', type: 'instruction', needs: ['cross_review'], checks: ['no_dirty_git'], summary: 'Попытка опровергнуть функциональные замечания и пробелы в тестах контрпримерами.' },
+        { id: 'architecture_review', title: '7. Аудит архитектуры', role: 'subagent', type: 'instruction', needs: ['cross_review'], checks: ['no_dirty_git'], summary: 'Трассировка операций через компоненты и проверка владения данными и контрактами.' },
+        { id: 'architecture_critic', title: '8. Критик архитектуры', role: 'subagent', type: 'instruction', needs: ['architecture_review'], checks: ['no_dirty_git'], summary: 'Проверка архитектурных выводов и соседних корректных сценариев для предложенных фиксов.' },
+        { id: 'agent_debates', title: '9. Дебаты и ADR в /#storage', role: 'agent', type: 'instruction', needs: ['code_critic', 'architecture_critic'], checks: ['no_dirty_git'], summary: 'Спор авторов с критиками, критерии закрытия блокеров и публикация отчёта в /#storage.' }
       ]
     },
     'review': {
