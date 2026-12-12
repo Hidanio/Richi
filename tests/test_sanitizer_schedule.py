@@ -28,6 +28,7 @@ class SanitizerScheduleTests(unittest.TestCase):
                                return_value={"original_prefix": str(self.console.parent.parent)})
         context.start()
         self.addCleanup(context.stop)
+        self.manager_query = schedule.os_jobs._query
         self.registered = set()
         self.calls = []
         for name, effect in (("_query", self.query), ("_run", self.run_manager)):
@@ -258,6 +259,39 @@ class SanitizerScheduleTests(unittest.TestCase):
             self.assertEqual(self.calls, [])
             self.assertEqual(timer.read_text(), "custom timer")
             self.assertEqual(sanitizer.status(settings), saved)
+
+    def test_partial_unlink_leaves_a_service_that_systemd_can_verify(self):
+        with patch.object(schedule.sys, "platform", "linux"):
+            settings = self.workspace()
+            sanitizer.configure(settings, enabled=True)
+            plan = schedule._plan(settings)
+            unlink = Path.unlink
+
+            def fail_second(path):
+                if len(schedule.os_jobs._inventory(plan)) == 1:
+                    raise OSError("unlink interrupted")
+                unlink(path)
+
+            with patch.object(Path, "unlink", fail_second):
+                with self.assertRaisesRegex(MemoryError, "unlink interrupted"):
+                    sanitizer.configure(settings, enabled=False)
+            remaining, = schedule.os_jobs._inventory(plan)
+            self.assertEqual(remaining.suffix, ".service")
+
+            def manager(job, args, checked=True):
+                if "show" not in args:
+                    return self.run_manager(job, args)
+                path = job["directory"] / args[2]
+                status = (f"LoadState=loaded\nFragmentPath={path}\nDropInPaths=\n"
+                          if path.exists() else "LoadState=not-found\n")
+                return subprocess.CompletedProcess(args, 0, status, "")
+
+            with patch.object(schedule.os_jobs, "_query", self.manager_query), \
+                    patch.object(schedule.os_jobs, "_run", side_effect=manager):
+                result = sanitizer.configure(settings, enabled=False)
+            self.assertFalse(result["enabled"])
+            self.assertNotIn("schedule_pending", result)
+            self.assertFalse(remaining.exists())
 
     def test_retry_reloads_stale_systemd_units_after_interrupted_removal(self):
         class Interrupted(BaseException):

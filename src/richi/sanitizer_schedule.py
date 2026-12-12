@@ -100,7 +100,9 @@ def _register(plan, created):
 
 
 def _unlink(plan, paths):
-    for path in paths:
+    # Reverse installation order. A remaining service is recoverable, but
+    # systemd cannot verify a timer whose service has already been removed.
+    for path in reversed(paths):
         if path in os_jobs._inventory(plan):
             path.unlink()
     if paths and plan["backend"] == "systemd":
