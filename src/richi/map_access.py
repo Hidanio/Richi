@@ -205,8 +205,6 @@ def resume_secret(database, port):
             return
         if os.path.lexists(staged_path):
             staged_raw = (_read_private(staged_path) or "").strip()
-            with suppress(FileNotFoundError):
-                os.unlink(str(staged_path))
             try:
                 staged = json.loads(staged_raw)
                 staged_secret = staged["secret"]
@@ -214,8 +212,14 @@ def resume_secret(database, port):
                 expires = float(staged["expires"])
             except (ValueError, TypeError, KeyError, RecursionError):
                 staged = None
-            if (staged is not None and staged_port == port and expires >= time.time()
-                    and isinstance(staged_secret, str) and _TOKEN.fullmatch(staged_secret)):
+            valid = (staged is not None and expires >= time.time()
+                     and isinstance(staged_secret, str) and _TOKEN.fullmatch(staged_secret) is not None)
+            if valid and staged_port != port:
+                # Staged for the map that resumes on another port: leave it, and the key, to that map.
+                return
+            with suppress(FileNotFoundError):
+                os.unlink(str(staged_path))
+            if valid:
                 _store_secret(database, staged_secret)
                 return
             with suppress(FileNotFoundError):
@@ -261,6 +265,25 @@ def recorded_port(database):
     return port if type(port) is int and 1 <= port <= 65535 else None
 
 
+def recorded_ports(database, limit=32):
+    """Ports recorded by maps of any store beside this one, such as another spelling of its path. Hints only."""
+    try:
+        directory = runtime_dir(database)
+        names = sorted(entry.name for entry in os.scandir(str(directory)) if entry.name.startswith("map-port-"))
+    except OSError:
+        return []
+    ports = []
+    for name in names[:limit]:
+        try:
+            value = json.loads(_read_private(directory / name) or "null")
+        except (OSError, ValueError, RecursionError):
+            continue
+        port = value.get("port") if isinstance(value, dict) else None
+        if type(port) is int and 1 <= port <= 65535 and port not in ports:
+            ports.append(port)
+    return ports
+
+
 def clear_port(database, port):
     """Drop the record while it still names this process and port: a map started after this one keeps its own."""
     path = port_path(database)
@@ -279,13 +302,17 @@ def forget_secret(database, *, own_only=False):
     path = secret_path(database)
     if not path.parent.is_dir():
         return
-    with private_files.locked(ticket_path(database), FORGET_LOCK_SECONDS):
-        if not own_only:
-            with suppress(FileNotFoundError):
-                os.unlink(str(handoff_secret_path(database)))
-        if not own_only or secret(database) is not None:
-            with suppress(FileNotFoundError):
-                os.unlink(str(path))
+    try:
+        with private_files.locked(ticket_path(database), FORGET_LOCK_SECONDS):
+            if not own_only:
+                with suppress(FileNotFoundError):
+                    os.unlink(str(handoff_secret_path(database)))
+            if not own_only or secret(database) is not None:
+                with suppress(FileNotFoundError):
+                    os.unlink(str(path))
+    except FileNotFoundError:
+        # The runtime directory was removed meanwhile: there is no key left to forget.
+        pass
 
 
 def authorized(database, value):

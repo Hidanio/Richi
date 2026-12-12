@@ -19,12 +19,12 @@ from richi_launcher.runtime import (ACTIVE_RUNTIME, LAUNCHER_ROOT, current_runti
                                     runtime_command)
 from richi_launcher.workspaces import choose_config
 from . import map_access, private_files
-from .errors import ArtifactError
+from .errors import ArtifactError, MemoryError
 from .map_preflight import preflight
-from .memory import Parser, MemoryError
+from .memory import Parser
 # maps is None when the installed launcher has no map protocol or another one.
-from .serve import (GENERATION_ENV, RESTARTED_ENV, compatible_health, config_arguments, database_schema,
-                    foreign_answer, maps, read_health, url, worker_environment)
+from .serve import (GENERATION_ENV, RESTARTED_ENV, RESUMED_ENV, compatible_health, config_arguments,
+                    database_schema, foreign_answer, maps, read_health, url, worker_environment)
 
 
 BASE = Path(__file__).resolve().parent
@@ -191,34 +191,53 @@ def _launch_lock(database):
         os.close(descriptor)
 
 
+def _is_map(health):
+    """A Richi map's health answer; without the launcher's map protocol only its application name is known."""
+    if maps is not None:
+        return maps.is_map(health)
+    return isinstance(health, dict) and health.get("application") == "project-memory-map"
+
+
 def _started_healthy(port, resolved_database, runtime_selection, config_file, cross_runtime):
     if not cross_runtime and config_file is not None:
         return healthy(port, resolved_database, runtime_selection, config_file)
+    # A map always reports its configuration file, so config_file=None cannot go through
+    # compatible_health, which would then require that the map report none.
     health = read_health(port)
-    return (maps is not None and maps.is_map(health)
+    return (_is_map(health)
             and health.get("database") == str(resolved_database)
             and health.get("runtime") == runtime_selection.as_dict()
             and (config_file is None or health.get("config_file") == str(config_file))
             and foreign_answer(port, health) is None)
 
 
+def _map_environment(config_file, workspace, config_required, *, clean_env_overrides=False, data_dir=None):
+    """The environment of a map process; a resumed map drops the storage selection of the command that paused it."""
+    environment = worker_environment(config_file, workspace, config_required)
+    if not clean_env_overrides:
+        return environment
+    for key in ("RICHI_DB", "RICHI_PORT", "RICHI_DATA_DIR"):
+        environment.pop(key, None)
+    if config_file is None:
+        for key in ("RICHI_CONFIG", "RICHI_ACTIVE_CONFIG", "RICHI_ACTIVE_WORKSPACE"):
+            environment.pop(key, None)
+        # Without --config the map gets --db, which only the default workspace accepts.
+        environment["RICHI_WORKSPACE"] = "default"
+    # A map selected through --config resolves its data directory before the active workspace label
+    # applies, so a named workspace without data_dir in its config needs it here, as richi map passes
+    # it. A workspace selected by name refuses RICHI_DATA_DIR.
+    if data_dir is not None and environment.get("RICHI_WORKSPACE") in (None, "default"):
+        environment["RICHI_DATA_DIR"] = str(data_dir)
+    environment[RESUMED_ENV] = "1"
+    return environment
+
+
 def _start(port, database, config_file, runtime_selection, config_required, workspace, runtime_dir,
            *, resumed_secret=None, clean_env_overrides=False, data_dir=None, cross_runtime=False):
     resolved_database = Path(database).resolve()
     log_path = runtime_dir / "map-server.log"
-    environment = worker_environment(config_file, workspace, config_required)
-    if clean_env_overrides:
-        environment.pop("RICHI_DB", None)
-        environment.pop("RICHI_PORT", None)
-        if config_file is None:
-            environment.pop("RICHI_CONFIG", None)
-            environment.pop("RICHI_ACTIVE_CONFIG", None)
-            environment.pop("RICHI_ACTIVE_WORKSPACE", None)
-            environment["RICHI_WORKSPACE"] = workspace or "default"
-        if workspace not in (None, "default") or data_dir is None:
-            environment.pop("RICHI_DATA_DIR", None)
-        else:
-            environment["RICHI_DATA_DIR"] = str(data_dir)
+    environment = _map_environment(config_file, workspace, config_required,
+                                   clean_env_overrides=clean_env_overrides, data_dir=data_dir)
     if resumed_secret:
         try:
             map_access.stage_resumed_secret(resolved_database, port, resumed_secret)
@@ -319,7 +338,7 @@ def _hand_off_in_place(port, health, database, config_file, runtime_selection):
     deadline, current = time.monotonic() + maps.HANDOFF_TIMEOUT, None
     while time.monotonic() < deadline:
         current = read_health(port)
-        if (compatible_health(current, database, runtime_selection, config_file)
+        if (compatible_health(current, Path(database).resolve(), runtime_selection, config_file)
                 and foreign_answer(port, current) is None):
             return {"url": url(port), "status": "restarted", "pid": current["pid"],
                     "previous": {"pid": health["pid"], "version": health["runtime"].get("version"),
@@ -382,19 +401,21 @@ def _launch_locked(database, first_port, config_file, runtime_selection, config_
                    restart, runtime_dir):
     ports = _ports(first_port)
     known = _known_ports(ports, database)
+    # A map reports the resolved path of its store.
+    served = Path(database).resolve()
     # A map re-executing on a new version has no health for a moment.
     restarting, _ = _store_restarts(known, database)
     transitioning, stale, foreign = [], None, None
     for port in known:
         health = read_health(port)
-        if not restart and compatible_health(health, database, runtime_selection, config_file):
+        if not restart and compatible_health(health, served, runtime_selection, config_file):
             reason = foreign_answer(port, health)
             if reason is None:
                 return {"url": url(port), "status": "existing"}
             # It claims to be this map but is not this user's map on that port.
             foreign = foreign or MapRefused(reason, port, health.get("pid"))
             continue
-        if not managed_health(health, database, config_file):
+        if not managed_health(health, served, config_file):
             continue
         if not restart and follows_itself(health):
             transitioning.append(port)
@@ -407,7 +428,7 @@ def _launch_locked(database, first_port, config_file, runtime_selection, config_
         deadline = time.monotonic() + 12
         while time.monotonic() < deadline:
             for port in transitioning:
-                if healthy(port, database, runtime_selection, config_file):
+                if healthy(port, served, runtime_selection, config_file):
                     return {"url": url(port), "status": "existing"}
             time.sleep(0.1)
         raise RuntimeError("Карта ещё использует другой runtime. Проверьте конфигурацию и "
@@ -457,9 +478,10 @@ def _stop_locked(database, first_port, config_file):
     ports = _known_ports(_ports(first_port), database)
     # Otherwise a map re-executing right now would be reported as not running.
     restarting, _ = _store_restarts(ports, database)
+    served = Path(database).resolve()
     for port in ports:
         health = read_health(port)
-        if managed_health(health, database, config_file):
+        if managed_health(health, served, config_file):
             return maps.stop(port, health).as_dict()
     if restarting:
         raise RuntimeError(RESTARTING % url(restarting[0]))
@@ -500,11 +522,35 @@ def _wait_stopped_drain(pid, runtime_payload, timeout=12):
         time.sleep(0.05)
 
 
-def _pause_matching_maps(database, resolved_database, target_guards, first_port, paused, *, can_read_secret):
+def _pause_ports(database, resolved_database, first_port):
+    """Where a map of this store may listen: the range, registered maps, and every port recorded beside it."""
     ports = _known_ports(_ports(first_port), resolved_database)
-    for extra in _known_ports((), database):
+    # A map started under another spelling of the same store, such as a different letter case on
+    # a case-insensitive Linux mount, recorded its port under that spelling. Each is verified below.
+    for extra in [*_known_ports((), database), *map_access.recorded_ports(resolved_database)]:
         if extra not in ports:
             ports.append(extra)
+    return ports
+
+
+def _capture_secret(resolved_database, health):
+    """The active edit key of a verified map, also when it was started under another spelling of the store."""
+    candidates = [resolved_database]
+    reported = health.get("database")
+    if _valid_health_database(reported) and Path(reported) != resolved_database:
+        candidates.append(Path(reported))
+    for candidate in candidates:
+        try:
+            value = map_access.read_process_secret(candidate, health["pid"])
+        except OSError:
+            value = None
+        if value:
+            return value
+    return None
+
+
+def _pause_matching_maps(database, resolved_database, target_guards, first_port, paused, *, can_read_secret):
+    ports = _pause_ports(database, resolved_database, first_port)
     _store_restarts(ports, database)
     if resolved_database != database:
         _store_restarts(ports, resolved_database)
@@ -554,12 +600,8 @@ def _pause_matching_maps(database, resolved_database, target_guards, first_port,
             cfg_path is not None and ws_name is None and "--config" in store_args
         )
         paused_data_dir = health.get("data_dir") if isinstance(health.get("data_dir"), str) and health.get("data_dir") else None
-        saved_secret = None
-        if can_read_secret:
-            try:
-                saved_secret = map_access.read_process_secret(resolved_database, health["pid"])
-            except OSError:
-                saved_secret = None
+        # The handoff is staged later under the store's canonical path, which the resumed map reads.
+        saved_secret = _capture_secret(resolved_database, health) if can_read_secret else None
         stopped = maps.stop(port, health)
         paused.append((port, cfg_path, cfg_required, ws_name, paused_data_dir, saved_secret))
         paused_ports.add(port)
@@ -588,9 +630,12 @@ def _resume_runtime(database, cfg_path, cfg_required, settings):
         return fallback
 
 
-def _resume_data_dir(database, ws_name, paused_data_dir, settings):
-    if ws_name not in (None, "default"):
-        return None
+def _resume_data_dir(database, paused_data_dir, settings):
+    """The data directory of a resumed map: the store's registration, else what the paused map reported.
+
+    A registered store must be served with its registered directory. This holds for named
+    workspaces too, whose config may omit data_dir.
+    """
     from .artifact_workspace import canonical_database, database_registration, registry
 
     try:
@@ -611,13 +656,34 @@ def _resume_data_dir(database, ws_name, paused_data_dir, settings):
     return None
 
 
+def _resume_port(port, first_port, database):
+    """The paused map's port, else the next free one near it, then in the configured range.
+
+    A port another map reserved while it re-executes is skipped, as richi map does.
+    """
+    candidates = list(dict.fromkeys([*_ports(port), *_ports(first_port)]))
+    _, reserved = _store_restarts(candidates, database, timeout=0)
+    return next((candidate for candidate in candidates if candidate not in reserved and available(candidate)), None)
+
+
+def _notice(message):
+    try:
+        print("Richi: " + message, file=sys.stderr, flush=True)
+    except (OSError, ValueError):
+        pass
+
+
 def _resume_paused_maps(paused, database, first_port, settings, runtime_dir):
-    if database_schema(database) in (None, 1):
-        return
+    """Restart the paused maps; returns notices for the user about maps that moved or did not start."""
+    if database_schema(database) in (None, 0, 1):
+        return ["the map on %s was not restarted: the store is not ready; run richi map" % url(item[0])
+                for item in paused]
+    notices = []
     base_runtime = current_runtime()
     for port, cfg_path, cfg_required, ws_name, paused_data_dir, saved_secret in paused:
-        target_port = port if available(port) else next((p for p in _ports(first_port) if available(p)), None)
+        target_port = _resume_port(port, first_port, database)
         if target_port is None:
+            notices.append("the map on %s was not restarted: no free local port; run richi map" % url(port))
             continue
         effective_cfg = cfg_path
         if effective_cfg is None:
@@ -627,7 +693,7 @@ def _resume_paused_maps(paused, database, first_port, settings, runtime_dir):
                 effective_cfg = None
         try:
             chosen_runtime = _resume_runtime(database, effective_cfg, cfg_required, settings)
-            target_data_dir = _resume_data_dir(database, ws_name, paused_data_dir, settings)
+            target_data_dir = _resume_data_dir(database, paused_data_dir, settings)
             _start(
                 target_port, database, effective_cfg, chosen_runtime, cfg_required, ws_name, runtime_dir,
                 resumed_secret=saved_secret if target_port == port else None,
@@ -641,6 +707,12 @@ def _resume_paused_maps(paused, database, first_port, settings, runtime_dir):
                     log.write(("Auto-resume after exclusive operation failed: " + str(exc) + "\n").encode("utf-8", "replace"))
             except OSError:
                 pass
+            notices.append("the map on %s was not restarted; run richi map. Details: %s"
+                           % (url(port), runtime_dir / "map-server.log"))
+            continue
+        if target_port != port:
+            notices.append("the map moved from %s to %s; open it with richi map" % (url(port), url(target_port)))
+    return notices
 
 
 @contextmanager
@@ -658,6 +730,7 @@ def pause_for_exclusive(settings):
     port_hint = getattr(settings, "port", None)
     first_port = port_hint if type(port_hint) is int and 1 <= port_hint <= 65535 else 8765
     paused = []
+    failed = False
     with ExitStack() as stack:
         runtime_dir = None
         try:
@@ -680,19 +753,29 @@ def pause_for_exclusive(settings):
                         raise ArtifactError("busy", "The artifact workspace is busy", complete=False) from exc
                     _settle(exc.port)
                     continue
-                if paused or not retry_ports or attempt == 2:
+                # A map that was re-executing is checked again even when another one is already paused.
+                if not retry_ports or attempt == 2:
                     break
-                _settle(retry_ports[0])
+                for port in retry_ports:
+                    _settle(port)
             yield bool(paused)
+        except BaseException:
+            failed = True
+            raise
         finally:
             if paused:
+                notices = []
                 try:
                     if database.is_file():
                         if runtime_dir is None:
                             runtime_dir = stack.enter_context(_launch_lock(database.resolve()))
-                        _resume_paused_maps(paused, database, first_port, settings, runtime_dir)
+                        notices = _resume_paused_maps(paused, database, first_port, settings, runtime_dir)
                 except (OSError, RuntimeError, ConfigError, TypeError):
                     pass
+                # A failed command reports its own error as JSON on stderr; the map log keeps the rest.
+                if not failed:
+                    for message in notices:
+                        _notice(message)
 
 
 def _main(argv=None):

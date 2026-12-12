@@ -1817,5 +1817,47 @@ assert.ok(surf.checks.includes('artifacts_required'));
         self.assertEqual(res.returncode, 0, f"stdout={res.stdout}\nstderr={res.stderr}")
 
 
+
+class OnboardingDagParityTests(unittest.TestCase):
+    """The onboarding page draws built-in DAGs from its own copy; it must follow the templates."""
+
+    def test_onboarding_dags_follow_builtin_templates(self):
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node not installed")
+        source = (serve.BASE / "map_assets" / "onboarding.js").read_text(encoding="utf-8")
+        start = source.index("  const BUILTIN_DAGS = {")
+        end = source.index("\n  };\n", start) + len("\n  };\n")
+        script = source[start:end] + "\nprocess.stdout.write(JSON.stringify(BUILTIN_DAGS));\n"
+        res = subprocess.run([node, "-e", script], capture_output=True, text=True, timeout=30)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        drawn = json.loads(res.stdout)
+        templates = scenarios.builtin_templates()
+
+        def closure(steps):
+            needs = {step["id"]: set(step.get("needs") or ()) for step in steps}
+            reach = {}
+
+            def ancestors(step_id):
+                if step_id not in reach:
+                    reach[step_id] = set()
+                    for parent in needs[step_id]:
+                        reach[step_id] |= {parent} | ancestors(parent)
+                return reach[step_id]
+
+            return {step_id: ancestors(step_id) for step_id in needs}
+
+        for template_id, dag in drawn.items():
+            with self.subTest(template=template_id):
+                self.assertIn(template_id, templates)
+                expected = templates[template_id]["definition"]["steps"]
+                self.assertEqual([step["id"] for step in dag["steps"]], [step["id"] for step in expected])
+                self.assertEqual([step["type"] for step in dag["steps"]], [step["type"] for step in expected])
+                for step, source_step in zip(dag["steps"], expected):
+                    # The page may omit edges implied by others, never add new ones.
+                    self.assertLessEqual(set(step["needs"]), set(source_step.get("needs") or ()), step["id"])
+                self.assertEqual(closure(dag["steps"]), closure(expected))
+
+
 if __name__ == "__main__":
     unittest.main()

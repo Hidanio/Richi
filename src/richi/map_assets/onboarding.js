@@ -1362,7 +1362,7 @@
         { id: 'code_critic', title: '6. Функциональный критик', role: 'subagent', type: 'instruction', needs: ['cross_review'], checks: ['no_dirty_git'], summary: 'Попытка опровергнуть функциональные замечания и пробелы в тестах контрпримерами.' },
         { id: 'architecture_review', title: '7. Аудит архитектуры', role: 'subagent', type: 'instruction', needs: ['cross_review'], checks: ['no_dirty_git'], summary: 'Трассировка операций через компоненты и проверка владения данными и контрактами.' },
         { id: 'architecture_critic', title: '8. Критик архитектуры', role: 'subagent', type: 'instruction', needs: ['architecture_review'], checks: ['no_dirty_git'], summary: 'Проверка архитектурных выводов и соседних корректных сценариев для предложенных фиксов.' },
-        { id: 'agent_debates', title: '9. Дебаты и ADR в /#storage', role: 'agent', type: 'instruction', needs: ['code_critic', 'architecture_critic'], checks: ['no_dirty_git'], summary: 'Спор авторов с критиками, критерии закрытия блокеров и публикация отчёта в /#storage.' }
+        { id: 'agent_debates', title: '9. Дебаты и ADR в /#storage', role: 'agent', type: 'storage', needs: ['code_critic', 'architecture_critic'], checks: ['no_dirty_git'], summary: 'Спор авторов с критиками, критерии закрытия блокеров, итоговый список находок и публикация отчёта в /#storage.' }
       ]
     },
     'review': {

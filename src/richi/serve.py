@@ -77,6 +77,10 @@ LISTEN_FD_ENV = "RICHI_MAP_LISTEN_FD"
 # Set by a map for the process that replaces it (a reload or a hand-off): that one keeps the edit
 # key, and any other map process that starts for the store ends it.
 RESTARTED_ENV = "RICHI_MAP_RESTARTED"
+# Set by the command that paused a map for an exclusive operation and now starts it again. That
+# command released the store a moment ago, and another command may briefly hold it.
+RESUMED_ENV = "RICHI_MAP_RESUMED"
+RESUME_LOCK_WAIT = 5.0
 HANDOFF_FEATURES = (LISTEN_FD,)
 
 
@@ -851,7 +855,7 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
         def sanitizer_request(self, action, body=None, receipt=None):
             from . import artifact_workspace, memory, sanitizer, sanitizer_tasks
 
-            if (settings is None or settings.database != database or settings.workspace != workspace
+            if (settings is None or settings.database.resolve() != database or settings.workspace != workspace
                     or action == "progress" and not self.notification_database_matches()):
                 return self.send_data(409, {"error": "Reopen the map in the selected workspace", "code": "store_changed"})
             expected = self.headers.get("X-Richi-Sanitizer-Store")
@@ -952,7 +956,7 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
         def notification_snapshot(self, raw=None):
             from . import memory, notifications
 
-            if settings is None:
+            if settings is None or getattr(settings, "data_dir", None) is None:
                 return self.send_data(503, {"error": "Настройки уведомлений недоступны", "code": "unavailable"})
             if raw is not None:
                 supplied = self.headers.get(NOTIFICATION_TOKEN_HEADER, "")
@@ -992,7 +996,7 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
                 if card["action"] == "migration":
                     # Explicit database selection must preserve the artifact directory as well.
                     command = ["richi", *store]
-                    if "--db" in store and getattr(settings, "data_dir", None) is not None:
+                    if "--db" in store:
                         command = ["env", "RICHI_DATA_DIR=" + str(settings.data_dir), *command]
                     card["details"]["commands"] = [shlex.join([*command, "migrate"])]
                 elif card["action"] == "update" and getattr(settings, "dev", False) and getattr(settings, "development_source", None):
@@ -1002,7 +1006,7 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
         def record_notification_report(self, report):
             from . import memory, notifications
 
-            if settings is None:
+            if settings is None or getattr(settings, "data_dir", None) is None:
                 return None
             try:
                 if not self.notification_database_matches():
@@ -1780,9 +1784,11 @@ def _main(argv=None):
         parser.error(str(exc))
     from . import artifact_workspace
 
+    # Popped before anything copies the environment, so no child map inherits it.
+    resumed = os.environ.pop(RESUMED_ENV, None) == "1"
     try:
         settings = artifact_workspace.canonical_settings(settings)
-        with artifact_workspace.operation_lock(settings):
+        with artifact_workspace.operation_lock(settings, wait=RESUME_LOCK_WAIT if resumed else 0.0):
             artifact_workspace.check_pending(settings)
             return _serve_selected(settings, args, parser)
     except artifact_workspace.ArtifactError as exc:

@@ -600,7 +600,7 @@ def _render_step_payload(run_row, step_row, step_spec, ctx, definition, *, proje
         if "tail_lines" in params:
             payload["tail_lines"] = params["tail_lines"]
     elif kind == "storage":
-        payload["text"] = _render_field(params["text"], step_ctx, line=False,
+        payload["text"] = _render_field(instruction_text(step_spec, run_row, definition), step_ctx, line=False,
                                         limit=templating.MAX_RENDERED, field="params.text", empty=False)
         if "artifact_id" in params:
             payload["artifact_id"] = _render_field(params["artifact_id"], title_ctx, line=True,

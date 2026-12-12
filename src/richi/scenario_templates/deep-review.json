@@ -27,7 +27,7 @@
       "title": "1. Self-review",
       "needs": [],
       "params": {
-        "text": "Pin the target base SHA and PR head SHA and perform a read-only author self-review of the full diff for {{inputs.target}} without modifying repository files (check `richi brief \"architecture invariants\"` for project constraints). Walk through the change from the author's perspective: what must work, what was actually verified, and where doubts or unverified assumptions remain. Pass your concrete findings (`file:line`) and check results to cross-review."
+        "text": "Pin the target base SHA and PR head SHA and perform a read-only author self-review of the full diff for {{inputs.target}} without modifying repository files (check `richi brief \"architecture invariants\"` for project constraints). Walk through the change from the author's perspective: what must work, what was actually verified, and where doubts or unverified assumptions remain. Pass your concrete findings (`file:line`) and check results to cross-review. Keep the report summary under about 8,000 characters and put details in `data` or an artifact."
       },
       "checks": [
         {
@@ -45,7 +45,7 @@
         "subagent": true
       },
       "params": {
-        "text": "Review target: {{inputs.target}}. In a clean read-only subagent context—given only the PR goal, requirements, pinned base/head SHAs and full branch diff/code without other reviewers' notes—independently investigate the branch. Pass every discovered bug to cross-review with exact trigger conditions, who/what it affects, and concrete code proof (`file:line`)."
+        "text": "Review target: {{inputs.target}}. In a clean read-only subagent context—given only the PR goal, requirements, pinned base/head SHAs and full branch diff/code without other reviewers' notes—independently investigate the branch. Pass every discovered bug to cross-review with exact trigger conditions, who/what it affects, and concrete code proof (`file:line`). Keep the report summary under about 8,000 characters and put details in `data` or an artifact."
       },
       "checks": [
         {
@@ -63,7 +63,7 @@
         "subagent": true
       },
       "params": {
-        "text": "Review target: {{inputs.target}}. In a clean subagent context—given only the PR goal, requirements and code without other reviewers' notes, and keeping repository files untouched (use a disposable temporary directory/store for any live run)—choose an important user scenario, record the expected observable result in advance, execute the action, and verify its actual effect with a subsequent call. Pass the exact steps, prior expectation and observed result to cross-review."
+        "text": "Review target: {{inputs.target}}. In a clean subagent context—given only the PR goal, requirements and code without other reviewers' notes, and keeping repository files untouched (use a disposable temporary directory/store for any live run)—choose an important user scenario (including at least one valid but non-default configuration, such as a hand-written config file that omits optional keys), record the expected observable result in advance, execute the action, and verify its actual effect with a subsequent call. Pass the exact steps, prior expectation and observed result to cross-review. Keep the report summary under about 8,000 characters and put details in `data` or an artifact."
       },
       "checks": [
         {
@@ -81,7 +81,7 @@
         "subagent": true
       },
       "params": {
-        "text": "Review target: {{inputs.target}}. In a clean read-only subagent context—given only the PR goal, requirements and code without other reviewers' notes—audit both changed tests and all existing test callers of touched functions, contracts and endpoints across `tests/`. Choose plausible breakages (including partial/mock caller objects, error paths and OS/Python matrix differences) and verify which concrete test catches each breakage without modifying tracked files. Pass the breakage variant, catching test name and check outcome—or the exact test gap—to cross-review."
+        "text": "Review target: {{inputs.target}}. In a clean read-only subagent context—given only the PR goal, requirements and code without other reviewers' notes—audit both changed tests and all existing test callers of touched functions, contracts and endpoints across `tests/`. Choose plausible breakages (including partial/mock caller objects, error paths and OS/Python matrix differences) and verify which concrete test catches each breakage without modifying tracked files. Pass the breakage variant, catching test name and check outcome—or the exact test gap—to cross-review. Keep the report summary under about 8,000 characters and put details in `data` or an artifact."
       },
       "checks": [
         {
@@ -101,7 +101,7 @@
         "test_suite_review"
       ],
       "params": {
-        "text": "Review target: {{inputs.target}}. Exchange and compare the reports from stages 1–4 in read-only mode: self-review ({{steps.self_review.summary | default('skipped')}}), independent review ({{steps.independent_review.summary | default('skipped')}}), user-perspective check ({{steps.user_journey_check.summary | default('skipped')}}) and test review ({{steps.test_suite_review.summary | default('skipped')}}). Re-verify claims against code on the pinned SHAs, resolve discrepancies, assign stable IDs (`F-1..` for functional bugs and test gaps, `A-1..` for system-structure questions), route functional/test items to `code_critic`, and route system-design questions to `architecture_review`."
+        "text": "Review target: {{inputs.target}}. Exchange and compare the reports from stages 1–4 in read-only mode: self-review ({{steps.self_review.summary | default('skipped')}}), independent review ({{steps.independent_review.summary | default('skipped')}}), user-perspective check ({{steps.user_journey_check.summary | default('skipped')}}) and test review ({{steps.test_suite_review.summary | default('skipped')}}). Re-verify claims against code on the pinned SHAs, resolve discrepancies, assign stable IDs (`F-1..` for functional bugs and test gaps, `A-1..` for system-structure questions), route functional/test items to `code_critic`, and route system-design questions to `architecture_review`. Keep the report summary under about 8,000 characters and put details in `data` or an artifact."
       },
       "checks": [
         {
@@ -121,7 +121,7 @@
         "subagent": true
       },
       "params": {
-        "text": "Review target: {{inputs.target}}. Act as an adversarial functional critic in read-only mode on ({{steps.cross_review.summary | default('none')}}). Attempt to refute every substantive functional and test-gap ID: check preconditions, reproduce the scenario, test counterexamples, and verify whether any proposed fix breaks existing callers or tests. Pass per-ID verdict, proof and exact conditions under which the conclusion holds to debates."
+        "text": "Review target: {{inputs.target}}. Act as an adversarial functional critic in read-only mode on ({{steps.cross_review.summary | default('none')}}). Attempt to refute every substantive functional and test-gap ID: check preconditions, reproduce the scenario, test counterexamples, and verify whether any proposed fix breaks existing callers or tests. Pass per-ID verdict, proof and exact conditions under which the conclusion holds to debates. Keep the report summary under about 8,000 characters and put details in `data` or an artifact."
       },
       "checks": [
         {
@@ -141,7 +141,7 @@
         "subagent": true
       },
       "params": {
-        "text": "Review target: {{inputs.target}}. Addressing system-structure questions from cross-review ({{steps.cross_review.summary | default('none')}}) and checking `richi recall \"architecture boundaries invariants\"` in read-only mode, trace key operations end-to-end across components and verify who owns data, locks, contracts and outcomes. Pass every architectural finding to `architecture_critic` with its ID (`A-1..`), violated guarantee and concrete scenario in which the problem manifests."
+        "text": "Review target: {{inputs.target}}. Addressing system-structure questions from cross-review ({{steps.cross_review.summary | default('none')}}) and checking `richi recall \"architecture boundaries invariants\"` in read-only mode, trace key operations end-to-end across components and verify who owns data, locks, contracts and outcomes. Pass every architectural finding to `architecture_critic` with its ID (`A-1..`), violated guarantee and concrete scenario in which the problem manifests. Keep the report summary under about 8,000 characters and put details in `data` or an artifact."
       },
       "checks": [
         {
@@ -161,7 +161,7 @@
         "subagent": true
       },
       "params": {
-        "text": "Review target: {{inputs.target}}. Act as a skeptical architectural critic in read-only mode on ({{steps.architecture_review.summary | default('none')}}). Attempt to refute the architect's conclusions across valid configurations and event orderings. Whenever a fix is proposed, verify neighboring working scenarios and all existing callers of touched interfaces (including test fixtures and older/cross-runtime callers) so the fix introduces no regression. Pass counterexamples and separate verdicts on the problem vs its proposed fix to debates."
+        "text": "Review target: {{inputs.target}}. Act as a skeptical architectural critic in read-only mode on ({{steps.architecture_review.summary | default('none')}}). Attempt to refute the architect's conclusions across valid configurations and event orderings. Whenever a fix is proposed, verify neighboring working scenarios and all existing callers of touched interfaces (including test fixtures and older/cross-runtime callers) so the fix introduces no regression. Pass counterexamples and separate verdicts on the problem vs its proposed fix to debates. Keep the report summary under about 8,000 characters and put details in `data` or an artifact."
       },
       "checks": [
         {
@@ -172,14 +172,16 @@
     },
     {
       "id": "agent_debates",
-      "type": "instruction",
+      "type": "storage",
       "title": "9. Debates and merge verdict",
       "needs": [
         "code_critic",
         "architecture_critic"
       ],
       "params": {
-        "text": "Review target: {{inputs.target}}. Conduct the final debate between finding authors and both critics—functional critic ({{steps.code_critic.summary | default('none')}}) and architectural critic ({{steps.architecture_critic.summary | default('none')}})—on all contested and blocking IDs in read-only mode: address the strongest counterexample for each ID, evaluate the response, and if an available check resolves a dispute, run it on the same pinned SHA (without dirtying tracked files). Return the merge recommendation, grounds, blocker closure criteria (`fix_now`, `backlog_followup` with suggested `richi tracker add <TITLE> --outcome <DETAILS> --project <ID> --request-id <KEY>` commands without writing tasks unprompted, and `drop`) and substantive open questions; after any later `fix_now` edits, re-run all impacted test callers across `tests/` and re-check the full branch diff. In prod runs (`artifact_put_hint` present), publish the synthesis via stdin (`richi artifact put - --name deep-review.md --id <PROJECT_SLUG>-deep-review-<SLUG> --title \"Deep Review Synthesis\" --type report --base 0 --project <ID> --request-id <REQ_ID>`, following `artifact_put_hint`; omit `--title`/`--type` on `--base <HEAD_UUID>` updates) + `richi artifact shorten <URI>` and attach `artifacts: [\"<SHORT_URI>\"]`."
+        "text": "Review target: {{inputs.target}}. Conduct the final debate between finding authors and both critics—functional critic ({{steps.code_critic.summary | default('none')}}) and architectural critic ({{steps.architecture_critic.summary | default('none')}})—on all contested and blocking IDs in read-only mode: address the strongest counterexample for each ID, evaluate the response, and if an available check resolves a dispute, run it on the same pinned SHA (without dirtying tracked files). Return the merge recommendation, grounds, blocker closure criteria (`fix_now`, `backlog_followup` with suggested `richi tracker add <TITLE> --outcome <DETAILS> --project <ID> --request-id <KEY>` commands without writing tasks unprompted, and `drop`) and substantive open questions; after any later `fix_now` edits, re-run all impacted test callers across `tests/` and re-check the full branch diff. Optionally return the final reconciled list in `data.findings`, each issue once, with `file`, `line`, `severity` (P0, P1, P2 or nit), `title`, `evidence` and `status` (`confirmed` or `disproved`), so Review Hub and `scenario eval --score` can read it. In prod runs with a registered project (`step.storage.initialized` and `artifact_put_hint` present), publish the synthesis to `/#storage` via `step.storage.commands.put_stdin` (`--name deep-review.md`, `--base` from `step.storage.recommended_base`, omitting `--title`/`--type` when `step.storage.existing` is present) + `richi artifact shorten <URI>` and attach `artifacts: [\"<SHORT_URI>\"]`.",
+        "artifact_id": "deep-review",
+        "artifact_type": "report"
       },
       "checks": [
         {

@@ -588,3 +588,62 @@ class InstalledArtifactTests(unittest.TestCase):
                     finally:
                         if beta_map is not None:
                             stop_test_map(beta_map, beta_db)
+
+    def test_named_workspace_without_data_dir_keeps_its_storage_across_exclusive_operations(self):
+        from contextlib import closing
+        from artifact_legacy_fixture import previous_artifact_layout
+        from richi import memory
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            env = cli_environment(root)
+
+            def command(*args):
+                proc = subprocess.run([sys.executable, "-I", "-m", "richi", *map(str, args)], env=env, cwd=root,
+                                      capture_output=True, timeout=60, text=True)
+                self.assertEqual(proc.returncode, 0, proc.stderr + proc.stdout)
+                return json.loads(proc.stdout)
+
+            def read(path):
+                with urllib.request.urlopen(started["url"].rstrip("/") + path, timeout=10) as response:
+                    return json.load(response)
+
+            # A hand-written config may omit data_dir: a named workspace keeps its own directory.
+            config = Path(command("workspace", "create", "alpha")["config_file"])
+            raw = json.loads(config.read_text(encoding="utf-8"))
+            raw.pop("data_dir")
+            config.write_text(json.dumps(raw), encoding="utf-8")
+            alpha_db = Path(command("-w", "alpha", "init")["database"]).resolve()
+            snapshot = root / "alpha-flat.sqlite3"
+            command("-w", "alpha", "backup", "--output", snapshot)
+            with closing(memory.connect(alpha_db)) as conn, memory.transaction(conn):
+                previous_artifact_layout(conn, 7)
+
+            started = command("-w", "alpha", "map", "--port", free_port(), "--no-open")
+            try:
+                previous = read("/api/health")
+                self.assertEqual(previous["data_dir"], str(alpha_db.parent))
+                operations = (
+                    ("migrate", lambda: command("-w", "alpha", "migrate"), "migrated"),
+                    ("init", lambda: command("-w", "alpha", "init"), "existing"),
+                )
+                for name, run, status in operations:
+                    with self.subTest(operation=name):
+                        self.assertEqual(run()["status"], status)
+                        health = read("/api/health")
+                        self.assertNotEqual(health["pid"], previous["pid"])
+                        self.assertEqual((health["workspace"], health["data_dir"]), ("alpha", str(alpha_db.parent)))
+                        self.assertEqual(read("/api/storage/overview")["store_status"], "ready")
+                        previous = health
+
+                # Recovering a flat SQLite backup into the registered name pauses and resumes the map too.
+                for suffix in ("", "-wal", "-shm", "-journal"):
+                    Path(str(alpha_db) + suffix).unlink(missing_ok=True)
+                recovered = command("--workspace", "default", "--db", snapshot, "backup", "--output", alpha_db)
+                self.assertEqual(recovered["status"], "created")
+                health = read("/api/health")
+                self.assertNotEqual(health["pid"], previous["pid"])
+                self.assertEqual(health["data_dir"], str(alpha_db.parent))
+                self.assertEqual(read("/api/storage/overview")["store_status"], "ready")
+            finally:
+                stop_test_map(started, alpha_db)
