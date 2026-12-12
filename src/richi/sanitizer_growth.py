@@ -22,7 +22,12 @@ def _history(points, now, size, window):
     points.append(latest)
     if len(points) <= MAX_POINTS:
         return points
-    # Compact only when full. A rolling window can span one extra bucket,
+    # A more recent reading of the same size supports the same growth
+    # threshold for longer. Drop duplicates before approximating by bucket.
+    points = sorted({point[1]: point for point in points}.values())
+    if len(points) <= MAX_POINTS:
+        return points
+    # A rolling window can span one extra bucket,
     # and the last measurement can outlive the minimum in its bucket.
     bucket = window // BUCKETS
     minima = {}

@@ -136,8 +136,8 @@ def _remove(plan, files, before):
     return "removed" if files else "already_removed"
 
 
-def _change(plan, enabled, restore=None):
-    files, before = _inspect(plan)
+def _change(plan, enabled, restore=None, *, inspected=None):
+    files, before = inspected if inspected is not None else _inspect(plan)
     if not enabled:
         return _remove(plan, files, before)
     if len(files) == len(plan["files"]) and before["active"] and before["enabled"]:
@@ -245,19 +245,19 @@ def _restored(plan, previous):
 
 def _transition(settings, plan, previous_hours, current_hours, remember, restore):
     previous = _plan(settings, previous_hours) if previous_hours else None
-    inspected = _inspect(previous) if previous else None
+    # A failed first query cannot have changed the job. Keep offline edits
+    # available until a change really needs a recovery record.
+    inspected = _inspect(previous or plan)
     same_interval = previous is not None and previous_hours == current_hours
     if same_interval and restore is None and inspected[1]["active"] and inspected[1]["enabled"]:
         return "already_installed"
     if remember:
-        if not previous:
-            os_jobs._inventory(plan)
         intervals = [hours for hours in dict.fromkeys((previous_hours, current_hours)) if hours is not None]
-        remember(intervals, dict(inspected[1], files=inspected[0]) if inspected else None)
+        remember(intervals, dict(inspected[1], files=inspected[0]) if previous else None)
     try:
         if previous and current_hours is not None and (not same_interval or restore is not None):
             return _reschedule(previous, plan, inspected, restore)
-        return _change(plan, current_hours is not None, restore)
+        return _change(plan, current_hours is not None, restore, inspected=inspected)
     except (OSError, config.ConfigError, MemoryError):
         if remember and _restored(plan, previous):
             try:

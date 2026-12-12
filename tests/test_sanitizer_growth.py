@@ -47,6 +47,14 @@ class DirectoryGrowthTests(unittest.TestCase):
                 _, changes, _ = self.scan(samples, minute, 201, interval=47, identity=identity, notify=True)
                 self.assertFalse(changes)
 
+    def test_repeated_notify_checks_at_the_same_size_keep_distinct_baselines(self):
+        samples, _, _ = self.scan({}, 0, 100, interval=47, notify=True)
+        samples, _, _ = self.scan(samples, 90, 101, interval=47, notify=True)
+        for minute in range(100, 125):
+            samples, _, _ = self.scan(samples, minute, 105, interval=47, notify=True)
+        _, changes, _ = self.scan(samples, 90 + 47 * 60, 201, interval=47, notify=True)
+        self.assertEqual([c["delta_bytes"] for c in changes], [100])
+
     def test_background_readings_survive_compaction_when_an_older_minimum_expires(self):
         for count in (23, 24, 25, 26, 500):
             with self.subTest(count=count):

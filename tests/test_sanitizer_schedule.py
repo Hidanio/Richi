@@ -97,6 +97,23 @@ class SanitizerScheduleTests(unittest.TestCase):
             self.assertFalse(timer.exists())
             self.assertFalse(service.exists())
 
+    def test_unavailable_manager_on_first_enable_does_not_block_offline_interval_edits(self):
+        for platform in ("darwin", "linux"):
+            with self.subTest(platform=platform), patch.object(schedule.sys, "platform", platform):
+                settings = self.workspace(platform)
+                with patch.object(schedule.os_jobs, "_query", side_effect=config.ConfigError("offline")):
+                    with self.assertRaisesRegex(MemoryError, "offline"):
+                        sanitizer.configure(settings, enabled=True)
+                    self.assertNotIn("schedule_pending", sanitizer.status(settings))
+                    current = sanitizer.configure(settings, interval_hours=5, growth_bytes=42)
+                    self.assertFalse(sanitizer.configure(settings, enabled=False)["enabled"])
+                self.assertEqual(self.calls, [])
+                self.assertFalse(current["enabled"])
+                self.assertEqual((current["interval_hours"], current["growth_bytes"]), (5, 42))
+                self.assertTrue(sanitizer.configure(settings, enabled=True)["enabled"])
+                self.assertTrue(schedule.os_jobs._inventory(schedule._plan(settings, 5)))
+                self.calls.clear()
+
     def test_existing_hourly_jobs_can_be_rescheduled_and_disabled_in_place(self):
         for platform in ("darwin", "linux"):
             with self.subTest(platform=platform), patch.object(schedule.sys, "platform", platform):
