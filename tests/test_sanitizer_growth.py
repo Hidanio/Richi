@@ -116,6 +116,17 @@ class DirectoryGrowthTests(unittest.TestCase):
         _, changes, _ = self.scan(samples, 300, 200, interval=5, notify=True)
         self.assertEqual(changes[0]["delta_bytes"], 100)
 
+    def test_manual_scans_do_not_compact_a_legacy_background_reading(self):
+        samples = {}
+        for minute in range(0, 120, 5):
+            samples, _, _ = self.scan(samples, minute, {0: 100, 90: 101}.get(minute, 105))
+        del samples["/tmp/run"]["notify_points"]
+        samples, _, _ = self.scan(samples, 120, 105, interval=47, notify=True)
+        for minute in range(125, 150, 5):
+            samples, _, _ = self.scan(samples, minute, 105, interval=47)
+        _, changes, _ = self.scan(samples, 120 + 47 * 60, 201, interval=47, notify=True)
+        self.assertEqual([c["delta_bytes"] for c in changes], [100])
+
     def test_accumulated_growth_is_measured_in_bytes_over_a_bounded_window(self):
         samples, changes, compared = self.scan({}, 0, 1000)
         self.assertEqual((changes, compared), ([], 0))

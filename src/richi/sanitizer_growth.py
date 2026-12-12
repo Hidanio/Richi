@@ -39,6 +39,10 @@ def _history(points, now, size, window):
 def _recent(last, cutoff, now):
     # Compact the two streams independently so frequent manual checks cannot
     # evict a scheduled measurement before its comparison window expires.
+    if "notify_points" not in last:
+        # Legacy histories mixed both kinds of check. Protect all their points
+        # from manual compaction until new background readings take over.
+        last = {"notify_points": last.get("points", ())}
     return {key: [p for p in last.get(key, ()) if cutoff <= p[0] <= now]
             for key in ("points", "notify_points")}
 

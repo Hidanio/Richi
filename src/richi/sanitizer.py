@@ -197,9 +197,11 @@ def configure(settings, *, enabled=None, interval_hours=None, min_free_bytes=Non
         try:
             _save(settings, state)
         except OSError:
-            if current != previous:
+            # Reapplying the saved interval can still start a stopped job.
+            running = rollback.get("active") and rollback.get("enabled")
+            if current != previous or (current is not None and rollback and not running):
                 _schedule(settings, current, previous, rollback)
-                if previous is None or rollback.get("active") and rollback.get("enabled"):
+                if previous is None or running:
                     try:
                         _save(settings, saved)
                     except OSError:

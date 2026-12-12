@@ -223,7 +223,7 @@ class SanitizerScheduleTests(unittest.TestCase):
                     self.assertNotIn("schedule_change", sanitizer._state(settings))
 
     def test_save_failure_does_not_reload_an_unloaded_launch_agent(self):
-        for variant in ("unloaded", "absent", "pending"):
+        for variant in ("unloaded", "absent", "pending", "retry", "revert"):
             with self.subTest(variant=variant), patch.object(schedule.sys, "platform", "darwin"):
                 settings = self.workspace(variant)
                 saved = sanitizer.configure(settings, enabled=True)
@@ -232,20 +232,25 @@ class SanitizerScheduleTests(unittest.TestCase):
                 plist, = plan["files"]
                 if variant == "absent":
                     plist.unlink()
-                elif variant == "pending":
+                elif variant in ("pending", "retry", "revert"):
                     sanitizer._save(settings, dict(saved, schedule_change=[1, 5]))
-                    plist.write_bytes(schedule._plan(settings, 5)["files"][plist])
+                    if variant != "retry":
+                        plist.write_bytes(schedule._plan(settings, 5)["files"][plist])
                 save = sanitizer._save
 
                 def fail_commit(settings, state):
-                    if state["interval_hours"] == 5:
+                    if state["growth_bytes"] == 99:
                         raise OSError("no space")
                     save(settings, state)
 
                 self.calls.clear()
                 with patch.object(sanitizer, "_save", side_effect=fail_commit):
                     with self.assertRaisesRegex(OSError, "no space"):
-                        sanitizer.configure(settings, interval_hours=5)
+                        if variant in ("retry", "revert"):
+                            sanitizer.configure(settings, retry_schedule=True, growth_bytes=99)
+                        else:
+                            sanitizer.configure(settings, interval_hours=5, growth_bytes=99)
+                self.assertEqual(sanitizer.status(settings)["growth_bytes"], saved["growth_bytes"])
                 self.assertEqual([args[0] for args in self.calls], ["bootstrap", "bootout"])
                 self.assertNotIn(plan["label"], self.registered)
                 self.assertEqual(schedule.os_jobs._inventory(plan), [] if variant == "absent" else [plist])
@@ -255,12 +260,12 @@ class SanitizerScheduleTests(unittest.TestCase):
 
     def test_systemd_rollback_restores_activity_and_autostart_independently(self):
         for active in (False, True):
-            for failure in ("register", "save", "retrysave"):
+            for failure in ("register", "save", "retrysave", "revert"):
                 with self.subTest(active=active, failure=failure), patch.object(schedule.sys, "platform", "linux"):
                     settings = self.workspace(failure + str(int(active)))
                     saved = sanitizer.configure(settings, enabled=True, interval_hours=5)
                     previous = schedule._plan(settings, 5)
-                    if failure == "retrysave":
+                    if failure in ("retrysave", "revert"):
                         sanitizer._save(settings, dict(saved, schedule_change=[5, 3]))
                         for path, content in schedule._plan(settings, 3)["files"].items():
                             path.write_bytes(content)
@@ -281,7 +286,7 @@ class SanitizerScheduleTests(unittest.TestCase):
                             flags["active"] = True
 
                     def commit(settings, state):
-                        if failure in ("save", "retrysave") and state["interval_hours"] == 3:
+                        if failure != "register" and state["growth_bytes"] == 99:
                             raise OSError("no space")
                         save(settings, state)
 
@@ -289,7 +294,8 @@ class SanitizerScheduleTests(unittest.TestCase):
                             patch.object(schedule.os_jobs, "_run", side_effect=run), \
                             patch.object(sanitizer, "_save", side_effect=commit):
                         with self.assertRaisesRegex((MemoryError, OSError), "registration failed|no space"):
-                            sanitizer.configure(settings, interval_hours=3)
+                            sanitizer.configure(settings, interval_hours=5 if failure == "revert" else 3,
+                                                growth_bytes=99)
                     self.assertEqual(flags, dict(active=active, enabled=not active))
                     self.assertEqual(schedule.os_jobs._inventory(previous), list(previous["files"]))
 

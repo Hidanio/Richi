@@ -246,13 +246,16 @@ def _restored(plan, previous):
 def _transition(settings, plan, previous_hours, current_hours, remember, restore):
     previous = _plan(settings, previous_hours) if previous_hours else None
     inspected = _inspect(previous) if previous else None
+    same_interval = previous is not None and previous_hours == current_hours
+    if same_interval and restore is None and inspected[1]["active"] and inspected[1]["enabled"]:
+        return "already_installed"
     if remember:
         if not previous:
             os_jobs._inventory(plan)
         intervals = [hours for hours in dict.fromkeys((previous_hours, current_hours)) if hours is not None]
         remember(intervals, dict(inspected[1], files=inspected[0]) if inspected else None)
     try:
-        if previous and current_hours is not None and previous_hours != current_hours:
+        if previous and current_hours is not None and (not same_interval or restore is not None):
             return _reschedule(previous, plan, inspected, restore)
         return _change(plan, current_hours is not None, restore)
     except (OSError, config.ConfigError, MemoryError):
@@ -278,9 +281,8 @@ def set_enabled(settings, enabled, interval_hours=DEFAULT_INTERVAL_HOURS, *, pre
                     interval_hours = previous_interval_hours or pending[-1]
             plan = _plan(settings, interval_hours)
             current = interval_hours if enabled else None
-            # A retry can find the new files before the job has been started.
-            # Capture its state even if the files already match the request.
-            if previous_interval_hours != current or (pending is not None and enabled):
+            # Capture registration even when the files already match the request.
+            if previous_interval_hours is not None or enabled:
                 status = _transition(settings, plan, previous_interval_hours, current, remember, restore)
             else:
                 status = _change(plan, enabled)
