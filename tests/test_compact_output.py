@@ -11,10 +11,39 @@ from unittest.mock import patch
 
 import test_recall as fixtures
 import test_git_cli as git_fixtures
-from richi import git_sources, memory, output
+from richi import compact, git_sources, memory, output
 
 
 class OutputContextTests(unittest.TestCase):
+    def test_authored_conclusion_is_kept_with_its_qualifications(self):
+        lead = "Recovery took 17 ms on one warm reader. Cold readers were excluded."
+        for heading in ("## Details", "## Подробности"):
+            full = lead + "\n\n" + heading + "\n\n" + "Previous observations. " * 12
+            self.assertEqual(compact.summary_excerpt(full, len(lead) - 1), ("", True))
+            self.assertEqual(compact.summary_excerpt(full, len(lead)), (lead, True))
+            self.assertEqual(compact.summary_excerpt(full, len(full)), (full, False))
+        self.assertFalse(compact.authored_lead("A first paragraph.\n\nDetails about a different run."))
+
+    def test_budgeted_recall_keeps_authored_result_and_limitation_together(self):
+        lead = "Latency fell by 12 ms. Diversity also fell. Only the October cohort was measured."
+        ref = "entry:trial"
+        card = compact.card({"id": "trial", "summary": lead + "\n\n## Details\n\n" + "Sample. " * 90}, ref, len(lead))
+        card["summary_excerpt"] = "Latency fell by 12 ms.\n[…]"
+        response = {"results": [card], "edges": []}
+        before = compact.fit_response(response, 4000)
+        narrow = before["budget"]["output_chars"] + 5
+        for budget, expected in ((4000, lead), (narrow, "")):
+            result = compact.fit_response(response, budget, {ref: lead})
+            saved, = result["results"]
+            self.assertEqual(saved["summary_excerpt"], expected)
+            self.assertEqual(saved["read_more"], {"command": "entry get", "id": "trial"})
+            self.assertEqual(result["budget"]["output_chars"], len(output.rendered(result)))
+            self.assertLessEqual(result["budget"]["output_chars"], budget)
+
+    def test_excerpt_keeps_numbered_items_with_their_text(self):
+        body = "Finding.\n1. " + "Long item " * 20 + ".\n2. Only samples matched."
+        self.assertEqual(compact.excerpt(body, 45), ("Finding.\n[…]\n2. Only samples matched.", True))
+
     def test_nested_contexts_and_exceptions_restore_the_callers_format(self):
         value = {"text": "Условие: только после проверки.\nException: cold restore.", "items": [1, None]}
         pretty = json.dumps(value, ensure_ascii=False, indent=2) + "\n"

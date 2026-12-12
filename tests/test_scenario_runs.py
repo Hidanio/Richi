@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from richi import memory, rules, scenario_eval, scenario_format, scenario_runs, scenario_tasks, scenarios
+from richi import memory, rules, scenario_eval, scenario_format, scenario_runs, scenario_tasks, scenarios, templating
 
 
 class ScenarioRunsTests(unittest.TestCase):
@@ -50,6 +50,288 @@ class ScenarioRunsTests(unittest.TestCase):
         with memory.transaction(self.conn):
             return scenarios.change(self.conn, {"action": "add", "scope": "global", "definition": definition},
                                     memory, author=self.chat_a)["scenario"]
+
+    def test_measurement_preview_follows_data_dependencies(self):
+        for case in ("measure-first", "side-first", "transitive", "disabled", "waiting", "enabled-later", "with-note"):
+            with self.subTest(case=case):
+                side = {"id": "side", "type": "instruction", "needs": [], "params": {"text": "Inspect"}}
+                review = {"id": "review", "type": "instruction", "needs": ["measure", "side"],
+                          "params": {"text": "Audit {{steps.measure.data.measurements}}"}}
+                if case == "transitive":
+                    side["needs"] = ["measure"]
+                    review["needs"] = ["side"]
+                if case == "disabled":
+                    review["if"] = "steps.measure.status == 'failed'"
+                if case == "waiting":
+                    review["if"] = "steps.side.status != 'done'"
+                if case in ("enabled-later", "with-note"):
+                    review["if"] = "steps.side.status == 'done'"
+                if case == "with-note":
+                    review["params"]["text"] += " {{steps.side.summary}}"
+                self.add_scenario({
+                    "format": "richi-scenario", "format_version": 1, "id": case, "title": case,
+                    "steps": [{"id": "measure", "type": "instruction", "params": {"text": "Measure"},
+                               "checks": [{"kind": "measurement_evidence"}]}, side, review],
+                })
+                with memory.transaction(self.conn):
+                    options = dict(author=self.chat_a, now_override=self.t0)
+                    rid = scenario_runs.start_run(self.conn, memory, self.db, case, project_id=None, **options)["run_id"]
+                    args = self.conn, memory, self.db, rid
+                    if case == "side-first":
+                        scenario_runs.claim_step(*args, "side", **options)
+                        scenario_runs.report_step(*args, "side", {"status": "done", "summary": "Ready"}, **options)
+                    scenario_runs.claim_step(*args, "measure", **options)
+                    row = dict(metric="p95", unit="ms", value="17", sample="x" * templating.MAX_RENDERED)
+                    report = {"status": "done", "summary": "Cold run", "data": {"measurements": [row]}}
+                    result = scenario_runs.report_step(*args, "measure", report, **options)
+                    if case in ("disabled", "waiting"):
+                        self.assertEqual(result["status"], "accepted", result)
+                    elif case in ("enabled-later", "with-note"):
+                        self.assertEqual(result["status"], "accepted", result)
+                        scenario_runs.claim_step(*args, "side", **options)
+                        side_result = scenario_runs.report_step(
+                            *args, "side", {"status": "done", "summary": "Ready"}, **options)
+                        self.assertEqual(side_result["status"], "accepted", side_result)
+                        review_step = scenario_runs.claim_step(*args, "review", **options)["step"]
+                        self.assertIn(f"richi scenario status {rid} --step measure", review_step["text"])
+                        if case == "with-note":
+                            self.assertTrue(review_step["text"].endswith(" Ready"))
+                        saved = scenario_runs.step_result(self.conn, memory, rid, "measure")
+                        self.assertEqual(saved["data"]["measurements"], [row])
+                    else:
+                        self.assertEqual(result["status"], "rejected", result)
+                        self.assertIn("Step review", str(result["reasons"]))
+                        row["sample"] = "cold"
+                        retry = scenario_runs.report_step(*args, "measure", report, **options)
+                        self.assertEqual(retry["status"], "accepted", retry)
+
+    def test_large_review_handles_failed_reports_without_assuming_measurement_shape(self):
+        template = "{{steps.ok.data.measurements}} {{steps.other.data.measurements[0] | default('none')}}"
+        checks = [{"kind": "measurement_evidence"}]
+        definition = {"steps": [{"id": name, "checks": checks} for name in ("ok", "other")]}
+        ok = dict(status="done", data={"measurements": [{"sample": "x" * templating.MAX_RENDERED}]})
+        for value in (None, 42, False, {}):
+            with self.subTest(value=value):
+                other = dict(status="failed", data={"measurements": value})
+                ctx = dict(run={"id": "trial"}, steps={"ok": ok, "other": other})
+                text = scenario_runs.render_instruction(template, ctx, definition)
+                self.assertIn("--step ok", text)
+                self.assertTrue(text.endswith(" none"), text[:100])
+
+        failed = dict(status="failed", key="batch.1", data={"other": "y" * templating.MAX_RENDERED})
+        matrix = dict(ok, status="failed", items=[dict(ok, key="batch.0"), failed])
+        ctx = dict(run={"id": "trial"}, steps={"ok": matrix})
+        for path in ("steps.ok", "steps.ok.items", "steps.ok.data.measurements"):
+            text = scenario_runs.render_instruction("Read {{" + path + "}}", ctx, definition)
+            self.assertIn("--step batch.0", text)
+            self.assertEqual("--step batch.1" in text, not path.endswith("measurements"))
+        matrix["items"].reverse()
+        for path in ("steps.ok.items | first", "steps.ok.items[0].data"):
+            text = scenario_runs.render_instruction("Read {{" + path + "}}", ctx, definition)
+            self.assertIn("--step batch.1", text)
+            self.assertNotIn("--step batch.0", text)
+
+    def test_pending_gate_defers_context_dependent_measurement_reviews(self):
+        for root, guard in (("agent", "agent.id == 'claude'"), ("date", "now.date == '2026-11-27'"),
+                            ("path", "project.path == ''")):
+            with self.subTest(root=root):
+                self.add_scenario({
+                    "format": "richi-scenario", "format_version": 1, "id": root, "title": "Approval",
+                    "steps": [
+                        {"id": "measure", "type": "instruction", "params": {"text": "Measure"},
+                         "checks": [{"kind": "measurement_evidence"}]},
+                        {"id": "approve", "type": "gate", "params": {"question": "OK?", "options": ["yes", "no"]}},
+                        {"id": "audit", "type": "instruction", "if": guard,
+                         "params": {"text": "Audit {{steps.measure.data.measurements}}"}},
+                    ],
+                })
+                with memory.transaction(self.conn):
+                    options = dict(author=self.chat_a, now_override=self.t0)
+                    rid = scenario_runs.start_run(self.conn, memory, self.db, root, project_id=None, **options)["run_id"]
+                    args = self.conn, memory, self.db, rid
+                    scenario_runs.claim_step(*args, "measure", **options)
+                    row = dict(metric="p95", unit="ms", value="17", sample="x" * templating.MAX_RENDERED)
+                    report = dict(status="done", summary="Trial", data={"measurements": [row]})
+                    result = scenario_runs.report_step(*args, "measure", report, **options)
+                    self.assertEqual(result["status"], "accepted", result)
+                    options["author"] = self.chat_b
+                    result = scenario_runs.answer_step(*args, "approve", "yes", **options)
+                    if root == "agent":
+                        self.assertEqual(result["run_status"], "done")
+                    else:
+                        audit = scenario_runs.claim_step(*args, "audit", **options)["step"]
+                        self.assertIn(f"richi scenario status {rid} --step measure", audit["text"])
+
+    def test_command_preview_and_scheduler_see_the_same_exit_code(self):
+        self.add_scenario({
+            "format": "richi-scenario", "format_version": 1, "id": "exit-code", "title": "Measure",
+            "steps": [
+                {"id": "measure", "type": "command", "params": {"command": "true", "expect_exit": 0},
+                 "checks": [{"kind": "measurement_evidence"}]},
+                {"id": "review", "type": "instruction", "if": "steps.measure.exit_code != 0",
+                 "params": {"text": "Audit {{steps.measure.data.measurements}}"}},
+            ],
+        })
+        with memory.transaction(self.conn):
+            options = dict(author=self.chat_a, now_override=self.t0)
+            rid = scenario_runs.start_run(self.conn, memory, self.db, "exit-code", project_id=None, **options)["run_id"]
+            args = self.conn, memory, self.db, rid
+            scenario_runs.claim_step(*args, "measure", **options)
+            sample = dict(metric="p95", unit="ms", value="17", sample="x" * templating.MAX_RENDERED)
+            report = dict(status="done", summary="Passed", data={"measurements": [sample], "exit_code": 0},
+                          files=["output.csv"], evidence=[{"source": "reader"}])
+            result = scenario_runs.report_step(*args, "measure", report, **options)
+            self.assertEqual(result["status"], "accepted", result)
+            self.assertEqual(result["run_status"], "done")
+            stored = scenario_runs.step_result(self.conn, memory, rid, "measure")
+            self.assertEqual(stored["exit_code"], 0)
+            for name in ("summary", "files", "evidence", "data"):
+                self.assertEqual(stored[name], report[name])
+
+    def test_latest_fork_reuses_only_unchanged_review_of_large_measurements(self):
+        definition = {
+            "format": "richi-scenario", "format_version": 1, "id": "late-review", "title": "Late review",
+            "steps": [
+                {"id": "measure", "type": "instruction", "params": {"text": "Measure"},
+                 "checks": [{"kind": "measurement_evidence"}]},
+                {"id": "side", "type": "instruction", "needs": [], "params": {"text": "Inspect"}},
+                {"id": "review", "type": "instruction", "needs": ["measure", "side"],
+                 "if": "steps.side.status == 'done'", "params": {"text": "Audit {{steps.measure.data.measurements}}"}},
+                {"id": "finish", "type": "instruction", "params": {"text": "Finish"}},
+            ],
+        }
+        saved = self.add_scenario(definition)
+        with memory.transaction(self.conn):
+            options = dict(author=self.chat_a, now_override=self.t0)
+            rid = scenario_runs.start_run(self.conn, memory, self.db, "late-review", project_id=None, **options)["run_id"]
+            args = self.conn, memory, self.db, rid
+            sample = dict(metric="p95", unit="ms", value="17", sample="x" * templating.MAX_RENDERED)
+            for name in ("measure", "side", "review"):
+                step = scenario_runs.claim_step(*args, name, **options)["step"]
+                if name == "review":
+                    self.assertIn(f"richi scenario status {rid} --step measure", step["text"])
+                data = {"measurements": [sample]} if name == "measure" else {}
+                report = dict(status="done", summary="Ready", data=data)
+                self.assertEqual(scenario_runs.report_step(*args, name, report, **options)["status"], "accepted")
+            for preview in (True, False):
+                result = scenario_eval.fork_run(*args, "finish", use_latest=True, dry_run=preview, **options)
+                self.assertEqual(result["recompute_steps"], ["finish"])
+            definition["steps"][2]["params"]["text"] = "Audit {{steps.measure.data.measurements | first}}"
+            scenarios.change(self.conn, {"action": "update", "scope": "global", "definition": definition,
+                                         "expected_updated_at": saved["updated_at"]}, memory, author=self.chat_a)
+            with self.assertRaisesRegex(memory.MemoryError, "Cannot freeze prerequisite 'review'"):
+                scenario_eval.fork_run(*args, "finish", use_latest=True, dry_run=True, **options)
+
+    def test_pending_measurement_default_does_not_inflate_instruction(self):
+        prefix = "Audit {{steps.a.data.measurements}} "
+        text = prefix + "{{steps.b.data.measurements | default('waiting for the next measurement sample')}}"
+        self.add_scenario({
+            "format": "richi-scenario", "format_version": 1, "id": "parallel", "title": "Parallel",
+            "steps": [{"id": name, "type": "instruction", "needs": [], "params": {"text": "Measure"},
+                       "checks": [{"kind": "measurement_evidence"}]} for name in ("a", "b")]
+                     + [{"id": "review", "type": "instruction", "needs": ["a", "b"], "params": {"text": text}}],
+        })
+        with memory.transaction(self.conn):
+            options = dict(author=self.chat_a, now_override=self.t0)
+            rid = scenario_runs.start_run(self.conn, memory, self.db, "parallel", project_id=None, **options)["run_id"]
+            args = self.conn, memory, self.db, rid
+            row = dict(metric="p95", unit="ms", value="17", sample="x" * (templating.MAX_RENDERED - 88))
+            for name, data in (("a", dict(measurements=[row])), ("b", dict(measurements=[], no_measurements_reason="No data"))):
+                scenario_runs.claim_step(*args, name, **options)
+                result = scenario_runs.report_step(*args, name, dict(status="done", summary="Trial", data=data), **options)
+                self.assertEqual(result["status"], "accepted", result)
+            review = scenario_runs.claim_step(*args, "review", **options)["step"]
+            self.assertEqual(review["text"], "Audit " + json.dumps([row], sort_keys=True) + " []")
+
+    def test_both_report_orders_check_combined_instruction_while_editable(self):
+        self.add_scenario({
+            "format": "richi-scenario", "format_version": 1, "id": "combined", "title": "Combined",
+            "steps": [
+                {"id": "measure", "type": "instruction", "params": {"text": "Measure"},
+                 "checks": [{"kind": "measurement_evidence"}]},
+                {"id": "side", "type": "instruction", "needs": [], "params": {"text": "Observe"}},
+                {"id": "review", "type": "instruction", "needs": ["measure", "side"],
+                 "params": {"text": "Audit {{steps.measure.data.measurements}} {{steps.side.summary}}"}},
+            ],
+        })
+        for first, last in (("measure", "side"), ("side", "measure")):
+            with self.subTest(last=last), memory.transaction(self.conn):
+                options = dict(author=self.chat_a, now_override=self.t0)
+                rid = scenario_runs.start_run(self.conn, memory, self.db, "combined", project_id=None, **options)["run_id"]
+                args = self.conn, memory, self.db, rid
+                large = "x" * (templating.MAX_RENDERED // 2 + 1)
+                sample = dict(metric="p95", unit="ms", value="17", sample=large)
+                reports = {"side": dict(status="done", summary=large),
+                           "measure": dict(status="done", summary="Trial", data={"measurements": [sample]})}
+                for key in (first, last):
+                    scenario_runs.claim_step(*args, key, **options)
+                    result = scenario_runs.report_step(*args, key, reports[key], **options)
+                    self.assertEqual(result["status"], "accepted" if key == first else "rejected", result)
+                self.assertIn("Step review", str(result["reasons"]))
+                if last == "measure":
+                    sample["sample"] = "Cold requests"
+                else:
+                    reports[last]["summary"] = "Cold requests"
+                retry = scenario_runs.report_step(*args, last, reports[last], **options)
+                self.assertEqual(retry["status"], "accepted", retry)
+                self.assertEqual(scenario_runs.claim_step(*args, "review", **options)["step"]["key"], "review")
+
+    def test_partial_matrix_checks_known_text_without_rejecting_short_filters(self):
+        for case, expr in (("aggregate", "measurements | default('[]')"), ("count", "measurements | length"),
+                           ("selected", "measurements | first"), ("fixed", "measurements | first"),
+                           ("indexed", "measurements[0].sample"), ("empty", "measurements | first"),
+                           ("failed", "measurements | first"), ("failed-index", "measurements[0].sample"),
+                           ("late", "measurements"), ("late-shell", "measurements | shell"),
+                           ("instance", "items[1].data.measurements"), ("late-instance", "items[1].data.measurements"),
+                           ("container", "items[1].data"), ("whole", "data")):
+            with self.subTest(case=case):
+                path = "steps.measure." + ("data." if expr.startswith("measurements") else "") + expr
+                review = {"id": "review", "type": "instruction", "needs": ["measure"],
+                          "params": {"text": "Audit {{" + path + "}}"}}
+                if case.startswith("late"):
+                    review["if"] = "steps.measure.status == 'done'"
+                self.add_scenario({
+                    "format": "richi-scenario", "format_version": 1, "id": case, "title": case,
+                    "steps": [
+                        {"id": "measure", "type": "instruction", "matrix": {"batch": ["a", "b"]},
+                         "continue_on_failure": case.startswith("failed"),
+                         "params": {"text": "Measure {{matrix.batch}}"}, "checks": [{"kind": "measurement_evidence"}]},
+                        review,
+                    ],
+                })
+                with memory.transaction(self.conn):
+                    options = dict(author=self.chat_a, now_override=self.t0)
+                    rid = scenario_runs.start_run(self.conn, memory, self.db, case, project_id=None, **options)["run_id"]
+                    args = self.conn, memory, self.db, rid
+                    # The first reported observation is fixed only if it comes
+                    # from the leading instance. The other may be displaced.
+                    keys = ("measure.0", "measure.1") if case in ("fixed", "indexed") else ("measure.1", "measure.0")
+                    for key in keys:
+                        scenario_runs.claim_step(*args, key, **options)
+                        sample = "x" * templating.MAX_RENDERED if key == keys[0] else "cold"
+                        row = dict(metric="p95", unit="ms", value="17", sample=sample)
+                        report = {"status": "done", "summary": "Cold run", "data": {"measurements": [row]}}
+                        if case == "empty" and key == "measure.0":
+                            report["data"] = dict(measurements=[], no_measurements_reason="No data")
+                        if case.startswith("failed") and key == "measure.0":
+                            report = {"status": "failed", "summary": "Reader unavailable"}
+                        result = scenario_runs.report_step(*args, key, report, **options)
+                        if case in ("aggregate", "fixed", "indexed", "instance", "container", "whole") and key == keys[0]:
+                            self.assertEqual(result["status"], "rejected", result)
+                            self.assertIn("Step review", str(result["reasons"]))
+                            row["sample"] = "warm"
+                            result = scenario_runs.report_step(*args, key, report, **options)
+                        self.assertEqual(result["status"], "accepted", result)
+                    if case == "empty" or case.startswith(("failed", "late")):
+                        stored = scenario_runs.step_result(self.conn, memory, rid, "measure.1")
+                        self.assertEqual(stored["matrix"], {"batch": "b"})
+                        review = scenario_runs.claim_step(*args, "review", **options)["step"]
+                        self.assertIn(path, review["text"])
+                        self.assertIn(f"richi scenario status {rid} --step measure.1", review["text"])
+                        if case.startswith("failed") or case == "late-instance":
+                            self.assertNotIn("--step measure.0", review["text"])
+                        elif case.startswith("late"):
+                            self.assertIn(f"richi scenario status {rid} --step measure.0", review["text"])
 
     def start_stats_run(self, name):
         self.add_scenario({
@@ -430,12 +712,85 @@ class ScenarioRunsTests(unittest.TestCase):
         final_task = memory.entry_get(self.conn, run["task_entry_id"])
         self.assertEqual(final_task["work_state"], "done")
         self.assertEqual(scenario_runs.scenario_stats(self.conn, memory, scenario_id="review")["first_pass_rate"], 0.0)
-        self.assertIn("✓ approve (done)", final_task["summary"])
+        self.assertIn("Decisions:", final_task["summary"])
+        self.assertIn(" — all", final_task["summary"])
+        self.assertNotIn("2 findings ranked", final_task["summary"])
+        self.assertNotIn("Steps:", final_task["summary"])
         journal = scenarios.log(self.conn, run_id=run_id, entries=50)
         actions = [entry["action"] for entry in journal["entries"]]
         for expected_action in ("run_started", "matrix_expanded", "claimed", "report_rejected",
                                 "report_accepted", "waiting_human", "answered", "run_done"):
             self.assertIn(expected_action, actions)
+
+    def test_waiting_task_tracks_gate_decision_and_record_before_next_gate(self):
+        self.add_scenario({
+            "format": "richi-scenario", "format_version": 1, "id": "two-gates", "title": "Two gates",
+            "steps": [
+                {"id": "design", "type": "gate", "params": {"question": "Which design?"}},
+                {"id": "save", "type": "memory.record", "needs": ["design"],
+                 "params": {"kind": "note", "entry_id": "note:design", "title": "Design",
+                            "summary": "{{steps.design.answer}}"}},
+                {"id": "release", "type": "gate", "needs": ["save"], "params": {"question": "Ship?"}},
+            ],
+        })
+        args = self.conn, memory, self.db
+        with memory.transaction(self.conn):
+            run = scenario_runs.start_run(*args, "two-gates", author=self.chat_a)
+            task = memory.entry_get(self.conn, run["task_entry_id"])
+            self.assertIn("Current steps: design (waiting_human)", task["summary"])
+            task["title"] = "Design review"
+            task["tags"].append("user-tag")
+            task["knowledge_state"] = "superseded"
+            task["expected_updated_at"] = task.pop("updated_at")
+            del task["created_at"]
+            memory.entry_put(self.conn, task)
+            result = scenario_runs.answer_step(*args, run["run_id"], "design", "partition", author=self.chat_a)
+        self.assertEqual(result["run_status"], "waiting")
+        updated = memory.entry_get(self.conn, run["task_entry_id"])
+        self.assertEqual(updated["work_state"], "blocked")
+        self.assertIn("Current steps: release (waiting_human)", updated["summary"])
+        self.assertNotIn("design (waiting_human)", updated["summary"])
+        self.assertIn("Decisions: design — partition", updated["summary"])
+        self.assertIn("Recorded results: entry:note:design", updated["summary"])
+        self.assertEqual(updated["title"], task["title"])
+        self.assertEqual(updated["tags"], task["tags"])
+        self.assertEqual(updated["knowledge_state"], "superseded")
+
+    def test_running_task_tracks_report_block_retry_and_skip_but_ignores_leases(self):
+        self.add_scenario({
+            "format": "richi-scenario", "format_version": 1, "id": "handoff", "title": "Handoff",
+            "steps": [
+                {"id": "prepare", "type": "instruction", "params": {"text": "Prepare"}},
+                {"id": "review", "type": "instruction", "needs": ["prepare"],
+                 "params": {"text": "Review {{steps.prepare.data.optional}}"}},
+                {"id": "parallel", "type": "instruction", "needs": [], "params": {"text": "Inspect"}},
+            ],
+        })
+        with memory.transaction(self.conn):
+            run = scenario_runs.start_run(self.conn, memory, self.db, "handoff", author=self.chat_a)
+            args = self.conn, memory, self.db, run["run_id"]
+            actor = {"author": self.chat_a, "now_override": self.t0}
+
+            def task():
+                return memory.entry_get(self.conn, run["task_entry_id"], history=True)
+
+            scenario_runs.claim_step(*args, "parallel", **actor)
+            scenario_runs.claim_step(*args, "prepare", **actor)
+            scenario_runs.report_step(*args, "prepare", {"status": "done", "summary": "Ready"}, **actor)
+            self.assertIn("Current steps: review; parallel", task()["summary"])
+            blocked = scenario_runs.claim_step(*args, "review", **actor)
+            self.assertEqual(blocked["run_status"], "running")
+            self.assertIn("review (blocked)", task()["summary"])
+            scenario_runs.retry_step(*args, "review", **actor)
+            self.assertIn("Current steps: review; parallel", task()["summary"])
+            scenario_runs.skip_step(*args, "review", "Optional", **actor)
+            before = task()
+            self.assertIn("Current steps: parallel", before["summary"])
+            self.assertNotIn("claimed", before["summary"])
+            scenario_runs.release_step(self.conn, memory, run["run_id"], "parallel", **actor)
+            scenario_runs.next_step(*args, claim=True, **actor)
+            scenario_runs.claim_step(*args, "parallel", author=self.chat_b, now_override=self.t0 + timedelta(minutes=31))
+            self.assertEqual(task(), before)
 
     def test_lease_expiry_releases_step_for_another_chat(self):
         with memory.transaction(self.conn):

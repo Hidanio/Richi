@@ -17,6 +17,9 @@
     if(sel.size>=items.length)return {ok:true};
     const ancByStep=new Map(items.map(s=>[s.id,scenarioAncestors(items,s.id)]));
     for(const u of items){
+      if(u.type==='memory.record'&&u.params?.evidence_from&&sel.has(u.id)!==sel.has(u.params.evidence_from)){
+        return {ok:false,reason:'Включите шаг записи и его источник артефактов evidence_from в один кубик.'};
+      }
       if(sel.has(u.id))continue;
       if(u.type==='memory.record'&&u.params?.verified_by&&sel.has(u.params.verified_by)){
         return {ok:false,reason:'Невыбранный шаг «'+(u.title||u.id)+'» проверяется через verified_by выбранным шагом «'+u.params.verified_by+'» — включите оба шага в кубик или снимите замену.'};
@@ -36,6 +39,9 @@
     const selSet=new Set(listFallback(selectedIds));
     const chosen=draft.steps.filter(s=>selSet.has(s.id));
     if(!chosen.length)throw new Error('Выберите хотя бы один шаг для сохранения в кубик.');
+    if(chosen.some(s=>s.type==='memory.record'&&s.params?.evidence_from&&!selSet.has(s.params.evidence_from))){
+      throw new Error('Включите в кубик шаг с артефактами для evidence_from.');
+    }
 
     const blockInputs={};
     const callBindings={};
@@ -279,9 +285,13 @@
       }else if(st.type==='memory.recall'){
         memoryReads.push({stepId:st.id,kind:'memory.recall',query:String(p.query||'')});
       }else if(st.type==='memory.brief'){
-        memoryReads.push({stepId:st.id,kind:'memory.brief',query:String(p.question||'')});
+        memoryReads.push({stepId:st.id,kind:'memory.brief',query:String(p.question||''),forPlanning:p.for_planning===true});
       }else if(st.type==='memory.record'){
-        memoryRecords.push({stepId:st.id,kind:p.kind||'decision',state:p.knowledge_state||'hypothesis',verifiedBy:p.verified_by||'',entryId:p.entry_id||'',title:p.title||'',summary:p.summary||''});
+        memoryRecords.push({
+          stepId:st.id,kind:p.kind||'decision',state:p.knowledge_state||'hypothesis',
+          verifiedBy:p.verified_by||'',evidenceFrom:p.evidence_from||'',
+          entryId:p.entry_id||'',title:p.title||'',summary:p.summary||'',
+        });
       }else if(st.type==='scenario'){
         subScenarios.push({stepId:st.id,scenario:p.scenario||'?',scope:p.scope||'',inputs:p.inputs||{}});
       }else if(st.type==='condition'){
@@ -299,6 +309,14 @@
       commands,skills,instructions,storageSteps,prompts,memoryReads,memoryRecords,
       subScenarios,conditions,secrets,checks:[...checks].sort(),requiresTrust,
     };
+  }
+  function scenarioImportRecordText(record){
+    const header='['+record.stepId+'] '+record.kind+' · state='+record.state
+      +(record.verifiedBy?' (verified_by: '+record.verifiedBy+')':'');
+    const evidence=record.evidenceFrom
+      ?'При записи Richi перенесёт ссылки на артефакты и связанные с ними замеры из успешных отчётов шага «'+record.evidenceFrom+'» (evidence_from).'
+      :'';
+    return [header,evidence,record.entryId,record.title,record.summary].filter(Boolean).join('\n');
   }
   function scenarioImportCommands(def,opts={}){
     const id=String(def?.id||'block').trim()||'block';
@@ -335,9 +353,6 @@
       :parsed;
     if(candidate.format!==undefined&&candidate.format!=='richi-scenario'){
       throw new Error('Неизвестный формат «'+String(candidate.format)+'» (ожидается richi-scenario).');
-    }
-    if(candidate.format_version!==undefined&&candidate.format_version!==1){
-      throw new Error('Версия формата '+String(candidate.format_version)+' не поддерживается (нужна 1).');
     }
     if(!Array.isArray(candidate.steps)||!candidate.steps.length){
       throw new Error('В JSON отсутствует непустой список шагов steps.');
@@ -422,7 +437,7 @@
     const fileName=(def.id||'block')+(scenarioIsBlock(def)?'.richi-block.json':'.richi-scenario.json');
     const panel=ruleDialog('Экспорт JSON: '+(def.title||def.id),scenarioScopeText(item)+' · '+def.id);
     const {dialog,body,foot}=panel;
-    body.append(make('p','tools-inline-note','Переносимый JSON в стандартном формате richi-scenario (v1). Его можно скачать файлом, отправить коллеге, положить в репозиторий или импортировать в другой workspace через вкладку «Кубики» либо команду richi scenario import.'));
+    body.append(make('p','tools-inline-note','Переносимый JSON в стандартном формате richi-scenario (v'+def.format_version+'). Его можно скачать файлом, отправить коллеге, положить в репозиторий или импортировать в другой workspace через вкладку «Кубики» либо команду richi scenario import.'));
     const actRow=make('div','rule-actions');
     const dlBtn=toolButton('⬇ Скачать '+fileName,()=>{
       downloadTextFile(fileName,jsonText);
@@ -591,11 +606,11 @@
         }
         if(surf.memoryRecords.length){
           appendSurfaceDetail(previewBox,'Запись в память знаний ('+surf.memoryRecords.length+'):',
-            surf.memoryRecords.map(m=>'['+m.stepId+'] '+m.kind+' · state='+m.state+(m.verifiedBy?' (verified_by: '+m.verifiedBy+')':'')+'\n'+[m.entryId,m.title,m.summary].filter(Boolean).join('\n')));
+            surf.memoryRecords.map(scenarioImportRecordText));
         }
         if(surf.memoryReads.length){
           appendSurfaceDetail(previewBox,'Чтение памяти ('+surf.memoryReads.length+'):',
-            surf.memoryReads.map(m=>'['+m.stepId+' · '+m.kind+'] '+m.query));
+            surf.memoryReads.map(m=>'['+m.stepId+' · '+m.kind+(m.forPlanning?' · подсказки для плана':'')+'] '+m.query));
         }
         if(surf.conditions.length){
           appendSurfaceDetail(previewBox,'Условия и матрицы ('+surf.conditions.length+'):',

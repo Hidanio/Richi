@@ -16,7 +16,7 @@
     "summary_text": {
       "type": "text",
       "title": "Outcome summary",
-      "description": "Summary of upstream step results to verify and store",
+      "description": "Decision proposed for confirmation, its scope, supporting evidence and conditions for reconsidering it",
       "required": true
     }
   },

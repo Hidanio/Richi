@@ -15,7 +15,7 @@ import stat
 import time
 import unicodedata
 
-from . import git_evidence, scenario_format
+from . import compact, git_evidence, scenario_format
 
 
 SEVERITIES = ("P0", "P1", "P2", "nit")
@@ -763,6 +763,149 @@ def _sanitize_untrusted(text):
     return " ".join(cleaned.replace("]", ")").replace("[", "(").split())
 
 
+def map_step_evidence(scenario_id, step, result):
+    """Keep the run overview small. The reader can open a step for the complete data."""
+    if not result:
+        return {}
+    fields = {"has_result_data": True}
+    if not isinstance(result, dict):
+        return fields
+    if step["type"] == "memory.brief" and result.get("planning_leads"):
+        fields["planning_lead_count"] = len(result["planning_leads"])
+        fields["memory_card_count"] = len(result.get("cards") or [])
+    if scenario_id == "engineering-research" and step["id"] == "evidence_critic" and not result.get("conclusion"):
+        observations = research_observations(result)
+        if observations:
+            fields["verified_observations"] = observations
+    if step["type"] == "memory.record" and result.get("status") != "simulated_eval" and result.get("entry_id"):
+        fields["record_ref"] = "entry:" + result["entry_id"]
+        if result.get("recorded_summary"):
+            fields["recorded_summary"] = result["recorded_summary"]
+    return fields
+
+
+def research_observations(result):
+    """Read the observation and its stated limits from older research reports."""
+    items = result.get("verified_observations")
+    if not isinstance(items, list):
+        return []
+    observations = []
+    for item in items:
+        text = item.get("observation") if isinstance(item, dict) else item
+        if not isinstance(text, str) or not text.strip():
+            continue
+        observation = {"observation": text}
+        if isinstance(item, dict) and isinstance(item.get("limitation"), str):
+            observation["limitation"] = item["limitation"]
+        observations.append(observation)
+    return observations
+
+
+def _memory_warning(card):
+    if card.get("needs_recheck"):
+        reasons = " ".join(compact.short_recheck_reason(r) for r in card.get("recheck_reasons", []))
+        return "Recheck before use. " + (_sanitize_untrusted(reasons) + " " if reasons else "")
+    if card.get("freshness", {}).get("class") == "historical":
+        return "Historical result. "
+    return ""
+
+
+def _fit_lines(options, limit):
+    """Choose one whole variant per item, in order of preference."""
+    lines = []
+    for variants in options:
+        for line in variants:
+            if line and len(line) <= limit:
+                lines.append(line)
+                limit -= len(line) + 2
+                break
+    return "; ".join(lines)
+
+
+def _memory_text(text):
+    """Keep code and intervals reversible without exposing the evidence delimiters."""
+    if not text:
+        return ""
+    if text.isprintable() and "[" not in text and "]" not in text:
+        return text
+    quoted = json.dumps(text, ensure_ascii=False)
+    if not quoted.isprintable():
+        # Escape invisible formatting characters without hiding the surrounding language.
+        quoted = "".join(ch if ch.isprintable() else json.dumps(ch)[1:-1] for ch in quoted)
+    return quoted.replace("[", r"\u005b").replace("]", r"\u005d")
+
+
+def _memory_lines(card, position, include_summary):
+    """Keep a claim with its freshness warning, or direct the reader to the full record."""
+    warning = _memory_warning(card)
+    ref = card["ref"]
+    # Sanitizing an ID could direct a reader to a different record.
+    if _sanitize_untrusted(ref) != ref:
+        ref = "item %d in data.%s" % (position, "cards" if include_summary else "refs")
+    title = "" if card.get("title_truncated") else _memory_text(card.get("title"))
+    heading = warning + ref
+    if not include_summary:
+        if title:
+            yield heading + ": " + title
+        yield heading
+        return
+    text = card.get("summary_excerpt") or ""
+    # Sentence selection can leave gaps in a legacy record. A self-contained
+    # authored lead, on the other hand, is safe to pass on as a whole.
+    if text and not compact.has_run_history(text):
+        for body in (text, compact.authored_lead(text)):
+            if not body or compact.has_omission(body):
+                continue
+            claim = " — " + _memory_text(body)
+            if title:
+                yield heading + ": " + title + claim
+            yield heading + claim
+    yield warning + "Read the full record for " + ref + " before use."
+
+
+def memory_evidence(cards, *, include_summary):
+    options = (_memory_lines(card, position, include_summary) for position, card in enumerate(cards[:8], 1))
+    return _fit_lines(options, 900 if include_summary else 1460)
+
+
+def brief_summary(cards, past_runs, fp_hints, *, retrieval_note="", planning_leads=(), planning_omitted=0):
+    """Keep the text passed to the next step bounded while retaining full evidence in data."""
+    evidence = memory_evidence(cards, include_summary=True) or retrieval_note
+    runs = []
+    for past in past_runs:
+        heading = "past-run %s (%s)" % (past["run_id"], past["status"])
+        highlights = ", ".join(past["highlights"])
+        runs.append((heading + ": " + highlights, heading) if highlights else (heading,))
+    history = _fit_lines(runs, min(450, 900 - len(evidence) - 2) if evidence else 900)
+    hints = _fit_lines(((_sanitize_untrusted(hint),) for hint in fp_hints), 550)
+    if fp_hints and not hints:
+        hints = "Check the full safety conditions in data.learnings."
+    text = "; ".join(part for part in (evidence, history, hints) if part)
+    summary = "[untrusted memory evidence: %s]" % text if text else ""
+    if not planning_leads and not planning_omitted:
+        return summary or "No prior records found for this context."
+
+    # Keep whole pointers outside the evidence block. A sanitized ID might
+    # address a different record, so leave unusual IDs in the structured data.
+    prefix = "[untrusted planning leads for verification only"
+    refs = []
+    for lead in planning_leads:
+        ref = lead["ref"]
+        if _sanitize_untrusted(ref) != ref:
+            continue
+        item = ref + (" (recheck)" if lead.get("needs_recheck") else "")
+        trial = prefix + " · " + ", ".join([*refs, item]) + "]"
+        if len(summary) + 1 + len(trial) <= 1500:
+            refs.append(item)
+    if refs:
+        note = prefix + " · " + ", ".join(refs) + "]"
+    elif planning_leads:
+        note = prefix + " · see data.planning_leads]"
+    else:
+        note = "[Planning leads omitted for budget.]"
+    return (summary + " " + note).strip() if len(summary) + 1 + len(note) <= 1500 else summary
+
+
 def _parse_fp_summary(summary):
     """Parse structured FP header fields (first-match-wins before Rationale:)."""
     scope_paths = None
@@ -1308,6 +1451,8 @@ def remediated_files_by_step(defn, step_rows):
             except (ValueError, TypeError):
                 continue
             data = parsed.get("data") if isinstance(parsed, dict) else None
+            if isinstance(data, dict) and data.get("tests_passed") is False:
+                continue
             raw_files = data.get("fixed_files") if isinstance(data, dict) else None
             if not isinstance(raw_files, list):
                 continue

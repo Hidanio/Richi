@@ -11,7 +11,7 @@ import json
 import re
 from urllib.parse import unquote, urlsplit
 
-from . import artifact_catalog, artifact_shortlinks
+from . import artifact_catalog, artifact_shortlinks, freshness
 from .errors import ArtifactError
 
 
@@ -289,11 +289,17 @@ def _decode_sources(raw_sources):
     return parsed if isinstance(parsed, list) else ()
 
 
-def _artifact_visible_in_project(conn, entity_id, project):
-    if project is None or not _has_artifacts(conn):
+def _artifact_visible_in_project(conn, entity_id, project, max_edge_dt):
+    if project is None and max_edge_dt is None:
         return True
-    if not conn.execute("SELECT 1 FROM artifact_catalog WHERE entity_id=?", (entity_id,)).fetchone():
+    if not _is_catalog_artifact_entity(conn, entity_id):
         return True
+    if max_edge_dt is not None:
+        # Manual links have no date. Use the same sealed versions as the storage step.
+        projects = freshness.freshness_project_ids(
+            conn, "entity:" + entity_id, {"kind": "artifact"}, max_edge_dt=max_edge_dt
+        )
+        return bool(projects) if project is None else project in projects
     return (
         conn.execute(
             "SELECT 1 FROM artifact_projects WHERE entity_id=? AND project_id=?",
@@ -326,24 +332,10 @@ def _is_catalog_artifact_entity(conn, entity_id):
     )
 
 
-def _entity_has_closed_version_within(conn, entity_id, max_edge_dt):
-    if max_edge_dt is None:
-        return True
-    return any(
-        _within_as_of(created_at, max_edge_dt)
-        for (created_at,) in conn.execute(
-            "SELECT created_at FROM artifact_versions WHERE entity_id = ? AND closed = 1",
-            (entity_id,),
-        )
-    )
-
-
 def extract_record_anchors(conn, family, identity, raw_sources, *, project=None, max_edge_dt=None):
     """Extract all normalized exact anchor keys for one `entry`, `entity`, or `edge`."""
     if family == "entity" and isinstance(identity, str) and identity.startswith("artifact:"):
-        if not _artifact_visible_in_project(conn, identity, project):
-            return set()
-        if max_edge_dt is not None and _is_catalog_artifact_entity(conn, identity) and not _entity_has_closed_version_within(conn, identity, max_edge_dt):
+        if not _artifact_visible_in_project(conn, identity, project, max_edge_dt):
             return set()
     keys = set()
     for item in _decode_sources(raw_sources):
@@ -384,15 +376,13 @@ def extract_record_anchors(conn, family, identity, raw_sources, *, project=None,
                 if isinstance(digest, str) and HEX_FULL.fullmatch(digest.lower()):
                     keys.add(digest.lower())
     if family == "entity" and isinstance(identity, str) and identity.startswith("artifact:") and _has_artifacts(conn):
-        _add_artifact_entity_anchors(conn, identity, keys, project=project, max_edge_dt=max_edge_dt)
+        _add_artifact_entity_anchors(conn, identity, keys, max_edge_dt=max_edge_dt)
     return keys
 
 
-def _add_artifact_entity_anchors(conn, entity_id, keys, *, project=None, max_edge_dt=None):
+def _add_artifact_entity_anchors(conn, entity_id, keys, *, max_edge_dt=None):
     """Index card URI and distinct published file paths without O(versions * files) duplication."""
     if not conn.execute("SELECT 1 FROM artifact_catalog WHERE entity_id=?", (entity_id,)).fetchone():
-        return
-    if not _artifact_visible_in_project(conn, entity_id, project):
         return
     if max_edge_dt is not None:
         allowed_uids = [
@@ -430,31 +420,14 @@ def _expand_short_link_readonly(conn, token, *, project=None, max_edge_dt=None):
     if not _has_artifacts(conn) or not artifact_shortlinks.is_token(token):
         return None
     try:
-        raw_expanded = artifact_shortlinks.expand(conn, token, project=project)
+        raw_expanded = artifact_shortlinks.expand(conn, token, project=project if max_edge_dt is None else None)
     except ArtifactError:
         return None
     expanded = _norm(raw_expanded)
-    if max_edge_dt is not None and expanded.startswith("richi://artifact/"):
-        parts = raw_expanded[len("richi://artifact/"):].split("/", 4)
-        if len(parts) >= 4 and parts[2] == "versions":
-            ver_row = conn.execute(
-                "SELECT created_at FROM artifact_versions WHERE version_uid = ? AND closed = 1",
-                (parts[3],),
-            ).fetchone()
-            if ver_row is None or not _within_as_of(ver_row[0], max_edge_dt):
-                return None
-        elif len(parts) >= 2:
-            want_norm = _norm("artifact:" + parts[1])
-            matches = [
-                r[0]
-                for r in conn.execute(
-                    "SELECT entity_id FROM artifact_catalog WHERE entity_id = ? COLLATE NOCASE",
-                    (want_norm,),
-                )
-                if _norm(r[0]) == want_norm
-            ]
-            if not matches or not any(_entity_has_closed_version_within(conn, eid, max_edge_dt) for eid in matches):
-                return None
+    if max_edge_dt is not None and not _catalog_uri_entities(
+        conn, expanded, project=project, max_edge_dt=max_edge_dt
+    ):
+        return None
     return expanded
 
 
@@ -904,14 +877,10 @@ def _catalog_uri_entities(conn, key, *, entity_id=None, project=None, max_edge_d
     want_entity_norm = "artifact:" + slug_norm
     if len(parts) == 2:
         if entity_id is not None:
-            if _norm(entity_id) != want_entity_norm or not _artifact_visible_in_project(conn, entity_id, project):
+            if _norm(entity_id) != want_entity_norm or not _artifact_visible_in_project(conn, entity_id, project, max_edge_dt):
                 return set()
             exists = conn.execute("SELECT 1 FROM artifact_catalog WHERE entity_id = ?", (entity_id,)).fetchone()
-            return (
-                {entity_id}
-                if exists and _entity_has_closed_version_within(conn, entity_id, max_edge_dt)
-                else set()
-            )
+            return {entity_id} if exists else set()
         matches = {
             r[0]
             for r in conn.execute(
@@ -919,8 +888,7 @@ def _catalog_uri_entities(conn, key, *, entity_id=None, project=None, max_edge_d
                 (want_entity_norm,),
             )
             if _norm(r[0]) == want_entity_norm
-            and _artifact_visible_in_project(conn, r[0], project)
-            and _entity_has_closed_version_within(conn, r[0], max_edge_dt)
+            and _artifact_visible_in_project(conn, r[0], project, max_edge_dt)
         }
         return matches
     if len(parts) < 4 or parts[2] != "versions" or not parts[3]:
@@ -935,7 +903,7 @@ def _catalog_uri_entities(conn, key, *, entity_id=None, project=None, max_edge_d
     cand_id = ver_row[0]
     if entity_id is not None and cand_id != entity_id:
         return set()
-    if _norm(cand_id) != want_entity_norm or not _artifact_visible_in_project(conn, cand_id, project):
+    if _norm(cand_id) != want_entity_norm or not _artifact_visible_in_project(conn, cand_id, project, max_edge_dt):
         return set()
     if len(parts) == 4:
         return {cand_id}
@@ -961,7 +929,7 @@ def _catalog_hex_entities(conn, key, hex_prefix, *, entity_id=None, project=None
     """Resolve published file SHA-256 and version `commit_oid` values via `artifact_*` tables."""
     if not _has_artifacts(conn) or not re.fullmatch(r"[0-9a-f]{7,64}", key):
         return set()
-    if entity_id is not None and not _artifact_visible_in_project(conn, entity_id, project):
+    if entity_id is not None and not _artifact_visible_in_project(conn, entity_id, project, max_edge_dt):
         return set()
     found = set()
     upper = _upper_bound(key) if hex_prefix else None
@@ -994,7 +962,7 @@ def _catalog_hex_entities(conn, key, hex_prefix, *, entity_id=None, project=None
                 "WHERE f.sha256 >= ? AND f.sha256 < ? AND v.closed = 1",
                 (key, upper),
             )
-            if _within_as_of(cat, max_edge_dt) and _artifact_visible_in_project(conn, eid, project)
+            if _within_as_of(cat, max_edge_dt) and _artifact_visible_in_project(conn, eid, project, max_edge_dt)
         )
         if not sha256_only and len(key) <= 40:
             found.update(
@@ -1004,7 +972,7 @@ def _catalog_hex_entities(conn, key, hex_prefix, *, entity_id=None, project=None
                     "WHERE closed = 1 AND commit_oid IS NOT NULL AND lower(commit_oid) >= ? AND lower(commit_oid) < ?",
                     (key, upper),
                 )
-                if _within_as_of(cat, max_edge_dt) and _artifact_visible_in_project(conn, eid, project)
+                if _within_as_of(cat, max_edge_dt) and _artifact_visible_in_project(conn, eid, project, max_edge_dt)
             )
         return found
     if len(key) == 64:
@@ -1026,7 +994,7 @@ def _catalog_hex_entities(conn, key, hex_prefix, *, entity_id=None, project=None
                 "WHERE f.sha256 = ? AND v.closed = 1",
                 (key,),
             )
-            if _within_as_of(cat, max_edge_dt) and _artifact_visible_in_project(conn, eid, project)
+            if _within_as_of(cat, max_edge_dt) and _artifact_visible_in_project(conn, eid, project, max_edge_dt)
         )
     elif not sha256_only and len(key) == 40:
         if entity_id is not None:
@@ -1044,7 +1012,7 @@ def _catalog_hex_entities(conn, key, hex_prefix, *, entity_id=None, project=None
                 "SELECT entity_id, created_at FROM artifact_versions WHERE closed = 1 AND lower(commit_oid) = ?",
                 (key,),
             )
-            if _within_as_of(cat, max_edge_dt) and _artifact_visible_in_project(conn, eid, project)
+            if _within_as_of(cat, max_edge_dt) and _artifact_visible_in_project(conn, eid, project, max_edge_dt)
         )
     return found
 

@@ -384,6 +384,16 @@ class ScenarioCliTests(unittest.TestCase):
         # Handoff to chat-2: discover active run, claim angle.1, release, re-claim, report.
         active = self.cli("--project-path", str(self.repo), "scenario", "runs", "--active", chat="codex:chat-2")
         self.assertEqual([item["run_id"] for item in active["runs"]], [run_id])
+        prefix = ("--project-path", str(self.repo), "scenario", "status", run_id)
+        snapshot = self.cli(*prefix, "--step", "angle.0", chat="codex:chat-2")
+        self.assertEqual(snapshot["data"], {"findings": ["S1"]})
+        self.assertEqual(snapshot["step_key"], "angle.0")
+        self.assertEqual(snapshot["status"], "done")
+        self.assertEqual(snapshot["attempts"], 1)
+        self.assertEqual(snapshot["artifacts"], [])
+        self.assertEqual(self.cli(*prefix, "--step", "angle.1")["data"], {})
+        self.cli(*prefix, "--step", "angle", ok=False)
+        self.cli(*prefix, "--step", "angle.0", "--findings", ok=False)
         self.cli("--project-path", str(self.repo), "scenario", "claim", run_id, "angle.1", chat="codex:chat-2")
         self.cli("--project-path", str(self.repo), "scenario", "release", run_id, "angle.1", chat="codex:chat-2")
         step1 = self.cli("--project-path", str(self.repo), "scenario", "next", run_id, "--claim", chat="codex:chat-2")
@@ -508,6 +518,11 @@ class ScenarioCliTests(unittest.TestCase):
                        "--json", "-", stdin_text=json.dumps(big_report))
         self.assertEqual(acc["status"], "accepted")
         self.assertEqual(acc["run_status"], "done")
+        snapshot_args = ("scenario", "status", rid, "--step", "s1")
+        mismatch = self.cli("--project-path", str(other), *snapshot_args, ok=False)
+        self.assertEqual(mismatch.get("code"), "project_mismatch")
+        self.assertEqual(self.cli("--project-path", str(self.repo), *snapshot_args)["data"], big_report["data"])
+        self.assertNotIn("data", self.cli("scenario", "status", rid)["steps"][0])
 
     def test_preflight_agent_id_file_exists_and_monorepo_subfolder_containment_r3_i2_i4(self):
         # R3-I2: CLI report preflight renders {{agent.id}} accurately in file_exists!

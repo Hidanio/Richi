@@ -186,6 +186,18 @@ richi --compact-json scenario eval bug-hunt --case auth-bug-1 --score run-bug-hu
 | `as_of_commit` | Memory entries/edges and FP patterns visible on or before `commit_time` whose `created_rev` is an ancestor of `head_rev` (no future leakage) |
 | `with_fp_only` | Scoped false-positive patterns only. Richi checks the entry date and any recorded Git revision. |
 
+In `as_of_commit`, lexical retrieval scans the eligible records. Live FTS5
+statistics would let newer cards affect the shortlist. The same cutoff applies
+to issue keys, word frequencies and the number of records used for the coverage
+threshold. Historical search ignores stored questions without timestamps and
+can still use vectors of eligible cards. Only report versions created by the
+cutoff qualify. Their publication projects determine historical membership.
+Manual links have no date and do not count. A result filter such as `kinds`
+leaves the issue key dictionary and corpus statistics intact.
+Large historical searches may take longer. The step preserves its
+original output. Links in the run window open current cards, which can differ
+from the evidence available to the run.
+
 Pass `--current-fp` with `as_of_commit` or `with_fp_only` (rejected with
 `clean`) to explicitly evaluate current active false-positive patterns against
 historical golden commits (`current_fp: true` in run and score output).

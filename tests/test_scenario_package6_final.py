@@ -577,6 +577,29 @@ vm.runInNewContext(src, sandbox);
   const badPills = createdEls.filter(e => String(e.className || '').includes('scn-inline-pill') && e.classList.contains('bad'));
   assert.ok(badPills.length >= 1, 'Expected inline pill for unverified step implement to carry .bad class');
 
+  // Changing the reviewer updates eligible reports while preserving an incompatible selection.
+  const field = label => createdEls.filter(e => e._fieldLabel === label).pop();
+  const evidence = () => field('Отчёт с артефактами и замерами');
+  const setReviewer = value => {
+    const reviewer = field('Проверяющий шаг-предок (verified_by)');
+    reviewer.value = value;
+    reviewer.trigger('change');
+  };
+  assert.deepStrictEqual(evidence().options.map(o => o.value), ['', 'spec']);
+  setReviewer('');
+  assert.deepStrictEqual(evidence().options.map(o => o.value), ['', 'spec', 'implement']);
+  setReviewer('approve_spec');
+  assert.deepStrictEqual(evidence().options.map(o => o.value), ['', 'spec']);
+  setReviewer('');
+  evidence().value = 'implement';
+  evidence().trigger('change');
+  setReviewer('approve_spec');
+  assert.strictEqual(evidence().value, 'implement');
+  assert.ok(evidence().options.find(o => o.value === 'implement').label.includes('вне зависимостей'));
+  setReviewer('');
+  assert.strictEqual(evidence().value, 'implement');
+  assert.strictEqual(evidence().options.find(o => o.value === 'implement').label, 'Implement');
+
   // 2. M21 killer: KPI tone class (`tone-good`) is suppressed when `sufficient_sample === false` (< 15 labeled) and applied when `sufficient_sample === true`!
   createdEls.length = 0;
   vm.runInNewContext(`

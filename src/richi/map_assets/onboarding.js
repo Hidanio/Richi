@@ -1322,7 +1322,7 @@
       title: 'Разработка фичи под ключ с ревью и обновлением памяти',
       when: 'Полный цикл: контекст из памяти → проект → согласование → код и тесты → независимое ревью в чистом контексте → запись решения.',
       cmd: 'richi --project-path . scenario run feature-development --input feature="Webhook dedup"',
-      bypass: { from: 'independent_review', to: 'signoff', label: 'Замечаний нет — прямой переход к приёмке' },
+      bypass: { from: 'independent_review', to: 'prepare_outcome', label: 'После чистого ревью можно сформулировать вывод' },
       steps: [
         { id: 'context', title: 'Контекст и правила', role: 'richi', type: 'memory.brief', needs: [], checks: [], summary: 'Поднимает прошлые решения, понятия Энциклопедии и правила проекта.' },
         { id: 'design_plan', title: 'ТЗ в /#storage и план', role: 'agent', type: 'instruction', needs: ['context'], checks: ['no_dirty_git', 'data_required'], summary: 'Продумывает архитектуру фичи в режиме чтения и публикует спецификацию в /#storage (ra:<16>).' },
@@ -1332,7 +1332,8 @@
         { id: 'independent_review', title: 'Кубик grounded-ревью', role: 'block', type: 'scenario', needs: ['verify_tests'], checks: ['no_dirty_git', 'findings_grounded'], summary: 'Вызывает встроенный кубик block-grounded-review: память FP-исключений + ревью субагента в чистом контексте со сверкой строк Git.' },
         { id: 'remediation_gate', title: 'Решение по правкам', role: 'human', type: 'gate', needs: ['independent_review'], cond: 'has_issues', checks: [], options: ['Исправить', 'Принять', 'Стоп'], summary: 'Срабатывает, только если ревьюер нашёл реальные замечания.' },
         { id: 'fix_and_retest', title: 'Доработка и тесты', role: 'agent', type: 'instruction', needs: ['remediation_gate'], cond: 'fix_now', checks: ['data_required'], summary: 'Исправляет замечания, повторяет тесты и закрывает находки в Центре ревью.' },
-        { id: 'signoff', title: 'Финальная приёмка', role: 'human', type: 'gate', needs: ['fix_and_retest'], checks: [], options: ['Подтвердить', 'Отложить'], summary: 'Финальное подтверждение перед записью итогов и Git-якорей в память.' },
+        { id: 'prepare_outcome', title: 'Вывод по реализации', role: 'agent', type: 'instruction', needs: ['fix_and_retest'], checks: [], summary: 'Формулирует итоговое поведение, основания и границы проверки для согласования.' },
+        { id: 'signoff', title: 'Финальная приёмка', role: 'human', type: 'gate', needs: ['prepare_outcome'], checks: [], options: ['Подтвердить', 'Отложить'], summary: 'Показывает вывод человеку перед записью в память.' },
         { id: 'record_outcome', title: 'Записать решение', role: 'richi', type: 'memory.record', needs: ['signoff'], cond: 'confirmed', checks: [], summary: 'Сохраняет принятое архитектурное решение в граф знаний.' }
       ]
     },
@@ -1345,7 +1346,7 @@
         { id: 'context', title: 'Решения релиза', role: 'richi', type: 'memory.brief', needs: [], checks: [], summary: 'Собирает ключевые изменения и миграции.' },
         { id: 'draft_notes', title: 'Changelog в /#storage', role: 'agent', type: 'storage', needs: ['context'], checks: ['no_dirty_git'], summary: 'Формирует заметки релиза и публикует версионированный артефакт в /#storage.' },
         { id: 'release_checklist', title: 'Чек-лист релиза', role: 'human', type: 'checklist', needs: ['draft_notes'], checks: [], summary: 'Проверка миграций, документации и совместимости.' },
-        { id: 'save_release', title: 'Записать релиз', role: 'richi', type: 'memory.record', needs: ['release_checklist'], cond: 'checked', checks: [], summary: 'Сохраняет карточку выпущенной версии в память.' }
+        { id: 'save_release', title: 'Записать итог подготовки', role: 'richi', type: 'memory.record', needs: ['release_checklist'], cond: 'checked', checks: [], summary: 'Сохраняет проверенные изменения и условия совместимости версии.' }
       ]
     },
     'deep-review': {

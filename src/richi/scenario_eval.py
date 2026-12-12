@@ -139,7 +139,15 @@ def _execution_contract(step, context):
         elif kind == "scenario_input":
             bound[location] = templating.value(parsed, context)
         else:
-            bound[location] = templating.render(parsed, context)
+            try:
+                bound[location] = templating.render(parsed, context)
+            except templating.RenderTooLong:
+                if step["type"] != "instruction" or location != ".params.text":
+                    raise
+                # The read command identifies the source, but different filters may use the same command.
+                ctx = dict(context, run={"id": context["run_row"]["id"]})
+                rendered = scenario_runs.render_instruction(parsed.source, ctx, context["definition"])
+                bound[location] = (parsed.source, rendered)
 
     def effective(value, location):
         if location in bound:
@@ -595,8 +603,9 @@ def security_summary(definition):
                 rec_item["entry_id"] = params["entry_id"]
             if params.get("tags"):
                 rec_item["tags"] = list(params["tags"])
-            if params.get("verified_by"):
-                rec_item["verified_by"] = params["verified_by"]
+            for field in ("verified_by", "evidence_from"):
+                if params.get(field):
+                    rec_item[field] = params[field]
             memory_records.append(rec_item)
         elif stype == "memory.recall":
             q_txt = str(params.get("query") or "").strip()
@@ -620,6 +629,7 @@ def security_summary(definition):
                 "question_truncated": len(q_txt) > 140,
                 "include_past_runs": params.get("include_past_runs", True),
                 "include_learnings": bool(params.get("include_learnings", False)),
+                "for_planning": bool(params.get("for_planning", False)),
             })
         elif stype == "gate":
             q_txt = str(params.get("question") or "").strip()

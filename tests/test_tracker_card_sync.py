@@ -58,6 +58,77 @@ const board={columns:Object.fromEntries(stages.map(s=>[s,{items:[]}])),projects:
 
 @unittest.skipUnless(shutil.which("node"), "Node.js is needed for browser-script regressions")
 class TrackerSyncTests(TrackerBrowserFixture, unittest.TestCase):
+    def test_short_board_preview_preserves_the_full_card_text(self):
+        source = (serve.BASE / "tracker.html").read_text(encoding="utf-8")
+        helpers = source[source.index("function previewText("):source.index("function boardFacts(")]
+        render = source[source.index("function renderDetail("):source.index("function thoughtSource(")]
+        self.run_page(helpers + render + r"""
+const summary='Observation and evidence. '.repeat(60);
+assert.ok(previewText(summary).length <= 241);
+assert.equal(previewText('One line'), 'One line');
+assert.equal(previewText('One\nTwo\nThree\nFour'), 'One\nTwo\nThree…');
+const measured='Recovery took 1.57 s and 36.9 s. The roles differed. These two samples do not establish an RTO.';
+const full=measured+'\n\n'+summary;
+cardRef='entry:trial';location.href='http://localhost/tracker?project=demo&view=backlog&offset=25&ref=entry%3Atrial';
+data={card:{id:cardRef,project_ids:['demo'],kind:'experiment',summary:full,sources:[]},memberships:[],summary_excerpt:measured};
+const start=renderDetail().children[2].children[0];
+assert.equal(start.children[0].textContent,measured);
+const more=start.children[1];
+assert.equal(more.tagName,'A');assert.equal(more.textContent,'readMore');
+data.preview_caveat='Only requests under 2.50 MiB were included.';
+const caveat=renderDetail().children[2].children[0].children[1];
+assert.equal(caveat.children[0].textContent,'caveats · ');
+assert.equal(caveat.children[1],data.preview_caveat);
+assert.equal(more.href.searchParams.get('full'),'1');assert.equal(more.href.searchParams.get('ref'),cardRef);
+assert.equal(more.href.searchParams.get('offset'),'25');
+location.href=more.href.href;setUrl();
+assert.equal(new URL(location.href).searchParams.get('full'),'1');
+const opened=renderDetail().children[2].children[0];
+assert.equal(opened.children.length,1);assert.equal(opened.children[0].textContent,full);
+delete data.preview_caveat;
+assert.equal(cardUrl('entry:other').searchParams.has('full'),false);
+location.href=cardUrl(cardRef).href;
+data.long_text=true;data.summary_excerpt=full;
+assert.equal(renderDetail().children[2].children[0].children.at(-1).href.searchParams.get('full'),'1');
+location.href=more.href.href;delete data.long_text;
+const sample={reference:'https://example.test/trace',locator:'row 3',measurements:[
+  {metric:'Recovery',value:'36.9',unit:'s',sample:'Two available standbys'}]};
+const table=measurementTable(sample,sample.measurements,'');
+assert.equal(table.children[0].children[0].href,sample.reference);
+assert.deepEqual(table.children[2].children[0].children.map(td=>td.textContent),['Recovery','36.9 s','Two available standbys']);
+data.card.sources=[sample,{reference:sample.reference,locator:'row 4'}];
+const withSources=renderDetail().children[2];
+const origins=withSources.children[1].children[0];
+assert.deepEqual(origins.children.slice(1).map(c=>c.children[1].textContent),['row 3','row 4']);
+location.href=cardUrl(cardRef).href;
+data.card.summary='Recovery was measured on the failover run.';delete data.summary_excerpt;
+data.card.sources=[{reference:sample.reference,locator:sample.locator,measurements_omitted:3,measurement_preview:sample.measurements}];
+const previewWithEvidence=renderDetail().children[2].children[0];
+const measuredZone=previewWithEvidence.children[1];
+assert.equal(measuredZone.children[0].textContent,'measurements · 1 / 3');
+assert.equal(measuredZone.children[1].children[1].tagName,'THEAD');
+assert.deepEqual(measuredZone.children[1].children[2].children[0].children.map(td=>td.textContent),['Recovery','36.9 s','Two available standbys']);
+assert.equal(previewWithEvidence.children.at(-1).href.searchParams.get('full'),'1');
+const card={question:'Which mode?',decision:{status:'pending'},observations:[]};
+assert.equal(decisionSection(card,new Map(),'demo').children[1].textContent,'decisionPending');
+const finding={text:'Measured on staging',reference:'https://example.test/trace'};
+card.observations.push(finding);
+card.decision={status:'rejected',by:'Owner',...finding};
+const section=decisionSection(card,new Map(),'demo');
+assert.equal(section.children[1].textContent,'decisionRejected');
+assert.equal(section.children[2].textContent,finding.text);
+assert.equal(section.children[3].children[1].href,finding.reference);
+assert.equal(section.children.at(-1).tagName,'DETAILS');
+data.card.decision_card=card;data.card.sources=[];
+const current=renderDetail().children[2].children[0];
+assert.equal(current.children[0].textContent,data.card.summary);
+assert.equal(current.children[1].textContent,'decision · decisionRejected');
+location.href=current.children.at(-1).href.href;
+const decisionFull=renderDetail().children[2].children[0];
+assert.equal(decisionFull.children[0].children[2].textContent,finding.text);
+assert.equal(decisionFull.children.at(-1).textContent,data.card.summary);
+""")
+
     def test_calendar_verification_dates_stay_on_the_same_day(self):
         source = (serve.BASE / "tracker.html").read_text(encoding="utf-8")
         formatter = source[source.index("function verificationDate("):source.index("let agentsPayload=")]

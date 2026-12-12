@@ -260,13 +260,14 @@ class ParsedFilter:
             self._prepared[conn] = graph.has_artifacts(conn)
         self._artifacts = self._prepared[conn]
 
-    def sql(self, family, alias="e"):
+    def sql(self, family, alias="e", *, provenance_only=False):
+        """Ignore result predicates for corpus-wide lookups while retaining any historical FP rules."""
         if family not in {"entry", "entity"}:
             raise self.api.MemoryError("Filter family must be entry or entity")
         if (not isinstance(alias, str) or IDENTIFIER.fullmatch(alias) is None or
                 alias.lower() in {"qf_project", "qf_edge", "qf_item"}):
             raise self.api.MemoryError("Invalid internal filter SQL alias")
-        return self._compile(self.tree, family, alias)
+        return self._compile(None if provenance_only else self.tree, family, alias)
 
     def _compile(self, node, family, alias):
         if node is None:
@@ -412,8 +413,8 @@ class HistoricalCardFilter(ParsedFilter):
             conn.create_function("richi_fp_created_rev", 1, self.created_revision)
         super().prepare(conn)
 
-    def sql(self, family, alias="e"):
-        clause, args = super().sql(family, alias)
+    def sql(self, family, alias="e", *, provenance_only=False):
+        clause, args = super().sql(family, alias, provenance_only=provenance_only)
         if family != "entry":
             return clause, args
         unscoped, _ = self._project(family, alias, "is_null", None)

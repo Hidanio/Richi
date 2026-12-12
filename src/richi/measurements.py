@@ -5,8 +5,8 @@ import json
 import re
 import sqlite3
 
+from .measurement_values import FIELDS, validate
 
-FIELDS = ("metric", "value", "unit", "sample")
 NARRATIVE_FIELDS = ("metric", "value", "sample")
 BRIEF_LIMIT = 8
 KEY_PREFIX = "source-measurements:v1:"
@@ -24,18 +24,6 @@ def index_inline_sources(conn):
 INFO_PREFIX = "source-measurements-info:v1:"
 HISTORY = {"entry": ("entry_history", "entry_id"), "entity": ("entity_history", "object_id"),
            "edge": ("edge_history", "object_id")}
-
-
-def validate(rows):
-    if not isinstance(rows, list) or len(rows) > 100:
-        raise ValueError("source.measurements must be an array of at most 100 observations")
-    for row in rows:
-        if not isinstance(row, dict) or set(row) != set(FIELDS):
-            raise ValueError("Each measurement requires metric, value, unit and sample")
-        for field in FIELDS:
-            text = row[field]
-            if not isinstance(text, str) or not text.strip() or "\x00" in text:
-                raise ValueError("measurement." + field + " must be a nonempty string")
 
 
 def mapping(sources):
@@ -181,6 +169,51 @@ def restore(conn, family, record, *, counts_only=False):
         raw = conn.execute("SELECT value FROM metadata WHERE key = ?", (KEY_PREFIX + ref,)).fetchone()[0]
         for index, rows in json.loads(raw)["rows"].items():
             record["sources"][int(index)]["measurements"] = rows
+
+
+def _preview_candidates(conn, key, max_chars, limit):
+    """Scan the sidecar once and transfer only short rows when SQLite supports JSON."""
+    try:
+        rows = conn.execute(
+            "SELECT s.key, j.value FROM metadata m CROSS JOIN json_each(m.value, '$.rows') s "
+            "CROSS JOIN json_each(s.value) j WHERE m.key = ? AND length(j.value) <= ? "
+            "ORDER BY CAST(s.key AS INTEGER), j.key LIMIT ?", (key, max_chars, limit))
+    except sqlite3.OperationalError as exc:
+        if "no such " not in str(exc):
+            raise
+        raw = conn.execute("SELECT value FROM metadata WHERE key = ?", (key,)).fetchone()[0]
+        return json.loads(raw)["rows"]
+    groups = {}
+    for index, value in rows:
+        groups.setdefault(index, []).append(json.loads(value))
+    return groups
+
+
+def preview_rows(conn, family, identity, sources, limit=2):
+    """Read the first source rows from a counts-only record in the same transaction."""
+    remaining = limit
+    max_chars = 1000  # Longer observations keep their complete sample on the full card.
+    stored = None
+    for index, source in enumerate(sources):
+        inline = source.pop("measurements", None)
+        if inline:
+            source["measurements_omitted"] = len(inline)
+        take = min(remaining, source.get("measurements_omitted", 0))
+        if not take:
+            continue
+        if not inline:
+            # Only restore() supplies counts for a verified revision and source list.
+            if stored is None:
+                stored = _preview_candidates(conn, KEY_PREFIX + family + ":" + identity, max_chars, remaining)
+            inline = stored.get(str(index), ())
+        rows = []
+        for row in inline:
+            if len(json.dumps(row, ensure_ascii=False, separators=(",", ":"))) <= max_chars:
+                rows.append(row)
+                if len(rows) == take:
+                    break
+        source["measurement_preview"] = rows
+        remaining -= len(rows)
 
 
 # A single comma or period retains its decimal meaning. Mixed punctuation

@@ -456,6 +456,20 @@ class SemanticIndexTests(unittest.TestCase):
         self.assertEqual(self.run_semantic("status")["questions"], 1)
         self.assertEqual(self.put_questions([{"ref": "entry:fact:n2", "questions": []}])["questions"], 0)
 
+    def test_historical_recall_uses_card_vectors_but_ignores_undated_questions(self):
+        self.build()
+        cutoff = memory.now()
+        before = self.recall("backup", max_edge_updated_at=cutoff)
+        self.assertGreater(before["selection"]["semantic"]["fragments"], 0)
+        self.assertNotEqual(self.candidate_refs(before)[0], "entry:fact:n2")
+
+        question = "Where is the backup kept?"
+        self.put_questions([{"ref": "entry:fact:n2", "questions": [question]}])
+        self.assertEqual(self.build()["embedded_questions"], 1)
+        live = self.recall("backup")["candidates"][0]
+        self.assertEqual((live["ref"], live["matched_question"]), ("entry:fact:n2", question))
+        self.assertEqual(self.recall("backup", max_edge_updated_at=cutoff), before)
+
     def test_stored_questions_are_validated(self):
         too_many = ["question %d" % number for number in range(semantic_index.MAX_QUESTIONS + 1)]
         for payload, message in (([{"ref": "entry:missing", "questions": ["q"]}], "Unknown card"),

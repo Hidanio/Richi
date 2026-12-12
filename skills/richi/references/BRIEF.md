@@ -11,6 +11,8 @@ code change and stored relationships. This is an explicit read of shared memory.
 richi brief 'почему выбрали этот timeout' \
   --project service-example --limit 8 --max-chars 16000
 
+richi brief "cache eviction under overload" --project service-example --for-planning
+
 richi brief 'ABC-123: изменение timeout' \
   --project service-example --base BASE_COMMIT --target HEAD
 
@@ -37,6 +39,31 @@ Exact endpoints are compared; there is no automatic merge-base. Working-tree dif
 selection follows the restrictions in [IMPACT.md](IMPACT.md), including
 rejection of external clean/process filters. SQLite is read in one transaction;
 the Git working copy remains mutable during the read.
+
+<a id="как-подготовить-план"></a>
+
+## Planning a change
+
+Use `--for-planning` to look for earlier tasks, investigations or experiments
+that suggest a test. Read `results` first. The `planning_leads` list can hold one link
+even when `no_match` is true. It points to a confirmed record that fell below
+the query coverage threshold. It cannot seed the graph, displace evidence
+or count toward the answer. Only records in the requested project qualify when
+you pass `--project` or, in its absence, `--project-path`.
+
+Compare `matched_terms` and `unmatched_terms`. Follow `read_more` and check the
+scope, measurements and sources against the target before drawing a conclusion.
+The usual freshness rules apply. Even a fresh lead needs this check.
+`--check-sources` checks the main results only. For example, an eviction test
+on a single worker can suggest replaying the same input with two workers.
+State what would differ between a shared limit and a per-worker limit.
+
+Exact lookups, routed issue keys and file or URI lookups skip this search.
+A repeated topic or two terms must occur in the title or body. A tag alone
+cannot suggest a case. Leads use remaining space after the source checks.
+`planning_leads_omitted` counts pointers left out by the limit or budget when
+the counter fits. The planning fields may be absent. Increase `--max-chars`
+if direct evidence exhausted the budget.
 
 <a id="откуда-берутся-карточки"></a>
 

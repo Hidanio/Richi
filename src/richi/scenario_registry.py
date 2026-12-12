@@ -98,6 +98,15 @@ CHECK_REGISTRY = {
             "and evidence (10-4000 chars), with optional end_line >= line and status."
         ).replace("P2|nit", "P2/nit"),
     },
+    "measurement_evidence": {
+        "required_fields": (),
+        "optional_fields": (),
+        "project_bound": False,
+        "description": (
+            "Require distinct measurements with metric, value, unit and sample, or an empty list and a reason. "
+            "Link each measurement to an attached calculation in project runs with storage outside eval."
+        ),
+    },
     "artifacts_required": {
         "required_fields": (),
         "optional_fields": ("count",),
@@ -163,7 +172,7 @@ STEP_BLOCK_CATALOG = (
     {
         "type": "memory.brief", "category": "memory", "role": "richi",
         "label": "Memory brief", "requires_capability": "scenarios", "authorable_without_tables": True,
-        "description": "Automatic context brief + past runs of this scenario + optional scoped false-positive learnings.",
+        "description": "Context brief with optional past runs, scoped false-positive patterns and separate planning leads.",
         "exposes": ["summary", "status", "data"],
     },
     {

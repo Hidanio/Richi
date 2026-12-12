@@ -31,10 +31,11 @@ import time
 
 from . import agents, git_evidence, rules, scenario_compose, scenario_findings, scenario_format, scenario_registry, scenario_tasks, scenarios, templating
 from .scenario_metrics import begin_frozen_step_work, scenario_stats
+from . import scenario_artifacts
+from .scenario_artifacts import MAX_ARTIFACTS, normalize_report_artifacts
 from .scenario_steps import (
     ACTIVE_RUN_STATUSES,
     LEASE_SECONDS,
-    MAX_ARTIFACTS,
     MAX_EVIDENCE_ITEMS,
     MAX_GIT_EVIDENCE,
     MAX_REASON,
@@ -82,13 +83,16 @@ from .scenario_steps import (
     _step_by_id_map,
     _step_data_for_compare,
     _substituted_values,
-    normalize_report_artifacts,
     _validate_runtime_secrets,
     decode_run_meta,
     failed_retry_counts,
     get_baseline_run_id,
     get_run_meta,
     instruction_text,
+    known_instruction,
+    measurement_reference,
+    measurement_steps,
+    render_instruction,
     legacy_eval_worktree_steps,
     require_scenario_schema,
     require_v4,
@@ -116,7 +120,7 @@ def _compute_run_status(run_row, step_rows, by_def):
 
 def _advance(conn, api, database, run_id, *, project_path=None, agent=None, now_override=None,
              force_bump=False, previous_status=None, runtime_io=None):
-    """Expire stale leases, unlock ready steps, expand matrices, execute Richi steps, update run status."""
+    """Advance the run and signal task milestones, excluding lease-only changes."""
     at_dt = _now_dt(api, now_override)
     at_iso = _format_iso(at_dt)
     run_row = _load_run(conn, run_id, api)
@@ -127,19 +131,17 @@ def _advance(conn, api, database, run_id, *, project_path=None, agent=None, now_
                 (at_iso, run_id),
             )
             run_row = _load_run(conn, run_id, api)
-        return run_row, _load_steps(conn, run_id), False
+        return run_row, _load_steps(conn, run_id), force_bump
 
     definition = json.loads(run_row["definition_json"])
     by_def = _step_by_id_map(definition)
     block_entries = decode_run_meta(run_row).get("block_entries", {})
     original_entries = len(block_entries)
     prev = previous_status if previous_status is not None else run_row["status"]
-    changed = False
+    changed = force_bump
 
     step_rows = _load_steps(conn, run_id)
-    if _expire_leases(conn, run_row, step_rows, at_dt, at_iso):
-        changed = True
-        step_rows = _load_steps(conn, run_id)
+    expired = _expire_leases(conn, run_row, step_rows, at_dt, at_iso)
 
     for _ in range(scenario_format.MAX_STEPS + 5):
         progressed = False
@@ -266,7 +268,8 @@ def _advance(conn, api, database, run_id, *, project_path=None, agent=None, now_
     if new_status == "failed":
         _release_all_claims(conn, run_id)
         step_rows = _load_steps(conn, run_id)
-    if new_status != prev or changed or force_bump:
+    milestone = new_status != prev or changed
+    if milestone or expired:
         conn.execute(
             "UPDATE scenario_runs SET status = ?, updated_at = ?, revision = revision + 1 WHERE id = ?",
             (new_status, at_iso, run_id),
@@ -277,97 +280,7 @@ def _advance(conn, api, database, run_id, *, project_path=None, agent=None, now_
             _record_event(conn, at_iso, run_row["scenario_id"], run_id, None,
                           "run_" + new_status, None, None, {"from": prev, "to": new_status})
         run_row = _load_run(conn, run_id, api)
-    return run_row, step_rows, new_status != prev
-
-
-# ---------------------------------------------------------------- run task entry ("Запущенные сценарии")
-
-
-_STATUS_ICONS = {"done": "✓", "failed": "✗", "waiting_human": "⏳", "skipped": "⊘",
-                 "claimed": "▶", "ready": "○", "pending": "·", "blocked": "!"}
-
-
-def _clean_summary_text(text):
-    return "".join(ch for ch in str(text).replace("\n", " ").replace("\r", " ") if ord(ch) >= 32)
-
-
-def _format_run_summary(run_row, step_rows, definition):
-    inputs = json.loads(run_row["inputs_json"])
-    lines = [
-        "Scenario: %s (v%d, %s)" % (run_row["scenario_id"], run_row["scenario_version"], run_row["scope"]),
-        "Run: %s — status: %s" % (run_row["id"], run_row["status"]),
-    ]
-    if inputs:
-        pairs = ", ".join("%s=%s" % (k, _clean_summary_text(
-            v if not isinstance(v, (list, dict)) else json.dumps(v, ensure_ascii=False)))
-            for k, v in inputs.items())
-        lines.append("Inputs: " + pairs)
-    lines.append("Steps:")
-    for row in step_rows:
-        icon = _STATUS_ICONS.get(row["status"], "?")
-        note = ""
-        if row["result_json"]:
-            parsed = json.loads(row["result_json"])
-            note = parsed.get("summary") or (
-                ("answer=" + str(parsed["answer"])) if "answer" in parsed else "")
-        elif row["reason"]:
-            note = row["reason"]
-        suffix = (" — " + _clean_summary_text(note)[:180]) if note else ""
-        lines.append("  %s %s (%s)%s" % (icon, row["step_key"], row["status"], suffix))
-    return "\n".join(lines)
-
-
-def _sync_task_entry(conn, api, run_row, step_rows, definition, *, title=None, create=False):
-    """Create or update the run's task entry (tag: scenario-run) on milestone transitions (R3-A1)."""
-    entry_id = run_row["task_entry_id"]
-    if not entry_id:
-        return
-    status = run_row["status"]
-    state_map = {"running": "in_progress", "waiting": "blocked", "paused": "blocked",
-                 "failed": "blocked", "done": "done", "cancelled": "done"}
-    work_state = state_map.get(status, "in_progress")
-    summary = _format_run_summary(run_row, step_rows, definition)
-    if status == "cancelled":
-        target_ks = "superseded"
-    else:
-        # Keep routine scenario run tasks as hypothesis so repeated runs never pollute
-        # default confirmed recall/brief or the Knowledge Map until explicitly promoted.
-        target_ks = "hypothesis"
-
-    if create:
-        clean_title = (title or "").strip() or ("%s: %s" % (definition["title"], run_row["id"]))
-        record = {
-            "id": entry_id,
-            "kind": "task",
-            "title": clean_title[:200],
-            "summary": summary,
-            "project_ids": [run_row["project_id"]] if run_row["project_id"] else [],
-            "work_state": work_state,
-            "knowledge_state": target_ks,
-            "sources": [
-                {"reference": "scenario:%s@v%d" % (run_row["scenario_id"], run_row["scenario_version"]),
-                 "type": "scenario", "label": definition["title"]},
-                {"reference": "scenario-run:" + run_row["id"], "type": "scenario-run", "label": run_row["id"]},
-            ],
-            "tags": ["scenario-run", "scenario:" + run_row["scenario_id"]],
-            "aliases": [run_row["id"]],
-            "expected_updated_at": None,
-        }
-        api.entry_put(conn, record)
-        return
-    # R2-J12: use entry_record() so a deleted task entry never crashes run transitions.
-    if api.entry_record(conn, entry_id) is None:
-        return
-    current = api.entry_get(conn, entry_id, history=False)
-    updated = {k: v for k, v in current.items() if k not in ("created_at", "updated_at", "history")}
-    updated["summary"] = summary
-    updated["work_state"] = work_state
-    if status == "cancelled":
-        updated["knowledge_state"] = "superseded"
-    elif current.get("knowledge_state") != "confirmed":
-        updated["knowledge_state"] = "hypothesis"
-    updated["expected_updated_at"] = current["updated_at"]
-    api.entry_put(conn, updated)
+    return run_row, step_rows, milestone
 
 
 def _next_run_id(conn, scenario_id, at_dt):
@@ -508,11 +421,11 @@ def start_run(conn, api, database, scenario_id, *, project_id=None, project_path
     if task_entry_id is not None:
         pre_run = _load_run(conn, run_id, api)
         pre_steps = _load_steps(conn, run_id)
-        _sync_task_entry(conn, api, pre_run, pre_steps, definition, title=run_title, create=True)
+        scenario_tasks.sync_run_task(conn, api, pre_run, pre_steps, definition, title=run_title, create=True)
     run_row, step_rows, _ = _advance(conn, api, database, run_id, project_path=project_path,
                                      agent=author.agent, now_override=at_dt, runtime_io=runtime_io)
     if task_entry_id is not None:
-        _sync_task_entry(conn, api, run_row, step_rows, definition)
+        scenario_tasks.sync_run_task(conn, api, run_row, step_rows, definition)
     if task_id is not None and task_entry_id is not None:
         _safe_link_entries(
             conn, api,
@@ -574,8 +487,7 @@ def _render_step_payload(run_row, step_row, step_spec, ctx, definition, *, proje
 
     if kind == "instruction":
         instruction = instruction_text(step_spec, run_row, definition)
-        payload["text"] = _render_field(instruction, step_ctx, line=False,
-                                        limit=templating.MAX_RENDERED, field="params.text", empty=False)
+        payload["text"] = render_instruction(instruction, step_ctx, definition)
     elif kind == "skill":
         chosen = scenarios.skill_for(params["skill"], agent)
         payload["skill"] = chosen
@@ -650,8 +562,7 @@ def _block_step_and_commit(conn, api, run_row, definition, step_key, reason, aut
         _record_event(conn, at_iso, run_row["scenario_id"], run_row["id"], None,
                       "run_" + new_status, author.by, active_agent, {"from": previous_status, "to": new_status})
     updated_run = _load_run(conn, run_row["id"], api)
-    if new_status != previous_status:
-        _sync_task_entry(conn, api, updated_run, step_rows, definition)
+    scenario_tasks.sync_run_task(conn, api, updated_run, step_rows, definition)
     return updated_run, step_rows
 
 
@@ -740,10 +651,10 @@ def next_step(conn, api, database, run_id, *, claim=False, step_key=None, checke
     definition = json.loads(run_check["definition_json"])
     validated_secrets = _validate_runtime_secrets(secrets_runtime, definition, api)
 
-    run_row, step_rows, status_changed = _advance(conn, api, database, run_id, project_path=project_path,
+    run_row, step_rows, task_milestone = _advance(conn, api, database, run_id, project_path=project_path,
                                                   agent=active_agent, now_override=at_dt, runtime_io=runtime_io)
-    if status_changed:
-        _sync_task_entry(conn, api, run_row, step_rows, definition)
+    if task_milestone:
+        scenario_tasks.sync_run_task(conn, api, run_row, step_rows, definition)
 
     if run_row["status"] in ("done", "failed", "cancelled", "paused"):
         return {"view": "scenario-next", "run_id": run_id, "run_status": run_row["status"],
@@ -924,10 +835,10 @@ def claim_step(conn, api, database, run_id, step_key, *, checked_project=None, p
     definition = json.loads(run_check["definition_json"])
     validated_secrets = _validate_runtime_secrets(secrets_runtime, definition, api)
 
-    run_row, step_rows, status_changed = _advance(conn, api, database, run_id, project_path=project_path,
+    run_row, step_rows, task_milestone = _advance(conn, api, database, run_id, project_path=project_path,
                                                   agent=active_agent, now_override=at_dt, runtime_io=runtime_io)
-    if status_changed:
-        _sync_task_entry(conn, api, run_row, step_rows, definition)
+    if task_milestone:
+        scenario_tasks.sync_run_task(conn, api, run_row, step_rows, definition)
     if run_row["status"] in ("paused", "cancelled", "done", "failed"):
         raise _failure(api, "Run %s is %s and cannot claim steps" % (run_id, run_row["status"]), "invalid_state")
 
@@ -1295,11 +1206,7 @@ def _validate_report(report, step_row, step_spec, ctx, project_path, preflight_i
         files = []
     files = files or []
 
-    if report.get("artifacts") is not None:
-        artifacts, artifact_reasons = normalize_report_artifacts(conn, report, run_row)
-        reasons.extend(artifact_reasons)
-        if not artifact_reasons:
-            report["artifacts"] = artifacts
+    reasons.extend(scenario_artifacts.validate_report_artifacts(conn, report, run_row))
 
     evidence_overflow = False
     evidence = report.get("evidence")
@@ -1432,6 +1339,86 @@ def _validate_report(report, step_row, step_spec, ctx, project_path, preflight_i
     return reasons
 
 
+def _stored_report(report, author):
+    """Build the result seen by both admission checks and subsequent steps."""
+    stored = dict(status=report["status"], summary=report.get("summary") or "", data=report.get("data") or {},
+                  files=report.get("files") or [], evidence=report.get("evidence") or [], agent=author.agent, chat=author.by)
+    if report.get("artifacts"):
+        stored["artifacts"] = list(report["artifacts"])
+    code = report.get("exit_code")
+    if code is None:
+        code = stored["data"].get("exit_code")
+    if isinstance(code, int) and not isinstance(code, bool) and -255 <= code <= 65535:
+        stored["exit_code"] = code
+    return stored
+
+
+def _report_preview(report, step, step_rows, definition, ctx):
+    """Project the proposed result using the same matrix aggregation as the scheduler."""
+    proposed = dict(step, status="done", result_json=json.dumps(report, ensure_ascii=False))
+    rows = [proposed if row["step_key"] == step["step_key"] else row for row in step_rows]
+    entries = dict(ctx["run"]["block_context"])
+    preview = dict(ctx, steps=_build_steps_context(rows, definition), run=dict(ctx["run"], block_context=entries))
+    return rows, preview
+
+
+def _measurement_instruction_errors(source, rows, run, definition, preview, report, previous):
+    """Check the next instruction while the submitting agent can still revise its report."""
+    measurements = measurement_steps(definition)
+    if not measurements:
+        return []
+    by_id = _step_by_id_map(definition)
+    entries = preview["run"]["block_context"]
+    for row in rows:
+        if row["status"] != "pending" or row["type"] != "instruction":
+            continue
+        target = by_id[row["step_id"]]
+        try:
+            template = templating.parse_template(instruction_text(target, run, definition))
+            paths = template.paths()
+            if not any(measurement_reference(path, measurements) for path in paths):
+                continue
+            # A dependency may only order the steps. Wait for the values used
+            # by this instruction, including ancestors read through another step.
+            controls = scenario_compose.admission_paths(target, by_id, entries)
+            if any(path.root in ("agent", "now", "project") for path in controls + paths):
+                if not all(_dependency_satisfied(dep, rows, by_id) for dep in target["needs"]):
+                    continue
+            inputs = {path.parts[1] for path in paths if path.root == "steps"}
+            if source not in inputs:
+                continue
+            inputs.update(path.parts[1] for path in controls if path.root == "steps")
+            pending = {dep for dep in inputs if not _dependency_satisfied(dep, rows, by_id)}
+            if any(path.root == "steps" and path.parts[1] in pending for path in controls):
+                continue
+            if not scenario_compose.step_enabled(target, by_id, rows, preview, entries):
+                continue
+            if pending:
+                template = known_instruction(template, measurements, pending, preview["steps"])
+            for matrix in scenario_format.expand_matrix(target, preview) or [{}]:
+                values = dict(preview, matrix=matrix)
+                try:
+                    templating.render(template, values)
+                except templating.RenderTooLong:
+                    # Previously accepted siblings cannot be shortened. An empty
+                    # batch may also settle the position of a sibling's first row.
+                    empty = (report.get("data") or {}).get("measurements") == []
+                    steps = preview["steps"] if empty else previous
+                    fixed = known_instruction(template, measurements, {source}, steps)
+                    try:
+                        templating.render(fixed, dict(values, steps=steps))
+                    except templating.RenderTooLong:
+                        continue
+                    raise
+        except templating.RenderTooLong as exc:
+            return [f"Step {target['id']} cannot include data.measurements ({exc}). "
+                    "Keep raw data in the artifact and resubmit a shorter report."]
+        except ValueError:
+            # Unresolved inputs and other template errors belong to the downstream step.
+            continue
+    return []
+
+
 def report_step(conn, api, database, run_id, step_key, report, *, checked_project=None, project_path=None,
                 author=None, expected_revision=None, preflight_io=None, runtime_io=None, now_override=None):
     """Validate and record an agent's report for a claimed step."""
@@ -1470,6 +1457,18 @@ def report_step(conn, api, database, run_id, step_key, report, *, checked_projec
         claimed_fingerprint=claimed_fp, findings_rev=findings_rev,
         conn=conn, run_row=run_row, baselines_by_root=baselines_by_root,
     )
+    stored = None if reasons else _stored_report(report, author)
+    if stored and stored["status"] == "done" and (
+        measurement_steps(definition) or any(s["params"].get("evidence_from") == spec["id"]
+                                            for s in definition["steps"] if s["type"] == "memory.record")
+    ):
+        rows, preview = _report_preview(stored, step, step_rows, definition, ctx)
+        reasons.extend(scenario_artifacts.recorded_source_errors(
+            conn, stored, definition, spec, run_row, ctx["steps"][spec["id"]],
+            api=api, ctx=preview, run_meta=decode_run_meta(run_row)))
+        if not reasons:
+            reasons.extend(_measurement_instruction_errors(
+                spec["id"], rows, run_row, definition, preview, stored, ctx["steps"]))
     if reasons:
         lease_until = _format_iso(at_dt + timedelta(seconds=LEASE_SECONDS))
         conn.execute(
@@ -1482,26 +1481,7 @@ def report_step(conn, api, database, run_id, step_key, report, *, checked_projec
         return {"status": "rejected", "run_id": run_id, "step_key": step_key,
                 "step_status": "claimed", "lease_until": lease_until, "reasons": reasons}
 
-    stored = {
-        "status": report["status"],
-        "summary": report.get("summary") or "",
-        "data": report.get("data") or {},
-        "files": report.get("files") or [],
-        "evidence": report.get("evidence") or [],
-        "agent": author.agent,
-        "chat": author.by,
-    }
-    if report.get("artifacts"):
-        stored["artifacts"] = list(report["artifacts"])
-    raw_exit = report.get("exit_code")
-    if raw_exit is not None and not isinstance(raw_exit, bool) and isinstance(raw_exit, int):
-        stored["exit_code"] = raw_exit
-    elif "exit_code" in stored["data"]:
-        data_exit = stored["data"]["exit_code"]
-        if not isinstance(data_exit, bool) and isinstance(data_exit, int) and -255 <= data_exit <= 65535:
-            stored["exit_code"] = data_exit
-
-    new_step_status = report["status"]
+    new_step_status = stored["status"]
     _adopt_unowned_run_if_needed(conn, run_row, author.by, author.agent, pre_steps=step_rows)
     conn.execute(
         "UPDATE scenario_steps SET status = ?, claimed_by_chat = NULL, claimed_by_agent = NULL, lease_until = NULL, "
@@ -1518,11 +1498,11 @@ def report_step(conn, api, database, run_id, step_key, report, *, checked_projec
                   "report_accepted" if new_step_status == "done" else "step_failed",
                   author.by, author.agent, event_detail)
 
-    run_row, step_rows, status_changed = _advance(conn, api, database, run_id, project_path=project_path,
+    run_row, step_rows, task_milestone = _advance(conn, api, database, run_id, project_path=project_path,
                                                   agent=author.agent, now_override=at_dt, force_bump=True,
                                                   runtime_io=runtime_io)
-    if status_changed:
-        _sync_task_entry(conn, api, run_row, step_rows, definition)
+    if task_milestone:
+        scenario_tasks.sync_run_task(conn, api, run_row, step_rows, definition)
     return {"status": "accepted", "run_id": run_id, "step_key": step_key,
             "step_status": new_step_status, "run_status": run_row["status"]}
 
@@ -1586,11 +1566,11 @@ def answer_step(conn, api, database, run_id, step_key, value, *, comment=None, c
     _record_event(conn, at_iso, run_row["scenario_id"], run_id, step_key,
                   "answered", author.by, author.agent, event_detail)
 
-    run_row, step_rows, status_changed = _advance(conn, api, database, run_id, project_path=project_path,
+    run_row, step_rows, task_milestone = _advance(conn, api, database, run_id, project_path=project_path,
                                                   agent=author.agent, now_override=at_dt, force_bump=True,
                                                   runtime_io=runtime_io)
-    if status_changed:
-        _sync_task_entry(conn, api, run_row, step_rows, definition)
+    if task_milestone:
+        scenario_tasks.sync_run_task(conn, api, run_row, step_rows, definition)
     return {"status": "answered", "run_id": run_id, "step_key": step_key, "run_status": run_row["status"]}
 
 
@@ -1654,12 +1634,12 @@ def skip_step(conn, api, database, run_id, step_key, reason, *, checked_project=
                   "step_skipped", author.by, author.agent, {"reason": reason.strip()})
     if previous_status == "failed" and not _has_other_blocking_failure(step_rows, by_def, step_key):
         conn.execute("UPDATE scenario_runs SET status = 'running' WHERE id = ?", (run_id,))
-    run_row, step_rows, status_changed = _advance(
+    run_row, step_rows, task_milestone = _advance(
         conn, api, database, run_id, project_path=project_path, agent=author.agent,
         now_override=at_dt, force_bump=True, previous_status=previous_status, runtime_io=runtime_io,
     )
-    if status_changed:
-        _sync_task_entry(conn, api, run_row, step_rows, definition)
+    if task_milestone:
+        scenario_tasks.sync_run_task(conn, api, run_row, step_rows, definition)
     return {"status": "skipped", "run_id": run_id, "step_key": step_key, "run_status": run_row["status"]}
 
 
@@ -1739,12 +1719,12 @@ def retry_step(conn, api, database, run_id, step_key=None, *, checked_project=No
         conn.execute("UPDATE scenario_runs SET status = 'running' WHERE id = ?", (run_id,))
     _record_event(conn, at_iso, run_row["scenario_id"], run_id, target["step_key"],
                   "retried", author.by, author.agent, {})
-    run_row, step_rows, status_changed = _advance(
+    run_row, step_rows, task_milestone = _advance(
         conn, api, database, run_id, project_path=project_path, agent=author.agent,
         now_override=at_dt, force_bump=True, previous_status=previous_status, runtime_io=runtime_io,
     )
-    if status_changed:
-        _sync_task_entry(conn, api, run_row, step_rows, definition)
+    if task_milestone:
+        scenario_tasks.sync_run_task(conn, api, run_row, step_rows, definition)
     return {"status": "retried", "run_id": run_id, "step_key": target["step_key"], "run_status": run_row["status"]}
 
 
@@ -1774,7 +1754,7 @@ def set_run_state(conn, api, database, run_id, action, *, checked_project=None, 
         run_row, step_rows, _ = _advance(conn, api, database, run_id, project_path=project_path,
                                          agent=author.agent, now_override=at_dt,
                                          force_bump=True, previous_status="paused", runtime_io=runtime_io)
-        _sync_task_entry(conn, api, run_row, step_rows, definition)
+        scenario_tasks.sync_run_task(conn, api, run_row, step_rows, definition)
         is_base = get_baseline_run_id(conn, run_row["scenario_id"], run_row["project_id"]) == run_id
         return _format_status(run_row, step_rows, definition, view="scenario-run",
                               is_baseline=is_base, run_meta=get_run_meta(conn, run_id))
@@ -1790,7 +1770,7 @@ def set_run_state(conn, api, database, run_id, action, *, checked_project=None, 
 
     run_row = _load_run(conn, run_id, api)
     step_rows = _load_steps(conn, run_id)
-    _sync_task_entry(conn, api, run_row, step_rows, definition)
+    scenario_tasks.sync_run_task(conn, api, run_row, step_rows, definition)
     is_base = get_baseline_run_id(conn, run_row["scenario_id"], run_row["project_id"]) == run_id
     return _format_status(run_row, step_rows, definition, view="scenario-run",
                           is_baseline=is_base, run_meta=get_run_meta(conn, run_id))
@@ -1857,6 +1837,26 @@ def _format_status(run_row, step_rows, definition, *, view="scenario-status", is
         if meta.get(meta_key) is not None:
             out[meta_key] = meta[meta_key]
     return out
+
+
+def step_result(conn, api, run_id, step_key, *, checked_project=None):
+    """Read the recorded output of one attempt without reloading current knowledge."""
+    require_scenario_schema(conn, api)
+    run = _load_run(conn, run_id, api)
+    _check_run_project(run, checked_project, api)
+    row = conn.execute(
+        "SELECT attempts, status, result_json, matrix_json FROM scenario_steps WHERE run_id = ? AND step_key = ?",
+        (run_id, step_key)).fetchone()
+    if row is None:
+        raise api.NotFoundError("Unknown run step")
+    attempts, status, result_json, matrix_json = row
+    result = json.loads(result_json) if result_json else {}
+    fields = ("summary", "files", "evidence", "exit_code", "agent", "chat")
+    output = {key: result[key] for key in fields if key in result}
+    if matrix_json:
+        output["matrix"] = json.loads(matrix_json)
+    return {**output, "view": "scenario-step-result", "run_id": run_id, "step_key": step_key, "status": status,
+            "attempts": attempts, "data": result.get("data", {}), "artifacts": result.get("artifacts", [])}
 
 
 def run_status(conn, api, run_id, *, checked_project=None, include_findings=False):

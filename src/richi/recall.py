@@ -142,14 +142,14 @@ class RecallTrace:
         return value
 
 
-def fit_explained_response(response, maximum, trace):
+def fit_explained_response(response, maximum, trace, authored_leads=None):
     """Reserve bounded space for observed diagnostics, then report actual omissions.
 
     Selection/scoring are already complete. Only the presentation budget changes
     when diagnostics are requested. Compact's fallback may drop arbitrary extra
     fields, so attach the explanation after fitting rather than losing it there.
     """
-    ordinary = compact.fit_response(response, maximum)
+    ordinary = compact.fit_response(response, maximum, authored_leads)
 
     def attach(value, detail):
         value["explain"] = trace.view(value, detail)
@@ -169,7 +169,7 @@ def fit_explained_response(response, maximum, trace):
         # Allow for nested indentation and the few digits/positions that change
         # after fitting. The final serialized size, not this estimate, is binding.
         reserve = len(compact.rendered({"explain": diagnostic})) + 160
-        value = attach(compact.fit_response(response, max(0, maximum - reserve)), detail)
+        value = attach(compact.fit_response(response, max(0, maximum - reserve), authored_leads), detail)
         if len(compact.rendered(value)) <= maximum:
             return value
     # The legal ref length bounds the remaining expected metadata. A tiny
@@ -196,11 +196,11 @@ def phrase(value):
     return " ".join(WORDS.findall(normalize(value)))
 
 
-def _routed_terms(conn, query):
+def _routed_terms(conn, query, *, history=None):
     # An issue key is one routing key, never an OR search for a generic prefix.
     # Only the store can say which tokens are keys; the rest are words.
     text = normalize(query)
-    keys, spans = issue_keys(conn, source_anchors.mask_non_issue_identifiers(text))
+    keys, spans = issue_keys(conn, source_anchors.mask_non_issue_identifiers(text), history=history)
     if spans:
         # Routing offsets are case-folded (ß -> ss), whereas measurement unit
         # symbols must retain their original spelling after the keys are removed.
@@ -220,7 +220,7 @@ def terms_for(conn, query):
     return lexical, keys
 
 
-def issue_keys(conn, text):
+def issue_keys(conn, text, *, history=None):
     """Recorded issue keys in a normalized query: canonical keys and their spans.
 
     A key occurs as a run without whitespace, bounded like matches_key(). It
@@ -245,7 +245,7 @@ def issue_keys(conn, text):
         return [], []
     recorded, series = recorded_issue_keys(
         conn, {variant for _, _, key, _ in candidates for variant in key_variants(key)},
-        {prefix for _, _, _, prefix in candidates if prefix})
+        {prefix for _, _, _, prefix in candidates if prefix}, history=history)
     keys, spans, covered = set(), [], 0
     for start, end, key, prefix in candidates:
         if start >= covered and (recorded.intersection(key_variants(key)) or prefix in series):
@@ -278,7 +278,7 @@ def issue_key_hits(declared, variants, series):
     return variants & declared, series
 
 
-def recorded_issue_keys(conn, variants, series):
+def recorded_issue_keys(conn, variants, series, *, history=None):
     """Which candidate spellings and series the store records, in any knowledge state.
 
     The optional search index answers with point lookups. Otherwise index-only
@@ -288,6 +288,12 @@ def recorded_issue_keys(conn, variants, series):
     to s and k.
     """
     from . import search_index
+    if history is not None:
+        rows = list(history("entries", "id, jira_key"))
+        identities = [row["id"] for row in rows]
+        if table_exists(conn, "entities"):
+            identities.extend(row["id"] for row in history("entities", "id"))
+        return issue_key_hits(declared_issue_keys(identities, (row["jira_key"] for row in rows)), variants, series)
     found = search_index.indexed_issue_keys(conn, variants, series)
     if found is not None:
         return found
@@ -386,7 +392,7 @@ CANDIDATES_NOTE = ("Unverified leads: similar by meaning or matched by another f
                    "the asked detail before relying on it; if none does, report that it is not recorded.")
 
 
-def term_weights(conn, terms, states, has_fts):
+def term_weights(conn, terms, states, has_fts, *, history=None):
     """BM25-style IDF of each query term over admissible entries; entities are not counted.
 
     A term no entry contains gets the largest weight, so a card that matches only
@@ -395,7 +401,7 @@ def term_weights(conn, terms, states, has_fts):
     """
     states_sql = ",".join("?" for _ in states)
     admissible = "e.knowledge_state IN (" + states_sql + ")"
-    if has_fts:
+    if has_fts and history is None:
         subqueries = ["(SELECT count(*) FROM entries e JOIN entries_fts ON entries_fts.rowid = e.rowid "
                       "WHERE 1=1 AND entries_fts MATCH ? AND " + admissible + ")" for _ in terms]
         values = list(states)
@@ -406,8 +412,10 @@ def term_weights(conn, terms, states, has_fts):
         total, counts = row[0], dict(zip(terms, row[1:]))
     else:
         total, counts = 0, dict.fromkeys(terms, 0)
-        for row in conn.execute("SELECT id, title, summary, tags, aliases FROM entries e WHERE 1=1 AND " +
-                                admissible, states):
+        columns = "id, title, summary, tags, aliases"
+        rows = (history("entries", columns, states) if history is not None else
+                conn.execute("SELECT " + columns + " FROM entries e WHERE 1=1 AND " + admissible, states))
+        for row in rows:
             total += 1
             fields = record_fields(decode(row, ("tags", "aliases")))
             for term in terms:
@@ -430,7 +438,7 @@ def _admissible_entry_count(conn, states):
     ).fetchone()[0]
 
 
-def coverage_gate(conn, direct, terms, keys, states, has_fts, trace=None, *, anchors=()):
+def coverage_gate(conn, direct, terms, keys, states, has_fts, trace=None, *, anchors=(), history=None):
     """Split ranked direct candidates into confident and weak by IDF-weighted query coverage.
 
     Coverage is the share of the query's informative weight that a card matches.
@@ -445,7 +453,9 @@ def coverage_gate(conn, direct, terms, keys, states, has_fts, trace=None, *, anc
     if (not terms and not anchor_labels) or all(coverage_exempt(item, keys) for item in direct):
         return direct, [], [], None
     if terms:
-        weights, absent, entries = term_weights(conn, terms, states, has_fts)
+        weights, absent, entries = term_weights(conn, terms, states, has_fts, history=history)
+    elif history is not None:
+        weights, absent, entries = {}, [], sum(1 for _ in history("entries", "id", states))
     else:
         weights, absent, entries = {}, [], _admissible_entry_count(conn, states)
     unseen_weight = math.log(1 + (entries + 0.5) / 0.5)
@@ -685,22 +695,7 @@ def concept_projects(conn, node_ref, max_edge_dt=None):
 
 def entity_projects(conn, node_ref, kind, states, max_edge_dt=None):
     if kind == "artifact":
-        entity_id = node_ref.partition(":")[2]
-        if max_edge_dt is not None:
-            if not table_exists(conn, "artifact_versions"):
-                return []
-            rows = conn.execute(
-                "SELECT DISTINCT v.project_id, v.created_at FROM artifact_versions v "
-                "WHERE v.entity_id = ? AND v.project_id IS NOT NULL AND v.closed = 1",
-                (entity_id,),
-            ).fetchall()
-            return sorted({
-                row[0] for row in rows
-                if (_dt := _parse_utc_ts(row[1])) is not None and _dt <= max_edge_dt
-            })
-        from .artifacts import projects
-
-        return projects(conn, entity_id)
+        return freshness.freshness_project_ids(conn, node_ref, {"kind": kind}, max_edge_dt=max_edge_dt)
     if kind == "concept":
         return concept_projects(conn, node_ref, max_edge_dt=max_edge_dt)
     if kind == "tool":
@@ -914,10 +909,10 @@ def entry_routing_match(row, normalized_query, query_phrase, variants):
     return False
 
 
-def filtered_rows(conn, table, states, fields="*", selection_filter=None, identities=None):
+def filtered_rows(conn, table, states, fields="*", selection_filter=None, identities=None, *, provenance_only=False):
     """Intersect candidates and mandatory predicates before materializing payloads."""
     family = "entry" if table == "entries" else "entity"
-    clause, values = selection_filter.sql(family) if selection_filter else ("1", [])
+    clause, values = selection_filter.sql(family, provenance_only=provenance_only) if selection_filter else ("1", [])
     sql = ("SELECT " + fields + " FROM " + table + " e WHERE 1=1 AND e.knowledge_state IN (" +
            ",".join("?" for _ in states) + ") AND (" + clause + ")")
     if identities is None:
@@ -929,6 +924,16 @@ def filtered_rows(conn, table, states, fields="*", selection_filter=None, identi
             batch = ids[start:start + 200]
             yield from conn.execute(sql + " AND e.id IN (" + ",".join("?" for _ in batch) + ")",
                                     states + values + batch)
+
+
+def _historical_rows(conn, cutoff, selection_filter, table, columns, states=None):
+    """Build the historical corpus before applying output filters, as in live recall."""
+    states = states or ["confirmed", "hypothesis", "superseded"]
+    rows = filtered_rows(conn, table, states, columns + ", created_at, updated_at", selection_filter,
+                         provenance_only=True)
+    for row in rows:
+        if _edge_within_as_of(row, cutoff):
+            yield row
 
 
 def entry_candidate_rows(
@@ -995,7 +1000,10 @@ def candidates(
     subjects = technical_subjects(query)
     symbols = short_subjects(query)
     anchors = source_anchors.query_anchors(conn, query, project=anchor_project, max_edge_dt=max_edge_dt)
-    has_fts = table_exists(conn, "entries_fts")
+    # FTS5 computes BM25 against the whole live index, even with a date
+    # predicate. Use the scan backend for historical evaluations so newer
+    # records cannot change the shortlist, scores or coverage threshold.
+    has_fts = max_edge_dt is None and table_exists(conn, "entries_fts")
     fts_truncated = False
     clause, values = selection_filter.sql("entry") if selection_filter else ("1", [])
     if has_fts and (terms or keys):
@@ -1367,15 +1375,15 @@ def evidence_order(direct, ranked):
     return sorted(direct, key=lambda item: (-fused(item), place[item["ref"]]))
 
 
-def formulation_matches(conn, text, states, project, api, options):
+def formulation_matches(conn, text, states, project, api, options, *, history=None):
     """Confident lexical matches of another formulation of the question, best first."""
-    terms, keys = terms_for(conn, text)
+    terms, _, keys = _routed_terms(conn, text, history=history)
     anchor_project = options.get("anchor_project")
     max_edge_dt = options.get("max_edge_dt")
     anchors = source_anchors.query_anchors(conn, text, project=anchor_project, max_edge_dt=max_edge_dt)
     by_ref, _, backend, _ = candidates(conn, text, terms, keys, states, project, api, None, **options)
     direct, _, _, _ = coverage_gate(
-        conn, rank(by_ref.values()), terms, keys, states, backend == "fts5", anchors=anchors
+        conn, rank(by_ref.values()), terms, keys, states, backend == "fts5", anchors=anchors, history=history
     )
     return direct[:FORMULATION_MATCHES]
 
@@ -1422,18 +1430,19 @@ def recall(conn, args, api, *, bounded=True, additional_matches=None):
     return response
 
 
-def recall_with_terms(conn, args, api, *, bounded=True, additional_matches=None):
+def recall_with_terms(conn, args, api, *, bounded=True, additional_matches=None, planning_matches=None):
     """Return the response and the measurement query with issue routing keys removed."""
     # CLI callers already own a read transaction. Direct API callers need the
     # same snapshot across routing, payload lookup, and graph expansion. Never
     # commit or roll back a transaction owned by the caller.
+    options = dict(bounded=bounded, additional_matches=additional_matches, planning_matches=planning_matches)
     if conn.in_transaction:
-        return _recall(conn, args, api, bounded=bounded, additional_matches=additional_matches)
+        return _recall(conn, args, api, **options)
     with api.transaction(conn, write=False):
-        return _recall(conn, args, api, bounded=bounded, additional_matches=additional_matches)
+        return _recall(conn, args, api, **options)
 
 
-def _recall(conn, args, api, *, bounded=True, additional_matches=None):
+def _recall(conn, args, api, *, bounded=True, additional_matches=None, planning_matches=None):
     query = api.string(args.query, "query").strip()
     if len(query) > 2000:
         raise api.MemoryError("Recall query must be at most 2000 characters")
@@ -1471,13 +1480,14 @@ def _recall(conn, args, api, *, bounded=True, additional_matches=None):
         model = api.string(model, "rerank_model") if model is not None else read_order.DEFAULT_MODEL
         passages = {}
     also = other_formulations(args, api, query)
-    terms, question_text, keys = _routed_terms(conn, query)
-    observation_query = measurements.MeasurementQuery(question_text) if additional_matches is not None else None
     max_edge_updated_at = getattr(args, "max_edge_updated_at", None)
     if max_edge_updated_at is not None:
         max_edge_dt = _parse_utc_ts(max_edge_updated_at) or datetime(1, 1, 1, tzinfo=timezone.utc)
     else:
         max_edge_dt = None
+    history = functools.partial(_historical_rows, conn, max_edge_dt, selection_filter) if max_edge_dt else None
+    terms, question_text, keys = _routed_terms(conn, query, history=history)
+    observation_query = measurements.MeasurementQuery(question_text) if additional_matches is not None else None
     anchor_project = getattr(args, "checked_project", None)
     anchors = source_anchors.query_anchors(conn, query, project=anchor_project, max_edge_dt=max_edge_dt)
     options = {"selection_filter": selection_filter} if selection_filter else {}
@@ -1517,7 +1527,7 @@ def _recall(conn, args, api, *, bounded=True, additional_matches=None):
                 existing["reasons"].extend(reason for reason in item["reasons"] if reason not in existing["reasons"])
     # Weak cards never seed the graph and never count as candidates or answers.
     direct, weak, absent_terms, coverage_rule = coverage_gate(
-        conn, rank(direct_by_ref.values()), terms, keys, states, backend == "fts5", trace, anchors=anchors
+        conn, rank(direct_by_ref.values()), terms, keys, states, backend == "fts5", trace, anchors=anchors, history=history
     )
     # Meaning orders what the words found and proposes unverified leads. It is not
     # consulted when the query names a record exactly, is an opaque anchor, or is only an issue key.
@@ -1525,6 +1535,15 @@ def _recall(conn, args, api, *, bounded=True, additional_matches=None):
         any(reason in EXACT_QUERY_ROUTES for item in direct[:args.limit] for reason in item["reasons"])
         or (not terms and not keys and bool(anchors))
     )
+    # Brief can use this ranked list after selecting the diff and graph cards.
+    # Keep it out of the response and never use these matches as graph seeds.
+    if planning_matches is not None and not (exact_query or keys):
+        labels = {normalize(a["label"]) for a in anchors}
+        if all(source_anchors.SYMBOL_RE.fullmatch(label) and
+               label.rpartition(".")[2] not in source_anchors.FILE_EXTENSIONS for label in labels):
+            planning_matches.extend((item, coverage_rule) for item in weak
+                                    if item["ref"].startswith("entry:")
+                                    and labels.issubset(map(normalize, item["matched_terms"])))
     # A bare issue key or a short lookup with one is scoped to that issue; a
     # question that merely mentions a key still gets leads beyond its cards.
     wants_leads = not exact_query and (not keys or len(terms) >= EVIDENCE_MIN_TERMS)
@@ -1572,6 +1591,7 @@ def _recall(conn, args, api, *, bounded=True, additional_matches=None):
     selected = {item["ref"] for item in chosen}
     results = []
     asks_current = bool(CURRENT.search(query))
+    authored_leads = {}
     freshness_store = freshness.load_store(conn, max_updated_at=max_edge_dt)
     for item in chosen:
         record = item.get("record")
@@ -1580,6 +1600,9 @@ def _recall(conn, args, api, *, bounded=True, additional_matches=None):
         elif item["ref"] in direct_by_ref:
             measurements.restore(conn, item["ref"].partition(":")[0], record, counts_only=True)
         output = compact.card(record, item["ref"], summary_chars=1100)
+        lead = compact.authored_lead(record.get("summary") or "")
+        if lead and len(lead) <= 1100:
+            authored_leads[item["ref"]] = lead
         reasons = list(item["reasons"])
         if item["ref"] in graph_by_ref:
             reasons.extend(reason for reason in graph_by_ref[item["ref"]]["reasons"] if reason not in reasons)
@@ -1638,7 +1661,8 @@ def _recall(conn, args, api, *, bounded=True, additional_matches=None):
     if wants_leads:
         sources = [("meaning", MEANING_WEIGHT, ranked)] if ranked else []
         for index, text in enumerate(also, 1):
-            sources.append(("also:%d" % index, 1.0, formulation_matches(conn, text, states, project, api, cand_options)))
+            matches = formulation_matches(conn, text, states, project, api, cand_options, history=history)
+            sources.append(("also:%d" % index, 1.0, matches))
         leads = fused_leads(conn, sources, selected, CANDIDATES, states, max_edge_dt=max_edge_dt)
     if semantic_info is not None:
         semantic_info["candidates"] = sum("meaning" in lead["found_by"] for lead in leads)
@@ -1670,7 +1694,7 @@ def _recall(conn, args, api, *, bounded=True, additional_matches=None):
         elif not allow_network_io:
             info = {"status": "semantic_unavailable", "reason": "network I/O is disabled inside write transactions"}
         else:
-            visible = compact.fit_response(response, args.max_chars)
+            visible = compact.fit_response(response, args.max_chars, authored_leads)
             order, info = read_order.suggest(query, visible, ranked, passages, endpoint, model, args.limit)
             if order:
                 response["read_order"] = order
@@ -1679,5 +1703,6 @@ def _recall(conn, args, api, *, bounded=True, additional_matches=None):
         # In-process composition applies its own single output budget. Selection,
         # guards and excerpts are exactly the same as for standalone recall.
         return response, observation_query
-    response = fit_explained_response(response, args.max_chars, trace) if trace else compact.fit_response(response, args.max_chars)
+    response = (fit_explained_response(response, args.max_chars, trace, authored_leads) if trace
+                else compact.fit_response(response, args.max_chars, authored_leads))
     return response, observation_query

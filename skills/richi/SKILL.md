@@ -165,8 +165,12 @@ An empty budget-limited result is not necessarily `no_match`. Cite sources;
 check changing code, PR/release and deployment state against authoritative evidence.
 `verified_at` is a check date, not a release date; absence of `needs_recheck`
 does not prove freshness.
+For an engineering plan, use [`brief --for-planning`](references/BRIEF.md).
+Treat `planning_leads` as ideas for checks only. Read a relevant record in full
+and verify the conditions and sources against the target before using its findings.
 When planning verification from a `brief`, give one check that distinguishes current
 from intended behavior. Name its trigger and expected observable result, or state which fact is missing.
+Check API names against the target revision. Identify an adjacent case that must still work.
 
 ## Record rules and scenarios only at the user's request
 

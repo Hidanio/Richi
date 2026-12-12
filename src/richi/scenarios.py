@@ -767,6 +767,27 @@ def _topological_steps(steps):
     return order
 
 
+def memory_record_warnings(steps):
+    """Report where run logs could enter durable knowledge in a scenario plan."""
+    types = {step["id"]: step["type"] for step in steps}
+    warnings = []
+    for step in steps:
+        if step["type"] != "memory.record":
+            continue
+        if step["params"].get("entry_id"):
+            warnings.append(f"{step['id']} supplies entry_id. A matching existing entry appends this run's text. "
+                            "For a revision, read the full entry and use expected_updated_at.")
+        paths = templating.parse_template(step["params"]["summary"]).paths()
+        for path in paths:
+            parts = path.parts
+            if (len(parts) == 3 and parts[0] == "steps" and parts[2] == "summary"
+                    and types.get(parts[1]) not in ("gate", "checklist")):
+                warnings.append(f"{step['id']} stores the step report {path.text}. "
+                                "Use a dedicated data field for the finding, its evidence and scope.")
+                break
+    return warnings
+
+
 def plan(conn, api, scenario_id, *, project_id=None, project_path=None, scope=None, agent=None,
          raw_inputs=None, inputs_json=None, secrets_runtime=None, settings=None):
     """Dry-run preview: resolve skills, inputs, run_title and step plan without writing."""
@@ -821,7 +842,7 @@ def plan(conn, api, scenario_id, *, project_id=None, project_path=None, scope=No
         "now": {"date": now_date},
     }
     binding_errors = scenario_compose.preview_binding_errors(definition, context)
-    warnings = list(binding_errors)
+    warnings = list(binding_errors) + memory_record_warnings(definition["steps"])
     run_title = definition["title"]
     if "run_title" in definition:
         try:

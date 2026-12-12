@@ -1431,7 +1431,10 @@ def _run_store(args, cli, settings, held_guards):
                 if args.command == "entry":
                     record = entry_get(conn, args.id, history=getattr(args, "history", False), counts_only=args.action == "read")
                     if args.action == "read":
-                        return compact.fit_response({"entry": compact.card(record, "entry:" + args.id)}, args.max_chars)
+                        ref = "entry:" + args.id
+                        lead = compact.authored_lead(record["summary"])
+                        return compact.fit_response({"entry": compact.card(record, ref)}, args.max_chars,
+                                                    {ref: lead} if lead and len(lead) <= 1100 else None)
                     return record
                 if args.command == "recall":
                     from . import recall

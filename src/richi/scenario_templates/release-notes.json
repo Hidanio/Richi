@@ -1,6 +1,6 @@
 {
   "format": "richi-scenario",
-  "format_version": 1,
+  "format_version": 2,
   "id": "release-notes",
   "title": "Release preparation and notes",
   "description": "Compile changes and Git-anchored memory impact since the last tag, publish a versioned /#storage changelog, complete a human release checklist and record the release in Richi memory.",
@@ -40,10 +40,11 @@
       "title": "Draft release notes and /#storage changelog",
       "needs": ["context"],
       "params": {
-        "text": "Inspect `git log {{inputs.since_ref}}..HEAD`, `richi sources impact --project <ID> --base {{inputs.since_ref}}` (when `--project` is active), and memory ({{steps.context.summary}}) in read-only mode without modifying repository files. Draft structured release notes for {{inputs.version}} covering features, fixes, breaking changes and migrations. In prod runs with a registered project (`step.storage.initialized` and `artifact_put_hint` present), publish to `/#storage` via `step.storage.commands.put_stdin` (`--name release-{{inputs.version}}.md`, `--base` from `step.storage.recommended_base`, omitting `--title`/`--type` when `step.storage.existing` is present) + `richi artifact shorten <URI>` and attach `artifacts: [\"<SHORT_URI>\"]`.",
+        "text": "Inspect `git log {{inputs.since_ref}}..HEAD`, `richi sources impact --project <ID> --base {{inputs.since_ref}}` (when `--project` is active), and memory ({{steps.context.summary}}) in read-only mode without modifying repository files. Draft structured release notes for {{inputs.version}} covering features, fixes, breaking changes and migrations. In prod runs with a registered project (`step.storage.initialized` and `artifact_put_hint` present), publish to `/#storage` via `step.storage.commands.put_stdin` (`--name release-{{inputs.version}}.md`, `--base` from `step.storage.recommended_base`, omitting `--title`/`--type` when `step.storage.existing` is present) + `richi artifact shorten <URI>` and attach `artifacts: [\"<SHORT_URI>\"]`. Write data.release_digest in the user’s language as one complete line of at most 800 characters without omission markers. Include user-visible changes, compatibility or migration requirements, release readiness and the versioned changelog reference when available. Claim deployment only when the evidence establishes it. The checklist reviewer will see this exact text before it is saved.",
         "artifact_id": "release-notes",
         "artifact_type": "report"
       },
+      "outputs": {"data": {"release_digest": {"type": "string", "required": true, "summary_line": true, "max_length": 800}}},
       "checks": [
         {
           "kind": "no_dirty_git",
@@ -61,7 +62,7 @@
         "items": [
           {"text": "Tests and linters pass on the release commit", "required": true},
           {"text": "Breaking changes and migrations verified", "required": true},
-          {"text": "Release notes and /#storage changelog reviewed", "required": true}
+          {"text": "I checked this release digest against the versioned changelog — {{steps.draft_notes.data.release_digest}}", "required": true}
         ]
       }
     },
@@ -74,7 +75,7 @@
       "params": {
         "kind": "note",
         "title": "Release {{inputs.version}}",
-        "summary": "{{steps.draft_notes.summary}}",
+        "summary": "{{steps.draft_notes.data.release_digest}}",
         "tags": ["release"],
         "knowledge_state": "confirmed",
         "verified_by": "release_checklist",

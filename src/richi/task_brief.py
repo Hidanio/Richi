@@ -2,6 +2,7 @@
 import copy
 from datetime import datetime, timezone
 import functools
+import re
 from types import SimpleNamespace
 
 from . import compact
@@ -15,10 +16,95 @@ from . import search_index
 from . import source_anchors
 
 
-NOTICE = ("Selection is evidence to read, not a verified answer or causal impact analysis. "
-          "Excerpts may omit qualifications. Code freshness and release state have not been checked. "
-          "Read full cards and authoritative sources before applying a procedure.")
+NOTICE = ("Excerpts may omit limits. Check full cards and primary sources "
+          "for claims, causality, code freshness and releases.")
 EXACT = {"exact_id", "exact_jira_key", "exact_alias", "exact_concept_alias"}
+PLANNING_NOTE = "Unverified leads only. Read each record and test applicability. Git sources unchecked."
+# Temporal and comparative words can qualify evidence without identifying a topic.
+PLANNING_MODIFIERS = frozenset("""
+after before during until since between without through than into over under while only each every same
+после перед между через пока ранее позднее раньше позже только каждый каждой того теперь
+""".split())
+
+
+def _planning_overlap(item):
+    """Require two mentions in the text. A lone prefix, tag, ID or number cannot suggest a case."""
+    terms = {word for term in item["matched_terms"] for word in recall.WORDS.findall(recall.normalize(term))
+             if len(word) >= 3 and word not in PLANNING_MODIFIERS and any(c.isalpha() for c in word)}
+    if not terms:
+        return False
+    alternatives = "|".join(map(re.escape, sorted(terms, key=len, reverse=True)))
+    pattern = re.compile(r"(?<![^\W_])(?:" + alternatives + r")(?![^\W_])", re.IGNORECASE)
+    record = item["record"]
+    title = recall.normalize(record["title"])
+    body = recall.normalize(record["summary"])
+    # Inflections alone qualify only when the subject recurs in both fields.
+    # Keep code symbols intact and avoid combining unrelated stems in prose.
+    symbols = [name for name in item["matched_terms"] if source_anchors.SYMBOL_RE.fullmatch(name)]
+    if not symbols and title != body and all(word.isalpha() for word in terms):
+        stems = {recall.term_stem(word) for word in terms if len(word) >= 4}
+        subjects = stems.intersection(recall.word_stems([title]))
+        if subjects and subjects.intersection(recall.word_stems([body])):
+            return True
+    hits = set()
+    mentions = 0
+    named = False
+    for field in ("title", "summary"):
+        text = record[field].replace("ё", "е").replace("Ё", "Е")
+        if field == "summary" and title == body:
+            continue
+        for match in pattern.finditer(text):
+            mentions += 1
+            hits.add(recall.normalize(match.group()))
+            if (field == "title" or not match.group().islower()
+                    or (match.start() and text[match.start() - 1] in "`/._:")):
+                named = True
+    # A qualified symbol may be split into several routing tokens. Require
+    # every part before showing its name, even if recall matched one part.
+    if any(not set(recall.WORDS.findall(recall.normalize(name))).issubset(hits) for name in symbols):
+        return False
+    return len(hits) > 1 or (mentions >= 2 and named and any(len(word) >= 4 for word in hits))
+
+
+def _add_planning_leads(response, matches, cards, project, freshness_fields):
+    """Fit the best whole pointer after source checks and the final budget pass."""
+    eligible = [(item, rule) for item, rule in matches
+                if item["ref"] not in cards and item["record"]["knowledge_state"] == "confirmed"
+                and item["record"]["kind"] in freshness.HISTORICAL_KINDS
+                and (not project or project in item["record"]["project_ids"]) and _planning_overlap(item)]
+    if not eligible:
+        return
+    maximum = response["budget"]["max_chars"]
+    leads = []
+    response.update(planning_leads=leads, planning_note=PLANNING_NOTE, planning_leads_omitted=len(eligible))
+    # A short pointer must never be the only visible card when the budget
+    # excluded a direct answer. Report the omission instead.
+    if not response["budget"]["omitted_results"]:
+        item, rule = eligible[0]
+        record = item["record"]
+        lead = recall.weak_view(item, rule)
+        lead.update(verified_at=record.get("verified_at"), updated_at=record["updated_at"],
+                    project_ids=record["project_ids"][:8], work_state=record.get("work_state"),
+                    **freshness_fields(item["ref"], record))
+        if len(record["project_ids"]) > 8:
+            lead["project_ids_omitted"] = len(record["project_ids"]) - 8
+        leads.append(lead)
+        response["planning_leads_omitted"] -= 1
+        if compact._rendered_size(response) > maximum:
+            # Keep the actual recheck decision, reasons, dates and read path.
+            for key in ("freshness", "coverage", *rule):
+                lead.pop(key, None)
+            for key in ("work_state", "verified_at", "project_ids"):
+                if not lead[key]:
+                    del lead[key]
+        if compact._rendered_size(response) > maximum:
+            leads.pop()
+            response["planning_leads_omitted"] += 1
+    if not leads:
+        del response["planning_note"], response["planning_leads"]
+    if compact._rendered_size(response) > maximum:
+        del response["planning_leads_omitted"]
+        compact._rendered_size(response)
 
 
 def _is_exact_or_anchor(reasons):
@@ -159,7 +245,7 @@ def _connections(ref, edges):
     return result
 
 
-def _bound(response, maximum):
+def _bound(response, maximum, authored_leads):
     """Keep connection provenance atomically; never turn budget omission into no-match."""
     value = copy.deepcopy(response)
     total = len(value["results"]) + response.get("budget", {}).get("omitted_results", 0)
@@ -191,7 +277,12 @@ def _bound(response, maximum):
         # After removing lower-priority cards, use remaining space to restore
         # original excerpts, prioritizing newly discovered related knowledge.
         originals = {c["ref"]: c for c in response["results"]}
-        for card in sorted(value["results"], key=lambda c: "explicit_relation" not in c["selected_by"]):
+        def restore_priority(card):
+            if card["ref"] in authored_leads and card["selected_by"] != ["explicit_relation"]:
+                return 0
+            return 1 if "explicit_relation" in card["selected_by"] else 2
+
+        for card in sorted(value["results"], key=restore_priority):
             original = originals[card["ref"]]
             # Budget reduction keeps a prefix of ranked measurements. Restore
             # every additional complete claim/citation that fits, including
@@ -217,12 +308,32 @@ def _bound(response, maximum):
                         card[key] = old
                     else:
                         card.pop(key, None)
+                if not card["summary_excerpt"]:
+                    lead = authored_leads.get(card["ref"])
+                    alternatives = [lead] if lead else (
+                        compact.excerpt(original["summary_excerpt"], length)[0] for length in (500, 200)
+                    )
+                    for text in alternatives:
+                        card["summary_excerpt"] = text
+                        if measure() <= maximum:
+                            break
+                        card["summary_excerpt"] = ""
         measure()
         return value
 
     if measure() <= maximum:
         return finish()
     value["truncated"] = True
+    # Keep complete short records until the response actually needs reducing.
+    # An excerpt warning can cost more space than the details it replaces.
+    for card in value["results"]:
+        lead = authored_leads.get(card["ref"])
+        if lead and not card["is_excerpt"]:
+            shorter = dict(card, summary_excerpt=lead, is_excerpt=True, excerpt_note=compact.EXCERPT_NOTE)
+            if len(compact.rendered(shorter)) < len(compact.rendered(card)):
+                card.update(shorter)
+    if measure() <= maximum:
+        return finish()
     # Preserve retrieved knowledge before optional source-check detail. Counts
     # distinguish executed comparisons from details omitted in the final JSON.
     while measure() > maximum:
@@ -236,7 +347,7 @@ def _bound(response, maximum):
         return finish()
     for length in (500, 200):
         for card in value["results"]:
-            if len(card["summary_excerpt"]) > length:
+            if card["ref"] not in authored_leads and len(card["summary_excerpt"]) > length:
                 card["summary_excerpt"], _ = compact.excerpt(card["summary_excerpt"], length)
                 card["is_excerpt"] = True
                 card["excerpt_note"] = compact.EXCERPT_NOTE
@@ -259,26 +370,14 @@ def _bound(response, maximum):
     if measure() <= maximum:
         return finish()
     for card in value["results"]:
-        card.pop("freshness", None)
+        compact.trim_freshness(card)
     if measure() <= maximum:
         return finish()
-    for short_ttl in ("TTL expired.", "TTL"):
-        for card in value["results"]:
-            reasons = card.get("recheck_reasons")
-            if reasons:
-                kept = [
-                    r for r in reasons
-                    if "TTL expired (" not in r and "quarantine expired (" not in r
-                    and r not in ("TTL expired.", "Quarantine expired.")
-                ]
-                if not kept and card.get("needs_recheck"):
-                    if short_ttl == "TTL":
-                        kept = ["TTL"]
-                    else:
-                        kept = ["Quarantine expired." if any("quarantine expired (" in r or r == "Quarantine expired." for r in reasons) else "TTL expired."]
-                card["recheck_reasons"] = kept
-        if measure() <= maximum:
-            return finish()
+    for card in value["results"]:
+        if card.get("recheck_reasons"):
+            card["recheck_reasons"] = [compact.short_recheck_reason(r) for r in card["recheck_reasons"]]
+    if measure() <= maximum:
+        return finish()
     # Preserve the best matching complete observation on each card before
     # sacrificing a card. Generic source headers are available via read_more.
     for card in reversed(value["results"]):
@@ -288,6 +387,18 @@ def _bound(response, maximum):
             while len(card["measurements"]) > 1 and measure() > maximum:
                 card["measurements"].pop()
                 card["measurements_omitted"] += 1
+            if measure() <= maximum:
+                return finish()
+    if any(card["ref"] in authored_leads for card in value["results"]):
+        # Optional prose on lower-ranked matches can yield space to a complete
+        # authored conclusion without losing the matches or their evidence.
+        for card in reversed(value["results"][1:]):
+            if card["ref"] in authored_leads or _is_exact_or_anchor(card.get("query_match_reasons", ())):
+                continue
+            text = card["summary_excerpt"]
+            if not text or (not card["is_excerpt"] and len(text) <= len(compact.EXCERPT_NOTE)):
+                continue
+            card.update(summary_excerpt="", is_excerpt=True, excerpt_note=compact.EXCERPT_NOTE)
             if measure() <= maximum:
                 return finish()
     # Removing a seed also removes neighbors for which no retained seed provides
@@ -320,6 +431,12 @@ def _bound(response, maximum):
             removable.append(index)
         drop_index = removable[-1] if removable else -1
         card = value["results"][drop_index]
+        if card["ref"] in authored_leads and card["summary_excerpt"]:
+            # Keep each authored conclusion and its qualifications together.
+            # A citation with read_more can still fit when the whole lead cannot.
+            card.update(summary_excerpt="", is_excerpt=True, excerpt_note=compact.EXCERPT_NOTE)
+            if measure() <= maximum:
+                return finish()
         if len(value["results"]) == 1 and ("decision_card" in card or card.get("measurements")):
             # Both forms carry their own evidence. Prioritize a pending decision.
             # finish() can still fit smaller claims after an oversized citation.
@@ -398,8 +515,9 @@ def brief(conn, args, api, database):
         checked_project=getattr(args, "checked_project", None),
         max_edge_dt=max_edge_dt,
     )
+    planning_matches = [] if getattr(args, "for_planning", False) else None
     query, observation_query = recall.recall_with_terms(
-        conn, stage_args, api, bounded=False, additional_matches=annotation_matcher
+        conn, stage_args, api, bounded=False, additional_matches=annotation_matcher, planning_matches=planning_matches
     )
     precomputed_diff = getattr(args, "precomputed_diff", None)
     allow_git_io = getattr(args, "allow_git_io", True)
@@ -414,6 +532,24 @@ def brief(conn, args, api, database):
         diff = None
     freshness_store = freshness.load_store(conn, max_updated_at=max_edge_dt)
     cards, query_order, code_order, related_order = {}, [], [], []
+    authored_leads = {}
+
+    def freshness_fields(ref, record):
+        project_ids = freshness.freshness_project_ids(conn, ref, record, max_edge_dt=max_edge_dt)
+        ev = freshness.evaluate_record(
+            record, ref, freshness_store,
+            as_of=max_edge_dt.date() if max_edge_dt is not None else None,
+            project_ids=project_ids,
+        )
+        rechecks = []
+        if recall.CURRENT.search(args.query):
+            rechecks.append("Question asks about current status; recorded evidence must be checked against its authoritative source.")
+        is_artifact = ref.startswith("entity:") and record.get("kind") == "artifact"
+        if not record.get("verified_at") and not is_artifact:
+            rechecks.append("No verified_at is recorded.")
+        if ev["needs_recheck"] and ev["recheck_reason"] and ev["recheck_reason"] not in rechecks:
+            rechecks.append(ev["recheck_reason"])
+        return dict(needs_recheck=bool(rechecks), recheck_reasons=rechecks, freshness=freshness.compact_card_view(ev))
 
     def ensure(ref, *, enforce_as_of=False):
         if ref not in cards:
@@ -423,6 +559,9 @@ def brief(conn, args, api, database):
             if enforce_as_of and max_edge_dt is not None and not recall._edge_within_as_of(record, max_edge_dt):
                 return None
             cards[ref] = compact.card(record, ref, summary_chars=900)
+            lead = compact.authored_lead(record.get("summary", ""))
+            if lead and len(lead) <= 900:
+                authored_leads[ref] = lead
             if ref.startswith("edge:"):
                 cards[ref].update(from_ref=record["from_ref"], to_ref=record["to_ref"])
             cards[ref]["sources_scope"] = "record"
@@ -430,22 +569,7 @@ def brief(conn, args, api, database):
             cards[ref].update(selected_by=[], connections=[], connections_omitted=0)
             if "decision_card" in record:
                 cards[ref]["decision_card"] = record["decision_card"]
-            f_pids = freshness.freshness_project_ids(conn, ref, record, max_edge_dt=max_edge_dt)
-            ev = freshness.evaluate_record(
-                record, ref, freshness_store,
-                as_of=max_edge_dt.date() if max_edge_dt is not None else None,
-                project_ids=f_pids,
-            )
-            rechecks = []
-            if recall.CURRENT.search(args.query):
-                rechecks.append("Question asks about current status; recorded evidence must be checked against its authoritative source.")
-            is_artifact = ref.startswith("entity:") and record.get("kind") == "artifact"
-            if not record.get("verified_at") and not is_artifact:
-                rechecks.append("No verified_at is recorded.")
-            if ev["needs_recheck"] and ev["recheck_reason"] and ev["recheck_reason"] not in rechecks:
-                rechecks.append(ev["recheck_reason"])
-            cards[ref].update(needs_recheck=bool(rechecks), recheck_reasons=rechecks,
-                              freshness=freshness.compact_card_view(ev))
+            cards[ref].update(freshness_fields(ref, record))
         return cards[ref]
 
     for item in query["results"]:
@@ -568,8 +692,11 @@ def brief(conn, args, api, database):
         response["changed_path_count"] = diff["changed_path_count"]
     if query.get("ambiguity"):
         response["ambiguity"] = query["ambiguity"]
-    response = _bound(response, args.max_chars)
+    response = _bound(response, args.max_chars, authored_leads)
     if check_sources:
         response = brief_checks.annotate(conn, response, args, api, database)
-        response = _bound(response, args.max_chars)
+        response = _bound(response, args.max_chars, authored_leads)
+    if planning_matches:
+        project = getattr(args, "project", None) or getattr(args, "checked_project", None)
+        _add_planning_leads(response, planning_matches, cards, project, freshness_fields)
     return response

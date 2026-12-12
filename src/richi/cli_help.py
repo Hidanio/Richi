@@ -367,8 +367,13 @@ DETAILS = {
         between --base and --target (or the working tree), plus one hop of stored
         links. Everything shares one budget and keeps states, sources and selection
         reasons. --check-sources compares the Git evidence of selected cards with
-        the target. Without --base and --check-sources, Git is not run.""",
+        the target. Without --base and --check-sources, Git is not run.
+
+        --for-planning adds separate planning_leads when similar work matches
+        only part of the question. Read the full records and test whether the
+        same conditions apply. Leads never displace results or change no_match.""",
         examples=(("Before changing something", 'richi brief "what to know before changing the cache" --project service-example'),
+                  ("Find ideas for tests", 'richi brief "cache eviction under overload" --project service-example --for-planning'),
                   ("Add knowledge about files changed on this branch",
                    'richi brief "cache review" --project service-example --base main'),
                   ("Uncommitted changes, with source checks",
@@ -1062,8 +1067,12 @@ DETAILS = {
         and fork runs), run metadata (fork/eval fields when present) and every
         step with its status, lease and summary. Add --findings to include
         deduplicated review findings with canonical finding_id and recorded
-        feedback for CLI triage.""",
+        feedback for CLI triage. Use --step with an exact step key to read
+        that step's recorded data, artifacts, status and attempt count.
+        The snapshot includes any brief cards used, the matrix values and
+        the report's summary, files, evidence and exit code when present.""",
         examples=(("", "richi scenario status run-review-20261127-0001"),
+                  ("One recorded step", "richi scenario status run-review-20261127-0001 --step angle.1"),
                   ("With canonical finding IDs", "richi scenario status run-review-20261127-0001 --findings"))),
     "scenario runs": dict(about="""
         Lists scenario runs with optional --active, --mine/--chat, --project,

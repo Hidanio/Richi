@@ -519,6 +519,37 @@ class ScenariosPageLogicTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         return json.loads(result.stdout) if result.stdout.strip() else None
 
+    def test_minimum_format_survives_editor_and_block_import(self):
+        source = MAP_SCENARIOS_JS.with_name("scenario_blocks.js").read_text(encoding="utf-8")
+        blocks = source[source.index("// scenario-blocks-pure: begin."):source.index("// scenario-blocks-pure: end.")]
+        self.evaluate(blocks + r"""
+const measure = {id:'measure', type:'instruction', params:{text:'Measure'}};
+const save = params => ({id:'save', type:'memory.record', params:{kind:'experiment', title:'Result', ...params}});
+const draft = (...steps) => ({id:'trial', title:'Trial', format_version:1, steps});
+const output = spec => ({...measure, outputs:{data:{result:{type:'string', ...spec}}}});
+const legacy = draft(measure, save({summary:'🌐'.repeat(4000)}));
+assert.equal(scenarioNormalizeDraft({...legacy, format_version:2}).format_version, 1);
+assert.equal(scenarioParsePortableBundle(JSON.stringify(legacy)).definition.format_version, 1);
+const brief = draft({id:'prior', type:'memory.brief', params:{question:'Trials', for_planning:false}});
+assert.equal(scenarioNormalizeDraft(brief).steps[0].params.for_planning, false);
+const cases = [
+  draft(output({max_length:100})),
+  draft(output({summary_line:false})),
+  draft({...measure, checks:[{kind:'measurement_evidence'}]}),
+  brief,
+  draft(measure, save({summary:'Result', evidence_from:'measure'})),
+  draft(save({summary:'🌐'.repeat(4001)})),
+];
+for(const raw of cases){
+  const portable = scenarioBuildPortableBundle(raw, {ensureBlockTag:true});
+  assert.equal(portable.format_version, 2);
+  assert.deepEqual(scenarioParsePortableBundle(JSON.stringify({definition:portable})).definition, portable);
+}
+const future = {...legacy, format_version:3};
+assert.throws(()=>scenarioNormalizeDraft(future), /Версия формата/);
+assert.throws(()=>scenarioParsePortableBundle(JSON.stringify({definition:future})), /Версия формата/);
+""")
+
     def test_dag_cycles_layout_edges_validation_and_commands(self):
         out = self.evaluate(r"""
 const steps = [

@@ -3,7 +3,7 @@ import copy
 import json
 import unittest
 
-from richi import memory, scenario_format, templating
+from richi import memory, scenario_findings, scenario_format, scenarios, templating
 from richi.scenario_format import FormatError, UnsupportedVersion
 
 
@@ -64,6 +64,52 @@ class ScenarioFormatTests(unittest.TestCase):
 
     def test_entry_kinds_match_memory_store(self):
         self.assertEqual(set(scenario_format.ENTRY_KINDS), memory.KINDS)
+
+    def test_feature_retest_controls_the_decision_and_review_status(self):
+        definition = scenarios.builtin_templates()["feature-development"]["definition"]
+        specs = {step["id"]: step for step in definition["steps"]}
+        steps = {
+            "verify_tests": {"status": "done", "data": {"tests_passed": True}},
+            "independent_review": {"status": "done", "data": {"has_issues": True, "findings": ["issue"]}},
+            "remediation_gate": {"status": "done", "answer": "fix_now"},
+            "signoff": {"status": "done", "answer": "confirm"},
+        }
+
+        def enabled(key):
+            return templating.evaluate(templating.parse_condition(specs[key]["if"]), {"steps": steps})
+
+        for result in (None, False, True):
+            status = "skipped" if result is None else "done"
+            data = {"tests_passed": result, "fixed_files": ["app.py"]}
+            steps["fix_and_retest"] = {"status": status, "data": data}
+            steps["prepare_outcome"] = {"status": "done" if enabled("prepare_outcome") else "skipped"}
+            self.assertEqual(enabled("signoff"), result is not None)
+            self.assertEqual(enabled("record_outcome"), result is True)
+            rows = [{"step_id": "fix_and_retest", "status": status, "result_json": json.dumps({"data": data})}]
+            fixed = scenario_findings.remediated_files_by_step(definition, rows)
+            self.assertEqual("independent_review" in fixed, result is True)
+
+    def test_planning_is_an_explicit_boolean_on_brief_steps(self):
+        definition = review()
+        for enabled in (False, True):
+            definition["steps"][0]["params"]["for_planning"] = enabled
+            normalized = scenario_format.normalize(definition)
+            self.assertEqual(normalized["format_version"], 2)
+            self.assertIs(normalized["steps"][0]["params"]["for_planning"], enabled)
+        self.assertRejects(lambda d: d["steps"][0]["params"].update(for_planning="false"), "true or false")
+
+    def test_only_a_reviewed_upstream_report_can_supply_recorded_evidence(self):
+        definition = review()
+        params = {"kind": "experiment", "summary": "Conclusions", "title": "Result",
+                  "verified_by": "approve", "evidence_from": "angle"}
+        definition["steps"].append({"id": "save", "type": "memory.record", "params": params})
+        normalized = scenario_format.normalize(definition)
+        self.assertEqual(normalized["format_version"], 2)
+        self.assertEqual(normalized["steps"][-1]["params"]["evidence_from"], "angle")
+        for invalid in ("tests", "approve", "missing", "save"):
+            with self.subTest(invalid=invalid), self.assertRaisesRegex(FormatError, "evidence_from"):
+                params["evidence_from"] = invalid
+                scenario_format.normalize(definition)
 
     def test_valid_definition_is_normalized_without_changing_the_input(self):
         original = review()
@@ -133,18 +179,47 @@ class ScenarioFormatTests(unittest.TestCase):
         parsed = scenario_format.parse(big_report, max_bytes=1024 * 1024, what="JSON input")
         self.assertEqual(len(parsed["summary"]), scenario_format.MAX_BYTES + 1024)
 
+    def test_record_summary_selects_the_minimum_version_without_changing_v1_hashes(self):
+        params = {"kind": "note", "title": "Notes", "summary": "📎" * 4000}
+        definition = {
+            "format": "richi-scenario", "format_version": 1, "id": "notes", "title": "Notes",
+            "steps": [{"id": "save", "type": "memory.record", "params": params, "needs": []}],
+        }
+        old_digest = scenario_format.digest(definition)
+        for declared in (1, 2):
+            normalized = scenario_format.normalize(dict(definition, format_version=declared))
+            self.assertEqual(normalized, definition)
+            self.assertEqual(scenario_format.digest(normalized), old_digest)
+        for length in (4001, 8000):
+            params["summary"] = "x" * length
+            result = scenario_format.normalize(definition)
+            self.assertEqual(result["format_version"], 2)
+            self.assertEqual(scenario_format.normalize(result), result)
+            self.assertEqual(definition["format_version"], 1)
+        params["summary"] += "x"
+        with self.assertRaisesRegex(FormatError, "8000"):
+            scenario_format.normalize(definition)
+
+    def test_output_constraints_require_format_two_even_for_explicit_false(self):
+        for constraint in ({"max_length": 1}, {"summary_line": True}, {"summary_line": False}):
+            with self.subTest(constraint=constraint):
+                definition = review()
+                definition["steps"][2]["outputs"] = {"data": {"line": {"type": "string", **constraint}}}
+                self.assertEqual(scenario_format.normalize(definition)["format_version"], 2)
+
     def test_newer_format_version_is_checked_before_unknown_top_fields(self):
-        newer = {"format": "richi-scenario", "format_version": 2, "on_failure": {}}
+        future = scenario_format.FORMAT_VERSION + 1
+        newer = {"format": "richi-scenario", "format_version": future, "on_failure": {}}
         with self.assertRaises(UnsupportedVersion) as caught:
             scenario_format.normalize(newer)
-        self.assertEqual(caught.exception.version, 2)
+        self.assertEqual(caught.exception.version, future)
         self.assertIn("update Richi", str(caught.exception))
 
     def test_top_level_fields_and_python_inputs(self):
         self.assertRejects(lambda d: d.update(on_failure={}), "unknown field on_failure")
         self.assertRejects(lambda d: d.pop("steps"), "missing required field steps")
         self.assertRejects(lambda d: d.update(format="other"), "must be 'richi-scenario'", "format")
-        self.assertRejects(lambda d: d.update(format_version=0), "reads scenario format 1, not 0")
+        self.assertRejects(lambda d: d.update(format_version=0), "must be at least 1", "format_version")
         self.assertRejects(lambda d: d.update(format_version=True), "whole number")
         self.assertRejects(lambda d: d.update(id="-bad"), "Scenario ID", "id")
         self.assertRejects(lambda d: d.update(title=""), "nonempty text", "title")
@@ -251,6 +326,19 @@ class ScenarioFormatTests(unittest.TestCase):
                 self.assertRejects(lambda d, c=bad_cwd: d["steps"][4]["params"].update(cwd=c),
                                    "relative POSIX|path segments")
 
+    def test_measurement_check_rejects_conflicting_output_types(self):
+        definition = review()
+        step = definition["steps"][2]
+        step["checks"] = [{"kind": "measurement_evidence"}]
+        self.assertEqual(scenario_format.normalize(definition)["format_version"], 2)
+        fields = {"measurements": {"type": "list"}, "no_measurements_reason": {"type": "string"}}
+        step["outputs"] = {"data": fields}
+        scenario_format.normalize(definition)
+        for field in fields:
+            with self.subTest(field=field), self.assertRaisesRegex(FormatError, field):
+                step["outputs"] = {"data": {field: {"type": "number", "required": True}}}
+                scenario_format.normalize(definition)
+
     def test_steps_and_checks(self):
         def step(index, **fields):
             return lambda d: d["steps"][index].update(fields)
@@ -282,6 +370,20 @@ class ScenarioFormatTests(unittest.TestCase):
         self.assertRejects(step(2, hints={"timeout_minutes": 0}), "1 to 1440")
         self.assertRejects(step(3, outputs={}), "only instruction, skill and command steps report data")
         self.assertRejects(step(2, outputs={"data": {"x": {"type": "date"}}}), "type must be one of")
+        self.assertRejects(step(2, outputs={"data": {"x": {"type": "number", "max_length": 2}}}), "requires a string")
+        contract = {"data": {"conclusion": {"type": "string", "required": True, "max_length": 2}}}
+        for value in ("   ", "abc", "", "a\x00"):
+            self.assertTrue(scenario_format.output_contract_errors(contract, {"conclusion": value}, []))
+        self.assertEqual(scenario_format.output_contract_errors(contract, {"conclusion": "ok"}, []), [])
+        self.assertRejects(step(2, outputs={"data": {"x": {"type": "list", "summary_line": True}}}), "requires a string")
+        self.assertRejects(step(2, outputs={"data": {"x": {"type": "string", "summary_line": 1}}}), "true or false")
+        contract["data"]["conclusion"] = {"type": "string", "summary_line": True}
+        for value in ("One.\n\nTwo.", "abc\r", "x\u2029y", "A […] B", "[..]", "A [...]"):
+            self.assertTrue(scenario_format.output_contract_errors(contract, {"conclusion": value}, []))
+        for value in ("Range [10, 20].", "Rust [..] matches all slices.", "Updated dst[...] = 1."):
+            self.assertEqual(scenario_format.output_contract_errors(contract, {"conclusion": value}, []), [])
+        details = {"data": {"details": {"type": "string", "max_length": 100}}}
+        self.assertEqual(scenario_format.output_contract_errors(details, {"details": "Rust pattern [..]"}, []), [])
         self.assertRejects(step(2, checks=[{"kind": "regex"}]), "kind must be one of")
         self.assertRejects(step(2, checks=[{"kind": ["x"]}]), "kind must be one of")
         self.assertRejects(step(2, checks=[{"kind": "min_items", "path": "findings"}]), "missing required field count")

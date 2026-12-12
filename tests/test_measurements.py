@@ -1,6 +1,7 @@
 """Compatibility of cited measurements with rollback, compact readers and full replacements."""
 import json
 from pathlib import Path
+import sqlite3
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
@@ -150,6 +151,11 @@ class MeasurementTests(unittest.TestCase):
                 current = self.get(kind, history=True)
                 self.assertEqual(current["sources"], [self.citation])
                 self.assertEqual(current["history"][0]["after"]["sources"], [self.source])
+                with memory.transaction(self.conn, write=False):
+                    headers = [dict(self.citation)]
+                    measurements.restore(self.conn, kind, dict(current, sources=headers), counts_only=True)
+                    measurements.preview_rows(self.conn, kind, "shared", headers)
+                    self.assertEqual(headers, [self.citation])
 
     def test_compact_summaries_keep_exact_hit_and_cited_neighbor(self):
         self.create()
@@ -183,6 +189,48 @@ class MeasurementTests(unittest.TestCase):
         self.assertEqual(self.put("entry", payload)["status"], "unchanged")
         self.legacy_edit("entry", title="Edited after rollback")
         self.assertEqual(self.get("entry")["sources"], [self.source])
+
+    def test_preview_reads_once_and_uses_one_limit_across_late_sources(self):
+        long_row = dict(self.rows[0], sample="x" * 1000)
+        sources = [{"reference": "test://trial/" + str(i), "measurements": [long_row]} for i in range(11)]
+        sources[9]["measurements"].append(self.rows[0])
+        sources[10]["measurements"].extend(self.rows[1:3])
+        self.put("entry", {"id": "shared", "kind": "experiment", "title": "Trial",
+                           "summary": "Recorded observations", "sources": sources})
+
+        def without_json(sql, params):
+            if "json_each" in sql:
+                raise sqlite3.OperationalError("no such table: json_each")
+            return self.conn.execute(sql, params)
+
+        formats = ["fallback", "inline"]
+        try:
+            self.conn.execute("SELECT 1 FROM json_each('[]')")
+        except sqlite3.OperationalError as exc:
+            if "no such " not in str(exc):
+                raise
+        else:
+            formats.append("json1")
+
+        for storage in formats:
+            with self.subTest(storage=storage), memory.transaction(self.conn, write=False):
+                conn = SimpleNamespace(execute=without_json) if storage == "fallback" else self.conn
+                headers = ([dict(source) for source in sources] if storage == "inline" else
+                           memory.entry_get(self.conn, "shared", counts_only=True)["sources"])
+                statements = []
+                self.conn.set_trace_callback(statements.append)
+                try:
+                    measurements.preview_rows(conn, "entry", "shared", headers)
+                finally:
+                    self.conn.set_trace_callback(None)
+                reads = [sql for sql in statements if measurements.KEY_PREFIX in sql]
+                self.assertEqual(len(reads), 0 if storage == "inline" else 1)
+                if storage == "json1":
+                    self.assertIn("json_each", reads[0])
+                self.assertFalse(any("measurements" in source for source in headers))
+                self.assertEqual([source["measurements_omitted"] for source in headers], [1] * 9 + [2, 3])
+                self.assertEqual([(i, s["measurement_preview"]) for i, s in enumerate(headers)
+                                  if s.get("measurement_preview")], [(9, self.rows[:1]), (10, self.rows[1:2])])
 
     def test_full_graph_keeps_measurements_once_per_owner_for_both_storage_formats(self):
         self.create()

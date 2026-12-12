@@ -50,6 +50,97 @@ def is_scenario_run_tags(raw_tags):
     return False
 
 
+def _format_run_summary(run_row, step_rows, definition):
+    """Keep the task searchable by outcome. The run owns its inputs and step journal."""
+    lines = ["%s (v%d) — %s" % (
+        run_row["scenario_id"], run_row["scenario_version"], run_row["status"])]
+    titles = {step["id"]: step.get("title") or step["id"] for step in definition["steps"]}
+    active = []
+    records = []
+    decisions = []
+    for row in step_rows:
+        title = titles.get(row["step_id"], row["step_key"])
+        if "{{" in title:
+            title = row["step_key"]
+        # Leases belong to the run journal. Handing off a step leaves the task unchanged.
+        if row["status"] in ("claimed", "ready"):
+            active.append(title)
+        elif row["status"] in ("failed", "blocked", "waiting_human"):
+            active.append("%s (%s)" % (title, row["status"]))
+        if row["status"] != "done" or not row["result_json"]:
+            continue
+        if row["type"] == "memory.record":
+            data = json.loads(row["result_json"]).get("data") or {}
+            if data.get("ref") and data.get("status") != "simulated_eval":
+                records.append(data["ref"])
+        elif row["type"] == "gate":
+            answer = json.loads(row["result_json"]).get("answer")
+            if answer:
+                answer = " ".join(answer.split())
+                decisions.append("%s — %s" % (title, answer if len(answer) <= 240 else answer[:239] + "…"))
+    if run_row["status"] in ("done", "cancelled"):
+        active = []
+    for label, items in (("Current steps", active), ("Decisions", decisions), ("Recorded results", records)):
+        unique = list(dict.fromkeys(items))
+        if unique:
+            shown = unique if len(unique) <= 4 else [*unique[:2], "… (+%d)" % (len(unique) - 4), *unique[-2:]]
+            lines.append(label + ": " + "; ".join(shown))
+    return "\n".join(lines)
+
+
+def sync_run_task(conn, api, run_row, step_rows, definition, *, title=None, create=False):
+    """Create or update the run's task entry (tag: scenario-run) at each milestone."""
+    entry_id = run_row["task_entry_id"]
+    if not entry_id:
+        return
+    status = run_row["status"]
+    state_map = {"running": "in_progress", "waiting": "blocked", "paused": "blocked",
+                 "failed": "blocked", "done": "done", "cancelled": "done"}
+    work_state = state_map.get(status, "in_progress")
+    summary = _format_run_summary(run_row, step_rows, definition)
+    if status == "cancelled":
+        target_ks = "superseded"
+    else:
+        # Keep routine scenario run tasks as hypothesis so repeated runs never pollute
+        # default confirmed recall/brief or the Knowledge Map until explicitly promoted.
+        target_ks = "hypothesis"
+
+    if create:
+        clean_title = (title or "").strip() or ("%s: %s" % (definition["title"], run_row["id"]))
+        record = {
+            "id": entry_id,
+            "kind": "task",
+            "title": clean_title[:200],
+            "summary": summary,
+            "project_ids": [run_row["project_id"]] if run_row["project_id"] else [],
+            "work_state": work_state,
+            "knowledge_state": target_ks,
+            "sources": [
+                {"reference": "scenario:%s@v%d" % (run_row["scenario_id"], run_row["scenario_version"]),
+                 "type": "scenario", "label": definition["title"]},
+                {"reference": "scenario-run:" + run_row["id"], "type": "scenario-run", "label": run_row["id"]},
+            ],
+            "tags": ["scenario-run", "scenario:" + run_row["scenario_id"]],
+            "aliases": [run_row["id"]],
+            "expected_updated_at": None,
+        }
+        api.entry_put(conn, record)
+        return
+    # R2-J12: use entry_record() so a deleted task entry never crashes run transitions.
+    current = api.entry_record(conn, entry_id)
+    if current is None:
+        return
+    if status != "cancelled" and current["summary"] == summary and current["work_state"] == work_state:
+        return
+    updated = {k: v for k, v in current.items() if k not in ("created_at", "updated_at", "history")}
+    updated["summary"] = summary
+    updated["work_state"] = work_state
+    if status == "cancelled":
+        updated["knowledge_state"] = "superseded"
+    updated["expected_updated_at"] = current["updated_at"]
+    api.entry_put(conn, updated)
+
+
 def _task_board_lookup(conn, task_ids):
     if not task_ids:
         return {}

@@ -6,6 +6,8 @@ Richi evaluates record freshness locally with zero LLM calls and stores freshnes
 
 `recall`, `brief` and `punisher` evaluate SQLite freshness deterministically inside their read transaction. Local Git-drift checks compare captured `source.git` (and resolvable legacy `git:<commit>:<path>`) anchors against local `HEAD` without checkout, fetch or working-tree writes.
 
+An expired card remains available with its original observations. When a scenario passes a `memory.brief` or `memory.recall` summary into a planning step, the text flags evidence that needs rechecking before use. The full brief cards in `data.cards` carry the reasons. A recall step lists the affected references in `data.recheck_refs`. Historical trial results still apply to the stated sample and conditions. Check the current source before using them to plan a rollout.
+
 ## Automatic classes and exemptions
 
 Records in these states are exempt from calendar aging by default:

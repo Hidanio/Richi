@@ -493,14 +493,14 @@ class ReviewR5RegressionTests(unittest.TestCase):
                     "type": "memory.record",
                     "title": "Record",
                     "needs": ["mat"],
-                    "params": {"kind": "fact", "title": "Should stay dry in eval", "summary": "Eval isolation"},
+                    "params": {"kind": "fact", "title": "Should stay dry in eval", "summary": "Eval isolation {{run.id}}"},
                 },
                 {
                     "id": "tail",
                     "type": "instruction",
                     "title": "Tail",
                     "needs": ["rec"],
-                    "params": {"text": "Finish"},
+                    "params": {"text": "Finish {{steps.rec.data.recorded_summary}}"},
                 },
             ],
         }
@@ -519,8 +519,20 @@ class ReviewR5RegressionTests(unittest.TestCase):
         ev = self.cli("--project-path", str(self.repo), "scenario", "eval", "fork-complex", "--case", "case-fork", "--project", "svc")
         src_run_id = ev["run_id"]
         self.assertEqual(ev["steps"][0]["status"], "skipped")
-        _st, rec_res = self.step_result(src_run_id, "rec")
-        self.assertEqual(rec_res["data"].get("status"), "simulated_eval")
+
+        def check_simulated_record(run_id):
+            _, result = self.step_result(run_id, "rec")
+            data = result["data"]
+            self.assertEqual(data["status"], "simulated_eval")
+            expected = "Eval isolation " + run_id
+            self.assertEqual(data["recorded_summary"], expected)
+            tail = self.cli("--project-path", str(self.repo), "scenario", "next", run_id)
+            self.assertEqual(tail["step"]["text"], "Finish " + expected)
+            conn = memory.connect(self.db, readonly=True)
+            self.addCleanup(conn.close)
+            self.assertIsNone(memory.entry_record(conn, data["entry_id"]))
+
+        check_simulated_record(src_run_id)
 
         # Update scenario changing token_arg from string -> secret
         updated = json.loads(json.dumps(defn))
@@ -541,8 +553,7 @@ class ReviewR5RegressionTests(unittest.TestCase):
         forked = self.cli("--project-path", str(self.repo), "scenario", "fork", src_run_id, "--from", "rec", "--use-latest")
         self.assertEqual(forked["run_kind"], "eval")
         self.assertNotIn("token_arg", forked.get("inputs", {}))
-        _fst, frec_res = self.step_result(forked["run_id"], "rec")
-        self.assertEqual(frec_res["data"].get("status"), "simulated_eval")
+        check_simulated_record(forked["run_id"])
 
         # Feedback must be rejected on eval and eval-fork runs
         fb_err = self.cli(

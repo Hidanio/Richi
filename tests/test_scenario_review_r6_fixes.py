@@ -16,6 +16,8 @@ from richi import (
     scenario_eval,
     scenario_review,
     scenario_runs,
+    scenario_steps,
+    source_anchors,
 )
 
 
@@ -117,6 +119,127 @@ class ReviewR6RegressionTests(unittest.TestCase):
             conn.close()
 
     # ---- C1 (R6-IND-01 + R6-CROSS-03): as_of_commit temporal isolation in recall & task_brief
+
+    def recall_step(self, conn, query, project, cutoff=None, *, kinds=None):
+        meta = {"memory_mode": "as_of_commit", "commit_time": cutoff} if cutoff else {}
+        run = {"run_kind": "eval" if cutoff else "prod", "project_id": project, "meta_json": json.dumps(meta)}
+        step = {"type": "memory.recall", "params": {"query": query, "kinds": kinds}}
+        result = scenario_steps._run_richi_step(conn, memory, self.db, run, step, {}, simulate_only=True)
+        return result["data"]["refs"]
+
+    def test_as_of_commit_issue_keys_ignore_result_kinds_but_respect_cutoff(self):
+        query = "#99 timeout rollback"
+        cutoff = "2025-01-01T00:00:00Z"
+        with mock.patch.object(memory, "now", return_value="2024-12-31T23:59:59.999999Z"):
+            self.put_entry("fact:wrong", title="Timeout rollback", project_ids=["svc"])
+        with mock.patch.object(memory, "now", return_value=cutoff):
+            self.cli("entry", "put", "--json", "-", stdin_text=json.dumps({
+                "id": "task:origin", "kind": "task", "title": "Original task", "summary": "Investigate",
+                "jira_key": "#99", "knowledge_state": "confirmed", "project_ids": ["svc"],
+            }))
+        conn = memory.connect(self.db, readonly=True)
+        self.addCleanup(conn.close)
+        self.assertEqual(self.recall_step(conn, query, "svc", "2024-12-31T23:59:59.999999Z", kinds=["fact"]),
+                         ["entry:fact:wrong"])
+        for date in (None, cutoff):
+            self.assertEqual(self.recall_step(conn, query, "svc", date, kinds=["fact"]), [])
+        with mock.patch.object(memory, "now", return_value=cutoff):
+            self.put_entry("fact:right", title="Timeout rollback for #99", project_ids=["svc"])
+        for date in (None, cutoff):
+            self.assertEqual(self.recall_step(conn, query, "svc", date, kinds=["fact"]), ["entry:fact:right"])
+
+    def test_as_of_commit_brief_keeps_only_connections_between_selected_cards(self):
+        cutoff = "2025-01-01T00:00:00Z"
+        with mock.patch.object(memory, "now", return_value=cutoff):
+            self.put_entry("seed", title="Citrine", project_ids=["svc"])
+            self.put_entry("other", title="Other", project_ids=["svc"])
+            self.cli("edge", "put", "--json", "-", stdin_text=json.dumps({
+                "id": "link", "from_ref": "entry:seed", "to_ref": "entry:other",
+                "kind": "related_to", "description": "Historical observation",
+                "knowledge_state": "confirmed", "sources": [{"reference": "src/auth.py"}],
+            }))
+        conn = memory.connect(self.db, readonly=True)
+        self.addCleanup(conn.close)
+        run = {"run_kind": "eval", "project_id": "svc", "inputs_json": "{}",
+               "meta_json": json.dumps({"memory_mode": "as_of_commit", "commit_time": cutoff})}
+        for limit in (1, 2):
+            with self.subTest(limit=limit):
+                step = {"type": "memory.brief", "params": {"question": "Citrine", "limit": limit}}
+                data = scenario_steps._run_richi_step(conn, memory, self.db, run, step, {}, simulate_only=True)["data"]
+                self.assertEqual(data["refs"], ["entry:seed", "entry:other"][:limit])
+                self.assertEqual([card["ref"] for card in data["cards"]], data["refs"])
+                for card in data["cards"]:
+                    anchors = [edge["anchor_ref"] for edge in card["connections"]]
+                    self.assertEqual(anchors, [ref for ref in data["refs"] if ref != card["ref"]])
+
+    def test_as_of_commit_artifact_anchors_ignore_undated_project_links(self):
+        self.cli("project", "add", str(self.unreg), "--id", "other", "--name", "Other")
+        doc = self.root / "estimate.csv"
+        doc.write_text("first", encoding="utf-8")
+        args = ("artifact", "put", str(doc), "--id", "report")
+        with mock.patch.object(memory, "now", return_value="2025-01-01T00:00:00Z"):
+            first = self.cli(*args, "--project", "svc", "--base", "0", "--title", "Report", "--type", "report",
+                             "--repo-project", "svc", "--commit", self.head_sha, "--request-id", "first", chat=None)
+        file = first["files"][0]
+        short = self.cli("artifact", "shorten", file["uri"], chat=None)["short_uri"]
+        probes = (file["path"], first["version_uri"].split("/versions/")[0], first["version_uri"], file["uri"],
+                  short, file["sha256"], "sha256:" + file["sha256"][:12], self.head_sha, "git:" + self.head_sha[:12])
+        cutoff = "2025-01-01T03:00:00+03:00"
+        later = "2025-01-01T00:00:00.000001Z"
+        expected = ["entity:artifact:report"]
+        conn = memory.connect(self.db, readonly=True)
+        self.addCleanup(conn.close)
+
+        def verify(project, date, refs):
+            for probe in probes:
+                with self.subTest(project=project, date=date, probe=probe):
+                    self.assertEqual(self.recall_step(conn, probe, project, date), refs)
+            anchors = source_anchors.query_anchors(
+                conn, short, project=project, max_edge_dt=datetime.fromisoformat(date.replace("Z", "+00:00")) if date else None
+            )
+            self.assertEqual(file["uri"] in {a["key"] for a in anchors}, bool(refs))
+
+        verify("svc", cutoff, expected)
+        verify("other", cutoff, [])
+        self.cli("artifact", "link", "report", "--project", "other", chat=None)
+        verify("other", cutoff, [])
+        verify("other", None, expected)
+        doc.write_text("second", encoding="utf-8")
+        with mock.patch.object(memory, "now", return_value=later):
+            self.cli(*args, "--project", "other", "--base", first["version_uid"], "--request-id", "second", chat=None)
+        self.cli("search-index", "build", chat=None)
+        verify("other", cutoff, [])
+        verify("other", later, expected)
+
+    def test_as_of_commit_storage_uses_last_version_at_exact_utc_cutoff(self):
+        doc = self.root / "report.md"
+        args = ("artifact", "put", str(doc), "--project", "svc", "--id", "svc-audit")
+        doc.write_text("First report", encoding="utf-8")
+        with mock.patch.object(memory, "now", return_value="2025-01-01T00:00:00Z"):
+            first = self.cli(*args, "--base", "0", "--title", "Audit", "--type", "report",
+                             "--request-id", "audit-first", chat=None)["version_uid"]
+        doc.write_text("Revised report", encoding="utf-8")
+        with mock.patch.object(memory, "now", return_value="2025-01-01T00:00:00.000001Z"):
+            second = self.cli(*args, "--base", first, "--request-id", "audit-second", chat=None)["version_uid"]
+        self.cli("project", "add", str(self.unreg), "--id", "other", "--name", "Other")
+        self.cli("artifact", "link", "svc-audit", "--project", "other", chat=None)
+        conn = memory.connect(self.db, readonly=True)
+        self.addCleanup(conn.close)
+        live = scenario_steps.build_storage_step_context(
+            conn, {"run_kind": "prod", "project_id": "svc"}, {"artifact_id": "audit"}, ""
+        )
+        self.assertEqual(live["existing"]["projects"], ["other", "svc"])
+        for cutoff, expected in (("2024-12-31T23:59:59.999999Z", "0"),
+                                 ("2025-01-01T03:00:00+03:00", first),
+                                 ("2025-01-01T00:00:00.000001Z", second)):
+            with self.subTest(cutoff=cutoff):
+                meta = {"memory_mode": "as_of_commit", "commit_time": cutoff}
+                run = {"run_kind": "eval", "project_id": "svc", "meta_json": json.dumps(meta)}
+                result = scenario_steps.build_storage_step_context(conn, run, {"artifact_id": "audit"}, "")
+                self.assertEqual(result["recommended_base"], expected)
+                self.assertEqual((result["existing"] or {}).get("head_version_uid", "0"), expected)
+                if expected != "0":
+                    self.assertEqual(result["existing"]["projects"], ["svc"])
 
     def test_as_of_commit_blocks_post_commit_annotations_and_graph_edges(self):
         # 1. Pre-commit entries: pre-seed and pre-neighbor (unrelated lexically to query)

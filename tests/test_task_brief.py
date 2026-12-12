@@ -45,9 +45,10 @@ class TaskBriefTests(unittest.TestCase):
         finally:
             conn.close()
 
-    def cli(self, *args, ok=True):
+    def cli(self, *args, ok=True, compact_json=False):
+        options = ["--compact-json"] if compact_json else []
         result = subprocess.run([sys.executable, "-B", "-m", "richi",
-                                 "--db", str(self.db), "brief", *args],
+                                 "--db", str(self.db), *options, "brief", *args],
                                 capture_output=True, text=True, timeout=30, env=cli_environment(self.db.parent))
         if ok:
             self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
@@ -117,6 +118,22 @@ class TaskBriefTests(unittest.TestCase):
         self.assertFalse(actual["coverage"]["changes"]["requested"])
         self.assert_connection_integrity(actual)
 
+    def test_historical_results_stay_labelled_under_budget_and_after_git_checks(self):
+        source = self.anchor()
+        for i in range(6):
+            self.entry("trial-%d" % i, title="needleword trial %d" % i, sources=[source],
+                       summary="One reader observed 17 ms.", verified_at="2020-01-01")
+        args = dict(project="repo", max_chars=5000)
+        checked = self.brief(check_sources=True, **args)
+        self.assertGreater(checked["source_check_coverage"]["checked"], 0)
+        for result in (recall.recall(self.conn, self.args(**args), memory), self.brief(**args), checked):
+            self.assert_budget(result, args["max_chars"])
+            self.assertTrue(result["truncated"])
+            self.assertTrue(result["results"])
+            for card in result["results"]:
+                self.assertEqual(card["freshness"]["class"], "historical")
+                self.assertEqual(card["freshness"]["status"], "exempt")
+
     def test_exact_jira_query_does_not_loosen_guard_or_expand_membership(self):
         self.entry("task:DEMO-42", sources=[], jira_key="DEMO-42")
         self.entry("neighbor", sources=[])
@@ -126,6 +143,236 @@ class TaskBriefTests(unittest.TestCase):
         unknown = self.brief(query="DEMO-424242", project="repo")
         self.assertTrue(unknown["no_match"])
         self.assertEqual(unknown["results"], [])
+
+    def test_planning_suggests_a_body_match_without_claiming_an_answer(self):
+        self.entry("retry", title="Legacy replay", summary="Citrine drops retries. We traced Citrine too.",
+                   work_state=None, sources=[], verified_at="2019-01-01")
+        query = "Citrine timeout rollback"
+        plain = self.brief(query=query)
+        self.assertNotIn("planning_leads", plain)
+        raw = self.cli(query, "--for-planning", "--max-chars", "4000")
+        plan = json.loads(raw.stdout)
+        self.assert_budget(plan, 4000)
+        self.assertTrue(plan["no_match"])
+        self.assertEqual(plan["results"], [])
+        self.assertEqual(plan["candidate_count"], 0)
+        self.assertEqual(plan["coverage"], plain["coverage"])
+        self.assertIn("Unverified", plan["planning_note"])
+        lead, = plan["planning_leads"]
+        self.assertEqual(lead["matched_terms"], ["citrine"])
+        self.assertEqual(lead["unmatched_terms"], ["timeout", "rollback"])
+        self.assertEqual(lead["read_more"], {"command": "entry get", "id": "retry"})
+        self.assertTrue(lead["needs_recheck"])
+        self.assertTrue(lead["recheck_reasons"])
+        self.assertEqual(lead["verified_at"], "2019-01-01")
+        self.assertNotIn("summary_excerpt", lead)
+        self.assertNotIn("measurements", lead)
+
+    def test_planning_keeps_direct_evidence_and_respects_scope_and_dates(self):
+        self.entry("direct", title="Citrine timeout", sources=[])
+        for key in ("inside", "outside", "possible", "old"):
+            self.entry(key, title="Citrine", summary="Citrine serialization.",
+                       projects=[] if key == "outside" else ["repo"], sources=[],
+                       state={"possible": "hypothesis", "old": "superseded"}.get(key, "confirmed"))
+        args = dict(query="Citrine timeout rollback", project="repo", check_sources=True,
+                    include_hypotheses=True, include_superseded=True)
+        plain = self.brief(**args)
+        plan = self.brief(for_planning=True, **args)
+        self.assertEqual([x["ref"] for x in plan["results"]], ["entry:direct"])
+        self.assertEqual([x["ref"] for x in plan["planning_leads"]], ["entry:inside"])
+        self.assertEqual(plan["planning_leads"][0]["project_ids"], ["repo"])
+        for key in plain.keys() - {"budget"}:
+            self.assertEqual(plain[key], plan[key], key)
+        historical = self.brief(query=args["query"], for_planning=True,
+                                max_edge_updated_at="2001-01-01T00:00:00Z")
+        self.assertFalse(historical.get("planning_leads"))
+        scoped = self.brief(query=args["query"], for_planning=True, where="kind = 'task'")
+        self.assertFalse(scoped.get("planning_leads"))
+
+    def test_planning_skips_incidental_matches_and_protected_lookups(self):
+        self.entry("prefix", title="cacheline", summary="cacheline cacheline", sources=[])
+        self.entry("tag", tags=["cache"], sources=[])
+        self.entry("number", title="500", summary="500 500", sources=[])
+        self.entry("once", title="One cache", sources=[])
+        self.entry("time", title="After restart", summary="Сразу после запуска. Notices after delivery.", sources=[])
+        for query in ("cache flush migration", "500 rollback retry", "what should we do", "size after upload"):
+            self.assertFalse(self.brief(for_planning=True, query=query).get("planning_leads"), query)
+        self.entry("near", title="cache", summary="cache replays", sources=[])
+        self.entry("task:DEMO-32", jira_key="DEMO-32", aliases=["cache flush migration"], sources=[])
+        for query in ("cache flush migration", "DEMO-33 cache rollback retry", "DEMO-32 cache rollback retry"):
+            self.assertFalse(self.brief(for_planning=True, query=query).get("planning_leads"), query)
+
+    def test_planning_checks_symbol_parts_and_skips_source_lookups(self):
+        self.entry("coded", title="Value conversion", summary="codec.Sequence has an __item_copy__ override.", sources=[])
+        self.entry("other", title="codec.Sequence", summary="codec.Sequence has another override.", sources=[])
+        query = "modify codec.Sequence.__item_copy__ for invalid arguments"
+        plan = self.brief(for_planning=True, query=query)
+        self.assertEqual([x["ref"] for x in plan["planning_leads"]], ["entry:coded"])
+        simple = self.brief(for_planning=True, query="codec.Sequence rollback saturation")
+        self.assertEqual([x["ref"] for x in simple["planning_leads"]], ["entry:other"])
+        self.assertFalse(self.brief(for_planning=True, query="codec.Sequence file.py conversion failure").get("planning_leads"))
+
+    def test_planning_uses_russian_terms_and_ignores_temporal_words(self):
+        self.entry("russian", title="Отказ после повтора", summary="Пришёл отказ после повтора.", sources=[])
+        for query in ("пакеты после обновления", "пакеты ПОСЛЕ обновления"):
+            self.assertFalse(self.brief(for_planning=True, query=query).get("planning_leads"))
+        plan = self.brief(for_planning=True, query="отказ брокера при подключении")
+        self.assertEqual([x["ref"] for x in plan["planning_leads"]], ["entry:russian"])
+        inflected = self.brief(for_planning=True, query="отказы брокера при подключении")
+        self.assertEqual([x["ref"] for x in inflected.get("planning_leads", [])], ["entry:russian"])
+
+    def test_historical_coverage_and_routing_ignore_newer_records(self):
+        cutoff = "2024-01-01T00:00:00Z"
+        with patch.object(memory, "now", return_value=cutoff):
+            self.entry("early", title="Citrine", summary="Citrine replay.", sources=[], verified_at="2023-12-01")
+            self.entry("format", title="probe-42 payload", sources=[], verified_at="2023-12-01")
+        opts = dict(max_edge_updated_at=cutoff, for_planning=True)
+        query = "citrine rollback saturation"
+        before = self.brief(query=query, **opts)
+        routed = self.brief(query="probe-42", **opts)
+        self.assertTrue(before["no_match"])
+        self.assertEqual(before["planning_leads"][0]["ref"], "entry:early")
+        self.assertEqual([c["ref"] for c in routed["results"]], ["entry:format"])
+        with patch.object(memory, "now", return_value="2024-01-01T00:00:00.000001Z"):
+            for i in range(20):
+                self.entry("later-%s" % i, title="rollback saturation", sources=[],
+                           jira_key="PROBE-32" if i == 0 else None)
+        self.assertEqual(before, self.brief(query=query, **opts))
+        self.assertEqual(routed, self.brief(query="probe-42", **opts))
+
+    def test_planning_leads_never_displace_evidence_or_duplicate_a_diff_hit(self):
+        self.entry("changed", title="citrine", summary="citrine recovery")
+        self.change()
+        for index in range(7):
+            self.entry("similar-%d" % index, title="citrine", summary="citrine retries", sources=[])
+        args = dict(query="citrine timeout rollback", project="repo", base=self.base)
+        for size in (4000, 4800, 16000):
+            plain = self.brief(max_chars=size, **args)
+            plan = self.brief(for_planning=True, max_chars=size, **args)
+            self.assert_budget(plan, size)
+            self.assertEqual(plan["results"], plain["results"])
+            if plain["budget"]["omitted_results"]:
+                self.assertFalse(plan.get("planning_leads"))
+            else:
+                self.assertIn("entry:changed", self.by_ref(plan))
+            refs = [row["ref"] for row in plan.get("planning_leads", [])]
+            self.assertNotIn("entry:changed", refs)
+            self.assertLessEqual(len(refs), 1)
+            if size == 16000:
+                self.assertEqual(len(refs), 1)
+            if "planning_leads" in plan:
+                self.assertEqual(plan["planning_leads_omitted"], 7 - len(refs))
+
+    def test_budget_reduces_details_before_dropping_whole_leads_or_citations(self):
+        lead = "Warm batch completed in 17 ms. Cold batches failed. Hold the release."
+        full = lead + "\n\n## Details\n\n" + "One reader on staging. " * 30 + "End."
+        for i in range(2):
+            citation = {"reference": "https://example.invalid/" + "a" * 500 + str(i)}
+            self.entry("sample-%d" % i, title="needleword warm trial %d" % i, summary=full, sources=[citation])
+        for checked in (False, True):
+            args = dict(query="needleword", project="repo", check_sources=checked)
+            ample = self.brief(**args)
+            self.assertEqual([card["summary_excerpt"] for card in ample["results"]], [full, full])
+            maximum = ample["budget"]["output_chars"] - 10
+            bounded = self.brief(**args, max_chars=maximum)
+            self.assert_budget(bounded, maximum)
+            self.assertEqual([card["summary_excerpt"] for card in bounded["results"]], [full, lead])
+            for card, original in zip(bounded["results"], ample["results"]):
+                for field in ("ref", "read_more", "sources", "source_checks"):
+                    self.assertEqual(card.get(field), original.get(field))
+                self.assertEqual(card["is_excerpt"], card["summary_excerpt"] != full)
+                self.assertEqual("excerpt_note" in card, card["is_excerpt"])
+
+    def test_oversized_authored_lead_keeps_only_the_citation_and_read_path(self):
+        lead = "P95 fell by 20%. " + "One reader on staging. " * 40 + "Do not ship."
+        source = {"reference": "https://example.invalid/batch.tsv"}
+        self.entry("trial", summary=lead + "\n\n## Details\n\nTimings.", sources=[source])
+        result = self.brief(query="trial", max_chars=16000)
+        card, = result["results"]
+        self.assertEqual(card["summary_excerpt"], "")
+        self.assertTrue(card["is_excerpt"])
+        self.assertEqual(card["sources"], [source])
+        self.assertEqual(card["read_more"], {"command": "entry get", "id": "trial"})
+
+    def test_authored_conclusion_survives_budget_and_source_checks_as_one_claim(self):
+        lead = ("The batch completed in 17 ms for 400 warm requests from one reader. "
+                "The estimate includes queueing and the final acknowledgement. "
+                "The old and new implementations used identical payloads and shared the same host. "
+                "The run began after the worker had consumed the initial batch and reached steady state. "
+                "The clock started when the client sent the request and stopped when the same client received "
+                "a complete response. Only one reader was active throughout the trial. "
+                "Results exclude startup time and do not establish peak throughput.")
+        citation = {"reference": "https://example.invalid/replay.csv", "locator": "rows 2-401"}
+        sample = {"metric": "latency p95", "value": "17", "unit": "ms",
+                  "sample": "400 warm requests from one reader"}
+        for i in range(8):
+            self.entry("sample-%d" % i, title="needleword warm trial %d" % i,
+                       summary=lead + "\n\n## Details\n\n" + "Archived observations. " * 100,
+                       sources=[dict(citation, measurements=[sample])])
+        for checked in (False, True):
+            result = self.brief(query="needleword", project="repo", max_chars=8000, check_sources=checked)
+            self.assert_budget(result, 8000)
+            self.assertEqual(result["coverage"]["query"]["shortlist_count"], 8)
+            self.assertTrue(result["results"])
+            self.assertEqual(result["results"][0]["summary_excerpt"], lead)
+            for card in result["results"]:
+                self.assertIn(card["summary_excerpt"], (lead, ""))
+                self.assertTrue(card["is_excerpt"])
+                self.assertEqual(card["read_more"], {"command": "entry get", "id": card["id"]})
+                self.assertEqual(card["measurements"][0], dict(sample, source_index=1, source=citation))
+
+    def test_compact_cli_keeps_the_lead_before_detailed_measurements(self):
+        lead = ("На стенде измерили задержку при повторной отправке одной партии. "
+                "В исходном варианте p95 составил 14 мс, с повтором 17 мс на тех же 400 запросах. "
+                "Время включает ожидание свободного обработчика и подтверждение доставки. "
+                "Проверяли только прогретое соединение. Для холодного старта оценка неизвестна.")
+        details = "\n\n## Подробности\n\n### Ограничения\n\n" + "Условия эксперимента. " * 45
+        sources = [{
+            "reference": "https://example.test/" + "a" * 140 + "/" + str(i),
+            "measurements": [{"metric": "p95", "value": str(ms), "unit": "ms",
+                              "sample": "400 warm requests in trial %d" % i} for ms in (14, 17)]
+        } for i in range(5)]
+        self.entry("experiment:warm", summary=lead + details, sources=sources)
+        result = self.cli("experiment:warm", "--max-chars", "4000", compact_json=True)
+        self.assertLessEqual(len(result.stdout), 4000)
+        card, = json.loads(result.stdout)["results"]
+        self.assertEqual(card["summary_excerpt"], lead)
+        self.assertGreater(card["measurements_omitted"], 0)
+        self.assertTrue(card["measurements"])
+        self.assertEqual(card["read_more"]["id"], "experiment:warm")
+
+    def test_authored_lead_does_not_evict_a_source_that_fits_without_optional_prose(self):
+        lead = ("At 400 requests the primary batch completed in 17 ms. "
+                "Warm samples use one reader, the same queues and the same route. " * 6).strip()
+        self.entry("primary", aliases=["needleword"], summary=lead + "\n\n## Details\n\n" + "Saved evidence. " * 90,
+                   sources=[{"reference": "https://example.invalid/batch", "locator": "table 2"}])
+        for i in range(7):
+            self.entry("related-%d" % i, title="needleword comparison %d" % i,
+                       summary="Another run used a different queue. " * 13 + "This sample has no fallback.",
+                       sources=[{"reference": "https://example.invalid/study-%d" % i}])
+        expected = self.brief(query="needleword", project="repo", max_chars=50000)
+        actual = self.brief(query="needleword", project="repo", max_chars=11400)
+        self.assert_budget(actual, 11400)
+        self.assertEqual(len(expected["results"]), 8)
+        self.assertEqual(actual["results"][0]["summary_excerpt"], lead)
+        for key in ("ref", "read_more", "sources"):
+            self.assertEqual([c[key] for c in actual["results"]], [c[key] for c in expected["results"]])
+        self.assertTrue(any(c["is_excerpt"] and not c["summary_excerpt"] for c in actual["results"][1:]))
+        self.assertTrue(any(c["summary_excerpt"] for c in actual["results"][1:]))
+
+    def test_minimum_budget_keeps_citation_and_read_more_when_authored_lead_cannot_fit(self):
+        lead = ("The measured upper bound covers one reader and excludes the initial handshake. " * 8).strip()
+        citation = {"reference": "https://example.invalid/" + "s" * 1700}
+        self.entry("REPORT-17", jira_key="REPORT-17", sources=[citation],
+                   summary=lead + "\n\n## Подробности\n\n" + "Archived observations. " * 100)
+        actual = self.brief(query="REPORT-17", max_chars=4000)
+        self.assert_budget(actual, 4000)
+        self.assertFalse(actual["no_match"])
+        card, = actual["results"]
+        self.assertTrue(card["is_excerpt"])
+        self.assertEqual(card["summary_excerpt"], "")
+        self.assertEqual(card["sources"], [citation])
+        self.assertEqual(card["read_more"], {"command": "entry get", "id": "REPORT-17"})
 
     def test_measurements_keep_calculation_unit_and_sample_at_minimum_budget(self):
         early = {"reference": "https://example.invalid/study", "observed_at": "2026-04-03"}
@@ -309,6 +556,27 @@ class TaskBriefTests(unittest.TestCase):
                 if "entry:context" not in self.by_ref(actual):
                     self.assertTrue(actual["truncated"])
                     self.assertGreater(actual["budget"]["omitted_results"] + actual["selection_omitted"], 0)
+
+    def test_minimum_budget_preserves_cross_project_alias_evidence_and_expired_ttl(self):
+        fixture_path = Path(__file__).resolve().parents[1] / "evals" / "recall_cases.json"
+        fixture = json.loads(fixture_path.read_text(encoding="utf-8"))
+        for project in fixture["project"]:
+            memory.project_put(self.conn, project)
+        for entry in fixture["entry"]:
+            memory.entry_put(self.conn, entry)
+        for family in ("entity", "edge"):
+            for record in fixture[family]:
+                graph.put(self.conn, record, family, memory)
+        case = next(c for c in fixture["cases"] if c["id"] == "alias-and-cross-project-link")
+        result = self.brief(query=case["query"], project=case["project"], max_chars=4000)
+        cards = self.by_ref(result)
+        self.assertEqual(list(cards), case["expected_refs"])
+        linked = cards["entry:fact:budget"]
+        self.assertTrue(linked["needs_recheck"])
+        self.assertTrue(any("TTL expired" in reason for reason in linked["recheck_reasons"]))
+        self.assertTrue(linked["sources"])
+        self.assert_connection_integrity(result)
+        self.assert_budget(result, 4000)
 
     def test_mixed_relation_and_code_origins_require_witness_for_each_retained_origin(self):
         self.entry("query-seed", sources=[], aliases=["needleword"])
