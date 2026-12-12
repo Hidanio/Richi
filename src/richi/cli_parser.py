@@ -215,6 +215,8 @@ def add_freshness_commands(commands, limit, positive_int, bounded):
 
 
 def add_sanitizer_commands(commands):
+    from .sanitizer_schedule import MAX_INTERVAL_HOURS
+
     sanitizer = commands.add_parser("sanitizer", help="Monitor free disk space and registered experiment leftovers")
     actions = sanitizer.add_subparsers(dest="action", required=True)
     actions.add_parser("status", help="Show the selected workspace's sanitizer configuration and last check")
@@ -223,16 +225,18 @@ def add_sanitizer_commands(commands):
     mode.add_argument("--notify", action="store_true", help="Request a local notification when a threshold is reached")
     mode.add_argument("--discover", action="store_true",
                       help="Scan local paths on this computer and save cleanup recommendations for review")
-    configure = actions.add_parser("configure", help="Change the hourly schedule or disk thresholds for this workspace")
+    configure = actions.add_parser("configure", help="Change the background schedule or disk thresholds for this workspace")
     mode = configure.add_mutually_exclusive_group()
     mode.add_argument("--enable", dest="enabled", action="store_const", const=True,
-                      help="Enable hourly checks through the local scheduler")
+                      help="Enable background checks through the local scheduler")
     mode.add_argument("--disable", dest="enabled", action="store_const", const=False,
-                      help="Disable the hourly checks")
+                      help="Disable background checks and keep the interval")
+    configure.add_argument("--interval-hours", type=compact.bounded(1, MAX_INTERVAL_HOURS, "interval-hours"), metavar="N",
+                           help="Set the time between background checks in whole hours, {range} (default 1)")
     configure.add_argument("--min-free-gb", dest="min_free_bytes", type=gb_to_bytes, metavar="N",
                            help="Minimum free space in decimal GB (default 20, zero disables this threshold)")
     configure.add_argument("--growth-gb", dest="growth_bytes", type=gb_to_bytes, metavar="N",
-                           help="Alert when a directory grows by N decimal GB within two hours (0 disables)")
+                           help="Alert when a directory grows by N decimal GB within the check interval plus one hour (0 disables)")
     configure.add_argument("--leftover-gb", dest="leftover_bytes", type=gb_to_bytes, metavar="N",
                            help="Experiment leftover threshold in decimal GB (default 5, zero disables this threshold)")
 
