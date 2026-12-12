@@ -222,6 +222,30 @@ class SanitizerScheduleTests(unittest.TestCase):
                     self.assertEqual(current["growth_bytes"], 42)
                     self.assertNotIn("schedule_change", sanitizer._state(settings))
 
+    def test_failed_retry_never_activates_an_unfinished_first_install(self):
+        for platform, partial in (("darwin", False), ("linux", False), ("linux", True)):
+            with self.subTest(platform=platform, partial=partial), patch.object(schedule.sys, "platform", platform):
+                settings = self.workspace(platform + ("partial" if partial else "complete"))
+                saved = sanitizer.configure(settings, interval_hours=1)
+                plan = schedule._plan(settings, 5)
+                sanitizer._save(settings, dict(saved, schedule_change=[5]))
+                for path, content in plan["files"].items():
+                    if not partial or path.suffix == ".service":
+                        schedule.os_jobs._write(path, content)
+
+                def reject_retry(job, args):
+                    if job["files"] != plan["files"] and ("enable" in args or "bootstrap" in args):
+                        raise config.ConfigError("registration failed")
+                    self.run_manager(job, args)
+
+                with patch.object(schedule.os_jobs, "_run", side_effect=reject_retry):
+                    with self.assertRaisesRegex(MemoryError, "registration failed"):
+                        sanitizer.configure(settings, enabled=True, interval_hours=3)
+                self.assertNotIn(plan["label"], self.registered)
+                self.assertFalse(sanitizer.status(settings)["enabled"])
+                sanitizer.configure(settings, enabled=False)
+                self.assertFalse(schedule.os_jobs._inventory(plan))
+
     def test_restoring_files_does_not_confirm_a_stopped_job_is_running(self):
         for platform in ("darwin", "linux"):
             with self.subTest(platform=platform), patch.object(schedule.sys, "platform", platform):

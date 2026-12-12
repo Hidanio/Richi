@@ -36,6 +36,19 @@ def _history(points, now, size, window):
     return result
 
 
+def _retain(last, cutoff):
+    # Partial scans must expire the same history as complete scans, otherwise
+    # increasing the interval can revive alerts without a new measurement.
+    sample = dict(last, points=[point for point in last["points"] if point[0] >= cutoff])
+    if "notify_point" in sample and sample["notify_point"][0] < cutoff:
+        del sample["notify_point"]
+    change = sample.get("change")
+    if change and sample.get("before_at", last["at"] - change["elapsed_seconds"]) < cutoff:
+        del sample["change"]
+        sample.pop("before_at", None)
+    return sample
+
+
 def observe(previous, rows, timestamp, threshold, *, partial=False, scope=None, window=DEFAULT_WINDOW,
             notify=False):
     now = datetime.fromisoformat(timestamp).timestamp()
@@ -81,6 +94,7 @@ def observe(previous, rows, timestamp, threshold, *, partial=False, scope=None, 
             sample["agent_scope"] = True
         if change:
             sample["change"] = change
+            sample["before_at"] = before[0]
         samples[path] = sample
     if partial or scope == "agents":
         for path, last in previous.items():
@@ -89,9 +103,9 @@ def observe(previous, rows, timestamp, threshold, *, partial=False, scope=None, 
             if not partial and last.get("agent_scope"):
                 continue
             if path not in samples and path not in replaced and cutoff < last["at"] <= now and len(samples) < MAX_PATHS:
-                samples[path] = last
-                change = last.get("change")
-                if change and change["elapsed_seconds"] <= window and threshold and change["delta_bytes"] >= threshold:
+                samples[path] = _retain(last, cutoff)
+                change = samples[path].get("change")
+                if change and threshold and change["delta_bytes"] >= threshold:
                     findings.append(change)
     return samples, findings, compared
 

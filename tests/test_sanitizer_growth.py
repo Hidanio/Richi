@@ -41,6 +41,24 @@ class DirectoryGrowthTests(unittest.TestCase):
                 _, changes, _ = self.scan(samples, minute, 201, interval=47, identity=identity, notify=True)
                 self.assertFalse(changes)
 
+    def test_partial_scan_expires_the_baseline_even_if_the_window_is_expanded_later(self):
+        samples, _, _ = self.scan({}, 0, 100, interval=5, notify=True)
+        samples, changes, _ = self.scan(samples, 300, 201, interval=5)
+        self.assertEqual(len(changes), 1)
+        for legacy in (False, True):
+            with self.subTest(legacy=legacy):
+                if legacy:
+                    samples["/tmp/run"].pop("before_at")
+                _, kept, _ = self.scan(samples, 360, 0, interval=5, partial=True, complete=False)
+                self.assertEqual(kept, changes)
+                _, expired, _ = self.scan(samples, 361, 0, interval=5, partial=True, complete=False)
+                self.assertFalse(expired)
+                short, hidden, _ = self.scan(samples, 355, 0, interval=1, partial=True, complete=False)
+                self.assertFalse(hidden)
+                for complete in (False, True):
+                    _, found, _ = self.scan(short, 359, 201, interval=5, partial=not complete, complete=complete)
+                    self.assertFalse(found)
+
     def test_long_intervals_keep_the_last_sample_when_an_earlier_minimum_expires(self):
         samples, _, _ = self.scan({}, 0, 100, interval=47)
         samples, _, _ = self.scan(samples, 90, 101, interval=47)

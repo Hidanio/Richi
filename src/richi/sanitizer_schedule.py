@@ -176,7 +176,10 @@ def _reschedule(previous, plan):
                     os_jobs._write(path, previous["files"][path])
             if previous["backend"] == "systemd":
                 os_jobs._run(previous, ["--user", "daemon-reload"])
-            _change(previous, True)
+            # Files from an interrupted first install need not have been
+            # activated. Rolling back must not start a previously inactive job.
+            if before["active"] or before["enabled"]:
+                _change(previous, True)
         except (OSError, config.ConfigError, MemoryError) as rollback:
             raise MemoryError(f"Cannot change sanitizer interval: {exc}; rollback: {rollback}") from exc
         raise
@@ -201,7 +204,8 @@ def _interrupted_interval(settings, pending, saved):
                 # The process can exit between unlink and daemon-reload. Refresh
                 # stale unit metadata before _inspect checks ownership again.
                 os_jobs._run(plan, ["--user", "daemon-reload"])
-            return hours if files else saved
+            # A service without its timer is common to all intervals.
+            return hours if len(files) == len(plan["files"]) else saved
 
 
 def _restored(plan, previous):
