@@ -161,8 +161,17 @@ def _change(plan, enabled, restore=None):
         # Removing the ownership files of a still-running job would make a retry
         # impossible. Keep them if the manager cannot confirm that it stopped.
         try:
-            if not before["registered"] and os_jobs._query(plan)["registered"]:
+            after = os_jobs._query(plan)
+            if not before["registered"] and after["registered"]:
                 os_jobs._stop(plan)
+            elif before["registered"] and plan["backend"] == "systemd":
+                # A loaded timer may be disabled. enable --now can enable
+                # autostart before reporting a failure to start the timer.
+                timer = plan["label"] + ".timer"
+                if after["enabled"] and not before["enabled"]:
+                    os_jobs._run(plan, ["--user", "disable", timer])
+                if after["active"] and not before["active"]:
+                    os_jobs._run(plan, ["--user", "stop", timer])
             _unlink(plan, created)
         except (OSError, config.ConfigError) as rollback:
             raise MemoryError(f"Sanitizer registration failed: {exc}; rollback: {rollback}") from exc

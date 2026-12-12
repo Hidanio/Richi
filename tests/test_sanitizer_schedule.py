@@ -293,6 +293,39 @@ class SanitizerScheduleTests(unittest.TestCase):
                     self.assertEqual(flags, dict(active=active, enabled=not active))
                     self.assertEqual(schedule.os_jobs._inventory(previous), list(previous["files"]))
 
+    def test_failed_systemd_retry_undoes_only_the_activation_it_started(self):
+        for active, enabled in ((False, False), (True, False), (False, True)):
+            with self.subTest(active=active, enabled=enabled), patch.object(schedule.sys, "platform", "linux"):
+                settings = self.workspace("retry" + str(int(active)) + str(int(enabled)))
+                saved = sanitizer.configure(settings, interval_hours=1)
+                sanitizer._save(settings, dict(saved, schedule_change=[5]))
+                plan = schedule._plan(settings, 5)
+                for path, content in plan["files"].items():
+                    schedule.os_jobs._write(path, content)
+                flags = dict(active=active, enabled=enabled)
+
+                def query(job):
+                    return dict(flags, registered=True, service_registered=True)
+
+                def run(job, args):
+                    if "enable" in args:
+                        flags["enabled"] = True
+                        if enabled:
+                            flags["active"] = True
+                        raise config.ConfigError("activation failed")
+                    if "disable" in args:
+                        flags["enabled"] = False
+                    if "stop" in args:
+                        flags["active"] = False
+
+                with patch.object(schedule.os_jobs, "_query", side_effect=query), \
+                        patch.object(schedule.os_jobs, "_run", side_effect=run):
+                    with self.assertRaisesRegex(MemoryError, "activation failed"):
+                        sanitizer.configure(settings, enabled=True, interval_hours=5)
+                self.assertEqual(flags, dict(active=active, enabled=enabled))
+                self.assertTrue(sanitizer.status(settings)["schedule_pending"])
+                self.assertEqual(schedule.os_jobs._inventory(plan), list(plan["files"]))
+
     def test_failed_retry_never_activates_an_unfinished_first_install(self):
         for platform, partial in (("darwin", False), ("linux", False), ("linux", True)):
             with self.subTest(platform=platform, partial=partial), patch.object(schedule.sys, "platform", platform):

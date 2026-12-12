@@ -36,23 +36,26 @@ def _history(points, now, size, window):
     return result
 
 
-def _minimum(points, notified, at):
-    before = min((point for point in points if point[0] < at), key=lambda point: point[1], default=None)
-    if notified and notified[0] < at and (before is None or notified[1] < before[1]):
-        return notified
-    return before
+def _recent(last, cutoff, now):
+    # Compact the two streams independently so frequent manual checks cannot
+    # evict a scheduled measurement before its comparison window expires.
+    return {key: [p for p in last.get(key, ()) if cutoff <= p[0] <= now]
+            for key in ("points", "notify_points")}
+
+
+def _minimum(history, at):
+    points = history["points"] + history["notify_points"]
+    return min((p for p in points if p[0] < at), key=lambda p: (p[1], p[0]), default=None)
 
 
 def _retain(last, cutoff, threshold):
     # Partial scans must expire the same history as complete scans, otherwise
     # increasing the interval can revive alerts without a new measurement.
-    sample = dict(last, points=[point for point in last["points"] if point[0] >= cutoff])
-    if "notify_point" in sample and sample["notify_point"][0] < cutoff:
-        del sample["notify_point"]
+    sample = dict(last, **_recent(last, cutoff, last["at"]))
     change = sample.get("change")
     if change and sample.get("before_at", last["at"] - change["elapsed_seconds"]) < cutoff:
         # A newer pair may still confirm the same growth episode.
-        before = _minimum(sample["points"], sample.get("notify_point"), last["at"])
+        before = _minimum(sample, last["at"])
         if before and threshold and change["after_bytes"] - before[1] >= threshold:
             sample["before_at"] = before[0]
             sample["change"] = dict(change, before_bytes=before[1], delta_bytes=change["after_bytes"] - before[1],
@@ -81,20 +84,10 @@ def observe(previous, rows, timestamp, threshold, *, partial=False, scope=None, 
             partial = True
             break
         last = previous.get(path, {})
-        points = []
-        notified = None
-        if last.get("identity") == identity and last.get("at", now) <= now:
-            points = [p for p in last["points"] if cutoff <= p[0] <= now]
-            # Frequent manual checks can evict the previous background measurement.
-            baseline = last.get("notify_point")
-            if baseline and cutoff <= baseline[0] <= now:
-                notified = baseline
-                # Keep the old comparison point when this scan replaces notify_point.
-                if notify and baseline not in points:
-                    points.append(baseline)
-                    points.sort(key=lambda point: point[0])
+        same_directory = last.get("identity") == identity and last.get("at", now) <= now
+        history = _recent(last if same_directory else {}, cutoff, now)
         size = row["bytes_allocated"]
-        before = _minimum(points, notified, now)
+        before = _minimum(history, now)
         if before:
             compared += 1
         change = None
@@ -103,9 +96,9 @@ def observe(previous, rows, timestamp, threshold, *, partial=False, scope=None, 
                           elapsed_seconds=max(1, round(now-before[0])), checked_at=timestamp,
                           first_seen=last.get("change", {}).get("first_seen", timestamp))
             findings.append(change)
-        sample = dict(identity=identity, points=_history(points, now, size, window), at=now)
-        if notify or notified:
-            sample["notify_point"] = [now, size] if notify else notified
+        key = "notify_points" if notify else "points"
+        history[key] = _history(history[key], now, size, window)
+        sample = dict(identity=identity, at=now, **history)
         if scope == "agents" or last.get("agent_scope"):
             sample["agent_scope"] = True
         if change:

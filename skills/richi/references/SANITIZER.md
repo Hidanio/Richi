@@ -41,7 +41,7 @@ Choose an experiment when finishing a task on the board, or pass its ID with `tr
 
 By default, an increase of at least 1 decimal GB in a directory's allocated space triggers an alert. Richi compares complete measurements of the same directory. To allow for scheduling delays, the comparison window spans the configured interval plus one hour. Hourly checks use a two-hour window. With a five-hour interval, Richi can compare measurements up to six hours apart.
 
-When manual checks are frequent, Richi limits the history by keeping minimum sizes for time buckets. It also retains the latest complete measurement from a check with `--notify`, the option used by the background job.
+Richi compares complete readings from all checks. It keeps separate histories for checks with and without `--notify`, so frequent manual checks cannot displace background readings. Each history holds up to 26 readings. When full, it keeps the minimum size for each time bucket and the latest reading.
 
 Background checks cover registered directories. Manual discovery also compares directories from the disk report. In `richi sanitizer status`, `growth.window_seconds` shows the window used for the last check. Each finding in `growth.items` includes the path, size change and actual elapsed time.
 

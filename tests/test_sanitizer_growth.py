@@ -33,7 +33,7 @@ class DirectoryGrowthTests(unittest.TestCase):
             self.assertLessEqual(len(samples["/tmp/run"]["points"]), 26)
         samples, _, _ = self.scan(samples, 110, 0, complete=False, partial=True, interval=47, notify=True)
         boundary = 90 + 48 * 60
-        # Replacing notify_point must not clear the alert on the next manual scan.
+        # A new background reading must not clear the alert on the next manual scan.
         recent, changes, _ = self.scan(samples, boundary - 60, 201, interval=47, notify=True)
         self.assertEqual([change["before_bytes"] for change in changes], [101])
         for minute in (boundary - 59, boundary, boundary + 1):
@@ -46,6 +46,20 @@ class DirectoryGrowthTests(unittest.TestCase):
             with self.subTest(minute=minute, identity=identity):
                 _, changes, _ = self.scan(samples, minute, 201, interval=47, identity=identity, notify=True)
                 self.assertFalse(changes)
+
+    def test_background_readings_survive_compaction_when_an_older_minimum_expires(self):
+        for count in (23, 24, 25, 26, 500):
+            with self.subTest(count=count):
+                samples, _, _ = self.scan({}, 0, 100, interval=5)
+                samples, _, _ = self.scan(samples, 10, 101, interval=5, notify=True)
+                for second in range(count):
+                    samples, _, _ = self.scan(samples, 20 + second / 60, 105, interval=5)
+                samples, changes, _ = self.scan(samples, 310, 201, interval=5, notify=True)
+                self.assertEqual(changes[0]["before_bytes"], 100)
+                for minute in (361, 370, 371):
+                    for partial in (True, False):
+                        _, changes, _ = self.scan(samples, minute, 201, interval=5, partial=partial, complete=not partial)
+                        self.assertEqual([c["delta_bytes"] for c in changes], [100] if minute <= 370 else [])
 
     def test_partial_scan_keeps_growth_confirmed_by_a_newer_baseline(self):
         for size in (101, 102):
@@ -88,11 +102,19 @@ class DirectoryGrowthTests(unittest.TestCase):
         _, changes, _ = self.scan(samples, 91 + 47 * 60, 0, complete=False, partial=True)
         self.assertFalse(changes)
 
-    def test_frequent_manual_checks_keep_bounded_history_after_interval_changes(self):
+    def test_frequent_checks_keep_both_histories_bounded_after_interval_changes(self):
         samples = {}
         for minute in range(500):
-            samples, _, _ = self.scan(samples, minute, minute, interval=1 if minute < 120 else 5)
-            self.assertLessEqual(len(samples["/tmp/run"]["points"]), 26)
+            samples, _, _ = self.scan(samples, minute, minute, interval=1 if minute < 120 else 5,
+                                      notify=minute % 2 == 0)
+            for key in ("points", "notify_points"):
+                self.assertLessEqual(len(samples["/tmp/run"][key]), 26)
+
+    def test_first_scheduled_check_can_compare_a_legacy_measurement(self):
+        samples, _, _ = self.scan({}, 0, 100)
+        del samples["/tmp/run"]["notify_points"]
+        _, changes, _ = self.scan(samples, 300, 200, interval=5, notify=True)
+        self.assertEqual(changes[0]["delta_bytes"], 100)
 
     def test_accumulated_growth_is_measured_in_bytes_over_a_bounded_window(self):
         samples, changes, compared = self.scan({}, 0, 1000)
