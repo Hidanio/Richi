@@ -222,6 +222,42 @@ class SanitizerScheduleTests(unittest.TestCase):
                     self.assertEqual(current["growth_bytes"], 42)
                     self.assertNotIn("schedule_change", sanitizer._state(settings))
 
+    def test_systemd_rollback_restores_activity_and_autostart_independently(self):
+        for active in (False, True):
+            for failure in ("register", "save"):
+                with self.subTest(active=active, failure=failure), patch.object(schedule.sys, "platform", "linux"):
+                    settings = self.workspace(failure + str(int(active)))
+                    sanitizer.configure(settings, enabled=True, interval_hours=5)
+                    previous = schedule._plan(settings, 5)
+                    flags = dict(active=active, enabled=not active)
+                    save = sanitizer._save
+
+                    def query(job):
+                        return dict(flags, registered=all(p.exists() for p in job["files"]), service_registered=True)
+
+                    def run(job, args):
+                        if failure == "register" and job["files"] != previous["files"] and "enable" in args:
+                            raise config.ConfigError("registration failed")
+                        if "disable" in args:
+                            flags.update(active=False, enabled=False)
+                        if "enable" in args:
+                            flags["enabled"] = True
+                        if "start" in args or ("enable" in args and "--now" in args):
+                            flags["active"] = True
+
+                    def commit(settings, state):
+                        if failure == "save" and state["interval_hours"] == 3:
+                            raise OSError("no space")
+                        save(settings, state)
+
+                    with patch.object(schedule.os_jobs, "_query", side_effect=query), \
+                            patch.object(schedule.os_jobs, "_run", side_effect=run), \
+                            patch.object(sanitizer, "_save", side_effect=commit):
+                        with self.assertRaisesRegex((MemoryError, OSError), "registration failed|no space"):
+                            sanitizer.configure(settings, interval_hours=3)
+                    self.assertEqual(flags, dict(active=active, enabled=not active))
+                    self.assertEqual(schedule.os_jobs._inventory(previous), list(previous["files"]))
+
     def test_failed_retry_never_activates_an_unfinished_first_install(self):
         for platform, partial in (("darwin", False), ("linux", False), ("linux", True)):
             with self.subTest(platform=platform, partial=partial), patch.object(schedule.sys, "platform", platform):

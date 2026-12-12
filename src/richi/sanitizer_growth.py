@@ -36,7 +36,14 @@ def _history(points, now, size, window):
     return result
 
 
-def _retain(last, cutoff):
+def _minimum(points, notified, at):
+    before = min((point for point in points if point[0] < at), key=lambda point: point[1], default=None)
+    if notified and notified[0] < at and (before is None or notified[1] < before[1]):
+        return notified
+    return before
+
+
+def _retain(last, cutoff, threshold):
     # Partial scans must expire the same history as complete scans, otherwise
     # increasing the interval can revive alerts without a new measurement.
     sample = dict(last, points=[point for point in last["points"] if point[0] >= cutoff])
@@ -44,8 +51,15 @@ def _retain(last, cutoff):
         del sample["notify_point"]
     change = sample.get("change")
     if change and sample.get("before_at", last["at"] - change["elapsed_seconds"]) < cutoff:
-        del sample["change"]
-        sample.pop("before_at", None)
+        # A newer pair may still confirm the same growth episode.
+        before = _minimum(sample["points"], sample.get("notify_point"), last["at"])
+        if before and threshold and change["after_bytes"] - before[1] >= threshold:
+            sample["before_at"] = before[0]
+            sample["change"] = dict(change, before_bytes=before[1], delta_bytes=change["after_bytes"] - before[1],
+                                    elapsed_seconds=max(1, round(last["at"] - before[0])))
+        else:
+            del sample["change"]
+            sample.pop("before_at", None)
     return sample
 
 
@@ -76,9 +90,7 @@ def observe(previous, rows, timestamp, threshold, *, partial=False, scope=None, 
             if baseline and cutoff <= baseline[0] <= now:
                 notified = baseline
         size = row["bytes_allocated"]
-        before = min((p for p in points if p[0] < now), key=lambda p: p[1], default=None)
-        if notified and notified[0] < now and (before is None or notified[1] < before[1]):
-            before = notified
+        before = _minimum(points, notified, now)
         if before:
             compared += 1
         change = None
@@ -103,7 +115,7 @@ def observe(previous, rows, timestamp, threshold, *, partial=False, scope=None, 
             if not partial and last.get("agent_scope"):
                 continue
             if path not in samples and path not in replaced and cutoff < last["at"] <= now and len(samples) < MAX_PATHS:
-                samples[path] = _retain(last, cutoff)
+                samples[path] = _retain(last, cutoff, threshold)
                 change = samples[path].get("change")
                 if change and threshold and change["delta_bytes"] >= threshold:
                     findings.append(change)

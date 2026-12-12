@@ -90,13 +90,19 @@ def _plan(settings, interval_hours=DEFAULT_INTERVAL_HOURS):
                       directory / (label + ".timer"): timer.encode()}}
 
 
-def _register(plan, created):
+def _register(plan, created, restore=None):
     if plan["backend"] == "launchd":
         os_jobs._run(plan, ["bootstrap", plan["domain"], str(next(iter(plan["files"])))])
     else:
         if created:
             os_jobs._run(plan, ["--user", "daemon-reload"])
-        os_jobs._run(plan, ["--user", "enable", "--now", plan["label"] + ".timer"])
+        timer = plan["label"] + ".timer"
+        if restore is None or restore["enabled"] and restore["active"]:
+            os_jobs._run(plan, ["--user", "enable", "--now", timer])
+        elif restore["enabled"]:
+            os_jobs._run(plan, ["--user", "enable", timer])
+        elif restore["active"]:
+            os_jobs._run(plan, ["--user", "start", timer])
 
 
 def _unlink(plan, paths):
@@ -129,7 +135,7 @@ def _remove(plan, files, before):
     return "removed" if files else "already_removed"
 
 
-def _change(plan, enabled):
+def _change(plan, enabled, restore=None):
     files, before = _inspect(plan)
     if not enabled:
         return _remove(plan, files, before)
@@ -141,9 +147,12 @@ def _change(plan, enabled):
             if path not in files:
                 os_jobs._write(path, content)
                 created.append(path)
-        _register(plan, created)
+        _register(plan, created, restore)
         after = os_jobs._query(plan)
-        if not (after["registered"] and after["active"] and after["enabled"]):
+        if restore is not None and plan["backend"] == "systemd":
+            if any(after[key] != restore[key] for key in ("active", "enabled")):
+                raise MemoryError("The sanitizer scheduler did not restore its previous state")
+        elif not (after["registered"] and after["active"] and after["enabled"]):
             raise MemoryError("The sanitizer scheduler did not become active")
     except (OSError, config.ConfigError, MemoryError) as exc:
         # Removing the ownership files of a still-running job would make a retry
@@ -158,14 +167,14 @@ def _change(plan, enabled):
     return "installed"
 
 
-def _reschedule(previous, plan):
+def _reschedule(previous, plan, inspected, restore):
     # Validate against the saved interval before stopping anything. A changed
     # interval needs a fresh registration even when the job label is unchanged.
-    files, before = _inspect(previous)
+    files, before = inspected
     changed = [path for path in files if previous["files"][path] != plan["files"][path]]
     try:
         _remove(previous, changed, before)
-        return _change(plan, True)
+        return _change(plan, True, restore)
     except (OSError, config.ConfigError, MemoryError) as exc:
         try:
             # A failed daemon-reload can leave the stopped timer loaded. Restore
@@ -179,7 +188,7 @@ def _reschedule(previous, plan):
             # Files from an interrupted first install need not have been
             # activated. Rolling back must not start a previously inactive job.
             if before["active"] or before["enabled"]:
-                _change(previous, True)
+                _change(previous, True, before)
         except (OSError, config.ConfigError, MemoryError) as rollback:
             raise MemoryError(f"Cannot change sanitizer interval: {exc}; rollback: {rollback}") from exc
         raise
@@ -221,15 +230,18 @@ def _restored(plan, previous):
     return not files and not job["registered"] and not job.get("service_registered")
 
 
-def _transition(settings, plan, previous_hours, current_hours, remember):
+def _transition(settings, plan, previous_hours, current_hours, remember, restore):
     previous = _plan(settings, previous_hours) if previous_hours else None
+    inspected = _inspect(previous) if previous else None
     if remember:
-        os_jobs._inventory(previous or plan)
-        remember([hours for hours in (previous_hours, current_hours) if hours is not None])
+        if not previous:
+            os_jobs._inventory(plan)
+        intervals = [hours for hours in (previous_hours, current_hours) if hours is not None]
+        remember(intervals, inspected[1] if inspected else None)
     try:
         if previous and current_hours is not None:
-            return _reschedule(previous, plan)
-        return _change(plan, current_hours is not None)
+            return _reschedule(previous, plan, inspected, restore)
+        return _change(plan, current_hours is not None, restore)
     except (OSError, config.ConfigError, MemoryError):
         if remember and _restored(plan, previous):
             try:
@@ -241,7 +253,7 @@ def _transition(settings, plan, previous_hours, current_hours, remember):
 
 
 def set_enabled(settings, enabled, interval_hours=DEFAULT_INTERVAL_HOURS, *, previous_interval_hours=None,
-                pending=None, remember=None):
+                pending=None, remember=None, restore=None):
     """Install, replace or remove this workspace's timer after verifying ownership."""
     if type(enabled) is not bool:
         raise MemoryError("Sanitizer enabled must be a boolean")
@@ -254,7 +266,7 @@ def set_enabled(settings, enabled, interval_hours=DEFAULT_INTERVAL_HOURS, *, pre
             plan = _plan(settings, interval_hours)
             current = interval_hours if enabled else None
             if previous_interval_hours != current:
-                status = _transition(settings, plan, previous_interval_hours, current, remember)
+                status = _transition(settings, plan, previous_interval_hours, current, remember, restore)
             else:
                 status = _change(plan, enabled)
     except (OSError, ValueError) as exc:

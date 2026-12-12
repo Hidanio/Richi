@@ -41,6 +41,18 @@ class DirectoryGrowthTests(unittest.TestCase):
                 _, changes, _ = self.scan(samples, minute, 201, interval=47, identity=identity, notify=True)
                 self.assertFalse(changes)
 
+    def test_partial_scan_keeps_growth_confirmed_by_a_newer_baseline(self):
+        for size in (101, 102):
+            samples, _, _ = self.scan({}, 0, 100)
+            samples, _, _ = self.scan(samples, 60, size)
+            samples, changes, _ = self.scan(samples, 120, 201)
+            _, retained, compared = self.scan(samples, 130, 0, partial=True, complete=False)
+            self.assertEqual(compared, 0)
+            if size == 101:
+                self.assertEqual(retained, [dict(changes[0], before_bytes=101, delta_bytes=100, elapsed_seconds=3600)])
+            else:
+                self.assertFalse(retained)
+
     def test_partial_scan_expires_the_baseline_even_if_the_window_is_expanded_later(self):
         samples, _, _ = self.scan({}, 0, 100, interval=5, notify=True)
         samples, changes, _ = self.scan(samples, 300, 201, interval=5)

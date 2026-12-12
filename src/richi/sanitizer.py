@@ -161,16 +161,19 @@ def configuration_error(updates):
     return None
 
 
-def _schedule(settings, previous, current, *, saved=None):
+def _schedule(settings, previous, current, rollback, *, saved=None):
     # Persist only the intervals whose files may be present after interruption.
     # The final atomic settings write commits the new values and clears this intent.
-    def remember(intervals):
+    def remember(intervals, before=None):
+        if before is not None:
+            # Keep the independent systemd flags for rollback if saving fails.
+            rollback.update(before)
         _save(settings, dict(saved, schedule_change=intervals) if intervals else saved)
 
     return sanitizer_schedule.set_enabled(
         settings, current is not None, interval_hours=current or previous,
         previous_interval_hours=previous, pending=saved.get("schedule_change") if saved else None,
-        remember=remember if saved else None)
+        remember=remember if saved else None, restore=rollback or None)
 
 
 def configure(settings, *, enabled=None, interval_hours=None, min_free_bytes=None, leftover_bytes=None,
@@ -187,14 +190,15 @@ def configure(settings, *, enabled=None, interval_hours=None, min_free_bytes=Non
         state = dict(saved, **updates)
         current = state["interval_hours"] if state["enabled"] else None
         retry = "schedule_change" in saved and (retry_schedule or enabled is not None or interval_hours is not None)
+        rollback = {}
         if current != previous or enabled is True or retry:
-            state["schedule"] = _schedule(settings, previous, current, saved=saved)
+            state["schedule"] = _schedule(settings, previous, current, rollback, saved=saved)
             state.pop("schedule_change", None)
         try:
             _save(settings, state)
         except OSError:
             if current != previous:
-                _schedule(settings, current, previous)
+                _schedule(settings, current, previous, rollback)
                 try:
                     _save(settings, saved)
                 except OSError:
