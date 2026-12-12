@@ -398,6 +398,35 @@ class ScenarioPackage3Tests(unittest.TestCase):
                 ).fetchone()[0])
             self.assertEqual(ch_b2["data"]["refs"][0], "entry:note:b-semwinner")
 
+            # A brief chained to memory.record queries this run's text, even when appending to an entry.
+            record_brief = {
+                "format": "richi-scenario", "format_version": 1, "id": "record-brief", "title": "Record and search",
+                "inputs": {"subject": {"type": "string", "required": True}},
+                "steps": [
+                    {"id": "save", "type": "memory.record", "params": {
+                        "kind": "note", "entry_id": "note:search", "title": "Search", "summary": "{{inputs.subject}}",
+                    }},
+                    {"id": "search", "type": "memory.brief", "needs": ["save"],
+                     "params": {"question": "{{steps.save.data.recorded_summary}}", "limit": 3}},
+                ],
+            }
+            self.cli("scenario", "apply", "--json", "-", stdin_text=json.dumps({
+                "action": "add", "scope": "project", "project": "svc", "definition": record_brief,
+            }))
+            for subject, status in (("token cache policy gateway", "created"), ("gateway token cache policy", "updated")):
+                srv.requests.clear()
+                run = self.cli("--project-path", str(self.repo), "scenario", "run", "record-brief",
+                               "--input", "subject=" + subject)
+                self.assertEqual(srv.requests, [[subject]])
+                self.assertEqual(embed_in_write, [])
+                self.assertEqual(git_in_write, [])
+                with closing(sqlite3.connect(self.db)) as conn:
+                    results = {key: json.loads(raw)["data"] for key, raw in conn.execute(
+                        "SELECT step_key, result_json FROM scenario_steps WHERE run_id = ?", (run["run_id"],))}
+                self.assertEqual(results["save"]["status"], status)
+                self.assertEqual(results["save"]["recorded_summary"], subject)
+                self.assertEqual(results["search"]["refs"][0], "entry:note:b-semwinner")
+
             # 7) Kills M39: answering a matrix `checklist` by rendered `{{matrix.area}}` item text preflights downstream `memory.recall`!
             mchk_def = {
                 "format": "richi-scenario", "format_version": 1, "id": "matrix-chk-preflight", "title": "Matrix Chk",
@@ -1269,11 +1298,19 @@ class ScenarioPackage3Tests(unittest.TestCase):
                       "--project", "svc", "--input", "version=v1.5.0", "--task", "task:svc-confirmed")
         self.assertEqual(rn["user_task_id"], "task:svc-confirmed")
         self.cli("--project-path", str(self.repo), "scenario", "next", rn["run_id"], "--claim")
-        self.cli("--project-path", str(self.repo), "scenario", "report", rn["run_id"], "draft_notes", "--json", "-",
-                 stdin_text=json.dumps({"status": "done", "summary": "Added verified_by and preflight memoization."}))
+        digest = "Adds verified_by. Existing flows stay compatible."
+        for text in ("Adds verified_by.\nExisting flows stay compatible.", "x" * 801, digest):
+            report = self.cli("--project-path", str(self.repo), "scenario", "report", rn["run_id"], "draft_notes",
+                              "--json", "-", stdin_text=json.dumps({"status": "done", "summary": "Drafted notes.",
+                                                                   "data": {"release_digest": text}}))
+            self.assertEqual(report["status"], "accepted" if text == digest else "rejected", report)
+        checklist = self.cli("--project-path", str(self.repo), "scenario", "next", rn["run_id"])["step"]
+        self.assertTrue(any(item["required"] and digest in item["text"] for item in checklist["items"]))
         self.cli("--project-path", str(self.repo), "scenario", "answer", rn["run_id"], "release_checklist", "all")
         rn_st = self.cli("--project-path", str(self.repo), "scenario", "status", rn["run_id"])
         self.assertEqual(rn_st["status"], "done")
+        release_entry = self.cli("entry", "get", f"note:scenario-{rn['run_id']}-save_release")
+        self.assertEqual(release_entry["summary"], digest)
 
         # Complete S2 verified_by ancestor isolation guard (`s2-spec-guard`) + built-in `feature-development`!
         s2_spec_def = {
@@ -1300,6 +1337,9 @@ class ScenarioPackage3Tests(unittest.TestCase):
             ],
         }
         self.cli("scenario", "apply", "--json", "-", stdin_text=json.dumps({"action": "add", "scope": "project", "project": "svc", "definition": s2_spec_def}))
+        plan = self.cli("scenario", "plan", "s2-spec-guard", "--project", "svc", "--input", "feature=Tokens")
+        self.assertTrue(plan["ready_to_run"])
+        self.assertTrue(any("steps.spec.summary" in message for message in plan["warnings"]))
         sf = self.cli("--project-path", str(self.repo), "scenario", "run", "s2-spec-guard",
                       "--project", "svc", "--input", "feature=token-rotation")
         self.cli("--project-path", str(self.repo), "scenario", "next", sf["run_id"], "--claim")
@@ -1337,11 +1377,16 @@ class ScenarioPackage3Tests(unittest.TestCase):
         self.cli("--project-path", str(self.repo), "scenario", "claim", fd["run_id"], "independent_review__audit")
         self.cli("--project-path", str(self.repo), "scenario", "report", fd["run_id"], "independent_review__audit", "--json", "-",
                  stdin_text=json.dumps({"status": "done", "summary": "Clean diff.", "data": {"findings": [], "has_issues": False}}))
+        self.cli("--project-path", str(self.repo), "scenario", "claim", fd["run_id"], "prepare_outcome")
+        self.cli("--project-path", str(self.repo), "scenario", "report", fd["run_id"], "prepare_outcome", "--json", "-",
+                 stdin_text=json.dumps({"status": "done", "summary": "Summarized checks.",
+                                        "data": {"conclusion": "Repeated deliveries use one atomic upsert per key for 24h."}}))
         self.cli("--project-path", str(self.repo), "scenario", "answer", fd["run_id"], "signoff", "confirm",
                  "--comment", "Approved for production.")
         fd_entry = self.cli("entry", "get", f"decision:scenario-{fd['run_id']}-record_outcome")
         self.assertEqual(fd_entry["knowledge_state"], "confirmed")
         self.assertIsNotNone(fd_entry["verified_at"])
+        self.assertTrue(fd_entry["summary"].startswith("Repeated deliveries use one atomic upsert per key for 24h."))
 
         # Complete `incident-triage` (`rollback` -> records `hypothesis`)
         it = self.cli("--project-path", str(self.repo), "scenario", "run", "incident-triage",
@@ -1354,9 +1399,12 @@ class ScenarioPackage3Tests(unittest.TestCase):
                  "--comment", "Night rollback")
         self.cli("--project-path", str(self.repo), "scenario", "next", it["run_id"], "--claim")
         self.cli("--project-path", str(self.repo), "scenario", "report", it["run_id"], "apply_fix", "--json", "-",
-                 stdin_text=json.dumps({"status": "done", "summary": "Rolled back deploy"}))
+                 stdin_text=json.dumps({"status": "done", "summary": "Finished rollback",
+                                        "data": {"mitigation_result": "Rollback completed. Impact on 502s still unknown."}}))
         it_entry = self.cli("entry", "get", f"investigation:scenario-{it['run_id']}-record_rca")
         self.assertEqual(it_entry["knowledge_state"], "hypothesis")
+        self.assertIn("Impact on 502s still unknown.", it_entry["summary"])
+        self.assertNotIn("Finished rollback", it_entry["summary"])
 
         # Complete `pre-commit-review` with 1 grounded finding -> test `known_fids` guard + `--remember-pattern`!
         pc = self.cli("--project-path", str(self.repo), "scenario", "run", "pre-commit-review", "--project", "svc")
@@ -1476,6 +1524,9 @@ class ScenarioPackage3Tests(unittest.TestCase):
             self.cli("--project-path", str(self.repo), "scenario", "report", tr1["run_id"], sk, "--json", "-",
                      stdin_text=json.dumps({"status": "done", "summary": sm}))
         self.cli("--project-path", str(self.repo), "scenario", "answer", tr1["run_id"], "final_gate", "ship", "--comment", "FINAL_GATE_DECISION")
+        task = self.cli("entry", "get", tr1["task_entry_id"])
+        self.assertIn("entry:note:scenario-%s-rec" % tr1["run_id"], task["summary"])
+        self.assertNotIn("EARLY_NOISE_ONE", task["summary"])
 
         tr2 = self.cli("--project-path", str(self.repo), "scenario", "run", "tail-summary", "--project", "svc")
         tr2_st = self.cli("--project-path", str(self.repo), "scenario", "status", tr2["run_id"])

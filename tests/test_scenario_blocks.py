@@ -1452,9 +1452,33 @@ assert.ok(Object.values(extScan.callBindings).some(v => v.includes('join(", ")')
 const repScan = scenarioReplaceStepsWithBlock(gateAndRecord, ['scan'], 'scan_node', extScan.blockDef, extScan.callBindings, 'global');
 assert.ok(repScan.draft.steps.find(s => s.id === 'verify_out').checks[0].path.includes('{{steps.scan_node.summary}}'), 'outer checks[].path rewritten on replace');
 
+// Show the exact report used for a memory write before confirming an import.
+const previews = ['prep', 'scan', ''].map(source => {
+  const draft = JSON.parse(JSON.stringify(gateAndRecord));
+  if(source) draft.steps.find(s => s.id === 'rec').params.evidence_from = source;
+  const {definition, surface} = scenarioParsePortableBundle(JSON.stringify(draft));
+  const [record] = surface.memoryRecords;
+  assert.equal(record.evidenceFrom, source);
+  const text = scenarioImportRecordText(record);
+  assert.ok(text.includes('verified_by: approve'));
+  if(source){
+    assert.ok(text.includes('«'+source+'» (evidence_from)'));
+    assert.ok(text.includes('артефакты') && text.includes('замеры'));
+  }else{
+    assert.ok(!text.includes('evidence_from'));
+  }
+  return {definition, record, text};
+});
+assert.notEqual(previews[0].text, previews[1].text);
+console.log(JSON.stringify(previews));
+
 """;
         proc = subprocess.run([node, "-"], input=script, capture_output=True, text=True)
         self.assertEqual(proc.returncode, 0, f"Node pure JS tests failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}")
+        for preview in json.loads(proc.stdout):
+            [record] = scenario_eval.security_summary(preview["definition"])["memory_records"]
+            self.assertEqual(record.get("evidence_from", ""), preview["record"]["evidenceFrom"])
+            self.assertEqual(record["verified_by"], preview["record"]["verifiedBy"])
 
 
 if __name__ == "__main__":

@@ -43,7 +43,7 @@ COMMANDS = (
     ('fetch', 'search', 'read', 'Fetch up to 32 exact refs; whole records, explicit missing/oversize/continuation.', 'RETRIEVAL_TOOLS.md'),
     ('recall', 'search', 'read', 'Rank bounded excerpts with graph evidence and optional retrieval diagnostics.', 'RECALL.md'),
     ('search', 'search', 'read', 'Lexical entry search with strict project/metadata filters; full entry payloads.', 'FILTERS.md'),
-    ('brief', 'search', 'read', 'Assemble a task overview with optional explicit Git checks and diffs.', 'BRIEF.md'),
+    ('brief', 'search', 'read', 'Collect task evidence with optional planning leads, Git checks and diffs.', 'BRIEF.md'),
     ('query count', 'analysis', 'read', 'Count every matching current record; no lexical shortlist.', 'QUERY_TOOLS.md'),
     ('query exists', 'analysis', 'read', 'Answer whether a matching current record exists; stop at first hit.', 'QUERY_TOOLS.md'),
     ('query facets', 'analysis', 'read', 'Compute exact grouped counts; bounded top groups, NULL preserved.', 'QUERY_TOOLS.md'),

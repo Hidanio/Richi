@@ -57,9 +57,16 @@ class TrackerBoardTests(unittest.TestCase):
                 finally:
                     self.conn.set_trace_callback(None)
                 self.assertEqual(card["thought_count"], expected)
-                [query] = queries
-                plan = [row["detail"] for row in self.conn.execute("EXPLAIN QUERY PLAN " + query)]
-                self.assertTrue(any("SEARCH" in step and graph.TRACKER_SOURCE_INDEX in step for step in plan), plan)
+                self.assertEqual(len(queries), 2, queries)
+                [stickers] = [query for query in queries if "FROM tracker_items" in query]
+                [measurements] = [query for query in queries if "FROM entries" in query]
+                sticker_plan = [row["detail"] for row in self.conn.execute("EXPLAIN QUERY PLAN " + stickers)]
+                self.assertTrue(any("SEARCH" in step and graph.TRACKER_SOURCE_INDEX in step
+                                    for step in sticker_plan), sticker_plan)
+                measurement_plan = [row["detail"] for row in self.conn.execute("EXPLAIN QUERY PLAN " + measurements)]
+                for table in ("t", "metadata"):
+                    self.assertTrue(any(step.startswith("SEARCH " + table + " ") for step in measurement_plan),
+                                    measurement_plan)
 
     def test_plan_preserves_the_entry_and_legacy_status(self):
         task = self.shared(work_state="planned")

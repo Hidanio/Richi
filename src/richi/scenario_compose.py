@@ -624,8 +624,9 @@ def _rewrite_child_step(child_step, new_id, id_map, bindings, parent_needs, pare
                 params[fld] = _rewrite_template_str(
                     params[fld], bindings, id_map, f"{where_step}.params.{fld}", **kw
                 )
-        if "verified_by" in params and params["verified_by"] in id_map:
-            params["verified_by"] = id_map[params["verified_by"]]
+        for field in ("verified_by", "evidence_from"):
+            if params.get(field) in id_map:
+                params[field] = id_map[params[field]]
     elif stype == "compare":
         if "step" in params and params["step"] in id_map:
             params["step"] = id_map[params["step"]]
@@ -884,6 +885,23 @@ def preview_binding_errors(definition, ctx):
                 except ValueError as exc:
                     errors.append(str(exc))
     return errors
+
+
+def admission_paths(step, by_id, entries):
+    """Values still needed for the decision to enter a step and expand its matrix."""
+    paths = []
+    for value in step.get("matrix", {}).values():
+        if isinstance(value, str):
+            paths.extend(templating.parse_template(value).paths())
+    while step:
+        guard = _own_guard(step, by_id)
+        if guard:
+            paths.extend(templating.parse_condition(guard).paths())
+        parent = step.get("_block_parent")
+        if not parent or parent in entries:
+            break
+        step = by_id[parent]
+    return paths
 
 
 def step_enabled(step, by_id, rows, ctx, entries):

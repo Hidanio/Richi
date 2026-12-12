@@ -351,6 +351,26 @@ class IssueKeyTests(unittest.TestCase):
 
         self.each_layout(check, entries)
 
+    def test_historical_issue_vocabulary_respects_false_positive_provenance(self):
+        cutoff = "2025-01-01T00:00:00Z"
+        revision = "a" * 40
+        with mock.patch.object(memory, "now", return_value=cutoff):
+            conn = self.store([note("unrelated", title="Timeout rollback")],
+                              [issue("jira:NET-1", knowledge_state="superseded")], index=True)
+            memory.project_put(conn, {"id": "svc", "name": "Service"})
+            memory.entry_put(conn, note("pattern", kind="fact", project_ids=["svc"], tags=["false-positive"],
+                                        jira_key="#7", summary="Created rev: " + revision))
+        for project, ancestor, visible in (("svc", True, True), ("svc", False, False), ("other", True, False)):
+            with self.subTest(project=project, ancestor=ancestor):
+                where = memory.historical_card_filter("kind = 'note'", project, {revision: ancestor})
+                options = dict(where=where, max_edge_updated_at=cutoff)
+                result = self.ask(conn, "#7 timeout rollback", **options)
+                self.assertEqual(result["selection"]["jira_keys"], ["#7"] if visible else [])
+                self.assertEqual([row["id"] for row in result["results"]], [] if visible else ["unrelated"])
+                entity = self.ask(conn, "NET-2 timeout rollback", **options)
+                self.assertEqual(entity["selection"]["jira_keys"], ["net-2"])
+                self.assertEqual(entity["results"], [])
+
     def test_digit_terms_match_whole_tokens_and_words_keep_prefixes(self):
         for term, text, expected in (
                 ("sha256", "the sha256 digest", True), ("sha256", "the sha2560 digest", False),
@@ -460,7 +480,7 @@ class IssueKeyTests(unittest.TestCase):
             recognized = set()
             for query in queries:
                 text = recall.normalize(query)
-                with mock.patch.object(recall, "recorded_issue_keys", lambda conn, variants, series:
+                with mock.patch.object(recall, "recorded_issue_keys", lambda conn, variants, series, *, history=None:
                                        recall.issue_key_hits(declared, variants, series)):
                     expected = recall.issue_keys(conn, text)
                 self.assertEqual(recall.issue_keys(conn, text), expected, query)

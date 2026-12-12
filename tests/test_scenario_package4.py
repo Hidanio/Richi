@@ -1374,6 +1374,12 @@ vm.runInNewContext(src, sandbox);
   assert.strictEqual(normRec.steps[1].params.verified_by, 'approve');
   assert.strictEqual(vm.runInNewContext(`scenarioValidateDraft(${JSON.stringify(normRec)})`, sandbox), '');
   assert.strictEqual(vm.runInNewContext(`scenarioLintDraft(${JSON.stringify(normRec)}).ok`, sandbox), true);
+  const logRecord = JSON.parse(JSON.stringify(normRec));
+  logRecord.steps.unshift({ id: 'check', type: 'instruction', needs: [], params: { text: 'Measure latency' } });
+  logRecord.steps[1].needs = ['check'];
+  logRecord.steps[2].params.summary = "{{steps['check'].summary}}";
+  const advisory = vm.runInNewContext(`scenarioLintDraft(${JSON.stringify(logRecord)})`, sandbox);
+  assert.ok(advisory.ok && advisory.issues.some(i => i.stepId === 'rec' && i.severity === 'warn' && i.message.includes('отчёт шага')));
 
   // Unconnected verified_by OR non-gate/checklist verified_by fails BOTH validate and lint!
   const badVb = JSON.parse(JSON.stringify(normRec));

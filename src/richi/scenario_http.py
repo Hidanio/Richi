@@ -20,18 +20,20 @@ def map_scenarios_change(body, rules_source="richi map"):
 
 
 def parse_scenario_run_query(query):
-    """Validate `/api/scenarios/run?id=...` query string; return `(err_tuple, None)` or `(None, run_id)`."""
+    """Read the run ID and optional matrix step key for a detailed result."""
     try:
-        if len(query) > 256:
+        if len(query) > (1024 if "&" in query else 256):
             return (414, {"error": "Query exceeds the size limit"}), None
-        params = parse_qs(query, keep_blank_values=True, strict_parsing=True, max_num_fields=1) if query else {}
+        params = parse_qs(query, keep_blank_values=True, strict_parsing=True, max_num_fields=2)
     except ValueError:
         return (400, {"error": "Invalid query"}), None
-    run_id = params.get("id", [None])[0]
-    if (set(params) != {"id"} or len(params["id"]) != 1 or not run_id
-            or len(run_id) > 120 or any(ord(c) < 32 or ord(c) == 127 for c in run_id)):
+    if "id" not in params or params.keys() - {"id", "step"}:
         return (400, {"error": "Pass a valid run id"}), None
-    return None, run_id
+    for name, values in params.items():
+        limit = 120 if name == "id" else 256
+        if len(values) != 1 or not 0 < len(values[0]) <= limit or not values[0].isprintable():
+            return (400, {"error": "Invalid " + name}), None
+    return None, {"run_id": params["id"][0], "step_key": params.get("step", [None])[0]}
 
 
 def parse_onboarding_query(query):
@@ -96,7 +98,7 @@ def prepare_scenario_post(body, *, feedback_request, rules_source="richi map", f
 
 
 def run_map_scenarios_request(database, mode, runtime, config_file=None, workspace=None, config_required=False,
-                              *, run_id=None, project_id=None, stdin=None, environment=None, config_args=(),
+                              *, run_id=None, step_key=None, project_id=None, stdin=None, environment=None, config_args=(),
                               read_worker_output=None, limit_exc_type=ValueError, change_error_status=None,
                               list_limit=8 * 1024 * 1024, worker_limit=1024 * 1024, timeout=20):
     """Run a scenario list/run-detail/review/feedback/link_task/apply worker subprocess for the map."""
@@ -104,6 +106,8 @@ def run_map_scenarios_request(database, mode, runtime, config_file=None, workspa
         arguments, action, maximum = ["_scenarios_list", str(database), workspace or ""], "serve", list_limit
     elif mode == "run":
         arguments, action, maximum = ["_scenario_run", str(database), run_id], "serve", list_limit
+        if step_key is not None:
+            arguments.append(step_key)
     elif mode == "review":
         arguments, action, maximum = ["_scenario_review", str(database), project_id or ""], "serve", list_limit
     elif mode == "feedback":

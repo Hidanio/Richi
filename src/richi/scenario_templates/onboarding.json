@@ -1,6 +1,6 @@
 {
   "format": "richi-scenario",
-  "format_version": 1,
+  "format_version": 2,
   "id": "onboarding",
   "title": "Welcome to Richi: interactive capabilities quest",
   "description": "Hands-on interactive tour paired with the live Richi · Onboarding page (/onboarding): launch the visual onboarding cockpit for Richi — the Engineering Decision Operating System for AI Agents — walk step by step through architecture, storage & sync, the knowledge graph with Git evidence, and visual DAG scenarios, and complete a starter mission.",
@@ -41,10 +41,11 @@
       "title": "Launch Richi · Onboarding and installation radar",
       "needs": ["check_workspace_memory"],
       "params": {
-        "text": "Run a fast, strictly read-only installation radar (omit `--project-path` so this works with zero registered repos; do not modify config, rules or memory, and never run bare TTY `richi agents` or `richi setup` without `--status`). Execute `richi config show`, `richi workspace list`, `richi agents --status`, `richi status --projects`, `richi storage stats`, and `richi map --no-open` (omit `--project-path` and `--compact-json` on `map`). Take the `url` returned by `richi map --no-open`, strip any trailing `/` to form `<MAP_ORIGIN>`, and build `<MAP_ORIGIN>/onboarding?run={{run.id}}` (if a local desktop GUI opener like `open` on macOS or `xdg-open` on Linux is available and permitted, open `<MAP_ORIGIN>/onboarding?run={{run.id}}` in the background, ignoring any headless/sandbox error; always display the clickable URL prominently). Greet the user in their chat language:\n1. **Richi · Onboarding (`<MAP_ORIGIN>/onboarding?run={{run.id}}`)**: invite them to view the opened Onboarding page — its top Co-Pilot HUD tracks **this exact run (`{{run.id}}`)** live across 4 milestones, and `#architecture` draws the 3-tier system, local storage (`memory.sqlite3`, Artifact Store `/#storage`, Git snapshots & backups) and bottom local synchronization bar.\n2. **Your Setup Radar**: summarize active `workspace` (and `chat bind` isolation), connected AI agents (`connection == \"configured\"`) vs detected-but-unconnected agents (`detected == true` & `connection == \"not_configured\"` -> `richi setup --agent <id> --yes`), registered projects + `diagnostics.project` (highlighting if cwd is an unregistered Git repo), and existing memory ({{steps.check_workspace_memory.summary}}).\n3. **What Richi Is (`#why-edos` & `#architecture`)**: introduce Richi as an **Engineering Decision Operating System for AI Agents** — model-agnostic infrastructure for managing the lifecycle of engineering decisions, institutional knowledge, evidence, and agent collaboration across Claude Code, Codex, Cursor and Antigravity: (a) Decision Cards, Artifact Store (`/#storage`, `ra:<16>`) & Knowledge Graph with Git byte anchors, (b) Prompt-Injection Trust Boundary (`#rules` vs untrusted memory) & Task Board, and (c) Visual DAG Scenarios, Blocks & Self-Maintenance (`Memory & Freshness` / `richi freshness status`, `Punisher` & `Sanitizer`).\nReturn data.connected_agents (list) and data.environment_summary (object)."
+        "text": "Run a fast, strictly read-only installation radar (omit `--project-path` so this works with zero registered repos; do not modify config, rules or memory, and never run bare TTY `richi agents` or `richi setup` without `--status`). Execute `richi config show`, `richi workspace list`, `richi agents --status`, `richi status --projects`, `richi storage stats`, and `richi map --no-open` (omit `--project-path` and `--compact-json` on `map`). Take the `url` returned by `richi map --no-open`, strip any trailing `/` to form `<MAP_ORIGIN>`, and build `<MAP_ORIGIN>/onboarding?run={{run.id}}` (if a local desktop GUI opener like `open` on macOS or `xdg-open` on Linux is available and permitted, open `<MAP_ORIGIN>/onboarding?run={{run.id}}` in the background, ignoring any headless/sandbox error; always display the clickable URL prominently). Greet the user in their chat language:\n1. **Richi · Onboarding (`<MAP_ORIGIN>/onboarding?run={{run.id}}`)**: invite them to view the opened Onboarding page — its top Co-Pilot HUD tracks **this exact run (`{{run.id}}`)** live across 4 milestones, and `#architecture` draws the 3-tier system, local storage (`memory.sqlite3`, Artifact Store `/#storage`, Git snapshots & backups) and bottom local synchronization bar.\n2. **Your Setup Radar**: summarize active `workspace` (and `chat bind` isolation), connected AI agents (`connection == \"configured\"`) vs detected-but-unconnected agents (`detected == true` & `connection == \"not_configured\"` -> `richi setup --agent <id> --yes`), registered projects + `diagnostics.project` (highlighting if cwd is an unregistered Git repo), and existing memory ({{steps.check_workspace_memory.summary}}).\n3. **What Richi Is (`#why-edos` & `#architecture`)**: introduce Richi as an **Engineering Decision Operating System for AI Agents** — model-agnostic infrastructure for managing the lifecycle of engineering decisions, institutional knowledge, evidence, and agent collaboration across Claude Code, Codex, Cursor and Antigravity: (a) Decision Cards, Artifact Store (`/#storage`, `ra:<16>`) & Knowledge Graph with Git byte anchors, (b) Prompt-Injection Trust Boundary (`#rules` vs untrusted memory) & Task Board, and (c) Visual DAG Scenarios, Blocks & Self-Maintenance (`Memory & Freshness` / `richi freshness status`, `Punisher` & `Sanitizer`).\nReturn data.connected_agents (list) and data.environment_summary (object). Write data.quickstart in the user’s language. Give a reusable procedure for their goal in the detected workspace: prerequisites, exact commands and how to recognize success."
       },
       "outputs": {
         "data": {
+          "quickstart": {"type": "string", "required": true, "max_length": 1600},
           "connected_agents": {
             "type": "list",
             "required": true
@@ -163,9 +164,9 @@
       "type": "gate",
       "title": "Choose a live hands-on mission",
       "needs": ["welcome_and_live_radar", "choose_tour_style", "memory_checkpoint", "tour_workflows_and_hygiene"],
-      "if": "(inputs.depth != 'interactive_walkthrough' and steps.welcome_and_live_radar.status == 'done') or steps.choose_tour_style.status == 'done'",
+      "if": "steps.welcome_and_live_radar.status == 'done' and (inputs.depth != 'interactive_walkthrough' or steps.choose_tour_style.status == 'done')",
       "params": {
-        "question": "Ready for a quick hands-on mission! (Setup: {{steps.welcome_and_live_radar.summary}})\n\nWhich live action would you like to try right now? (Add a repo path, rule text, or any question in the comment.)",
+        "question": "Quickstart for this workspace:\n{{steps.welcome_and_live_radar.data.quickstart}}\n\nWhich live action would you like to try right now? (Add a repo path, rule text, or any question in the comment.)",
         "options": [
           "mini_quest_and_save_card",
           "connect_current_repo",
@@ -209,7 +210,7 @@
       "params": {
         "kind": "procedure",
         "title": "Richi quickstart and workspace setup guide",
-        "summary": "Environment & connected agents: {{steps.welcome_and_live_radar.summary}}\nMemory & graph walkthrough: {{steps.tour_memory_and_graph.summary}}\nWorkflows, scenarios & hygiene: {{steps.tour_workflows_and_hygiene.summary}}\nNotes: {{steps.choose_hands_on.comment | default('none')}}",
+        "summary": "{{steps.welcome_and_live_radar.data.quickstart}}",
         "tags": ["onboarding", "richi", "quickstart"],
         "knowledge_state": "confirmed",
         "verified_by": "choose_hands_on",

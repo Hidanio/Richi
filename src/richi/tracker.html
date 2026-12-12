@@ -46,16 +46,28 @@ nav{border-bottom:1px solid var(--line);gap:4px;align-items:stretch}nav button{d
 #items:not(.board-grid)>.card{background:var(--panel);border:1px solid var(--line);border-radius:13px;padding:16px 20px;box-shadow:0 1px 4px rgba(15,23,42,.05)}
 #items:not(.board-grid)>.knowledge-list{background:var(--panel);border:1px solid var(--line);border-radius:13px;padding:10px 14px}
 .card>.actions{border-top:1px solid var(--line-subtle);padding-top:10px;margin-top:4px}
-.detail-card{padding:18px 22px!important;gap:16px!important}
+.detail-card{grid-template-columns:minmax(0,1fr);overflow-wrap:anywhere;padding:18px 22px!important;gap:16px!important}
 .detail-topbar{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding-bottom:12px;border-bottom:1px solid var(--line)}
 .detail-back-btn{font-weight:650;background:var(--panel-soft);border-color:var(--line-strong)}
 .detail-back-btn:hover{border-color:var(--accent);color:var(--accent);background:var(--soft)}
 .detail-grid{display:grid;grid-template-columns:minmax(0,1.75fr) minmax(260px,1fr);gap:18px;align-items:start}
-.detail-main,.detail-rail{display:grid;gap:14px;min-width:0}
+.detail-main,.detail-rail,.detail-zone{grid-template-columns:minmax(0,1fr);min-width:0}
+.detail-main,.detail-rail{display:grid;gap:14px}
 .detail-zone{border:1px solid var(--line);border-radius:11px;background:var(--panel-soft);padding:14px 16px;display:grid;gap:9px}
 .detail-zone h3{font-size:13px;font-weight:700;text-transform:uppercase;letter-spacing:.45px;color:var(--muted)}
-.detail-history{margin:0;padding-inline-start:18px;display:grid;gap:7px;font-size:13.5px}
-@media(max-width:860px){.detail-grid{grid-template-columns:1fr}}
+.detail-main:only-child{grid-column:1/-1}.detail-more-sources{margin:0}.detail-more-sources[open]>*{display:block;margin-bottom:8px}.detail-more-sources[open]>summary{display:list-item}
+.detail-main .summary{max-width:80ch;line-height:1.6}
+.measurement-table{width:100%;border-collapse:collapse;table-layout:fixed;text-align:start;font-size:14px}.measurement-table caption{text-align:start;padding-bottom:5px}.measurement-table :is(td,th){padding:6px;vertical-align:top;text-align:start;overflow-wrap:anywhere;border-bottom:1px solid var(--line)}
+.task-preview :is(h3,.thought-context>a),.queue-row>div:first-child>a:first-child{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden}
+.card.task-preview h3,.queue-row>div:first-child>a:first-child{-webkit-line-clamp:2}
+.task-preview>a,.queue-row .read-more{justify-self:start;width:fit-content}
+.reading-preview{white-space:pre-line;overflow-wrap:anywhere;line-height:1.55}.knowledge-row .reading-preview,.knowledge-row .read-more{display:block;margin-top:5px}.read-more,.queue-row a.read-more{color:var(--accent);text-decoration:underline}
+.measurement-line{display:block;margin:4px 0;font-size:13px;overflow-wrap:anywhere}
+.preview-caveat{display:block;white-space:pre-line;overflow-wrap:anywhere;margin-top:5px;font-size:14px}
+.detail-decision h4{margin:0;font-size:14px}.detail-decision ul{padding-inline-start:20px;margin-block:8px}.detail-decision li+li{margin-top:8px}
+.detail-decision .meta{margin-top:3px}.detail-decision{min-width:0}
+.detail-history{margin:8px 0 0;padding-inline-start:18px;display:grid;gap:7px;font-size:13.5px}
+@media(max-width:860px){.detail-grid{grid-template-columns:minmax(0,1fr)}}
 .project-overview .results,.project-board .results{padding:0;border:0;background:transparent}.project-panes{grid-template-columns:minmax(0,2fr) minmax(265px,1fr);gap:22px}.project-panes>div{min-width:0}.project-panes .box{padding:22px;margin:0 0 18px}.project-panes h2,.queue-preview h2{font-size:19px;letter-spacing:-.03em}
 .work-tiles a{grid-template-columns:1fr auto;align-items:center;gap:10px}.work-tiles a small{color:var(--ink);font-size:18px;line-height:1.1;letter-spacing:-.035em;font-weight:620;font-variant-numeric:tabular-nums}.work-tiles strong{grid-column:1/-1;font-size:15px}.work-tiles a:nth-child(1) .ico{color:var(--accent)}.work-tiles a:nth-child(2) .ico{color:#ab8036}.work-tiles a:nth-child(3) .ico{color:#398c82}
 .knowledge-row{gap:12px;flex-wrap:nowrap;text-decoration:none}.row-copy{flex:1;min-width:0;overflow-wrap:anywhere}.row-copy small,.queue-row small,.agent-status small,.thought-context small{display:block;color:var(--muted)}.material-icon{width:36px;height:38px}.chevron{color:var(--muted);font-size:20px}.composition-total strong{font-size:32px;line-height:1.1;color:var(--ink)}.composition-total{font-size:13px;color:var(--muted)}.composition a{font-size:14px;display:grid;grid-template-columns:minmax(0,1fr) auto 8px}.composition a strong{color:var(--muted);font-weight:550;font-variant-numeric:tabular-nums}.composition a span::before{content:"";display:inline-block;width:8px;height:8px;border-radius:3px;background:var(--accent);margin-right:9px}.composition a:nth-of-type(2) span::before{background:#579e93}.composition a:nth-of-type(3) span::before{background:#c99752}.project-panes a,.project-panes .meta{overflow-wrap:anywhere}
@@ -177,6 +189,15 @@ nav{border-bottom:1px solid var(--line);gap:4px;align-items:stretch}nav button{d
 <script>
 'use strict';
 const words={
+  measurements:['Замеры','Measurements'],measurementMetric:['Метрика','Metric'],measurementValue:['Значение','Value'],measurementSample:['Выборка','Sample'],
+  caveats:['Ограничения','Limitations'],caveatsInFull:['Ограничения приведены в полной карточке.','See the full card for the limitations.'],
+  incompletePreview:['Сверьте вывод и ограничения по полной карточке и источникам.','Check the full card and sources for the conclusion and its limits.'],
+  moreSources:['Ещё источники','More sources'],
+  readMore:['Читать дальше','Read more'],fullText:['Полный текст','Full text'],
+  taskDescription:['Описание задачи','Task description'],decisionQuestion:['Вопрос','Question'],
+  decisionPending:['Решение ещё не принято','Decision pending'],decisionAccepted:['Принято','Accepted'],decisionRejected:['Отклонено','Rejected'],
+  recommendation:['Рекомендация','Recommendation'],observations:['Наблюдения','Observations'],reconsiderWhen:['Когда пересмотреть','When to reconsider'],statementSource:['Источник','Source'],
+  adopt_recommendation:['Принять рекомендацию','Adopt the recommendation'],record_experiment_only:['Зафиксировать результат эксперимента','Record the experiment only'],save_followup_hypothesis:['Сохранить гипотезу для проверки','Save a follow-up hypothesis'],
   storage:['Хранилище','Storage'],projectArtifacts:['Артефакты проекта','Project artifacts'],taskArtifacts:['Артефакты задачи','Task artifacts'],openArtifact:['Открыть артефакт','Open artifact'],
   draftWarning:['Последние изменения черновиков доступны только на этой странице. При переходе по ссылке или перезагрузке может вернуться пустой черновик или прежний текст.','Recent draft changes are only available on this page. Following a link or reloading may restore an empty draft or earlier text.'],
   pendingUnavailable:['Браузер не смог сохранить номер запроса. Запрос не отправлен. Проверьте доступность и свободное место в хранилище вкладки, затем повторите действие.','The browser could not save the request ID. Your request was not sent. Check that tab storage is available and has free space, then try again.'],
@@ -289,7 +310,8 @@ function localize(){
 }
 function message(text,error=false){$('feedback').textContent=text;$('feedback').classList.toggle('error',error);}
 function setUrl(push=false){
-  const url=new URL(location.href),thought=url.searchParams.get('thought'),openRun=url.searchParams.get('run');url.search='';
+  const url=new URL(location.href),thought=url.searchParams.get('thought'),openRun=url.searchParams.get('run');
+  const keepFull=cardRef&&url.searchParams.get('ref')===cardRef&&url.searchParams.get('full')==='1';url.search='';
   if(cardRef&&thought)url.searchParams.set('thought',thought);
   url.pathname=cardRef?'/tracker':view==='board'?'/board':project&&projectViews.includes(view)?'/project':'/tracker';
   if(!cardRef&&view!=='todos')url.hash='';
@@ -297,6 +319,7 @@ function setUrl(push=false){
   url.searchParams.set('view',view);
   if(originTask)url.searchParams.set('task_id',originTask);
   if(cardRef)url.searchParams.set('ref',cardRef);
+  if(keepFull)url.searchParams.set('full','1');
   if(sourceFilter)url.searchParams.set('source_ref',sourceFilter);
   if(view==='board'){
     for(const stage of stages)if(columnOffsets[stage])url.searchParams.set(stage+'_offset',columnOffsets[stage]);
@@ -376,8 +399,10 @@ function controls(){
   $('previous').hidden=Boolean(cardRef)||view==='overview'||view==='board'||offset===0;
   $('next').hidden=Boolean(cardRef)||view==='overview'||view==='board'||!data?.has_more;
 }
-function cardUrl(ref){
-  const url=new URL(location.href);url.pathname='/tracker';url.hash='';url.searchParams.delete('thought');
+function cardUrl(ref,full=false){
+  const url=new URL(location.href);url.pathname='/tracker';url.hash='';
+  if(url.searchParams.get('ref')!==ref)url.searchParams.delete('thought');
+  if(full)url.searchParams.set('full','1');else url.searchParams.delete('full');
   if(view!=='todos')url.searchParams.delete('source');
   url.searchParams.set('ref',ref);url.searchParams.set('view',view);
   if(project)url.searchParams.set('project',project);
@@ -385,7 +410,8 @@ function cardUrl(ref){
   if($('query').value)url.searchParams.set('query',$('query').value);
   return url;
 }
-function cardLink(ref,label){const link=node('a',label);link.href=cardUrl(ref);return link;}
+function cardLink(ref,label,full=false){const link=node('a',label);link.href=cardUrl(ref,full);return link;}
+function readMoreLink(ref){const a=cardLink(ref,t('readMore'),true);a.className='read-more';return a;}
 function storageUrl(scope,extra={}){
   const q=new URLSearchParams(extra);
   if(scope)q.set('project',scope);
@@ -393,6 +419,9 @@ function storageUrl(scope,extra={}){
   return '/#storage'+(query?'?'+query:'');
 }
 function sourceLink(ref,label,{inProject,task}={}){
+  if(ref.startsWith('scenario-run:')){
+    return link(label||ref,pageUrl('board',{run:ref.slice('scenario-run:'.length)}));
+  }
   if(ref.startsWith('richi://artifact/')||ref.startsWith('ra:')){
     const params={uri:ref};
     if(task)params.task=task;
@@ -514,13 +543,22 @@ function knowledgeControls(){
 function knowledgeList(items){
   const list=node('div',undefined,'knowledge-list');
   for(const item of items){
-    const a=link('',cardUrl(item.ref),'knowledge-row');
+    const showPreview=view==='knowledge';
+    const row=showPreview?node('article',undefined,'knowledge-row'):link('',cardUrl(item.ref),'knowledge-row');
     const mark=node('span',undefined,'material-icon'),copy=node('span',undefined,'row-copy');
     mark.append(icon(item.kind==='concept'?'knowledge':item.kind));
     const stage=item.kind==='task'&&(item.board_stage||item.work_state);
     const details=[t(item.kind),stage&&t(stage),t(item.knowledge_state)].filter(Boolean);
-    copy.append(node('strong',item.title),node('small',details.join(' · ')));
-    a.append(mark,copy,node('span','›','chevron'));list.append(a);
+    const title=node('strong');
+    if(showPreview)title.append(cardLink(item.ref,item.title));else title.textContent=item.title;
+    copy.append(title,node('small',details.join(' · ')));
+    if(showPreview){
+      if(item.preview&&item.preview!==item.title)copy.append(node('span',item.preview,'reading-preview'));
+      appendCaveat(copy,item);
+      listMeasurements(copy,item);
+      copy.append(readMoreLink(item.ref));
+    }
+    row.append(mark,copy);if(!showPreview)row.append(node('span','›','chevron'));list.append(row);
   }
   if(!items.length)list.append(node('p',t('empty'),'empty'));return list;
 }
@@ -576,10 +614,47 @@ async function loadAgents(){
 }
 $('agent-directory').ontoggle=()=>{if($('agent-directory').open)loadAgents();};
 function assignmentKey(taskId,revision){return pendingKey+':assignment:'+taskId+':'+revision;}
+function previewText(text){
+  const firstLines=text.split('\n',3).join('\n');
+  if(firstLines.length<=240)return firstLines+(firstLines===text?'':'…');
+  const prefix=Array.from(firstLines).slice(0,240).join('');
+  return (prefix.replace(/\s+\S*$/,'').trimEnd()||prefix)+'…';
+}
+function readingText(text){
+  return node('p',text,'summary');
+}
+function decisionSection(card,sources,task){
+  const section=node('section',undefined,'detail-zone detail-decision');
+  const status={accepted:'decisionAccepted',rejected:'decisionRejected',pending:'decisionPending'};
+  const decision=card.decision;
+  section.append(node('h3',t('decision')),node('strong',t(status[decision.status])));
+  function statement(parent,item){
+    parent.append(readingText(item.text));
+    const meta=node('p',undefined,'meta'),source=sources.get(item.reference);
+    if(item.by)meta.append(item.by+' · ');
+    meta.append(sourceLink(item.reference,source?.label||t('statementSource'),{task,inProject:source?.in_project}));
+    parent.append(meta);
+  }
+  if(decision.text)statement(section,decision);
+  section.append(node('h4',t('decisionQuestion')),readingText(card.question));
+  if(card.recommendation){
+    section.append(node('h4',t('recommendation')));
+    statement(section,card.recommendation);
+  }
+  if(card.reconsider_when)section.append(node('h4',t('reconsiderWhen')),readingText(card.reconsider_when));
+  if(card.observations.length){
+    const fold=node('details'),list=node('ul');
+    for(const observation of card.observations){
+      const item=node('li');statement(item,observation);list.append(item);
+    }
+    fold.append(node('summary',t('observations')+' ('+card.observations.length+')'),list);
+    section.append(fold);
+  }
+  return section;
+}
 function boardFacts(el,item,showStage=true){
   if(item.board_stage&&showStage)el.append(node('p',t('stage')+' · '+t(item.board_stage),'meta'));
   if(item.owner)el.append(node('p',t(item.board_stage==='done'?'finishedBy':'owner')+' · '+(item.owner===human?t('humanOwner'):item.owner),'owner'));
-  if(item.result)el.append(node('p',t('result')+' · '+item.result,'board-result'));
 }
 function boardActions(actions,item,scope){
   if(!editing||pending||busy||!scope||!data.board_available)return;
@@ -761,8 +836,54 @@ function renderDetail(){
   topbar.append(backBtn,node('div',[record.id,...record.project_ids,t(record.knowledge_state)].join(' · '),'meta'));
   el.append(topbar,node('h2',record.title));
   const grid=node('div',undefined,'detail-grid'),mainCol=node('div',undefined,'detail-main'),railCol=node('div',undefined,'detail-rail');
-  if(record.summary)mainCol.append(node('p',record.summary,'summary'));
   const sources=new Map((record.sources||[]).filter(s=>s.reference).map(s=>[s.reference,s]));
+  const full=new URL(location.href).searchParams.get('full')==='1';
+  let hasMore=false;
+  if(data.board?.result){
+    const result=node('section',undefined,'detail-zone'),text=full?data.board.result:(data.result_excerpt??data.board.result);
+    result.append(node('h3',t('result')));if(text)result.append(readingText(text));
+    hasMore=text!==data.board.result;
+    mainCol.append(result);
+  }
+  if(record.decision_card&&full)mainCol.append(decisionSection(record.decision_card,sources,record.native_id));
+  if(data.research_result){
+    const result=node('section',undefined,'detail-zone'),{choice,comment,observations}=data.research_result;
+    result.append(node('h3',t('decision')),node('strong',t(choice)));
+    if(comment)result.append(readingText(comment));
+    const text=full?observations:(data.result_excerpt??observations);
+    result.append(node('h3',t('observations')));if(text)result.append(readingText(text));
+    hasMore=hasMore||text!==observations;
+    mainCol.append(result);
+  }
+  if(record.summary&&record.summary!==data.board?.result){
+    const hasResult=Boolean((full&&record.decision_card)||data.board?.result||data.research_result);
+    const text=full?record.summary:hasResult?'':(data.summary_excerpt??record.summary);
+    if(text){
+      if(hasResult)mainCol.append(node('h3',t(record.kind==='task'?'taskDescription':'fullText')));
+      mainCol.append(readingText(text));
+    }
+    hasMore=hasMore||text!==record.summary;
+  }
+  if(record.decision_card&&!full){
+    const status={accepted:'decisionAccepted',rejected:'decisionRejected',pending:'decisionPending'};
+    mainCol.append(node('p',t('decision')+' · '+t(status[record.decision_card.decision.status]),'meta'));
+    hasMore=true;
+  }
+  const measured=(record.sources||[]).filter(s=>s.measurements_omitted||s.measurements?.length);
+  if(!full)appendCaveat(mainCol,data);
+  if(measured.length){
+    const zone=node('section',undefined,'detail-zone detail-measurements');
+    const count=measured.reduce((n,s)=>n+(s.measurements_omitted||s.measurements.length),0);
+    const shown=full?count:measured.reduce((n,s)=>n+(s.measurement_preview?.length||0),0);
+    zone.append(node('h3',t('measurements')+' · '+(shown<count?shown+' / ':'')+count));
+    for(const source of measured){
+      const rows=full?source.measurements:source.measurement_preview;
+      if(rows?.length)zone.append(measurementTable(source,rows,record.kind==='task'?record.native_id:''));
+    }
+    mainCol.append(zone);
+    if(!full)hasMore=true;
+  }
+  if(!full&&(hasMore||data.long_text))mainCol.append(readMoreLink(cardRef));
   const statusZone=node('section',undefined,'detail-zone');
   statusZone.append(node('h3',t('statusZone')));
   const actions=node('div',undefined,'actions');
@@ -797,20 +918,30 @@ function renderDetail(){
     actions.append(button(t('origins'),()=>switchView('promoted',scope,'',record.native_id)));
   }
   const originsZone=node('section',undefined,'detail-zone');
+  const originRefs=new Set();
   let hasOrigins=false;
   for(const item of data.memberships){
     if(item.source_ref){
       originsZone.append(thoughtSource(item,sources.get(item.source_ref)?.in_project));
-      sources.delete(item.source_ref);
+      originRefs.add(item.source_ref);
       hasOrigins=true;
     }
     if(item.task_id)actions.append(cardLink('entry:'+item.task_id,t('taskLink')));
   }
-  if(sources.size){
+  const citations=(record.sources||[]).filter(s=>s.reference&&(full||!originRefs.has(s.reference)));
+  if(citations.length){
     originsZone.append(node('h3',t('sources')));
-    for(const source of sources.values()){
-      originsZone.append(sourceLink(source.reference,source.label,{inProject:source.in_project,task:record.kind==='task'?record.native_id:''}));
+    const more=node('details',undefined,'detail-more-sources');
+    more.append(node('summary',t('moreSources')+' ('+(citations.length-3)+')'));
+    let shown=0;
+    for(const source of citations){
+      const container=shown++<3?originsZone:more;
+      const citation=node('div');
+      citation.append(sourceLink(source.reference,source.label,{inProject:source.in_project,task:record.kind==='task'?record.native_id:''}));
+      if(source.locator)citation.append(node('div',source.locator,'meta'));
+      container.append(citation);
     }
+    if(citations.length>3)originsZone.append(more);
     hasOrigins=true;
   }
   const todoMember=data.memberships.find(m=>m.role==='todo');
@@ -818,10 +949,10 @@ function renderDetail(){
     actions.append(button(t('promote'),()=>openEditor({id:record.native_id,title:record.title,project:todoMember.project_id})));
   }
   if(actions.children.length)statusZone.append(actions);
-  railCol.append(statusZone);
+  if(statusZone.children.length>1)railCol.append(statusZone);
   if(hasOrigins)railCol.append(originsZone);
   if(data.history?.items.length){
-    const histZone=node('section',undefined,'detail-zone');
+    const histZone=node('details',undefined,'detail-zone');
     const changes=node('ol',undefined,'detail-history');
     for(const change of data.history.items){
       const when=node('time',new Date(change.recorded_at).toLocaleString(language,{dateStyle:'medium',timeStyle:'short'}),'meta');
@@ -838,11 +969,45 @@ function renderDetail(){
       }
       changes.append(li);
     }
-    histZone.append(node('h3',t('history')),changes);
+    histZone.append(node('summary',t('history')),changes);
     if(data.history.has_more)histZone.append(node('p',t('moreHistory'),'meta'));
     mainCol.append(histZone);
   }
-  grid.append(mainCol,railCol);el.append(grid);return el;
+  grid.append(mainCol);
+  if(railCol.children.length)grid.append(railCol);
+  el.append(grid);return el;
+}
+function measurementTable(source,rows,task){
+  const table=node('table',undefined,'measurement-table'),caption=node('caption');
+  caption.append(sourceLink(source.reference,source.label,{inProject:source.in_project,task}));
+  if(source.locator)caption.append(' · '+source.locator);
+  const header=node('thead'),titles=node('tr'),body=node('tbody');
+  for(const label of ['measurementMetric','measurementValue','measurementSample']){
+    const th=node('th',t(label));th.scope='col';titles.append(th);
+  }
+  header.append(titles);
+  for(const row of rows){
+    const tr=node('tr');tr.append(node('td',row.metric),node('td',row.value+' '+row.unit),node('td',row.sample));body.append(tr);
+  }
+  table.append(caption,header,body);return table;
+}
+function listMeasurements(parent,item){
+  for(const source of item.measurement_sources||[]){
+    for(const row of source.measurement_preview){
+      const line=node('span',row.metric+' · '+row.value+' '+row.unit+' · '+row.sample+' · ','measurement-line');
+      line.append(sourceLink(source.reference,source.label||t('source'),{inProject:source.in_project}));
+      if(source.locator)line.append(' · '+source.locator);
+      parent.append(line);
+    }
+  }
+}
+function appendCaveat(parent,item){
+  if(item.preview_incomplete)parent.append(node('span',t('incompletePreview'),'preview-caveat'));
+  if(item.preview_caveat===undefined)return;
+  const line=node('span',undefined,'preview-caveat');
+  if(item.preview_caveat)line.append(node('strong',t('caveats')+' · '),item.preview_caveat);
+  else line.textContent=t('caveatsInFull');
+  parent.append(line);
 }
 function thoughtSource(item,inProject=item.source_in_project){
   const context=node('div',undefined,'thought-context'),title=item.source_title||item.source_ref;
@@ -854,13 +1019,18 @@ function thoughtSource(item,inProject=item.source_in_project){
   if(facts.length)context.append(node('small',facts.join(' · ')));return context;
 }
 function card(item){
-  const el=node('article',undefined,'card');
+  const isTask=item.role==='task',el=node('article',undefined,isTask?'card task-preview':'card');
   el.dataset.itemRef='entry:'+item.id;
   const name=(data?.projects||[]).find(p=>p.id===item.project)?.name||item.project;
   const status=item.role==='todo'?t(item.state):item.work_state?t('engineering')+' · '+t(item.work_state):!item.board_stage&&item.state==='backlog'?t('idle'):'';
-  const title=node('h3');title.append(cardLink('entry:'+item.id,item.title));
+  const title=node('h3');title.append(cardLink('entry:'+item.id,isTask?previewText(item.title):item.title));
   el.append(node('div',[name,status,item.id].filter(Boolean).join(' · '),'meta'),title);
-  if(item.summary&&item.summary!==item.title)el.append(node('p',item.summary,'summary'));
+  if(item.preview&&item.preview!==item.title){
+    el.append(node('p',item.result?t('result')+' · '+item.preview:item.preview,item.result?'board-result reading-preview':'summary'));
+  }
+  appendCaveat(el,item);
+  listMeasurements(el,item);
+  if(isTask||item.long_text||item.preview!==item.summary)el.append(readMoreLink('entry:'+item.id));
   boardFacts(el,item,view!=='board');
   if(item.thought_count)el.append(link(t('originNotes')+' · '+item.thought_count,cardUrl('entry:'+item.id),'sticker-count'));
   if(item.role==='task'){
@@ -931,8 +1101,11 @@ function draw(){
     for(const item of data.queue.items){
       const row=node('div',undefined,'queue-row'),copy=node('div'),actions=node('div',undefined,'actions');
       row.dataset.itemRef='entry:'+item.id;
-      copy.append(cardLink('entry:'+item.id,item.title));
-      if(item.summary!==item.title)copy.append(node('small',item.summary));
+      copy.append(cardLink('entry:'+item.id,previewText(item.title)));
+      if(item.preview&&item.preview!==item.title)copy.append(node('p',item.preview,'reading-preview'));
+      appendCaveat(copy,item);
+      listMeasurements(copy,item);
+      copy.append(readMoreLink('entry:'+item.id));
       boardActions(actions,item,item.project);row.append(copy,actions);queue.append(row);
     }
     if(!data.queue.items.length)queue.append(node('p',t('noQueue'),'empty'));
@@ -1040,6 +1213,7 @@ async function load(quiet=false){
   try{
     const cardQuery=new URLSearchParams({ref:cardRef}),thought=new URL(location.href).searchParams.get('thought');
     if(cardRef&&thought)cardQuery.set('thought',thought);if(project)cardQuery.set('project',project);
+    if(cardRef&&new URL(location.href).searchParams.get('full')==='1')cardQuery.set('full','1');
     if(sourceFilter)query.set('source_ref',sourceFilter);
     let endpoint='/api/tracker?'+query;
     if(cardRef)endpoint='/api/tracker/card?'+cardQuery;

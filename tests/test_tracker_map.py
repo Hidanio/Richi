@@ -12,7 +12,67 @@ from unittest.mock import patch
 from urllib.parse import urlencode
 
 from artifact_legacy_fixture import previous_artifact_layout
-from richi import map_access, memory, serve, tracker
+from richi import map_access, memory, project_page, serve, tracker
+
+
+class ReadingPreviewTests(unittest.TestCase):
+    def test_limitations_keep_labelled_results_and_do_not_match_parts_of_claims(self):
+        lead = "No failures.\n\n## Details\n\n"
+        for body in ("failures.", "Production: all requests timed out.",
+                     "Only staging.\n\nProduction: all requests timed out.",
+                     "Staging only.\n\n### Production\nEvery request timed out."):
+            with self.subTest(body=body):
+                payload = {}
+                project_page._set_preview(payload, lead + "## Limitations\n" + body + "\n\n## Plan\nRevert.")
+                self.assertEqual(payload["preview_caveat"], body)
+        project_page._set_preview(payload, lead + "Ограничения: Только стенд.\nПрод: все запросы упали.\nИсточники: файл")
+        self.assertEqual(payload["preview_caveat"], "Только стенд.\nПрод: все запросы упали.")
+
+    def test_incomplete_claim_does_not_hide_risks_or_corrupt_slice_patterns(self):
+        payload = {}
+        for marker in (" […] ", " [...] ", "\n[..]\n"):
+            project_page._set_preview(payload, "P95 dropped 20%." + marker + "18% timed out. Do not ship.\n\n## Details\nLog")
+            self.assertEqual(payload["preview"], "")
+            self.assertTrue(payload["preview_incomplete"])
+        lead = "Rust pattern [..] matches every slice, even an empty one."
+        project_page._set_preview(payload, lead + "\n\n## Details\nExample […] omitted.")
+        self.assertEqual(payload["preview"], lead)
+        self.assertNotIn("preview_incomplete", payload)
+
+    def test_authored_conclusion_can_use_the_full_preview_window(self):
+        for heading in ("## Details", "## Подробности"):
+            for lead in ("x" * 810, "x" * 887 + " Do not ship.", "\n".join(["line"] * 10)):
+                with self.subTest(heading=heading, length=len(lead)):
+                    text = lead + "\n\n" + heading + "\n\nEvidence"
+                    self.assertEqual(project_page._reading_preview(text), lead)
+        for lead in ("x" * 901, "\n".join(["line"] * 11), "Ready. " * 130 + "Do not ship.",
+                     "Ready.\n\n## Details\nA.\n\n--- Run second ---\nDo not ship."):
+            payload = {}
+            project_page._set_preview(payload, lead + "\n\n## Details\nEvidence")
+            self.assertEqual(payload["preview"], "")
+            self.assertTrue(payload["preview_incomplete"])
+
+    def test_repeated_code_examples_do_not_mask_a_real_caveat(self):
+        lead = "Latency improved.\n\n## Details\n"
+        for mark, other in (("`", "~"), ("~", "`")):
+            with self.subTest(fence=mark):
+                example = ("  " + mark * 4 + "text\r\n" + other * 3 + "\n" + mark * 3 + "\n"
+                           + "Caveat: sample\n" * 16000 + mark * 5 + "  \r\n")
+                payload = {}
+                project_page._set_preview(payload, lead + example)
+                self.assertNotIn("preview_caveat", payload)
+                text = lead + example + "## Ограничения\r\n\r\nCold cache.\r\n\r\nOne host.\r\n## Plan\r\nRepeat."
+                project_page._set_preview(payload, text)
+                self.assertEqual(payload["preview_caveat"], "Cold cache.\r\n\r\nOne host.")
+
+    def test_many_visible_labels_leave_the_missing_caveat_intact(self):
+        text = ("One sample.\n\n## Details\n" + "Caveat: One sample.\n" * 12000
+                + "**Caveat:** Cold cache.\n\nNext paragraph.")
+        payload = {}
+        project_page._set_preview(payload, text)
+        self.assertEqual(payload["preview_caveat"], "Cold cache.")
+        project_page._set_preview(payload, text + "\nLimitations: Only one host.")
+        self.assertEqual(payload["preview_caveat"], "")
 
 
 class TrackerMapTests(unittest.TestCase):
@@ -101,6 +161,97 @@ class TrackerMapTests(unittest.TestCase):
         self.write("promote", "attach-1", todo_id=other, task_id="task:source")
         [old] = self.listing("tasks", project="alpha", query="task:source")
         self.assertEqual((old["title"], old["work_state"]), ("Existing task", "done"))
+
+    def test_archived_research_displays_its_recorded_choice_without_changing_full_text(self):
+        body = ("Hypotheses & criteria: prepare\nMeasurements: collect\n"
+                "Verified observations & trade-offs: p95 fell by 3 ms.\nOutcome (record_experiment_only): No rollout.")
+        with closing(memory.connect(self.database)) as conn, memory.transaction(conn):
+            for entry_id, tags in (("archived", ["scenario:engineering-research"]), ("plain", [])):
+                memory.entry_put(conn, {"id": entry_id, "kind": "experiment", "title": "Trial", "summary": body,
+                                        "project_ids": ["alpha"], "tags": tags})
+        for entry_id in ("archived", "plain"):
+            status, card = self.fetch("GET", "/api/tracker/card?" + urlencode({"ref": "entry:" + entry_id, "project": "alpha"}))
+            self.assertEqual(status, 200)
+            self.assertEqual(card["card"]["summary"], body)
+            if entry_id == "archived":
+                self.assertEqual(card["research_result"], {"choice": "record_experiment_only", "comment": "No rollout.",
+                                                          "observations": "p95 fell by 3 ms."})
+            else:
+                self.assertNotIn("research_result", card)
+
+    def test_long_card_previews_keep_measured_outcomes_with_their_limits(self):
+        lead = ("One worker failed with two standbys available.\n\n"
+                "The two recovery times were 1.57 s and 36.9 s.\n"
+                "Different roles and request rates prevent a general recovery-time guarantee.")
+        stage = "The change remains a candidate for a controlled trial. " * 7
+        metric = "For the baseline serving pool and the candidate pool, " + "under the recorded workload, " * 5 + "the observed pauses were 1.57 s and 36.9 s."
+        population = "The baseline served customers while the candidate received copied requests."
+        comparison = stage.strip() + "\n\n" + metric + " " + population
+        cases = {"comparison": (lead + "\n\n" + "x" * 800, lead),
+                 "authored": (population + "\n\n## Подробности\n\n" + comparison, population),
+                 "second-paragraph": (comparison + " " + "Detailed inputs and worker configuration " * 18 + ".", comparison),
+                 "long-identifier": ("x" * 810, "x" * 700),
+                 "already-partial": ("Measured sample.\n[…]\nOld note.", "")}
+        source = {"reference": "https://example.test/run", "locator": "row 3", "measurements": [
+            {"metric": "Recovery", "value": value, "unit": "s", "sample": sample}
+            for value, sample in (("36.9", "Two available standbys"), ("4.3", "One available standby"),
+                                  ("20.3", "Three available standbys"))]}
+        with closing(memory.connect(self.database)) as conn, memory.transaction(conn):
+            for entry_id, (summary, _) in cases.items():
+                memory.entry_put(conn, {"id": entry_id, "kind": "task", "title": entry_id,
+                                        "summary": summary, "sources": [source], "project_ids": ["alpha"]})
+        _, catalog = self.fetch("GET", "/api/project?project=alpha&view=knowledge")
+        catalog = {row["ref"]: row for row in catalog["items"]}
+        for entry_id, (summary, preview) in cases.items():
+            ref = "entry:" + entry_id
+            with self.subTest(entry=entry_id):
+                _, detail = self.fetch("GET", "/api/tracker/card?" + urlencode({"ref": ref, "project": "alpha"}))
+                self.assertEqual(detail["card"]["summary"], summary)
+                self.assertEqual(detail["card"]["sources"][0]["measurements_omitted"], 3)
+                self.assertEqual(detail["card"]["sources"][0]["measurement_preview"], source["measurements"][:2])
+                self.assertNotIn("measurements", detail["card"]["sources"][0])
+                status, opened = self.fetch("GET", "/api/tracker/card?" + urlencode({"ref": ref, "project": "alpha", "full": 1}))
+                self.assertEqual(status, 200)
+                self.assertEqual(opened["card"]["sources"], [source])
+                self.assertEqual(detail["summary_excerpt"], preview)
+                for listing in (catalog[ref], self.listing("tasks", project="alpha", query=entry_id)[0]):
+                    self.assertEqual(listing["preview"], preview)
+                    if entry_id == "already-partial":
+                        self.assertTrue(detail["preview_incomplete"])
+                        self.assertTrue(listing["preview_incomplete"])
+                    [citation] = listing["measurement_sources"]
+                    self.assertEqual(citation["measurement_preview"], source["measurements"][:2])
+                    self.assertNotIn("measurements", citation)
+                    self.assertEqual(citation["locator"], source["locator"])
+
+    def test_explicit_caveat_outside_the_lead_remains_complete_in_web_views(self):
+        lead = "Queue latency was 1.57 ms. " + "The sample contained two batches. " * 25
+        limits = "Only requests under 2.50 MiB were included. This excludes retries."
+        records = {"english": lead + "\n\n## Limitations\n\n" + limits + "\n\n## Plan\nMore data.",
+                   "russian": lead + "\n\nОграничения: " + limits + "\nИсточники: trace 1",
+                   "visible": "Latency fell.\n\nОграничение: " + limits + "\n\n" + lead,
+                   "prose": lead + "We discussed limitations: nothing else was measured.",
+                   "code": lead + "\n```\nLimitations: placeholder text\n```",
+                   "long-limit": lead + "\n\nCaveats: " + "Unbounded qualification. " * 40}
+        with closing(memory.connect(self.database)) as conn, memory.transaction(conn):
+            for identity, summary in records.items():
+                memory.entry_put(conn, {"id": identity, "kind": "task", "title": identity,
+                                        "summary": summary, "project_ids": ["alpha"]})
+        _, catalog = self.fetch("GET", "/api/project?project=alpha&view=knowledge")
+        for identity, summary in records.items():
+            ref = "entry:" + identity
+            with self.subTest(identity=identity):
+                _, card = self.fetch("GET", "/api/tracker/card?" + urlencode({"ref": ref, "project": "alpha"}))
+                self.assertEqual(card["card"]["summary"], summary)
+                item = next(row for row in catalog["items"] if row["ref"] == ref)
+                tracker_row = next(row for row in self.listing("tasks", project="alpha") if row["id"] == identity)
+                for projection in (card, item, tracker_row):
+                    if identity in {"english", "russian"}:
+                        self.assertEqual(projection["preview_caveat"], limits)
+                    elif identity == "long-limit":
+                        self.assertEqual(projection["preview_caveat"], "")
+                    else:
+                        self.assertNotIn("preview_caveat", projection)
 
     def test_project_knowledge_scope_and_navigation(self):
         source = [{"reference": "https://example.test/usage"}]

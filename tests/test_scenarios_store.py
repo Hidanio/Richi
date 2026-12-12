@@ -47,6 +47,24 @@ class ScenariosStoreTests(unittest.TestCase):
             ],
         )
 
+    def test_template_files_and_stored_copies_agree_on_minimum_reader(self):
+        needs_v2 = {"engineering-research", "feature-development", "incident-triage", "onboarding", "release-notes"}
+        templates = scenarios.builtin_templates()
+        with memory.transaction(self.conn):
+            for name, template in templates.items():
+                raw = json.loads((scenarios.TEMPLATES_DIR / (name + ".json")).read_text(encoding="utf-8"))
+                self.assertEqual(raw["format_version"], 2 if name in needs_v2 else 1, name)
+                self.assertEqual(template["definition"]["format_version"], raw["format_version"], name)
+                scenarios.copy_template(self.conn, memory, name, scope="global", author=self.author)
+        with mock.patch.object(scenario_format, "FORMAT_VERSION", 1):
+            valid, invalid, unsupported = scenarios.scan(self.conn)
+        self.assertEqual(invalid, [])
+        self.assertEqual({row["id"] for row in valid}, set(templates) - needs_v2)
+        self.assertEqual({row["key"] for row in unsupported}, {"scenario:global:" + name for name in needs_v2})
+        for row in unsupported:
+            self.assertEqual(row["requires"], 2)
+            self.assertEqual(row["next"], "richi update")
+
     def test_copy_and_scope_resolution_order(self):
         # Built-in resolves out of the box.
         self.assertEqual(scenarios.resolve(self.conn, "review", "alpha")["scope"], "builtin")
@@ -119,6 +137,7 @@ class ScenariosStoreTests(unittest.TestCase):
                          ["scenario_removed", "scenario_updated", "scenario_created"])
 
     def test_unsupported_and_corrupt_rows_do_not_hide_healthy_scenarios(self):
+        future = scenario_format.FORMAT_VERSION + 1
         with memory.transaction(self.conn):
             scenarios.copy_template(self.conn, memory, "review", scope="global", author=self.author)
             self.conn.execute(
@@ -126,14 +145,14 @@ class ScenariosStoreTests(unittest.TestCase):
                 ("scenario:global:future", json.dumps({
                     "id": "future", "scope": "global", "project_id": None, "version": 1,
                     "created_at": "2026-01-01T00:00:00Z", "updated_at": "2026-01-01T00:00:00Z",
-                    "definition": {"format": "richi-scenario", "format_version": 2, "on_failure": {}},
+                    "definition": {"format": "richi-scenario", "format_version": future, "on_failure": {}},
                 })),
             )
             self.conn.execute("INSERT INTO metadata(key, value) VALUES (?, ?)", ("scenario:global:broken", "{not-json"))
         result = scenarios.listing(self.conn, memory)
         self.assertEqual([item["id"] for item in result["scenarios"]], ["review"])
         self.assertEqual(len(result["unsupported_scenarios"]), 1)
-        self.assertEqual(result["unsupported_scenarios"][0]["requires"], 2)
+        self.assertEqual(result["unsupported_scenarios"][0]["requires"], future)
         self.assertEqual(result["unsupported_scenarios"][0]["next"], "richi update")
         self.assertEqual(len(result["invalid_scenarios"]), 1)
 

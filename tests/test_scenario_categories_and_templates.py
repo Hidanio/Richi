@@ -81,6 +81,16 @@ class BuiltinTemplatesAndCategoriesCLITests(unittest.TestCase):
         self.assertNotEqual(rc, 0, f"expected failure, got 0: {stdout_txt}")
         return json.loads(stderr_txt or stdout_txt)
 
+    def test_interactive_onboarding_skips_the_mission_without_a_quickstart(self):
+        run = self.cli("scenario", "run", "onboarding")["run_id"]
+        self.cli("scenario", "skip", run, "welcome_and_live_radar", "--reason", "Skip the setup report")
+        self.cli("scenario", "answer", run, "choose_tour_style", "jump_to_practice")
+        result = self.cli("scenario", "status", run)
+        self.assertEqual(result["status"], "done")
+        statuses = {step["id"]: step["status"] for step in result["steps"]}
+        for key in ("choose_hands_on", "execute_hands_on", "record_cheatsheet"):
+            self.assertEqual(statuses[key], "skipped")
+
     def test_all_18_builtin_templates_onboarding_tour_and_execution_contracts(self):
         templates = scenarios.builtin_templates()
         expected_categories = {
@@ -108,6 +118,7 @@ class BuiltinTemplatesAndCategoriesCLITests(unittest.TestCase):
             defn = templates[tid]["definition"]
             self.assertEqual(scenario_format.normalize(defn), defn, tid)
             self.assertEqual(defn.get("category"), expected_cat, tid)
+            self.assertEqual(scenarios.memory_record_warnings(defn["steps"]), [], tid)
 
         # Freshly installed workspace with ZERO registered projects can run the 9-step interactive `onboarding` quest end-to-end!
         fresh_db = self.root / "fresh-install.sqlite"
@@ -120,7 +131,8 @@ class BuiltinTemplatesAndCategoriesCLITests(unittest.TestCase):
             stdin_text=json.dumps({
                 "status": "done",
                 "summary": "Release runtime v1.4.0, 4 agents detected, live Map open.",
-                "data": {"connected_agents": ["claude", "codex", "cursor", "antigravity"], "environment_summary": {"projects": 0}},
+                "data": {"connected_agents": ["claude", "codex", "cursor", "antigravity"], "environment_summary": {"projects": 0},
+                         "quickstart": "Run richi map --no-open and open the returned URL."},
             }),
         )
         ans_style = self.cli("scenario", "answer", ob_id, "choose_tour_style", "interactive_walkthrough", db=fresh_db)
@@ -160,6 +172,7 @@ class BuiltinTemplatesAndCategoriesCLITests(unittest.TestCase):
         cheatsheet = self.cli("entry", "get", f"procedure:scenario-{ob_id}-record_cheatsheet", db=fresh_db)
         self.assertEqual(cheatsheet["knowledge_state"], "confirmed")
         self.assertIsNotNone(cheatsheet["verified_at"])
+        self.assertEqual(cheatsheet["summary"], "Run richi map --no-open and open the returned URL.")
 
         # Fast-track `--input depth=hands_on_setup` skips intermediate gates and saves card cleanly even when tour steps were skipped!
         ob_fast = self.cli("scenario", "run", "onboarding", "--input", "depth=hands_on_setup", db=fresh_db)
@@ -170,7 +183,8 @@ class BuiltinTemplatesAndCategoriesCLITests(unittest.TestCase):
             stdin_text=json.dumps({
                 "status": "done",
                 "summary": "Fast radar ready.",
-                "data": {"connected_agents": ["antigravity"], "environment_summary": {"projects": 0}},
+                "data": {"connected_agents": ["antigravity"], "environment_summary": {"projects": 0},
+                         "quickstart": "Use richi project list to find the registered checkout."},
             }),
         )
         self.assertEqual(rep_radar_fast["run_status"], "waiting")
@@ -462,10 +476,17 @@ class BuiltinTemplatesAndCategoriesCLITests(unittest.TestCase):
         self.cli(*pp, "scenario", "claim", fd2_id, "fix_and_retest")
         self.cli(
             *pp, "scenario", "report", fd2_id, "fix_and_retest", "--json", "-",
-            stdin_text=json.dumps({"status": "done", "summary": "Fixed", "data": {"fixed_files": ["src/service.py"]}}),
+            stdin_text=json.dumps({"status": "done", "summary": "Fixed", "data": {"fixed_files": ["src/service.py"], "tests_passed": True}}),
         )
+        self.cli(*pp, "scenario", "claim", fd2_id, "prepare_outcome")
+        self.cli(*pp, "scenario", "report", fd2_id, "prepare_outcome", "--json", "-",
+                 stdin_text=json.dumps({"status": "done", "summary": "Prepared notes.",
+                                        "data": {"conclusion": "The handler checks missing keys after remediation."}}))
         ans_done = self.cli(*pp, "scenario", "answer", fd2_id, "signoff", "confirm")
         self.assertEqual(ans_done["run_status"], "done")
+        entry = self.cli("entry", "get", f"decision:scenario-{fd2_id}-record_outcome")
+        self.assertIn("checks missing keys after remediation", entry["summary"])
+        self.assertNotIn("Prepared notes", entry["summary"])
         hub = self.cli("scenario", "review-hub", "--project", "svc")
         fd2_findings = [f for f in hub["findings"] if f["run_id"] == fd2_id]
         self.assertEqual(len(fd2_findings), 1)
@@ -1651,8 +1672,8 @@ function walk(root) {
   const dlg = rwElements.get('run-dialog');
   assert.ok(dlg, 'run-dialog must exist');
   const artLinks = walk(dlg).filter(n => n.tagName === 'A' && String(n.className || '').includes('rw-artifact-link'));
-  assert.equal(artLinks.length, 1);
-  assert.equal(artLinks[0].href, '#storage?uri=ra%3A7c9e41b02f8a6d13&project=alpha');
+  assert.equal(artLinks.length, 2, 'The run result and its originating step both link to the artifact');
+  assert.ok(artLinks.every(a => a.href === '#storage?uri=ra%3A7c9e41b02f8a6d13&project=alpha'));
 
   // 4. Navigating away from `#scenarios` closes `#run-dialog` without overwriting the destination `#storage` hash
   assert.equal(dlg.open, true);
@@ -1756,6 +1777,17 @@ const assert = require('node:assert/strict');
 assert.equal(SCN_STEP_TYPES.length, 12);
 const stMeta = SCN_STEP_META.storage;
 assert.ok(stMeta && stMeta.label === 'Хранилище' && stMeta.role === 'agent');
+
+const planningDraft = scenarioNormalizeDraft({
+  id:'plan', title:'Plan', steps:[{id:'context',type:'memory.brief',params:{question:'Earlier experiments',for_planning:true}}]
+});
+assert.equal(planningDraft.steps[0].params.for_planning,true);
+assert.equal(scenarioSummarizeImportSurface(planningDraft).memoryReads[0].forPlanning,true);
+scenarioSetPlanning(planningDraft.steps[0].params,false);
+assert.equal(scenarioNormalizeDraft(planningDraft).steps[0].params.for_planning,undefined);
+assert.equal(scenarioNormalizeDraft(planningDraft).format_version,1);
+scenarioSetPlanning(planningDraft.steps[0].params,true);
+assert.equal(scenarioNormalizeDraft(planningDraft).format_version,2);
 
 // 2. Normalize, validate, and lint `storage` step (including secret & invalid slug rejection)
 const validDraft = scenarioNormalizeDraft({

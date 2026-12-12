@@ -704,14 +704,14 @@ def scenarios_change(body):
 
 
 def _run_scenarios_request(database, mode, runtime, config_file=None, workspace=None, config_required=False,
-                           *, run_id=None, project_id=None, stdin=None):
+                           *, run_id=None, step_key=None, project_id=None, stdin=None):
     """Run a scenario list/run-detail/review/feedback/apply worker for the map."""
     environment = worker_environment(config_file, workspace, config_required)
     if stdin is not None:
         environment["RICHI_RULES_ACTOR"] = RULES_SOURCE
     return scenario_http.run_map_scenarios_request(
         database, mode, runtime, config_file, workspace, config_required,
-        run_id=run_id, project_id=project_id, stdin=stdin, environment=environment,
+        run_id=run_id, step_key=step_key, project_id=project_id, stdin=stdin, environment=environment,
         config_args=config_arguments(config_file, config_required), read_worker_output=_read_worker_output,
         limit_exc_type=WorkerOutputLimit, change_error_status=CHANGE_ERROR_STATUS,
         list_limit=SCENARIOS_LIST_OUTPUT_LIMIT, worker_limit=RULES_WORKER_OUTPUT_LIMIT, timeout=RULES_WORKER_TIMEOUT)
@@ -1215,8 +1215,8 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
             if url.path == "/api/scenarios" and not url.query:
                 return self.scenario_read("list", with_editing=True)
             if url.path in {"/api/scenarios/run", "/api/scenario-run"}:
-                err, run_id = scenario_http.parse_scenario_run_query(url.query)
-                return self.send_data(*err) if err else self.scenario_read("run", run_id=run_id)
+                err, selection = scenario_http.parse_scenario_run_query(url.query)
+                return self.send_data(*err) if err else self.scenario_read("run", **selection)
             if url.path in {"/api/scenarios/review", "/api/scenario-review"}:
                 editing = self.edit_key()
                 if editing is None:
@@ -1978,6 +1978,8 @@ def main(argv=None):
             return scenario_commands.map_list_worker(argv[1], argv[2] or None, memory)
         if argv and argv[0] == "_scenario_run" and len(argv) == 3:
             return scenario_commands.map_run_worker(argv[1], argv[2], memory)
+        if argv and argv[0] == "_scenario_run" and len(argv) == 4:
+            return scenario_commands.map_step_result_worker(argv[1], argv[2], argv[3], memory)
         if argv and argv[0] == "_scenario_review" and len(argv) == 3:
             return scenario_commands.map_review_worker(argv[1], argv[2] or None, memory)
         if argv and argv[0] == "_scenario_feedback" and len(argv) == 2:

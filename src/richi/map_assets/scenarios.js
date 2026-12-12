@@ -66,6 +66,7 @@
         independent_review:'Кубик: независимое ревью diff и контрактов',
         remediation_gate:'Решение по замечаниям ревью',
         fix_and_retest:'Исправить замечания и повторить тесты',
+        prepare_outcome:'Сформулировать проверенный результат',
         signoff:'Финальное подтверждение результата',
         record_outcome:'Зафиксировать решения и контракты в памяти',
       },
@@ -366,6 +367,12 @@
     if(!fromId||!toId||fromId===toId)return true;
     return scenarioAncestors(steps,fromId).has(toId);
   }
+  function scenarioEvidenceSteps(steps,record){
+    const ancestors=scenarioAncestors(steps,record.id);
+    const reviewer=record.params?.verified_by;
+    const reviewed=reviewer?scenarioAncestors(steps,reviewer):ancestors;
+    return steps.filter(s=>ancestors.has(s.id)&&reviewed.has(s.id)&&SCN_STEP_META[s.type]?.role==='agent').map(s=>s.id);
+  }
   function scenarioAutoLayout(steps){
     const items=Array.isArray(steps)?steps:[];
     const byId=new Map(items.map(step=>[step.id,step]));
@@ -425,8 +432,23 @@
     if(typeof value==='string'&&value.trim()!==''){const n=Number(value.trim());return Number.isInteger(n)?n:null;}
     return null;
   }
+  function scenarioSetPlanning(params,enabled){
+    if(enabled)params.for_planning=true;
+    else delete params.for_planning;
+  }
+  function scenarioNeedsFormat2(step){
+    if(step.type==='memory.brief')return step.params.for_planning!==undefined;
+    if(step.type==='memory.record'){
+      return step.params.evidence_from!==undefined||Array.from(step.params.summary).length>4000;
+    }
+    return step.checks?.some(check=>check?.kind==='measurement_evidence')
+      ||Object.values(step.outputs?.data||{}).some(spec=>spec?.max_length!==undefined||spec?.summary_line!==undefined);
+  }
   function scenarioNormalizeDraft(raw){
     const src=raw&&typeof raw==='object'?raw:{};
+    if(src.format_version!==undefined&&![1,2].includes(src.format_version)){
+      throw new Error('Версия формата '+String(src.format_version)+' не поддерживается (нужна 1 или 2).');
+    }
     const out={format:'richi-scenario',format_version:1,id:String(src.id||'').trim(),title:String(src.title||'').trim()};
     if(String(src.description||'').trim())out.description=String(src.description).trim();
     if(String(src.when_to_use||'').trim())out.when_to_use=String(src.when_to_use).trim();
@@ -529,6 +551,7 @@
         if(lim!==null)params.limit=lim;
         if(p.include_past_runs===false)params.include_past_runs=false;
         if(p.include_learnings===true)params.include_learnings=true;
+        if(typeof p.for_planning==='boolean')params.for_planning=p.for_planning;
       }else if(type==='memory.record'){
         params={
           kind:SCN_ENTRY_KINDS.includes(p.kind)?p.kind:'decision',
@@ -539,6 +562,7 @@
         if(p.knowledge_state==='hypothesis'||p.knowledge_state==='confirmed')params.knowledge_state=p.knowledge_state;
         const vb=String(p.verified_by||'').trim();
         if(vb)params.verified_by=vb;
+        if(p.evidence_from)params.evidence_from=String(p.evidence_from).trim();
         if(p.link_task===false)params.link_task=false;
         const tags=Array.isArray(p.tags)?p.tags.map(t=>String(t||'').trim()).filter(Boolean).slice(0,10):[];
         if(tags.length)params.tags=tags;
@@ -591,6 +615,7 @@
       }
       return cleanStep;
     });
+    if(out.steps.some(scenarioNeedsFormat2))out.format_version=2;
     if(src.layout&&typeof src.layout==='object'&&!Array.isArray(src.layout)){
       const cleanLayout={};
       for(const [k,v] of Object.entries(src.layout)){
@@ -677,6 +702,7 @@
       }
       if(step.type==='memory.record'){
         if(!SCN_ENTRY_KINDS.includes(p.kind))return 'Шаг «'+step.id+'»: выберите допустимый тип записи.';
+        if(p.evidence_from&&!scenarioEvidenceSteps(def.steps,step).includes(p.evidence_from))return 'Шаг «'+step.id+'»: укажите предшествующий отчёт, доступный проверяющему шагу (evidence_from).';
         if(!String(p.title||'').trim())return 'Шаг «'+step.id+'»: укажите заголовок записи в память.';
         if(!String(p.summary||'').trim())return 'Шаг «'+step.id+'»: укажите текст записи в память.';
         if(p.verified_by!==undefined){
@@ -953,7 +979,9 @@
     for(const check of step.checks||[])if(check.kind==='file_exists')template(check,'path');
     if(root==='steps'){
       if(step.type==='compare'&&ids.has(p.step))p.step=ids.get(p.step);
-      if(step.type==='memory.record'&&ids.has(p.verified_by))p.verified_by=ids.get(p.verified_by);
+      if(step.type==='memory.record')for(const field of ['verified_by','evidence_from']){
+        if(ids.has(p[field]))p[field]=ids.get(p[field]);
+      }
     }
   }
   function scenarioRenameInput(draft,name,next){
@@ -1023,6 +1051,9 @@
           else if(src.matrix&&(src.type==='gate'||src.type==='checklist')){
             const topField=part.topField!==undefined?part.topField:String(part.field||'').split('.')[0].replace(/\[\d+\]$/,'');
             if(topField&&!['items','status'].includes(topField))push(step.id,'err','Для матричного шага «'+part.target+'» доступны только поля items и status (не «'+topField+'»).');
+          }
+          if(src&&opts.memoryText&&part.field==='summary'&&!['gate','checklist'].includes(src.type)){
+            push(step.id,'warn','В запись попадёт отчёт шага «'+part.target+'». Для вывода, свидетельств и условий используйте отдельное поле data.');
           }
         }
       }
@@ -1107,6 +1138,7 @@
         if(p.limit!==undefined&&(p.limit<1||p.limit>50))push(step.id,'err','Максимум записей должен быть от 1 до 50.');
       }else if(step.type==='memory.record'){
         let allowedVb=null;
+        if(p.evidence_from&&!scenarioEvidenceSteps(def.steps,step).includes(p.evidence_from))push(step.id,'err','Источник артефактов evidence_from должен быть предшествующим отчётом, доступным проверяющему шагу.');
         if(p.verified_by!==undefined){
           const vb=String(p.verified_by||'').trim();
           const vbStep=stepById.get(vb);
@@ -1119,7 +1151,7 @@
         if(!String(p.title||'').trim())push(step.id,'err','Укажите заголовок записи в память.');
         else checkTemplates(step,p.title,tplOpts);
         if(!String(p.summary||'').trim())push(step.id,'err','Укажите текст записи в память.');
-        else checkTemplates(step,p.summary,tplOpts);
+        else checkTemplates(step,p.summary,{...tplOpts,memoryText:true});
         if(typeof p.entry_id==='string'&&p.entry_id.trim())checkTemplates(step,p.entry_id,tplOpts);
         for(const tg of Array.isArray(p.tags)?p.tags:[]){
           if(typeof tg==='string'&&tg)checkTemplates(step,tg,tplOpts);
@@ -2185,7 +2217,7 @@
       previewSteps.forEach((step,idx)=>{
         if(idx>0)flow.append(make('span','scn-flow-arrow','→'));
         const role=scenarioStepRole(step.type),lbl=meta.stepTitle(step);
-        const pill=make('span','scn-step-pill role-'+role,'#'+(idx+1)+' '+cut(lbl.replace(/^\d+\.\s*/,''),18));
+        const pill=make('span','scn-step-pill role-'+role,'#'+(idx+1)+' '+lbl.replace(/^\d+\.\s*/,''));
         pill.title='#'+(idx+1)+' '+lbl+' ('+(SCN_STEP_META[step.type]?.label||step.type)+(step.hints?.subagent?', субагент':'')+')';
         flow.append(pill);
       });
@@ -2796,6 +2828,7 @@
           card.append(make('div','tools-inline-note','Запрос: '+renderSampleText(p.query||'')));
         }else if(step.type==='memory.brief'){
           card.append(make('div','tools-inline-note','Вопрос: '+renderSampleText(p.question||'')));
+          if(p.for_planning)card.append(make('div','tools-inline-note','Отдельно покажет похожие случаи для проверки.'));
         }else if(step.type==='memory.record'){
           card.append(make('div','tools-inline-note','Запишет '+String(p.kind||'decision')+': '+renderSampleText(p.title||'')));
           if(p.summary)card.append(make('pre','',renderSampleText(p.summary)));
@@ -4469,6 +4502,10 @@
       learnCb.addEventListener('change',()=>{pushScenarioUndo(ed);p.include_learnings=learnCb.checked;markScenarioDirty(ed);});
       learnLbl.append(learnCb,document.createTextNode('Подмешивать подтверждённые FP-паттерны проекта (include_learnings)'));
       box.append(learnLbl);
+      const planLbl=make('label','check-label'),planCb=make('input');planCb.type='checkbox';planCb.checked=p.for_planning===true;
+      planCb.addEventListener('change',()=>{pushScenarioUndo(ed);scenarioSetPlanning(p,planCb.checked);markScenarioDirty(ed);});
+      planLbl.append(planCb,document.createTextNode('Показать похожие случаи отдельно для проверки при составлении плана'));
+      box.append(planLbl);
     }else if(step.type==='memory.record'){
       const kindSel=make('select');
       for(const k of SCN_ENTRY_KINDS)kindSel.add(new Option(kindLabel(k,true)+' ('+k+')',k));
@@ -4502,18 +4539,29 @@
       vbSel.addEventListener('change',()=>{
         pushScenarioUndo(ed);
         if(vbSel.value)p.verified_by=vbSel.value;else delete p.verified_by;
-        markScenarioDirty(ed);
+        markScenarioDirty(ed);renderScenarios();
       });
       box.append(ruleField('Проверяющий шаг-предок (verified_by)',vbSel,'Для confirmed: запись получит confirmed только если этот шаг завершился со статусом done (иначе сохранится как hypothesis).'));
+      const evidenceSel=make('select'),evidenceIds=scenarioEvidenceSteps(def.steps,step);
+      evidenceSel.add(new Option('— не задан —',''));
+      for(const id of evidenceIds)evidenceSel.add(new Option(prettyStepLabel(stepById.get(id)),id));
+      if(p.evidence_from&&!evidenceIds.includes(p.evidence_from))evidenceSel.add(new Option(p.evidence_from+' · вне зависимостей',p.evidence_from));
+      evidenceSel.value=p.evidence_from||'';
+      evidenceSel.addEventListener('change',()=>{
+        pushScenarioUndo(ed);
+        if(evidenceSel.value)p.evidence_from=evidenceSel.value;else delete p.evidence_from;
+        markScenarioDirty(ed);
+      });
+      box.append(ruleField('Отчёт с артефактами и замерами',evidenceSel));
       const titleRich=createRichPromptEditor(p.title||'',{singleLine:true,forbidSecret:true,placeholder:'Заголовок записи, например: Итоги ревью {{run.id}}'},val=>{p.title=val;});
       box.append(ruleField('Заголовок записи в память',titleRich.el));
-      const sumRich=createRichPromptEditor(p.summary||'',{forbidSecret:true,placeholder:'Что сохранить в память? Введите @ чтобы вставить итоги предыдущих шагов…'},val=>{p.summary=val;});
+      const sumRich=createRichPromptEditor(p.summary||'',{forbidSecret:true,placeholder:'Что установлено и при каких условиях? Введите @, чтобы выбрать поле с выводом.'},val=>{p.summary=val;});
       activePrompt=sumRich;
       box.append(ruleField('Текст записи (что запомнить)',sumRich.el));
-      const eidInp=make('input');eidInp.type='text';eidInp.value=p.entry_id||'';eidInp.placeholder='Автоматически (или существующий ID, чтобы дописать в задачу)';
+      const eidInp=make('input');eidInp.type='text';eidInp.value=p.entry_id||'';eidInp.placeholder='Автоматически для этого запуска';
       const ensureEidUndo=bindTextUndo(eidInp);
       eidInp.addEventListener('input',()=>{ensureEidUndo();const v=eidInp.value.trim();if(v)p.entry_id=v;else delete p.entry_id;markScenarioDirty(ed);});
-      box.append(ruleField('ID записи (необязательно)',eidInp));
+      box.append(ruleField('ID записи (необязательно)',eidInp,'Существующий ID добавляет текст к прежней записи. Для обновления текущего вывода прочитайте полную карточку и сохраните её с expected_updated_at.'));
       const tagsInp=make('input');tagsInp.type='text';tagsInp.value=Array.isArray(p.tags)?p.tags.join(', '):'';tagsInp.placeholder='perf, review, architecture';
       const ensureRecTagsUndo=bindTextUndo(tagsInp);
       tagsInp.addEventListener('input',()=>{ensureRecTagsUndo();const arr=tagsInp.value.split(',').map(s=>s.trim()).filter(Boolean).slice(0,10);if(arr.length)p.tags=arr;else delete p.tags;markScenarioDirty(ed);});
@@ -4743,6 +4791,7 @@
         if(Array.isArray(other.needs))other.needs=other.needs.filter(n=>n!==step.id);
         if(other.type==='compare'&&other.params&&other.params.step===step.id)other.params.step='';
         if(other.type==='memory.record'&&other.params&&other.params.verified_by===step.id)delete other.params.verified_by;
+        if(other.type==='memory.record'&&other.params?.evidence_from===step.id)delete other.params.evidence_from;
       }
       if(def.layout?.positions)delete def.layout.positions[step.id];
       scenariosState.selectedStepId=def.steps[0]?.id||'';markScenarioDirty(ed);renderScenarios();

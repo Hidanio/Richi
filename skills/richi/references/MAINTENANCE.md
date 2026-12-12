@@ -145,6 +145,17 @@ action, read the relevant complete `get` results.
 <a id="проверка-и-отчёт"></a>
 ## Verification and report
 
+For a project-wide brief audit, enumerate the project with strict membership and
+include each requested knowledge state. Save the original query, state flags and
+budget. Read the resulting excerpt alongside the complete card. A dated experiment
+can legitimately report results from several windows if their conditions are clear.
+
+After editing, repeat the same queries and check that the conclusion and its
+limits survive in the excerpt. Compare the original sources and measurements,
+including their units, samples and locators, with the full saved record. If
+historical detail moved to an artifact, open the exact version from the card
+and compare its contents. Report any search or evidence gap separately.
+
 - Run `check` and read changed cards/links in full.
 - Repeat original topic/synonym/Jira queries: required knowledge remains
   accessible, sources and limitations survive, and distinct meanings remain distinct.

@@ -35,7 +35,7 @@ decides whether a definition is well formed and returns it normalized:
   `data_schema` check kind is needed). `layout` is untrusted free-form JSON
   whose strings any UI must escape on render.
 * version compatibility contract: `format_version` is the minimum reader
-  level required by a definition. Future readers accept `1 <= version <=
+  level required by a definition. Readers accept `1 <= version <=
   FORMAT_VERSION`, and writers stamp the lowest version covering the features
   a definition uses. A definition with `version > FORMAT_VERSION` raises
   `UnsupportedVersion` before unknown top-level fields are checked.
@@ -49,11 +49,11 @@ import math
 import re
 import unicodedata
 
-from . import agents, scenario_registry, templating
+from . import agents, compact, scenario_registry, templating
 
 
 FORMAT = "richi-scenario"
-FORMAT_VERSION = 1
+FORMAT_VERSION = 2
 MAX_BYTES = 256 * 1024
 MAX_STEPS = 100
 MAX_INPUTS = 50
@@ -65,6 +65,8 @@ MAX_CHECKS = 20
 MAX_TAGS = 20
 MAX_TITLE = 200
 MAX_DESCRIPTION = 4000
+V1_MAX_RECORD_SUMMARY = 4000
+MAX_RECORD_SUMMARY = 8000
 MAX_PROJECT_PATH = 500
 MAX_LAYOUT = 64 * 1024
 MAX_DEPTH = 32
@@ -143,13 +145,13 @@ STEP_KINDS = {
     },
     "memory.brief": {
         "executor": "richi",
-        "params": frozenset({"question", "limit", "include_past_runs", "include_learnings"}),
+        "params": frozenset({"question", "limit", "include_past_runs", "include_learnings", "for_planning"}),
         "results": frozenset({"summary", "status", "data"}),
         "matrix": False, "outputs": False, "checks": False, "retry": False,
     },
     "memory.record": {
         "executor": "richi",
-        "params": frozenset({"kind", "title", "summary", "entry_id", "tags", "knowledge_state", "link_task", "verified_by"}),
+        "params": frozenset({"kind", "title", "summary", "entry_id", "tags", "knowledge_state", "link_task", "verified_by", "evidence_from"}),
         "results": frozenset({"summary", "status", "data"}),
         "matrix": False, "outputs": False, "checks": False, "retry": False,
     },
@@ -548,12 +550,14 @@ def _params(step, here, found):
             _bool(params["include_past_runs"], where + ".include_past_runs")
         if "include_learnings" in params:
             _bool(params["include_learnings"], where + ".include_learnings")
+        if "for_planning" in params:
+            _bool(params["for_planning"], where + ".for_planning")
     elif kind == "memory.record":
         entry_kind = params.get("kind")
         if entry_kind not in ENTRY_KINDS:
             raise FormatError("kind must be one of " + ", ".join(ENTRY_KINDS), where + ".kind")
         text("title", "stored_param", line=True, limit=MAX_TITLE, empty=False)
-        text("summary", "stored_param", line=False, limit=4000, empty=False)
+        text("summary", "stored_param", line=False, limit=MAX_RECORD_SUMMARY, empty=False)
         text("entry_id", "stored_param", required=False, line=True, limit=100, empty=False)
         if "tags" in params:
             _list(params["tags"], where + ".tags", 10, 0)
@@ -569,6 +573,10 @@ def _params(step, here, found):
             vb = params["verified_by"]
             if not isinstance(vb, str) or not STEP_ID.fullmatch(vb):
                 raise FormatError("verified_by must name a valid ancestor gate or checklist step ID", where + ".verified_by")
+        if "evidence_from" in params:
+            source = params["evidence_from"]
+            if not isinstance(source, str) or not STEP_ID.fullmatch(source):
+                raise FormatError("evidence_from must name an ancestor reporting step ID", where + ".evidence_from")
     elif kind == "compare":
         target_step = params.get("step")
         if not isinstance(target_step, str) or not STEP_ID.fullmatch(target_step):
@@ -688,6 +696,17 @@ def output_contract_errors(outputs, data, files):
                 reasons.append("missing required data field: " + field)
         elif not _matches_output_type(data[field], spec["type"]):
             reasons.append("data.%s must be %s" % (field, spec["type"]))
+        elif "max_length" in spec or spec.get("summary_line"):
+            if "\x00" in data[field]:
+                reasons.append("data.%s must not contain NUL bytes" % field)
+            elif spec.get("summary_line") and _BAD_LINE_CHARS.search(data[field]):
+                reasons.append("data.%s must be a single line without control characters" % field)
+            elif spec.get("summary_line") and compact.has_omission(data[field]):
+                reasons.append("data.%s must contain a complete conclusion without omission markers" % field)
+            elif "max_length" in spec and len(data[field]) > spec["max_length"]:
+                reasons.append("data.%s exceeds %d characters" % (field, spec["max_length"]))
+            elif spec.get("required") and not data[field].strip():
+                reasons.append("data.%s must contain nonblank text" % field)
     if (outputs.get("files") or {}).get("required") and not files:
         reasons.append("report.files must list at least one file")
     return reasons
@@ -703,11 +722,19 @@ def _outputs(value, where):
             spot = "%s.data.%s" % (where, name)
             if not INPUT_NAME.fullmatch(name):
                 raise FormatError("Field name: 1-48 lowercase letters, digits or '_', starting with a letter", spot)
-            _object(spec, spot, {"type", "required"}, ("type",))
+            _object(spec, spot, {"type", "required", "max_length", "summary_line"}, ("type",))
             if spec["type"] not in OUTPUT_TYPES:
                 raise FormatError("type must be one of " + ", ".join(OUTPUT_TYPES), spot + ".type")
             if "required" in spec:
                 _bool(spec["required"], spot + ".required")
+            if "summary_line" in spec:
+                if spec["type"] != "string":
+                    raise FormatError("summary_line requires a string output", spot + ".summary_line")
+                _bool(spec["summary_line"], spot + ".summary_line")
+            if "max_length" in spec:
+                if spec["type"] != "string":
+                    raise FormatError("max_length requires a string output", spot + ".max_length")
+                _integer(spec["max_length"], spot + ".max_length", 1, MAX_RECORD_SUMMARY)
     if "files" in value:
         _object(value["files"], where + ".files", {"required"})
         if "required" in value["files"]:
@@ -738,6 +765,10 @@ def _checks(value, where, step, found):
         elif kind == "findings_grounded":
             if "path" in check:
                 _data_path(check["path"], spot + ".path")
+        elif kind == "measurement_evidence":
+            for name, expected in (("measurements", "list"), ("no_measurements_reason", "string")):
+                if name in declared_data and declared_data[name]["type"] != expected:
+                    raise FormatError("measurement_evidence requires data.%s to be %s" % (name, expected), spot)
         elif kind == "artifacts_required":
             if "count" in check:
                 _integer(check["count"], spot + ".count", 1, 50)
@@ -1042,6 +1073,14 @@ def _references(definition, found, ancestry, *, compiled=False):
                     "verified_by must reference a gate or checklist step (step %s is %s)" % (vb, steps[vb]["type"]),
                     vb_where,
                 )
+        if step["type"] == "memory.record" and "evidence_from" in step["params"]:
+            source = step["params"]["evidence_from"]
+            where = f"steps.{step['id']}.params.evidence_from"
+            if source not in ancestry[step["id"]] or STEP_KINDS[steps[source]["type"]]["executor"] != "agent":
+                raise FormatError("evidence_from must name an ancestor that reports artifacts", where)
+            verifier = step["params"].get("verified_by")
+            if verifier and source not in ancestry[verifier]:
+                raise FormatError("evidence_from must precede the verified_by gate or checklist", where)
     for step_id, items in found:
         step = steps.get(step_id)
         for where, field_kind, parsed in items:
@@ -1129,6 +1168,24 @@ def _references(definition, found, ancestry, *, compiled=False):
 # ---------------------------------------------------------------- whole definition
 
 
+def _minimum_format_version(steps):
+    """Choose the oldest reader that accepts the validated steps, including explicit false flags."""
+    for step in steps:
+        params = step.get("params", {})
+        if step["type"] == "memory.brief" and "for_planning" in params:
+            return 2
+        if step["type"] == "memory.record" and (
+            "evidence_from" in params or len(params["summary"]) > V1_MAX_RECORD_SUMMARY
+        ):
+            return 2
+        fields = step.get("outputs", {}).get("data", {})
+        if any("max_length" in spec or "summary_line" in spec for spec in fields.values()):
+            return 2
+        if any(check["kind"] == "measurement_evidence" for check in step.get("checks", ())):
+            return 2
+    return 1
+
+
 def normalize(definition, *, _allow_compiled=False):
     """The definition validated, with explicit needs; FormatError names the first problem."""
     _object(definition, None)
@@ -1143,10 +1200,10 @@ def normalize(definition, *, _allow_compiled=False):
         raise FormatError("must be a whole number", "format_version")
     if version > FORMAT_VERSION:
         raise UnsupportedVersion(
-            "this Richi reads scenario format %d, not %d; update Richi" % (FORMAT_VERSION, version),
+            "scenario format %d exceeds the supported maximum %d. Please update Richi" % (version, FORMAT_VERSION),
             version, "format_version")
-    if version != FORMAT_VERSION:
-        raise FormatError("this Richi reads scenario format %d, not %d" % (FORMAT_VERSION, version), "format_version")
+    if version < 1:
+        raise FormatError("must be at least 1", "format_version")
     _object(definition, None, TOP_FIELDS, TOP_REQUIRED)
     if not isinstance(definition["id"], str) or not SCENARIO_ID.fullmatch(definition["id"]):
         raise FormatError(SCENARIO_ID_HELP, "id")
@@ -1191,6 +1248,7 @@ def normalize(definition, *, _allow_compiled=False):
                 "steps.%s.params.scenario" % step["id"],
             )
     result = json.loads(json.dumps(definition))
+    result["format_version"] = _minimum_format_version(result["steps"])
     previous = None
     for step in result["steps"]:
         if "needs" not in step:

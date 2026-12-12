@@ -135,6 +135,15 @@ and next step. A 1000–3000 character summary is an optional guide, not a limit
 or parsed template. Replace obsolete current status rather than appending an
 endless chronology. Markdown headings and a Templates runtime are not required.
 
+Start a fact or experiment with what the evidence establishes and under which
+conditions. Link the report for the measurements and the run for its sequence
+of actions. On an update, revise the finding and its limits together.
+When keeping a detailed account in the same card, you can place a blank line
+and a `## Details` heading after a self-contained opening paragraph. The map
+uses that paragraph for the preview. A bounded CLI brief prefers the paragraph
+when the full text exceeds its allowance. Keep units, sample and essential
+qualifications together in that opening.
+
 An unsuccessful experiment can be confirmed within its observed conditions;
 an unchecked explanation remains a hypothesis. Rejection is not supersession.
 Keep implemented, merged and released distinct; do not advance `verified_at`

@@ -537,7 +537,8 @@ def rank(conn, queries, states, selection_filter, api, depth=RANK_DEPTH, *, pass
         "SELECT ref, start, " + end_col + ", content_hash, vector FROM " + TABLE + " ORDER BY ref, position"
     ):
         stored.setdefault(ref, (digest, []))[1].append((start, end_val, blob))
-    questions = _questions(conn, vectors=True)
+    # Questions have no creation time and can change independently of the card.
+    questions = _questions(conn, vectors=True) if max_edge_dt is None else {}
     scored, stale, compared, asked = [], 0, 0, 0
     families = (("entries", "entry"),) + ((("entities", "entity"),) if _table_exists(conn, "entities") else ())
     for table, family in families:

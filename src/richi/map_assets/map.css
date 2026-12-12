@@ -494,17 +494,18 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
 .scn-card-meta-strip{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
 .scn-card-stats{font-size:11px;color:var(--muted)}
 .scn-flow-more{font-size:11px;font-family:ui-monospace,SFMono-Regular,monospace;color:var(--muted);padding:2px 5px}
+.scn-card-body:has(.scn-card-peek[open])>.scn-flow{display:none}
 .scn-card-peek{border-top:1px dashed var(--line);padding-top:6px;margin-top:auto}
 .scn-card-peek>summary{cursor:pointer;font-size:11.5px;font-weight:600;color:var(--muted);user-select:none}
 .scn-card-peek>summary:hover{color:var(--ink)}
-.scn-card-peek-body{margin-top:8px;display:grid;gap:6px}
-.scn-card-steps{display:grid;gap:5px;margin-top:2px}
+.scn-card-peek-body{margin-top:8px;display:grid;grid-template-columns:minmax(0,1fr);gap:6px}
+.scn-card-steps{display:grid;grid-template-columns:minmax(0,1fr);gap:5px;margin-top:2px}
 .scn-card-step{display:flex;align-items:center;gap:8px;font-size:12px;line-height:1.35;color:var(--ink)}
 .scn-card-step-num{width:20px;height:20px;border-radius:6px;display:grid;place-items:center;font-size:11px;font-weight:700;font-family:ui-monospace,SFMono-Regular,monospace;flex:none;background:var(--accent-soft);color:var(--accent)}
 .scn-card-step-num.role-richi{background:#36988820;color:var(--scn-richi-ink)}
 .scn-card-step-num.role-human{background:#ba874024;color:var(--scn-human-ink)}
-.scn-card-step-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.scn-card-step-tag{margin-left:auto;font-size:10.5px;color:var(--muted);padding:1px 7px;border-radius:999px;background:var(--panel-soft);border:1px solid var(--line);white-space:nowrap}
+.scn-card-step-name{min-width:0;overflow-wrap:anywhere}
+.scn-card-step-tag{max-width:38%;overflow-wrap:anywhere;margin-left:auto;font-size:10.5px;color:var(--muted);padding:1px 7px;border-radius:999px;background:var(--panel-soft);border:1px solid var(--line);text-align:center}
 .scn-card-footer{margin-top:auto;padding:10px 15px 12px;border-top:1px solid var(--line);background:var(--panel-soft);border-radius:0 0 13px 13px;display:flex;align-items:center;gap:7px;flex-wrap:wrap}
 .scn-card-footer-extra{margin-left:auto;display:flex;gap:6px;align-items:center}
 .scn-card-more{margin-left:auto;position:relative}

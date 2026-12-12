@@ -441,6 +441,8 @@ def build_parser(parser_class, *, limit, positive_int, scan_depth, bounded):
     semantic_actions.add_parser("drop", help="Remove the semantic index and its settings; knowledge is untouched")
     brief_cmd = commands.add_parser("brief", help="Collect task context: knowledge, changed files, source checks")
     brief_cmd.add_argument("query", help="The task or question to collect context for")
+    brief_cmd.add_argument("--for-planning", action="store_true",
+                           help="Use spare space for one unverified lead from similar work")
     brief_cmd.add_argument("--project", help="Recall project boost; scopes optional Git source checks and identifies a diff repository")
     brief_cmd.add_argument("--base", help="Explicit endpoint diff base; without base or --check-sources no Git operations run")
     brief_mode = brief_cmd.add_mutually_exclusive_group()

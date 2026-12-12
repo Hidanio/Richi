@@ -258,8 +258,11 @@ def add_commands(commands, api):
 
     status_cmd = actions.add_parser("status", help="Show the full status and steps of one scenario run")
     status_cmd.add_argument("run_id", metavar="RUN", help="Run ID")
-    status_cmd.add_argument("--findings", action="store_true",
-                            help="Include deduplicated review findings with canonical finding_id and current feedback")
+    detail = status_cmd.add_mutually_exclusive_group()
+    detail.add_argument("--findings", action="store_true",
+                        help="Include deduplicated review findings with canonical finding_id and current feedback")
+    detail.add_argument("--step", dest="step_key", metavar="STEP",
+                        help="Show the stored data, artifacts and attempt status for one exact step key")
 
     runs_cmd = actions.add_parser("runs", help="List scenario runs in this workspace")
     runs_cmd.add_argument("--active", action="store_true", help="Only running, waiting or paused runs")
@@ -1431,6 +1434,8 @@ def run(conn, args, api, database, *, workspace=None, checked_project=None, proj
                                            checked_project=checked_project, project_path=project_path,
                                            author=author, expected_revision=exp_rev, runtime_io=runtime_io)
     if action == "status":
+        if getattr(args, "step_key", None) is not None:
+            return scenario_runs.step_result(conn, api, args.run_id, args.step_key, checked_project=checked_project)
         return scenario_runs.run_status(conn, api, args.run_id, checked_project=checked_project,
                                         include_findings=bool(getattr(args, "findings", False)))
     if action == "runs":
@@ -1672,6 +1677,19 @@ def map_list_worker(database, workspace, api):
     return 0
 
 
+def map_step_result_worker(database, run_id, step_key, api):
+    """Load one step's structured output when the reader opens it."""
+    try:
+        with closing(api.connect_workspace(Path(database), readonly=True)) as conn, api.transaction(conn, write=False):
+            api.backend(conn)
+            result = scenario_runs.step_result(conn, api, run_id, step_key)
+    except (OSError, sqlite3.Error, api.MemoryError) as exc:
+        return _map_worker_error(exc, api, expose=True)
+    payload = {key: result[key] for key in ("attempts", "status", "data")}
+    sys.stdout.buffer.write(json.dumps(payload, ensure_ascii=False).encode("utf-8"))
+    return 0
+
+
 def map_run_worker(database, run_id, api):
     """Private map read of one run's detailed step state and event journal."""
     try:
@@ -1732,7 +1750,15 @@ def map_run_worker(database, run_id, api):
                 if isinstance(definition.get("layout"), dict):
                     run_data["layout"] = definition["layout"]
                 by_id = {step["id"]: step for step in def_steps if "id" in step}
+                record_verifiers = {spec.get("params", {}).get("verified_by") for spec in def_steps
+                                    if spec.get("type") == "memory.record"}
+                results_by_key = {row["step_key"]: row["result_json"] for row in step_rows}
                 for step in run_data.get("steps", []):
+                    result_json = results_by_key.get(step["key"])
+                    result = json.loads(result_json).get("data") if result_json else None
+                    step.update(scenario_findings.map_step_evidence(run_data["scenario_id"], step, result))
+                    if step["id"] in record_verifiers:
+                        step["verifies_record"] = True
                     spec = by_id.get(step.get("id"))
                     if not spec:
                         continue

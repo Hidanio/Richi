@@ -7,7 +7,7 @@ from .output import rendered
 
 
 OPTIONAL_TIERS = ("weak_candidates", "candidates")
-EXCERPT_NOTE = "Partial verbatim excerpt; limitations may be omitted. Read the full record before drawing a conclusion."
+EXCERPT_NOTE = "Verbatim excerpt may omit limits. Read the full record before use."
 CAUTION = re.compile(r"\b(?:not|no|never|only|failed|without|limit\w*|caveat\w*|unverified|historical|unknown|не|нет|только|без|огранич\w*|неудач\w*|историчес\w*|неподтверж\w*|неизвест\w*)\b", re.I)
 
 
@@ -27,12 +27,33 @@ def bounded(low, high, label):
 max_chars = bounded(2000, 100000, "max-chars")
 
 
+def has_run_history(text):
+    """A later memory.record append can supersede an earlier recommendation."""
+    return "\n--- Run " in text and re.search(r"(?m)^--- Run [^\r\n]+ ---\r?$", text) is not None
+
+
+def has_omission(text):
+    """Keep inline code like dst[...] and Rust [..] distinct from gaps in prose."""
+    return re.search(r"\[…\]|(?<![\w)\]])\[\.\.\.\](?!\w)|(?m:^[ \t]*\[\.\.\][ \t]*\r?$)", text) is not None
+
+
 def excerpt(text, limit):
     if len(text) <= limit:
         return text, False
-    if not limit:
+    if not limit or has_run_history(text):
         return "", True
-    sentences = [s.strip() for s in re.split(r"(?<=[.!?])\s+(?!\d)|\n+", text) if s.strip()]
+    sentences = []
+    start = 0
+    for boundary in re.finditer(r"(?<=[.!?])\s+(?!\d)|\n+", text):
+        piece = text[start:boundary.start()].strip()
+        if re.fullmatch(r"\d+\.", piece):
+            continue  # Keep a list number with the text of its item.
+        if piece:
+            sentences.append(piece)
+        start = boundary.end()
+    tail = text[start:].strip()
+    if tail:
+        sentences.append(tail)
     if not sentences:
         return "", bool(text)
     # Keep complete sentences. Leading context, explicit cautions and final outcome
@@ -74,8 +95,44 @@ def partial_sources(card):
     return card.get("sources_omitted") or any(source.get("measurements_omitted") for source in card.get("sources", []))
 
 
+def trim_freshness(card):
+    """Keep the historical warning for scenario steps and the status for Git checks."""
+    view = card.pop("freshness", {})
+    if view.get("class") == "historical":
+        card["freshness"] = {"class": view["class"], "status": view["status"]}
+
+
+def short_recheck_reason(reason):
+    if "TTL expired (" in reason:
+        return "TTL expired."
+    if "quarantine expired (" in reason:
+        return "Quarantine expired."
+    if reason.startswith("Question asks about current status;"):
+        return "Verify current status against its source."
+    return reason
+
+
+def authored_lead(text):
+    """Recognize a lead paragraph followed by the author's explicit details section."""
+    if has_run_history(text):
+        return ""
+    parts = re.split(r"\r?\n[ \t]*\r?\n", text, maxsplit=1)
+    if len(parts) == 2 and re.match(r"## (?:Подробности|Details)[ \t]*\r?\n", parts[1], re.I):
+        return parts[0].strip()
+    return ""
+
+
+def summary_excerpt(text, limit):
+    if len(text) > limit:
+        lead = authored_lead(text)
+        if lead:
+            # A qualification can be the last sentence of the lead.
+            return (lead if len(lead) <= limit else ""), True
+    return excerpt(text, limit)
+
+
 def card(record, ref, summary_chars=1100):
-    summary, partial = excerpt(record.get("summary", ""), summary_chars)
+    summary, partial = summary_excerpt(record.get("summary", ""), summary_chars)
     title = record.get("title", record.get("name", ""))
     sources = record.get("sources", [])
     projects = record.get("project_ids", [])
@@ -97,7 +154,36 @@ def card(record, ref, summary_chars=1100):
     return result
 
 
-def fit_response(response, maximum):
+def _rendered_size(value):
+    length = len(rendered(value))
+    while value["budget"]["output_chars"] != length:
+        value["budget"]["output_chars"] = length
+        length = len(rendered(value))
+    return length
+
+
+def fit_response(response, maximum, authored_leads=None):
+    value = _fit_response(response, maximum)
+    if not authored_leads:
+        return value
+    # Rank, retained records and citation witnesses are already settled.
+    # Reuse the freed budget for whole author-written conclusions, in order.
+    cards = value.get("results", []) + ([value["entry"]] if value.get("entry") else [])
+    partial = [card for card in cards if card.get("is_excerpt") and card.get("ref") in authored_leads
+               and not card["summary_excerpt"].startswith(authored_leads[card["ref"]])]
+    if not partial:
+        return value
+    for card in partial:
+        card.update(summary_excerpt="", is_excerpt=True, excerpt_note=EXCERPT_NOTE)
+    for card in partial:
+        card["summary_excerpt"] = authored_leads[card["ref"]]
+        if _rendered_size(value) > maximum:
+            card["summary_excerpt"] = ""
+    _rendered_size(value)
+    return value
+
+
+def _fit_response(response, maximum):
     """Bound the actual JSON stdout, keeping original source objects intact.
 
     Over-budget cards are omitted rather than presenting a chopped source URL or
@@ -163,12 +249,7 @@ def fit_response(response, maximum):
                                       ambiguity.get("aliases_truncated") or
                                       any(c.get("title_truncated") or c.get("project_ids_omitted")
                                           for c in ambiguity["candidates"]))
-        for _ in range(8):
-            size = len(rendered(value))
-            if value["budget"]["output_chars"] == size:
-                return size
-            value["budget"]["output_chars"] = size
-        return len(rendered(value))
+        return _rendered_size(value)
 
     if measure() <= maximum:
         return value
@@ -178,7 +259,7 @@ def fit_response(response, maximum):
         for item in cards():
             text = item.get("summary_excerpt", "")
             if len(text) > length:
-                item["summary_excerpt"], _ = excerpt(text, length)
+                item["summary_excerpt"], _ = summary_excerpt(text, length)
                 item["is_excerpt"] = True
                 item["excerpt_note"] = EXCERPT_NOTE
         if measure() <= maximum:
@@ -199,15 +280,11 @@ def fit_response(response, maximum):
         value["edges"].pop()
     if measure() > maximum:
         for item in cards():
-            item.pop("freshness", None)
+            trim_freshness(item)
     if measure() > maximum:
         for item in cards():
-            reasons = item.get("recheck_reasons")
-            if reasons:
-                kept = [r for r in reasons if "TTL expired (" not in r and "quarantine expired (" not in r]
-                if not kept and item.get("needs_recheck"):
-                    kept = ["Quarantine expired." if any("quarantine expired (" in r for r in reasons) else "TTL expired."]
-                item["recheck_reasons"] = kept
+            if item.get("recheck_reasons"):
+                item["recheck_reasons"] = [short_recheck_reason(r) for r in item["recheck_reasons"]]
     while len(value.get("results", [])) > 1 and measure() > maximum:
         value["results"].pop()
     if value.get("read_order"):
@@ -254,9 +331,5 @@ def fit_response(response, maximum):
         value["ambiguity"] = {"detected": True, "concept_count": original_ambiguity["concept_count"],
                               "candidates": [], "omitted_candidates": original_ambiguity["concept_count"],
                               "note": "Several recorded meanings exist; ambiguity details could not fit this budget."}
-    for _ in range(8):
-        size = len(rendered(value))
-        if value["budget"]["output_chars"] == size:
-            break
-        value["budget"]["output_chars"] = size
+    _rendered_size(value)
     return value

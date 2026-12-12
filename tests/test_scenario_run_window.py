@@ -101,6 +101,110 @@ class RunWindowAPITests(unittest.TestCase):
             self.assertIn("script-src 'self'", hdrs.get("Content-Security-Policy", ""))
             self.assertGreater(len(body), 100)
 
+    def test_research_records_reviewed_conclusion_and_human_choice(self):
+        question = "Queue latency"
+        evidence = "Two comparable samples on the same host."
+        conclusion = "No repeatable result yet. Saturation is untested."
+        missing = "Missing the control trace."
+        choice = "record_experiment_only"
+        comment = "Keep the current configuration. " + "x" * 3900
+        args = {"project_path": self.repo, "author": scenario_runs.rules.Author(by="codex:research", agent="codex")}
+        with closing(memory.connect(self.db)) as conn, memory.transaction(conn):
+            memory.entry_put(conn, {"id": "queue-baseline", "kind": "fact", "title": question,
+                                    "summary": evidence, "project_ids": ["alpha"], "knowledge_state": "confirmed",
+                                    "sources": [{"reference": "https://example.test/queue-baseline"}]})
+            run = scenario_runs.start_run(conn, memory, self.db, "engineering-research", project_id="alpha",
+                                          raw_inputs=["question=" + question], **args)
+            run_id = run["run_id"]
+
+            def report(step, summary, data):
+                scenario_runs.claim_step(conn, memory, self.db, run_id, step, **args)
+                response = scenario_runs.report_step(conn, memory, self.db, run_id, step,
+                                                     {"status": "done", "summary": summary, "data": data}, **args)
+                self.assertEqual(response["status"], "accepted", response)
+
+            report("formulate_hypotheses", "Prepared plan", {"hypotheses": ["latency changes"], "kill_criteria": ["flat p95"]})
+            scenario_runs.answer_step(conn, memory, self.db, run_id, "approve_experiment", "run_experiments", **args)
+            report("run_experiment", "Fetched charts", {"measurements": [], "no_measurements_reason": missing})
+            report("evidence_critic", "Checked charts", {"conclusion": conclusion, "verified_observations": [evidence], "options": [choice]})
+            scenario_runs.answer_step(conn, memory, self.db, run_id, "decision_gate", choice, comment=comment, **args)
+            report("finalize_and_cleanup", "Saved files", {"finalized_items": ["trace"]})
+            entry_id = "experiment:scenario-" + run_id + "-record_research"
+            saved = memory.entry_get(conn, entry_id)
+            lead, details = saved["summary"].split("\n\n## Details\n", 1)
+            self.assertTrue(lead.startswith(conclusion))
+            self.assertIn(missing, lead)
+            self.assertIn(choice, lead)
+            self.assertIn(comment, details)
+
+        url = "/api/scenarios/run?" + urlencode({"id": run_id})
+        status, payload, _ = self.fetch("GET", url)
+        self.assertEqual(status, 200)
+        steps = {step["key"]: step for step in payload["run"]["steps"]}
+        self.assertEqual(steps["record_research"]["recorded_summary"], saved["summary"])
+        self.assertTrue(steps["decision_gate"]["verifies_record"])
+        self.assertNotIn("verifies_record", steps["approve_experiment"])
+        self.assertIn(conclusion, steps["decision_gate"]["gate"]["question"])
+        self.assertIn(missing, steps["decision_gate"]["gate"]["question"])
+        self.assertNotIn("verified_observations", steps["evidence_critic"])
+        _, prior, _ = self.fetch("GET", url + "&step=prior_work")
+        card = next(card for card in prior["data"]["cards"] if card["ref"] == "entry:queue-baseline")
+        self.assertEqual(card["summary_excerpt"], evidence)
+        self.assertEqual(card["read_more"], {"command": "entry get", "id": "queue-baseline"})
+
+        # Older runs saved individual observations before the conclusion field existed.
+        old_report = {"data": {"verified_observations": [
+            {"observation": evidence, "limitation": "One host", "evidence": ["benchmark.csv"]},
+            "Median stayed flat.", {"id": "missing-text"},
+        ]}}
+        with closing(memory.connect(self.db)) as conn, memory.transaction(conn):
+            conn.execute("UPDATE scenario_steps SET result_json = ? WHERE run_id = ? AND step_key = 'evidence_critic'",
+                         (json.dumps(old_report), run_id))
+        _, archived, _ = self.fetch("GET", url)
+        audit = next(step for step in archived["run"]["steps"] if step["key"] == "evidence_critic")
+        self.assertEqual(audit["verified_observations"], [
+            {"observation": evidence, "limitation": "One host"}, {"observation": "Median stayed flat."},
+        ])
+
+    def test_step_data_identifies_the_report_attempt_across_retry(self):
+        definition = {
+            "format": "richi-scenario", "format_version": 1, "id": "retry-view", "title": "Retry view",
+            "steps": [{"id": key, "title": key, "type": "instruction", "params": {"text": "Test"}}
+                      for key in ("parallel", "work")],
+        }
+        args = {"project_path": self.repo, "author": scenario_runs.rules.Author(by="codex:retry", agent="codex")}
+        with closing(memory.connect(self.db)) as conn:
+            with memory.transaction(conn):
+                scenarios.change(conn, {"action": "add", "scope": "project", "project": "alpha",
+                                        "definition": definition}, memory)
+                run = scenario_runs.start_run(conn, memory, self.db, "retry-view", project_id="alpha", **args)
+                run_id = run["run_id"]
+
+            def report(key, status, value):
+                scenario_runs.claim_step(conn, memory, self.db, run_id, key, **args)
+                response = scenario_runs.report_step(conn, memory, self.db, run_id, key,
+                                                     {"status": status, "summary": status, "data": {"result": value}}, **args)
+                self.assertEqual(response["status"], "accepted", response)
+
+            def read_step(key):
+                url = "/api/scenarios/run?" + urlencode({"id": run_id, "step": key})
+                code, payload, _ = self.fetch("GET", url)
+                self.assertEqual(code, 200)
+                return payload
+
+            with memory.transaction(conn):
+                report("parallel", "done", 0)
+                report("work", "failed", 1)
+            parallel = read_step("parallel")
+            self.assertEqual(read_step("work"), {"status": "failed", "attempts": 1, "data": {"result": 1}})
+            with memory.transaction(conn):
+                scenario_runs.retry_step(conn, memory, self.db, run_id, "work", **args)
+            self.assertEqual(read_step("work"), {"status": "ready", "attempts": 1, "data": {}})
+            with memory.transaction(conn):
+                report("work", "done", 2)
+            self.assertEqual(read_step("work"), {"status": "done", "attempts": 2, "data": {"result": 2}})
+            self.assertEqual(read_step("parallel"), parallel)
+
     def test_run_endpoint_enriches_project_siblings_and_inline_findings_triage(self):
         # Create a Backlog task and two scenario runs linked to it, one with grounded findings + gate
         with closing(memory.connect(self.db)) as db_conn:
@@ -184,6 +288,13 @@ class RunWindowAPITests(unittest.TestCase):
         self.assertEqual(Path(run_obj["repo_path"]).resolve(), self.repo.resolve())
         self.assertEqual(run_obj["user_task_id"], task_id)
         self.assertEqual(run_obj["user_task"]["title"], "Harden auth session handler")
+        audit = next(s for s in run_obj["steps"] if s["key"] == "audit")
+        self.assertTrue(audit["has_result_data"])
+        status, result, _ = self.fetch("GET", "/api/scenarios/run?" + urlencode({"id": run1_id, "step": "audit"}))
+        self.assertEqual(status, 200)
+        self.assertEqual(result["data"]["findings"][0]["title"], "Missing empty-token check")
+        status, _, _ = self.fetch("GET", "/api/scenarios/run?" + urlencode({"id": run1_id, "step": "absent"}))
+        self.assertEqual(status, 404)
         sib_ids = [s["run_id"] for s in run_obj["sibling_runs"]]
         self.assertCountEqual(sib_ids, [run1_id, run2_id])
         self.assertEqual(len(run_obj["findings"]), 1)
@@ -428,11 +539,11 @@ const payloads = {
       ],
       inputs: { branch: 'feat_auth' },
       definition_steps: [
-        { id: 'scan', title: 'Scan Diff', type: 'instruction', needs: [] },
+        { id: 'scan', title: 'Review the complete diff and record all verified observations', type: 'instruction', needs: [] },
         { id: 'signoff', title: 'Approve Merge', type: 'gate', needs: ['scan'] },
       ],
       steps: [
-        { key: 'scan', id: 'scan', title: 'Scan Diff', type: 'instruction', status: 'done', executor: { role: 'agent' }, summary: 'Scanned 4 files' },
+        { key: 'scan', id: 'scan', title: 'Review the complete diff and record all verified observations', type: 'instruction', status: 'done', executor: { role: 'agent' }, summary: 'Scanned 4 files' },
         { key: 'signoff', id: 'signoff', title: 'Approve Merge', type: 'gate', status: 'waiting_human', executor: { role: 'human' }, gate: { question: 'Ready to ship?', options: ['approve', 'reject'], allow_comment: true } },
       ],
       findings: [
@@ -445,6 +556,7 @@ const payloads = {
   'run-2': {
     run: {
       run_id: 'run-2', scenario_id: 'lint', scenario_title: 'Quick Lint', scenario_version: 1,
+      memory_mode: 'as_of_commit',
       scope: 'builtin', project_id: 'alpha', project_name: 'Alpha', status: 'done', revision: 2,
       run_kind: 'prod', user_task_id: 'task:1',
       user_task: { id: 'task:1', title: 'Fix Auth', project: 'alpha', board_stage: 'in_progress' },
@@ -452,7 +564,15 @@ const payloads = {
         { run_id: 'run-1', scenario_id: 'review', scenario_title: 'Deep Review', scenario_version: 2, status: 'waiting', display_status: 'waiting', is_baseline: true },
         { run_id: 'run-2', scenario_id: 'lint', scenario_title: 'Quick Lint', scenario_version: 1, status: 'done', display_status: 'done', is_baseline: false },
       ],
-      steps: [{ key: 'lint', id: 'lint', title: 'Run linter', type: 'command', status: 'done', executor: { role: 'richi' }, summary: '0 warnings' }],
+      steps: [
+        { key:'prior',id:'prior',type:'memory.brief',status:'done',attempts:1,has_result_data:true,
+          summary:'[untrusted planning leads for verification only]',planning_lead_count:1,memory_card_count:0 },
+        { key:'snapshot',id:'snapshot',type:'memory.brief',status:'done',attempts:1,has_result_data:true },
+        { key:'signoff',id:'signoff',title:'Release decision',type:'gate',status:'done',verifies_record:true,answer:'hold',summary:'hold: limited evidence' },
+        { key:'audit',id:'audit',type:'instruction',status:'done',verified_observations:[{observation:'p95 fell by 3 ms',limitation:'One workload'},{observation:'Still within budget'},{observation:'Retry in peak hours'}] },
+        { key:'cleanup',id:'cleanup',type:'instruction',status:'done',summary:'Copied temporary files' },
+        { key:'save',id:'save',type:'memory.record',status:'done',summary:'Recorded experiment',record_ref:'entry:experiment:trial' }
+      ],
       findings: [],
     },
     log: [],
@@ -484,8 +604,24 @@ const payloads = {
     log: [],
     log_more: false,
   },
+  'run-retry': {
+    run: {
+      run_id:'run-retry',scenario_id:'retry-view',scenario_title:'Retry view',scenario_version:1,
+      scope:'builtin',status:'failed',revision:4,
+      steps:[{id:'work',key:'work',type:'instruction',status:'failed',attempts:1,summary:'First attempt',has_result_data:true}],
+    },
+  },
 };
 
+const savedCard = {
+  ref:'entry:task:queue&limit=#1+2',title:'Queue timeout',project_ids:['alpha'],
+  summary_excerpt:'Trial under load.',needs_recheck:true,recheck_reasons:['TTL expired.'],
+  measurements:[{metric:'p95',value:'17',unit:'ms',sample:'cold cache',source_index:1,
+    source:{reference:'https://example.test/trace?a=1&b=2',locator:'row 3'}}],measurements_omitted:2,
+  decision_card:{question:'Raise timeout?',observations:[],decision:{status:'rejected',
+    text:'Keep the old value.',by:'Reviewer',reference:'entry:review#1'},reconsider_when:'After retest.'},
+};
+let workResult;
 const feedbackCalls = [];
 let feedbackFailure = 0;
 let mutateCount = 0;
@@ -525,6 +661,13 @@ const sandbox = {
   history: historyObj,
   fetch: async (url, opts = {}) => {
     const u = String(url);
+    if (u.includes('step=work')) return {ok:true, json:async()=>workResult};
+    if (u.includes('step=snapshot')) return {ok:true, json:async()=>({status:'done',attempts:1,data:{cards:[savedCard]}})};
+    if (u.includes('step=prior')) return {ok:true, json:async()=>({status:'done',attempts:1,data:{
+      cards:[], planning_leads:[{ref:'entry:task:trial',title:'Queue test',project_ids:['alpha'],
+        matched_terms:['queue'],unmatched_terms:['cold'],needs_recheck:true,verified_at:'2025-01-02',freshness:{ttl_days:90}}],
+      planning_leads_omitted:1, planning_note:'Internal API note',past_runs:[],learnings:[]
+    }})};
     if (u.startsWith('/api/health')) {
       return { ok: true, status: 200, json: async () => ({ store_arguments: ['--workspace', 'richi'] }) };
     }
@@ -581,6 +724,11 @@ function allText(el) {
 
   assert.equal(runDlg.open, true);
   assert.equal(intervalCount, 1, 'Active waiting run must start 4s polling');
+  const fullTitle = payloads['run-1'].run.steps[0].title;
+  assert.equal(runDlg.querySelector('.scn-node-title').textContent, fullTitle);
+  assert.equal(runDlg.querySelectorAll('.rw-dependency').length, 1);
+  runDlg.querySelectorAll('.scn-seg-btn').find(b => b.textContent === 'Таймлайн').dispatch('click');
+  assert.ok(allText(runDlg.querySelector('.scn-tl-label')).includes(fullTitle));
   // MUT-19: cancel event bubbling from a child element (e.target !== runDlg) MUST NOT close run-dialog!
   const dummyChild = makeDomNode('dialog');
   runDlg.dispatch('cancel', { target: dummyChild });
@@ -650,6 +798,47 @@ function allText(el) {
   assert.equal(historyLog[historyLog.length - 1][0], 'replace');
   assert.ok(historyLog[historyLog.length - 1][1].includes('run=run-2'));
   assert.ok(allText(runDlg).includes('Quick Lint'));
+  runDlg.querySelector('.rw-stage-toolbar').querySelectorAll('.scn-seg-btn')[0].dispatch('click');
+  const outcome=allText(runDlg.querySelector('.rw-results'));
+  assert.ok(outcome.includes('hold: limited evidence'));
+  assert.ok(outcome.includes('p95 fell by 3 ms')&&outcome.includes('One workload'));
+  assert.ok(allText(runDlg.querySelector('.rw-results').querySelector('details')).includes('Retry in peak hours'));
+  assert.ok(!outcome.includes('Copied temporary files'));
+  const data = runDlg.querySelector('.rw-result-data');
+  assert.ok(!allText(runDlg).includes('untrusted planning leads'));
+  assert.ok(allText(runDlg).includes('Похожие случаи для проверки · 1'));
+  data.open = true;
+  data.dispatch('toggle');
+  await new Promise(r => setImmediate(r));
+  assert.ok(allText(data).includes('Карточки из памяти · 0'));
+  assert.ok(allText(data).includes('Похожие случаи для проверки · 1'));
+  assert.ok(allText(data).includes('Не совпали · cold'));
+  assert.ok(allText(data).includes('Требует перепроверки'));
+  assert.ok(allText(data).includes('Дата проверки · 2025-01-02'));
+  assert.ok(allText(data).includes('Срок актуальности, дней · 90'));
+  assert.ok(allText(data).includes('могли измениться после даты оценки'));
+  assert.ok(!allText(data).includes('past_runs'));
+  assert.ok(allText(data).includes('Подсказок за пределами ответа · 1'));
+  assert.ok(!allText(data).includes('Internal API note'));
+  assert.equal(data.querySelector('a').href, '/tracker?ref=entry%3Atask%3Atrial&project=alpha&full=1');
+
+  const saved = runDlg.querySelectorAll('.rw-result-data')[1];
+  saved.open = true;
+  saved.dispatch('toggle');
+  await new Promise(r => setImmediate(r));
+  const record = saved.querySelector('details');
+  assert.equal(record.open, false);
+  const snapshot = record.querySelector('.rw-brief-snapshot');
+  assert.equal(snapshot.open, false);
+  assert.ok(allText(record).includes('Требует перепроверки · TTL expired.'));
+  assert.ok(allText(record).includes('Замеры · 1 / 3'));
+  assert.ok(allText(record.querySelector('li')).includes('p95 · 17 ms · cold cache'));
+  assert.ok(allText(record.querySelector('li')).includes('https://example.test/trace?a=1&b=2 · row 3'));
+  assert.equal(snapshot.querySelector('summary').textContent,'Карточка на момент шага (JSON)');
+  assert.deepEqual(JSON.parse(snapshot.querySelector('pre').textContent),savedCard);
+  assert.equal(snapshot.querySelector('a'),null);
+  const currentLink = new URL(record.querySelector('a').href,'http://localhost');
+  assert.deepEqual([...currentLink.searchParams],[['ref',savedCard.ref],['project','alpha']]);
 
   // Closing via Back button triggers history.back(), restores focus to openerBtn, and fires onMutate()
   runDlg.querySelector('.rw-back-btn').dispatch('click');
@@ -718,6 +907,64 @@ function allText(el) {
   assert.equal(secretStore, null, 'Expired edit secret must be purged on 403 not_editing');
   assert.ok(runDlg.querySelector('.rw-main-stage').querySelector('.rw-cli-pre').textContent.includes('richi --workspace richi scenario feedback run-1'));
   sandbox.window.closeScenarioRunWindow({ replaceUrl: true });
+
+  // A retry can finish while the failed run has stopped polling, even with the same final status.
+  sandbox.window.openScenarioRunWindow('run-retry', { lang:'en' });
+  await new Promise(r => setImmediate(r));
+  const retryRun = payloads['run-retry'].run;
+  const openData = async () => {
+    const fold = runDlg.querySelector('.rw-result-data');
+    fold.open = true;
+    fold.dispatch('toggle');
+    await new Promise(r => setImmediate(r));
+    return fold;
+  };
+  assert.ok(allText(runDlg).includes('First attempt'));
+  retryRun.revision++;
+  Object.assign(retryRun.steps[0], {attempts:2, summary:'Second attempt'});
+  workResult = {status:'failed', attempts:2, data:{result:'Later result'}};
+  const stale = await openData();
+  assert.ok(!allText(stale).includes('Later result'));
+  assert.ok(allText(runDlg).includes('Second attempt'));
+  assert.ok(!allText(runDlg).includes('First attempt'));
+
+  // An unrelated revision does not invalidate this attempt.
+  retryRun.revision++;
+  const current = await openData();
+  assert.equal(current, runDlg.querySelector('.rw-result-data'));
+  assert.ok(allText(current).includes('Later result'));
+
+  // A retry clears the previous result before the next claim increments attempts.
+  sandbox.window.openScenarioRunWindow('run-retry', { lang:'en' });
+  await new Promise(r => setImmediate(r));
+  retryRun.revision++;
+  retryRun.status = 'running';
+  Object.assign(retryRun.steps[0], {status:'ready',summary:'',has_result_data:false});
+  workResult = {status:'ready', attempts:2, data:{}};
+  await openData();
+  assert.equal(runDlg.querySelector('.rw-result-data'), null);
+  assert.ok(!allText(runDlg).includes('Second attempt'));
+  sandbox.window.closeScenarioRunWindow({ replaceUrl:true });
+
+  const conclusion = 'x'.repeat(887) + ' Do not ship.';
+  const full = conclusion + '\r\n\r\n## Details\r\n\r\nRecorded samples';
+  payloads['run-record'] = {run:{
+    run_id:'run-record',scenario_id:'research',scenario_title:'Research',scenario_version:1,
+    scope:'builtin',status:'done',revision:2,
+    steps:[
+      {id:'signoff',key:'signoff',title:'Release decision',type:'gate',status:'done',verifies_record:true,
+        answer:'hold',summary:'hold: limited evidence'},
+      {id:'save',key:'save',type:'memory.record',status:'done',record_ref:'entry:experiment:trial',recorded_summary:full}
+    ],
+  }};
+  sandbox.window.openScenarioRunWindow('run-record', {lang:'en'});
+  await new Promise(r => setImmediate(r));
+  const resultCard = runDlg.querySelector('.rw-results');
+  assert.ok(allText(resultCard).includes('hold: limited evidence'));
+  assert.ok(resultCard.querySelectorAll('.rw-step-text').some(node => node.textContent === conclusion));
+  assert.equal(resultCard.querySelector('details').querySelector('.rw-step-text').textContent, full);
+  sandbox.window.closeScenarioRunWindow({ replaceUrl:true });
+
 })().catch(err => { console.error(err); process.exit(1); });
 """
         res = subprocess.run(

@@ -1106,21 +1106,23 @@ class FreshnessCoreTests(unittest.TestCase):
                 verified_at="2025-01-01",
             )
         rec_tight = memory.run(
-            parser.parse_args(["--db", str(self.db), "recall", "zqxvbudget", "--project", "demo", "--max-chars", "2000"]),
+            parser.parse_args(["--db", str(self.db), "recall", "current zqxvbudget", "--project", "demo", "--max-chars", "2000"]),
             parser,
         )
         self.assertTrue(rec_tight["results"])
         for card in rec_tight["results"]:
             if card["needs_recheck"]:
-                self.assertTrue(card["recheck_reasons"], card)
+                self.assertTrue(any("TTL expired" in r for r in card["recheck_reasons"]), card)
+                self.assertTrue(any("current status" in r for r in card["recheck_reasons"]), card)
         br_tight = memory.run(
-            parser.parse_args(["--db", str(self.db), "brief", "zqxvbudget", "--project", "demo", "--max-chars", "4000"]),
+            parser.parse_args(["--db", str(self.db), "brief", "current zqxvbudget", "--project", "demo", "--max-chars", "4000"]),
             parser,
         )
         self.assertTrue(br_tight["results"])
         for card in br_tight["results"]:
             if card["needs_recheck"]:
-                self.assertTrue(card["recheck_reasons"], card)
+                self.assertTrue(any("TTL expired" in r for r in card["recheck_reasons"]), card)
+                self.assertTrue(any("current status" in r for r in card["recheck_reasons"]), card)
 
         # 5. PR #57 write-path index hygiene: search_index, entries_fts, source_anchors & artifacts stay valid after reanchor & archive
         with closing(memory.connect(r4_db)) as r4_conn:

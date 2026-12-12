@@ -2,13 +2,14 @@
 
 from contextlib import closing
 import hashlib
+import json
 import os
 import re
 import shlex
 import sqlite3
 from urllib.parse import parse_qs
 
-from . import artifact_catalog, artifact_shortlinks, graph, memory, recall, scenario_tasks, tool_catalog, tracker
+from . import artifact_catalog, artifact_shortlinks, compact, graph, measurements, memory, recall, scenario_tasks, tool_catalog, tracker
 
 
 CATEGORIES = ("materials", "concepts", "tools")
@@ -17,13 +18,13 @@ KINDS = memory.KINDS | {"concept", "tool"}
 # project through documented use in a confirmed entry as well as direct use.
 _CATALOG = """
     SELECT 'materials' AS category, 'entry:' || e.id AS ref, e.title, e.summary,
-           e.kind, e.knowledge_state, e.updated_at, e.work_state
+           e.kind, e.knowledge_state, e.updated_at, e.work_state, e.tags
     FROM entry_projects p JOIN entries e ON e.id = p.entry_id
     WHERE p.project_id = :project
       AND NOT (e.kind = 'task' AND (CASE WHEN json_valid(e.tags) THEN EXISTS (SELECT 1 FROM json_each(e.tags) WHERE value = 'scenario-run') ELSE 0 END))
     UNION ALL
     SELECT CASE e.kind WHEN 'concept' THEN 'concepts' ELSE 'tools' END,
-           'entity:' || e.id, e.title, e.summary, e.kind, e.knowledge_state, e.updated_at, NULL
+           'entity:' || e.id, e.title, e.summary, e.kind, e.knowledge_state, e.updated_at, NULL, '[]'
     FROM entities e WHERE
         (e.kind = 'concept' AND EXISTS (
             SELECT 1 FROM graph_edges g WHERE g.from_ref = 'entity:' || e.id
@@ -34,6 +35,154 @@ _CATALOG = """
 
 
 annotate_artifact_sources = artifact_shortlinks.annotate_sources
+
+
+def _reading_preview(text):
+    """Keep one continuous passage, preferring complete sentences at the length limit."""
+    text = (text or "").strip()
+    authored = compact.authored_lead(text)
+    lead = authored or text
+    if compact.has_run_history(text) or compact.has_omission(lead):
+        return ""
+    if authored:
+        return lead if len(lead) <= 900 and len(lead.splitlines()) <= 10 else ""
+    window = "".join(lead[:700].splitlines(keepends=True)[:8])
+    if window == lead:
+        return lead
+    paragraphs = list(re.finditer(r"\r?\n[ \t]*\r?\n", window))
+    start = paragraphs[-1].end() if paragraphs else 0
+    hard = "".join(lead[:900].splitlines(keepends=True)[:10])
+    next_break = re.search(r"\r?\n[ \t]*\r?\n", lead[start:])
+    paragraph_end = start + next_break.start() if next_break else len(lead)
+    sample = lead[start:min(len(hard), paragraph_end)]
+    quantities = list(re.finditer(r"(?<![\w-])\d+(?:[.,]\d+)?", sample))
+    sentence_stop = r'''(?:[.!?][»”"')\]]*(?=\s)|\n)'''
+    if len(quantities) >= 2:
+        if paragraph_end <= len(hard):
+            return lead[:paragraph_end].rstrip()
+        # A pair of figures and the following sentence often describe different
+        # populations. Keep the adjacent sentence intact when it fits.
+        pair_end = start + quantities[1].end()
+        ends = [stop.end() for stop in re.finditer(sentence_stop, lead[:len(hard) + 1])
+                if pair_end <= stop.end() <= len(hard)]
+        if len(ends) >= 2:
+            end = max(ends[1], max((p for p in ends if p <= len(window)), default=0))
+            return lead[:end].rstrip()
+    if paragraphs:
+        return lead[:paragraphs[-1].start()].rstrip()
+    # Inspect the following character in the original so a decimal or a word
+    # at the character limit cannot look like the end of a sentence.
+    stops = re.finditer(sentence_stop, lead[:len(window) + 1])
+    end = max((stop.end() for stop in stops if stop.end() <= len(window)), default=0)
+    if end:
+        return window[:end].rstrip()
+    # One long sentence or identifier may contain no natural sentence boundary.
+    words = window.rsplit(None, 1)
+    return words[0] if len(words) == 2 and not lead[len(window)].isspace() else window.rstrip()
+
+
+_CAVEAT_LABEL = re.compile(
+    r"(?im)^[ \t]{0,3}(?:#{1,6}[ \t]+)?(?:\*\*)?"
+    r"(?:ограничени[ея]|оговорк[аи]|limitations?|caveats?)"
+    r"(?:\*\*)?(?:[ \t]*:(?:\*\*)?[ \t]*|[ \t]*(?=\r?$))")
+_MARKDOWN_HEADING = re.compile(r"[ \t]{0,3}(#{1,6})[ \t]")
+_SOURCES_LABEL = re.compile(r"[ \t]{0,3}(?:источники|sources):[ \t]", re.I)
+_CODE_FENCE = re.compile(r"[ \t]{0,3}(`{3,}|~{3,})")
+
+
+def _caveat_sections(text):
+    """Scan once, ignoring headings inside fenced examples and keeping disjoint bodies."""
+    fence = ""
+    section = None
+    offset = 0
+    for line in text.splitlines(keepends=True):
+        start = offset
+        offset += len(line)
+        marker = _CODE_FENCE.match(line)
+        if fence:
+            if marker and marker[1].startswith(fence) and not line[marker.end():].strip():
+                fence = ""
+            continue
+        if marker and (marker[1][0] == "~" or "`" not in line[marker.end():]):
+            fence = marker[1]
+        heading = _MARKDOWN_HEADING.match(line)
+        level = len(heading[1]) if heading else 0
+        label = _CAVEAT_LABEL.match(line)
+        if section is not None:
+            # Keep paragraphs, subheadings and labels like "Production: ..."
+            # together until the next section of the same or higher level.
+            if section_level:
+                if not level or level > section_level:
+                    continue
+            if level or label or _SOURCES_LABEL.match(line) or (has_body and line.isspace()):
+                yield section, text[body_start:start].strip()
+                section = None
+            elif not line.isspace():
+                has_body = True
+        if label:
+            section = start
+            section_level = level
+            body_start = start + label.end()
+            has_body = bool(line[label.end():].strip())
+    if section is not None:
+        yield section, text[body_start:].strip()
+
+
+def _set_preview(payload, text, key="preview"):
+    """Keep an explicitly labelled qualification beside its result when the lead omits it."""
+    if text and (len(text) > 700 or len(text.splitlines()) > 8):
+        payload["long_text"] = True
+    lead = _reading_preview(text)
+    payload[key] = lead
+    payload.pop("preview_caveat", None)
+    payload.pop("preview_incomplete", None)
+    if lead == text or not text:
+        return
+    if not lead and text.strip():
+        payload["preview_incomplete"] = True
+        return
+    missing = []
+    lead_start = text.find(lead)
+    for start, body in _caveat_sections(text):
+        position = start - lead_start
+        # A substring may have the opposite meaning ("failures" / "no
+        # failures"). Only skip a repeated lead or an already visible section.
+        if body and (body == lead or (0 <= position < len(lead) and body in lead[position:])):
+            continue
+        missing.append(body)
+        if 0 <= position < len(lead):
+            payload[key] = lead[:position].rstrip()
+            lead = payload[key]
+        if len(missing) > 1:
+            break
+    if missing:
+        # Multiple contexts, lengthy qualifications and already excerpted evidence
+        # require reading the source section in the full card.
+        body = missing[0]
+        payload["preview_caveat"] = (body if len(missing) == 1 and len(body) <= 550
+                                     and len(body.splitlines()) <= 5 and not compact.has_omission(body)
+                                     else "")
+
+
+def _list_measurements(conn, items, project):
+    """Load citations only for visible cards that have stored measurements."""
+    rows = {item.get("ref") or "entry:" + item["id"]: item for item in items}
+    for family, table in (("entry", "entries"), ("entity", "entities")):
+        ids = [ref.partition(":")[2] for ref in rows if ref.startswith(family + ":")]
+        if not ids:
+            continue
+        sql = ("SELECT id, updated_at, sources FROM " + table + " t WHERE id IN ("
+               + ",".join("?" for _ in ids) + ") AND (" + measurements.INLINE_PREDICATE
+               + " OR EXISTS (SELECT 1 FROM metadata WHERE key = ? || t.id))")
+        for identity, updated, raw in conn.execute(sql, (*ids, measurements.KEY_PREFIX + family + ":")):
+            sources = json.loads(raw)
+            measurements.restore(conn, family, dict(id=identity, updated_at=updated, sources=sources), counts_only=True)
+            measurements.preview_rows(conn, family, identity, sources)
+            selected = [{k: s[k] for k in ("reference", "label", "locator", "sha256", "measurement_preview") if k in s}
+                        for s in sources if s.get("measurement_preview")]
+            if selected:
+                annotate_artifact_sources(conn, selected, project, conn.execute("PRAGMA user_version").fetchone()[0])
+                rows[family + ":" + identity]["measurement_sources"] = selected
 
 
 def read(conn, project, view="overview", category="all", kind="", hypothesis="0",
@@ -61,17 +210,26 @@ def read(conn, project, view="overview", category="all", kind="", hypothesis="0"
     source = " FROM (" + _CATALOG + ") WHERE " + " AND ".join(filters)
     counts = dict.fromkeys(CATEGORIES, 0)
     counts.update(dict(conn.execute("SELECT category, count(*)" + source + " GROUP BY category", params)))
-    rows = conn.execute("SELECT ref, title, kind, knowledge_state, work_state, substr(summary, 1, 240) AS summary"
+    rows = conn.execute("SELECT ref, title, kind, knowledge_state, work_state, summary, tags"
                         + source + " ORDER BY updated_at DESC, ref LIMIT :limit OFFSET :offset", params)
     result = dict(tracker._page([dict(row) for row in rows], limit, offset), project_card=meta, counts=counts)
+    for row in result["items"]:
+        tags = row.pop("tags")
+        research = _legacy_research_result(dict(row, tags=json.loads(tags))) if row["kind"] == "experiment" else None
+        _set_preview(row, research["observations"] if research else row["summary"])
+        row["summary"] = row["summary"][:240]
     version = conn.execute("PRAGMA user_version").fetchone()[0]
+    if view == "knowledge":
+        _list_measurements(conn, result["items"], project)
     annotate_artifact_sources(conn, meta["sources"], project, version)
     visible_tasks = {row["ref"][6:]: row for row in result["items"] if row["kind"] == "task"}
     if version >= 5 and visible_tasks:
         marks = ",".join("?" for _ in visible_tasks)
-        for task_id, stage in conn.execute(
-                "SELECT task_id, stage FROM tracker_board WHERE task_id IN (" + marks + ")", tuple(visible_tasks)):
+        for task_id, stage, outcome in conn.execute(
+                "SELECT task_id, stage, result FROM tracker_board WHERE task_id IN (" + marks + ")", tuple(visible_tasks)):
             visible_tasks[task_id]["board_stage"] = stage
+            if outcome:
+                _set_preview(visible_tasks[task_id], outcome)
     if view == "overview":
         if version >= 6:
             filters = dict(project=project, task=None, role=None, id=None, kind=None, all=False)
@@ -97,6 +255,10 @@ def annotate(conn, items, project=None):
     """Decorate one bounded web page of tracker rows without exposing claim receipts."""
     if not items:
         return
+    for item in items:
+        if "summary" in item:
+            _set_preview(item, item.get("result") or item["summary"])
+    _list_measurements(conn, [item for item in items if "summary" in item], project)
     refs = ["entry:" + item["id"] for item in items if item["role"] == "task"]
     if refs:
         marks = ",".join("?" for _ in refs)
@@ -127,6 +289,26 @@ def annotate(conn, items, project=None):
                             source_owner=source["owner"], source_in_project=bool(source["in_project"]))
 
 
+def _legacy_research_result(record):
+    """Project the four labelled fields written by the original engineering-research template."""
+    if record["kind"] != "experiment" or "scenario:engineering-research" not in (record.get("tags") or []):
+        return None
+    text = record.get("summary") or ""
+    if not text.startswith("Hypotheses & criteria: ") or "\n--- Run " in text:
+        return None
+    for label in ("\nMeasurements: ", "\nVerified observations & trade-offs: "):
+        if text.count(label) != 1:
+            return None
+        text = text.partition(label)[2]
+    if text.count("\nOutcome (") != 1:
+        return None
+    observations, _, outcome = text.partition("\nOutcome (")
+    choice, separator, comment = outcome.partition("): ")
+    if separator and choice in {"adopt_recommendation", "record_experiment_only", "save_followup_hypothesis"}:
+        return {"choice": choice, "comment": comment, "observations": observations}
+    return None
+
+
 def handle_tracker_http(database, store, workspace, settings, *, query=None, body=None, card=False,
                         board=False, project_page=False, edit_key=None, require_edit_key=None):
     """Execute a loopback `/api/tracker*` or `/api/project` request and return `(status, payload)` or `None`."""
@@ -134,7 +316,7 @@ def handle_tracker_http(database, store, workspace, settings, *, query=None, bod
     board_stages = ("planned", "in_progress", "done")
     if reading:
         try:
-            allowed = {"ref", "project", "thought"} if card else {"project", "view", "query", "limit", "offset", "task_id", "source_ref"}
+            allowed = {"ref", "project", "thought", "full"} if card else {"project", "view", "query", "limit", "offset", "task_id", "source_ref"}
             if project_page:
                 allowed = {"project", "view", "query", "limit", "offset", "category", "kind", "hypothesis"}
             if board:
@@ -145,6 +327,8 @@ def handle_tracker_http(database, store, workspace, settings, *, query=None, bod
                     len(values) != 1 for values in fields.values()):
                 raise ValueError
             params = {key: values[0] for key, values in fields.items()}
+            if card and params.get("full", "0") not in {"0", "1"}:
+                raise ValueError
             for key in params:
                 if key in {"limit", "offset"} or key.endswith("_offset"):
                     params[key] = int(params[key])
@@ -187,12 +371,22 @@ def handle_tracker_http(database, store, workspace, settings, *, query=None, bod
                         memory.require_project(conn, memory.identifier(scope, "project"))
                     if graph.node_state(conn, ref) is None:
                         raise memory.NotFoundError("Unknown graph node: " + ref)
-                    record = graph.node(conn, ref, memory, counts_only=True)
+                    record = graph.node(conn, ref, memory, counts_only=params.get("full") != "1")
                     if scope is not None and record["node_type"] == "entity":
                         record["project_ids"] = recall.entity_projects(conn, ref, record["kind"], ["confirmed"])
                     if scope is not None and scope not in record["project_ids"]:
                         raise memory.NotFoundError("No such node in this project: " + ref)
+                    if params.get("full") != "1":
+                        measurements.preview_rows(conn, record["node_type"], record["native_id"], record["sources"])
                     payload = {"card": record, "memberships": []}
+                    summary = record.get("summary") or ""
+                    _set_preview(payload, summary, "summary_excerpt")
+                    if payload["summary_excerpt"] == summary:
+                        del payload["summary_excerpt"]
+                    legacy = _legacy_research_result(record)
+                    if legacy:
+                        payload["research_result"] = legacy
+                        _set_preview(payload, legacy["observations"], "result_excerpt")
                     schema = conn.execute("PRAGMA user_version").fetchone()[0]
                     annotate_artifact_sources(conn, record["sources"], scope, schema)
                     if record["node_type"] == "entry" and schema >= 4 and not graph.is_artifact_draft(conn):
@@ -205,6 +399,8 @@ def handle_tracker_http(database, store, workspace, settings, *, query=None, bod
                         payload["history"] = tracker.history(conn, record["native_id"], project=scope, limit=20)
                         if record["kind"] == "task" and schema >= 5:
                             payload["board"] = tracker.board_card(conn, record["native_id"])
+                            if payload["board"] and payload["board"].get("result"):
+                                _set_preview(payload, payload["board"]["result"], "result_excerpt")
                         if record["kind"] == "task":
                             payload["stickers"] = tracker.list_items(conn, scope, "all", source_ref=ref, limit=5)
                             if not scenario_tasks.is_scenario_run_tags(record.get("tags")):

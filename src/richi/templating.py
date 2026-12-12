@@ -57,6 +57,10 @@ class TemplateError(ValueError):
         self.position = position
 
 
+class RenderTooLong(ValueError):
+    """The substituted text exceeds the rendering budget."""
+
+
 class Unresolved(ValueError):
     """A value a template names but the run does not have (yet)."""
 
@@ -433,7 +437,7 @@ def render(template, context):
         piece = part if isinstance(part, str) else _text(_apply(part, context))
         size += len(piece)
         if size > MAX_RENDERED:
-            raise ValueError("rendered text is longer than %d characters" % MAX_RENDERED)
+            raise RenderTooLong("rendered text is longer than %d characters" % MAX_RENDERED)
         pieces.append(piece)
     return "".join(pieces)
 

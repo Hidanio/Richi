@@ -132,6 +132,30 @@
     tabLog:['Журнал','Event log'],
     openShort:['откр.','open'],
     mapHeading:['Карта выполнения','Execution map'],
+    runResults:['Результаты запуска','Run results'],
+    observations:['Проверенные наблюдения','Verified observations'],
+    moreObservations:['Остальные наблюдения','More observations'],
+    fullOutcome:['Полный вывод','Full outcome'],
+    noStepSummary:['Отдельный итог запуска не записан.','No run outcome was recorded.'],
+    noArtifacts:['К шагам не приложены артефакты.','No artifacts attached to the steps.'],
+    recordedEntry:['Открыть запись в знаниях','Open knowledge record'],
+    resultData:['Данные шага','Step data'],
+    memoryCards:['Карточки из памяти','Memory records'],currentRecord:['Открыть текущую карточку','Open current record'],
+    cardSnapshot:['Карточка на момент шага (JSON)','Record as seen by this step (JSON)'],
+    leadSnapshot:['Подсказка на момент шага (JSON)','Lead as seen by this step (JSON)'],
+    measuredValues:['Замеры','Measurements'],
+    recheckRecord:['Требует перепроверки','Needs rechecking'],
+    planningLeads:['Похожие случаи для проверки','Planning leads to verify'],
+    fullRecord:['Открыть текущую версию целиком','Open current version in full'],
+    historicalLinks:['Ссылки открывают текущие версии. Они могли измениться после даты оценки.','Links open current versions. They may have changed since the evaluation date.'],
+    planningCaution:['Сходство по словам. Прежде чем использовать вывод, проверьте полную запись, условия и источники.','Word matches only. Read the full record and verify its scope and sources before using a conclusion.'],
+    planningOmitted:['Подсказок за пределами ответа','Planning leads omitted'],
+    priorRuns:['Прошлые запуски','Previous runs'],reviewLessons:['Опыт ревью','Review lessons'],
+    verifiedOn:['Дата проверки','Verified on'],validDays:['Срок актуальности, дней','Freshness period, days'],
+    matchedTerms:['Совпали','Matched terms'],unmatchedTerms:['Не совпали','Unmatched terms'],
+    loadData:['Загрузка…','Loading…'],
+    stepChanged:['Состояние шага изменилось. Откройте данные ещё раз.','The step changed. Reopen its data.'],
+    afterSteps:['После','After'],
     visGraph:['Граф','Graph'],
     visTimeline:['Таймлайн','Timeline'],
     visHide:['Скрыть','Hide'],
@@ -218,7 +242,6 @@
 
   const EDIT_SECRET_KEY='richi-map-edit-secret';
   const EDIT_HEADER='X-Richi-Map-Secret';
-  const SCN_NODE_W=210;
 
   const rwState={
     open:false,
@@ -267,12 +290,6 @@
     return node;
   }
 
-  function svgEl(tag,attrs={}){
-    const node=document.createElementNS('http://www.w3.org/2000/svg',tag);
-    for(const [k,v] of Object.entries(attrs))node.setAttribute(k,String(v));
-    return node;
-  }
-
   function editSecret(){
     try{return sessionStorage.getItem(EDIT_SECRET_KEY)||'';}catch{return '';}
   }
@@ -309,44 +326,6 @@
     const d=new Date(iso);
     if(Number.isNaN(d.valueOf()))return String(iso);
     return d.toLocaleString(rwState.lang==='en'?'en':'ru',{dateStyle:'medium',timeStyle:'short'});
-  }
-
-  function autoLayoutSteps(defSteps){
-    const byId=new Map();
-    for(const s of defSteps)byId.set(s.id,s);
-    const depthMemo=new Map();
-    const visiting=new Set();
-    const depthOf=id=>{
-      if(depthMemo.has(id))return depthMemo.get(id);
-      if(visiting.has(id))return 0;
-      visiting.add(id);
-      const s=byId.get(id);
-      let d=0;
-      for(const dep of (s?.needs||[])){
-        if(byId.has(dep))d=Math.max(d,depthOf(dep)+1);
-      }
-      visiting.delete(id);
-      depthMemo.set(id,d);
-      return d;
-    };
-    const cols=new Map();
-    for(const s of defSteps){
-      const col=depthOf(s.id);
-      if(!cols.has(col))cols.set(col,[]);
-      cols.get(col).push(s.id);
-    }
-    const pos={};
-    for(const [c,ids] of cols.entries()){
-      ids.forEach((id,rowIdx)=>{
-        pos[id]={x:24+c*292,y:22+rowIdx*96};
-      });
-    }
-    return pos;
-  }
-
-  function edgePathD(x1,y1,x2,y2){
-    const dx=Math.max(44,Math.abs(x2-x1)*0.48);
-    return 'M '+x1+' '+y1+' C '+(x1+dx)+' '+y1+', '+(x2-dx)+' '+y2+', '+x2+' '+y2;
   }
 
   function currentTrackerRelativeUrl(){
@@ -548,26 +527,18 @@
     }
   }
 
-  function renderBlueprintGraph(r,stageEl){
+  function renderBlueprintGraph(r){
     const defSteps=Array.isArray(r.definition_steps)&&r.definition_steps.length
       ?r.definition_steps
       :[...new Map((r.steps||[]).map(s=>[s.id,{id:s.id,title:s.title||s.id,type:s.type,needs:[]}])).values()];
     if(!defSteps.length)return null;
-    const autoPos=autoLayoutSteps(defSteps);
-    const savedPos=r.layout?.positions||{};
-    const hasBlocks=defSteps.some(ds=>Boolean(ds.block_parent||ds.block_source||ds._block_parent));
-    const useSaved=!hasBlocks&&defSteps.every(ds=>{
-      const sp=savedPos[ds.id];
-      return Boolean(sp&&Number.isFinite(Number(sp.x))&&Number.isFinite(Number(sp.y)));
-    });
-    const pos={};
-    let maxX=520,maxY=210;
-    for(const ds of defSteps){
-      const sp=useSaved?savedPos[ds.id]:null;
-      const p=sp?{x:Math.round(Number(sp.x)),y:Math.round(Number(sp.y))}:(autoPos[ds.id]||{x:24,y:22});
-      pos[ds.id]=p;
-      if(p.x+236>maxX)maxX=p.x+236;
-      if(p.y+96>maxY)maxY=p.y+96;
+    const index=new Map(defSteps.map((step,i)=>[step.id,i]));
+    const edges=[];
+    for(const [to,step] of defSteps.entries()){
+      for(const dependency of step.needs||[]){
+        const from=index.get(dependency);
+        if(from!==undefined&&from!==to)edges.push({from,to});
+      }
     }
     const byStepId=new Map();
     for(const rs of (r.steps||[])){
@@ -580,42 +551,37 @@
       return rows.reduce((best,cur)=>(rank[cur.status]??-1)>(rank[best]??-1)?cur.status:best,rows[0].status);
     };
 
-    const viewport=el('div','scn-run-graph rw-graph-viewport');
-    const surface=el('div');
-    surface.style.position='relative';
-    surface.style.width=maxX+'px';
-    surface.style.height=maxY+'px';
-
-    const svg=svgEl('svg',{class:'scn-edges-svg',width:String(maxX),height:String(maxY)});
-    svg.style.color='var(--edge,#8c9bb0)';
-    const defs=svgEl('defs');
-    const mk=svgEl('marker',{id:'rw-run-arrow',viewBox:'0 0 10 10',refX:'9',refY:'5',markerWidth:'6',markerHeight:'6',orient:'auto'});
-    mk.append(svgEl('path',{d:'M 0 1.5 L 9 5 L 0 8.5 z',fill:'currentColor'}));
-    defs.append(mk);svg.append(defs);
-
-    for(const ds of defSteps){
-      const b=pos[ds.id];
-      for(const dep of (ds.needs||[])){
-        const a=pos[dep];if(!a)continue;
-        svg.append(svgEl('path',{class:'scn-edge-path',d:edgePathD(a.x+SCN_NODE_W,a.y+34,b.x,b.y+34),'marker-end':'url(#rw-run-arrow)'}));
-      }
+    const viewport=el('div','rw-graph-viewport');
+    const surface=el('div','rw-dependencies');
+    const laneEnds=[];
+    edges.sort((a,b)=>Math.min(a.from,a.to)-Math.min(b.from,b.to));
+    for(const {from,to} of edges){
+      const start=Math.min(from,to),end=Math.max(from,to);
+      let lane=laneEnds.findIndex(last=>last<=start);
+      if(lane===-1)lane=laneEnds.length;
+      laneEnds[lane]=end;
+      const edge=el('span','rw-dependency'+(to<from?' is-up':''));
+      edge.style.gridRow=(2*start+2)+' / '+(2*end+2);
+      edge.style.marginLeft=(lane*9)+'px';
+      edge.setAttribute('aria-hidden','true');
+      surface.append(edge);
     }
-    surface.append(svg);
+    const gutter=laneEnds.length?laneEnds.length*9+12:0;
+    surface.style.gridTemplateColumns=gutter+'px minmax(12em,1fr)';
 
     defSteps.forEach((ds,idx)=>{
-      const p=pos[ds.id],rows=byStepId.get(ds.id)||[],st=aggStatus(rows);
+      const rows=byStepId.get(ds.id)||[],st=aggStatus(rows);
       const node=el('button','scn-run-node st-'+st+(rwState.focusedStepId===ds.id?' is-focused':''));
       node.type='button';
-      node.style.left=p.x+'px';node.style.top=p.y+'px';
-      node.style.textAlign='left';
-      const top=el('div','scn-run-top');
-      const num=el('span','scn-node-num',(ds.block_parent||ds.type==='scenario'?'🧩 #':ds.type==='storage'?'🗄 #':'#')+(idx+1));
+      node.style.gridRow=(2*idx+1)+' / span 2';
+      const num=el('span','scn-node-num','#'+(idx+1));
       const stTxt=rows.length>1
         ?(rows.filter(x=>x.status==='done'||x.status==='skipped').length+'/'+rows.length)
         :wt('st_'+st);
-      top.append(num,el('span','run-pill scn-status st-'+st,stTxt));
-      const lbl=String(ds.title||ds.id);
-      node.append(top,el('div','scn-node-title',lbl.length>36?lbl.slice(0,35)+'…':lbl));
+      const label=el('span','scn-node-title',rows[0]?.title||ds.title||ds.id);
+      node.append(num,label,el('span','run-pill scn-status st-'+st,stTxt));
+      const parents=(ds.needs||[]).filter(id=>index.has(id)).map(id=>'#'+(index.get(id)+1));
+      if(parents.length)label.append(el('small','rw-dep-label',wt('afterSteps')+' '+parents.join(', ')));
       node.addEventListener('click',()=>{
         rwState.focusedStepId=ds.id;
         rwState.openSteps.add(ds.id);
@@ -662,7 +628,9 @@
       const row=el('div','scn-tl-row');
       const lbl=el('div','scn-tl-label');
       const tStr=String(s.title||s.key);
-      lbl.append(el('span','',tStr.length>28?tStr.slice(0,27)+'…':tStr),el('code','',s.key));
+      lbl.append(el('span','',tStr));
+      lbl.title=s.key||'';
+      if(s.matrix&&Object.keys(s.matrix).length)lbl.append(el('small','rw-dep-label',s.key));
       const track=el('div','scn-tl-track');
       const a=s.started_at?Date.parse(s.started_at):NaN;
       const b=s.finished_at?Date.parse(s.finished_at):(Number.isFinite(a)&&['claimed','waiting_human'].includes(s.status)?Date.now():a);
@@ -679,6 +647,215 @@
       box.append(row);
     }
     return box;
+  }
+
+  function artifactItem(uri,label,projectId){
+    if(!uri.startsWith('richi://artifact/')&&!uri.startsWith('ra:'))return el('code','',label||uri);
+    const params=new URLSearchParams({uri});
+    if(projectId)params.set('project',projectId);
+    const parts=uri.split('/');
+    const name=parts[4]&&parts[5]==='versions'
+      ?parts[4]+' · '+(parts[6]||'').slice(0,8)+(parts.length>7?' / '+parts.slice(7).join('/'):''):uri;
+    const link=el('a','rw-artifact-link',label||name);
+    link.title=uri;
+    link.href=(isMapPage()?'#storage?':'/#storage?')+params.toString();
+    link.addEventListener('click',ev=>{
+      if(isMapPage()&&ev.button===0&&!ev.metaKey&&!ev.ctrlKey&&!ev.shiftKey&&!ev.altKey){
+        closeScenarioRunWindow({fromHistory:true,skipFocus:true});
+      }
+    });
+    return link;
+  }
+
+  function outcomeText(text){
+    const fits=value=>Array.from(value).length<=900&&value.split('\n').length<=10;
+    if(fits(text))return el('p','rw-step-text',text);
+    const fold=el('details');
+    const first=text.trimStart().split(/\r?\n[ \t]*\r?\n/,1)[0];
+    fold.append(el('summary','',wt('fullOutcome')),el('p','rw-step-text',text));
+    if(!fits(first))return fold;
+    const section=el('div');
+    const lead=el('p','rw-step-text',first);
+    fold.addEventListener('toggle',()=>{lead.hidden=fold.open;});
+    section.append(lead,fold);
+    return section;
+  }
+
+  function runResults(run){
+    const steps=run.steps||[];
+    const records=steps.filter(step=>step.status==='done'&&step.record_ref);
+    const decisions=steps.filter(step=>step.status==='done'&&step.verifies_record&&step.summary);
+    const artifacts=new Map();
+    for(const step of steps){
+      for(const art of step.artifacts||[]){
+        const uri=typeof art==='string'?art:art?.uri;
+        if(!uri)continue;
+        if(!artifacts.has(uri))artifacts.set(uri,{title:art.title,steps:[]});
+        artifacts.get(uri).steps.push(step.title||step.key);
+      }
+    }
+    if(!artifacts.size&&!records.length&&!decisions.length&&!['done','failed','cancelled'].includes(run.status))return null;
+    const card=el('section','rw-zone-card');
+    const head=el('div','rw-zone-head');
+    head.append(el('h3','',wt('runResults')));
+    const body=el('div','rw-zone-body rw-results');
+    const hasSnapshot=records.length&&records.every(step=>step.recorded_summary);
+    for(const gate of decisions){
+      body.append(el('strong','',gate.title||gate.key),outcomeText(gate.summary));
+    }
+    if(!hasSnapshot){
+      for(const step of steps){
+        if(step.status==='done'&&step.verified_observations)appendObservations(body,step.verified_observations);
+      }
+    }
+    if(!records.length&&!decisions.length){
+      const step=steps.length===1&&steps[0];
+      if(step&&step.status==='done'&&step.summary)body.append(el('strong','',step.title||step.key),outcomeText(step.summary));
+      else if(!artifacts.size)body.append(el('p','rw-muted-note',wt('noStepSummary')));
+    }
+    for(const step of records){
+      if(step.recorded_summary)body.append(outcomeText(step.recorded_summary));
+      const params=new URLSearchParams({ref:step.record_ref});
+      if(run.project_id)params.set('project',run.project_id);
+      const link=el('a','',wt('recordedEntry')+' · '+(step.title||step.key));
+      link.href='/tracker?'+params;
+      body.append(link);
+    }
+    if(artifacts.size){
+      body.append(el('strong','',wt('artifacts')));
+      for(const [uri,art] of artifacts){
+        const row=el('div','rw-result-artifact');
+        row.append(artifactItem(uri,art.title,run.project_id),el('small','',art.steps.join(' · ')));
+        body.append(row);
+      }
+    }else{
+      body.append(el('p','rw-muted-note',wt('noArtifacts')));
+    }
+    card.append(head,body);
+    return card;
+  }
+
+  function appendObservations(body,observations){
+    const items=observations.map(({observation,limitation})=>{
+      const item=el('li');
+      item.append(outcomeText(observation));
+      if(limitation)item.append(el('small','',limitation));
+      return item;
+    });
+    const list=el('ul','rw-observations');
+    list.append(...items.slice(0,2));
+    body.append(el('strong','',wt('observations')),list);
+    if(items.length>2){
+      const fold=el('details'),rest=el('ul','rw-observations');
+      rest.append(...items.slice(2));
+      fold.append(el('summary','',wt('moreObservations')+' ('+(items.length-2)+')'),rest);
+      body.append(fold);
+    }
+  }
+
+  function briefSnapshot(card,planning){
+    const fold=el('details','rw-brief-snapshot');
+    fold.append(el('summary','',wt(planning?'leadSnapshot':'cardSnapshot')));
+    // Keep the entire saved projection, including the decision, citations and omission counts.
+    fold.append(el('pre','rw-cli-pre',JSON.stringify(card,null,2)));
+    return fold;
+  }
+
+  function briefRecords(cards,projectId,planning=false){
+    const section=el('div');
+    section.append(el('strong','',wt(planning?'planningLeads':'memoryCards')+' · '+cards.length));
+    if(planning)section.append(el('p','rw-muted-note',wt('planningCaution')));
+    for(const card of cards){
+      const item=el('details');
+      item.append(el('summary','',card.title||card.ref));
+      if(card.needs_recheck){
+        const reasons=card.recheck_reasons||[];
+        item.append(el('div','rw-muted-note',[wt('recheckRecord'),...reasons].join(' · ')));
+      }
+      if(planning){
+        const checks=[];
+        if(card.verified_at)checks.push(wt('verifiedOn')+' · '+card.verified_at.slice(0,10));
+        if(card.freshness?.ttl_days!=null)checks.push(wt('validDays')+' · '+card.freshness.ttl_days);
+        if(checks.length)item.append(el('div','rw-muted-note',checks.join(' / ')));
+        if(card.matched_terms?.length)item.append(el('p','rw-step-text',wt('matchedTerms')+' · '+card.matched_terms.join(', ')));
+        if(card.unmatched_terms?.length)item.append(el('p','rw-step-text',wt('unmatchedTerms')+' · '+card.unmatched_terms.join(', ')));
+      }
+      if(card.summary_excerpt)item.append(el('p','rw-step-text',card.summary_excerpt));
+      if(card.measurements?.length){
+        const list=el('ul');
+        for(const row of card.measurements){
+          const value=el('li','rw-step-text',row.metric+' · '+row.value+' '+row.unit+' · '+row.sample);
+          const citation=[row.source.reference,row.source.locator].filter(Boolean).join(' · ');
+          value.append(el('div','rw-muted-note',citation));
+          list.append(value);
+        }
+        const count=card.measurements.length, total=count+(card.measurements_omitted||0);
+        item.append(el('strong','',wt('measuredValues')+' · '+(count<total?count+' / ':'')+total),list);
+      }
+      item.append(briefSnapshot(card,planning));
+      if(/^(entry|entity|project):/.test(card.ref)){
+        const link=el('a','',wt(planning?'fullRecord':'currentRecord')),params=new URLSearchParams({ref:card.ref});
+        if(projectId&&card.project_ids?.includes(projectId))params.set('project',projectId);
+        if(planning)params.set('full','1');
+        link.href='/tracker?'+params;item.append(link);
+      }else if(card.read_more){
+        item.append(el('code','','richi '+card.read_more.command+' '+rwShellQuote(card.read_more.id)));
+      }
+      section.append(item);
+    }
+    return section;
+  }
+
+  function stepData(run,step){
+    const fold=el('details','rw-result-data');
+    const body=el('div');
+    fold.append(el('summary','',wt('resultData')),body);
+    let loaded=false;
+    fold.addEventListener('toggle',async()=>{
+      if(!fold.open||loaded)return;
+      loaded=true;
+      body.textContent=wt('loadData');
+      try{
+        const params=new URLSearchParams({id:run.run_id,step:step.key});
+        const resp=await fetch('/api/scenarios/run?'+params,{cache:'no-store'});
+        const result=await resp.json();
+        if(!resp.ok)throw Error(result.error||'HTTP '+resp.status);
+        if(result.attempts!==step.attempts||result.status!==step.status){
+          loaded=false;
+          body.textContent=wt('stepChanged');
+          if(rwState.open&&rwState.runId===run.run_id&&document.contains(fold)){
+            await fetchRunPayload(run.run_id,{quiet:true});
+          }
+          return;
+        }
+        body.replaceChildren();
+        const data=result.data||{},hasCards=step.type==='memory.brief'&&Array.isArray(data.cards);
+        if(hasCards&&run.memory_mode==='as_of_commit'&&(data.cards.length||data.planning_leads?.length)){
+          body.append(el('p','rw-muted-note',wt('historicalLinks')));
+        }
+        if(hasCards)body.append(briefRecords(data.cards,run.project_id));
+        if(hasCards&&data.planning_leads?.length)body.append(briefRecords(data.planning_leads,run.project_id,true));
+        if(hasCards&&data.planning_leads_omitted)body.append(el('small','rw-muted-note',wt('planningOmitted')+' · '+data.planning_leads_omitted));
+        for(const [key,value] of Object.entries(data)){
+          if(hasCards&&['cards','count','refs','untrusted_memory','planning_leads','planning_note','planning_leads_omitted'].includes(key))continue;
+          if(hasCards&&Array.isArray(value)&&value.length===0)continue;
+          const label=hasCards&&key==='past_runs'?wt('priorRuns'):hasCards&&key==='learnings'?wt('reviewLessons'):key;
+          body.append(el('strong','',label));
+          const values=Array.isArray(value)?value:[value];
+          const list=el(Array.isArray(value)?'ul':'div');
+          for(const item of values){
+            const line=el(Array.isArray(value)?'li':'p','rw-step-text',
+              typeof item==='string'?item:JSON.stringify(item,null,2));
+            list.append(line);
+          }
+          body.append(list);
+        }
+      }catch(err){
+        loaded=false;
+        body.textContent=err.message;
+      }
+    });
+    return fold;
   }
 
   async function submitInlineFindingTriage(r,finding,patch){
@@ -1157,6 +1334,9 @@
     }
 
     if(rwState.activeTab==='exec'){
+      const results=runResults(r);
+      if(results)mainStage.append(results);
+
       // Card A: Execution Map / Timeline
       if(steps.length||(r.definition_steps||[]).length){
         const mapCard=el('section','rw-zone-card');
@@ -1173,7 +1353,7 @@
         mapCard.append(mapHead);
         if(rwState.visMode!=='hide'){
           const mapBody=el('div','rw-zone-body');
-          const graphEl=rwState.visMode==='timeline'?renderTimeline(r):(renderBlueprintGraph(r,mainStage)||renderTimeline(r));
+          const graphEl=rwState.visMode==='timeline'?renderTimeline(r):(renderBlueprintGraph(r)||renderTimeline(r));
           if(graphEl)mapBody.append(graphEl);
           mapCard.append(mapBody);
         }
@@ -1248,8 +1428,11 @@
         if(step.block_parent)sLeft.append(el('span','rw-badge',wt('blockStep')+step.block_parent));
         else if(step.type==='scenario')sLeft.append(el('span','rw-badge rw-badge-accent',wt('blockSummary')));
         else if(step.type==='storage')sLeft.append(el('span','rw-badge',wt('storageBadge')));
-        if(!det.open&&step.summary){
-          sLeft.append(el('span','rw-step-preview','— '+step.summary.slice(0,80)+(step.summary.length>80?'…':'')));
+        const summary=step.planning_lead_count
+          ?wt('memoryCards')+' · '+step.memory_card_count+' / '+wt('planningLeads')+' · '+step.planning_lead_count
+          :step.summary;
+        if(!det.open&&summary){
+          sLeft.append(el('span','rw-step-preview','— '+summary.slice(0,80)+(summary.length>80?'…':'')));
         }
         const sRight=el('div','rw-step-right');
         sRight.append(el('span','run-pill scn-status st-'+step.status,wt('st_'+step.status)));
@@ -1267,7 +1450,7 @@
         if(step.rejections)metaRow.append(el('span','',wt('rejections')+step.rejections));
         if(step.claimed_by_chat)metaRow.append(el('span','',wt('chatOwner')+step.claimed_by_chat.slice(0,36)));
         sBody.append(metaRow);
-        if(step.summary)sBody.append(el('div','rw-step-text',step.summary));
+        if(summary)sBody.append(el('div','rw-step-text',summary));
         if(step.answer!==undefined&&String(step.answer)!==String(step.summary||'')){
           sBody.append(el('div','rw-muted-note',wt('answerLabel')+String(step.answer)));
         }
@@ -1280,24 +1463,11 @@
           for(const art of step.artifacts){
             const uri=typeof art==='string'?art:(art?.uri||'');
             if(!uri)continue;
-            const label=art?.title?(art.title+' ('+uri+')'):uri;
-            if(uri.startsWith('richi://artifact/')||uri.startsWith('ra:')){
-              const qp=new URLSearchParams({uri});
-              if(r?.project_id)qp.set('project',r.project_id);
-              const link=el('a','rw-artifact-link',label);
-              link.href=(isMapPage()?'#storage?':'/#storage?')+qp.toString();
-              link.addEventListener('click',ev=>{
-                if(isMapPage()&&!ev.metaKey&&!ev.ctrlKey&&!ev.shiftKey&&!ev.altKey&&ev.button===0){
-                  closeScenarioRunWindow({fromHistory:true,skipFocus:true});
-                }
-              });
-              artRow.append(link);
-            }else{
-              artRow.append(el('code','',label));
-            }
+            artRow.append(artifactItem(uri,art?.title,r.project_id));
           }
           sBody.append(artRow);
         }
+        if(step.has_result_data)sBody.append(stepData(r,step));
         det.append(sBody);
         stepsListEl.append(det);
       });

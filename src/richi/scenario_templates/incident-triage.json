@@ -1,6 +1,6 @@
 {
   "format": "richi-scenario",
-  "format_version": 1,
+  "format_version": 2,
   "id": "incident-triage",
   "title": "Incident and defect triage",
   "description": "Check prior incidents in memory, reproduce and isolate the root cause with a /#storage RCA bundle, agree on mitigation and record the investigation.",
@@ -34,12 +34,13 @@
       "title": "Reproduce, isolate root cause and publish /#storage RCA",
       "needs": ["prior"],
       "params": {
-        "text": "Investigate '{{inputs.symptom}}' using prior records ({{steps.prior.summary}}) and `git log` / `richi sources related --project <ID> --path <REL_PATH>` / `richi sources history --ref <REF>`. Keep proven root cause strictly separate from hypotheses. In prod runs with a registered project (`artifact_put_hint` present), publish reproduction traces/logs via stdin (`richi artifact put - --name rca.md --id <PROJECT_SLUG>-rca-<INCIDENT_SLUG> --title \"<SHORT_RCA_TITLE>\" --type report --base 0 --project <ID> --request-id <REQ_ID>`, following `artifact_put_hint`; omit `--title`/`--type` on `--base <HEAD_UUID>` updates) + `richi artifact shorten <URI>` and attach `artifacts: [\"<SHORT_URI>\"]`. Return data.root_cause (string) and data.reproduced (boolean)."
+        "text": "Investigate '{{inputs.symptom}}' using prior records ({{steps.prior.summary}}) and `git log` / `richi sources related --project <ID> --path <REL_PATH>` / `richi sources history --ref <REF>`. Keep proven root cause strictly separate from hypotheses. In prod runs with a registered project (`artifact_put_hint` present), publish reproduction traces/logs via stdin (`richi artifact put - --name rca.md --id <PROJECT_SLUG>-rca-<INCIDENT_SLUG> --title \"<SHORT_RCA_TITLE>\" --type report --base 0 --project <ID> --request-id <REQ_ID>`, following `artifact_put_hint`; omit `--title`/`--type` on `--base <HEAD_UUID>` updates) + `richi artifact shorten <URI>` and attach `artifacts: [\"<SHORT_URI>\"]`. Return data.root_cause (string) and data.reproduced (boolean). In data.root_cause, state what the evidence establishes, under which conditions, and which explanation still needs testing. Include the decisive measurement and its source when available."
       },
       "outputs": {
         "data": {
           "root_cause": {
             "type": "string",
+            "max_length": 1800,
             "required": true
           },
           "reproduced": {
@@ -56,7 +57,7 @@
       "needs": ["rca"],
       "if": "steps.rca.status == 'done'",
       "params": {
-        "question": "Root cause: {{steps.rca.summary}}. Apply a targeted fix, roll back, or document only?",
+        "question": "Investigation: {{steps.rca.data.root_cause}} (reproduced={{steps.rca.data.reproduced}}). Apply a targeted fix, roll back, or document only?",
         "options": ["hotfix", "rollback", "document_only"],
         "allow_comment": true
       }
@@ -68,8 +69,9 @@
       "needs": ["mitigate_gate"],
       "if": "steps.rca.status == 'done' and steps.mitigate_gate.status == 'done' and steps.mitigate_gate.answer != 'document_only'",
       "params": {
-        "text": "Execute mitigation '{{steps.mitigate_gate.answer}}' (notes: {{steps.mitigate_gate.comment | default('none')}}) for root cause '{{steps.rca.data.root_cause}}', verify with regression tests, and when a code fix is applied capture Git evidence via `richi sources capture --project <ID> --path <REL_PATH> --output <TMP_DIR>/src.json` for postmortem confirmation."
-      }
+        "text": "Execute mitigation '{{steps.mitigate_gate.answer}}' (notes: {{steps.mitigate_gate.comment | default('none')}}) for root cause '{{steps.rca.data.root_cause}}', verify with regression tests, and when a code fix is applied capture Git evidence via `richi sources capture --project <ID> --path <REL_PATH> --output <TMP_DIR>/src.json` for postmortem confirmation. Return data.mitigation_result with the action actually applied, its verified effect and remaining uncertainty."
+      },
+      "outputs": {"data": {"mitigation_result": {"type": "string", "required": true, "max_length": 1000}}}
     },
     {
       "id": "record_rca",
@@ -80,7 +82,7 @@
       "params": {
         "kind": "investigation",
         "title": "RCA: {{inputs.symptom}}",
-        "summary": "Root cause: {{steps.rca.data.root_cause}}\nDetails: {{steps.rca.summary}}\nMitigation: {{steps.mitigate_gate.answer}} ({{steps.mitigate_gate.comment | default('none')}})",
+        "summary": "{{steps.rca.data.root_cause}}\n\nReproduced: {{steps.rca.data.reproduced}}\nMitigation selected: {{steps.mitigate_gate.summary}}\n{{steps.apply_fix.data.mitigation_result | default('No mitigation was applied in this run.')}}",
         "tags": ["incident", "rca"],
         "knowledge_state": "hypothesis"
       }

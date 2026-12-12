@@ -9,8 +9,9 @@ import time
 from types import SimpleNamespace
 import unicodedata
 
-from . import agents, artifact_format, artifact_objects, artifact_shortlinks, git_evidence, rules, scenario_compose, scenario_findings, scenario_format, scenario_registry, scenarios, templating
-from .errors import ArtifactError
+from . import agents, artifact_format, git_evidence, rules, scenario_compose, scenario_findings, scenario_format, scenario_registry, scenarios, templating
+from . import freshness, scenario_artifacts
+from .scenario_artifacts import _parse_artifact_uri_syntax, _validate_artifact_items, merge_entry_evidence
 from .scenario_findings import FP_TAG, _parse_fp_summary, _sanitize_untrusted
 
 
@@ -22,7 +23,6 @@ MAX_GIT_EVIDENCE = 20
 ACTIVE_RUN_STATUSES = ("running", "waiting", "paused")
 TERMINAL_RUN_STATUSES = ("done", "failed", "cancelled")
 _GIT_REV = re.compile(r"[0-9A-Za-z][0-9A-Za-z._/@~^-]{0,199}\Z")
-MAX_ARTIFACTS = 50
 _RUN_META_COLUMN_KEYS = frozenset(("kind", "parent_run_id", "fork_from", "user_task_id"))
 _UNSET = object()
 _PATH_TOKEN_RE = re.compile(r"[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)+")
@@ -176,29 +176,6 @@ def _encode_baseline_fingerprints(mapping):
     return json.dumps(clean, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
 
 
-def _parse_artifact_uri_syntax(uri, store_uuid=None):
-    """Parse canonical `richi://artifact/<store_uuid>/<id>/versions/<version_uid>[/<path>]` via artifact_objects.parse."""
-    if not isinstance(uri, str) or not uri or len(uri) > 1500 or "\x00" in uri:
-        raise ArtifactError("invalid_path", "Expected a non-empty richi://artifact/... URI")
-    eff_store = store_uuid
-    if eff_store is None:
-        prefix = "richi://artifact/"
-        parts = uri[len(prefix):].split("/") if uri.startswith(prefix) else [""]
-        if not artifact_format.valid_uuid(parts[0]):
-            raise ArtifactError("invalid_path", "Expected richi://artifact/<store_uuid>/<id>/versions/<version_uid>[/<path>]")
-        eff_store = parts[0]
-    return artifact_objects.parse(uri, eff_store)
-
-
-def normalize_report_artifacts(conn, report, run_row):
-    """Resolve and validate artifact references in a copy shared by preflight and report acceptance."""
-    items = report.get("artifacts")
-    if items is None:
-        return [], []
-    items = list(items) if isinstance(items, list) else items
-    return items, _validate_artifact_items(conn, items, run_row=run_row)
-
-
 def _project_artifact_prefix(proj_id):
     """Map an arbitrary `projects.id` (`<= 200` printable chars) to a collision-safe `[A-Za-z0-9_-]{1,50}` slug."""
     if not proj_id:
@@ -246,7 +223,7 @@ def build_storage_step_context(conn, run_row, rendered_payload, prefix):
     effective_id = raw_aid
 
     allow_catalog_read = bool(store_ready and "entities" in tables)
-    as_of_cutoff_iso = None
+    as_of_dt = None
     if run_kind == "eval":
         mem_mode = run_meta.get("memory_mode") or "clean"
         if mem_mode in ("clean", "with_fp_only"):
@@ -255,40 +232,26 @@ def build_storage_step_context(conn, run_row, rendered_payload, prefix):
             as_of_dt = scenario_findings._parse_utc(run_meta.get("commit_time"))
             if as_of_dt is None:
                 allow_catalog_read = False
-            else:
-                max_dt = datetime(9999, 12, 31, 23, 59, 59, tzinfo=timezone.utc)
-                as_of_cutoff_iso = _format_iso(min(max_dt, as_of_dt + timedelta(seconds=1)))
 
     def _lookup_head(cand_id):
-        if as_of_cutoff_iso is not None:
-            head_row = conn.execute(
-                "SELECT v.version_uid, e.title, c.artifact_type, v.version "
-                "FROM artifact_versions v "
-                "JOIN entities e ON e.id = v.entity_id "
-                "JOIN artifact_catalog c USING(entity_id) "
-                "WHERE v.entity_id = ? AND v.closed = 1 AND v.created_at <= ? "
-                "ORDER BY v.version DESC LIMIT 1",
-                ("artifact:" + cand_id, as_of_cutoff_iso),
-            ).fetchone()
-        else:
-            head_row = conn.execute(
-                "SELECT v.version_uid, e.title, c.artifact_type, v.version "
-                "FROM artifact_versions v "
-                "JOIN entities e ON e.id = v.entity_id "
-                "JOIN artifact_catalog c USING(entity_id) "
-                "WHERE v.entity_id = ? AND v.closed = 1 "
-                "ORDER BY v.version DESC LIMIT 1",
-                ("artifact:" + cand_id,),
-            ).fetchone()
+        versions = conn.execute(
+            "SELECT v.version_uid, e.title, c.artifact_type, v.version, v.created_at "
+            "FROM artifact_versions v "
+            "JOIN entities e ON e.id = v.entity_id "
+            "JOIN artifact_catalog c USING(entity_id) "
+            "WHERE v.entity_id = ? AND v.closed = 1 ORDER BY v.version DESC",
+            ("artifact:" + cand_id,),
+        )
+        # A newer version can share the cutoff's second. Compare exact UTC instants.
+        head_row = next((row for row in versions if as_of_dt is None or (
+            (created := scenario_findings._parse_utc(row[4])) is not None and created <= as_of_dt
+        )), None)
         if head_row is None:
             return None, []
-        linked_projs = [
-            r[0]
-            for r in conn.execute(
-                "SELECT project_id FROM artifact_projects WHERE entity_id = ? ORDER BY project_id",
-                ("artifact:" + cand_id,),
-            ).fetchall()
-        ]
+        # Manual project links have no timestamp. Historical scope comes from dated versions.
+        linked_projs = freshness.freshness_project_ids(
+            conn, "entity:artifact:" + cand_id, {"kind": "artifact"}, max_edge_dt=as_of_dt
+        )
         return head_row, linked_projs
 
     if raw_aid:
@@ -420,91 +383,6 @@ def build_storage_step_context(conn, run_row, rendered_payload, prefix):
     if effective_id and not foreign_collision:
         out["effective_artifact_id"] = effective_id
     return out
-
-
-def _validate_artifact_items(conn, artifacts, *, run_row=None):
-    """Read-only verification of `report.artifacts` against `artifact_objects.parse` and SQLite catalog tables."""
-    if not isinstance(artifacts, list) or len(artifacts) > MAX_ARTIFACTS:
-        return ["report.artifacts must be a list of at most %d richi://artifact/... URIs" % MAX_ARTIFACTS]
-    if not artifacts:
-        return []
-    run_kind = ((run_row["run_kind"] if run_row and "run_kind" in run_row.keys() else None) or "prod")
-    run_proj = run_row["project_id"] if run_row and "project_id" in run_row.keys() else None
-    store_uuid = None
-    has_art_tables = False
-    if conn is not None:
-        has_art_tables = scenario_registry.has_artifact_tables(conn)
-        srow = conn.execute("SELECT value FROM metadata WHERE key = 'artifact_store_uuid'").fetchone()
-        store_uuid = srow[0] if srow and srow[0] else None
-
-    if conn is None or not store_uuid or not artifact_format.valid_uuid(store_uuid) or (run_kind != "eval" and not has_art_tables):
-        return ["report.artifacts failed: artifact store is not initialized in this workspace"]
-
-    reasons = []
-    for idx, item in enumerate(artifacts):
-        if isinstance(item, str):
-            uri = item
-        elif isinstance(item, dict):
-            if not set(item).issubset({"uri", "kind", "title"}):
-                reasons.append(f"report.artifacts[{idx}] may only contain keys uri, kind, title")
-                continue
-            bad_opt = False
-            for opt in ("kind", "title"):
-                if opt in item:
-                    val = item[opt]
-                    if not isinstance(val, str) or len(val) > 200 or any(ord(ch) < 32 or ord(ch) == 127 for ch in val):
-                        reasons.append(f"report.artifacts[{idx}].{opt} must be single-line text <= 200 chars")
-                        bad_opt = True
-            if bad_opt:
-                continue
-            uri = item.get("uri")
-        else:
-            reasons.append(f"report.artifacts[{idx}] must be a URI string or object")
-            continue
-
-        if isinstance(uri, str) and artifact_shortlinks.is_short(uri):
-            try:
-                uri = artifact_shortlinks.expand(conn, uri, project=run_proj if run_kind != "eval" else None)
-            except ArtifactError as exc:
-                reasons.append(f"report.artifacts[{idx}] invalid artifact short link ({exc.code}): {exc}")
-                continue
-            artifacts[idx] = uri if isinstance(item, str) else dict(item, uri=uri)
-
-        try:
-            entity_id, version_uid, rel_path = _parse_artifact_uri_syntax(uri, store_uuid=store_uuid)
-        except ArtifactError as exc:
-            reasons.append(f"report.artifacts[{idx}] invalid richi://artifact/ URI ({exc.code}): {exc}")
-            continue
-
-        if run_kind == "eval":
-            continue
-
-        vrow = conn.execute(
-            "SELECT closed, project_id FROM artifact_versions WHERE entity_id = ? AND version_uid = ?",
-            (entity_id, version_uid),
-        ).fetchone()
-        if vrow is None:
-            reasons.append(f"report.artifacts[{idx}] unknown artifact version: {entity_id}@{version_uid}")
-            continue
-        if not vrow[0]:
-            reasons.append(f"report.artifacts[{idx}] artifact version is not sealed (closed=1 required): {entity_id}@{version_uid}")
-            continue
-        if run_proj is not None and vrow[1] != run_proj:
-            linked = conn.execute(
-                "SELECT 1 FROM artifact_projects WHERE entity_id = ? AND project_id = ?",
-                (entity_id, run_proj),
-            ).fetchone()
-            if linked is None:
-                reasons.append(f"report.artifacts[{idx}] artifact {entity_id} is not visible in project '{run_proj}'")
-                continue
-        if rel_path is not None:
-            frow = conn.execute(
-                "SELECT 1 FROM artifact_files WHERE entity_id = ? AND version_uid = ? AND path = ?",
-                (entity_id, version_uid, rel_path),
-            ).fetchone()
-            if frow is None:
-                reasons.append(f"report.artifacts[{idx}] file '{rel_path}' not found in {entity_id}@{version_uid}")
-    return reasons
 
 
 def _failure(api, message, code, **details):
@@ -746,6 +624,119 @@ def legacy_eval_worktree_steps(run_row, definition):
         if "eval_pin" not in block.get("_block_inputs", {}).get("target", {}):
             affected.update(instructions.intersection(block["_block_steps"]))
     return affected
+
+
+def measurement_steps(definition):
+    return {step["id"] for step in definition["steps"]
+            if any(c["kind"] == "measurement_evidence" for c in step.get("checks", ()))}
+
+
+def measurement_reference(path, measurements):
+    """Recognize the observation list, its containers and individual matrix reports."""
+    if path.root != "steps" or len(path.parts) < 2 or path.parts[1] not in measurements:
+        return None
+    tail = path.parts[2:]
+    instance = None
+    if tail[:1] == ("items",):
+        if len(tail) == 1:
+            return path.parts[1], None, ()
+        if not isinstance(tail[1], int):
+            return None
+        instance, tail = tail[1], tail[2:]
+    if tail and tail != ("data",) and tail[:2] != ("data", "measurements"):
+        return None
+    return path.parts[1], instance, tail
+
+
+def _observation_keys(part, measurements, steps):
+    """Return reports for an available value, respecting the fixed prefix of a partial matrix."""
+    ref = measurement_reference(part.path, measurements) if isinstance(part, templating.Expression) else None
+    if not ref:
+        return []
+    source, instance, tail = ref
+    record = steps[source]
+    items = record.get("items")
+    filters = [name for name, _ in part.filters if name != "default"]
+    # Whole reports include unsuccessful attempts. Only the aggregate
+    # measurement list is assembled exclusively from successful attempts.
+    if items is not None and part.path.parts[2:] == ("items",) and filters[:1] == ["first"]:
+        instance = 0
+    if instance is not None:
+        if not items or instance >= len(items) or items[instance]["status"] not in ("done", "failed", "skipped"):
+            return []
+        return [items[instance]["key"]]
+    if not tail and items is not None:
+        return [item["key"] for item in items if item["status"] in ("done", "failed", "skipped")]
+    if items is None and record["status"] in ("done", "failed") and len(tail) < 2:
+        return [source]
+    if not isinstance((record.get("data") or {}).get("measurements"), list):
+        return []
+    keys = [item["key"] for item in items if item["status"] == "done"] if items is not None else [source]
+    if len(tail) <= 2 and all(name in ("join", "shell") for name in filters):
+        return keys
+    if len(tail) > 2 and isinstance(tail[2], int):
+        index = tail[2]
+    elif filters and filters[0] == "first":
+        index = 0
+    else:
+        return []
+    if items is None:
+        return keys if index < len(record["data"]["measurements"]) else []
+    for item in items:
+        if item["status"] in ("skipped", "failed"):
+            continue
+        if item["status"] != "done":
+            break
+        index -= len(item.get("data", {}).get("measurements", []))
+        if index < 0:
+            return keys
+    return []
+
+
+def known_instruction(template, measurements, pending, steps):
+    """Keep only text that cannot shrink as the remaining reports arrive."""
+    def known(part):
+        if isinstance(part, str) or part.path.root != "steps" or part.path.parts[1] not in pending:
+            return True
+        # A matrix concatenates observations from completed instances. An
+        # index or a filter such as first can select a different row later.
+        return bool(_observation_keys(part, measurements, steps))
+
+    return template._replace(parts=tuple(part for part in template.parts if known(part)))
+
+
+def render_instruction(text, ctx, definition):
+    """Keep earlier reports reachable when a late condition enables a large instruction."""
+    try:
+        return _render_field(text, ctx, field="params.text", empty=False)
+    except templating.RenderTooLong:
+        # A guard can be decided by a gate after the author of the measurements
+        # has finished. Refer to the frozen report without clipping the sample.
+        measurements = measurement_steps(definition)
+        template = templating.parse_template(text)
+        parts = []
+        cited = set()
+        for part in template.parts:
+            keys = _observation_keys(part, measurements, ctx["steps"])
+            if keys:
+                # The original render can stop before it reaches a later invalid
+                # path. Keep small values inline and let unresolved paths fail.
+                value = templating.value(template._replace(parts=(part,)), ctx)
+                if not value or isinstance(value, (bool, int, float)) or isinstance(value, str) and len(value) < 128:
+                    parts.append(part)
+                    continue
+                selection = scenario_compose._format_expression(part.path.text, part.filters)[2:-2]
+                part = "[Read " + selection + " before review"
+                commands = [shlex.join(["richi", "scenario", "status", ctx["run"]["id"], "--step", key])
+                            for key in keys if key not in cited]
+                if commands:
+                    part += " via " + " and ".join(commands)
+                    cited.update(keys)
+                part += "]"
+            parts.append(part)
+        if tuple(parts) == template.parts:
+            raise
+        return templating.render(template._replace(parts=tuple(parts)), ctx)
 
 
 def instruction_text(step_spec, run_row, definition):
@@ -1156,14 +1147,6 @@ def _safe_link_entries(conn, api, edge_id, from_entry_id, to_entry_id, kind, des
     api.graph.put(conn, edge_item, "edge", api)
 
 
-def merge_entry_evidence(entry, sources, tags):
-    """Keep all prior evidence and let entry_put validate the merged record atomically."""
-    previous = entry["sources"]
-    references = {source["reference"] for source in previous}
-    entry["sources"] = previous + [source for source in sources if source["reference"] not in references]
-    entry["tags"] = list(dict.fromkeys(entry["tags"] + tags))
-
-
 def _link_memory_record_to_task(conn, api, run_row, step_id, entry_id):
     """Link a completed memory.record output entry to `task:scenario-*` (`hypothesis`) and optional `user_task_id`."""
     if not entry_id:
@@ -1314,6 +1297,22 @@ def _is_stale(updated_at, ref_dt):
     if dt is None:
         return False
     return (ref_dt - dt).days > FP_STALE_DAYS
+
+
+def _omitted_memory_notice(result, data):
+    if result.get("results") or result.get("no_match") is not False:
+        return ""
+    data["retrieval_incomplete"] = True
+    pointer = result.get("read_more")
+    if isinstance(pointer, list):
+        pointer = next(iter(pointer), None)
+    if not pointer:
+        return "Search coverage is incomplete. No card is available in this step."
+    data["read_more"] = pointer
+    location = "data.read_more"
+    if re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.:/-]*", pointer["id"]):
+        location = "%s %s" % (pointer["command"], pointer["id"])
+    return "Matching evidence exceeded the result budget. Read the full card via %s." % location
 
 
 def load_scoped_fp_learnings(conn, project_id=None, *, query="", changed_files=None,
@@ -1484,6 +1483,20 @@ def _collect_fp_created_revs(conn, project_id, *, as_of_dt=None):
     return revs
 
 
+def _record_result(entry_id, entry_kind, title, body, status):
+    """Expose the current run's text to downstream steps in both preflight and execution."""
+    if status == "simulated_eval":
+        summary = "Simulated eval memory.record (skipped write for %s): %s" % (entry_id, title[:120])
+    else:
+        summary = "Recorded %s (%s): %s" % (entry_id, status, title[:160])
+    return {
+        "status": "done",
+        "summary": summary,
+        "data": {"entry_id": entry_id, "ref": "entry:" + entry_id, "kind": entry_kind, "status": status,
+                 "recorded_summary": body},
+    }
+
+
 def _run_richi_step(conn, api, database, run_row, step_spec, ctx, *,
                     step_rows=None, project_path=None, runtime_io=None, simulate_only=False, definition=None):
     """Execute a Richi-owned step (`condition`, `scenario`, `memory.recall`, `memory.brief`, `memory.record`, `compare`).
@@ -1515,7 +1528,7 @@ def _run_richi_step(conn, api, database, run_row, step_spec, ctx, *,
         mem_mode = run_meta.get("memory_mode")
         if mem_mode in ("clean", "with_fp_only"):
             return {"status": "done", "summary": f"Eval memory_mode={mem_mode}: recall omitted.",
-                    "data": {"refs": [], "count": 0, "untrusted_memory": True}}
+                    "data": {"refs": [], "count": 0, "recheck_refs": [], "untrusted_memory": True}}
         as_of_dt = None
         if mem_mode == "as_of_commit":
             as_of_dt = scenario_findings._parse_utc(run_meta.get("commit_time"))
@@ -1553,9 +1566,13 @@ def _run_richi_step(conn, api, database, run_row, step_spec, ctx, *,
                     filtered.append(m)
             matches = filtered[:limit]
         refs = [item.get("ref") for item in matches if item.get("ref")]
-        lines = ["%s: %s" % (_sanitize_untrusted(item.get("ref")), _sanitize_untrusted(item.get("title", ""))) for item in matches[:8]]
-        summary = ("[untrusted memory evidence: %s]" % "; ".join(lines)[:1460]) if lines else "No matching records found."
-        return {"status": "done", "summary": summary, "data": {"refs": refs, "count": len(refs), "untrusted_memory": True}}
+        data = {
+            "refs": refs, "count": len(refs), "recheck_refs": [item["ref"] for item in matches if item.get("needs_recheck")],
+            "untrusted_memory": True,
+        }
+        content = scenario_findings.memory_evidence(matches, include_summary=False) or _omitted_memory_notice(res, data)
+        summary = "[untrusted memory evidence: %s]" % content if content else "No matching records found."
+        return {"status": "done", "summary": summary, "data": data}
     if kind == "memory.brief":
         mem_mode = run_meta.get("memory_mode")
         question = _render_field(params["question"], ctx, line=False, limit=2000, field="params.question", empty=False)
@@ -1563,7 +1580,7 @@ def _run_richi_step(conn, api, database, run_row, step_spec, ctx, *,
             return {
                 "status": "done",
                 "summary": "Eval memory_mode=clean: prior memory, past runs and FP learnings omitted.",
-                "data": {"refs": [], "count": 0, "past_runs": [], "learnings": [], "untrusted_memory": True},
+                "data": {"refs": [], "count": 0, "cards": [], "past_runs": [], "learnings": [], "untrusted_memory": True},
             }
         as_of_dt = None
         if mem_mode == "as_of_commit":
@@ -1577,11 +1594,11 @@ def _run_richi_step(conn, api, database, run_row, step_spec, ctx, *,
         parsed_inputs = json.loads(run_row["inputs_json"] or "{}")
         git_io = runtime_io.get("brief_git_io") if is_preflighted else None
         refs = []
-        card_lines = []
+        cards = []
         past_runs = []
+        retrieval = {}
+        omitted = ""
         if mem_mode != "with_fp_only":
-            limit = params.get("limit", 12)
-            fetch_limit = min(50, max(limit * 2, 30)) if as_of_dt is not None else min(50, limit)
             where = None
             if as_of_dt is not None:
                 where = api.historical_card_filter(
@@ -1593,9 +1610,10 @@ def _run_richi_step(conn, api, database, run_row, step_spec, ctx, *,
                 and git_io.get("diff") is not None
                 and bool(run_row["project_id"])
             )
+            # Brief applies the cutoff before selection and keeps connections between selected cards.
             args = SimpleNamespace(
                 query=question, project=run_row["project_id"], checked_project=run_row["project_id"],
-                limit=fetch_limit,
+                limit=params.get("limit", 12),
                 max_chars=100000 if as_of_dt is not None else 16000,
                 include_hypotheses=False, include_superseded=False,
                 base=git_io["base"] if use_git else None,
@@ -1604,6 +1622,7 @@ def _run_richi_step(conn, api, database, run_row, step_spec, ctx, *,
                 repo=git_io.get("repo") if use_git else None,
                 precomputed_diff=git_io.get("diff") if use_git else None,
                 check_sources=False,
+                for_planning=params.get("for_planning", False),
                 where=where, explain=False, expect=None, max_edge_updated_at=as_of_dt,
                 query_vectors_cache=q_cache, allow_network_io=False, allow_git_io=False,
             )
@@ -1615,20 +1634,14 @@ def _run_richi_step(conn, api, database, run_row, step_spec, ctx, *,
                 args.base, args.target, args.worktree, args.repo, args.precomputed_diff = None, None, False, None, None
                 res = api.brief_cards(conn, args, database)
             cards = res.get("results") or []
-            if as_of_dt is not None:
-                filtered = []
-                for c in cards:
-                    cdt = scenario_findings._parse_utc(c.get("updated_at"))
-                    if cdt is not None and cdt <= as_of_dt:
-                        filtered.append(c)
-                cards = filtered[:limit]
+            omitted = _omitted_memory_notice(res, retrieval)
+            if args.for_planning:
+                for key in ("planning_leads", "planning_leads_omitted", "planning_note"):
+                    if key in res:
+                        retrieval[key] = res[key]
             refs = [item.get("ref") for item in cards if item.get("ref")]
-            card_lines = ["%s: %s" % (_sanitize_untrusted(item.get("ref")), _sanitize_untrusted(item.get("title", ""))) for item in cards[:8]]
             if params.get("include_past_runs", True) and mem_mode != "as_of_commit":
                 past_runs = _past_runs_summary(conn, run_row["scenario_id"], run_row["project_id"], run_row["id"], limit=3)
-                for pr in past_runs:
-                    hl = ", ".join(_sanitize_untrusted(x) for x in pr["highlights"][-2:])
-                    card_lines.append("past-run %s (%s)%s" % (pr["run_id"], pr["status"], (": " + hl) if hl else ""))
         learnings = []
         fp_hints = []
         if params.get("include_learnings") or mem_mode == "with_fp_only" or bool(run_meta.get("current_fp")):
@@ -1642,10 +1655,6 @@ def _run_richi_step(conn, api, database, run_row, step_spec, ctx, *,
                 changed_files=combined_changed or None, as_of_dt=fp_as_of_dt,
                 rev_ancestry=rev_ancestry, require_ancestor=mem_mode in ("as_of_commit", "with_fp_only"),
             )
-        card_part = "; ".join(card_lines)[:900] if card_lines else ""
-        fp_part = "; ".join(_sanitize_untrusted(h) for h in fp_hints)[:550] if fp_hints else ""
-        parts = [p for p in (card_part, fp_part) if p]
-        summary = ("[untrusted memory evidence: %s]" % "; ".join(parts)) if parts else "No prior records found for this context."
         safe_past_runs = [
             {
                 "run_id": pr["run_id"],
@@ -1669,17 +1678,21 @@ def _run_richi_step(conn, api, database, run_row, step_spec, ctx, *,
         ]
         return {
             "status": "done",
-            "summary": summary,
+            "summary": scenario_findings.brief_summary(
+                cards, safe_past_runs, fp_hints, retrieval_note=omitted,
+                planning_leads=retrieval.get("planning_leads", ()),
+                planning_omitted=retrieval.get("planning_leads_omitted", 0),
+            ),
             "data": {
-                "refs": refs, "count": len(refs),
+                "refs": refs, "count": len(refs), "cards": cards,
                 "past_runs": safe_past_runs, "learnings": safe_learnings,
-                "untrusted_memory": True,
+                "untrusted_memory": True, **retrieval,
             },
         }
     if kind == "memory.record":
         entry_kind = params["kind"]
         title = _render_field(params["title"], ctx, line=True, limit=scenario_format.MAX_TITLE, field="params.title", empty=False)
-        body = _render_field(params["summary"], ctx, line=False, limit=4000, field="params.summary", empty=False)
+        body = _render_field(params["summary"], ctx, line=False, limit=scenario_format.MAX_RECORD_SUMMARY, field="params.summary", empty=False)
         if params.get("entry_id"):
             entry_id = _render_field(params["entry_id"], ctx, line=True, limit=100, field="params.entry_id", empty=False)
         else:
@@ -1688,21 +1701,13 @@ def _run_richi_step(conn, api, database, run_row, step_spec, ctx, *,
         run_kind = run_meta.get("kind", "prod")
         # Eval runs (including forks of eval runs) are strictly dry-run no-ops for memory.record.
         if run_kind == "eval" or run_meta.get("case_id") is not None or run_meta.get("memory_mode") is not None:
-            return {
-                "status": "done",
-                "summary": "Simulated eval memory.record (skipped write for %s): %s" % (entry_id, title[:120]),
-                "data": {"entry_id": entry_id, "ref": "entry:" + entry_id, "kind": entry_kind, "status": "simulated_eval"},
-            }
+            return _record_result(entry_id, entry_kind, title, body, "simulated_eval")
         if simulate_only:
             if run_kind != "prod":
                 raw_fork = "%s:scenario-%s-%s" % (entry_kind, run_row["id"], step_spec["id"])
                 entry_id = re.sub(r"[^A-Za-z0-9_.:-]", "-", raw_fork)[:174]
             sim_status = "updated" if api.entry_record(conn, entry_id) is not None else "created"
-            return {
-                "status": "done",
-                "summary": "Recorded %s (%s): %s" % (entry_id, sim_status, title[:160]),
-                "data": {"entry_id": entry_id, "ref": "entry:" + entry_id, "kind": entry_kind, "status": sim_status},
-            }
+            return _record_result(entry_id, entry_kind, title, body, sim_status)
         ks = params.get("knowledge_state") or "hypothesis"
         # Fork runs must never write confirmed entries or mutate any pre-existing entry.
         if run_kind != "prod":
@@ -1722,11 +1727,10 @@ def _run_richi_step(conn, api, database, run_row, step_spec, ctx, *,
             t for t in (params.get("tags") or [])
             if isinstance(t, str) and t.strip() and t.strip().lower() != "false-positive"
         ]
-        base_sources = [
-            {"reference": "scenario:%s@v%d" % (run_row["scenario_id"], run_row["scenario_version"]),
-             "type": "scenario", "label": run_row["scenario_id"]},
-            {"reference": "scenario-run:" + run_row["id"], "type": "scenario-run", "label": run_row["id"]},
-        ]
+        base_sources = scenario_artifacts.record_sources(run_row)
+        if params.get("evidence_from"):
+            upstream = ctx["steps"][params["evidence_from"]]
+            scenario_artifacts.attach_report_sources(conn, base_sources, upstream, run_row["project_id"])
         existing = api.entry_record(conn, entry_id)
         current = None
         if run_kind == "prod" and existing is not None:
@@ -1782,11 +1786,7 @@ def _run_richi_step(conn, api, database, run_row, step_spec, ctx, *,
             put_res = api.entry_put(conn, record)
         if params.get("link_task", True) and (run_row["task_entry_id"] or run_row.get("user_task_id")):
             _link_memory_record_to_task(conn, api, run_row, step_spec["id"], entry_id)
-        return {
-            "status": "done",
-            "summary": "Recorded %s (%s): %s" % (entry_id, put_res["status"], title[:160]),
-            "data": {"entry_id": entry_id, "ref": "entry:" + entry_id, "kind": entry_kind, "status": put_res["status"]},
-        }
+        return _record_result(entry_id, entry_kind, title, body, put_res["status"])
     if kind == "compare":
         mem_mode = run_meta.get("memory_mode")
         if mem_mode in ("clean", "with_fp_only"):
