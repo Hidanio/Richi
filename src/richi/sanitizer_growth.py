@@ -89,6 +89,10 @@ def observe(previous, rows, timestamp, threshold, *, partial=False, scope=None, 
             baseline = last.get("notify_point")
             if baseline and cutoff <= baseline[0] <= now:
                 notified = baseline
+                # Keep the old comparison point when this scan replaces notify_point.
+                if notify and baseline not in points:
+                    points.append(baseline)
+                    points.sort(key=lambda point: point[0])
         size = row["bytes_allocated"]
         before = _minimum(points, notified, now)
         if before:

@@ -33,6 +33,12 @@ class DirectoryGrowthTests(unittest.TestCase):
             self.assertLessEqual(len(samples["/tmp/run"]["points"]), 26)
         samples, _, _ = self.scan(samples, 110, 0, complete=False, partial=True, interval=47, notify=True)
         boundary = 90 + 48 * 60
+        # Replacing notify_point must not clear the alert on the next manual scan.
+        recent, changes, _ = self.scan(samples, boundary - 60, 201, interval=47, notify=True)
+        self.assertEqual([change["before_bytes"] for change in changes], [101])
+        for minute in (boundary - 59, boundary, boundary + 1):
+            recent, changes, _ = self.scan(recent, minute, 201, interval=47)
+            self.assertEqual([change["before_bytes"] for change in changes], [101] if minute <= boundary else [])
         _, changes, _ = self.scan(samples, boundary, 201, interval=47, notify=True)
         self.assertEqual(changes[0]["before_bytes"], 101)
         self.assertEqual(changes[0]["elapsed_seconds"], 48 * 3600)

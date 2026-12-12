@@ -240,10 +240,10 @@ def _transition(settings, plan, previous_hours, current_hours, remember, restore
     if remember:
         if not previous:
             os_jobs._inventory(plan)
-        intervals = [hours for hours in (previous_hours, current_hours) if hours is not None]
+        intervals = [hours for hours in dict.fromkeys((previous_hours, current_hours)) if hours is not None]
         remember(intervals, dict(inspected[1], files=inspected[0]) if inspected else None)
     try:
-        if previous and current_hours is not None:
+        if previous and current_hours is not None and previous_hours != current_hours:
             return _reschedule(previous, plan, inspected, restore)
         return _change(plan, current_hours is not None, restore)
     except (OSError, config.ConfigError, MemoryError):
@@ -269,7 +269,9 @@ def set_enabled(settings, enabled, interval_hours=DEFAULT_INTERVAL_HOURS, *, pre
                     interval_hours = previous_interval_hours or pending[-1]
             plan = _plan(settings, interval_hours)
             current = interval_hours if enabled else None
-            if previous_interval_hours != current:
+            # A retry can find the new files before the job has been started.
+            # Capture its state even if the files already match the request.
+            if previous_interval_hours != current or (pending is not None and enabled):
                 status = _transition(settings, plan, previous_interval_hours, current, remember, restore)
             else:
                 status = _change(plan, enabled)
