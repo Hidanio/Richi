@@ -92,7 +92,8 @@ def _plan(settings, interval_hours=DEFAULT_INTERVAL_HOURS):
 
 def _register(plan, created, restore=None):
     if plan["backend"] == "launchd":
-        os_jobs._run(plan, ["bootstrap", plan["domain"], str(next(iter(plan["files"])))])
+        if restore is None or restore["registered"]:
+            os_jobs._run(plan, ["bootstrap", plan["domain"], str(next(iter(plan["files"])))])
     else:
         if created:
             os_jobs._run(plan, ["--user", "daemon-reload"])
@@ -143,14 +144,16 @@ def _change(plan, enabled, restore=None):
         return "already_installed"
     created = []
     try:
+        wanted = restore.get("files", plan["files"]) if restore else plan["files"]
         for path, content in plan["files"].items():
-            if path not in files:
+            if path in wanted and path not in files:
                 os_jobs._write(path, content)
                 created.append(path)
         _register(plan, created, restore)
         after = os_jobs._query(plan)
-        if restore is not None and plan["backend"] == "systemd":
-            if any(after[key] != restore[key] for key in ("active", "enabled")):
+        if restore is not None:
+            flags = ("registered",) if plan["backend"] == "launchd" else ("active", "enabled")
+            if any(after[key] != restore[key] for key in flags):
                 raise MemoryError("The sanitizer scheduler did not restore its previous state")
         elif not (after["registered"] and after["active"] and after["enabled"]):
             raise MemoryError("The sanitizer scheduler did not become active")
@@ -171,7 +174,8 @@ def _reschedule(previous, plan, inspected, restore):
     # Validate against the saved interval before stopping anything. A changed
     # interval needs a fresh registration even when the job label is unchanged.
     files, before = inspected
-    changed = [path for path in files if previous["files"][path] != plan["files"][path]]
+    wanted = restore.get("files", plan["files"]) if restore else plan["files"]
+    changed = [path for path in files if path not in wanted or previous["files"][path] != plan["files"][path]]
     try:
         _remove(previous, changed, before)
         return _change(plan, True, restore)
@@ -237,7 +241,7 @@ def _transition(settings, plan, previous_hours, current_hours, remember, restore
         if not previous:
             os_jobs._inventory(plan)
         intervals = [hours for hours in (previous_hours, current_hours) if hours is not None]
-        remember(intervals, inspected[1] if inspected else None)
+        remember(intervals, dict(inspected[1], files=inspected[0]) if inspected else None)
     try:
         if previous and current_hours is not None:
             return _reschedule(previous, plan, inspected, restore)

@@ -222,6 +222,34 @@ class SanitizerScheduleTests(unittest.TestCase):
                     self.assertEqual(current["growth_bytes"], 42)
                     self.assertNotIn("schedule_change", sanitizer._state(settings))
 
+    def test_save_failure_does_not_reload_an_unloaded_launch_agent(self):
+        for existing in (True, False):
+            with self.subTest(existing=existing), patch.object(schedule.sys, "platform", "darwin"):
+                settings = self.workspace("unloaded" if existing else "absent")
+                sanitizer.configure(settings, enabled=True)
+                plan = schedule._plan(settings)
+                self.registered.remove(plan["label"])
+                plist, = plan["files"]
+                if not existing:
+                    plist.unlink()
+                save = sanitizer._save
+
+                def fail_commit(settings, state):
+                    if state["interval_hours"] == 5:
+                        raise OSError("no space")
+                    save(settings, state)
+
+                self.calls.clear()
+                with patch.object(sanitizer, "_save", side_effect=fail_commit):
+                    with self.assertRaisesRegex(OSError, "no space"):
+                        sanitizer.configure(settings, interval_hours=5)
+                self.assertEqual([args[0] for args in self.calls], ["bootstrap", "bootout"])
+                self.assertNotIn(plan["label"], self.registered)
+                self.assertEqual(schedule.os_jobs._inventory(plan), [plist] if existing else [])
+                self.assertTrue(sanitizer.status(settings)["schedule_pending"])
+                self.assertTrue(sanitizer.configure(settings, retry_schedule=True)["enabled"])
+                self.assertIn(plan["label"], self.registered)
+
     def test_systemd_rollback_restores_activity_and_autostart_independently(self):
         for active in (False, True):
             for failure in ("register", "save"):
