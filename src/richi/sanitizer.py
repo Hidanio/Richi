@@ -109,6 +109,8 @@ def _public(state):
     from . import sanitizer_removal
 
     result = {key: value for key, value in state.items() if key not in {"growth_history", "schedule_change"}}
+    if "schedule_change" in state:
+        result["schedule_pending"] = True
     if result.get("disk_scan"):
         caches = sanitizer_removal.profile_caches()
         scan = result["disk_scan"]
@@ -151,7 +153,9 @@ def configuration_error(updates):
         return "Expected a boolean for enabled"
     if "interval_hours" in updates and not sanitizer_schedule.valid_interval_hours(updates["interval_hours"]):
         return f"Sanitizer interval must be a whole number of hours from 1 to {sanitizer_schedule.MAX_INTERVAL_HOURS}"
-    for key in updates.keys() - {"enabled", "interval_hours"}:
+    if "retry_schedule" in updates and updates["retry_schedule"] is not True:
+        return "Expected true for retry_schedule"
+    for key in updates.keys() - {"enabled", "interval_hours", "retry_schedule"}:
         if type(updates[key]) is not int or updates[key] < 0:
             return "Sanitizer thresholds must be nonnegative integer byte counts"
     return None
@@ -169,7 +173,8 @@ def _schedule(settings, previous, current, *, saved=None):
         remember=remember if saved else None)
 
 
-def configure(settings, *, enabled=None, interval_hours=None, min_free_bytes=None, leftover_bytes=None, growth_bytes=None):
+def configure(settings, *, enabled=None, interval_hours=None, min_free_bytes=None, leftover_bytes=None,
+              growth_bytes=None, retry_schedule=False):
     options = dict(enabled=enabled, interval_hours=interval_hours, min_free_bytes=min_free_bytes,
                    leftover_bytes=leftover_bytes, growth_bytes=growth_bytes)
     updates = {k: v for k, v in options.items() if v is not None}
@@ -181,7 +186,7 @@ def configure(settings, *, enabled=None, interval_hours=None, min_free_bytes=Non
         previous = saved["interval_hours"] if saved["enabled"] else None
         state = dict(saved, **updates)
         current = state["interval_hours"] if state["enabled"] else None
-        retry = "schedule_change" in saved and (enabled is not None or interval_hours is not None)
+        retry = "schedule_change" in saved and (retry_schedule or enabled is not None or interval_hours is not None)
         if current != previous or enabled is True or retry:
             state["schedule"] = _schedule(settings, previous, current, saved=saved)
             state.pop("schedule_change", None)
@@ -190,6 +195,11 @@ def configure(settings, *, enabled=None, interval_hours=None, min_free_bytes=Non
         except OSError:
             if current != previous:
                 _schedule(settings, current, previous)
+                try:
+                    _save(settings, saved)
+                except OSError:
+                    # Keep the original write error and allow a later retry.
+                    pass
             raise
         return _public(state)
 

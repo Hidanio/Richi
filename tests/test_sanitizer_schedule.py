@@ -180,7 +180,7 @@ class SanitizerScheduleTests(unittest.TestCase):
                     with patch.object(schedule.os_jobs, "_query", side_effect=disconnected):
                         with self.assertRaisesRegex(MemoryError, "lost connection"):
                             sanitizer.configure(settings, enabled=True, interval_hours=5, growth_bytes=0)
-                    self.assertEqual(sanitizer.status(settings), saved)
+                    self.assertEqual(sanitizer.status(settings), dict(saved, schedule_pending=True))
                     self.assertEqual(schedule.os_jobs._inventory(plan), list(plan["files"]))
                     self.assertIn(plan["label"], self.registered)
                     self.calls.clear()
@@ -205,7 +205,10 @@ class SanitizerScheduleTests(unittest.TestCase):
                                 sanitizer.configure(settings, interval_hours=3)
                         self.assertTrue(schedule.os_jobs._inventory(schedule._plan(settings, 1)))
                     if action in ("disable", "first", "rollback"):
-                        current = sanitizer.configure(settings, enabled=False)
+                        if action == "first":
+                            current = sanitizer.configure(settings, retry_schedule=True)
+                        else:
+                            current = sanitizer.configure(settings, enabled=False)
                         self.assertFalse(current["enabled"])
                         self.assertNotIn(plan["label"], self.registered)
                         self.assertFalse(schedule.os_jobs._inventory(plan))
@@ -217,6 +220,30 @@ class SanitizerScheduleTests(unittest.TestCase):
                         self.assertIn(plan["label"], self.registered)
                     self.assertEqual(current["growth_bytes"], 42)
                     self.assertNotIn("schedule_change", sanitizer._state(settings))
+
+    def test_restoring_files_does_not_confirm_a_stopped_job_is_running(self):
+        for platform in ("darwin", "linux"):
+            with self.subTest(platform=platform), patch.object(schedule.sys, "platform", platform):
+                settings = self.workspace(platform)
+                saved = sanitizer.configure(settings, enabled=True)
+                plan = schedule._plan(settings)
+
+                def offline_after_stop(job):
+                    if job["label"] not in self.registered:
+                        raise config.ConfigError("lost connection")
+                    return self.query(job)
+
+                with patch.object(schedule.os_jobs, "_query", side_effect=offline_after_stop):
+                    with self.assertRaisesRegex(MemoryError, "lost connection"):
+                        sanitizer.configure(settings, interval_hours=5)
+                self.assertEqual(schedule.os_jobs._inventory(plan), list(plan["files"]))
+                self.assertNotIn(plan["label"], self.registered)
+                self.assertEqual(sanitizer.status(settings), dict(saved, schedule_pending=True))
+                self.assertEqual(sanitizer.configure(settings, interval_hours=1), saved)
+                self.assertIn(plan["label"], self.registered)
+                self.calls.clear()
+                sanitizer.configure(settings, retry_schedule=True)
+                self.assertEqual(self.calls, [])
 
     def test_reschedule_refuses_a_timer_edited_outside_richi(self):
         with patch.object(schedule.sys, "platform", "linux"):

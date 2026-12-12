@@ -500,7 +500,8 @@
     renderDiskScan(data.disk_scan,data.worktree_recovery);
     renderTaskFiles(data.task_files);
     renderGrowth(data,intervalHours+1);
-    $('monitor-state').textContent=data.enabled?'· включена, интервал '+intervalHours+' ч':'· выключена';
+    $('monitor-state').textContent=data.schedule_pending?'· расписание не подтверждено. Проверьте настройки и нажмите «Сохранить».':
+      data.enabled?'· включена, интервал '+intervalHours+' ч':'· выключена';
     const last=data.last_check,alert=data.alert;
     const when=last&&new Date(last.checked_at).toLocaleString('ru-RU');
     const status=last?when+' · Свободно '+sanitizerSize(last.free_bytes)+' · Файлы экспериментов '+sanitizerSize(last.known_bytes):'В этом пространстве ещё не было проверки.';
@@ -653,6 +654,7 @@
     sanitizerSaving=true;sanitizerControls();
     const feedback=$('sanitizer-feedback');
     const checking=action==='check';
+    let refresh=false;
     feedback.textContent=checking?'':'Сохраняем настройки…';
     if(checking){
       localScanRequest=true;sanitizerControls();displayProgress({scope:change.scope,started_at:Date.now()/1000});
@@ -671,6 +673,7 @@
       feedback.textContent=checking?(data.disk_scan?.partial?'Проверка завершена. Отчёт частичный.':'Проверка завершена.'):'Настройки сохранены.';
     }catch(error){
       if(error.code==='store_changed')return reconnectPunisher();
+      refresh=action==='configure';
       feedback.textContent=editKeyProblem(error)||(error.code==='busy'?'Идёт другая проверка. Повторите позже.':'Запрос не выполнен. '+error.message);
     }finally{
       sanitizerSaving=false;
@@ -678,7 +681,7 @@
       $('sanitizer-check').textContent='Проверить сейчас';
       $('disk-data').setAttribute('aria-busy','false');
       sanitizerControls();
-      if(keyVersion!==ruleKeyVersion)loadSanitizer();else scheduleSanitizer();
+      if(refresh||keyVersion!==ruleKeyVersion)loadSanitizer();else scheduleSanitizer();
     }
   }
   $('sanitizer-form').addEventListener('submit',event=>{
@@ -704,6 +707,9 @@
       }
       change[key]=value;
     }
+    // Reconcile the saved schedule under the workspace lock. A different
+    // client may have finished recovery since the last refresh.
+    if(sanitizerData?.schedule_pending)change.retry_schedule=true;
     if(!Object.keys(change).length){feedback.textContent='Нет изменений для сохранения.';return;}
     changeSanitizer('configure',change);
   });

@@ -865,7 +865,8 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
                     return self.send_data(400, {"error": "Invalid task file receipt", "code": "invalid_request"})
                 receipt = int(target)
             if action == "configure":
-                supported = {"enabled", "min_free_bytes", "leftover_bytes", "growth_bytes", "interval_hours"}
+                supported = {"enabled", "min_free_bytes", "leftover_bytes", "growth_bytes",
+                             "interval_hours", "retry_schedule"}
                 if not isinstance(body, dict) or not body or not body.keys() <= supported:
                     return self.send_data(400, {"error": "Invalid sanitizer settings", "code": "invalid_request"})
                 error = sanitizer.configuration_error(body)

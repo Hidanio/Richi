@@ -163,7 +163,9 @@ class SanitizerHTTPTests(unittest.TestCase):
             for key in ("enabled", "interval_hours", "leftover_bytes", "min_free_bytes", "growth_bytes"):
                 with self.subTest(key=key):
                     self.assertEqual(save({key: None})[0], 400)
-            for body in ({}, {"task_files": "7"}, {"x": 1}, {"enabled": 1}, {"growth_bytes": False}):
+            self.assertEqual(save({"retry_schedule": True})[1]["interval_hours"], 5)
+            for body in ({}, {"task_files": "7"}, {"x": 1}, {"enabled": 1}, {"growth_bytes": False},
+                         {"retry_schedule": 1}, {"retry_schedule": None}):
                 self.assertEqual(save(body)[0], 400)
             schedule.assert_not_called()
 
@@ -317,6 +319,13 @@ function runPunisher(){calls.push('punisher')}function loadIndexes(){calls.push(
   $('sanitizer-enabled').checked=false;
   submit();await Promise.resolve();
   assert.deepEqual(calls.pop()[1],{enabled:false});
+  for(const enabled of [false,true]){
+    renderSanitizer({...data,enabled,schedule_pending:true});
+    assert.match($('monitor-state').textContent,/не подтверждено/);
+    submit();await Promise.resolve();
+    assert.deepEqual(calls.pop()[1],{retry_schedule:true});
+    assert.doesNotMatch($('monitor-state').textContent,/не подтверждено/);
+  }
   $('sanitizer-check').listeners.click();await Promise.resolve();
   assert.equal(calls.pop()[0],'/api/sanitizer/check');
   renderSanitizer({...data,enabled:false});assert.equal($('sanitizer-notice').hidden,true);

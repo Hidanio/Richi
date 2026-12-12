@@ -65,7 +65,7 @@ richi sanitizer configure --interval-hours 3
 richi sanitizer status
 ```
 
-If Richi loses contact with the scheduler during a change, retry the command after reconnecting or run `richi sanitizer configure --disable`. Richi checks the job files against the saved and requested schedules and refuses to replace files with unrelated edits.
+If the scheduler does not confirm a change, `schedule_pending: true` in the status means the saved settings may differ from the active timer. Check the settings in the map and select **Save** to apply them again. From the CLI, retry the command after reconnecting or run `richi sanitizer configure --disable`. Richi checks the job files against the saved and requested schedules and refuses to replace files with unrelated edits.
 
 Supply at least one setting per command. Omitted settings keep their current values.
 

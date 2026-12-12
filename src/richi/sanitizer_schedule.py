@@ -198,6 +198,19 @@ def _interrupted_interval(settings, pending, saved):
             return hours if files else saved
 
 
+def _restored(plan, previous):
+    # Matching files alone do not prove a stopped job was restarted.
+    try:
+        files = os_jobs._inventory(previous or plan)
+        job = os_jobs._query(previous or plan)
+    except (OSError, config.ConfigError):
+        return False
+    if previous:
+        return (len(files) == len(previous["files"]) and job["registered"]
+                and job["enabled"] and job["active"])
+    return not files and not job["registered"] and not job.get("service_registered")
+
+
 def _install(settings, plan, previous_hours, hours, remember):
     previous = _plan(settings, previous_hours) if previous_hours else None
     if remember:
@@ -206,14 +219,11 @@ def _install(settings, plan, previous_hours, hours, remember):
     try:
         return _reschedule(previous, plan) if previous else _change(plan, True)
     except (OSError, config.ConfigError, MemoryError):
-        # Forget the attempt only if the original files are back or a failed
-        # first install left no files. Preserve the original registration error.
-        if remember:
+        if remember and _restored(plan, previous):
             try:
-                files = os_jobs._inventory(previous or plan)
-                if files == (list(previous["files"]) if previous else []):
-                    remember(None)
-            except (OSError, config.ConfigError):
+                remember(None)
+            except OSError:
+                # The next explicit configuration can safely repeat recovery.
                 pass
         raise
 
