@@ -108,7 +108,7 @@ def _state(settings):
 def _public(state):
     from . import sanitizer_removal
 
-    result = {key: value for key, value in state.items() if key != "growth_history"}
+    result = {key: value for key, value in state.items() if key not in {"growth_history", "schedule_change"}}
     if result.get("disk_scan"):
         caches = sanitizer_removal.profile_caches()
         scan = result["disk_scan"]
@@ -157,11 +157,16 @@ def configuration_error(updates):
     return None
 
 
-def _schedule(settings, previous, current):
-    # None means disabled. To remove a timer, verify its files against the
-    # interval it was installed with, even if the user saves a new one now.
-    return sanitizer_schedule.set_enabled(settings, current is not None, interval_hours=current or previous,
-                                          previous_interval_hours=previous)
+def _schedule(settings, previous, current, *, saved=None):
+    # Persist only the intervals whose files may be present after interruption.
+    # The final atomic settings write commits the new values and clears this intent.
+    def remember(intervals):
+        _save(settings, dict(saved, schedule_change=intervals) if intervals else saved)
+
+    return sanitizer_schedule.set_enabled(
+        settings, current is not None, interval_hours=current or previous,
+        previous_interval_hours=previous, pending=saved.get("schedule_change") if saved else None,
+        remember=remember if saved else None)
 
 
 def configure(settings, *, enabled=None, interval_hours=None, min_free_bytes=None, leftover_bytes=None, growth_bytes=None):
@@ -172,12 +177,14 @@ def configure(settings, *, enabled=None, interval_hours=None, min_free_bytes=Non
     if error:
         raise MemoryError(error)
     with private_files.locked(_path(settings)):
-        state = _state(settings)
-        previous = state["interval_hours"] if state["enabled"] else None
-        state.update(updates)
+        saved = _state(settings)
+        previous = saved["interval_hours"] if saved["enabled"] else None
+        state = dict(saved, **updates)
         current = state["interval_hours"] if state["enabled"] else None
-        if current != previous or enabled is True:
-            state["schedule"] = _schedule(settings, previous, current)
+        retry = "schedule_change" in saved and (enabled is not None or interval_hours is not None)
+        if current != previous or enabled is True or retry:
+            state["schedule"] = _schedule(settings, previous, current, saved=saved)
+            state.pop("schedule_change", None)
         try:
             _save(settings, state)
         except OSError:
@@ -429,7 +436,8 @@ def _publish(settings, measured, notify, disk_scan, growth_rows):
         scans.append(("discovered", [], stamp, True, None))
     for name, rows, checked_at, partial, scope in scans:
         history[name], found, count = sanitizer_growth.observe(
-            history.get(name, {}), rows, checked_at, state["growth_bytes"], partial=partial, scope=scope, window=window)
+            history.get(name, {}), rows, checked_at, state["growth_bytes"], partial=partial, scope=scope,
+            window=window, notify=notify)
         findings.append(found)
         compared += count
     partial = (measured["partial"] or len(growth_rows) > sanitizer_growth.MAX_PATHS or

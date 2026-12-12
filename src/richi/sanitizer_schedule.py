@@ -180,15 +180,58 @@ def _reschedule(previous, plan):
         raise
 
 
-def set_enabled(settings, enabled, interval_hours=DEFAULT_INTERVAL_HOURS, *, previous_interval_hours=None):
+def _interrupted_interval(settings, pending, saved):
+    # A manager timeout may have left either file installed. A later failed
+    # save can also restore the last committed interval. Match exact files only.
+    if (not isinstance(pending, list) or not 1 <= len(pending) <= 2
+            or not all(valid_interval_hours(hours) for hours in pending)):
+        raise MemoryError("Invalid pending sanitizer schedule")
+    candidates = list(dict.fromkeys([*pending, saved] if saved else pending))
+    for hours in candidates:
+        plan = _plan(settings, hours)
+        try:
+            files = os_jobs._inventory(plan)
+        except config.ConfigError:
+            if hours == candidates[-1]:
+                raise
+        else:
+            return hours if files else saved
+
+
+def _install(settings, plan, previous_hours, hours, remember):
+    previous = _plan(settings, previous_hours) if previous_hours else None
+    if remember:
+        os_jobs._inventory(previous or plan)
+        remember([previous_hours, hours] if previous else [hours])
+    try:
+        return _reschedule(previous, plan) if previous else _change(plan, True)
+    except (OSError, config.ConfigError, MemoryError):
+        # Forget the attempt only if the original files are back or a failed
+        # first install left no files. Preserve the original registration error.
+        if remember:
+            try:
+                files = os_jobs._inventory(previous or plan)
+                if files == (list(previous["files"]) if previous else []):
+                    remember(None)
+            except (OSError, config.ConfigError):
+                pass
+        raise
+
+
+def set_enabled(settings, enabled, interval_hours=DEFAULT_INTERVAL_HOURS, *, previous_interval_hours=None,
+                pending=None, remember=None):
     """Install, replace or remove this workspace's timer after verifying ownership."""
     if type(enabled) is not bool:
         raise MemoryError("Sanitizer enabled must be a boolean")
     try:
-        plan = _plan(settings, interval_hours)
         with private_files.locked(settings.database.with_name(settings.database.name + ".sanitizer-schedule")):
-            if enabled and previous_interval_hours is not None and previous_interval_hours != interval_hours:
-                status = _reschedule(_plan(settings, previous_interval_hours), plan)
+            if pending is not None:
+                previous_interval_hours = _interrupted_interval(settings, pending, previous_interval_hours)
+                if not enabled:
+                    interval_hours = previous_interval_hours or pending[-1]
+            plan = _plan(settings, interval_hours)
+            if enabled and previous_interval_hours != interval_hours:
+                status = _install(settings, plan, previous_interval_hours, interval_hours, remember)
             else:
                 status = _change(plan, enabled)
     except (OSError, ValueError) as exc:

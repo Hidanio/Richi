@@ -4,6 +4,7 @@ from pathlib import Path
 
 
 BUCKETS = 24
+MAX_POINTS = BUCKETS + 2
 MAX_PATHS = 1500
 
 
@@ -16,12 +17,16 @@ def window_seconds(interval_hours):
 DEFAULT_WINDOW = window_seconds(1)
 
 
-def _history(points, now, size, bucket):
-    # Regroup on each check because the interval may have changed. Keep the
-    # latest full sample too. A bucket's minimum can expire before that sample.
-    minima = {}
+def _history(points, now, size, window):
     latest = [now, size]
-    for point in (*points, latest):
+    points.append(latest)
+    if len(points) <= MAX_POINTS:
+        return points
+    # Compact only when full. A rolling window can span one extra bucket,
+    # and the last measurement can outlive the minimum in its bucket.
+    bucket = window // BUCKETS
+    minima = {}
+    for point in points:
         key = point[0] // bucket
         if key not in minima or point[1] <= minima[key][1]:
             minima[key] = point
@@ -31,10 +36,10 @@ def _history(points, now, size, bucket):
     return result
 
 
-def observe(previous, rows, timestamp, threshold, *, partial=False, scope=None, window=DEFAULT_WINDOW):
+def observe(previous, rows, timestamp, threshold, *, partial=False, scope=None, window=DEFAULT_WINDOW,
+            notify=False):
     now = datetime.fromisoformat(timestamp).timestamp()
     cutoff = now - window
-    bucket = window // BUCKETS
     samples, findings = {}, []
     seen, replaced = set(), set()
     compared = 0
@@ -50,10 +55,17 @@ def observe(previous, rows, timestamp, threshold, *, partial=False, scope=None, 
             break
         last = previous.get(path, {})
         points = []
+        notified = None
         if last.get("identity") == identity and last.get("at", now) <= now:
             points = [p for p in last["points"] if cutoff <= p[0] <= now]
+            # Frequent manual checks can evict the previous background measurement.
+            baseline = last.get("notify_point")
+            if baseline and cutoff <= baseline[0] <= now:
+                notified = baseline
         size = row["bytes_allocated"]
         before = min((p for p in points if p[0] < now), key=lambda p: p[1], default=None)
+        if notified and notified[0] < now and (before is None or notified[1] < before[1]):
+            before = notified
         if before:
             compared += 1
         change = None
@@ -62,7 +74,9 @@ def observe(previous, rows, timestamp, threshold, *, partial=False, scope=None, 
                           elapsed_seconds=max(1, round(now-before[0])), checked_at=timestamp,
                           first_seen=last.get("change", {}).get("first_seen", timestamp))
             findings.append(change)
-        sample = dict(identity=identity, points=_history(points, now, size, bucket), at=now)
+        sample = dict(identity=identity, points=_history(points, now, size, window), at=now)
+        if notify or notified:
+            sample["notify_point"] = [now, size] if notify else notified
         if scope == "agents" or last.get("agent_scope"):
             sample["agent_scope"] = True
         if change:

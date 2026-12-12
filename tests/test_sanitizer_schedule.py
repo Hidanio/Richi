@@ -150,12 +150,73 @@ class SanitizerScheduleTests(unittest.TestCase):
                 self.assertEqual(sanitizer.status(settings), saved)
                 self.assertIn(plan["label"], self.registered)
                 self.assertEqual(schedule.os_jobs._inventory(plan), list(plan["files"]))
-                with patch.object(sanitizer, "_save", side_effect=OSError("cannot save")):
+                save = sanitizer._save
+
+                def fail_commit(settings, state):
+                    if state["interval_hours"] == 8:
+                        raise OSError("cannot save")
+                    save(settings, state)
+
+                with patch.object(sanitizer, "_save", side_effect=fail_commit):
                     with self.assertRaisesRegex(OSError, "cannot save"):
                         sanitizer.configure(settings, interval_hours=8)
                 self.assertEqual(sanitizer.status(settings), saved)
                 self.assertIn(plan["label"], self.registered)
                 self.assertEqual(schedule.os_jobs._inventory(plan), list(plan["files"]))
+
+    def test_uncertain_registration_can_be_retried_or_disabled_after_reconnect(self):
+        for platform in ("darwin", "linux"):
+            for action in ("retry", "disable", "other", "tampered", "first", "rollback"):
+                with self.subTest(platform=platform, action=action), patch.object(schedule.sys, "platform", platform):
+                    settings = self.workspace(platform + action)
+                    saved = sanitizer.configure(settings, enabled=action != "first", growth_bytes=42)
+                    plan = schedule._plan(settings, 5)
+
+                    def disconnected(job):
+                        if job["files"] == plan["files"] and job["label"] in self.registered:
+                            raise config.ConfigError("lost connection")
+                        return self.query(job)
+
+                    with patch.object(schedule.os_jobs, "_query", side_effect=disconnected):
+                        with self.assertRaisesRegex(MemoryError, "lost connection"):
+                            sanitizer.configure(settings, enabled=True, interval_hours=5, growth_bytes=0)
+                    self.assertEqual(sanitizer.status(settings), saved)
+                    self.assertEqual(schedule.os_jobs._inventory(plan), list(plan["files"]))
+                    self.assertIn(plan["label"], self.registered)
+                    self.calls.clear()
+                    if action == "tampered":
+                        timer = next(path for path in plan["files"] if path.suffix in {".timer", ".plist"})
+                        timer.write_text("custom timer")
+                        with self.assertRaisesRegex(MemoryError, "modified"):
+                            sanitizer.configure(settings, enabled=False)
+                        self.assertEqual(self.calls, [])
+                        self.assertEqual(timer.read_text(), "custom timer")
+                        continue
+                    if action == "rollback":
+                        save = sanitizer._save
+
+                        def fail_commit(settings, state):
+                            if state["interval_hours"] == 3:
+                                raise OSError("no space")
+                            save(settings, state)
+
+                        with patch.object(sanitizer, "_save", side_effect=fail_commit):
+                            with self.assertRaisesRegex(OSError, "no space"):
+                                sanitizer.configure(settings, interval_hours=3)
+                        self.assertTrue(schedule.os_jobs._inventory(schedule._plan(settings, 1)))
+                    if action in ("disable", "first", "rollback"):
+                        current = sanitizer.configure(settings, enabled=False)
+                        self.assertFalse(current["enabled"])
+                        self.assertNotIn(plan["label"], self.registered)
+                        self.assertFalse(schedule.os_jobs._inventory(plan))
+                    else:
+                        target = 5 if action == "retry" else 3
+                        current = sanitizer.configure(settings, interval_hours=target)
+                        self.assertEqual(current["interval_hours"], target)
+                        self.assertTrue(schedule.os_jobs._inventory(schedule._plan(settings, target)))
+                        self.assertIn(plan["label"], self.registered)
+                    self.assertEqual(current["growth_bytes"], 42)
+                    self.assertNotIn("schedule_change", sanitizer._state(settings))
 
     def test_reschedule_refuses_a_timer_edited_outside_richi(self):
         with patch.object(schedule.sys, "platform", "linux"):

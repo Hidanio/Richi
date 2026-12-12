@@ -41,6 +41,8 @@ Choose an experiment when finishing a task on the board, or pass its ID with `tr
 
 By default, an increase of at least 1 decimal GB in a directory's allocated space triggers an alert. Richi compares complete measurements of the same directory. To allow for scheduling delays, the comparison window spans the configured interval plus one hour. Hourly checks use a two-hour window. With a five-hour interval, Richi can compare measurements up to six hours apart.
 
+When manual checks are frequent, Richi limits the history by keeping minimum sizes for time buckets. It also retains the latest complete measurement from a check with `--notify`, the option used by the background job.
+
 Background checks cover registered directories. Manual discovery also compares directories from the disk report. In `richi sanitizer status`, `growth.window_seconds` shows the window used for the last check. Each finding in `growth.items` includes the path, size change and actual elapsed time.
 
 ```sh
@@ -62,6 +64,8 @@ richi sanitizer configure --enable --interval-hours 5
 richi sanitizer configure --interval-hours 3
 richi sanitizer status
 ```
+
+If Richi loses contact with the scheduler during a change, retry the command after reconnecting or run `richi sanitizer configure --disable`. Richi checks the job files against the saved and requested schedules and refuses to replace files with unrelated edits.
 
 Supply at least one setting per command. Omitted settings keep their current values.
 

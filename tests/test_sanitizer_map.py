@@ -148,6 +148,25 @@ class SanitizerHTTPTests(unittest.TestCase):
             self.assertEqual((status["interval_hours"], status["growth_bytes"]), (5, 42))
             schedule.assert_not_called()
 
+    def test_partial_settings_keep_large_thresholds_and_reject_nulls(self):
+        def save(body):
+            return self.request("POST", "/api/sanitizer/configure", body, self.secret, store=self.store)
+
+        with patch("richi.artifact_workspace.operation_lock"), patch("richi.artifact_workspace.check_pending"), \
+                patch("richi.sanitizer_schedule.set_enabled") as schedule:
+            large = 2**53 + 1
+            self.assertEqual(save({"min_free_bytes": large})[0], 200)
+            code, saved = save({"interval_hours": 5})
+            self.assertEqual((code, saved["min_free_bytes"], saved["interval_hours"]), (200, large, 5))
+            code, saved = save({"growth_bytes": 0})
+            self.assertEqual((code, saved["growth_bytes"], saved["interval_hours"]), (200, 0, 5))
+            for key in ("enabled", "interval_hours", "leftover_bytes", "min_free_bytes", "growth_bytes"):
+                with self.subTest(key=key):
+                    self.assertEqual(save({key: None})[0], 400)
+            for body in ({}, {"task_files": "7"}, {"x": 1}, {"enabled": 1}, {"growth_bytes": False}):
+                self.assertEqual(save(body)[0], 400)
+            schedule.assert_not_called()
+
     def test_reads_persisted_alert_and_only_explicit_same_origin_actions_touch_scheduler_or_disk(self):
         status = {"enabled": True, "alert": {"id": "notice", "prompt": "Review the experiment"}}
         thresholds = {"enabled": True, "min_free_bytes": 1000000000, "leftover_bytes": 0}
@@ -205,6 +224,7 @@ class SanitizerBrowserTests(unittest.TestCase):
 const assert=require('node:assert/strict');
 const history={state:null,replaceState(_,title,url){location.href=url.href;location.search=url.search;}};const elems=new Map(),storage=new Map(),calls=[],CHANGE_TIMEOUT=25000;
 function make(tag,cls,text=''){return {textContent:text,hidden:false,children:[],listeners:{},
+  get valueAsNumber(){return Number(this.value)},set valueAsNumber(value){this.value=value},
   querySelectorAll(){return []},addEventListener(name,fn){this.listeners[name]=fn},setAttribute(){},removeAttribute(){},focus(){},select(){},
   append(...children){this.children.push(...children)},replaceChildren(){this.children=[]}}}
 const $=id=>{if(!elems.has(id))elems.set(id,make('div'));return elems.get(id)};
@@ -267,7 +287,7 @@ function runPunisher(){calls.push('punisher')}function loadIndexes(){calls.push(
   await $('sanitizer-copy').listeners.click();assert.equal(calls.pop(),data.alert.prompt);
   $('sanitizer-dismiss').listeners.click();renderSanitizer(data);assert.equal($('sanitizer-notice').hidden,true);
   renderSanitizer({...data,alert:{...data.alert,id:'next'}});assert.equal($('sanitizer-notice').hidden,false);
-  $('sanitizer-form').listeners.input();$('sanitizer-leftover').value=0;interval.value=5;
+  $('sanitizer-leftover').value=0;interval.value=5;
   renderSanitizer(data);assert.equal($('sanitizer-leftover').value,0);assert.equal(interval.value,5);
   $('sanitizer-free').valueAsNumber=1.25;$('sanitizer-leftover').valueAsNumber=0;$('sanitizer-growth').valueAsNumber=1;
   const before=calls.length;
@@ -278,9 +298,25 @@ function runPunisher(){calls.push('punisher')}function loadIndexes(){calls.push(
   }
   interval.valueAsNumber=5;
   $('sanitizer-form').listeners.submit({preventDefault(){}});await Promise.resolve();
-  assert.deepEqual(calls.pop(),['/api/sanitizer/configure',{enabled:true,interval_hours:5,min_free_bytes:1250000000,leftover_bytes:0,growth_bytes:1000000000},
+  assert.deepEqual(calls.pop(),['/api/sanitizer/configure',{interval_hours:5,min_free_bytes:1250000000,leftover_bytes:0},
     {'X-Richi-Sanitizer-Store':'store'}]);
   assert.equal(interval.value,5);
+  const submit=()=>$('sanitizer-form').listeners.submit({preventDefault(){}});
+  $('sanitizer-growth').value=2;
+  renderSanitizer({...data,interval_hours:8});
+  assert.equal(interval.value,8);assert.equal($('sanitizer-growth').value,2);
+  submit();await Promise.resolve();
+  assert.deepEqual(calls.pop()[1],{growth_bytes:2e9});
+  interval.value=6;
+  renderSanitizer({...data,min_free_bytes:2**54,enabled:false});
+  assert.equal($('sanitizer-free').value,2**54/1e9);assert.equal($('sanitizer-enabled').checked,false);
+  submit();await Promise.resolve();
+  assert.deepEqual(calls.pop()[1],{interval_hours:6});
+  interval.value=9;interval.value=6;
+  submit();assert.equal(calls.length,before);
+  $('sanitizer-enabled').checked=false;
+  submit();await Promise.resolve();
+  assert.deepEqual(calls.pop()[1],{enabled:false});
   $('sanitizer-check').listeners.click();await Promise.resolve();
   assert.equal(calls.pop()[0],'/api/sanitizer/check');
   renderSanitizer({...data,enabled:false});assert.equal($('sanitizer-notice').hidden,true);

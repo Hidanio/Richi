@@ -8,10 +8,38 @@ class DirectoryGrowthTests(unittest.TestCase):
     def setUp(self):
         self.start = datetime(2026, 1, 1, tzinfo=timezone.utc)
 
-    def scan(self, old, minute, size, *, identity=(1, 2), complete=True, partial=False, threshold=100, interval=1):
+    def scan(self, old, minute, size, *, identity=(1, 2), complete=True, partial=False, threshold=100,
+             interval=1, notify=False):
         stamp = (self.start + timedelta(minutes=minute)).isoformat()
         rows = [dict(path="/tmp/run", directory_id=list(identity), bytes_allocated=size, size_complete=complete)]
-        return observe(old, rows, stamp, threshold, partial=partial, window=window_seconds(interval))
+        return observe(old, rows, stamp, threshold, partial=partial, window=window_seconds(interval), notify=notify)
+
+    def test_extra_manual_measurement_does_not_hide_growth_when_a_minimum_expires(self):
+        for interval, baseline, extra, size, final in ((47, 90, 100, 102, 2910), (5, 10, 20, 105, 365)):
+            with self.subTest(interval=interval):
+                samples, _, _ = self.scan({}, 0, 100, interval=interval)
+                samples, _, _ = self.scan(samples, baseline, 101, interval=interval)
+                samples, _, _ = self.scan(samples, extra, size, interval=interval)
+                _, changes, compared = self.scan(samples, final, 201, interval=interval)
+                self.assertEqual(compared, 1)
+                self.assertEqual(changes[0]["before_bytes"], 101)
+                self.assertEqual(changes[0]["elapsed_seconds"], (final - baseline) * 60)
+
+    def test_background_baseline_survives_compaction_and_incomplete_checks(self):
+        samples, _, _ = self.scan({}, 0, 100, interval=47)
+        samples, _, _ = self.scan(samples, 90, 101, interval=47, notify=True)
+        for second in range(1, 501):
+            samples, _, _ = self.scan(samples, 90 + second / 60, 105, interval=47)
+            self.assertLessEqual(len(samples["/tmp/run"]["points"]), 26)
+        samples, _, _ = self.scan(samples, 110, 0, complete=False, partial=True, interval=47, notify=True)
+        boundary = 90 + 48 * 60
+        _, changes, _ = self.scan(samples, boundary, 201, interval=47, notify=True)
+        self.assertEqual(changes[0]["before_bytes"], 101)
+        self.assertEqual(changes[0]["elapsed_seconds"], 48 * 3600)
+        for minute, identity in ((boundary + 1, (1, 2)), (boundary, (1, 3)), (89, (1, 2))):
+            with self.subTest(minute=minute, identity=identity):
+                _, changes, _ = self.scan(samples, minute, 201, interval=47, identity=identity, notify=True)
+                self.assertFalse(changes)
 
     def test_long_intervals_keep_the_last_sample_when_an_earlier_minimum_expires(self):
         samples, _, _ = self.scan({}, 0, 100, interval=47)
