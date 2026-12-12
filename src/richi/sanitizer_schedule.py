@@ -195,6 +195,10 @@ def _interrupted_interval(settings, pending, saved):
             if hours == candidates[-1]:
                 raise
         else:
+            if plan["backend"] == "systemd" and len(files) < len(plan["files"]):
+                # The process can exit between unlink and daemon-reload. Refresh
+                # stale unit metadata before _inspect checks ownership again.
+                os_jobs._run(plan, ["--user", "daemon-reload"])
             return hours if files else saved
 
 
@@ -211,13 +215,15 @@ def _restored(plan, previous):
     return not files and not job["registered"] and not job.get("service_registered")
 
 
-def _install(settings, plan, previous_hours, hours, remember):
+def _transition(settings, plan, previous_hours, current_hours, remember):
     previous = _plan(settings, previous_hours) if previous_hours else None
     if remember:
         os_jobs._inventory(previous or plan)
-        remember([previous_hours, hours] if previous else [hours])
+        remember([hours for hours in (previous_hours, current_hours) if hours is not None])
     try:
-        return _reschedule(previous, plan) if previous else _change(plan, True)
+        if previous and current_hours is not None:
+            return _reschedule(previous, plan)
+        return _change(plan, current_hours is not None)
     except (OSError, config.ConfigError, MemoryError):
         if remember and _restored(plan, previous):
             try:
@@ -240,8 +246,9 @@ def set_enabled(settings, enabled, interval_hours=DEFAULT_INTERVAL_HOURS, *, pre
                 if not enabled:
                     interval_hours = previous_interval_hours or pending[-1]
             plan = _plan(settings, interval_hours)
-            if enabled and previous_interval_hours != interval_hours:
-                status = _install(settings, plan, previous_interval_hours, interval_hours, remember)
+            current = interval_hours if enabled else None
+            if previous_interval_hours != current:
+                status = _transition(settings, plan, previous_interval_hours, current, remember)
             else:
                 status = _change(plan, enabled)
     except (OSError, ValueError) as exc:

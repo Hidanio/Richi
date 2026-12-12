@@ -259,6 +259,49 @@ class SanitizerScheduleTests(unittest.TestCase):
             self.assertEqual(timer.read_text(), "custom timer")
             self.assertEqual(sanitizer.status(settings), saved)
 
+    def test_retry_reloads_stale_systemd_units_after_interrupted_removal(self):
+        class Interrupted(BaseException):
+            pass
+
+        for action in ("disable", "replace"):
+            for retry in ("restore", "disable", "replace"):
+                with self.subTest(action=action, retry=retry), patch.object(schedule.sys, "platform", "linux"):
+                    settings = self.workspace(action + retry)
+                    saved = sanitizer.configure(settings, enabled=True)
+                    plan = schedule._plan(settings)
+                    reload = ["--user", "daemon-reload"]
+
+                    def interrupt(job, args):
+                        if args == reload:
+                            if action == "disable":
+                                raise config.ConfigError("reload failed")
+                            # Abrupt exit bypasses the in-process rollback.
+                            raise Interrupted()
+                        self.run_manager(job, args)
+
+                    with patch.object(schedule.os_jobs, "_run", side_effect=interrupt):
+                        with self.assertRaises(MemoryError if action == "disable" else Interrupted):
+                            sanitizer.configure(settings, enabled=action == "replace", interval_hours=5)
+                    self.assertEqual(sanitizer.status(settings), dict(saved, schedule_pending=True))
+                    self.assertNotIn(plan["label"], self.registered)
+                    self.assertEqual(len(schedule.os_jobs._inventory(plan)), int(action == "replace"))
+                    self.calls.clear()
+
+                    def stale(job):
+                        if reload not in self.calls:
+                            return dict(registered=True, active=False, enabled=False, service_registered=True)
+                        return self.query(job)
+
+                    options = {"restore": dict(retry_schedule=True), "disable": dict(enabled=False),
+                               "replace": dict(interval_hours=5)}
+                    with patch.object(schedule.os_jobs, "_query", side_effect=stale):
+                        result = sanitizer.configure(settings, **options[retry])
+                    self.assertEqual(self.calls[0], reload)
+                    self.assertNotIn("schedule_pending", result)
+                    self.assertEqual(result["enabled"], retry != "disable")
+                    self.assertEqual(result["interval_hours"], 5 if retry == "replace" else 1)
+                    self.assertEqual(plan["label"] in self.registered, result["enabled"])
+
     def test_failed_reload_can_leave_the_stopped_timer_loaded(self):
         with patch.object(schedule.sys, "platform", "linux"):
             settings = self.workspace()

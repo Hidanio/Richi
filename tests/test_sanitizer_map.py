@@ -304,6 +304,13 @@ function runPunisher(){calls.push('punisher')}function loadIndexes(){calls.push(
     {'X-Richi-Sanitizer-Store':'store'}]);
   assert.equal(interval.value,5);
   const submit=()=>$('sanitizer-form').listeners.submit({preventDefault(){}});
+  renderSanitizer({...data,interval_hours:1});
+  interval.value=5;
+  renderSanitizer({...data,interval_hours:3});
+  assert.equal(interval.value,5);
+  interval.value=1;
+  submit();await Promise.resolve();
+  assert.deepEqual(calls.pop()[1],{interval_hours:1});
   $('sanitizer-growth').value=2;
   renderSanitizer({...data,interval_hours:8});
   assert.equal(interval.value,8);assert.equal($('sanitizer-growth').value,2);

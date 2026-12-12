@@ -492,9 +492,9 @@
       leftover_bytes:data.leftover_bytes/sanitizerGB,growth_bytes:(data.growth_bytes??sanitizerGB)/sanitizerGB};
     for(const [key,value] of Object.entries(values)){
       const current=sanitizerInput(key);
-      if(sanitizerOriginal.has(key)&&current!==sanitizerOriginal.get(key)&&current!==value)continue;
-      if(current!==value)$(sanitizerFields[key])[key==='enabled'?'checked':'value']=value;
+      const edited=sanitizerOriginal.has(key)&&current!==sanitizerOriginal.get(key);
       sanitizerOriginal.set(key,value);
+      if(!edited&&current!==value)$(sanitizerFields[key])[key==='enabled'?'checked':'value']=value;
     }
     sanitizerControls();
     renderDiskScan(data.disk_scan,data.worktree_recovery);
