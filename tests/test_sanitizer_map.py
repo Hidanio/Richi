@@ -12,7 +12,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import ANY, patch
 
-from richi import map_access, notifications, serve
+from richi import map_access, notifications, sanitizer_schedule, serve
 
 
 class SanitizerHTTPTests(unittest.TestCase):
@@ -126,6 +126,28 @@ class SanitizerHTTPTests(unittest.TestCase):
             self.assertEqual(self.request("POST", "/api/sanitizer/prepare-delete", item, self.secret, store=self.store)[0], 200)
             removal.assert_called_once_with(self.settings, trash=False, **item)
 
+    def test_interval_survives_edits_from_older_maps_and_invalid_requests(self):
+        settings = {"enabled": False, "min_free_bytes": 1000, "leftover_bytes": 0}
+
+        def save(**fields):
+            return self.request("POST", "/api/sanitizer/configure", dict(settings, **fields),
+                                self.secret, store=self.store)
+
+        with patch("richi.artifact_workspace.operation_lock"), patch("richi.artifact_workspace.check_pending"), \
+                patch("richi.sanitizer_schedule.set_enabled") as schedule:
+            self.assertEqual(save(interval_hours=3)[0], 200)
+            self.assertEqual(save(interval_hours=5, growth_bytes=42)[0], 200)
+            for fields in ({}, {"growth_bytes": 42}):
+                code, saved = save(**fields)
+                self.assertEqual((code, saved["interval_hours"], saved["growth_bytes"]), (200, 5, 42))
+            for hours in (None, True, False, 0, -1, 1.5, "5", sanitizer_schedule.MAX_INTERVAL_HOURS + 1):
+                with self.subTest(hours=hours):
+                    code, response = save(interval_hours=hours, growth_bytes=1)
+                    self.assertEqual((code, response["code"]), (400, "invalid_request"))
+            status = self.request("GET", "/api/sanitizer", store=self.store)[1]
+            self.assertEqual((status["interval_hours"], status["growth_bytes"]), (5, 42))
+            schedule.assert_not_called()
+
     def test_reads_persisted_alert_and_only_explicit_same_origin_actions_touch_scheduler_or_disk(self):
         status = {"enabled": True, "alert": {"id": "notice", "prompt": "Review the experiment"}}
         thresholds = {"enabled": True, "min_free_bytes": 1000000000, "leftover_bytes": 0}
@@ -176,6 +198,7 @@ class SanitizerBrowserTests(unittest.TestCase):
         for text in ('id="maintenance-label">Обслуживание', 'href="#settings/punisher">Память и свежесть',
                      'href="#settings/sanitizer">Санитайзер — место на диске'):
             self.assertIn(text, html)
+        self.assertRegex(html, f'id="sanitizer-interval"[^>]+max="{sanitizer_schedule.MAX_INTERVAL_HOURS}"')
         functions = (rules_js[rules_js.index("  const settingsSection="):rules_js.index("  let writingSelection=")]
                      + rules_js[rules_js.index("  let sanitizerStore="):rules_js.index("  function auditPreference(key){")])
         script = """
@@ -204,7 +227,7 @@ const data={enabled:true,editing:true,min_free_bytes:2e9,leftover_bytes:9e8,
     items:[{path:'/tmp/<fixture>',status:'review',bytes_allocated:500,reason:'external path'}],
     errors:[],items_omitted:0}};
 let nextStatus=null;async function readMapData(path,headers){if(path.endsWith("/progress"))return {state:"idle"};calls.push([path,headers]);return nextStatus||data}
-async function sendMapChange(path,change,headers){calls.push([path,change,headers]);return data}
+async function sendMapChange(path,change,headers){calls.push([path,change,headers]);return {...data,...change}}
 function runPunisher(){calls.push('punisher')}function loadIndexes(){calls.push('indexes')}
 """ + functions + """
 (async()=>{
@@ -234,15 +257,30 @@ function runPunisher(){calls.push('punisher')}function loadIndexes(){calls.push(
   const rows=$('sanitizer-results').children;
   assert.match(rows[0].children[1],/объём не измерен/);assert.match(rows[1].children[1],/измерено .*частично/);
   assert.equal($('sanitizer-free').value,2);assert.equal($('sanitizer-leftover').value,0.9);
+  const interval=$('sanitizer-interval');interval.max='596523';
+  assert.equal(interval.value,1);
+  assert.match($('growth-items').children[0].textContent,/2 ч/);
+  renderSanitizer({...data,interval_hours:5,growth:{window_seconds:7200,items:[]}});
+  assert.equal(interval.value,5);assert.match($('monitor-state').textContent,/5 ч/);
+  assert.match($('growth-items').children[0].textContent,/2 ч.*6 ч/);
+  assert.match($('growth-items').children[1].textContent,/6 ч/);
   await $('sanitizer-copy').listeners.click();assert.equal(calls.pop(),data.alert.prompt);
   $('sanitizer-dismiss').listeners.click();renderSanitizer(data);assert.equal($('sanitizer-notice').hidden,true);
   renderSanitizer({...data,alert:{...data.alert,id:'next'}});assert.equal($('sanitizer-notice').hidden,false);
-  $('sanitizer-form').listeners.input();$('sanitizer-leftover').value=0;
-  renderSanitizer(data);assert.equal($('sanitizer-leftover').value,0);
+  $('sanitizer-form').listeners.input();$('sanitizer-leftover').value=0;interval.value=5;
+  renderSanitizer(data);assert.equal($('sanitizer-leftover').value,0);assert.equal(interval.value,5);
   $('sanitizer-free').valueAsNumber=1.25;$('sanitizer-leftover').valueAsNumber=0;$('sanitizer-growth').valueAsNumber=1;
+  const before=calls.length;
+  for(const hours of [NaN,0,-1,1.5,596524]){
+    interval.valueAsNumber=hours;
+    $('sanitizer-form').listeners.submit({preventDefault(){}});
+    assert.equal(calls.length,before);assert.match($('sanitizer-feedback').textContent,/число часов/);
+  }
+  interval.valueAsNumber=5;
   $('sanitizer-form').listeners.submit({preventDefault(){}});await Promise.resolve();
-  assert.deepEqual(calls.pop(),['/api/sanitizer/configure',{enabled:true,min_free_bytes:1250000000,leftover_bytes:0,growth_bytes:1000000000},
+  assert.deepEqual(calls.pop(),['/api/sanitizer/configure',{enabled:true,interval_hours:5,min_free_bytes:1250000000,leftover_bytes:0,growth_bytes:1000000000},
     {'X-Richi-Sanitizer-Store':'store'}]);
+  assert.equal(interval.value,5);
   $('sanitizer-check').listeners.click();await Promise.resolve();
   assert.equal(calls.pop()[0],'/api/sanitizer/check');
   renderSanitizer({...data,enabled:false});assert.equal($('sanitizer-notice').hidden,true);

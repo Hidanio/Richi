@@ -14,6 +14,15 @@ from . import private_files
 from .errors import MemoryError
 
 
+DEFAULT_INTERVAL_HOURS = 1
+# Keep the launchd interval in seconds within a signed 32-bit integer.
+MAX_INTERVAL_HOURS = (2**31 - 1) // 3600
+
+
+def valid_interval_hours(value):
+    return type(value) is int and 1 <= value <= MAX_INTERVAL_HOURS
+
+
 def _workspace(settings):
     # A map can address its named workspace through explicit config and database paths.
     name = settings.workspace
@@ -38,7 +47,9 @@ def _console():
     return os_jobs._canonical(str(path), "Richi console")
 
 
-def _plan(settings):
+def _plan(settings, interval_hours=DEFAULT_INTERVAL_HOURS):
+    if not valid_interval_hours(interval_hours):
+        raise MemoryError(f"Sanitizer interval must be a whole number of hours from 1 to {MAX_INTERVAL_HOURS}")
     if sys.platform not in {"darwin", "linux"}:
         raise MemoryError("The background sanitizer needs macOS launchd or Linux systemd --user")
     name = _workspace(settings)
@@ -52,7 +63,7 @@ def _plan(settings):
         directory = home / "Library" / "LaunchAgents"
         files = {directory / (label + ".plist"): plistlib.dumps({
             "Label": label, "ProgramArguments": argv + check,
-            "RunAtLoad": True, "StartInterval": 3600, "ProcessType": "Background",
+            "RunAtLoad": True, "StartInterval": interval_hours * 3600, "ProcessType": "Background",
         })}
         domain = "gui/" + str(os.getuid())
         return {"backend": "launchd", "binary": "/bin/launchctl", "directory": directory,
@@ -69,8 +80,10 @@ def _plan(settings):
     args.extend(os_jobs._quote(part) for part in check)
     service = ("[Unit]\nDescription=Check local Richi sanitizer thresholds\n\n"
                "[Service]\nType=oneshot\nExecStart=" + " ".join(args) + "\n")
-    timer = ("[Unit]\nDescription=Check Richi sanitizer at login and hourly\n\n"
-             "[Timer]\nOnActiveSec=1s\nOnUnitInactiveSec=1h\nAccuracySec=1min\n\n"
+    # Keep the original hourly timer byte-for-byte for ownership checks.
+    frequency = "hourly" if interval_hours == 1 else f"every {interval_hours} hours"
+    timer = (f"[Unit]\nDescription=Check Richi sanitizer at login and {frequency}\n\n"
+             f"[Timer]\nOnActiveSec=1s\nOnUnitInactiveSec={interval_hours}h\nAccuracySec=1min\n\n"
              "[Install]\nWantedBy=timers.target\n")
     return {"backend": "systemd", "binary": "/usr/bin/systemctl", "directory": directory, "label": label,
             "files": {directory / (label + ".service"): service.encode(),
@@ -94,7 +107,7 @@ def _unlink(plan, paths):
         os_jobs._run(plan, ["--user", "daemon-reload"])
 
 
-def _change(plan, enabled):
+def _inspect(plan):
     files = os_jobs._inventory(plan)
     before = os_jobs._query(plan)
     complete = len(files) == len(plan["files"])
@@ -102,14 +115,23 @@ def _change(plan, enabled):
         raise MemoryError("The sanitizer scheduler registration has missing ownership files")
     if before.get("service_registered") and plan["directory"] / (plan["label"] + ".service") not in files:
         raise MemoryError("The sanitizer service has no matching ownership file")
+    return files, before
+
+
+def _remove(plan, files, before):
+    if before["registered"]:
+        os_jobs._stop(plan)
+    elif before.get("service_registered"):
+        os_jobs._run(plan, ["--user", "stop", plan["label"] + ".service"])
+    _unlink(plan, files)
+    return "removed" if files else "already_removed"
+
+
+def _change(plan, enabled):
+    files, before = _inspect(plan)
     if not enabled:
-        if before["registered"]:
-            os_jobs._stop(plan)
-        elif before.get("service_registered"):
-            os_jobs._run(plan, ["--user", "stop", plan["label"] + ".service"])
-        _unlink(plan, files)
-        return "removed" if files else "already_removed"
-    if complete and before["active"] and before["enabled"]:
+        return _remove(plan, files, before)
+    if len(files) == len(plan["files"]) and before["active"] and before["enabled"]:
         return "already_installed"
     created = []
     try:
@@ -134,14 +156,41 @@ def _change(plan, enabled):
     return "installed"
 
 
-def set_enabled(settings, enabled):
-    """Install or remove this workspace's timer, verifying files and OS ownership."""
+def _reschedule(previous, plan):
+    # Validate against the saved interval before stopping anything. A changed
+    # interval needs a fresh registration even when the job label is unchanged.
+    files, before = _inspect(previous)
+    changed = [path for path in files if previous["files"][path] != plan["files"][path]]
+    try:
+        _remove(previous, changed, before)
+        return _change(plan, True)
+    except (OSError, config.ConfigError, MemoryError) as exc:
+        try:
+            # A failed daemon-reload can leave the stopped timer loaded. Restore
+            # its ownership file before querying the manager again.
+            present = os_jobs._inventory(previous)
+            for path in changed:
+                if path not in present:
+                    os_jobs._write(path, previous["files"][path])
+            if previous["backend"] == "systemd":
+                os_jobs._run(previous, ["--user", "daemon-reload"])
+            _change(previous, True)
+        except (OSError, config.ConfigError, MemoryError) as rollback:
+            raise MemoryError(f"Cannot change sanitizer interval: {exc}; rollback: {rollback}") from exc
+        raise
+
+
+def set_enabled(settings, enabled, interval_hours=DEFAULT_INTERVAL_HOURS, *, previous_interval_hours=None):
+    """Install, replace or remove this workspace's timer after verifying ownership."""
     if type(enabled) is not bool:
         raise MemoryError("Sanitizer enabled must be a boolean")
     try:
-        plan = _plan(settings)
+        plan = _plan(settings, interval_hours)
         with private_files.locked(settings.database.with_name(settings.database.name + ".sanitizer-schedule")):
-            status = _change(plan, enabled)
+            if enabled and previous_interval_hours is not None and previous_interval_hours != interval_hours:
+                status = _reschedule(_plan(settings, previous_interval_hours), plan)
+            else:
+                status = _change(plan, enabled)
     except (OSError, ValueError) as exc:
         raise MemoryError("Cannot configure the sanitizer schedule: " + str(exc)) from exc
     return {"enabled": enabled, "status": status, "backend": plan["backend"], "label": plan["label"]}

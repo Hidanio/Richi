@@ -88,7 +88,7 @@ COMMANDS = (
     ('cleanup apply', 'maintenance', 'write', 'Remove only paths the user selected from a current proposal.', 'CLEANUP.md'),
     ('sanitizer status', 'maintenance', 'read', 'Read the workspace disk monitor configuration and last check.', 'SANITIZER.md'),
     ('sanitizer check', 'maintenance', 'write', 'Measure disk pressure and experiment leftovers, request a local alert, or manually discover cleanup candidates on this computer.', 'SANITIZER.md'),
-    ('sanitizer configure', 'maintenance', 'write', 'Change disk thresholds or enable or disable hourly checks in this workspace.', 'SANITIZER.md'),
+    ('sanitizer configure', 'maintenance', 'write', 'Set disk thresholds and the background check schedule for this workspace.', 'SANITIZER.md'),
     ('freshness status', 'maintenance', 'read', 'Inspect conditional TTL counts and actionable records; --check-git runs bounded local Git checks.', 'FRESHNESS.md'),
     ('freshness show', 'maintenance', 'read', 'Inspect full freshness evaluation, inheritance source and Git checks for one record.', 'FRESHNESS.md'),
     ('freshness confirm', 'maintenance', 'write', 'Update verified_at with optimistic concurrency and optionally re-anchor clean Git bytes with --reason.', 'FRESHNESS.md'),

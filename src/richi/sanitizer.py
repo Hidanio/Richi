@@ -59,6 +59,9 @@ def _state(settings):
         raise MemoryError("Cannot read sanitizer settings: " + str(exc)) from exc
     if not isinstance(state, dict):
         raise MemoryError("Cannot read sanitizer settings: expected a JSON object")
+    state.setdefault("interval_hours", sanitizer_schedule.DEFAULT_INTERVAL_HOURS)
+    if not sanitizer_schedule.valid_interval_hours(state["interval_hours"]):
+        raise MemoryError("Cannot read sanitizer settings: invalid interval_hours")
     recovery = state.get("worktree_recovery", [])
     if not isinstance(recovery, list) or not all(
         isinstance(item, dict) and isinstance(item.get("path"), str) and isinstance(item.get("restore_hint"), str)
@@ -143,25 +146,43 @@ def _save(settings, state):
     private_files.replace(_path(settings), json.dumps(state, sort_keys=True))
 
 
-def configure(settings, *, enabled=None, min_free_bytes=None, leftover_bytes=None, growth_bytes=None):
-    if enabled is not None and type(enabled) is not bool:
-        raise MemoryError("Expected a boolean for enabled")
-    updates = {"min_free_bytes": min_free_bytes, "leftover_bytes": leftover_bytes, "growth_bytes": growth_bytes}
-    if any(v is not None and (type(v) is not int or v < 0) for v in updates.values()):
-        raise MemoryError("Sanitizer thresholds must be nonnegative integer byte counts")
+def configuration_error(updates):
+    if "enabled" in updates and type(updates["enabled"]) is not bool:
+        return "Expected a boolean for enabled"
+    if "interval_hours" in updates and not sanitizer_schedule.valid_interval_hours(updates["interval_hours"]):
+        return f"Sanitizer interval must be a whole number of hours from 1 to {sanitizer_schedule.MAX_INTERVAL_HOURS}"
+    for key in updates.keys() - {"enabled", "interval_hours"}:
+        if type(updates[key]) is not int or updates[key] < 0:
+            return "Sanitizer thresholds must be nonnegative integer byte counts"
+    return None
+
+
+def _schedule(settings, previous, current):
+    # None means disabled. To remove a timer, verify its files against the
+    # interval it was installed with, even if the user saves a new one now.
+    return sanitizer_schedule.set_enabled(settings, current is not None, interval_hours=current or previous,
+                                          previous_interval_hours=previous)
+
+
+def configure(settings, *, enabled=None, interval_hours=None, min_free_bytes=None, leftover_bytes=None, growth_bytes=None):
+    options = dict(enabled=enabled, interval_hours=interval_hours, min_free_bytes=min_free_bytes,
+                   leftover_bytes=leftover_bytes, growth_bytes=growth_bytes)
+    updates = {k: v for k, v in options.items() if v is not None}
+    error = configuration_error(updates)
+    if error:
+        raise MemoryError(error)
     with private_files.locked(_path(settings)):
         state = _state(settings)
-        state.update({k: v for k, v in updates.items() if v is not None})
-        previous_enabled = state["enabled"]
-        if enabled is not None and (enabled or previous_enabled):
-            state["schedule"] = sanitizer_schedule.set_enabled(settings, enabled)
-        if enabled is not None:
-            state["enabled"] = enabled
+        previous = state["interval_hours"] if state["enabled"] else None
+        state.update(updates)
+        current = state["interval_hours"] if state["enabled"] else None
+        if current != previous or enabled is True:
+            state["schedule"] = _schedule(settings, previous, current)
         try:
             _save(settings, state)
         except OSError:
-            if enabled is not None and enabled != previous_enabled:
-                sanitizer_schedule.set_enabled(settings, previous_enabled)
+            if current != previous:
+                _schedule(settings, current, previous)
             raise
         return _public(state)
 
@@ -398,6 +419,7 @@ def _publish(settings, measured, notify, disk_scan, growth_rows):
     findings = []
     compared = 0
     stamp = measured["checked_at"]
+    window = sanitizer_growth.window_seconds(state["interval_hours"])
     scans = [("registered", growth_rows, stamp, measured["partial"], None)]
     if disk_scan is not None:
         scans.append(("discovered", disk_scan["items"], disk_scan.get("checked_at", stamp),
@@ -406,13 +428,13 @@ def _publish(settings, measured, notify, disk_scan, growth_rows):
     else:
         scans.append(("discovered", [], stamp, True, None))
     for name, rows, checked_at, partial, scope in scans:
-        history[name], found, count = sanitizer_growth.observe(history.get(name, {}), rows, checked_at,
-                                                               state["growth_bytes"], partial=partial, scope=scope)
+        history[name], found, count = sanitizer_growth.observe(
+            history.get(name, {}), rows, checked_at, state["growth_bytes"], partial=partial, scope=scope, window=window)
         findings.append(found)
         compared += count
     partial = (measured["partial"] or len(growth_rows) > sanitizer_growth.MAX_PATHS or
                bool(disk_scan and (disk_scan.get("partial") or disk_scan.get("items_omitted"))))
-    state.update(growth_history=history, growth=dict(sanitizer_growth.summarize(findings),
+    state.update(growth_history=history, growth=dict(sanitizer_growth.summarize(findings, window=window),
                                                      compared=compared, partial=partial))
     if disk_scan is not None:
         state["disk_scan"] = disk_scan

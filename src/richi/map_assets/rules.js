@@ -454,14 +454,17 @@
       if(target===box.dataset.receipt)focusSanitizerResult(target,box.querySelector('summary'));
     }
   }
-  function renderGrowth(data){
+  function renderGrowth(data,windowHours){
     const host=$('growth-items');host.replaceChildren();
     if(new URLSearchParams(location.search).get('section')==='growth')focusSanitizerResult('growth',$('growth-heading'));
     const rows=list(data.growth?.items);
+    if(data.growth?.window_seconds&&data.growth.window_seconds!==windowHours*3600){
+      host.append(make('p','index-detail','Последняя проверка учитывала замеры за '+data.growth.window_seconds/3600+' ч. Следующая учтёт замеры за '+windowHours+' ч.'));
+    }
     if(data.growth?.partial)host.append(make('p','index-detail','Охват неполный. Для сравнения использованы доступные полные замеры.'));
     if(!rows.length){
       const message=data.growth_bytes===0?'Уведомления о росте отключены.':
-        !data.growth?.compared?'Нужны два полных замера одного каталога в пределах двух часов.':
+        !data.growth?.compared?'Нужны два полных замера одного каталога с разницей не более '+windowHours+' ч.':
         'В сравнённых каталогах прирост ниже заданного порога.';
       host.append(make('p','',message));return;
     }
@@ -477,8 +480,10 @@
     $('sanitizer-load-error').hidden=true;
     sanitizerData=data;
     showDiskView(diskViewFromUrl());
+    const intervalHours=data.interval_hours??1;
     if(!sanitizerDirty){
       $('sanitizer-enabled').checked=data.enabled;
+      $('sanitizer-interval').value=intervalHours;
       $('sanitizer-free').value=data.min_free_bytes/sanitizerGB;
       $('sanitizer-leftover').value=data.leftover_bytes/sanitizerGB;
       $('sanitizer-growth').value=(data.growth_bytes??sanitizerGB)/sanitizerGB;
@@ -486,8 +491,8 @@
     sanitizerControls();
     renderDiskScan(data.disk_scan,data.worktree_recovery);
     renderTaskFiles(data.task_files);
-    renderGrowth(data);
-    $('monitor-state').textContent=data.enabled?'· включена':'· выключена';
+    renderGrowth(data,intervalHours+1);
+    $('monitor-state').textContent=data.enabled?'· включена, интервал '+intervalHours+' ч':'· выключена';
     const last=data.last_check,alert=data.alert;
     const when=last&&new Date(last.checked_at).toLocaleString('ru-RU');
     const status=last?when+' · Свободно '+sanitizerSize(last.free_bytes)+' · Файлы экспериментов '+sanitizerSize(last.known_bytes):'В этом пространстве ещё не было проверки.';
@@ -671,12 +676,17 @@
   $('sanitizer-form').addEventListener('input',()=>{sanitizerDirty=true;});
   $('sanitizer-form').addEventListener('submit',event=>{
     event.preventDefault();
+    const interval=$('sanitizer-interval'),hours=interval.valueAsNumber;
+    if(!Number.isSafeInteger(hours)||hours<1||hours>Number(interval.max)){
+      $('sanitizer-feedback').textContent='Укажите целое число часов от 1 до '+interval.max+'.';return;
+    }
     const bytes=id=>Math.round($(id).valueAsNumber*sanitizerGB);
     const minimum=bytes('sanitizer-free'),leftover=bytes('sanitizer-leftover'),growth=bytes('sanitizer-growth');
     if(![minimum,leftover,growth].every(value=>Number.isSafeInteger(value)&&value>=0)){
       $('sanitizer-feedback').textContent='Укажите допустимое число гигабайт для каждого порога.';return;
     }
-    changeSanitizer('configure',{enabled:$('sanitizer-enabled').checked,min_free_bytes:minimum,leftover_bytes:leftover,growth_bytes:growth});
+    changeSanitizer('configure',{enabled:$('sanitizer-enabled').checked,interval_hours:hours,
+      min_free_bytes:minimum,leftover_bytes:leftover,growth_bytes:growth});
   });
   $('sanitizer-check').addEventListener('click',()=>changeSanitizer('check',{scope:$('disk-mode').value||'agents'}));
   $('sanitizer-dismiss').addEventListener('click',()=>{

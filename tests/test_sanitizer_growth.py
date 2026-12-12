@@ -1,17 +1,34 @@
 from datetime import datetime, timedelta, timezone
 import unittest
 
-from richi.sanitizer_growth import observe
+from richi.sanitizer_growth import observe, window_seconds
 
 
 class DirectoryGrowthTests(unittest.TestCase):
     def setUp(self):
         self.start = datetime(2026, 1, 1, tzinfo=timezone.utc)
 
-    def scan(self, old, minute, size, *, identity=(1, 2), complete=True, partial=False, threshold=100):
+    def scan(self, old, minute, size, *, identity=(1, 2), complete=True, partial=False, threshold=100, interval=1):
         stamp = (self.start + timedelta(minutes=minute)).isoformat()
         rows = [dict(path="/tmp/run", directory_id=list(identity), bytes_allocated=size, size_complete=complete)]
-        return observe(old, rows, stamp, threshold, partial=partial)
+        return observe(old, rows, stamp, threshold, partial=partial, window=window_seconds(interval))
+
+    def test_long_intervals_keep_the_last_sample_when_an_earlier_minimum_expires(self):
+        samples, _, _ = self.scan({}, 0, 100, interval=47)
+        samples, _, _ = self.scan(samples, 90, 101, interval=47)
+        samples, changes, compared = self.scan(samples, 90 + 47 * 60, 201, interval=47)
+        self.assertEqual(compared, 1)
+        self.assertEqual(changes[0]["before_bytes"], 101)
+        self.assertEqual(changes[0]["elapsed_seconds"], 47 * 3600)
+        # A partial scan after shortening the interval cannot confirm the old finding.
+        _, changes, _ = self.scan(samples, 91 + 47 * 60, 0, complete=False, partial=True)
+        self.assertFalse(changes)
+
+    def test_frequent_manual_checks_keep_bounded_history_after_interval_changes(self):
+        samples = {}
+        for minute in range(500):
+            samples, _, _ = self.scan(samples, minute, minute, interval=1 if minute < 120 else 5)
+            self.assertLessEqual(len(samples["/tmp/run"]["points"]), 26)
 
     def test_accumulated_growth_is_measured_in_bytes_over_a_bounded_window(self):
         samples, changes, compared = self.scan({}, 0, 1000)

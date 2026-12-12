@@ -1,16 +1,40 @@
-"""Compare complete directory measurements within one workspace and a rolling two-hour window."""
+"""Compare complete directory measurements in a rolling window for one workspace."""
 from datetime import datetime
 from pathlib import Path
 
 
-WINDOW = 7200
-BUCKET = 300
+BUCKETS = 24
 MAX_PATHS = 1500
 
 
-def observe(previous, rows, timestamp, threshold, *, partial=False, scope=None):
+def window_seconds(interval_hours):
+    # systemd waits for the previous check to finish. Allow an extra hour for
+    # the scan and scheduler delays, as in the original two-hour window.
+    return (interval_hours + 1) * 3600
+
+
+DEFAULT_WINDOW = window_seconds(1)
+
+
+def _history(points, now, size, bucket):
+    # Regroup on each check because the interval may have changed. Keep the
+    # latest full sample too. A bucket's minimum can expire before that sample.
+    minima = {}
+    latest = [now, size]
+    for point in (*points, latest):
+        key = point[0] // bucket
+        if key not in minima or point[1] <= minima[key][1]:
+            minima[key] = point
+    result = list(minima.values())
+    if result[-1] != latest:
+        result.append(latest)
+    return result
+
+
+def observe(previous, rows, timestamp, threshold, *, partial=False, scope=None, window=DEFAULT_WINDOW):
     now = datetime.fromisoformat(timestamp).timestamp()
-    cutoff = now - WINDOW
+    cutoff = now - window
+    bucket = window // BUCKETS
     samples, findings = {}, []
     seen, replaced = set(), set()
     compared = 0
@@ -38,13 +62,7 @@ def observe(previous, rows, timestamp, threshold, *, partial=False, scope=None):
                           elapsed_seconds=max(1, round(now-before[0])), checked_at=timestamp,
                           first_seen=last.get("change", {}).get("first_seen", timestamp))
             findings.append(change)
-        # One minimum per five-minute bucket bounds history even if the user checks repeatedly.
-        if points and int(points[-1][0] // BUCKET) == int(now // BUCKET):
-            if points[-1][1] > size:
-                points[-1] = [now, size]
-        else:
-            points.append([now, size])
-        sample = dict(identity=identity, points=points, at=now)
+        sample = dict(identity=identity, points=_history(points, now, size, bucket), at=now)
         if scope == "agents" or last.get("agent_scope"):
             sample["agent_scope"] = True
         if change:
@@ -58,12 +76,13 @@ def observe(previous, rows, timestamp, threshold, *, partial=False, scope=None):
                 continue
             if path not in samples and path not in replaced and cutoff < last["at"] <= now and len(samples) < MAX_PATHS:
                 samples[path] = last
-                if last.get("change") and threshold and last["change"]["delta_bytes"] >= threshold:
-                    findings.append(last["change"])
+                change = last.get("change")
+                if change and change["elapsed_seconds"] <= window and threshold and change["delta_bytes"] >= threshold:
+                    findings.append(change)
     return samples, findings, compared
 
 
-def summarize(groups):
+def summarize(groups, *, window=DEFAULT_WINDOW):
     by_path = {}
     for group in groups:
         for row in group:
@@ -77,4 +96,4 @@ def summarize(groups):
                 redundant.add(str(parent))
     ordered = sorted((row for path, row in by_path.items() if path not in redundant),
                      key=lambda row: (-row["delta_bytes"], row["path"]))
-    return {"items": ordered[:20], "omitted": max(0, len(ordered)-20), "window_seconds": WINDOW}
+    return {"items": ordered[:20], "omitted": max(0, len(ordered)-20), "window_seconds": window}

@@ -27,7 +27,7 @@ For a linked Git worktree, **Files → Trash and recovery instructions** and the
 
 Richi inspects local paths on this computer and saves the results in the selected workspace. Open **Settings → Maintenance → Sanitizer** or run `richi sanitizer status` to see the saved report. The top-level `disk_scan` includes the scan time in `checked_at`, a recommendation and reason for each path in `items`, and a `prompt` you can copy to your agent. Check the report's coverage and measurement errors before estimating how much space you could reclaim. Ask for approval of the exact paths before removing anything.
 
-The hourly job, `richi sanitizer check` and `richi sanitizer check --notify` measure free space and registered experiment paths. Run `--discover` again when you want to refresh the broader report.
+Background checks, `richi sanitizer check` and `richi sanitizer check --notify` measure free space and registered experiment paths. Run `--discover` again when you want to refresh the broader report.
 
 On supported platforms, the report labels shared developer caches separately, including Go build output, linter caches and Python bytecode. Regular builds can also use these caches. Discovery leaves the experiment registry untouched. Selecting rows on the map adds their paths to the agent prompt. For an item already registered in an experiment, use its current `richi cleanup report EXPERIMENT` proposal and obtain explicit approval before applying it. Review each independently discovered path separately with the user and obtain approval for the exact path and action.
 
@@ -39,33 +39,52 @@ The map and `disk_scan.duplicate_files` also show groups of identical temporary 
 
 Choose an experiment when finishing a task on the board, or pass its ID with `tracker finish --experiment`. The task history keeps a snapshot. Sanitizer and the `task_files` field of `richi sanitizer status` show the latest 20 task reviews. Working directories of visible user processes and possible outputs appear first. Request a fresh experiment report before cleanup.
 
-By default, 1 decimal GB of additional allocated space within two hours triggers an alert. The first complete measurement establishes a baseline. Hourly checks cover registered directories. Manual discovery also compares directories from the disk report. Open the notification details or inspect `growth` in the CLI for the path, size change and interval.
+By default, an increase of at least 1 decimal GB in a directory's allocated space triggers an alert. Richi compares complete measurements of the same directory. To allow for scheduling delays, the comparison window spans the configured interval plus one hour. Hourly checks use a two-hour window. With a five-hour interval, Richi can compare measurements up to six hours apart.
+
+Background checks cover registered directories. Manual discovery also compares directories from the disk report. In `richi sanitizer status`, `growth.window_seconds` shows the window used for the last check. Each finding in `growth.items` includes the path, size change and actual elapsed time.
 
 ```sh
 richi sanitizer configure --growth-gb 1
 richi notifications list
 ```
 
-## Enable hourly checks
+## Set the background check interval and thresholds
+
+Each workspace has its own interval. New and existing schedules default to one hour. To enable checks every five hours without changing the alert thresholds, run
+
+```sh
+richi sanitizer configure --enable --interval-hours 5
+```
+
+`--interval-hours` accepts a whole number of hours from 1 to 596523. To change an active schedule, pass the interval alone. If background checks are off, Richi saves the interval for the next `--enable`. Check `enabled` and `interval_hours` in the status output.
+
+```sh
+richi sanitizer configure --interval-hours 3
+richi sanitizer status
+```
+
+Supply at least one setting per command. Omitted settings keep their current values.
+
+By default, free space below 20 GB triggers `low_disk`. Known leftovers totaling 5 GB or more trigger `large_leftovers`. Thresholds use decimal GB (1 GB = 1,000,000,000 bytes) and can include a fraction. Set an individual threshold to zero to disable it.
 
 ```sh
 richi sanitizer configure --enable --min-free-gb 20 --leftover-gb 5
 ```
 
-Free space below 20 GB triggers `low_disk` by default. Known leftovers totaling 5 GB or more trigger `large_leftovers`. Values are decimal GB (1 GB = 1,000,000,000 bytes) and can include a fraction. Set an individual threshold to zero to disable it. Supply at least one setting per command. Omitted settings keep their current values.
-
-```sh
-richi sanitizer configure --leftover-gb 0
-richi sanitizer configure --disable
-```
-
-When enabled, the user's launchd job on macOS or systemd timer on Linux checks at login and then hourly while the user session is running. It works with the map closed. The check runs locally and uses zero model tokens. To request an immediate local notification while monitoring is enabled, run:
+When enabled, the user's launchd job on macOS or systemd timer on Linux checks at login and then at the configured interval while the user session is running. It works with the map closed. The check runs locally and uses zero model tokens. To request an immediate local notification while monitoring is enabled, run
 
 ```sh
 richi sanitizer check --notify
 ```
 
 An `alert` lists the triggered `reasons` and a suggested `prompt` for reviewing them. Notification delivery can be `pending`, `submitted` (accepted by the OS) or `failed`. For a failure, read `delivery_error`. Desktop notification settings control whether a submitted alert is displayed.
+
+To disable only the leftover alert, set its threshold to zero. To stop all background checks and keep the interval and thresholds for next time, use `--disable`.
+
+```sh
+richi sanitizer configure --leftover-gb 0
+richi sanitizer configure --disable
+```
 
 On macOS, if a launchd job cannot read a development checkout in Documents or Desktop, use a checkout under `~/Library/Application Support/Richi/` and point the development runtime there. The system’s privacy settings can stay enabled.
 
@@ -76,7 +95,7 @@ Launch the map with `richi map` and open **Settings → Maintenance → Sanitize
 
 While the map scans, it shows the current phase, elapsed time, directories visited and paths found. During discovery the total number of directories is unknown. When Richi starts sizing the results, the bar shows how many paths it has processed out of the known total. Refreshing the page reconnects to the running check. A partial report lists the limits the scan reached.
 
-Open **Background checks and thresholds** to change the schedule, minimum free space, leftover file threshold and directory growth threshold.
+On the **Growth and thresholds** tab, open **Background checks and thresholds**. Set the interval in hours and select **Save**. You can also change the minimum free space, leftover file threshold and directory growth threshold here.
 
 When you open the map after a background alert, its banner links to this report. Choose **Copy prompt for alert** and paste the prompt into your chosen chat. Opening the alert does not start an agent. To inspect an experiment from the CLI, run
 

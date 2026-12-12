@@ -247,7 +247,7 @@ CHANGE_RECORD = """
 DETAILS = {
     "sanitizer": dict(about="""
         Monitor free disk space and experiment leftovers for this workspace.
-        The local scheduler can run checks hourly even when the map is closed.
+        The local scheduler can run checks even when the map is closed.
         Review the report and collect a separate approval before cleaning up files.""",
         guide="SANITIZER.md", see=("sanitizer status", "sanitizer check", "sanitizer configure")),
     "sanitizer status": dict(about="""
@@ -263,11 +263,16 @@ DETAILS = {
                   ("Find cleanup candidates on this computer", "richi sanitizer check --discover")),
         see=("sanitizer status", "cleanup report")),
     "sanitizer configure": dict(about="""
-        Supply at least one setting. The default thresholds are 20 decimal GB of
-        free space, 5 decimal GB of leftovers and 1 GB of directory growth within two hours. A zero value disables the
-        corresponding threshold. --enable and --disable control the hourly job.""",
+        Supply at least one setting. Omitted settings keep their current values.
+        Use --interval-hours alone to reschedule active checks or save the interval
+        for the next time you enable checks.
+
+        The default thresholds are 20 decimal GB of free space, 5 GB of leftovers
+        and 1 GB of directory growth. Zero disables the corresponding threshold.
+        The growth window is the check interval plus one hour, or two hours by default.""",
         examples=(("", "richi sanitizer configure --enable --min-free-gb 20 --leftover-gb 5"),
-                  ("Turn off the hourly job", "richi sanitizer configure --disable")),
+                  ("Check every five hours", "richi sanitizer configure --enable --interval-hours 5"),
+                  ("Turn off background checks", "richi sanitizer configure --disable")),
         see=("sanitizer status", "sanitizer check")),
     "cleanup": dict(about="""
         Keep an inventory of temporary experiment files in the selected workspace.

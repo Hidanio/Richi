@@ -865,11 +865,13 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
                     return self.send_data(400, {"error": "Invalid task file receipt", "code": "invalid_request"})
                 receipt = int(target)
             if action == "configure":
-                keys = {"enabled", "min_free_bytes", "leftover_bytes"}
-                if (not isinstance(body, dict) or set(body) not in (keys, keys | {"growth_bytes"}) or type(body["enabled"]) is not bool
-                        or any(type(body[key]) is not int or body[key] < 0 for key in body if key != "enabled")):
-                    return self.send_data(400, {"error": "Supply enabled and nonnegative integer byte thresholds",
-                                                "code": "invalid_request"})
+                required = {"enabled", "min_free_bytes", "leftover_bytes"}
+                supported = required | {"growth_bytes", "interval_hours"}
+                if not isinstance(body, dict) or not required <= body.keys() <= supported:
+                    return self.send_data(400, {"error": "Invalid sanitizer settings", "code": "invalid_request"})
+                error = sanitizer.configuration_error(body)
+                if error:
+                    return self.send_data(400, {"error": error, "code": "invalid_request"})
             elif action in ("prepare-delete", "delete", "trash"):
                 keys = {"path", "checked_at"} | ({"fingerprint"} if action == "delete" else set())
                 if (not isinstance(body, dict) or set(body) != keys or

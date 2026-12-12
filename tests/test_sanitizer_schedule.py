@@ -9,7 +9,7 @@ import unittest
 from unittest.mock import patch
 
 from cli_environment import isolate_cli
-from richi import sanitizer_schedule as schedule
+from richi import sanitizer, sanitizer_schedule as schedule
 from richi.errors import MemoryError
 from richi_launcher import config, workspaces
 
@@ -95,6 +95,109 @@ class SanitizerScheduleTests(unittest.TestCase):
             schedule.set_enabled(settings, False)
             self.assertFalse(timer.exists())
             self.assertFalse(service.exists())
+
+    def test_existing_hourly_jobs_can_be_rescheduled_and_disabled_in_place(self):
+        for platform in ("darwin", "linux"):
+            with self.subTest(platform=platform), patch.object(schedule.sys, "platform", platform):
+                settings = self.workspace(platform)
+                legacy = sanitizer.configure(settings, enabled=True, growth_bytes=42)
+                del legacy["interval_hours"]
+                sanitizer._save(settings, legacy)
+                self.assertEqual(sanitizer.status(settings)["interval_hours"], 1)
+                plan = schedule._plan(settings)
+                timer = next(path for path in plan["files"] if path.suffix in {".timer", ".plist"})
+                if platform == "linux":
+                    self.assertIn("Description=Check Richi sanitizer at login and hourly\n", timer.read_text())
+                original = timer.read_bytes()
+                self.calls.clear()
+                changed = sanitizer.configure(settings, interval_hours=5)
+                self.assertEqual(changed["schedule"]["label"], plan["label"])
+                self.assertIn(plan["label"], self.registered)
+                self.assertEqual(changed["growth_bytes"], 42)
+                if platform == "darwin":
+                    self.assertEqual(plistlib.loads(timer.read_bytes())["StartInterval"], 18000)
+                    self.assertEqual([args[0] for args in self.calls], ["bootout", "bootstrap"])
+                else:
+                    self.assertIn("OnUnitInactiveSec=5h\n", timer.read_text())
+                    self.assertIn(["--user", "disable", "--now", timer.name], self.calls)
+                    self.assertIn(["--user", "daemon-reload"], self.calls)
+                    self.assertIn(["--user", "enable", "--now", timer.name], self.calls)
+                self.calls.clear()
+                sanitizer.configure(settings, enabled=True, interval_hours=5)
+                sanitizer.configure(settings, leftover_bytes=0)
+                self.assertEqual(self.calls, [])
+                sanitizer.configure(settings, enabled=False, interval_hours=1)
+                self.assertFalse(timer.exists())
+                self.assertNotIn(plan["label"], self.registered)
+                sanitizer.configure(settings, enabled=True)
+                self.assertEqual(timer.read_bytes(), original)
+
+    def test_reschedule_restores_the_old_timer_after_registration_or_save_failure(self):
+        for platform in ("darwin", "linux"):
+            with self.subTest(platform=platform), patch.object(schedule.sys, "platform", platform):
+                settings = self.workspace(platform)
+                saved = sanitizer.configure(settings, enabled=True, interval_hours=5)
+                plan = schedule._plan(settings, 5)
+
+                def reject_new_interval(job, args):
+                    if job["files"] != plan["files"] and ("bootstrap" in args or "enable" in args):
+                        raise config.ConfigError("registration failed")
+                    self.run_manager(job, args)
+
+                with patch.object(schedule.os_jobs, "_run", side_effect=reject_new_interval):
+                    with self.assertRaisesRegex(MemoryError, "registration failed"):
+                        sanitizer.configure(settings, enabled=True, interval_hours=3, growth_bytes=0)
+                self.assertEqual(sanitizer.status(settings), saved)
+                self.assertIn(plan["label"], self.registered)
+                self.assertEqual(schedule.os_jobs._inventory(plan), list(plan["files"]))
+                with patch.object(sanitizer, "_save", side_effect=OSError("cannot save")):
+                    with self.assertRaisesRegex(OSError, "cannot save"):
+                        sanitizer.configure(settings, interval_hours=8)
+                self.assertEqual(sanitizer.status(settings), saved)
+                self.assertIn(plan["label"], self.registered)
+                self.assertEqual(schedule.os_jobs._inventory(plan), list(plan["files"]))
+
+    def test_reschedule_refuses_a_timer_edited_outside_richi(self):
+        with patch.object(schedule.sys, "platform", "linux"):
+            settings = self.workspace()
+            saved = sanitizer.configure(settings, enabled=True)
+            plan = schedule._plan(settings)
+            timer = plan["directory"] / (plan["label"] + ".timer")
+            timer.write_text("custom timer")
+            self.calls.clear()
+            with self.assertRaisesRegex(MemoryError, "modified"):
+                sanitizer.configure(settings, interval_hours=5)
+            self.assertEqual(self.calls, [])
+            self.assertEqual(timer.read_text(), "custom timer")
+            self.assertEqual(sanitizer.status(settings), saved)
+
+    def test_failed_reload_can_leave_the_stopped_timer_loaded(self):
+        with patch.object(schedule.sys, "platform", "linux"):
+            settings = self.workspace()
+            saved = sanitizer.configure(settings, enabled=True)
+            plan = schedule._plan(settings)
+            service = plan["directory"] / (plan["label"] + ".service")
+            service_inode = service.stat().st_ino
+            self.calls.clear()
+
+            def loaded(job):
+                return dict(self.query(job), registered=True, service_registered=True)
+
+            def fail_first_reload(job, args):
+                reload = ["--user", "daemon-reload"]
+                first = args == reload and reload not in self.calls
+                self.run_manager(job, args)
+                if first:
+                    raise config.ConfigError("reload failed")
+
+            with patch.object(schedule.os_jobs, "_query", side_effect=loaded), \
+                    patch.object(schedule.os_jobs, "_run", side_effect=fail_first_reload):
+                with self.assertRaisesRegex(MemoryError, "reload failed"):
+                    sanitizer.configure(settings, interval_hours=5)
+            self.assertEqual(sanitizer.status(settings), saved)
+            self.assertIn(plan["label"], self.registered)
+            self.assertEqual(schedule.os_jobs._inventory(plan), list(plan["files"]))
+            self.assertEqual(service.stat().st_ino, service_inode)
 
     def test_modified_unit_survives_disable_and_failed_registration_is_retryable(self):
         with patch.object(schedule.sys, "platform", "darwin"):
