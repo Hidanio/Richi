@@ -638,16 +638,8 @@ def _server_port(handler):
     return None
 
 
-def _exclusive_cli_command(cli_words, port, action_words):
-    action_cmd = shlex.join([*cli_words, *action_words])
-    if not port:
-        return action_cmd
-    p_str = str(port)
-    return " && ".join((
-        shlex.join([*cli_words, "map", "stop", "--port", p_str]),
-        action_cmd,
-        shlex.join([*cli_words, "map", "--port", p_str, "--no-open"]),
-    ))
+def _exclusive_cli_command(cli_words, _port, action_words):
+    return shlex.join([*cli_words, *action_words])
 
 
 def _missing_db_diagnosis(settings, database, cli_words, port=None):

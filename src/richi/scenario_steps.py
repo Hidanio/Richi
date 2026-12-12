@@ -732,7 +732,8 @@ def legacy_eval_worktree_steps(run_row, definition):
     if run_row["run_kind"] != "eval":
         return set()
     steps = definition["steps"]
-    instructions = {step["id"] for step in steps if step["type"] == "instruction"}
+    # Agent steps that render params.text with the review target; deep-review publishes from a storage step.
+    instructions = {step["id"] for step in steps if step["type"] in ("instruction", "storage")}
     affected = set()
     if run_row["scope"] == "builtin" and "target" not in definition.get("inputs", {}):
         if run_row["scenario_id"] == "pre-commit-review":

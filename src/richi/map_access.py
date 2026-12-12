@@ -29,6 +29,7 @@ snap or flatpak package) cannot read that file, so when the ticket is still
 unused after FALLBACK_SECONDS the map's plain address is opened as well: the
 map always appears, there composing commands instead of saving.
 """
+from contextlib import suppress
 import errno
 import hashlib
 import hmac
@@ -80,6 +81,8 @@ def view_query(query):
 
 def runtime_dir(database, create=False):
     directory = Path(database).resolve().parent / "runtime"
+    if directory.is_symlink():
+        raise OSError(errno.ELOOP, "Refusing symbolic link for runtime directory", str(directory))
     if create:
         directory.mkdir(mode=0o700, exist_ok=True)
     return directory
@@ -97,6 +100,10 @@ def ticket_path(database, create=False):
 
 def secret_path(database, create=False):
     return _file(database, "map-edit-secret", create=create)
+
+
+def handoff_secret_path(database, create=False):
+    return _file(database, "map-edit-handoff", create=create)
 
 
 def redirect_path(database, create=False):
@@ -144,12 +151,80 @@ def _store_secret(database, value):
     private_files.replace(secret_path(database, create=True), json.dumps({"pid": os.getpid(), "secret": value}))
 
 
+def read_process_secret(database, pid):
+    """The active key owned by verified map process PID, or None."""
+    path = secret_path(database)
+    if not path.parent.is_dir() or type(pid) is not int or pid <= 1:
+        return None
+    with private_files.locked(ticket_path(database), FORGET_LOCK_SECONDS):
+        raw = (_read_private(path) or "").strip()
+        try:
+            record = json.loads(raw)
+        except (ValueError, RecursionError):
+            return None
+        if not isinstance(record, dict) or record.get("pid") != pid:
+            return None
+        value = record.get("secret")
+        return value if isinstance(value, str) and _TOKEN.fullmatch(value) else None
+
+
+def stage_resumed_secret(database, port, value):
+    """Stage a verified map's active edit key for its immediate replacement on PORT."""
+    if not isinstance(value, str) or not _TOKEN.fullmatch(value):
+        return
+    path = handoff_secret_path(database, create=True)
+    with private_files.locked(ticket_path(database), FORGET_LOCK_SECONDS):
+        private_files.replace(path, json.dumps({
+            "port": port,
+            "secret": value,
+            "expires": time.time() + LOCK_SECONDS,
+        }))
+
+
+def clear_staged_secret(database):
+    path = handoff_secret_path(database)
+    if not path.parent.is_dir():
+        return
+    try:
+        with private_files.locked(ticket_path(database), FORGET_LOCK_SECONDS):
+            os.unlink(str(path))
+    except FileNotFoundError:
+        pass
+
+
 def resume_secret(database, port):
-    """Claim a previous-format key only on exec by the map registered for this store and port."""
+    """Claim a staged replacement key or previous-format exec key for this store and port."""
     path = secret_path(database)
     if not path.parent.is_dir():
         return
     with private_files.locked(ticket_path(database), FORGET_LOCK_SECONDS):
+        staged_path = handoff_secret_path(database)
+        if secret(database) is not None:
+            with suppress(FileNotFoundError):
+                os.unlink(str(staged_path))
+            return
+        if os.path.lexists(staged_path):
+            staged_raw = (_read_private(staged_path) or "").strip()
+            try:
+                staged = json.loads(staged_raw)
+                staged_secret = staged["secret"]
+                staged_port = staged["port"]
+                expires = float(staged["expires"])
+            except (ValueError, TypeError, KeyError, RecursionError):
+                staged = None
+            valid = (staged is not None and expires >= time.time()
+                     and isinstance(staged_secret, str) and _TOKEN.fullmatch(staged_secret) is not None)
+            if valid and staged_port != port:
+                # Staged for the map that resumes on another port: leave it, and the key, to that map.
+                return
+            with suppress(FileNotFoundError):
+                os.unlink(str(staged_path))
+            if valid:
+                _store_secret(database, staged_secret)
+                return
+            with suppress(FileNotFoundError):
+                os.unlink(str(path))
+            return
         value = (_read_private(path) or "").strip()
         if not _TOKEN.fullmatch(value):
             return
@@ -190,6 +265,25 @@ def recorded_port(database):
     return port if type(port) is int and 1 <= port <= 65535 else None
 
 
+def recorded_ports(database, limit=32):
+    """Ports recorded by maps of any store beside this one, such as another spelling of its path. Hints only."""
+    try:
+        directory = runtime_dir(database)
+        names = sorted(entry.name for entry in os.scandir(str(directory)) if entry.name.startswith("map-port-"))
+    except OSError:
+        return []
+    ports = []
+    for name in names[:limit]:
+        try:
+            value = json.loads(_read_private(directory / name) or "null")
+        except (OSError, ValueError, RecursionError):
+            continue
+        port = value.get("port") if isinstance(value, dict) else None
+        if type(port) is int and 1 <= port <= 65535 and port not in ports:
+            ports.append(port)
+    return ports
+
+
 def clear_port(database, port):
     """Drop the record while it still names this process and port: a map started after this one keeps its own."""
     path = port_path(database)
@@ -210,9 +304,14 @@ def forget_secret(database, *, own_only=False):
         return
     try:
         with private_files.locked(ticket_path(database), FORGET_LOCK_SECONDS):
+            if not own_only:
+                with suppress(FileNotFoundError):
+                    os.unlink(str(handoff_secret_path(database)))
             if not own_only or secret(database) is not None:
-                os.unlink(str(path))
+                with suppress(FileNotFoundError):
+                    os.unlink(str(path))
     except FileNotFoundError:
+        # The runtime directory was removed meanwhile: there is no key left to forget.
         pass
 
 
@@ -262,6 +361,8 @@ def redeem(database, ticket, now=None):
             return None
         # The secret first: a ticket is spent only once there is something to give for it.
         value = _new_secret(database)
+        with suppress(FileNotFoundError):
+            os.unlink(str(handoff_secret_path(database)))
         try:
             os.unlink(str(path))
         except FileNotFoundError:

@@ -136,9 +136,9 @@ class StoragePanelLogicTests(unittest.TestCase):
             assert.equal(detectFileKind('report.html', true), 'binary');
             console.log(JSON.stringify({
               backup: buildBundleCommand("env 'RICHI_DATA_DIR=/tmp/my space' richi --config '/tmp/my space/cfg.json' --db '/tmp/my space/db.sqlite'", 'backup'),
-              restore: buildBundleCommand('richi --workspace richi', 'restore'),
+              restore: buildBundleCommand('richi --workspace richi', 'restore', null, 8765),
               exportCmd: buildBundleCommand('richi --workspace richi', 'export', 'ra:16PpOhEDADu0S3zb'),
-              migrate: buildBundleCommand('richi --workspace richi', 'migrate'),
+              migrate: buildBundleCommand('richi --workspace richi', 'migrate', null, 8765),
               promptTextWs: buildAgentArtifactPrompt("team's ws", 'Замеры', 2, 'ra:16PpOhEDADu0S3zb', 'm.json', {
                 agentWorkspace: "team's ws",
                 isBinary: false,
