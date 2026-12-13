@@ -80,7 +80,7 @@ def _review_domain_spec():
     for dv in scenario_registry.DOMAIN_VIEWS:
         if dv.get("id") == "review":
             return dv
-    return {"match_tags": ["review", "bug-hunt", "pre-commit"], "empty_cta_templates": ["pre-commit-review", "bug-hunt"]}
+    return {"match_tags": ["review", "bug-hunt", "pre-commit"], "empty_cta_templates": ["review", "bug-hunt"]}
 
 
 REVIEW_TAGS = frozenset(str(t).lower() for t in _review_domain_spec().get("match_tags") or ("review", "bug-hunt", "pre-commit"))
@@ -429,7 +429,7 @@ def _is_review_definition(defn):
     return False
 
 
-_TUNING_INPUTS = frozenset({"focus", "strict", "angles", "passes", "focus_areas", "test_cmd"})
+_TUNING_INPUTS = frozenset({"focus", "strict", "angles", "passes", "trajectories", "depth", "effort", "focus_areas", "test_cmd"})
 
 
 def _clean_scope_val(val):
@@ -494,7 +494,7 @@ def review_hub_snapshot(conn, api=None, *, project_id=None, limit=30, strict_cli
             api.require_project(conn, project_id)
     caps = scenario_registry.detect_capabilities(conn)
     domain_spec = _review_domain_spec()
-    empty_ctas = list(domain_spec.get("empty_cta_templates") or ["pre-commit-review", "bug-hunt"])
+    empty_ctas = list(domain_spec.get("empty_cta_templates") or ["review", "bug-hunt"])
     projects = [{"id": r[0], "name": r[1], "repo_path": r[2] or ""} for r in conn.execute(
         "SELECT id, name, repo_path FROM projects ORDER BY name, id")]
     now_dt = datetime.now(timezone.utc)

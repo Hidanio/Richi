@@ -938,9 +938,9 @@ DETAILS = {
         every edit and run event in a unified journal. Agents propose a matching
         scenario and ask before starting it unless the user requested it.""",
         examples=(("List scenarios and built-in templates", "richi scenario list"),
-                  ("Preview the built-in pre-commit review", "richi scenario plan pre-commit-review"),
+                  ("Preview the built-in code review", "richi scenario plan review"),
                   ("Start a review run in a project",
-                   "richi --project-path /path/to/service scenario run review --input branch=feature_x")),
+                   "richi --project-path /path/to/service scenario run review --input target=feature_x")),
         see=("rules", "brief", "map", "migrate"), guide="SCENARIOS.md"),
     "scenario list": dict(about="""
         Stored definitions live in metadata and never appear in recall or search;
@@ -1007,15 +1007,15 @@ DETAILS = {
         and 100 compiled steps) and known matrices, resolves skills for the active
         agent and previews the run title without writing to the store.
         --definition-scope selects the exact project, global or builtin definition.""",
-        examples=(("", "richi scenario plan review --input branch=feature_x"),
-                  ("", "richi scenario plan review --input branch=feature_x --agent codex"))),
+        examples=(("", "richi scenario plan review --input target=feature_x"),
+                  ("", "richi scenario plan review --input target=feature_x --agent codex"))),
     "scenario run": dict(about="""
         Starts a prod run on schema 8: freezes a definition snapshot, redacts
         secret inputs so raw values are never written to SQLite, creates a
         hypothesis task entry tagged scenario-run (optionally linked to --task),
         and executes immediately ready Richi steps. --definition-scope selects the
         exact definition. Use --project or --project-path for the execution project.""",
-        examples=(("", "richi --project-path /path/to/service scenario run review --input branch=feature_x"),
+        examples=(("", "richi --project-path /path/to/service scenario run review --input target=feature_x"),
                   ("With JSON inputs", "richi scenario run review --inputs-json inputs.json"))),
     "scenario link-task": dict(about="""
         Links an existing prod or fork run to a canonical backlog task (--task),

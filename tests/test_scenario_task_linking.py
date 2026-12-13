@@ -528,13 +528,13 @@ class ScenarioTaskMapHTTPTests(unittest.TestCase):
 
         with closing(memory.connect(self.database)) as conn, memory.transaction(conn):
             r_alpha = scenario_runs.start_run(
-                conn, memory, self.database, "pre-commit-review", project_id="alpha", task_id="task:shared"
+                conn, memory, self.database, "review", project_id="alpha", task_id="task:shared"
             )["run_id"]
             r_beta = scenario_runs.start_run(
-                conn, memory, self.database, "pre-commit-review", project_id="beta", task_id="task:shared"
+                conn, memory, self.database, "review", project_id="beta", task_id="task:shared"
             )["run_id"]
             r_unlinked = scenario_runs.start_run(
-                conn, memory, self.database, "pre-commit-review", project_id="alpha"
+                conn, memory, self.database, "review", project_id="alpha"
             )["run_id"]
 
         # Security & input validation boundaries on POST /api/scenarios action=link_task (DB-05: 400, never 503!)
@@ -696,8 +696,8 @@ class ScenarioTaskUILogicTests(unittest.TestCase):
 const assert = require('node:assert/strict');
 
 // 1. scenarioRunCommand with --task
-const runCmd = scenarioRunCommand('pre-commit-review', 'builtin', 'alpha', {branch: 'feat_1'}, ['--workspace', 'richi'], '/repo', null, 'task:123');
-assert.equal(runCmd, "richi --workspace richi --project-path /repo scenario run pre-commit-review --definition-scope builtin --project alpha --task task:123 --input 'branch=feat_1'");
+const runCmd = scenarioRunCommand('review', 'builtin', 'alpha', {target: 'feat_1'}, ['--workspace', 'richi'], '/repo', null, 'task:123');
+assert.equal(runCmd, "richi --workspace richi --project-path /repo scenario run review --definition-scope builtin --project alpha --task task:123 --input 'target=feat_1'");
 
 // 2. scenarioLinkTaskCommand modes & quoting
 assert.equal(
@@ -952,8 +952,8 @@ scenariosState.data = {
   tasks: [{ id: 'task:a1', title: 'Ship Auth', board_stage: 'in_progress', project: 'alpha', project_ids: ['alpha'] }],
 };
 openScenarioRunModal({
-  id: 'pre-commit-review', builtin: true, scope: 'builtin',
-  definition: { title: 'Pre-commit Review', inputs: {}, steps: [] },
+  id: 'review', builtin: true, scope: 'builtin',
+  definition: { title: 'Code Review', inputs: {}, steps: [] },
 });
 `, sandbox);
 assert.equal(modalDialog.shown, true);

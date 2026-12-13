@@ -46,18 +46,18 @@ step reports.
 
 New stores start on schema 8; run `richi migrate` first only if upgrading a
 schema 1–7 database (it backs up SQLite before upgrading). In an initialized
-workspace with a registered project, the built-in `pre-commit-review` template
-requires no extra skills:
+workspace with a registered project, the built-in `review` template in
+`depth=fast` mode requires no extra skills:
 
 ```sh
-richi scenario plan pre-commit-review
-richi --project-path /path/to/service-example scenario run pre-commit-review
+richi scenario plan review --input depth=fast
+richi --project-path /path/to/service-example scenario run review --input depth=fast
 # Substitute the run_id returned by scenario run:
-richi --project-path /path/to/service-example scenario next run-pre-commit-review-20261127-0001 --claim
-richi --project-path /path/to/service-example scenario report run-pre-commit-review-20261127-0001 diff_check --json - <<'EOF'
+richi --project-path /path/to/service-example scenario next run-review-20261127-0001 --claim
+richi --project-path /path/to/service-example scenario report run-review-20261127-0001 fast_check --json - <<'EOF'
 {"status":"done","summary":"Checked current diff; no issues found.","data":{"findings":[]}}
 EOF
-richi --project-path /path/to/service-example scenario answer run-pre-commit-review-20261127-0001 decision commit_as_is --comment 'Verified'
+richi --project-path /path/to/service-example scenario answer run-review-20261127-0001 decision approve_as_is --comment 'Verified'
 ```
 
 ## Scenarios in `richi map`
@@ -83,7 +83,7 @@ workflow:
   category (`onboarding`, `development`, `review`, `research`, custom categories
   managed via `richi scenario category list` / `add` / `update` / `remove` with
   optional `--clear-scenarios`, and a collapsible `system` maintenance tray for
-  `knowledge-validation`, `knowledge-curation`, and `workspace-hygiene`) plus a
+  `knowledge-validation` and `workspace-hygiene`) plus a
   visual DAG and list editor (including extracting selected steps into reusable
   blocks and unpacking a `scenario` block node into editable steps). If another
   step reads the combined result of a block, edit that reference before
@@ -94,15 +94,15 @@ workflow:
 
   | Category | Built-in templates | Typical use |
   |---|---|---|
-  | `onboarding` | `onboarding`, `project-onboarding` | Interactive tour of all Richi capabilities (with the live `/onboarding` visual cockpit) for new installs, plus repository onboarding, `/#storage` architecture dossier & initial knowledge base |
-  | `development` | `feature-development`, `release-notes` | End-to-end feature delivery (`/#storage` spec, implementation, tests, embedded `block-grounded-review`, memory & Git anchors) and release readiness with `/#storage` changelogs |
-  | `review` | `pre-commit-review`, `review`, `deep-review`, `bug-hunt` | Fast pre-commit diff checks, multi-angle PR reviews, nine-stage research code, test & architecture reviews with `/#storage` ADR reports, and replicated adversarial bug hunts with remediation |
-  | `research` | `engineering-research`, `incident-triage`, `baseline-check` | Hypotheses & cleanup-tracked experiments with `/#storage` benchmark traces, production RCA bundles, and baseline metric comparisons |
-  | `system` | `knowledge-validation`, `knowledge-curation`, `workspace-hygiene` | Periodic Richi maintenance (run in a dedicated clean service chat): Gate-D4 conditional TTL & Git-drift validation, hypothesis quarantine & provenance-safe deduplication, and SQLite / `/#storage` (`verify`/`repack`/`backup`) / worktree cleanup |
+  | `onboarding` | `onboarding`, `project-onboarding` | Interactive tour of all Richi capabilities (with the live `/onboarding` visual cockpit) for new installs, plus repository onboarding, command smoke-verification, `/#storage` architecture dossier & file-grounded initial knowledge base |
+  | `development` | `feature-development`, `release-notes` | Spec-driven feature delivery (`code-explorer` trace, 2–3 architecture options in `/#storage`, Red-Green TDD, Default-FAIL verification, embedded two-stage `block-grounded-review`) and release readiness with `git diff` breaking-change audit & `/#storage` changelogs |
+  | `review` | `review`, `deep-review`, `bug-hunt` | Effort-scaled diff & PR review (`depth=fast` pre-commit check or `depth=standard` parallel specialist lenses + `>= 80` confidence validator), 9-stage adversarial code & architecture debates in `/#storage`, and orthogonal-trajectory bug hunts with Red-Green remediation |
+  | `research` | `engineering-research`, `incident-triage` | Effort-scaled research & baseline benchmarks (`baseline_only` / `standard` / `deep` parallel scouts, `/#storage` traces, `compare` baseline deltas, Citation & Pre-mortem critic) and systematic incident debugging (competing-hypothesis RCA, 3-attempt circuit breaker) |
+  | `system` | `knowledge-validation`, `workspace-hygiene` | Periodic Richi maintenance (run in a dedicated clean service chat): unified Gate-D4 conditional TTL, Git-drift, contradiction, hypothesis-quarantine & CAS deduplication audit, plus SQLite / `/#storage` (`verify`/`repack`/`backup`) / worktree cleanup |
 
 - **Blocks**: library of reusable step sequences (`tags: ["block"]`, including
-  built-in blocks `block-context-preflight`, `block-grounded-review`,
-  `block-evidence-anchor` and `block-human-signoff`),
+  built-in blocks `block-context-preflight`, `block-grounded-review` and
+  `block-evidence-anchor`),
   block authoring, inserting a block into a scenario as a linked `scenario` step
   or unpacked steps, and portable `.json` export/import with surface inspection
   (copying `richi scenario import --inspect` / `--trust-sha256` on a bookmarked

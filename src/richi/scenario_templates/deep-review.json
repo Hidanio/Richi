@@ -45,7 +45,7 @@
         "subagent": true
       },
       "params": {
-        "text": "Review target: {{inputs.target}}. In a clean read-only subagent context—given only the PR goal, requirements, pinned base/head SHAs and full branch diff/code without other reviewers' notes—independently investigate the branch. Pass every discovered bug to cross-review with exact trigger conditions, who/what it affects, and concrete code proof (`file:line`). Keep the report summary under about 8,000 characters and put intermediate details in `data` (do not use `data.findings` or `data.disproved` before Stage 9) or an artifact."
+        "text": "Review target: {{inputs.target}}. In a clean read-only subagent context—given only the PR goal, requirements, pinned base/head SHAs and full branch diff/code without other reviewers' notes—independently investigate the branch (including deleted files, silent error-swallowing paths, and `git merge-tree` compatibility against the current target branch tip). Pass every discovered bug to cross-review with exact trigger conditions, who/what it affects, and concrete code proof (`file:line`). Keep the report summary under about 8,000 characters and put intermediate details in `data` (do not use `data.findings` or `data.disproved` before Stage 9) or an artifact."
       },
       "checks": [
         {
@@ -141,7 +141,7 @@
         "subagent": true
       },
       "params": {
-        "text": "Review target: {{inputs.target}}. Addressing system-structure questions from cross-review ({{steps.cross_review.summary | default('none')}}) and checking `richi recall \"architecture boundaries invariants\"` in read-only mode, trace key operations end-to-end across components and verify who owns data, locks, contracts and outcomes. Pass every architectural finding to `architecture_critic` with its ID (`A-1..`), violated guarantee and concrete scenario in which the problem manifests. Keep the report summary under about 8,000 characters and put intermediate details in `data` (do not use `data.findings` or `data.disproved` before Stage 9) or an artifact."
+        "text": "Review target: {{inputs.target}}. Addressing system-structure questions from cross-review ({{steps.cross_review.summary | default('none')}}) and checking `richi recall \"architecture boundaries invariants\"` in read-only mode, trace key operations end-to-end across components and verify who owns data, locks, contracts, module-boundary invariants (including `deslop-please` and target-branch `git merge-tree` integration) and outcomes. Pass every architectural finding to `architecture_critic` with its ID (`A-1..`), violated guarantee and concrete scenario in which the problem manifests. Keep the report summary under about 8,000 characters and put intermediate details in `data` (do not use `data.findings` or `data.disproved` before Stage 9) or an artifact."
       },
       "checks": [
         {

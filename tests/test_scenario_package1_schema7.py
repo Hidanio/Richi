@@ -470,12 +470,12 @@ class Package1Schema7AndMigrationTests(unittest.TestCase):
 
         # P1-CRIT-03: While global + project cases coexist, unscoped remove AND unscoped eval refuse fail-closed!
         self.assertEqual(self.run_cli("scenario", "golden", "remove", "shared-id", ok=False)["code"], "project_mismatch")
-        self.assertEqual(self.run_cli("scenario", "eval", "pre-commit-review", "--case", "shared-id", ok=False)["code"], "project_mismatch")
+        self.assertEqual(self.run_cli("scenario", "eval", "review", "--case", "shared-id", ok=False)["code"], "project_mismatch")
 
         # P1-CRIT-01 & P1-CRIT-02: Explicit --global vs --project eval runs (even in the same repo_a checkout!) and cross-scope score/compare-run isolation
-        r_glob = self.run_cli("--project-path", str(repo_a), "scenario", "eval", "pre-commit-review", "--case", "shared-id", "--global")["run_id"]
-        r_pa = self.run_cli("--project-path", str(repo_a), "scenario", "eval", "pre-commit-review", "--case", "shared-id", "--project", "proj-a")["run_id"]
-        sc_pa = self.run_cli("scenario", "eval", "pre-commit-review", "--case", "shared-id", "--score", r_pa, "--project", "proj-a")
+        r_glob = self.run_cli("--project-path", str(repo_a), "scenario", "eval", "review", "--case", "shared-id", "--global")["run_id"]
+        r_pa = self.run_cli("--project-path", str(repo_a), "scenario", "eval", "review", "--case", "shared-id", "--project", "proj-a")["run_id"]
+        sc_pa = self.run_cli("scenario", "eval", "review", "--case", "shared-id", "--score", r_pa, "--project", "proj-a")
         self.assertEqual(sc_pa["case_title"], "Proj A Title")
         self.assertEqual(
             self.run_cli("scenario", "eval", "--case", "shared-id", "--score", r_pa, "--project", "proj-b", ok=False)["code"],
@@ -492,7 +492,7 @@ class Package1Schema7AndMigrationTests(unittest.TestCase):
 
         # P1-CRIT-02b: Run evaluated on global case with --project proj-b keeps scoring against global case even after proj-b adds same ID
         self.run_cli("scenario", "golden", "add", "--global", "--json", "-", stdin_text=json.dumps(_case("Global Only First", sha_b, cid="shadow-later", bug_id="b-orig-glob")))
-        r_glob_on_b = self.run_cli("--project-path", str(repo_b), "scenario", "eval", "pre-commit-review", "--case", "shadow-later", "--project", "proj-b")["run_id"]
+        r_glob_on_b = self.run_cli("--project-path", str(repo_b), "scenario", "eval", "review", "--case", "shadow-later", "--project", "proj-b")["run_id"]
         self.run_cli("scenario", "golden", "add", "--project", "proj-b", "--json", "-", stdin_text=json.dumps(_case("Proj B Shadow", sha_b, "proj-b", cid="shadow-later", bug_id="b-new-projb")))
         sc_preserved = self.run_cli("scenario", "eval", "--case", "shadow-later", "--score", r_glob_on_b)
         self.assertEqual(sc_preserved["case_title"], "Global Only First")
@@ -510,7 +510,7 @@ class Package1Schema7AndMigrationTests(unittest.TestCase):
         self.assertEqual(err_unscoped_rm["code"], "project_mismatch")
 
         # Ambiguous unscoped eval lookup refuses when 2 projects define shared-id
-        err_ambig = self.run_cli("scenario", "eval", "pre-commit-review", "--case", "shared-id", ok=False)
+        err_ambig = self.run_cli("scenario", "eval", "review", "--case", "shared-id", ok=False)
         self.assertEqual(err_ambig["code"], "project_mismatch")
 
         # Explicit --project removes only proj-a, leaving proj-b intact; when only global exists, unscoped remove works

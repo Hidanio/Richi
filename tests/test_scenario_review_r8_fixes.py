@@ -419,12 +419,12 @@ class ReviewR8AndUseCaseRegressionTests(unittest.TestCase):
     # ---- F-10: scenario status --findings + unmatched_finding_ids feedback warning ----
 
     def test_f10_status_findings_and_feedback_unmatched_warning(self):
-        rid = self.cli("--project-path", str(self.repo), "scenario", "run", "pre-commit-review", "--project", "svc")["run_id"]
+        rid = self.cli("--project-path", str(self.repo), "scenario", "run", "review", "--project", "svc", "--input", "depth=fast")["run_id"]
         nxt = self.cli("--project-path", str(self.repo), "scenario", "next", rid, "--claim", "--agent", "claude")
-        self.assertEqual(nxt["step"]["key"], "diff_check")
+        self.assertEqual(nxt["step"]["key"], "fast_check")
         self.cli(
             "--project-path", str(self.repo),
-            "scenario", "report", rid, "diff_check", "--json", "-",
+            "scenario", "report", rid, "fast_check", "--json", "-",
             stdin_text=json.dumps({
                 "status": "done",
                 "summary": "Found 1 bug",
@@ -654,18 +654,18 @@ class ReviewR8AndUseCaseRegressionTests(unittest.TestCase):
     def test_f19_pre_compact_and_now_iso(self):
         self.assertRegex(scenario_hooks._now_iso(memory), r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$")
 
-        rid = self.cli("--project-path", str(self.repo), "scenario", "run", "pre-commit-review", "--project", "svc")["run_id"]
+        rid = self.cli("--project-path", str(self.repo), "scenario", "run", "review", "--project", "svc", "--input", "depth=fast")["run_id"]
         self.cli("--project-path", str(self.repo), "scenario", "next", rid, "--claim", "--agent", "claude")
 
-        # While diff_check is claimed: pre-compact includes --project-path and next --claim
+        # While fast_check is claimed: pre-compact includes --project-path and next --claim
         pc1 = self.cli("--project-path", str(self.repo), "scenario", "hook", "pre-compact")
         self.assertIn("--project-path", pc1["handoff_summary"])
         self.assertIn("scenario next", pc1["handoff_summary"])
 
-        # Complete diff_check and advance to waiting_human gate `decision`
+        # Complete fast_check and advance to waiting_human gate `decision`
         self.cli(
             "--project-path", str(self.repo),
-            "scenario", "report", rid, "diff_check", "--json", "-",
+            "scenario", "report", rid, "fast_check", "--json", "-",
             stdin_text=json.dumps({"status": "done", "summary": "Clean diff", "data": {"findings": []}}),
         )
         self.cli("--project-path", str(self.repo), "scenario", "next", rid, "--claim", "--agent", "claude")
@@ -700,13 +700,13 @@ class ReviewR8AndUseCaseRegressionTests(unittest.TestCase):
         # F-17a: Run modal notes --project-path for repo-bound checks
         self.assertIn("--project-path", scenarios_js)
 
-        # F-21: Rules datalist has all 18 built-in templates + lazy load + rule.scenario search
+        # F-21: Rules datalist has all 14 built-in templates + lazy load + rule.scenario search
         for tid in (
-            "baseline-check", "block-context-preflight", "block-evidence-anchor",
-            "block-grounded-review", "block-human-signoff", "bug-hunt", "deep-review",
+            "block-context-preflight", "block-evidence-anchor",
+            "block-grounded-review", "bug-hunt", "deep-review",
             "engineering-research", "feature-development", "incident-triage",
-            "knowledge-curation", "knowledge-validation", "onboarding",
-            "pre-commit-review", "project-onboarding", "release-notes",
+            "knowledge-validation", "onboarding",
+            "project-onboarding", "release-notes",
             "review", "workspace-hygiene",
         ):
             self.assertIn(f"'{tid}'", rules_js)

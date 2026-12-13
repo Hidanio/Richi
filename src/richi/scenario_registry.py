@@ -235,7 +235,7 @@ DOMAIN_VIEWS = (
             "findings_inbox",
             "fp_patterns",
         ],
-        "empty_cta_templates": ["pre-commit-review", "bug-hunt"],
+        "empty_cta_templates": ["review", "bug-hunt"],
     },
 )
 

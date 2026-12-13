@@ -2,9 +2,9 @@
   "format": "richi-scenario",
   "format_version": 2,
   "id": "release-notes",
-  "title": "Release preparation and notes",
-  "description": "Compile changes and Git-anchored memory impact since the last tag, publish a versioned /#storage changelog, complete a human release checklist and record the release in Richi memory.",
-  "when_to_use": "Before tagging or publishing a new release version.",
+  "title": "Release readiness audit and changelog",
+  "description": "Resolve the last release tag automatically, run a clean-context breaking-change, migration and recoverability audit over the actual Git diff (`assess-patch-risk` + `sources impact`), publish a versioned /#storage changelog, verify the human release checklist, and record the release.",
+  "when_to_use": "Before tagging or publishing a release when code-level breaking changes, migrations and rollback safety must be verified alongside the changelog.",
   "run_title": "Release: {{inputs.version}}",
   "category": "development",
   "tags": ["release", "daily"],
@@ -12,14 +12,14 @@
     "version": {
       "type": "string",
       "title": "Release version",
-      "description": "Version tag, such as v1.4.0",
+      "description": "Version tag, such as v1.5.0",
       "required": true
     },
     "since_ref": {
       "type": "string",
-      "title": "Base commit or tag",
-      "description": "Previous tag or branch to diff from",
-      "default": "HEAD~10"
+      "title": "Base tag or commit",
+      "description": "Previous tag/ref to diff from, or 'auto' to resolve via git describe --tags --abbrev=0",
+      "default": "auto"
     }
   },
   "steps": [
@@ -35,16 +35,60 @@
       }
     },
     {
+      "id": "release_risk_audit",
+      "type": "instruction",
+      "title": "Clean-context breaking-change, migration & rollback audit",
+      "needs": ["context"],
+      "hints": {
+        "subagent": true
+      },
+      "params": {
+        "text": "In a clean read-only subagent context without modifying repository files, resolve `<BASE_REF>` (when '{{inputs.since_ref}}' is 'auto', run `git describe --tags --abbrev=0` and fall back to the root commit if no tags exist; otherwise use '{{inputs.since_ref}}'). Audit actual code changes in `git diff <BASE_REF>..HEAD` (never rely on commit titles alone), plus `richi sources impact --project <ID> --base <BASE_REF>` when `--project` is active and memory ({{steps.context.summary}}): inspect public CLI/API/config contracts, forward-only SQLite/schema migrations, version bumps, deleted files, test protection, and rollback/recoverability constraints. Return data.resolved_base (string), data.breaking_changes (list, may be empty []), and data.migration_notes (list, may be empty [])."
+      },
+      "outputs": {
+        "data": {
+          "resolved_base": {
+            "type": "string",
+            "required": true
+          },
+          "breaking_changes": {
+            "type": "list",
+            "required": true
+          },
+          "migration_notes": {
+            "type": "list",
+            "required": true
+          }
+        }
+      },
+      "checks": [
+        {
+          "kind": "no_dirty_git",
+          "mode": "unchanged"
+        }
+      ]
+    },
+    {
       "id": "draft_notes",
       "type": "storage",
       "title": "Draft release notes and /#storage changelog",
-      "needs": ["context"],
+      "needs": ["release_risk_audit"],
+      "if": "steps.release_risk_audit.status == 'done'",
       "params": {
-        "text": "Inspect `git log {{inputs.since_ref}}..HEAD`, `richi sources impact --project <ID> --base {{inputs.since_ref}}` (when `--project` is active), and memory ({{steps.context.summary}}) in read-only mode without modifying repository files. Draft structured release notes for {{inputs.version}} covering features, fixes, breaking changes and migrations. In prod runs with a registered project (`step.storage.initialized` and `artifact_put_hint` present), publish to `/#storage` via `step.storage.commands.put_stdin` (`--name release-{{inputs.version}}.md`, `--base` from `step.storage.recommended_base`, omitting `--title`/`--type` when `step.storage.existing` is present) + `richi artifact shorten <URI>` and attach `artifacts: [\"<SHORT_URI>\"]`. Write data.release_digest in the user’s language as one complete line of at most 800 characters without omission markers. Include user-visible changes, compatibility or migration requirements, release readiness and the versioned changelog reference when available. Claim deployment only when the evidence establishes it. The checklist reviewer will see this exact text before it is saved.",
+        "text": "Using the resolved range `{{steps.release_risk_audit.data.resolved_base}}..HEAD`, `git log {{steps.release_risk_audit.data.resolved_base}}..HEAD`, the code-level risk audit ({{steps.release_risk_audit.summary}}; breaking: {{steps.release_risk_audit.data.breaking_changes}}; migrations: {{steps.release_risk_audit.data.migration_notes}}) and memory ({{steps.context.summary}}) in read-only mode, draft structured release notes for {{inputs.version}} covering features, fixes, breaking changes, migrations and upgrade/rollback guidance. In prod runs with a registered project (`step.storage.initialized` and `artifact_put_hint` present), publish to `/#storage` via `step.storage.commands.put_stdin` (`--name release-{{inputs.version}}.md`, `--base` from `step.storage.recommended_base`, omitting `--title`/`--type` when `step.storage.existing` is present) + `richi artifact shorten <URI>` and attach `artifacts: [\"<SHORT_URI>\"]`. Write data.release_digest in the user’s language as one complete line of at most 800 characters without omission markers, covering user-visible changes, compatibility/migration requirements, release readiness and the versioned changelog reference when available (claim deployment only when evidence establishes it).",
         "artifact_id": "release-notes",
         "artifact_type": "report"
       },
-      "outputs": {"data": {"release_digest": {"type": "string", "required": true, "summary_line": true, "max_length": 800}}},
+      "outputs": {
+        "data": {
+          "release_digest": {
+            "type": "string",
+            "required": true,
+            "summary_line": true,
+            "max_length": 800
+          }
+        }
+      },
       "checks": [
         {
           "kind": "no_dirty_git",
@@ -60,8 +104,8 @@
       "if": "steps.draft_notes.status == 'done'",
       "params": {
         "items": [
-          {"text": "Tests and linters pass on the release commit", "required": true},
-          {"text": "Breaking changes and migrations verified", "required": true},
+          {"text": "Tests, doc checks and architectural linters pass on the release commit", "required": true},
+          {"text": "Breaking changes, forward-only migrations and rollback constraints verified against git diff", "required": true},
           {"text": "I checked this release digest against the versioned changelog — {{steps.draft_notes.data.release_digest}}", "required": true}
         ]
       }
@@ -84,6 +128,12 @@
     }
   ],
   "layout": {
-    "mode": "list"
+    "positions": {
+      "context": {"x": 36, "y": 80},
+      "release_risk_audit": {"x": 352, "y": 80},
+      "draft_notes": {"x": 668, "y": 80},
+      "release_checklist": {"x": 984, "y": 80},
+      "save_release": {"x": 1300, "y": 80}
+    }
   }
 }

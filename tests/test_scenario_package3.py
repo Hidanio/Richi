@@ -845,11 +845,11 @@ class ScenarioPackage3Tests(unittest.TestCase):
                                        (run["run_id"],)).fetchone()
             return json.loads(report)["data"]
 
-        ordinary = pattern_data("run", "pre-commit-review")
+        ordinary = pattern_data("run", "review", "--input", "depth=fast")
         self.assertEqual({item["entry_id"] for item in ordinary["learnings"]}, {item["id"] for item in patterns})
         def verify_historical():
             for mode, flags in (("as_of_commit", ()), ("with_fp_only", ("--current-fp",))):
-                data = pattern_data("eval", "pre-commit-review", "--case", "anchor-case", "--memory-mode", mode, *flags)
+                data = pattern_data("eval", "review", "--input", "depth=fast", "--case", "anchor-case", "--memory-mode", mode, *flags)
                 self.assertEqual({item["entry_id"] for item in data["learnings"]}, {"fact:pinned", "fact:undated"})
                 if mode == "as_of_commit":
                     self.assertEqual(set(data["refs"]), {"entry:fact:pinned", "entry:fact:undated"})
@@ -963,10 +963,10 @@ class ScenarioPackage3Tests(unittest.TestCase):
                 conn.execute(f"UPDATE entries SET updated_at = '2026-06-08T10:0{i}:00Z' WHERE id = 'fact:fp-svc-ui-{i}'")
             conn.commit()
 
-        # Run built-in `review` on `branch=feature_login`!
+        # Run built-in `review` on `target=feature_login`!
         run_rev = self.cli(
             "--project-path", str(self.repo), "scenario", "run", "review", "--project", "svc",
-            "--input", "branch=feature_login",
+            "--input", "target=feature_login",
         )
         with closing(sqlite3.connect(self.db)) as conn:
             ctx_res = json.loads(conn.execute(
@@ -996,7 +996,7 @@ class ScenarioPackage3Tests(unittest.TestCase):
 
         # Reject --current-fp with --memory-mode clean and with --score
         bad_clean = self.run_cli_raw(
-            "--project-path", str(self.repo), "scenario", "eval", "pre-commit-review",
+            "--project-path", str(self.repo), "scenario", "eval", "review",
             "--case", "login-case", "--memory-mode", "clean", "--current-fp",
         )
         self.assertNotEqual(bad_clean.returncode, 0)
@@ -1004,7 +1004,7 @@ class ScenarioPackage3Tests(unittest.TestCase):
 
         # Default with_fp_only (without --current-fp): excludes 2026-06-05 FP AND excludes backdated c_future FP via ancestry!
         ev_strict = self.cli(
-            "--project-path", str(self.repo), "scenario", "eval", "pre-commit-review",
+            "--project-path", str(self.repo), "scenario", "eval", "review", "--input", "depth=fast",
             "--case", "login-case", "--memory-mode", "with_fp_only",
         )
         self.assertFalse(ev_strict["current_fp"])
@@ -1017,7 +1017,7 @@ class ScenarioPackage3Tests(unittest.TestCase):
 
         # Reject --current-fp with --score
         bad_score = self.run_cli_raw(
-            "--project-path", str(self.repo), "scenario", "eval", "pre-commit-review",
+            "--project-path", str(self.repo), "scenario", "eval", "review",
             "--case", "login-case", "--score", ev_strict["run_id"], "--current-fp",
         )
         self.assertNotEqual(bad_score.returncode, 0)
@@ -1026,7 +1026,7 @@ class ScenarioPackage3Tests(unittest.TestCase):
         # With --current-fp: includes 2026-06-05 `fact:fp-svc-auth` ranked #1 via base_rev..head_rev diff,
         # while STILL excluding `fact:fp-future-rev` (c_future not ancestor of c_login) and `fact:fp-other-auth`!
         ev_cur = self.cli(
-            "--project-path", str(self.repo), "scenario", "eval", "pre-commit-review",
+            "--project-path", str(self.repo), "scenario", "eval", "review", "--input", "depth=fast",
             "--case", "login-case", "--memory-mode", "with_fp_only", "--current-fp",
         )
         self.assertTrue(ev_cur["current_fp"])
@@ -1043,9 +1043,9 @@ class ScenarioPackage3Tests(unittest.TestCase):
         # Kills M15: complete `ev_cur` and `ev_strict` and verify `eval --score` reports accurate `current_fp`!
         for ev_run, exp_cur_fp in ((ev_strict, False), (ev_cur, True)):
             self.cli("--project-path", str(self.repo), "scenario", "next", ev_run["run_id"], "--claim")
-            self.cli("--project-path", str(self.repo), "scenario", "report", ev_run["run_id"], "diff_check", "--json", "-",
+            self.cli("--project-path", str(self.repo), "scenario", "report", ev_run["run_id"], "fast_check", "--json", "-",
                      stdin_text=json.dumps({"status": "done", "summary": "done", "data": {"findings": []}}))
-            sc = self.cli("--project-path", str(self.repo), "scenario", "eval", "pre-commit-review",
+            sc = self.cli("--project-path", str(self.repo), "scenario", "eval", "review",
                           "--case", "login-case", "--score", ev_run["run_id"])
             self.assertEqual(sc["result"]["current_fp"], exp_cur_fp)
 
@@ -1118,7 +1118,7 @@ class ScenarioPackage3Tests(unittest.TestCase):
         ]))
         run_branch_anc = self.cli(
             "--project-path", str(self.repo), "scenario", "run", "review", "--project", "svc",
-            "--input", "branch=feature_login",
+            "--input", "target=feature_login",
         )
         with closing(sqlite3.connect(self.db)) as conn:
             br_ctx = json.loads(conn.execute(
@@ -1298,6 +1298,12 @@ class ScenarioPackage3Tests(unittest.TestCase):
                       "--project", "svc", "--input", "version=v1.5.0", "--task", "task:svc-confirmed")
         self.assertEqual(rn["user_task_id"], "task:svc-confirmed")
         self.cli("--project-path", str(self.repo), "scenario", "next", rn["run_id"], "--claim")
+        self.cli("--project-path", str(self.repo), "scenario", "report", rn["run_id"], "release_risk_audit",
+                 "--json", "-", stdin_text=json.dumps({
+                     "status": "done", "summary": "Audited diff against base.",
+                     "data": {"resolved_base": "HEAD~1", "breaking_changes": [], "migration_notes": []},
+                 }))
+        self.cli("--project-path", str(self.repo), "scenario", "next", rn["run_id"], "--claim")
         digest = "Adds verified_by. Existing flows stay compatible."
         for text in ("Adds verified_by.\nExisting flows stay compatible.", "x" * 801, digest):
             report = self.cli("--project-path", str(self.repo), "scenario", "report", rn["run_id"], "draft_notes",
@@ -1406,10 +1412,10 @@ class ScenarioPackage3Tests(unittest.TestCase):
         self.assertIn("Impact on 502s still unknown.", it_entry["summary"])
         self.assertNotIn("Finished rollback", it_entry["summary"])
 
-        # Complete `pre-commit-review` with 1 grounded finding -> test `known_fids` guard + `--remember-pattern`!
-        pc = self.cli("--project-path", str(self.repo), "scenario", "run", "pre-commit-review", "--project", "svc")
+        # Complete `review` (depth=fast) with 1 grounded finding -> test `known_fids` guard + `--remember-pattern`!
+        pc = self.cli("--project-path", str(self.repo), "scenario", "run", "review", "--project", "svc", "--input", "depth=fast")
         self.cli("--project-path", str(self.repo), "scenario", "next", pc["run_id"], "--claim")
-        self.cli("--project-path", str(self.repo), "scenario", "report", pc["run_id"], "diff_check", "--json", "-",
+        self.cli("--project-path", str(self.repo), "scenario", "report", pc["run_id"], "fast_check", "--json", "-",
                  stdin_text=json.dumps({
                      "status": "done", "summary": "1 candidate finding",
                      "data": {"findings": [{
@@ -1578,14 +1584,14 @@ class ScenarioPackage3Tests(unittest.TestCase):
             "id": "case-b", "title": "Case B", "project_id": "svc", "base_rev": self.c1, "head_rev": self.c1,
             "expected_bugs": [{"id": "b1", "file": "src/auth.py", "line_range": [1, 2], "description": "d"}],
         }))
-        eva = self.cli("--project-path", str(self.repo), "scenario", "eval", "pre-commit-review", "--case", "case-a")
-        evb = self.cli("--project-path", str(self.repo), "scenario", "eval", "pre-commit-review", "--case", "case-b")
-        ev_cancel = self.cli("--project-path", str(self.repo), "scenario", "eval", "pre-commit-review", "--case", "case-a")
+        eva = self.cli("--project-path", str(self.repo), "scenario", "eval", "review", "--case", "case-a")
+        evb = self.cli("--project-path", str(self.repo), "scenario", "eval", "review", "--case", "case-b")
+        ev_cancel = self.cli("--project-path", str(self.repo), "scenario", "eval", "review", "--case", "case-a")
         self.cli("--project-path", str(self.repo), "scenario", "cancel", ev_cancel["run_id"])
 
         for bad_prev, expected_code in ((evb["run_id"], "invalid_input"), (ev_cancel["run_id"], "invalid_state")):
             proc = self.run_cli_raw(
-                "--project-path", str(self.repo), "scenario", "eval", "pre-commit-review",
+                "--project-path", str(self.repo), "scenario", "eval", "review",
                 "--case", "case-a", "--score", eva["run_id"], "--compare-run", bad_prev,
             )
             self.assertNotEqual(proc.returncode, 0)

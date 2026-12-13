@@ -2,22 +2,28 @@
   "format": "richi-scenario",
   "format_version": 1,
   "id": "block-grounded-review",
-  "title": "Clean-context grounded diff & contract review",
-  "description": "Reusable building block that loads scoped memory and false-positive learnings, then runs an independent read-only subagent review with file-and-line grounded findings.",
-  "when_to_use": "Embed inside feature, refactoring or migration scenarios when an independent read-only diff and invariant check is needed before sign-off.",
+  "title": "Clean-context two-stage spec & bug review",
+  "description": "Reusable building block that loads scoped memory and false-positive learnings, then runs a clean-context read-only subagent review across two stages (Spec/Invariant Compliance and Silent-Failure/Test-Breakage Audit) with >=80 confidence filtering.",
+  "when_to_use": "Embed inside feature, refactoring or migration scenarios when an independent read-only diff, spec-compliance and test-adequacy check is needed before sign-off.",
   "tags": ["block", "review", "quality"],
   "inputs": {
     "target": {
       "type": "string",
       "title": "Diff, branch or scope",
-      "description": "Git range, feature or module to review",
-      "default": "current diff"
+      "description": "Git range, working-tree diff or module scope to review",
+      "default": "current git diff (staged and unstaged)"
     },
     "context_notes": {
       "type": "text",
-      "title": "Design invariants or review focus",
-      "description": "Upstream specification, invariants or focus notes",
+      "title": "Design spec & invariants",
+      "description": "Approved specification, contracts, invariants or focus notes",
       "default": "project invariants and edge cases"
+    },
+    "changed_files": {
+      "type": "string",
+      "title": "Changed files hint",
+      "description": "Modified/added/deleted paths from upstream implementation, or 'auto' to inspect git status/diff",
+      "default": "auto"
     }
   },
   "steps": [
@@ -35,20 +41,26 @@
     },
     {
       "id": "audit",
-      "type": "instruction",
-      "title": "Independent grounded review (clean context)",
+      "type": "storage",
+      "title": "Two-stage spec & defect review (clean context)",
       "needs": ["brief"],
       "hints": {
         "subagent": true
       },
       "params": {
-        "text": "In a clean context without modifying repository files, review '{{inputs.target}}' against invariants ({{inputs.context_notes}}) and Richi memory/FP learnings ({{steps.brief.summary}}). Return data.findings (may be empty [] if clean), where each object has file (relative POSIX path), line (>= 1), severity (P0|P1|P2|nit), title (3-300 chars) and evidence (>= 10 chars citing exact code), and set data.has_issues (true when data.findings is non-empty, false when empty). In prod runs (`artifact_put_hint` present) with detailed review notes, publish via stdin (`richi artifact put - --name review.md --id <PROJECT_SLUG>-grounded-review-<SLUG> --title \"Grounded Review Notes\" --type report --base 0 --project <ID> --request-id <REQ_ID>`, following `artifact_put_hint`; omit `--title`/`--type` on `--base <HEAD_UUID>` updates) + `richi artifact shorten <URI>` and attach `artifacts: [\"<SHORT_URI>\"]`."
+        "text": "In a clean read-only subagent context without modifying repository files, inspect the actual Git diff (`git status` / `git diff`; changed files hint: {{inputs.changed_files}}) for '{{inputs.target}}' in two explicit passes: (1) **Spec & Invariant Compliance** against ({{inputs.context_notes}}) and active `#rules` — verify every promised contract/invariant holds and adjacent callers remain unbroken; (2) **Silent-Failure & Test-Breakage Audit** — hunt swallowed errors, partial writes, deleted guards, and name a plausible breakage in changed logic to check whether tests catch it. Re-verify any FP learnings in ({{steps.brief.summary}}) against current code rather than dismissing blindly. Keep only confirmed issues (confidence >= 80, status='confirmed') in data.findings (may be empty []), place any refuted candidates (status='disproved') in optional data.disproved, and set data.has_issues (true iff data.findings is non-empty). Each finding requires file (relative POSIX path), line (>= 1), severity (P0|P1|P2|nit), title (3-300 chars) and evidence (>= 10 chars citing exact code). In prod runs (`step.storage.initialized` and `artifact_put_hint` present) with detailed review notes, publish via `step.storage.commands.put_stdin` (`--name grounded-review.md`, `--base` from `step.storage.recommended_base`, omitting `--title`/`--type` when `step.storage.existing` is present) + `richi artifact shorten <URI>` and attach `artifacts: [\"<SHORT_URI>\"]`.",
+        "artifact_id": "grounded-review",
+        "artifact_type": "report"
       },
       "outputs": {
         "data": {
           "findings": {
             "type": "list",
             "required": true
+          },
+          "disproved": {
+            "type": "list",
+            "required": false
           },
           "has_issues": {
             "type": "boolean",

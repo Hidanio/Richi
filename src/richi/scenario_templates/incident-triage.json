@@ -2,9 +2,9 @@
   "format": "richi-scenario",
   "format_version": 2,
   "id": "incident-triage",
-  "title": "Incident and defect triage",
-  "description": "Check prior incidents in memory, reproduce and isolate the root cause with a /#storage RCA bundle, agree on mitigation and record the investigation.",
-  "when_to_use": "When investigating an incident, outage or defect where proven root cause must stay separate from unverified hypotheses.",
+  "title": "Systematic incident debugging and root-cause verification",
+  "description": "Enforce root-cause discipline before any patch: trace the working-vs-broken boundary, falsify competing hypotheses one variable at a time with a /#storage RCA dossier, apply Red-Green mitigation with a 3-attempt circuit breaker, and record confirmed vs hypothesis memory accurately.",
+  "when_to_use": "When investigating an incident, regression or defect where proven root cause must be isolated from competing hypotheses before patching code.",
   "run_title": "Incident: {{inputs.symptom}}",
   "category": "research",
   "tags": ["incident", "debug", "daily"],
@@ -30,11 +30,13 @@
     },
     {
       "id": "rca",
-      "type": "instruction",
-      "title": "Reproduce, isolate root cause and publish /#storage RCA",
+      "type": "storage",
+      "title": "Reproduce, falsify competing hypotheses and seal /#storage RCA",
       "needs": ["prior"],
       "params": {
-        "text": "Investigate '{{inputs.symptom}}' using prior records ({{steps.prior.summary}}) and `git log` / `richi sources related --project <ID> --path <REL_PATH>` / `richi sources history --ref <REF>`. Keep proven root cause strictly separate from hypotheses. In prod runs with a registered project (`artifact_put_hint` present), publish reproduction traces/logs via stdin (`richi artifact put - --name rca.md --id <PROJECT_SLUG>-rca-<INCIDENT_SLUG> --title \"<SHORT_RCA_TITLE>\" --type report --base 0 --project <ID> --request-id <REQ_ID>`, following `artifact_put_hint`; omit `--title`/`--type` on `--base <HEAD_UUID>` updates) + `richi artifact shorten <URI>` and attach `artifacts: [\"<SHORT_URI>\"]`. Return data.root_cause (string) and data.reproduced (boolean). In data.root_cause, state what the evidence establishes, under which conditions, and which explanation still needs testing. Include the decisive measurement and its source when available."
+        "text": "Apply systematic debugging to '{{inputs.symptom}}' strictly in read-only mode (do not patch repository files during RCA): (1) inspect prior incidents ({{steps.prior.summary}}), `git log`, `richi sources related --project <ID> --path <REL_PATH>` and `richi sources history --ref <REF>`; (2) reproduce the failure (using a disposable temp directory if live execution writes state) and trace the exact working-vs-broken data/call boundary; (3) formulate >= 2 competing root-cause hypotheses and falsify them one variable at a time, keeping proven facts strictly separate from unverified theories. In prod runs with a registered project (`step.storage.initialized` and `artifact_put_hint` present), publish reproduction traces and tested hypotheses to `/#storage` via `step.storage.commands.put_stdin` (`--name rca.md`, `--base` from `step.storage.recommended_base`, omitting `--title`/`--type` when `step.storage.existing` is present) + `richi artifact shorten <URI>` and attach `artifacts: [\"<SHORT_URI>\"]`. Return data.root_cause (<= 1800 chars: what evidence establishes, exact trigger conditions, decisive measurement/source when available, and any remaining unknowns) and data.reproduced (boolean).",
+        "artifact_id": "incident-rca",
+        "artifact_type": "report"
       },
       "outputs": {
         "data": {
@@ -48,7 +50,13 @@
             "required": true
           }
         }
-      }
+      },
+      "checks": [
+        {
+          "kind": "no_dirty_git",
+          "mode": "unchanged"
+        }
+      ]
     },
     {
       "id": "mitigate_gate",
@@ -65,30 +73,62 @@
     {
       "id": "apply_fix",
       "type": "instruction",
-      "title": "Apply agreed mitigation",
+      "title": "Apply Red-Green mitigation and verify callers",
       "needs": ["mitigate_gate"],
       "if": "steps.rca.status == 'done' and steps.mitigate_gate.status == 'done' and steps.mitigate_gate.answer != 'document_only'",
       "params": {
-        "text": "Execute mitigation '{{steps.mitigate_gate.answer}}' (notes: {{steps.mitigate_gate.comment | default('none')}}) for root cause '{{steps.rca.data.root_cause}}', verify with regression tests, and when a code fix is applied capture Git evidence via `richi sources capture --project <ID> --path <REL_PATH> --output <TMP_DIR>/src.json` for postmortem confirmation. Return data.mitigation_result with the action actually applied, its verified effect and remaining uncertainty."
+        "text": "Execute mitigation '{{steps.mitigate_gate.answer}}' (notes: {{steps.mitigate_gate.comment | default('none')}}) for root cause '{{steps.rca.data.root_cause}}': (1) for `hotfix`, write a failing reproduction test first (`rc != 0`), apply the minimal root-cause fix (`rc == 0`), and verify neighboring scenarios and all impacted callers across `tests/` (circuit breaker: if 3 fix attempts fail, stop patching and escalate the architectural mismatch); (2) when code is modified, capture Git byte anchors via `richi sources capture --project <ID> --path <REL_PATH> --output <TMP_DIR>/src.json` for postmortem confirmation. Return data.mitigation_result (<= 1000 chars: action applied, verified test outcome, and remaining uncertainty)."
       },
-      "outputs": {"data": {"mitigation_result": {"type": "string", "required": true, "max_length": 1000}}}
+      "outputs": {
+        "data": {
+          "mitigation_result": {
+            "type": "string",
+            "required": true,
+            "max_length": 1000
+          }
+        }
+      }
+    },
+    {
+      "id": "record_confirmed_rca",
+      "type": "memory.record",
+      "title": "Record confirmed postmortem in memory",
+      "needs": ["mitigate_gate", "apply_fix"],
+      "if": "steps.rca.status == 'done' and steps.rca.data.reproduced == true and steps.mitigate_gate.status == 'done' and steps.mitigate_gate.answer == 'hotfix' and steps.apply_fix.status == 'done'",
+      "params": {
+        "kind": "investigation",
+        "title": "RCA: {{inputs.symptom}}",
+        "summary": "{{steps.rca.data.root_cause}}\n\nReproduced: true\nApproved mitigation: {{steps.mitigate_gate.summary}}",
+        "tags": ["incident", "rca"],
+        "knowledge_state": "confirmed",
+        "verified_by": "mitigate_gate",
+        "link_task": true
+      }
     },
     {
       "id": "record_rca",
       "type": "memory.record",
-      "title": "Record investigation in memory",
+      "title": "Record unconfirmed investigation hypothesis",
       "needs": ["mitigate_gate", "apply_fix"],
-      "if": "steps.rca.status == 'done' and steps.mitigate_gate.status == 'done'",
+      "if": "steps.rca.status == 'done' and steps.mitigate_gate.status == 'done' and (steps.rca.data.reproduced == false or steps.mitigate_gate.answer != 'hotfix' or steps.apply_fix.status != 'done')",
       "params": {
         "kind": "investigation",
         "title": "RCA: {{inputs.symptom}}",
-        "summary": "{{steps.rca.data.root_cause}}\n\nReproduced: {{steps.rca.data.reproduced}}\nMitigation selected: {{steps.mitigate_gate.summary}}\n{{steps.apply_fix.data.mitigation_result | default('No mitigation was applied in this run.')}}",
+        "summary": "{{steps.rca.data.root_cause}}\n\nReproduced: {{steps.rca.data.reproduced}}\nMitigation selected: {{steps.mitigate_gate.summary}}\n{{steps.apply_fix.data.mitigation_result | default('No hotfix was verified in this run.')}}",
         "tags": ["incident", "rca"],
-        "knowledge_state": "hypothesis"
+        "knowledge_state": "hypothesis",
+        "link_task": true
       }
     }
   ],
   "layout": {
-    "mode": "list"
+    "positions": {
+      "prior": {"x": 36, "y": 102},
+      "rca": {"x": 352, "y": 102},
+      "mitigate_gate": {"x": 668, "y": 102},
+      "apply_fix": {"x": 984, "y": 102},
+      "record_confirmed_rca": {"x": 1300, "y": 36},
+      "record_rca": {"x": 1300, "y": 168}
+    }
   }
 }
