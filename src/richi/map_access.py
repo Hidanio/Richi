@@ -85,6 +85,29 @@ def runtime_dir(database, create=False):
         raise OSError(errno.ELOOP, "Refusing symbolic link for runtime directory", str(directory))
     if create:
         directory.mkdir(mode=0o700, exist_ok=True)
+    try:
+        info = os.lstat(str(directory))
+    except (FileNotFoundError, NotADirectoryError):
+        if not create:
+            return directory
+        raise
+    if stat.S_ISLNK(info.st_mode):
+        raise OSError(errno.ELOOP, "Refusing symbolic link for runtime directory", str(directory))
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid():
+        raise OSError(errno.EPERM, "Unsafe map runtime directory", str(directory))
+    if create and (info.st_mode & 0o077):
+        flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+        descriptor = os.open(str(directory), flags)
+        try:
+            opened = os.fstat(descriptor)
+            if not stat.S_ISDIR(opened.st_mode) or opened.st_uid != os.getuid():
+                raise OSError(errno.EPERM, "Unsafe map runtime directory", str(directory))
+            os.fchmod(descriptor, 0o700)
+            info = os.fstat(descriptor)
+        finally:
+            os.close(descriptor)
+    if info.st_mode & (0o077 if create else 0o022):
+        raise OSError(errno.EPERM, "Unsafe map runtime directory", str(directory))
     return directory
 
 

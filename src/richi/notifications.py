@@ -36,12 +36,14 @@ def store_key(settings):
 
 
 def workspace_command(settings, *words):
-    if settings.workspace not in (None, "default"):
-        args = ["richi", "--workspace", settings.workspace]
+    workspace_name = getattr(settings, "workspace", None)
+    if workspace_name not in (None, "default"):
+        args = ["richi", "--workspace", workspace_name]
     else:
         args = ["env", "RICHI_DATA_DIR=" + str(settings.data_dir), "richi"]
-        if settings.workspace is None and settings.config_file.is_file():
-            args.extend(["--config", str(settings.config_file)])
+        config_file = getattr(settings, "config_file", None)
+        if workspace_name is None and config_file is not None and config_file.is_file():
+            args.extend(["--config", str(config_file)])
         else:
             args.extend(["--workspace", "default"])
         args.extend(["--db", str(settings.database)])
@@ -150,10 +152,11 @@ def _schema(state, storage, settings):
                  message="Текущая схема — {}. ".format(version) + message.format(required),
                  action="migration", details=details)
     elif kind == "update_required":
-        development = settings.development_source if settings.dev else None
+        dev = bool(getattr(settings, "dev", False))
+        development = getattr(settings, "development_source", None) if dev else None
         _observe(state, "schema", "runtime:" + str(version), kind=kind, title="Обновите Richi",
                  message="Схема базы — {}. Эта сборка поддерживает схемы до {}.".format(version, required),
-                 action="update", details=dict(storage, dev=settings.dev, development_source=str(development) if development else None))
+                 action="update", details=dict(storage, dev=dev, development_source=str(development) if development else None))
     elif kind == "ready":
         _observe(state, "schema")
 
@@ -423,6 +426,8 @@ def list_notifications(settings, *, api, punisher_report=None):
 
 def record_sanitizer(settings):
     """Observe the saved check before the next scan can resolve a short-lived alert."""
+    if settings is None or getattr(settings, "data_dir", None) is None:
+        return None
     from . import memory
     try:
         snapshot = list_notifications(settings, api=memory)

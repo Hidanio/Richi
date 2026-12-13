@@ -1785,10 +1785,10 @@ def _main(argv=None):
     from . import artifact_workspace
 
     # Popped before anything copies the environment, so no child map inherits it.
-    resumed = os.environ.pop(RESUMED_ENV, None) == "1"
+    waiting = os.environ.pop(RESUMED_ENV, None) == "1" or os.environ.get(RESTARTED_ENV) == "1"
     try:
         settings = artifact_workspace.canonical_settings(settings)
-        with artifact_workspace.operation_lock(settings, wait=RESUME_LOCK_WAIT if resumed else 0.0):
+        with artifact_workspace.operation_lock(settings, wait=RESUME_LOCK_WAIT if waiting else 0.0):
             artifact_workspace.check_pending(settings)
             return _serve_selected(settings, args, parser)
     except artifact_workspace.ArtifactError as exc:

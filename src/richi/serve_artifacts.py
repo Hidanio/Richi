@@ -14,6 +14,7 @@ from types import SimpleNamespace
 from urllib.parse import parse_qs, quote
 import zipfile
 
+from richi_launcher.config import ConfigError
 from . import (
     artifact_commands,
     artifact_objects,
@@ -144,7 +145,7 @@ def _error_response(exc):
         and isinstance(exc.__cause__, (sqlite3.Error, OSError))
     ):
         return 503, {"error": str(exc), "code": "io_error"}
-    code = getattr(exc, "code", None) or "invalid_request"
+    code = getattr(exc, "code", None) or ("unavailable" if isinstance(exc, ConfigError) else "invalid_request")
     payload = {"error": str(exc), "code": code}
     details = getattr(exc, "details", None)
     if isinstance(details, dict):
@@ -822,7 +823,7 @@ def _read_overview(handler, settings, database, workspace_name, store_args, edit
                                         seen_recent.add(item["id"])
                                         recent.append(item)
                         base["recent_tasks"] = recent
-                        if settings is None:
+                        if settings is None or getattr(settings, "data_dir", None) is None:
                             base["store_status"] = "unavailable"
                             base["store_message"] = "Хранилище артефактов доступно при запуске карты для зарегистрированного workspace."
                             base["optimize_available"] = bool(editing)
@@ -834,8 +835,8 @@ def _read_overview(handler, settings, database, workspace_name, store_args, edit
                         else:
                             try:
                                 record = artifact_workspace.registration(settings, conn)
-                            except ArtifactError as exc:
-                                base["store_status"] = exc.code or "registration_required"
+                            except (ArtifactError, ConfigError) as exc:
+                                base["store_status"] = getattr(exc, "code", None) or "registration_required"
                                 base["store_message"] = str(exc)
                             else:
                                 artifact_root = artifact_workspace.store_root(record)
@@ -913,7 +914,7 @@ def _content_disposition(filename):
 
 
 def _prepare_download_manifest(settings, uri, project, store_args, api):
-    if settings is None:
+    if settings is None or getattr(settings, "data_dir", None) is None:
         raise ArtifactError("unavailable", "Хранилище артефактов недоступно в этом режиме запуска")
     artifact_workspace.check_pending(settings)
     args = _command_args("download", uri=uri, project=project)
@@ -1236,7 +1237,7 @@ def _build_storage_tree(settings, params, api):
 
 
 def _require_settings(settings):
-    if settings is None:
+    if settings is None or getattr(settings, "data_dir", None) is None:
         raise ArtifactError("unavailable", "Операции хранилища артефактов требуют привязанной конфигурации workspace")
 
 
@@ -1457,7 +1458,7 @@ def handle_get(handler, url, *, settings, database, workspace, store_args, locks
                 return
     except (ConnectionError, socket.timeout):
         raise
-    except (ArtifactError, MemoryError, sqlite3.Error, OSError) as exc:
+    except (ArtifactError, MemoryError, ConfigError, sqlite3.Error, OSError) as exc:
         if getattr(handler, "answered", False):
             raise
         status, payload = _error_response(exc)
@@ -1599,7 +1600,7 @@ def handle_post(handler, path, body, *, settings, database, workspace=None, lock
                 return
     except (ConnectionError, socket.timeout):
         raise
-    except (ArtifactError, MemoryError, sqlite3.Error, OSError) as exc:
+    except (ArtifactError, MemoryError, ConfigError, sqlite3.Error, OSError) as exc:
         if getattr(handler, "answered", False):
             raise
         status, payload = _error_response(exc)

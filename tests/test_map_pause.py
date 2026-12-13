@@ -323,3 +323,247 @@ class PartialSettingsNotificationTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RuntimeDirectoryTrustTests(Temporary):
+    def test_missing_or_same_uid_0755_directory_is_accepted_on_read_and_tightened_on_create(self):
+        database = self.root / "shared" / "memory.sqlite3"
+        database.parent.mkdir()
+        # Non-existent runtime directory on read-only probes returns the path without raising.
+        self.assertEqual(map_access.runtime_dir(database, create=False), database.parent / "runtime")
+        runtime = database.parent / "runtime"
+        runtime.mkdir()
+        os.chmod(runtime, 0o755)
+        self.assertEqual(map_access.runtime_dir(database, create=False), runtime)
+        # Creating files tightens a same-UID directory to 0o700.
+        self.assertEqual(map_access.runtime_dir(database, create=True), runtime)
+        self.assertEqual(os.lstat(runtime).st_mode & 0o777, 0o700)
+
+    def test_group_or_world_writable_and_foreign_uid_runtime_directories_are_refused(self):
+        database = self.root / "shared" / "memory.sqlite3"
+        database.parent.mkdir()
+        runtime = database.parent / "runtime"
+        runtime.mkdir()
+        os.chmod(runtime, 0o777)
+        try:
+            with self.assertRaises(OSError) as writable_err:
+                map_access.runtime_dir(database, create=False)
+            self.assertEqual(writable_err.exception.errno, errno.EPERM)
+            os.chmod(runtime, 0o700)
+            with mock.patch.object(os, "getuid", return_value=os.getuid() + 1):
+                for create in (False, True):
+                    with self.assertRaises(OSError) as uid_err:
+                        map_access.runtime_dir(database, create=create)
+                    self.assertEqual(uid_err.exception.errno, errno.EPERM)
+        finally:
+            os.chmod(runtime, 0o700)
+
+
+class UnmockedOperationLockWaitTests(Temporary):
+    def test_exclusive_lock_waits_for_transient_shared_reader(self):
+        import fcntl
+        import threading
+        import time
+
+        database = self.root / "memory.sqlite3"
+        database.touch()
+        settings = SimpleNamespace(database=database)
+        guard = artifact_workspace.guard_path(settings)
+        guard.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        acquired = threading.Event()
+
+        def brief_reader():
+            with guard.open("a+b") as handle:
+                fcntl.flock(handle.fileno(), fcntl.LOCK_SH | fcntl.LOCK_NB)
+                acquired.set()
+                time.sleep(0.08)
+                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+
+        worker = threading.Thread(target=brief_reader)
+        worker.start()
+        try:
+            self.assertTrue(acquired.wait(5))
+            with self.assertRaises(artifact_workspace.ArtifactError) as immediate:
+                with artifact_workspace.operation_lock(settings, exclusive=True, create=True, wait=0.0):
+                    pass
+            self.assertEqual(immediate.exception.code, "busy")
+        finally:
+            worker.join(5)
+
+        acquired.clear()
+        worker = threading.Thread(target=brief_reader)
+        worker.start()
+        try:
+            self.assertTrue(acquired.wait(5))
+            with artifact_workspace.operation_lock(settings, exclusive=True, create=True, wait=1.0):
+                pass
+        finally:
+            worker.join(5)
+
+
+class LinuxSameWorkspaceGuardTests(Temporary):
+    def test_linux_inode_guard_matches_unregistered_alias_and_rejects_other_file(self):
+        directory = self.root / "stores"
+        directory.mkdir()
+        database = directory / "Legacy.sqlite3"
+        database.touch()
+        alias = directory / "LEGACY.SQLITE3"
+        if not alias.exists():
+            linked_dir = self.root / "stores_link"
+            os.symlink(directory, linked_dir)
+            alias = linked_dir / "Legacy.sqlite3"
+        unrelated = directory / "Other.sqlite3"
+        unrelated.touch()
+        with mock.patch.object(artifact_workspace, "sys", SimpleNamespace(platform="linux")):
+            guards = artifact_workspace.guard_paths(SimpleNamespace(database=database))
+            self.assertEqual(len(guards), 2)
+            self.assertTrue(
+                launch_map._same_workspace_database(str(alias), database, database.resolve(), guards)
+            )
+            self.assertFalse(
+                launch_map._same_workspace_database(str(unrelated), database, database.resolve(), guards)
+            )
+
+
+@unittest.skipIf(launch_map.maps is None, "the installed launcher has no map protocol")
+class DirectPauseAndResumeMechanicsTests(Temporary):
+    def setUp(self):
+        super().setUp()
+        workspaces.create_workspace("alpha")
+        self.alpha_cfg = Path(workspaces.choose_config(workspace="alpha")[0])
+        self.alpha_db = self.alpha_cfg.parent / "memory.sqlite3"
+        self.alpha_db.touch()
+        self.settings = SimpleNamespace(database=self.alpha_db, port=8765)
+
+    def test_resume_port_drift_and_failure_qualify_workspace_command_and_drop_moved_secret(self):
+        paused_entry = (8765, self.alpha_cfg, True, "alpha", str(self.alpha_cfg.parent), "d" * 64)
+        runtime_dir = map_access.runtime_dir(self.alpha_db, create=True)
+        started_calls = []
+
+        def fake_start(port, database, cfg, rt, req, ws, rdir, **kw):
+            started_calls.append((port, kw))
+            return {"url": launch_map.url(port), "status": "started", "pid": 4321}
+
+        with mock.patch.object(launch_map, "database_schema", return_value=8), \
+                mock.patch.object(launch_map, "_resume_port", return_value=8766), \
+                mock.patch.object(launch_map, "_start", side_effect=fake_start):
+            notices = launch_map._resume_paused_maps([paused_entry], self.alpha_db, 8765, self.settings, runtime_dir)
+        self.assertEqual(len(started_calls), 1)
+        self.assertEqual(started_calls[0][0], 8766)
+        self.assertIsNone(started_calls[0][1]["resumed_secret"])
+        self.assertIn("richi --workspace alpha map", notices[0])
+
+        with mock.patch.object(launch_map, "database_schema", return_value=8), \
+                mock.patch.object(launch_map, "_resume_port", return_value=None):
+            no_port = launch_map._resume_paused_maps([paused_entry], self.alpha_db, 8765, self.settings, runtime_dir)
+        self.assertIn("no free local port; run richi --workspace alpha map", no_port[0])
+
+        custom_db = self.root / "custom.sqlite3"
+        custom_db.touch()
+        custom_dir = self.root / "custom-data"
+        custom_dir.mkdir()
+        custom_entry = (8765, None, False, "default", str(custom_dir), None)
+        custom_rdir = map_access.runtime_dir(custom_db, create=True)
+        with mock.patch.object(launch_map, "database_schema", return_value=8), \
+                mock.patch.object(launch_map, "_resume_port", return_value=8765), \
+                mock.patch.object(launch_map, "_start", side_effect=RuntimeError("bind failed")):
+            failed = launch_map._resume_paused_maps([custom_entry], custom_db, 8765,
+                                                    SimpleNamespace(database=custom_db), custom_rdir)
+        self.assertIn("RICHI_DATA_DIR=" + str(custom_dir), failed[0])
+        self.assertIn("--db " + str(custom_db), failed[0])
+        self.assertIn("bind failed", (custom_rdir / "map-server.log").read_text(encoding="utf-8"))
+
+    def test_phase1_foreground_refusal_does_not_stop_sibling_background_map(self):
+        bg_health = {"application": "project-memory-map", "database": str(self.alpha_db), "pid": 111, "runtime": {}}
+        fg_health = {"application": "project-memory-map", "database": str(self.alpha_db), "pid": 222, "runtime": {}}
+        bg_ver = launch_map.maps.Verified("/launcher", False)
+        fg_ver = launch_map.maps.Verified("/launcher", True)
+        paused = []
+        guards = artifact_workspace.guard_paths(self.settings)
+        with mock.patch.object(launch_map, "_pause_ports", return_value=[8765, 8766]), \
+                mock.patch.object(launch_map, "_store_restarts", return_value=([], [])), \
+                mock.patch.object(launch_map, "read_health", side_effect=lambda p, **_: bg_health if p == 8765 else fg_health), \
+                mock.patch.object(launch_map.maps, "is_map", return_value=True), \
+                mock.patch.object(launch_map.maps, "verify", side_effect=lambda p, _h: ((bg_ver, None) if p == 8765 else (fg_ver, None))), \
+                mock.patch.object(launch_map.maps, "stop") as stop_mock:
+            with self.assertRaises(artifact_workspace.ArtifactError) as ctx:
+                launch_map._pause_matching_maps(self.alpha_db, self.alpha_db.resolve(), guards, 8765, paused,
+                                                can_read_secret=False)
+        self.assertEqual(ctx.exception.code, "busy")
+        stop_mock.assert_not_called()
+        self.assertEqual(paused, [])
+
+    def test_mid_scan_restart_triggers_rescan_while_stuck_restart_fails_fast(self):
+        guards = artifact_workspace.guard_paths(self.settings)
+        restarts = [([], []), ([8765], [8765])]
+        with mock.patch.object(launch_map, "_pause_ports", return_value=[8765]), \
+                mock.patch.object(launch_map, "_store_restarts", side_effect=lambda *_a, **_kw: restarts.pop(0)), \
+                mock.patch.object(launch_map, "read_health", return_value=None):
+            with self.assertRaises(launch_map.MapRefused) as changed:
+                launch_map._pause_matching_maps(self.alpha_db, self.alpha_db.resolve(), guards, 8765, [],
+                                                can_read_secret=False)
+        self.assertTrue(changed.exception.retryable)
+
+        with mock.patch.object(launch_map, "_pause_ports", return_value=[8765]), \
+                mock.patch.object(launch_map, "_store_restarts", return_value=([8765], [8765])), \
+                mock.patch.object(launch_map, "read_health", return_value=None):
+            with self.assertRaises(artifact_workspace.ArtifactError) as stuck:
+                launch_map._pause_matching_maps(self.alpha_db, self.alpha_db.resolve(), guards, 8765, [],
+                                                can_read_secret=False)
+        self.assertEqual(stuck.exception.code, "busy")
+
+    def test_in_place_restarted_serve_also_waits_for_store_lock(self):
+        helper = ResumedServeTests()
+        helper.setUp()
+        try:
+            self.assertEqual(helper.lock_wait({serve.RESTARTED_ENV: "1"}), serve.RESUME_LOCK_WAIT)
+            self.assertEqual(os.environ.get(serve.RESTARTED_ENV), "1")
+        finally:
+            os.environ.pop(serve.RESTARTED_ENV, None)
+            helper.doCleanups()
+
+
+class PartialNamespaceFullEndpointTests(Temporary):
+    def test_partial_namespace_with_and_without_data_dir_across_notifications_sanitizer_and_storage(self):
+        from contextlib import closing
+        from email.message import Message
+        from richi import memory, notifications
+
+        database = self.root / "store.sqlite3"
+        with closing(memory.connect(database, create=True)) as conn:
+            memory.initialize(conn, database)
+        # 1. SimpleNamespace without data_dir: unmocked record_sanitizer and /api/storage/overview degrade cleanly.
+        bare = SimpleNamespace(database=database, workspace="test")
+        self.assertIsNone(notifications.record_sanitizer(bare))
+        bare_handler = serve.handler_for(database, workspace="test", settings=bare, store=[])
+        page = object.__new__(bare_handler)
+        page.path = "/api/storage/overview"
+        page.command = "GET"
+        page.server = SimpleNamespace(server_address=("127.0.0.1", 19876))
+        page.headers = Message()
+        page.headers["Host"] = "127.0.0.1:19876"
+        answers = []
+        page.send_data = lambda status, data, *args, **kwargs: answers.append((status, data))
+        page.do_GET()
+        self.assertEqual((answers[0][0], answers[0][1]["store_status"]), (200, "unavailable"))
+
+        # 2. SimpleNamespace with data_dir + future schema exercises canonical_settings & update_required dev source.
+        with closing(memory.connect(database)) as conn, conn:
+            conn.execute("PRAGMA user_version = 99")
+        dev_src = self.root / "checkout"
+        with_dir = SimpleNamespace(database=database, workspace="default", data_dir=self.root,
+                                   dev=True, development_source=dev_src)
+        upd_handler = serve.handler_for(database, workspace="default", settings=with_dir,
+                                        store=["--workspace", "default", "--db", str(database)])
+        page2 = object.__new__(upd_handler)
+        page2.path = "/api/notifications"
+        page2.command = "GET"
+        page2.server = SimpleNamespace(server_address=("127.0.0.1", 19876))
+        page2.headers = Message()
+        page2.headers["Host"] = "127.0.0.1:19876"
+        answers2 = []
+        page2.send_data = lambda status, data, *args, **kwargs: answers2.append((status, data))
+        page2.do_GET()
+        self.assertEqual(answers2[0][0], 200)
+        update_card, = [card for card in answers2[0][1]["active"] if card["action"] == "update"]
+        self.assertEqual(update_card["details"]["development_source"], str(dev_src))

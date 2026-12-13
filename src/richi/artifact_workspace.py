@@ -2,7 +2,7 @@
 
 import contextlib
 import ctypes
-from dataclasses import replace
+from dataclasses import is_dataclass, replace
 import fcntl
 import hashlib
 import json
@@ -181,19 +181,26 @@ def canonical_database(database):
 
 
 def canonical_settings(settings):
-    return replace(settings, database=canonical_database(settings.database))
+    database = canonical_database(settings.database)
+    if is_dataclass(settings):
+        return replace(settings, database=database)
+    return SimpleNamespace(**{**vars(settings), "database": database})
 
 
 def key_for(settings):
     # The launcher's workspace listing resolves the configured database without
     # process storage overrides, including on launchers predating environ=.
-    path, _, name = choose_config(workspace=settings.workspace,
-                                  config_file=None if settings.workspace else settings.config_file)
+    workspace = getattr(settings, "workspace", None)
+    config_file = getattr(settings, "config_file", None)
+    if not workspace and config_file is None:
+        return "database:" + str(settings.database)
+    path, _, name = choose_config(workspace=workspace,
+                                  config_file=None if workspace else config_file)
     configured = _status(name or "default", {"config_file": str(path)})
     if "error" in configured:
         raise ConfigError(configured["error"])
     if _same_location(configured["database"], settings.database):
-        return "config:" + str(_disk_path(settings.config_file))
+        return "config:" + str(_disk_path(config_file or path))
     return "database:" + str(settings.database)
 
 

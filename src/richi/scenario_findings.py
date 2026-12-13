@@ -1147,6 +1147,17 @@ def _extract_run_findings(defn, step_rows):
     all_disproved_raw = []
     for items in per_step_disproved.values():
         all_disproved_raw.extend(items)
+    if all_disproved_raw and terminal_active_raw:
+        # A later debate step may overrule an earlier critic's disproof and confirm the issue.
+        all_disproved_raw = [
+            disp for disp in all_disproved_raw
+            if not any(
+                disp.get("step_id") in ancestry.get(active.get("step_id"), ())
+                and findings_similar(active, disp)
+                and not any(findings_similar(active, kept) for kept in per_step_active.get(disp.get("step_id"), ()))
+                for active in terminal_active_raw
+            )
+        ]
 
     terminal_deduped = dedupe_findings(terminal_active_raw, replicated_totals=replicated_totals)
     disproved_deduped = dedupe_findings(all_disproved_raw, replicated_totals=replicated_totals)

@@ -7,6 +7,7 @@ import errno
 import json
 import os
 from pathlib import Path
+import shlex
 import socket
 import stat
 import subprocess
@@ -24,7 +25,7 @@ from .map_preflight import preflight
 from .memory import Parser
 # maps is None when the installed launcher has no map protocol or another one.
 from .serve import (GENERATION_ENV, RESTARTED_ENV, RESUMED_ENV, compatible_health, config_arguments,
-                    database_schema, foreign_answer, maps, read_health, url, worker_environment)
+                    database_schema, foreign_answer, maps, read_health, store_arguments, url, worker_environment)
 
 
 BASE = Path(__file__).resolve().parent
@@ -135,14 +136,7 @@ def available(port):
 
 
 def _verified_runtime_dir(database):
-    runtime = Path(database).resolve().parent / "runtime"
-    if runtime.is_symlink():
-        raise OSError(errno.ELOOP, "Refusing symbolic link for runtime directory", str(runtime))
-    runtime.mkdir(mode=0o700, exist_ok=True)
-    info = os.lstat(str(runtime))
-    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid():
-        raise OSError(errno.EPERM, "Unsafe map runtime directory", str(runtime))
-    return runtime
+    return map_access.runtime_dir(database, create=True)
 
 
 def _open_append_log(log_path):
@@ -549,11 +543,17 @@ def _capture_secret(resolved_database, health):
     return None
 
 
+def _restarting_ports(ports, database, resolved_database, **options):
+    restarting, _ = _store_restarts(ports, database, **options)
+    if resolved_database != database:
+        extra, _ = _store_restarts(ports, resolved_database, **options)
+        restarting = list(dict.fromkeys([*restarting, *extra]))
+    return restarting
+
+
 def _pause_matching_maps(database, resolved_database, target_guards, first_port, paused, *, can_read_secret):
     ports = _pause_ports(database, resolved_database, first_port)
-    _store_restarts(ports, database)
-    if resolved_database != database:
-        _store_restarts(ports, resolved_database)
+    pre_restarting = _restarting_ports(ports, database, resolved_database)
     paused_ports = {item[0] for item in paused}
     matches = []
     retry_ports = []
@@ -590,6 +590,15 @@ def _pause_matching_maps(database, resolved_database, target_guards, first_port,
                 complete=False,
             )
         matches.append((port, health))
+    newly_restarting = [
+        port for port in _restarting_ports(ports, database, resolved_database, timeout=0)
+        if port not in pre_restarting and port not in paused_ports
+    ]
+    if newly_restarting:
+        # A map began to re-execute while Phase 1 looked at its port: scan again.
+        raise MapRefused(maps.Reason.CHANGED, newly_restarting[0])
+    if pre_restarting and not matches and not retry_ports and not paused_ports:
+        raise ArtifactError("busy", RESTARTING % url(pre_restarting[0]), complete=False)
     # Phase 2: capture each map's active edit key and stop it cleanly.
     for port, health in matches:
         cfg_raw = health.get("config_file")
@@ -673,27 +682,44 @@ def _notice(message):
         pass
 
 
+def _map_command(database, config_file, workspace, config_required, data_dir=None):
+    store = store_arguments(database, config_file, workspace, config_required)
+    prefix = ["env", "RICHI_DATA_DIR=" + str(data_dir)] if "--db" in store and data_dir is not None else []
+    return shlex.join([*prefix, "richi", *store, "map"])
+
+
 def _resume_paused_maps(paused, database, first_port, settings, runtime_dir):
     """Restart the paused maps; returns notices for the user about maps that moved or did not start."""
+    from .artifact_workspace import canonical_database
+
+    try:
+        database = canonical_database(database)
+    except (ArtifactError, ConfigError, OSError, ValueError):
+        pass
     if database_schema(database) in (None, 0, 1):
-        return ["the map on %s was not restarted: the store is not ready; run richi map" % url(item[0])
-                for item in paused]
+        return [
+            "the map on %s was not restarted: the store is not ready; run %s"
+            % (url(port), _map_command(database, cfg_path, ws_name, cfg_required,
+                                       _resume_data_dir(database, paused_data_dir, settings)))
+            for port, cfg_path, cfg_required, ws_name, paused_data_dir, _saved_secret in paused
+        ]
     notices = []
     base_runtime = current_runtime()
     for port, cfg_path, cfg_required, ws_name, paused_data_dir, saved_secret in paused:
-        target_port = _resume_port(port, first_port, database)
-        if target_port is None:
-            notices.append("the map on %s was not restarted: no free local port; run richi map" % url(port))
-            continue
         effective_cfg = cfg_path
         if effective_cfg is None:
             try:
                 effective_cfg = choose_config(workspace=ws_name or "default")[0]
             except (ConfigError, OSError):
                 effective_cfg = None
+        target_data_dir = _resume_data_dir(database, paused_data_dir, settings)
+        command_hint = _map_command(database, effective_cfg, ws_name, cfg_required, target_data_dir)
+        target_port = _resume_port(port, first_port, database)
+        if target_port is None:
+            notices.append("the map on %s was not restarted: no free local port; run %s" % (url(port), command_hint))
+            continue
         try:
             chosen_runtime = _resume_runtime(database, effective_cfg, cfg_required, settings)
-            target_data_dir = _resume_data_dir(database, paused_data_dir, settings)
             _start(
                 target_port, database, effective_cfg, chosen_runtime, cfg_required, ws_name, runtime_dir,
                 resumed_secret=saved_secret if target_port == port else None,
@@ -707,11 +733,12 @@ def _resume_paused_maps(paused, database, first_port, settings, runtime_dir):
                     log.write(("Auto-resume after exclusive operation failed: " + str(exc) + "\n").encode("utf-8", "replace"))
             except OSError:
                 pass
-            notices.append("the map on %s was not restarted; run richi map. Details: %s"
-                           % (url(port), runtime_dir / "map-server.log"))
+            notices.append("the map on %s was not restarted; run %s. Details: %s"
+                           % (url(port), command_hint, runtime_dir / "map-server.log"))
             continue
         if target_port != port:
-            notices.append("the map moved from %s to %s; open it with richi map" % (url(port), url(target_port)))
+            notices.append("the map moved from %s to %s; open it with %s"
+                           % (url(port), url(target_port), command_hint))
     return notices
 
 

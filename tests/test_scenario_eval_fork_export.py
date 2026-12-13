@@ -235,12 +235,30 @@ class ScenarioPhase3Tests(unittest.TestCase):
             step = self.cli(*prefix, "next", modern, "--claim")["step"]
             self.assertIn(target, step["text"])
             self.assertNotIn("working-tree changes", step["text"])
-            self.cli(*prefix, "report", modern, step["key"], "--json", "-",
-                     stdin_text=json.dumps({"status": "done", "summary": "Inspected the specified commits."}))
-        self.assertNotIn("target_notice", self.cli(*args, "--score", modern)["result"])
+            report = {"status": "done", "summary": "Inspected the specified commits."}
+            if step["key"] == "code_critic":
+                # An intermediate critic disproof that the final debate later overturns.
+                report["data"] = {"disproved": [
+                    {"file": "src/pay.py", "line": 3, "severity": "P1", "title": "Payment guard", "evidence": "Initial doubt"}
+                ]}
+            elif step["key"] == "agent_debates":
+                self.assertEqual(step["type"], "storage")
+                report["data"] = {"findings": [
+                    {"file": "src/pay.py", "line": 3, "severity": "P1", "title": "Payment guard",
+                     "evidence": "Confirmed in debate", "status": "confirmed"},
+                    {"file": "src/pay.py", "line": 1, "severity": "nit", "title": "Header style",
+                     "evidence": "Refuted in debate", "status": "disproved"},
+                ]}
+            self.cli(*prefix, "report", modern, step["key"], "--json", "-", stdin_text=json.dumps(report))
+        scored = self.cli(*args, "--score", modern)["result"]
+        self.assertNotIn("target_notice", scored)
+        self.assertEqual(scored["recall"], 1.0)
+        reconciled = self.cli(*prefix, "status", modern, "--findings")["findings"]
+        self.assertEqual([(item["file"], item["line"], item["status"]) for item in reconciled],
+                         [("src/pay.py", 3, "confirmed"), ("src/pay.py", 1, "disproved")])
 
         # A legacy run completed its initial self-review before target binding was available.
-        with closing(sqlite3.connect(self.db)) as conn, conn:
+        with closing(memory.connect(self.db)) as conn, conn:
             row = conn.execute("SELECT definition_json FROM scenario_runs WHERE id=?", (modern,)).fetchone()
             old = json.loads(row[0])
             default_target = old["inputs"].pop("target")["default"]
@@ -249,6 +267,23 @@ class ScenarioPhase3Tests(unittest.TestCase):
                 step["params"]["text"] = text.replace("{{inputs.target}}", default_target)
             conn.execute("UPDATE scenario_runs SET definition_json=?, inputs_json='{}' WHERE id=?",
                          (json.dumps(old), modern))
+            from richi import scenario_eval, scenario_runs, scenario_steps
+            run_row = conn.execute("SELECT * FROM scenario_runs WHERE id=?", (modern,)).fetchone()
+            step_rows = scenario_steps._load_steps(conn, modern)
+            latest_def = scenarios.builtin_templates()["deep-review"]["definition"]
+            old_by_id = {s["id"]: s for s in old["steps"]}
+            new_by_id = {s["id"]: s for s in latest_def["steps"]}
+            ctxs = (
+                {"inputs": {}, "definition": old, "definitions": old_by_id, "run_row": run_row,
+                 "steps": scenario_runs._build_steps_context(step_rows, old)},
+                {"inputs": {"target": target}, "definition": latest_def, "definitions": new_by_id,
+                 "run_row": dict(run_row, scope="builtin"),
+                 "steps": scenario_runs._build_steps_context(step_rows, latest_def)},
+            )
+            deb_rows = [r for r in step_rows if r["step_id"] == "agent_debates"]
+            self.assertIsNone(
+                scenario_eval._frozen_contract_error(new_by_id["agent_debates"], old_by_id["agent_debates"], deb_rows, ctxs)
+            )
         copied = self.cli(*prefix, "fork", modern, "--from", "independent_review", "--use-latest")
         self.assertIn("self_review", copied["frozen_steps"])
         notice = self.cli(*args, "--score", copied["run_id"])["result"]["target_notice"]
@@ -257,9 +292,19 @@ class ScenarioPhase3Tests(unittest.TestCase):
         rebuilt = self.cli(*prefix, "fork", copied["run_id"], "--from", "self_review")["run_id"]
         self.assertNotIn("self_review", self.cli(*args, "--score", rebuilt)["result"].get("target_notice", ""))
         legacy = self.cli(*prefix, "fork", modern, "--from", "self_review")["run_id"]
-        task = self.cli(*prefix, "claim", legacy, "self_review")["step"]["text"]
-        self.assertIn(target, task)
-        self.assertNotIn("working-tree changes", task)
+        seen_keys = []
+        while True:
+            nxt = self.cli(*prefix, "next", legacy, "--claim")
+            if nxt["step"] is None:
+                self.assertEqual(nxt["run_status"], "done")
+                break
+            legacy_step = nxt["step"]
+            seen_keys.append((legacy_step["key"], legacy_step["type"]))
+            self.assertIn(target, legacy_step["text"])
+            self.assertNotIn("working-tree changes", legacy_step["text"])
+            self.cli(*prefix, "report", legacy, legacy_step["key"], "--json", "-",
+                     stdin_text=json.dumps({"status": "done", "summary": "Inspected legacy target."}))
+        self.assertIn(("agent_debates", "storage"), seen_keys)
 
     def test_embedded_review_and_measurement_targets(self):
         case = self._save_case()
