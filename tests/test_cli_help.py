@@ -191,9 +191,11 @@ class HelpOutputTests(IsolatedCase):
                 self.assertRegex(text, r"\b%s\b" % name)
 
     def test_write_pages_name_every_field_a_write_accepts(self):
+        from richi import checkpoints
         pages = dict(runtime_pages())
         for path, fields in ((("entry", "put"), memory.ENTRY_FIELDS), (("entity", "put"), graph.ENTITY_FIELDS),
                              (("edge", "put"), graph.EDGE_FIELDS), (("relation", "put"), memory.RELATION_FIELDS),
+                             (("checkpoint", "put"), checkpoints.FIELDS | checkpoints.STATUSES),
                              (("project", "upsert"), memory.PROJECT_FIELDS)):
             about = help_format.page_parts(pages[path]).about
             for field in set(fields) - {"created_at", "updated_at"}:

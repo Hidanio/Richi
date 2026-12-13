@@ -309,6 +309,26 @@ def _legacy_research_result(record):
     return None
 
 
+def _checkpoint_page(conn, record, params):
+    """Keep decisions separate from the board shared by a task's projects."""
+    from . import checkpoints
+
+    history = params.get("checkpoints") == "history"
+    topic = params.get("checkpoint_topic")
+    if topic is not None:
+        memory.identifier(topic, "checkpoint_topic")
+    scope = params.get("project")
+    if scope is None:
+        if len(record["project_ids"]) != 1:
+            return {"project": None, "history": history, "topic": topic}
+        scope = record["project_ids"][0]
+    offset = params.get("checkpoint_offset", 0)
+    limit = 5
+    page = checkpoints.list_points(conn, record["native_id"], scope, history=history, topic=topic,
+                                   limit=limit, offset=offset)
+    return dict(page, history=history, topic=topic, previous_offset=max(0, offset - limit) if offset else None)
+
+
 def handle_tracker_http(database, store, workspace, settings, *, query=None, body=None, card=False,
                         board=False, project_page=False, edit_key=None, require_edit_key=None):
     """Execute a loopback `/api/tracker*` or `/api/project` request and return `(status, payload)` or `None`."""
@@ -316,7 +336,9 @@ def handle_tracker_http(database, store, workspace, settings, *, query=None, bod
     board_stages = ("planned", "in_progress", "done")
     if reading:
         try:
-            allowed = {"ref", "project", "thought", "full"} if card else {"project", "view", "query", "limit", "offset", "task_id", "source_ref"}
+            allowed = {"project", "view", "query", "limit", "offset", "task_id", "source_ref"}
+            if card:
+                allowed = {"ref", "project", "thought", "full", "checkpoints", "checkpoint_offset", "checkpoint_topic"}
             if project_page:
                 allowed = {"project", "view", "query", "limit", "offset", "category", "kind", "hypothesis"}
             if board:
@@ -327,7 +349,10 @@ def handle_tracker_http(database, store, workspace, settings, *, query=None, bod
                     len(values) != 1 for values in fields.values()):
                 raise ValueError
             params = {key: values[0] for key, values in fields.items()}
-            if card and params.get("full", "0") not in {"0", "1"}:
+            if card and (params.get("full", "0") not in {"0", "1"}
+                         or params.get("checkpoints", "current") not in {"current", "history"}
+                         or ("checkpoint_topic" in params and params.get("checkpoints") != "history")
+                         or not re.fullmatch(r"[0-9]{1,15}", params.get("checkpoint_offset", "0"))):
                 raise ValueError
             for key in params:
                 if key in {"limit", "offset"} or key.endswith("_offset"):
@@ -389,6 +414,8 @@ def handle_tracker_http(database, store, workspace, settings, *, query=None, bod
                         _set_preview(payload, legacy["observations"], "result_excerpt")
                     schema = conn.execute("PRAGMA user_version").fetchone()[0]
                     annotate_artifact_sources(conn, record["sources"], scope, schema)
+                    if record["node_type"] == "entry" and record["kind"] == "task" and record["project_ids"]:
+                        payload["checkpoints"] = _checkpoint_page(conn, record, params)
                     if record["node_type"] == "entry" and schema >= 4 and not graph.is_artifact_draft(conn):
                         membership = conn.execute(
                             "SELECT entry_id AS id, project_id, role, state, source_ref, task_id FROM tracker_items "

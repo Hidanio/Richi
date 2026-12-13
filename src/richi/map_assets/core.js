@@ -310,7 +310,36 @@
     $('detail-label').textContent='Как читать карту';const d=$('detail');d.replaceChildren();d.append(make('div','intro-symbol','◉'),make('h2','','Контекст связан между собой'),make('p','','Начните с проекта или найдите задачу, решение и другой объект в строке поиска.'));
     const tips=make('ul','tips');for(const tip of ['Выберите проект, чтобы открыть его материалы, понятия и инструменты.','Нажмите на линию — увидите тип связи и её источник.','Глубина 1–3 показывает соседей по сохранённым связям.','Пунктир обозначает гипотезу. Бледные линии связывают запись с её проектом.'])tips.append(make('li','',tip));d.append(tips,make('p','detail-note','Карта отображает записи локальной памяти. Обновляйте данные кнопкой сверху; изменения в базу с этой страницы не записываются.'));
   }
+  async function taskDecisionPreview(panel,ref,project){
+    const query=new URLSearchParams({ref});
+    if(project)query.set('project',project);
+    try{
+      const response=await fetch('/api/tracker/card?'+query,{cache:'no-store'});
+      if(!response.ok)throw Error();
+      const {checkpoints:page}=await response.json();
+      if(!panel.isConnected||!page||(page.project&&!page.items.length))return;
+      addSection(panel,'Решения по задаче');
+      query.set('view','tasks');
+      const open=make('a','small');
+      if(page.project){
+        const status={proposed:'Предложено',accepted:'Принято',rejected:'Отклонено',in_progress:'В работе',
+          done:'Завершено',inconclusive:'Нет однозначного вывода',invalid:'Недействительно'};
+        const latest=page.items[0];
+        panel.append(make('strong','summary',latest.topic+' · '+status[latest.status]));
+        panel.append(make('p','source-meta',[page.project,dateText(latest.created_at),latest.by,latest.stage].join(' · ')));
+        if(latest.needs_recheck)panel.append(make('p','','Нужно перепроверить'));
+        panel.append(make('p','summary',latest.summary),make('p','summary','Почему · '+latest.why));
+        open.textContent='Все темы и история решений →';
+      }else open.textContent='Выбрать проект для просмотра решений →';
+      open.href='/tracker?'+query+'#checkpoints';
+      panel.append(open);
+    }catch{
+      if(panel.isConnected)panel.append(make('p','detail-note','Не удалось загрузить решения по задаче.'));
+    }
+  }
   function renderNodeDetail(node){
+    const task=groupFor(node)==='record'&&kindFor(node)==='task';
+    const taskProject=task?nodeProjectScope(node,storageProject()):'';
     openSidebar();$('detail-label').textContent=kindFor(node)==='concept'?'Определение понятия':'Карточка узла';const d=$('detail');d.replaceChildren();const badges=make('div','badges');addBadge(badges,kindLabel(kindFor(node),true));if(node.knowledge_state)addBadge(badges,stateNames[node.knowledge_state] || node.knowledge_state,node.knowledge_state);if(node.work_state)addBadge(badges,workNames[node.work_state] || node.work_state);d.append(badges,make('h2','',titleFor(node)));
     const actions=make('div','detail-actions');const focus=make('button','small primary',state.mode==='encyclopedia'?'Открыть на карте':state.focus===node.id?'Фокус на этом узле':'Показать связи узла');focus.type='button';focus.disabled=state.mode==='map'&&state.focus===node.id;focus.addEventListener('click',()=>focusNode(node.id));actions.append(focus);if(kindFor(node)==='tool')actions.append(toolButton('Открыть инструмент',()=>{const id=node.id.replace(/^entity:/,'');state.toolId=id;state.toolProject='';setMode('tools',false);openTool(id);},'small'));if(kindFor(node)==='artifact')actions.append(storageLink('Открыть в Хранилище',{id:node.id.replace(/^entity:artifact:/,'')},'small',node));d.append(actions);
     if(groupFor(node)==='project'){
@@ -323,14 +352,19 @@
       const params=new URLSearchParams({view:'todos',source:node.id});
       const projects=list(state.adjacency.get(node.id)).filter(e=>e.origin==='entry_project'&&e.from_ref===node.id);
       if(projects.length===1)params.set('project',projects[0].to_ref.slice(8));
-      if(kindFor(node)==='task'){
+      if(task){
         const detail=make('a','project-action','Карточка задачи и мысли'),q=new URLSearchParams({view:'tasks',ref:node.id});
-        if(params.has('project'))q.set('project',params.get('project'));detail.href='/tracker?'+q;actions.append(detail);
+        if(taskProject)q.set('project',taskProject);
+        detail.href='/tracker?'+q;actions.append(detail);
         actions.append(storageLink('Артефакты задачи',{task:node.id.slice(6)},'small',node));
       }
       const capture=make('a','small','To-do из этой записи');capture.href='/tracker?'+params;actions.append(capture);
     }
     if(kindFor(node)==='concept'){d.append(make('div','scope-list',scopeLabel(node)));}
+    if(task){
+      const panel=make('section','');d.append(panel);
+      taskDecisionPreview(panel,node.id,taskProject);
+    }
     if(node.summary)d.append(make('div','summary',node.summary));else d.append(make('p','','Описание пока не добавлено.'));
     addMeta(d,'Идентификатор',node.id);if(node.verified_at)addMeta(d,'Последняя проверка',dateText(node.verified_at));
     const tags=list(node.tags);if(tags.length){addSection(d,'Теги');const box=make('div','tag-list');tags.forEach(tag=>box.append(make('span','tag',tag)));d.append(box);}

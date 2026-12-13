@@ -43,6 +43,8 @@ def size_digest(path):
 
 
 def sources(conn):
+    from . import checkpoints
+    yield from checkpoints.sources(conn)
     for table in ("entries", "entities", "graph_edges"):
         for (value,) in conn.execute("SELECT sources FROM " + table):
             yield from json.loads(value)

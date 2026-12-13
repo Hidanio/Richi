@@ -58,6 +58,59 @@ const board={columns:Object.fromEntries(stages.map(s=>[s,{items:[]}])),projects:
 
 @unittest.skipUnless(shutil.which("node"), "Node.js is needed for browser-script regressions")
 class TrackerSyncTests(TrackerBrowserFixture, unittest.TestCase):
+    def test_decision_history_keeps_its_page_on_refresh_and_resets_on_other_cards(self):
+        source = (serve.BASE / "tracker.html").read_text(encoding="utf-8")
+        helpers = source[source.index("function readingText("):source.index("function decisionSection(")]
+        render = source[source.index("function checkpointEntry("):source.index("function renderDetail(")]
+        table = source[source.index("function measurementTable("):source.index("function listMeasurements(")]
+        self.run_page(helpers + render + table + r"""
+const language='en',record={native_id:'a',project_ids:['demo','other']};
+location.href='http://localhost/tracker?project=demo&view=backlog&ref=entry%3Aa&offset=25&full=1&checkpoints=history&checkpoint_offset=5';
+const point={id:'p2',base:'p1',topic:'cache',stage:'trial',by:'agent',status:'rejected',current:false,
+  created_at:'2026-01-02T03:04:05Z',summary:'<img src=x>',why:'Memory use grew',conditions:{workers:'8'},
+  needs_recheck:true,recheck_reasons:['entry_changed:trial:one'],depends_on:['baseline'],experiment:'trial:one',
+  sources:[{reference:'javascript:alert(1)'},{reference:'https://example.test',locator:'log 12',revision:'run 4',
+    measurements:[{metric:'p95',value:'230',unit:'ms',sample:'1000 requests'}]}]};
+const page={history:true,project:'demo',items:[point],previous_offset:0,has_more:true,next_offset:10};
+const section=checkpointSection(record,page);
+const parts=n=>typeof n==='string'?[n]:[n.textContent,...n.children.flatMap(parts)];
+const links=n=>typeof n==='string'?[]:n.tagName==='A'?[n]:n.children.flatMap(links);
+const urls=Object.fromEntries(links(section).map(a=>[a.textContent,new URL(a.href)]));
+for(const text of ['<img src=x>','Memory use grew','8','entry_changed · trial:one','log 12','javascript:alert(1)','230 ms','run 4']){
+  assert.ok(parts(section).join(' ').includes(text),text);
+}
+assert.ok(!Object.values(urls).some(url=>url.protocol==='javascript:'));
+assert.equal(urls.next.searchParams.get('checkpoint_offset'),'10');
+assert.equal(urls.next.searchParams.get('offset'),'25');
+assert.equal(urls.next.searchParams.get('full'),'1');
+assert.equal(urls.prev.searchParams.has('checkpoint_offset'),false);
+assert.equal(urls.checkpointCurrent.searchParams.has('checkpoints'),false);
+assert.equal(urls.checkpointCurrent.hash,'#checkpoints');
+assert.equal(urls.checkpointTopic.searchParams.get('checkpoint_topic'),'cache');
+assert.equal(urls.checkpointTopic.searchParams.has('checkpoint_offset'),false);
+const filtered=checkpointSection(record,{...page,topic:'cache'});
+assert.equal(links(filtered).find(a=>a.textContent==='next').href.searchParams.get('checkpoint_topic'),'cache');
+assert.equal(links(filtered).find(a=>a.textContent==='checkpointHistory').href.searchParams.has('checkpoint_topic'),false);
+assert.equal(urls['experiment · trial:one'].searchParams.has('checkpoints'),false);
+assert.equal(urls['experiment · trial:one'].searchParams.has('checkpoint_offset'),false);
+location.href+='&checkpoint_topic=cache';
+setUrl();replies.push(respond(card),respond(card));await load();await refreshBoard();
+for(const request of requests){
+  const q=new URL(request.url,location.href).searchParams;
+  assert.equal(q.get('checkpoints'),'history');assert.equal(q.get('checkpoint_offset'),'5');
+  assert.equal(q.get('checkpoint_topic'),'cache');
+}
+project='';
+location.href='http://localhost/tracker?ref=entry%3Aa';
+const scoped=links(checkpointSection(record,page)).find(a=>a.textContent==='experiment · trial:one');
+assert.equal(scoped.href.searchParams.get('project'),'demo');
+const select=checkpointSection(record,{project:null,history:true,topic:'cache'});
+assert.deepEqual(links(select).map(a=>a.href.searchParams.get('project')),record.project_ids);
+assert.ok(links(select).every(a=>a.href.searchParams.get('checkpoint_topic')==='cache'));
+assert.ok(links(checkpointSection(record,page)).filter(a=>a.textContent==='checkpointTopic')
+    .every(a=>a.href.searchParams.get('project')==='demo'));
+""")
+
     def test_short_board_preview_preserves_the_full_card_text(self):
         source = (serve.BASE / "tracker.html").read_text(encoding="utf-8")
         helpers = source[source.index("function previewText("):source.index("function boardFacts(")]

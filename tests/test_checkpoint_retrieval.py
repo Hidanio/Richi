@@ -1,0 +1,174 @@
+"""Live task decisions in bounded recall and planning briefs."""
+from contextlib import closing
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+import unittest
+
+from cli_environment import isolate_cli
+from richi import checkpoints, compact, graph, memory, output, recall, task_brief
+
+
+class CheckpointRetrievalTests(unittest.TestCase):
+    task = "task:DEMO-17"
+
+    def setUp(self):
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        isolate_cli(self, temp.name)
+        self.db = Path(temp.name) / "memory.sqlite3"
+        self.conn = memory.connect(self.db, create=True)
+        self.addCleanup(self.conn.close)
+        memory.initialize(self.conn, self.db)
+        with memory.transaction(self.conn):
+            for project in ("alpha", "beta"):
+                memory.project_put(self.conn, {"id": project, "name": project.title()})
+
+    def entry(self, identity=task, kind="task", **fields):
+        record = dict(id=identity, kind=kind, title="Batching", summary="Try larger batches.",
+                      jira_key="DEMO-17", project_ids=["alpha"], knowledge_state="confirmed")
+        with memory.transaction(self.conn):
+            memory.entry_put(self.conn, dict(record, **fields))
+
+    def point(self, project="alpha", **fields):
+        point = dict(id="p1", topic="batch-size", base=None, stage="review", status="rejected",
+                     by="owner", summary="Keep batches small.", why="Larger batches exceeded the latency limit.",
+                     sources=[{"reference": "trial.log"}])
+        with memory.transaction(self.conn):
+            checkpoints.put(self.conn, self.task, project, dict(point, **fields), memory)
+
+    def read(self, command, query="DEMO-17", **options):
+        defaults = dict(query=query, limit=6, max_chars=16000, no_semantic=True, for_planning=command == "brief")
+        args = SimpleNamespace(**{**defaults, **options})
+        with closing(memory.connect(self.db, readonly=True)) as conn:
+            with memory.transaction(conn, write=False):
+                result = (task_brief.brief(conn, args, memory, self.db) if command == "brief" else
+                          recall.recall(conn, args, memory))
+        size = len(compact.rendered(result))
+        self.assertEqual(result["budget"]["output_chars"], size)
+        self.assertLessEqual(size, args.max_chars)
+        return result
+
+    def test_exact_task_and_issue_precede_long_summary_and_track_changed_evidence(self):
+        self.entry(summary="Try larger batches.\n\n## Details\n" + "Trial pending. " * 1000)
+        self.entry("trial", "experiment")
+        self.point(id="p0", status="proposed", summary="Try 50 rows.")
+        self.point(base="p0", experiment="trial", next_step="Measure smaller batches.")
+        self.entry("trial", "experiment", summary="Measurement corrected.")
+        for command in ("recall", "brief"):
+            for query in (self.task, "entry:" + self.task, "How should we resume DEMO17?"):
+                with self.subTest(command=command, query=query):
+                    result = self.read(command, query)
+                    cards = {card["id"]: card for card in result["results"]}
+                    card = cards[self.task]
+                    self.assertLess(list(card).index("checkpoints"), list(card).index("summary_excerpt"))
+                    view = card["checkpoints"]
+                    self.assertFalse(view["has_more"])
+                    self.assertEqual([item["id"] for item in view["items"]], ["p1"])
+                    current = view["items"][0]
+                    self.assertEqual(current["status"], "rejected")
+                    self.assertEqual(current["why"], "Larger batches exceeded the latency limit.")
+                    self.assertEqual(current["next_step"], "Measure smaller batches.")
+                    self.assertTrue(current["needs_recheck"])
+                    self.assertNotIn("checkpoints", cards.get("trial", {}))
+
+    def test_project_and_checkout_are_strict_even_though_ordinary_recall_only_boosts(self):
+        self.entry(project_ids=["alpha", "beta"])
+        self.point(summary="Alpha decision")
+        self.point("beta", summary="Beta decision")
+        for command in ("recall", "brief"):
+            for options, scope in (({}, None), ({"project": "alpha"}, "alpha"),
+                                   ({"checked_project": "beta"}, "beta"),
+                                   ({"project": "alpha", "checked_project": "beta"}, None)):
+                with self.subTest(command=command, options=options):
+                    card = self.read(command, **options)["results"][0]
+                    if not scope:
+                        self.assertNotIn("checkpoints", card)
+                    else:
+                        view = card["checkpoints"]
+                        self.assertEqual(view["project"], scope)
+                        self.assertEqual(view["items"][0]["summary"], scope.title() + " decision")
+
+    def test_no_live_preview_for_alias_graph_other_project_or_historical_read(self):
+        self.entry(aliases=["bulk"])
+        self.entry("seed", "note", jira_key=None, title="Queue", summary="Work queue")
+        with memory.transaction(self.conn):
+            graph.put(self.conn, dict(id="link", from_ref="entry:seed", to_ref="entry:" + self.task,
+                                      kind="informs", description="Related topic", knowledge_state="confirmed",
+                                      sources=[{"reference": "link.log"}]), "edge", memory)
+        for command in ("recall", "brief"):
+            self.assertNotIn("checkpoints", self.read(command)["results"][0])
+        self.point()
+        for command in ("recall", "brief"):
+            for query, options in (("bulk", {}), ("entry:seed", {}), ("DEMO-17", {"project": "beta"}),
+                                   ("DEMO-17", {"max_edge_updated_at": "2099-01-01T00:00:00Z"})):
+                with self.subTest(command=command, query=query, options=options):
+                    cards = {card["id"]: card for card in self.read(command, query, **options)["results"]}
+                    self.assertNotIn("checkpoints", cards[self.task])
+            self.assertTrue(self.read(command, "DEMO-170")["no_match"])
+
+    def test_budget_keeps_newest_whole_items_or_exact_scoped_pointer(self):
+        self.entry()
+        for i in range(4):
+            self.point(id="p%d" % i, topic="topic%d" % i, why="Не прошёл замер. " * 30 + "End.")
+        expected = checkpoints.preview(self.conn, self.task, "alpha")["items"]
+        self.assertEqual([p["id"] for p in expected], ["p3", "p2", "p1"])
+        for command in ("recall", "brief"):
+            for compact_json in (False, True):
+                with self.subTest(command=command, compact=compact_json), output.json_mode(compact=compact_json):
+                    for maximum in (16000, 4000, 2000 if command == "recall" else 4500):
+                        result = self.read(command, max_chars=maximum)
+                        self.assertTrue(result["truncated"])
+                        self.assertFalse(result["no_match"])
+                        view = result["results"][0]["checkpoints"]
+                        self.assertTrue(view["has_more"])
+                        self.assertEqual(view["items"], expected[:len(view["items"])])
+                        self.assertEqual(view["read_more"],
+                                         {"command": "checkpoint list", "task": self.task, "project": "alpha"})
+                        if maximum == 16000:
+                            self.assertEqual(view["items"], expected)
+                        if maximum == 4000:
+                            self.assertTrue(view["items"])
+        self.point(id="big", topic="big", why="x" * 5000)
+        for command in ("recall", "brief"):
+            result = self.read(command, max_chars=4000)
+            view = result["results"][0]["checkpoints"]
+            self.assertEqual(view["items"], [])
+            self.assertTrue(view["has_more"])
+            self.assertEqual(view["read_more"]["command"], "checkpoint list")
+
+    def test_brief_restores_checkpoint_after_oversized_decision_is_omitted(self):
+        self.entry(decision_card={"question": "Enable batching?",
+                                  "observations": [{"text": "Faster", "reference": "trial.log"}],
+                                  "recommendation": {"text": "Limit batches", "by": "agent", "reference": "trial.log"},
+                                  "decision": {"status": "pending"}, "reconsider_when": "Check latency. " * 300})
+        self.point()
+        card = self.read("brief", max_chars=4000, check_sources=True)["results"][0]
+        self.assertTrue(card["decision_card_omitted"])
+        self.assertEqual(card["checkpoints"]["items"][0]["id"], "p1")
+
+    def test_large_previews_do_not_evict_another_exact_match_or_its_evidence(self):
+        self.entry(sources=[{"reference": "request.txt"}])
+        self.entry("trial", "experiment", sources=[{"reference": "trial.csv"}])
+        for i in range(3):
+            self.point(id="p%d" % i, topic="topic%d" % i, why="x" * 5000)
+        for command in ("recall", "brief"):
+            cards = {card["id"]: card for card in self.read(command)["results"]}
+            self.assertEqual(set(cards), {self.task, "trial"})
+            self.assertEqual(len(cards[self.task]["checkpoints"]["items"]), 2)
+            for record in cards.values():
+                self.assertTrue(record["sources"])
+                self.assertTrue(record["summary_excerpt"])
+            card = self.read(command, self.task, max_chars=4000)["results"][0]
+            self.assertFalse(card["checkpoints"]["items"])
+            self.assertTrue(card["summary_excerpt"])
+            self.assertTrue(card["sources"])
+
+    def test_long_task_source_leaves_short_summary_and_checkpoint_intact(self):
+        self.entry(summary="Summary", sources=[{"reference": "x" * 5000}])
+        self.point()
+        for command in ("recall", "brief"):
+            card = self.read(command, max_chars=4000)["results"][0]
+            self.assertEqual(card["summary_excerpt"], "Summary")
+            self.assertEqual(card["sources_omitted"], 1)
+            self.assertEqual(card["checkpoints"]["items"][0]["id"], "p1")

@@ -165,6 +165,14 @@ An empty budget-limited result is not necessarily `no_match`. Cite sources;
 check changing code, PR/release and deployment state against authoritative evidence.
 `verified_at` is a check date, not a release date; absence of `needs_recheck`
 does not prove freshness.
+
+Before resuming or planning a known project task, read its full entry and
+[`checkpoint list TASK --project ID`](references/CHECKPOINTS.md). Review prior
+decisions, failed attempts, pauses and any `needs_recheck` reasons. Before a
+retry, run `checkpoint check TASK --project ID --topic TOPIC --condition KEY=VALUE`
+with each proposed condition. Compare the evidence and explain what warrants a
+repeat. The suggested action alone never authorizes one.
+
 For an engineering plan, use [`brief --for-planning`](references/BRIEF.md).
 Treat `planning_leads` as ideas for checks only. Read a relevant record in full
 and verify the conditions and sources against the target before using its findings.
@@ -217,6 +225,13 @@ results, decisions, unsuccessful experiments and unresolved follow-up after a
 meaningful stage. Otherwise respect the requested read/write scope. Local memory
 authorization does not authorize external messages or changes. Search for an
 existing matching record; avoid routine activity logs and speculative aliases.
+
+For a project task, read [CHECKPOINTS.md](references/CHECKPOINTS.md) and use
+`checkpoint put` at each meaningful transition. Record what was proposed,
+decided or actually tried, by whom, why, under which conditions and with what
+evidence. Attribute approval or rejection to the user only when explicit.
+For failed or paused attempts, preserve the limit of the finding, the next
+step and when to revisit it. Use the current checkpoint ID as `base` on revision.
 
 For a pending or consequential task decision, maintain its `decision_card`
 with sourced observations, an attributed recommendation and the decision
@@ -277,6 +292,7 @@ only when its specific operation or contract is needed.
 |---|---|
 | Load, add, change or remove the user's standing rules | [RULES.md](references/RULES.md) |
 | Capture a to-do, plan a backlog task, claim it on the board or read its history | [TRACKER.md](references/TRACKER.md) |
+| Resume a task, record a decision or compare conditions before a retry | [CHECKPOINTS.md](references/CHECKPOINTS.md) |
 | Create, edit, plan, run, resume or manage multi-step agent scenarios | [SCENARIOS.md](references/SCENARIOS.md); review feedback, sharing and golden eval: [SCENARIOS_EVAL.md](references/SCENARIOS_EVAL.md) |
 | Find candidates, then read several exact records | [RETRIEVAL_TOOLS.md](references/RETRIEVAL_TOOLS.md) |
 | Neighbors/links of a known node | [NEIGHBORS.md](references/NEIGHBORS.md) |

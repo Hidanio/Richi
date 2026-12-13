@@ -29,7 +29,7 @@ if getattr(style, "API", None) != API or not all(hasattr(style, name) for name i
 GROUPS = (
     ("getting started", ("setup", "agents", "init", "status")),
     ("find knowledge", ("recall", "brief", "discover", "fetch", "search", "context")),
-    ("read and write records", ("entry", "entity", "edge", "relation", "tracker")),
+    ("read and write records", ("entry", "entity", "edge", "relation", "checkpoint", "tracker")),
     ("explore and analyze", ("map", "graph", "tools", "query", "punisher", "notifications")),
     ("files and code evidence", ("artifact", "sources")),
     ("projects, workspaces and chats", ("project", "workspace", "use", "chat", "rules", "scenario", "skill-sources")),
@@ -366,7 +366,7 @@ DETAILS = {
                   ("Only decisions and experiments",
                    "richi recall \"connection pool\" --where \"kind IN ('decision', 'experiment')\""),
                   ("Why is a known record not found?", 'richi recall "cache" --expect entry:decision:local-cache')),
-        see=("discover", "fetch", "brief", "filters", "search-index lexize")),
+        see=("discover", "fetch", "brief", "checkpoint list", "filters", "search-index lexize")),
     "brief": dict(about="""
         Starts from recall and, when asked, adds knowledge attached to files changed
         between --base and --target (or the working tree), plus one hop of stored
@@ -383,7 +383,7 @@ DETAILS = {
                    'richi brief "cache review" --project service-example --base main'),
                   ("Uncommitted changes, with source checks",
                    'richi brief "cache" --project service-example --base HEAD --worktree --check-sources')),
-        see=("recall", "sources impact")),
+        see=("recall", "checkpoint list", "sources impact")),
     "discover": dict(about="""
         Ranks like recall but returns compact cards (at most 300 characters of
         excerpt, no sources), so many candidates fit a small budget. Cards are
@@ -518,6 +518,39 @@ DETAILS = {
         Large graphs are capped at 2000 nodes and 10000 edges and report
         truncation; prefer graph neighbors for a local question.""",
         examples=(("", "richi graph export"), ("", "richi graph export --project service-example"))),
+    "checkpoint": dict(about="""
+        Before planning, list the current decisions and attempts on a project task.
+        Each topic keeps its own history. Check the proposed conditions before
+        repeating work. Append a checkpoint when the stage or conclusion changes.
+        The task can be on or off the tracker board.""",
+        examples=(("Resume a task", "richi checkpoint list task:EXAMPLE-17 --project demo"),
+                  ("Check an earlier trial", "richi checkpoint check task:EXAMPLE-17 --project demo --topic batch-size --condition rows=50")),
+        see=("brief", "entry get", "tracker history"), guide="CHECKPOINTS.md"),
+    "checkpoint list": dict(about="""
+        Read items for the exact task in one project. Use --history to trace
+        changes. If has_more is true, pass next_offset to --offset. Check the
+        sources and any recheck_reasons before relying on a conclusion.""",
+        examples=(("", "richi checkpoint list task:EXAMPLE-17 --project demo"),
+                  ("Trace one topic", "richi checkpoint list task:EXAMPLE-17 --project demo --history --topic batch-size --limit 10")),
+        see=("checkpoint check", "checkpoint put")),
+    "checkpoint check": dict(about="""
+        Supply the full set of proposed conditions. Richi compares exact keys
+        and string values, including missing keys. Read the checkpoint and
+        changes before acting. The suggested action never starts a run.""",
+        examples=(("", "richi checkpoint check task:EXAMPLE-17 --project demo --topic batch-size --condition rows=50 --condition workers=2"),),
+        see=("checkpoint list", "checkpoint put")),
+    "checkpoint put": dict(about="""
+        Supply id, base, topic, stage, status, summary, why, by and sources.
+        Set status to one of {checkpoint_statuses}.
+        Optional fields are conditions, experiment, depends_on, next_step,
+        revisit_when and reopen_reason. Each checkpoint can contain up to
+        6000 compact JSON characters.
+
+        Set base to null for a new topic or to its current checkpoint ID.
+        Use a new ID for each change. After a lost reply, retry the same ID
+        and payload. On a conflict, read the topic again before reconciling.""",
+        examples=(("", "richi checkpoint put task:EXAMPLE-17 --project demo --json checkpoint.json"),),
+        see=("checkpoint list", "checkpoint check")),
     "tracker": dict(about="""
         Capture a project thought with an optional source. Review it later, set
         it aside, or turn it into a task with an expected outcome. A task that
@@ -1405,8 +1438,9 @@ def _members(values, order=()):
 
 def _lists():
     """Enumerations that help text names, read from the code that checks them."""
-    from . import graph, memory, query_filters, query_tools
+    from . import checkpoints, graph, memory, query_filters, query_tools
     return {"entry_kinds": _members(memory.KINDS), "work_states": _members(memory.STATES, WORK_STATE_ORDER),
+            "checkpoint_statuses": _members(checkpoints.STATUSES),
             "entity_kinds": _members(graph.ENTITY_KINDS), "filter_fields": _members(query_filters.FIELDS),
             "select_fields": ", ".join(query_tools.SCALARS)}
 

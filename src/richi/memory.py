@@ -597,6 +597,8 @@ def entry_put(conn, obj, settings=None, *, checked_project=None):
         if expected_updated_at != actual_updated_at:
             raise MemoryError("Entry update conflict for {}: expected_updated_at does not match the current record; read it again before updating".format(record["id"]))
     if status != "unchanged":
+        from . import checkpoints
+        checkpoints.retain_task(conn, old, record)
         _retain_tracker_context(conn, old, record)
         changed_at = next_updated_at(old["updated_at"] if old else None)
         record["created_at"] = old["created_at"] if old else changed_at
@@ -1346,6 +1348,9 @@ def _run_store(args, cli, settings, held_guards):
                     for item in items:
                         if project["id"] not in (item.get("from_project"), item.get("to_project")):
                             raise MemoryError("Relation must include checked project " + project["id"])
+            if args.command == "checkpoint":
+                from . import checkpoints
+                return checkpoints.run(conn, args, checked_project, items, settings, sys.modules[__name__])
             if args.command == "tracker":
                 from .cli import run_tracker
                 result = run_tracker(conn, args, checked_project, task_files=task_files, review_error=review_error)

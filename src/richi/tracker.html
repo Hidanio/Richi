@@ -67,6 +67,12 @@ nav{border-bottom:1px solid var(--line);gap:4px;align-items:stretch}nav button{d
 .detail-decision h4{margin:0;font-size:14px}.detail-decision ul{padding-inline-start:20px;margin-block:8px}.detail-decision li+li{margin-top:8px}
 .detail-decision .meta{margin-top:3px}.detail-decision{min-width:0}
 .detail-history{margin:8px 0 0;padding-inline-start:18px;display:grid;gap:7px;font-size:13.5px}
+.checkpoint-nav{display:flex;flex-wrap:wrap;align-items:center;gap:6px 14px;font-size:13px}
+.checkpoint-nav [aria-current]{color:var(--ink);font-weight:650;text-decoration:none}
+.checkpoint{display:grid;gap:7px;padding:12px 14px;min-width:0;background:var(--panel);border:1px solid var(--line);border-inline-start:3px solid var(--accent);border-radius:8px}
+.checkpoint.previous{border-inline-start-color:var(--line-strong)}
+.checkpoint h4{margin:0;font-size:15px}.checkpoint details{margin:0}.checkpoint details>*+*{margin-top:5px}
+.checkpoint .warning{font-size:13px;color:var(--error);white-space:pre-wrap}
 @media(max-width:860px){.detail-grid{grid-template-columns:minmax(0,1fr)}}
 .project-overview .results,.project-board .results{padding:0;border:0;background:transparent}.project-panes{grid-template-columns:minmax(0,2fr) minmax(265px,1fr);gap:22px}.project-panes>div{min-width:0}.project-panes .box{padding:22px;margin:0 0 18px}.project-panes h2,.queue-preview h2{font-size:19px;letter-spacing:-.03em}
 .work-tiles a{grid-template-columns:1fr auto;align-items:center;gap:10px}.work-tiles a small{color:var(--ink);font-size:18px;line-height:1.1;letter-spacing:-.035em;font-weight:620;font-variant-numeric:tabular-nums}.work-tiles strong{grid-column:1/-1;font-size:15px}.work-tiles a:nth-child(1) .ico{color:var(--accent)}.work-tiles a:nth-child(2) .ico{color:#ab8036}.work-tiles a:nth-child(3) .ico{color:#398c82}
@@ -227,6 +233,16 @@ const words={
   sourceLink:['Источник','Source'],taskLink:['Открыть задачу','Open task'],origins:['Исходные мысли','Originating to-dos'],saved:['Сохранено','Saved'],
   detail:['Карточка','Card'],toList:['← К списку','← Back to list'],toBoard:['← К доске','← Back to board'],statusZone:['Статус и действия','Status & actions'],sources:['Источники','Sources'],
   history:['История действий','Activity history'],moreHistory:['Показаны последние 20 действий. Полная история доступна через richi tracker history.','Showing the last 20 actions. Read the full history with richi tracker history.'],
+  checkpoints:['Решения по задаче','Task decisions'],checkpointCurrent:['Последние по темам','Latest by topic'],checkpointHistory:['Вся история','Full history'],
+  checkpointTopic:['История темы','Topic history'],
+  checkpointEmpty:['Решений пока нет.','No decisions recorded yet.'],checkpointLatest:['Последняя запись','Latest entry'],checkpointPrevious:['Предыдущая запись','Earlier entry'],
+  checkpointWhy:['Почему','Why'],checkpointNext:['Следующий шаг','Next step'],checkpointReopen:['Почему вернулись к теме','Reason for reopening'],
+  checkpointDepends:['Зависит от','Depends on'],checkpointRecheck:['Нужно перепроверить','Needs rechecking'],checkpointDetails:['Источники и связи','Sources and links'],
+  checkpointBase:['Обновляет запись','Updates entry'],checkpointConditions:['Условия','Conditions'],
+  checkpoint_replaced:['Решение пересмотрено','Decision revised'],entry_unavailable:['Запись недоступна','Entry unavailable'],
+  task_superseded:['Задача устарела','Task superseded'],
+  entry_changed:['Запись изменилась','Entry changed'],dependency_check_incomplete:['Проверены не все зависимости','Some dependencies could not be checked'],
+  checkpointProposed:['Предложено','Proposed'],checkpointInvalid:['Недействительно','Invalid'],checkpointInconclusive:['Нет однозначного вывода','Inconclusive'],
   did_capture:['Мысль записана','Captured to-do'],did_defer:['Отложено','Deferred'],did_restore:['Возвращено в To-do','Restored to To-do'],
   did_promote:['Оформлено в задачу','Promoted to task'],did_add:['Задача добавлена в бэклог','Task added to backlog'],relatedTodo:['Исходная мысль','Originating to-do'],
   confirmed:['Подтверждено','Confirmed'],hypothesis:['Гипотеза','Hypothesis'],superseded:['Устарело','Superseded'],
@@ -311,7 +327,10 @@ function localize(){
 function message(text,error=false){$('feedback').textContent=text;$('feedback').classList.toggle('error',error);}
 function setUrl(push=false){
   const url=new URL(location.href),thought=url.searchParams.get('thought'),openRun=url.searchParams.get('run');
-  const keepFull=cardRef&&url.searchParams.get('ref')===cardRef&&url.searchParams.get('full')==='1';url.search='';
+  const sameCard=cardRef&&url.searchParams.get('ref')===cardRef;
+  const keepFull=sameCard&&url.searchParams.get('full')==='1';url.search='';
+  if(sameCard)copyCheckpointQuery(url.searchParams);
+  else if(url.hash==='#checkpoints')url.hash='';
   if(cardRef&&thought)url.searchParams.set('thought',thought);
   url.pathname=cardRef?'/tracker':view==='board'?'/board':project&&projectViews.includes(view)?'/project':'/tracker';
   if(!cardRef&&view!=='todos')url.hash='';
@@ -401,7 +420,9 @@ function controls(){
 }
 function cardUrl(ref,full=false){
   const url=new URL(location.href);url.pathname='/tracker';url.hash='';
-  if(url.searchParams.get('ref')!==ref)url.searchParams.delete('thought');
+  if(url.searchParams.get('ref')!==ref){
+    for(const key of ['thought','checkpoints','checkpoint_offset','checkpoint_topic'])url.searchParams.delete(key);
+  }
   if(full)url.searchParams.set('full','1');else url.searchParams.delete('full');
   if(view!=='todos')url.searchParams.delete('source');
   url.searchParams.set('ref',ref);url.searchParams.set('view',view);
@@ -409,6 +430,15 @@ function cardUrl(ref,full=false){
   if(originTask)url.searchParams.set('task_id',originTask);
   if($('query').value)url.searchParams.set('query',$('query').value);
   return url;
+}
+function copyCheckpointQuery(target){
+  const query=new URL(location.href).searchParams;
+  if(query.get('checkpoints')==='history'){
+    target.set('checkpoints','history');
+    if(query.has('checkpoint_topic'))target.set('checkpoint_topic',query.get('checkpoint_topic'));
+  }
+  const start=query.get('checkpoint_offset');
+  if(/^[0-9]{1,15}$/.test(start))target.set('checkpoint_offset',start);
 }
 function cardLink(ref,label,full=false){const link=node('a',label);link.href=cardUrl(ref,full);return link;}
 function readMoreLink(ref){const a=cardLink(ref,t('readMore'),true);a.className='read-more';return a;}
@@ -418,19 +448,19 @@ function storageUrl(scope,extra={}){
   const query=q.toString();
   return '/#storage'+(query?'?'+query:'');
 }
-function sourceLink(ref,label,{inProject,task}={}){
+function sourceLink(ref,label,{inProject,task,scope=project}={}){
   if(ref.startsWith('scenario-run:')){
-    return link(label||ref,pageUrl('board',{run:ref.slice('scenario-run:'.length)}));
+    return link(label||ref,pageUrl('board',{run:ref.slice('scenario-run:'.length)},scope));
   }
   if(ref.startsWith('richi://artifact/')||ref.startsWith('ra:')){
     const params={uri:ref};
     if(task)params.task=task;
-    const scope=inProject===false?'':project;
-    const a=link(label||t('openArtifact'),storageUrl(scope,params));a.title=ref;return a;
+    const a=link(label||t('openArtifact'),storageUrl(inProject===false?'':scope,params));a.title=ref;return a;
   }
   if(/^(entry|entity|project):/.test(ref)){
     const link=cardLink(ref,label||ref),url=new URL(link.href);
     if(!inProject){url.searchParams.delete('project');if(project)url.searchParams.delete('source');if(projectViews.includes(view))url.searchParams.set('view','all');}
+    else if(scope)url.searchParams.set('project',scope);
     url.searchParams.delete('source_ref');url.searchParams.delete('task_id');link.href=url;return link;
   }
   if(/^https?:\/\//i.test(ref)){
@@ -827,6 +857,101 @@ function renderTaskScenarioRuns(taskId,taskProject,runs,totalRuns,detailMode=fal
   body.append(foot);box.append(body);
   return box;
 }
+function checkpointEntry(point,task,page){
+  const row=node('article',undefined,point.current?'checkpoint':'checkpoint previous');
+  const statuses={accepted:'decisionAccepted',rejected:'decisionRejected',proposed:'checkpointProposed',
+    in_progress:'in_progress',done:'done',invalid:'checkpointInvalid',inconclusive:'checkpointInconclusive'};
+  const title=node('h4',point.topic+' · '+t(statuses[point.status]));
+  const when=node('time',new Date(point.created_at).toLocaleString(language,{dateStyle:'medium',timeStyle:'short'}));
+  when.dateTime=when.title=point.created_at;
+  const meta=node('p',undefined,'meta');
+  if(page.history)meta.append(t(point.current?'checkpointLatest':'checkpointPrevious')+' · ');
+  meta.append(when,' · '+point.by+' · '+point.stage);
+  row.append(title,meta);
+  if(point.needs_recheck){
+    const reasons=point.recheck_reasons.map(reason=>{
+      const [code,...id]=reason.split(':');
+      return t(code)+(id.length?' · '+id.join(':'):'');
+    });
+    row.append(node('p',[t('checkpointRecheck'),...reasons].join('\n'),'warning'));
+  }
+  row.append(readingText(point.summary));
+  function field(label,text){
+    if(!text)return;
+    const line=node('p',undefined,'summary');line.append(node('strong',label+' · '),text);row.append(line);
+  }
+  field(t('checkpointWhy'),point.why);
+  field(t('checkpointReopen'),point.reopen_reason);
+  const conditions=Object.entries(point.conditions||{}).map(([name,value])=>name+' = '+value);
+  if(conditions.length)field(t('checkpointConditions'),conditions.join('\n'));
+  field(t('reconsiderWhen'),point.revisit_when);
+  field(t('checkpointNext'),point.next_step);
+  const details=node('details');
+  details.append(node('summary',t('checkpointDetails')),node('p','ID · '+point.id,'meta'));
+  if(point.base)details.append(node('p',t('checkpointBase')+' · '+point.base,'meta'));
+  if(point.depends_on?.length)details.append(node('p',t('checkpointDepends')+' · '+point.depends_on.join(', '),'meta'));
+  const context={task,scope:page.project,inProject:true};
+  if(point.experiment)details.append(sourceLink('entry:'+point.experiment,t('experiment')+' · '+point.experiment,context));
+  for(const source of point.sources){
+    if(source.measurements?.length)details.append(measurementTable(source,source.measurements,task,context));
+    else{
+      const line=node('p',undefined,'summary');
+      line.append(sourceLink(source.reference,source.label,context));
+      if(source.locator)line.append(' · '+source.locator);
+      details.append(line);
+    }
+    if(source.revision)details.append(node('p',source.revision,'meta'));
+    if(source.sha256)details.append(node('p','SHA-256 · '+source.sha256,'meta'));
+  }
+  for(const [id,rev] of Object.entries(point.evidence_revisions||{}))details.append(node('p',id+' · '+rev,'meta'));
+  row.append(details);
+  return row;
+}
+function checkpointSection(record,page){
+  const section=node('section',undefined,'detail-zone');
+  section.id='checkpoints';
+  section.append(node('h3',t('checkpoints')+(page.project?' · '+page.project:'')));
+  function route(label,historyMode,{start=0,scope=page.project,topic}={}){
+    const url=new URL(location.href);
+    url.hash='checkpoints';
+    if(scope)url.searchParams.set('project',scope);
+    if(historyMode)url.searchParams.set('checkpoints','history');else url.searchParams.delete('checkpoints');
+    if(topic)url.searchParams.set('checkpoint_topic',topic);else url.searchParams.delete('checkpoint_topic');
+    if(start)url.searchParams.set('checkpoint_offset',String(start));else url.searchParams.delete('checkpoint_offset');
+    return link(label,url);
+  }
+  const controls=node('div',undefined,'checkpoint-nav');
+  if(!page.project){
+    controls.append(node('span',t('choose')));
+    for(const id of record.project_ids)controls.append(route(id,page.history,{scope:id,topic:page.topic}));
+    section.append(controls);return section;
+  }
+  if(page.items.length||page.history||page.previous_offset!=null){
+    for(const mode of [false,true]){
+      const tab=route(t(mode?'checkpointHistory':'checkpointCurrent'),mode);
+      if(mode===page.history&&!page.topic)tab.setAttribute('aria-current','page');
+      controls.append(tab);
+    }
+    if(page.topic)controls.append(node('strong',t('checkpointTopic')+' · '+page.topic));
+    section.append(controls);
+  }
+  if(!page.items.length)section.append(node('p',t(page.previous_offset==null?'checkpointEmpty':'empty'),'meta'));
+  for(const point of page.items){
+    const row=checkpointEntry(point,record.native_id,page);
+    if(!page.topic&&(point.base||!point.current)){
+      const history=route(t('checkpointTopic'),true,{topic:point.topic});
+      history.setAttribute('aria-label',t('checkpointTopic')+' · '+point.topic);
+      history.className='read-more';
+      row.append(history);
+    }
+    section.append(row);
+  }
+  const pager=node('div',undefined,'checkpoint-nav');
+  if(page.previous_offset!=null)pager.append(route(t('prev'),page.history,{start:page.previous_offset,topic:page.topic}));
+  if(page.has_more)pager.append(route(t('next'),page.history,{start:page.next_offset,topic:page.topic}));
+  if(pager.children.length)section.append(pager);
+  return section;
+}
 function renderDetail(){
   const record=data.card,el=node('article',undefined,'card detail-card');
   el.dataset.itemRef=record.id;
@@ -896,6 +1021,7 @@ function renderDetail(){
     const board={...record,...data.board,task_id:record.native_id};
     if(record.work_state)statusZone.append(node('p',t('engineering')+' · '+t(record.work_state),'meta'));
     boardFacts(statusZone,board);
+    if(data.checkpoints)mainCol.append(checkpointSection(record,data.checkpoints));
     if(!(record.tags||[]).includes('scenario-run')){
       const taskRunsBox=renderTaskScenarioRuns(record.native_id,writeScope,data.scenario_runs,data.scenario_runs_total,true);
       if(taskRunsBox)mainCol.append(taskRunsBox);
@@ -977,9 +1103,9 @@ function renderDetail(){
   if(railCol.children.length)grid.append(railCol);
   el.append(grid);return el;
 }
-function measurementTable(source,rows,task){
+function measurementTable(source,rows,task,context={inProject:source.in_project,task}){
   const table=node('table',undefined,'measurement-table'),caption=node('caption');
-  caption.append(sourceLink(source.reference,source.label,{inProject:source.in_project,task}));
+  caption.append(sourceLink(source.reference,source.label,context));
   if(source.locator)caption.append(' · '+source.locator);
   const header=node('thead'),titles=node('tr'),body=node('tbody');
   for(const label of ['measurementMetric','measurementValue','measurementSample']){
@@ -1214,6 +1340,7 @@ async function load(quiet=false){
     const cardQuery=new URLSearchParams({ref:cardRef}),thought=new URL(location.href).searchParams.get('thought');
     if(cardRef&&thought)cardQuery.set('thought',thought);if(project)cardQuery.set('project',project);
     if(cardRef&&new URL(location.href).searchParams.get('full')==='1')cardQuery.set('full','1');
+    if(cardRef)copyCheckpointQuery(cardQuery);
     if(sourceFilter)query.set('source_ref',sourceFilter);
     let endpoint='/api/tracker?'+query;
     if(cardRef)endpoint='/api/tracker/card?'+cardQuery;
@@ -1247,6 +1374,7 @@ async function load(quiet=false){
       setUrl();return load();
     }
     drawRead(quiet);
+    if(!quiet&&changedTarget&&data.checkpoints&&location.hash==='#checkpoints')$('checkpoints').scrollIntoView();
   }catch(error){
     if(obsolete())return;
     pollRead=live&&error.transient===true;editing=false;

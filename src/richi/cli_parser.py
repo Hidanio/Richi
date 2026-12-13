@@ -258,6 +258,26 @@ def add_cleanup_commands(commands):
                        help="Exact path approved for removal from this report (repeat for each selection)")
 
 
+def add_checkpoint_commands(commands, bounded):
+    actions = commands.add_parser("checkpoint", help="Record task decisions and check earlier attempts").add_subparsers(
+        dest="action", required=True)
+    listing = actions.add_parser("list", help="Read the current checkpoint for each topic, newest first")
+    check = actions.add_parser("check", help="Compare proposed conditions with the latest checkpoint for a topic")
+    put = actions.add_parser("put", help="Append a task checkpoint with its reason and evidence")
+    for action in (listing, check, put):
+        action.add_argument("task", metavar="TASK", help="Exact task entry ID, for example task:EXAMPLE-17")
+        action.add_argument("--project", help="Registered project ID (required unless --project-path selects it)")
+    listing.add_argument("--history", action="store_true", help="Include earlier checkpoints for each topic")
+    listing.add_argument("--topic", help="Return only this exact topic")
+    listing.add_argument("--limit", type=bounded(1, 100, "limit"), default=20)
+    listing.add_argument("--offset", type=bounded(0, 2**63 - 1, "offset"), default=0,
+                         help="Zero-based position from next_offset, {range} (default: %(default)s)")
+    check.add_argument("--topic", required=True, help="Stable topic key from checkpoint list")
+    check.add_argument("--condition", metavar="KEY=VALUE", action="append", default=[],
+                       help="Proposed condition, repeated once per key for the complete comparison")
+    put.add_argument("--json", required=True, metavar="FILE")
+
+
 def add_tracker_commands(commands, limit, positive_int):
     actions = commands.add_parser("tracker", help="Capture project to-dos and organize backlog tasks").add_subparsers(
         dest="action", required=True)
@@ -554,6 +574,7 @@ def build_parser(parser_class, *, limit, positive_int, scan_depth, bounded):
     from . import artifact_commands
     artifact_commands.add_commands(commands, limit, bounded)
     graph.add_commands(commands, limit)
+    add_checkpoint_commands(commands, bounded)
     add_tracker_commands(commands, limit, positive_int)
     add_cleanup_commands(commands)
     add_sanitizer_commands(commands)

@@ -1430,6 +1430,26 @@ def recall(conn, args, api, *, bounded=True, additional_matches=None):
     return response
 
 
+def _task_checkpoints(conn, item, record, project, checked_project):
+    """Only a direct task lookup identifies whose current decisions to show."""
+    if (record.get("kind") != "task" or not item["ref"].startswith("entry:")
+            or not {"exact_id", "exact_jira_key"}.intersection(item["reasons"])):
+        return None
+    # Project is a ranking boost for ordinary recall. For a checkpoint it is
+    # a strict scope, including when a task belongs to more than one project.
+    if checked_project and project and checked_project != project:
+        return None
+    projects = record["project_ids"]
+    scope = checked_project or project or (projects[0] if len(projects) == 1 else None)
+    if not scope or scope not in projects:
+        return None
+    from . import checkpoints
+    preview = checkpoints.preview(conn, record["id"], scope)
+    if preview:
+        preview["read_more"] = {"command": "checkpoint list", "task": record["id"], "project": scope}
+    return preview
+
+
 def recall_with_terms(conn, args, api, *, bounded=True, additional_matches=None, planning_matches=None):
     """Return the response and the measurement query with issue routing keys removed."""
     # CLI callers already own a read transaction. Direct API callers need the
@@ -1599,7 +1619,9 @@ def _recall(conn, args, api, *, bounded=True, additional_matches=None, planning_
             record = load_record(conn, item["ref"], states, api, counts_only=True, max_edge_dt=max_edge_dt)
         elif item["ref"] in direct_by_ref:
             measurements.restore(conn, item["ref"].partition(":")[0], record, counts_only=True)
-        output = compact.card(record, item["ref"], summary_chars=1100)
+        # Live topic heads cannot be used to reconstruct a historical answer.
+        preview = _task_checkpoints(conn, item, record, project, anchor_project) if max_edge_dt is None else None
+        output = compact.card(record, item["ref"], summary_chars=1100, checkpoints=preview)
         lead = compact.authored_lead(record.get("summary") or "")
         if lead and len(lead) <= 1100:
             authored_leads[item["ref"]] = lead
