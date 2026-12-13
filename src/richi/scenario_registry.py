@@ -275,6 +275,100 @@ BUILTIN_CATEGORIES = (
 BUILTIN_CATEGORY_IDS = frozenset(item["id"] for item in BUILTIN_CATEGORIES)
 RESERVED_CATEGORY_IDS = BUILTIN_CATEGORY_IDS | frozenset({"all", "uncategorized"})
 
+RETIRED_BUILTINS = {
+    "pre-commit-review": {
+        "id": "pre-commit-review",
+        "replacement": "review",
+        "suggested_inputs": {"depth": "fast"},
+        "hint": "pre-commit-review was consolidated into 'review' (--input depth=fast)",
+    },
+    "baseline-check": {
+        "id": "baseline-check",
+        "replacement": "engineering-research",
+        "suggested_inputs": {"effort": "baseline_only"},
+        "hint": "baseline-check was consolidated into 'engineering-research' (--input effort=baseline_only)",
+    },
+    "knowledge-curation": {
+        "id": "knowledge-curation",
+        "replacement": "knowledge-validation",
+        "suggested_inputs": {},
+        "hint": "knowledge-curation was merged into 'knowledge-validation'",
+    },
+    "block-human-signoff": {
+        "id": "block-human-signoff",
+        "replacement": None,
+        "suggested_inputs": {},
+        "hint": "block-human-signoff was retired; unpack it or use inline 'gate' + 'memory.record' (with verified_by)",
+        "legacy_definition": {
+            "format": "richi-scenario",
+            "format_version": 1,
+            "id": "block-human-signoff",
+            "title": "Human sign-off & verified memory record",
+            "description": "Legacy building block kept for unpacking or expanding already-saved custom scenarios.",
+            "when_to_use": "Unpack into inline 'gate' + 'memory.record' steps when editing legacy custom scenarios.",
+            "tags": ["block", "governance", "memory"],
+            "inputs": {
+                "subject": {
+                    "type": "string",
+                    "title": "Decision title",
+                    "description": "Concise title for the recorded decision",
+                    "required": True,
+                },
+                "summary_text": {
+                    "type": "text",
+                    "title": "Outcome summary",
+                    "description": "Decision proposed for confirmation, its scope, supporting evidence and conditions for reconsidering it",
+                    "required": True,
+                },
+            },
+            "steps": [
+                {
+                    "id": "approve",
+                    "type": "gate",
+                    "title": "Human confirmation",
+                    "needs": [],
+                    "params": {
+                        "question": "Confirm outcome for '{{inputs.subject}}':\n{{inputs.summary_text}}",
+                        "options": ["confirm", "hold"],
+                        "allow_comment": True,
+                    },
+                },
+                {
+                    "id": "record",
+                    "type": "memory.record",
+                    "title": "Record verified decision",
+                    "needs": ["approve"],
+                    "if": "steps.approve.answer == 'confirm'",
+                    "params": {
+                        "kind": "decision",
+                        "knowledge_state": "confirmed",
+                        "verified_by": "approve",
+                        "title": "{{inputs.subject}}",
+                        "summary": "{{inputs.summary_text}}\n\nConfirmed via gate: {{steps.approve.summary}}",
+                        "link_task": True,
+                    },
+                },
+            ],
+            "layout": {"mode": "graph"},
+        },
+    },
+}
+
+
+def scenario_storage_keys(scenario_id, project_id=None):
+    """Metadata table keys that shadow a built-in scenario in global or project scope."""
+    keys = ["scenario:global:" + scenario_id]
+    if project_id:
+        keys.append("scenario:project:%d:%s:%s" % (len(project_id), project_id, scenario_id))
+    return tuple(keys)
+
+
+def unknown_scenario_message(scenario_id):
+    info = RETIRED_BUILTINS.get(scenario_id)
+    if info is not None:
+        return "Unknown scenario: %s (%s)" % (scenario_id, info["hint"])
+    return "Unknown scenario: " + str(scenario_id) + "; see scenario list or scenario templates"
+
 
 def platform_catalog(conn):
     """Build a self-describing platform snapshot for agents (`scenario catalog`) and Map UI."""
@@ -317,6 +411,7 @@ def platform_catalog(conn):
         "step_blocks": blocks,
         "checks": checks,
         "builtin_categories": [dict(item) for item in BUILTIN_CATEGORIES],
+        "retired_builtins": {k: dict(v) for k, v in RETIRED_BUILTINS.items()},
         "domain_views": views,
         "report_artifacts": {"references": ["canonical URI", "ra:<token>"],
                              "items": ["reference", {"uri": "reference", "kind": "optional", "title": "optional"}]},

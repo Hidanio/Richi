@@ -269,7 +269,9 @@ def record_feedback(conn, api, run_id, items, *, checked_project=None, author=No
         extracted_findings, _ = _extract_run_findings(run_defn, run_steps)
         findings_by_id = {f["finding_id"]: f for f in extracted_findings}
         known_fids = set(findings_by_id)
-        rem_map = scenario_findings.remediated_files_by_step(run_defn, run_steps)
+        rem_map = scenario_findings.remediated_files_by_step(
+            run_defn, run_steps, manual_skips=scenario_runs.decode_run_meta(run_row).get("manual_skips") or ()
+        )
     except (ValueError, TypeError, KeyError):
         known_fids = None
         findings_by_id = {}
@@ -586,7 +588,9 @@ def review_hub_snapshot(conn, api=None, *, project_id=None, limit=30, strict_cli
     for run_idx, (r, defn) in enumerate(review_runs):
         step_rows = steps_by_run.get(r["id"], [])
         deduped, dmeta = _extract_run_findings(defn, step_rows)
-        rem_map = scenario_findings.remediated_files_by_step(defn, step_rows)
+        rem_map = scenario_findings.remediated_files_by_step(
+            defn, step_rows, manual_skips=scenario_runs.decode_run_meta(r).get("manual_skips") or ()
+        )
         remediated_by_run[r["id"]] = rem_map
         per_run_extracted.append((run_idx, r, defn, deduped, dmeta))
         scope_key = _scope_target_key(r["inputs_json"], defn)

@@ -28,7 +28,7 @@ import sys
 from pathlib import Path
 from typing import NamedTuple, Optional
 
-from . import agents, skill_catalog
+from . import agents, scenario_registry, skill_catalog
 from .output import cut_name, shell_word
 from .revisions import recovery_version
 
@@ -824,6 +824,15 @@ def _settings_problem(result, settings=None):
     return result
 
 
+def _is_retired_unshadowed_scenario(conn, scenario_id, project_id=None):
+    if not scenario_id or scenario_id not in scenario_registry.RETIRED_BUILTINS:
+        return False
+    keys = scenario_registry.scenario_storage_keys(scenario_id, project_id)
+    marks = ",".join("?" for _ in keys)
+    row = conn.execute("SELECT 1 FROM metadata WHERE 1=1 AND key IN (" + marks + ") LIMIT 1", keys).fetchone()
+    return row is None
+
+
 def show(conn, api, workspace, project_id, agent=None, unmatched_path=None, *, settings=None):
     rules, invalid, unsupported = scan(conn, SHOWN)
     settings = agents.read_settings() if settings is None else settings
@@ -876,6 +885,30 @@ def show(conn, api, workspace, project_id, agent=None, unmatched_path=None, *, s
             "error": unmatched_path,
             "next": "These are the global rules only. Ask the user whether this repository belongs to the "
                     "workspace (richi project add PATH registers it), or pass --project ID."}
+    retired_rules = []
+    for rule in applicable:
+        scn_id = rule.get("scenario")
+        if scn_id and _is_retired_unshadowed_scenario(conn, scn_id, project_id or rule.get("project_id")):
+            info = scenario_registry.RETIRED_BUILTINS[scn_id]
+            retired_rules.append({
+                "rule_id": rule["id"],
+                "scenario": scn_id,
+                "replacement": info["replacement"],
+                "suggested_inputs": dict(info["suggested_inputs"]),
+                "hint": info["hint"],
+                "next": (
+                    "richi rules update %s --scenario %s --expected-updated-at %s"
+                    % (rule["id"], info["replacement"] or "none", rule["updated_at"])
+                ),
+            })
+    if retired_rules:
+        result["scenario_problem"] = {
+            "code": "retired_scenario",
+            "error": "One or more standing rules reference retired built-in scenarios: "
+                     + "; ".join("%s -> %s" % (r["rule_id"], r["hint"]) for r in retired_rules),
+            "rules": retired_rules,
+            "next": retired_rules[0]["next"],
+        }
     return _left_out(_settings_problem(result, settings), invalid, unsupported)
 
 
@@ -1002,9 +1035,13 @@ def change(conn, request, api, checked_project=None, author=Author(), settings=N
         text = _text(request.get("text"), api)
         timestamp = _change_time(conn, api)
         skill, skills = _skill_setting(request.get("skill"), request.get("skills"), api, settings=settings)
+        scn_ref = _scenario_ref(request.get("scenario"), api)
+        eff_proj = _project(conn, project, api) if scope == "project" else None
+        if scn_ref and _is_retired_unshadowed_scenario(conn, scn_ref, eff_proj):
+            raise api.MemoryError(scenario_registry.unknown_scenario_message(scn_ref))
         rule = {"id": identifier, "title": title, "scope": scope,
-                "project_id": _project(conn, project, api) if scope == "project" else None,
-                "text": text, "skill": skill, "skills": skills, "scenario": _scenario_ref(request.get("scenario"), api),
+                "project_id": eff_proj,
+                "text": text, "skill": skill, "skills": skills, "scenario": scn_ref,
                 "source": _source(request.get("source"), api),
                 "changed_by": author.by, "changed_by_agent": author.agent, "created_at": timestamp,
                 "updated_at": timestamp, "check": _check_spec(request.get("check"))}
@@ -1053,6 +1090,8 @@ def change(conn, request, api, checked_project=None, author=Author(), settings=N
         changed["text"] = _text(request["text"], api)
     if "scenario" in request:
         changed["scenario"] = _scenario_ref(request.get("scenario"), api)
+        if changed["scenario"] and changed["scenario"] != rule.get("scenario") and _is_retired_unshadowed_scenario(conn, changed["scenario"], rule.get("project_id")):
+            raise api.MemoryError(scenario_registry.unknown_scenario_message(changed["scenario"]))
     if {"skill", "skills"} & set(request):
         # The skills of a rule are replaced together: what the change leaves out is removed.
         changed["skill"], changed["skills"] = _skill_setting(request.get("skill"), request.get("skills"), api,

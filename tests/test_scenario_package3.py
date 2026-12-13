@@ -1406,7 +1406,7 @@ class ScenarioPackage3Tests(unittest.TestCase):
         self.cli("--project-path", str(self.repo), "scenario", "next", it["run_id"], "--claim")
         self.cli("--project-path", str(self.repo), "scenario", "report", it["run_id"], "apply_fix", "--json", "-",
                  stdin_text=json.dumps({"status": "done", "summary": "Finished rollback",
-                                        "data": {"mitigation_result": "Rollback completed. Impact on 502s still unknown."}}))
+                                        "data": {"mitigation_result": "Rollback completed. Impact on 502s still unknown.", "fix_verified": False}}))
         it_entry = self.cli("entry", "get", f"investigation:scenario-{it['run_id']}-record_rca")
         self.assertEqual(it_entry["knowledge_state"], "hypothesis")
         self.assertIn("Impact on 502s still unknown.", it_entry["summary"])

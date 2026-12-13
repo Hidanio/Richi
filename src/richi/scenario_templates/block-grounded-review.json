@@ -48,7 +48,7 @@
         "subagent": true
       },
       "params": {
-        "text": "In a clean read-only subagent context without modifying repository files, inspect the actual Git diff (`git status` / `git diff`; changed files hint: {{inputs.changed_files}}) for '{{inputs.target}}' in two explicit passes: (1) **Spec & Invariant Compliance** against ({{inputs.context_notes}}) and active `#rules` — verify every promised contract/invariant holds and adjacent callers remain unbroken; (2) **Silent-Failure & Test-Breakage Audit** — hunt swallowed errors, partial writes, deleted guards, and name a plausible breakage in changed logic to check whether tests catch it. Re-verify any FP learnings in ({{steps.brief.summary}}) against current code rather than dismissing blindly. Keep only confirmed issues (confidence >= 80, status='confirmed') in data.findings (may be empty []), place any refuted candidates (status='disproved') in optional data.disproved, and set data.has_issues (true iff data.findings is non-empty). Each finding requires file (relative POSIX path), line (>= 1), severity (P0|P1|P2|nit), title (3-300 chars) and evidence (>= 10 chars citing exact code). In prod runs (`step.storage.initialized` and `artifact_put_hint` present) with detailed review notes, publish via `step.storage.commands.put_stdin` (`--name grounded-review.md`, `--base` from `step.storage.recommended_base`, omitting `--title`/`--type` when `step.storage.existing` is present) + `richi artifact shorten <URI>` and attach `artifacts: [\"<SHORT_URI>\"]`.",
+        "text": "In a clean read-only subagent context without modifying repository files, inspect the actual Git diff (`git status` / `git diff`; changed files hint: {{inputs.changed_files}}) for '{{inputs.target}}' in two explicit passes: (1) **Spec & Invariant Compliance** against ({{inputs.context_notes}}) and active `#rules` — verify every promised contract/invariant holds and adjacent callers remain unbroken; (2) **Silent-Failure & Test-Breakage Audit** — hunt swallowed errors, partial writes, deleted guards, and name a plausible breakage in changed logic to check whether tests catch it. Re-verify any FP learnings in ({{steps.brief.summary}}) against current code rather than dismissing blindly. Score candidates 0-100 on concrete code proof, keep only confirmed issues (confidence >= 80) in data.findings (may be empty []), summarize any discarded checks in the step summary, and set data.has_issues (true iff data.findings is non-empty). Each finding requires file (relative POSIX path), line (>= 1), severity (P0|P1|P2|nit), title (3-300 chars) and evidence (>= 10 chars citing exact code). In prod runs (`step.storage.initialized` and `artifact_put_hint` present) with detailed review notes, publish via `step.storage.commands.put_stdin` (`--name grounded-review.md`, `--base` from `step.storage.recommended_base`, omitting `--title`/`--type` when `step.storage.existing` is present) + `richi artifact shorten <URI>` and attach `artifacts: [\"<SHORT_URI>\"]`.",
         "artifact_id": "grounded-review",
         "artifact_type": "report"
       },
@@ -57,10 +57,6 @@
           "findings": {
             "type": "list",
             "required": true
-          },
-          "disproved": {
-            "type": "list",
-            "required": false
           },
           "has_issues": {
             "type": "boolean",

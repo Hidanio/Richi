@@ -238,11 +238,12 @@ def fork_partition(definition, src_def, src_steps, source_run, from_step_id, api
     contexts = None
     if fork_inputs is not None:
         old_inputs, new_inputs, latest_scope = fork_inputs
+        src_skips = tuple(scenario_runs.decode_run_meta(source_run).get("manual_skips") or ())
         contexts = (
             {"inputs": old_inputs, "definition": src_def, "definitions": src_by_def, "run_row": source_run,
-             "steps": scenario_runs._build_steps_context(src_steps, src_def)},
+             "steps": scenario_runs._build_steps_context(src_steps, src_def, manual_skips=src_skips)},
             {"inputs": new_inputs, "definition": definition, "definitions": by_def, "run_row": dict(source_run, scope=latest_scope),
-             "steps": scenario_runs._build_steps_context(src_steps, definition)},
+             "steps": scenario_runs._build_steps_context(src_steps, definition, manual_skips=src_skips)},
         )
     incompatible = {}
     for sid, spec in by_def.items():
@@ -430,6 +431,12 @@ def fork_run(conn, api, database, source_run_id, from_step_id, *, use_latest=Fal
         for row in src_steps if row["step_id"] in frozen_set and row["step_key"] in source_retries
     }
     fork_meta["block_entries"] = scenario_compose.inherited_entries(src_meta, definition, src_def, frozen_ids)
+    inherited_skips = [
+        row["step_key"] for row in src_steps
+        if row["step_id"] in frozen_set and row["step_key"] in set(src_meta.get("manual_skips") or ())
+    ]
+    if inherited_skips:
+        fork_meta["manual_skips"] = inherited_skips
     inherited_worktree_steps = _legacy_target_results(src_row, src_def, src_steps) & frozen_set
     if inherited_worktree_steps:
         fork_meta["legacy_worktree_steps"] = sorted(inherited_worktree_steps)

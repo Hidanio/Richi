@@ -1036,9 +1036,9 @@ DETAILS = {
         Acquires a 30-minute lease on one ready agent step and returns its
         rendered payload; steps with no_dirty_git require --project-path to
         snapshot the worktree.""",
-        examples=(("", "richi scenario claim run-review-20261127-0001 angle.0"),)),
+        examples=(("", "richi --project-path /path/to/service scenario claim run-review-20261127-0001 angle.0"),)),
     "scenario release": dict(
-        examples=(("", "richi scenario release run-review-20261127-0001 angle.0"),)),
+        examples=(("", "richi --project-path /path/to/service scenario release run-review-20261127-0001 angle.0"),)),
     "scenario report": dict(about="""
         Validates declared outputs and checks (see richi scenario catalog). All
         project-bound checks (file_exists, evidence_git, no_dirty_git,
@@ -1047,12 +1047,12 @@ DETAILS = {
         --fail-on-reject in shell pipelines to exit 1 after committing rejection
         telemetry.""",
         examples=(("", "richi --project-path /path/to/service scenario report run-review-20261127-0001 angle.0 --json report.json"),
-                  ("From stdin", "richi --compact-json scenario report run-review-20261127-0001 angle.0 --json -"))),
+                  ("From stdin", "richi --compact-json --project-path /path/to/service scenario report run-review-20261127-0001 angle.0 --json -"))),
     "scenario answer": dict(about="""
         Records a user reply for a waiting_human gate or checklist step (for
         checklists, pass all/done/ok, 0-based indices such as 0,2, or exact item
         text).""",
-        examples=(("", "richi scenario answer run-review-20261127-0001 approve all --comment 'Looks good'"),)),
+        examples=(("", "richi scenario answer run-review-20261127-0001 decision approve_as_is --comment 'Looks good'"),)),
     "scenario skip": dict(about="""
         Skips a step with a recorded reason and advances downstream steps; a
         skipped dependency still satisfies ordering unless a downstream if
@@ -1060,7 +1060,7 @@ DETAILS = {
         examples=(("", "richi scenario skip run-review-20261127-0001 angle.1 --reason 'No test changes'"),)),
     "scenario retry": dict(
         examples=(("", "richi scenario retry run-review-20261127-0001"),
-                  ("One specific step", "richi scenario retry run-review-20261127-0001 merge"))),
+                  ("One specific step", "richi scenario retry run-review-20261127-0001 validate"))),
     "scenario pause": dict(
         examples=(("", "richi scenario pause run-review-20261127-0001"),)),
     "scenario resume": dict(

@@ -218,9 +218,9 @@ EOF
 Параллельные шаги, передача аренды, вопросы человеку и продолжение после сжатия:
 
 ```sh
-richi --compact-json scenario claim run-review-20261127-0001 angle.1
-richi --compact-json scenario next run-review-20261127-0001 --step angle.1 --claim --secret-env api_token=API_TOKEN
-richi --compact-json scenario release run-review-20261127-0001 angle.1
+richi --compact-json --project-path /path/to/service-example scenario claim run-review-20261127-0001 angle.1
+richi --compact-json --project-path /path/to/service-example scenario next run-review-20261127-0001 --step angle.1 --claim --secret-env api_token=API_TOKEN
+richi --compact-json --project-path /path/to/service-example scenario release run-review-20261127-0001 angle.1
 richi --compact-json scenario answer run-review-20261127-0001 decision approve_as_is --comment 'Принято'
 richi --compact-json scenario link-task run-review-20261127-0001 --task task:auth-fix
 richi --compact-json scenario runs --active --mine
@@ -275,7 +275,7 @@ richi --compact-json scenario status run-review-20261127-0001 --step angle.1
 
 ```sh
 richi --compact-json scenario skip run-review-20261127-0001 angle.1 --reason 'Тесты не менялись'
-richi --compact-json scenario retry run-review-20261127-0001 merge
+richi --compact-json scenario retry run-review-20261127-0001 validate
 richi --compact-json scenario pause run-review-20261127-0001
 richi --compact-json scenario resume run-review-20261127-0001
 richi --compact-json scenario cancel run-review-20261127-0001

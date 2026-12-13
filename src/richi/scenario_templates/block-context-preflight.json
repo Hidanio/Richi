@@ -52,6 +52,9 @@
     }
   ],
   "layout": {
-    "mode": "graph"
+    "positions": {
+      "brief": {"x": 36, "y": 80},
+      "preflight": {"x": 352, "y": 80}
+    }
   }
 }

@@ -468,6 +468,7 @@ class ScenarioPhase3Tests(unittest.TestCase):
         self.cli(*prefix, "answer", rerun, "decision", "commit_as_is")
         finished = self.cli(*legacy_args, "--score", rerun)["result"]
         self.assertEqual(finished["run_status"], "done")
+        self.assertIn("diff_check", finished["target_notice"])
         with closing(sqlite3.connect(self.db)) as conn, conn:
             self.assertEqual(conn.execute("SELECT definition_json FROM scenario_runs WHERE id=?", (legacy,)).fetchone()[0],
                              serialized)

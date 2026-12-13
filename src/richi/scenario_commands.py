@@ -993,7 +993,7 @@ def _preflight_runtime_io(conn, args, api, *, request=None, project_path=None, d
                                 progressed = True
                                 continue
                             if not enabled:
-                                row["status"] = "skipped"
+                                row["status"], row["reason"] = "skipped", "if evaluated to false"
                                 progressed = True
                                 continue
                             if "matrix" in spec and row["matrix_index"] is None:
@@ -1785,7 +1785,7 @@ def map_run_worker(database, run_id, api):
                                 rendered_items.append(_try_render(item, step_ctx, line=True, limit=1000))
                         step["checklist"] = {"items": rendered_items}
                 deduped, dmeta = scenario_review._extract_run_findings(definition, step_rows)
-                rem_map = scenario_findings.remediated_files_by_step(definition, step_rows)
+                rem_map = scenario_findings.remediated_files_by_step(definition, step_rows, manual_skips=scenario_runs.decode_run_meta(run_dict).get("manual_skips") or ())
                 fb_map = scenario_review.parse_feedback_json(run_dict.get("feedback_json"))
                 run_findings = []
                 for f in deduped[:200]:

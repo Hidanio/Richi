@@ -133,8 +133,7 @@
         "scenario": "block-grounded-review",
         "scope": "builtin",
         "inputs": {
-          "target": "current git diff and working-tree changes for {{inputs.feature}}",
-          "context_notes": "{{steps.design_plan.summary}}",
+          "context_notes": "Feature: {{inputs.feature}}\n{{steps.design_plan.summary}}",
           "changed_files": "Touched paths: {{steps.implement.data.changed_files}}"
         }
       }
@@ -233,6 +232,7 @@
         "tags": ["feature", "implementation"],
         "knowledge_state": "confirmed",
         "verified_by": "signoff",
+        "evidence_from": "design_plan",
         "link_task": true
       }
     }

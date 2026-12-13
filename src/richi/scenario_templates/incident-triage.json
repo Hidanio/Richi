@@ -77,7 +77,7 @@
       "needs": ["mitigate_gate"],
       "if": "steps.rca.status == 'done' and steps.mitigate_gate.status == 'done' and steps.mitigate_gate.answer != 'document_only'",
       "params": {
-        "text": "Execute mitigation '{{steps.mitigate_gate.answer}}' (notes: {{steps.mitigate_gate.comment | default('none')}}) for root cause '{{steps.rca.data.root_cause}}': (1) for `hotfix`, write a failing reproduction test first (`rc != 0`), apply the minimal root-cause fix (`rc == 0`), and verify neighboring scenarios and all impacted callers across `tests/` (circuit breaker: if 3 fix attempts fail, stop patching and escalate the architectural mismatch); (2) when code is modified, capture Git byte anchors via `richi sources capture --project <ID> --path <REL_PATH> --output <TMP_DIR>/src.json` for postmortem confirmation. Return data.mitigation_result (<= 1000 chars: action applied, verified test outcome, and remaining uncertainty)."
+        "text": "Execute mitigation '{{steps.mitigate_gate.answer}}' (notes: {{steps.mitigate_gate.comment | default('none')}}) for root cause '{{steps.rca.data.root_cause}}': (1) for `hotfix`, write a failing reproduction test first (`rc != 0`), apply the minimal root-cause fix (`rc == 0`), and verify neighboring scenarios and all impacted callers across `tests/` (circuit breaker: if 3 fix attempts fail, stop patching, set data.fix_verified=false, and escalate the architectural mismatch); (2) when code is modified and verified (`fix_verified=true`), capture Git byte anchors via `richi sources capture --project <ID> --path <REL_PATH> --output <TMP_DIR>/src.json` for postmortem confirmation. Return data.mitigation_result (<= 1000 chars: action applied, verified test outcome, and remaining uncertainty) and data.fix_verified (boolean: true only when Red-Green tests pass on the root-cause fix)."
       },
       "outputs": {
         "data": {
@@ -85,6 +85,10 @@
             "type": "string",
             "required": true,
             "max_length": 1000
+          },
+          "fix_verified": {
+            "type": "boolean",
+            "required": true
           }
         }
       }
@@ -94,7 +98,7 @@
       "type": "memory.record",
       "title": "Record confirmed postmortem in memory",
       "needs": ["mitigate_gate", "apply_fix"],
-      "if": "steps.rca.status == 'done' and steps.rca.data.reproduced == true and steps.mitigate_gate.status == 'done' and steps.mitigate_gate.answer == 'hotfix' and steps.apply_fix.status == 'done'",
+      "if": "steps.rca.status == 'done' and steps.rca.data.reproduced == true and steps.mitigate_gate.status == 'done' and steps.mitigate_gate.answer == 'hotfix' and steps.apply_fix.status == 'done' and steps.apply_fix.data.fix_verified == true",
       "params": {
         "kind": "investigation",
         "title": "RCA: {{inputs.symptom}}",
@@ -102,6 +106,7 @@
         "tags": ["incident", "rca"],
         "knowledge_state": "confirmed",
         "verified_by": "mitigate_gate",
+        "evidence_from": "rca",
         "link_task": true
       }
     },
@@ -110,13 +115,14 @@
       "type": "memory.record",
       "title": "Record unconfirmed investigation hypothesis",
       "needs": ["mitigate_gate", "apply_fix"],
-      "if": "steps.rca.status == 'done' and steps.mitigate_gate.status == 'done' and (steps.rca.data.reproduced == false or steps.mitigate_gate.answer != 'hotfix' or steps.apply_fix.status != 'done')",
+      "if": "steps.rca.status == 'done' and steps.mitigate_gate.status == 'done' and (steps.rca.data.reproduced == false or steps.mitigate_gate.answer != 'hotfix' or steps.apply_fix.status != 'done' or steps.apply_fix.data.fix_verified != true)",
       "params": {
         "kind": "investigation",
         "title": "RCA: {{inputs.symptom}}",
         "summary": "{{steps.rca.data.root_cause}}\n\nReproduced: {{steps.rca.data.reproduced}}\nMitigation selected: {{steps.mitigate_gate.summary}}\n{{steps.apply_fix.data.mitigation_result | default('No hotfix was verified in this run.')}}",
         "tags": ["incident", "rca"],
         "knowledge_state": "hypothesis",
+        "evidence_from": "rca",
         "link_task": true
       }
     }

@@ -18,6 +18,7 @@
     "since_ref": {
       "type": "string",
       "title": "Base tag or commit",
+      "eval_role": "base",
       "description": "Previous tag/ref to diff from, or 'auto' to resolve via git describe --tags --abbrev=0",
       "default": "auto"
     }
@@ -43,7 +44,7 @@
         "subagent": true
       },
       "params": {
-        "text": "In a clean read-only subagent context without modifying repository files, resolve `<BASE_REF>` (when '{{inputs.since_ref}}' is 'auto', run `git describe --tags --abbrev=0` and fall back to the root commit if no tags exist; otherwise use '{{inputs.since_ref}}'). Audit actual code changes in `git diff <BASE_REF>..HEAD` (never rely on commit titles alone), plus `richi sources impact --project <ID> --base <BASE_REF>` when `--project` is active and memory ({{steps.context.summary}}): inspect public CLI/API/config contracts, forward-only SQLite/schema migrations, version bumps, deleted files, test protection, and rollback/recoverability constraints. Return data.resolved_base (string), data.breaking_changes (list, may be empty []), and data.migration_notes (list, may be empty [])."
+        "text": "In a clean read-only subagent context without modifying repository files, resolve `<BASE_REF>` (when '{{inputs.since_ref}}' is 'auto', run `git describe --tags --abbrev=0` — retrying `HEAD~1` if `HEAD` itself carries the new release tag — and fall back to the root commit if no prior tags exist; otherwise use '{{inputs.since_ref}}'). Audit actual code changes in `git diff <BASE_REF>..HEAD` (never rely on commit titles alone), plus `richi sources impact --project <ID> --base <BASE_REF>` when `--project` is active and memory ({{steps.context.summary}}): inspect public CLI/API/config contracts, forward-only SQLite/schema migrations, version bumps, deleted files, test protection, and rollback/recoverability constraints. Return data.resolved_base (string), data.breaking_changes (list, may be empty []), and data.migration_notes (list, may be empty [])."
       },
       "outputs": {
         "data": {
@@ -123,6 +124,7 @@
         "tags": ["release"],
         "knowledge_state": "confirmed",
         "verified_by": "release_checklist",
+        "evidence_from": "draft_notes",
         "link_task": true
       }
     }

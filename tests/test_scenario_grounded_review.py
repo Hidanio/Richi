@@ -4,6 +4,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 import unittest
@@ -259,6 +260,34 @@ class ScenarioGroundedReviewPhase1Tests(unittest.TestCase):
                 self.assertEqual(list(ru[tid]["steps"].keys()), [s["id"] for s in defn["steps"]], tid)
                 self.assertEqual(list(ru[tid].get("inputs", {}).keys()), list((defn.get("inputs") or {}).keys()), tid)
 
+            # Layer 3 & Layer 4 exact parity: rules.js fallback set equality + onboarding.js GOAL_PICKS & bypass endpoints (kills M8)
+            rules_src = (serve.BASE / "map_assets" / "rules.js").read_text(encoding="utf-8")
+            m_rules = re.search(r"for\(const sid of \[([^\]]+)\]\)\s*knownScenarioIds\.add\(sid\)", rules_src)
+            self.assertIsNotNone(m_rules)
+            rules_ids = set(json.loads("[" + m_rules.group(1).replace("'", '"') + "]"))
+            self.assertEqual(rules_ids, set(templates))
+
+            ob_src = (serve.BASE / "map_assets" / "onboarding.js").read_text(encoding="utf-8")
+            gp0 = ob_src.index("  const GOAL_PICKS = [")
+            gp1 = ob_src.index("];", gp0) + 2
+            bd0 = ob_src.index("  const BUILTIN_DAGS = {")
+            bd1 = ob_src.index("\n  };\n", bd0) + len("\n  };\n")
+            res_ob = subprocess.run(
+                [node, "-"],
+                input=ob_src[gp0:gp1] + "\n" + ob_src[bd0:bd1] + "\nprocess.stdout.write(JSON.stringify({gp: GOAL_PICKS, dags: BUILTIN_DAGS}));\n",
+                capture_output=True, text=True, timeout=20,
+            )
+            self.assertEqual(res_ob.returncode, 0, res_ob.stderr)
+            ob_data = json.loads(res_ob.stdout)
+            self.assertEqual(set(ob_data["dags"]), set(templates))
+            for pick in ob_data["gp"]:
+                self.assertIn(pick["id"], ob_data["dags"])
+            for did, dag in ob_data["dags"].items():
+                step_ids = {s["id"] for s in dag["steps"]}
+                if dag.get("bypass"):
+                    self.assertIn(dag["bypass"]["from"], step_ids, did)
+                    self.assertIn(dag["bypass"]["to"], step_ids, did)
+
         # Frozen historical runs of retired built-in IDs still render cleanly in status, runs, and review-hub!
         frozen_run = self.cli("--project-path", str(self.repo), "scenario", "run", "review", "--input", "depth=fast")["run_id"]
         self.cli("--project-path", str(self.repo), "scenario", "next", frozen_run, "--claim")
@@ -324,6 +353,10 @@ class ScenarioGroundedReviewPhase1Tests(unittest.TestCase):
                 "data": {"findings": [p0_bug], "disproved": [fp_cand]},
             }),
         )
+        std_gate = self.cli(*pp, "scenario", "next", r_std)
+        self.assertEqual(std_gate["step"]["key"], "decision")
+        self.assertNotIn("skipped: if evaluated to false", std_gate["step"]["question"])
+        self.assertIn("1 confirmed, 1 disproved", std_gate["step"]["question"])
         self.cli(*pp, "scenario", "answer", r_std, "decision", "fix_blockers")
 
         # Run 2: fast depth on the SAME target=HEAD -> tuning `depth` is ignored in _scope_target_key, marking Run 1 likely_fixed!
@@ -333,15 +366,19 @@ class ScenarioGroundedReviewPhase1Tests(unittest.TestCase):
             *pp, "scenario", "report", r_fast, "fast_check", "--json", "-",
             stdin_text=json.dumps({"status": "done", "summary": "Clean after fix", "data": {"findings": []}}),
         )
+        fast_gate = self.cli(*pp, "scenario", "next", r_fast)
+        self.assertNotIn("skipped: if evaluated to false", fast_gate["step"]["question"])
+        self.assertIn("Clean after fix", fast_gate["step"]["question"])
         self.cli(*pp, "scenario", "answer", r_fast, "decision", "approve_as_is")
         hub = self.cli("scenario", "review-hub", "--project", "svc")
+        self.assertTrue(set(hub["empty_cta_templates"]).issubset(set(scenarios.builtin_templates())))
         self.assertEqual(hub["kpis"]["disprove_yield"]["disproved"], 1)
         std_f = next(f for f in hub["findings"] if f["run_id"] == r_std and f["status"] != "disproved")
         self.assertTrue(std_f["likely_fixed"])
 
     def test_engineering_research_effort_scaling_and_baseline_compare(self):
         pp = ("--project-path", str(self.repo))
-        # 1. Deep effort spawns two parallel clean-context scouts before formulate_hypotheses
+        # 1. Deep effort spawns two parallel clean-context scouts that feed formulate_hypotheses cleanly
         r_deep = self.cli(
             "scenario", "run", "engineering-research",
             "--input", "question=Compare lock strategies", "--input", "effort=deep",
@@ -349,9 +386,23 @@ class ScenarioGroundedReviewPhase1Tests(unittest.TestCase):
         st_deep = self.cli("scenario", "status", r_deep)
         ready_deep = {s["id"] for s in st_deep["steps"] if s["status"] == "ready"}
         self.assertEqual(ready_deep, {"explore_codebase", "explore_alternatives"})
+        self.cli("scenario", "claim", r_deep, "explore_codebase")
+        self.cli(
+            "scenario", "report", r_deep, "explore_codebase", "--json", "-",
+            stdin_text=json.dumps({"status": "done", "summary": "SQLite WAL constraint", "data": {"codebase_constraints": ["WAL single writer"]}}),
+        )
+        self.cli("scenario", "claim", r_deep, "explore_alternatives")
+        self.cli(
+            "scenario", "report", r_deep, "explore_alternatives", "--json", "-",
+            stdin_text=json.dumps({"status": "done", "summary": "flock vs fcntl", "data": {"candidate_approaches": ["flock"]}}),
+        )
+        hyp_claim = self.cli("scenario", "claim", r_deep, "formulate_hypotheses")
+        self.assertIn("SQLite WAL constraint", hyp_claim["step"]["text"])
+        self.assertIn("flock vs fcntl", hyp_claim["step"]["text"])
+        self.assertNotIn("skipped: if evaluated to false", hyp_claim["step"]["text"])
         self.cli("scenario", "cancel", r_deep)
 
-        # 2. baseline_only skips hypotheses/approval, runs measurement + compare_baseline against pinned baseline!
+        # 2. baseline_only skips hypotheses/approval, runs structured measurement + compare_baseline against pinned baseline!
         art = self.cli(
             *pp, "artifact", "put", "-", "--name", "bench.md", "--id", "svc-bench-base",
             "--title", "Bench", "--type", "report", "--base", "0", "--project", "svc", "--request-id", "req-b1",
@@ -366,14 +417,15 @@ class ScenarioGroundedReviewPhase1Tests(unittest.TestCase):
         self.assertEqual(st_b1["formulate_hypotheses"], "skipped")
         self.assertEqual(st_b1["approve_experiment"], "skipped")
         self.assertEqual(st_b1["run_experiment"], "ready")
-        self.cli(*pp, "scenario", "claim", r_b1, "run_experiment")
+        exp1_claim = self.cli(*pp, "scenario", "claim", r_b1, "run_experiment")
+        self.assertIn("plan: baseline measurement", exp1_claim["step"]["text"])
+        self.assertNotIn("skipped: if evaluated to false", exp1_claim["step"]["text"])
         self.cli(
             *pp, "scenario", "report", r_b1, "run_experiment", "--json", "-",
             stdin_text=json.dumps({
                 "status": "done", "summary": "Measured 20ms", "artifacts": [short],
                 "data": {
                     "measurements": [{"metric": "p95", "value": "20", "unit": "ms", "sample": "n=5", "artifact": short}],
-                    "duration_ms": 20,
                 },
             }),
         )
@@ -388,27 +440,37 @@ class ScenarioGroundedReviewPhase1Tests(unittest.TestCase):
                 },
             }),
         )
-        self.cli(*pp, "scenario", "answer", r_b1, "decision_gate", "discard")
+        # Empty comment on record_experiment_only skips finalize_and_cleanup and completes via record_research!
+        ans_rec = self.cli(*pp, "scenario", "answer", r_b1, "decision_gate", "record_experiment_only")
+        self.assertEqual(ans_rec["run_status"], "done")
         self.cli("scenario", "baseline", r_b1)
 
+        # 3. Standard effort with compare_baseline=true diffs structured data.measurements numeric values (kills M5 & F-03a)!
         r_b2 = self.cli(
             *pp, "scenario", "run", "engineering-research", "--project", "svc",
-            "--input", "question=Core latency suite", "--input", "effort=baseline_only",
+            "--input", "question=Core latency suite", "--input", "effort=standard", "--input", "compare_baseline=true",
         )["run_id"]
+        hyp_std = self.cli(*pp, "scenario", "claim", r_b2, "formulate_hypotheses")
+        self.assertIn("codebase scout (not run)", hyp_std["step"]["text"])
+        self.cli(
+            *pp, "scenario", "report", r_b2, "formulate_hypotheses", "--json", "-",
+            stdin_text=json.dumps({"status": "done", "summary": "H1", "data": {"hypotheses": ["H1"], "kill_criteria": ["p95 > 25ms"]}}),
+        )
+        self.cli(*pp, "scenario", "answer", r_b2, "approve_experiment", "run_experiments")
         self.cli(*pp, "scenario", "claim", r_b2, "run_experiment")
         self.cli(
             *pp, "scenario", "report", r_b2, "run_experiment", "--json", "-",
             stdin_text=json.dumps({
-                "status": "done", "summary": "Measured 15ms", "artifacts": [short],
+                "status": "done", "summary": "Measured 45ms", "artifacts": [short],
                 "data": {
-                    "measurements": [{"metric": "p95", "value": "15", "unit": "ms", "sample": "n=5", "artifact": short}],
-                    "duration_ms": 15,
+                    "measurements": [{"metric": "p95", "value": "45", "unit": "ms", "sample": "n=5 warm", "artifact": short}],
                 },
             }),
         )
         cmp_step = self.cli("scenario", "status", r_b2, "--step", "compare_baseline")
         self.assertEqual(cmp_step["status"], "done")
-        self.assertIn("duration_ms", json.dumps(cmp_step["data"]))
+        self.assertEqual(cmp_step["data"]["changed_count"], 1)
+        self.assertIn("20 -> 45 [+25 (+125.0%)]", cmp_step["summary"])
 
     def test_incident_triage_confirmed_vs_hypothesis_and_bug_hunt_verify_fix(self):
         pp = ("--project-path", str(self.repo))
@@ -428,7 +490,7 @@ class ScenarioGroundedReviewPhase1Tests(unittest.TestCase):
             *pp, "scenario", "report", it_ok, "apply_fix", "--json", "-",
             stdin_text=json.dumps({
                 "status": "done", "summary": "Fixed with Red-Green test",
-                "data": {"mitigation_result": "Added failing int token test, guarded str type, all tests green."},
+                "data": {"mitigation_result": "Added failing int token test, guarded str type, all tests green.", "fix_verified": True},
             }),
         )
         st_it = {s["id"]: s["status"] for s in self.cli("scenario", "status", it_ok)["steps"]}
@@ -438,17 +500,91 @@ class ScenarioGroundedReviewPhase1Tests(unittest.TestCase):
         self.assertEqual(confirmed_rca["knowledge_state"], "confirmed")
         self.assertIsNotNone(confirmed_rca["verified_at"])
 
-        # 2. Bug hunt with Red-Green fix + clean-context verify_fix step
+        # 1b. Single-clause boundaries & 3-attempt circuit breaker keep RCA as `hypothesis` (kills M4 & verifies A-07 + evidence_from)!
+        rca_art = self.cli(
+            *pp, "artifact", "put", "-", "--name", "rca.md", "--id", "svc-rca-trace",
+            "--title", "RCA", "--type", "report", "--base", "0", "--project", "svc", "--request-id", "req-rca1",
+            stdin_text="# RCA Trace\n",
+        )
+        rca_short = self.cli("artifact", "shorten", rca_art["version_uri"])["short_uri"]
+        for sym, repro, gate_ans, fix_ver in (
+            ("Unreproduced hotfix", False, "hotfix", True),
+            ("Circuit breaker 3-attempt failure", True, "hotfix", False),
+            ("Document only reproduced", True, "document_only", None),
+        ):
+            it_h = self.cli(*pp, "scenario", "run", "incident-triage", "--project", "svc", "--input", f"symptom={sym}")["run_id"]
+            self.cli(*pp, "scenario", "claim", it_h, "rca")
+            self.cli(
+                *pp, "scenario", "report", it_h, "rca", "--json", "-",
+                stdin_text=json.dumps({"status": "done", "summary": "Traced", "artifacts": [rca_short],
+                                       "data": {"root_cause": "Suspected race.", "reproduced": repro}}),
+            )
+            self.cli(*pp, "scenario", "answer", it_h, "mitigate_gate", gate_ans)
+            if fix_ver is not None:
+                self.cli(*pp, "scenario", "claim", it_h, "apply_fix")
+                self.cli(
+                    *pp, "scenario", "report", it_h, "apply_fix", "--json", "-",
+                    stdin_text=json.dumps({"status": "done", "summary": "Attempted",
+                                           "data": {"mitigation_result": "Outcome recorded.", "fix_verified": fix_ver}}),
+                )
+            st_h = {s["id"]: s["status"] for s in self.cli("scenario", "status", it_h)["steps"]}
+            self.assertEqual(st_h["record_confirmed_rca"], "skipped", sym)
+            self.assertEqual(st_h["record_rca"], "done", sym)
+            hyp_entry = self.cli("entry", "get", f"investigation:scenario-{it_h}-record_rca")
+            self.assertEqual(hyp_entry["knowledge_state"], "hypothesis")
+            self.assertTrue(any(s.get("type") == "artifact" for s in hyp_entry["sources"]))
+
+        # 2. Bug hunt with Red-Green fix + clean-context verify_fix gating (A-06) + cross-trajectory likely_fixed (kills M7)
+        bh_unver = self.cli(
+            *pp, "scenario", "run", "bug-hunt", "--project", "svc",
+            "--input", "target=src/auth.py", "--input", "trajectories=state-and-concurrency",
+        )["run_id"]
+        sw_u = next(s["key"] for s in self.cli("scenario", "status", bh_unver)["steps"] if s["id"] == "sweep")
+        self.cli(*pp, "scenario", "claim", bh_unver, sw_u)
+        bug_item = {
+            "file": "src/auth.py", "line": 4, "severity": "P1",
+            "title": "Prefix check bypass", "evidence": "return token.startswith('ok_') accepts unverified suffix",
+        }
+        self.cli(*pp, "scenario", "report", bh_unver, sw_u, "--json", "-",
+                 stdin_text=json.dumps({"status": "done", "summary": "1 candidate", "data": {"findings": [bug_item]}}))
+        self.cli(*pp, "scenario", "claim", bh_unver, "disprove")
+        self.cli(*pp, "scenario", "report", bh_unver, "disprove", "--json", "-",
+                 stdin_text=json.dumps({"status": "done", "summary": "Confirmed 1", "data": {"findings": [bug_item], "disproved": []}}))
+        self.cli(*pp, "scenario", "answer", bh_unver, "triage", "fix_blockers")
+        self.cli(*pp, "scenario", "claim", bh_unver, "fix_and_verify")
+        self.cli(*pp, "scenario", "report", bh_unver, "fix_and_verify", "--json", "-",
+                 stdin_text=json.dumps({"status": "done", "summary": "Tautological patch", "data": {"fixed_files": ["src/auth.py"], "tests_passed": True}}))
+        # Before verify_fix completes (and when verify_fix reports verified=False), finding MUST remain open!
+        self.assertEqual(self.cli("scenario", "status", bh_unver, "--findings")["findings"][0]["resolution"], "open")
+        self.cli(*pp, "scenario", "claim", bh_unver, "verify_fix")
+        self.cli(*pp, "scenario", "report", bh_unver, "verify_fix", "--json", "-",
+                 stdin_text=json.dumps({"status": "done", "summary": "Bypass still open", "data": {"verified": False, "residual_risks": ["Still exploitable"]}}))
+        self.assertEqual(self.cli("scenario", "status", bh_unver, "--findings")["findings"][0]["resolution"], "open")
+
+        # Clean run on SAME target=src/auth.py with DIFFERENT trajectory marks bh_unver finding likely_fixed (kills M7)!
+        bh_clean = self.cli(
+            *pp, "scenario", "run", "bug-hunt", "--project", "svc",
+            "--input", "target=src/auth.py", "--input", "trajectories=trust-and-io-boundaries",
+        )["run_id"]
+        sw_c = next(s["key"] for s in self.cli("scenario", "status", bh_clean)["steps"] if s["id"] == "sweep")
+        self.cli(*pp, "scenario", "claim", bh_clean, sw_c)
+        self.cli(*pp, "scenario", "report", bh_clean, sw_c, "--json", "-",
+                 stdin_text=json.dumps({"status": "done", "summary": "0 candidates", "data": {"findings": []}}))
+        self.cli(*pp, "scenario", "claim", bh_clean, "disprove")
+        self.cli(*pp, "scenario", "report", bh_clean, "disprove", "--json", "-",
+                 stdin_text=json.dumps({"status": "done", "summary": "Clean", "data": {"findings": [], "disproved": []}}))
+        self.cli(*pp, "scenario", "skip", bh_clean, "triage", "--reason", "No bugs")
+        hub_bh = self.cli("scenario", "review-hub", "--project", "svc")
+        unver_f = next(f for f in hub_bh["findings"] if f["run_id"] == bh_unver)
+        self.assertEqual(unver_f["resolution"], "open")
+        self.assertTrue(unver_f["likely_fixed"])
+
         bh = self.cli(
             *pp, "scenario", "run", "bug-hunt", "--project", "svc",
             "--input", "trajectories=trust-and-io-boundaries",
         )["run_id"]
         sw_key = next(s["key"] for s in self.cli("scenario", "status", bh)["steps"] if s["id"] == "sweep")
         self.cli(*pp, "scenario", "claim", bh, sw_key)
-        bug_item = {
-            "file": "src/auth.py", "line": 4, "severity": "P1",
-            "title": "Prefix check bypass", "evidence": "return token.startswith('ok_') accepts unverified suffix",
-        }
         self.cli(
             *pp, "scenario", "report", bh, sw_key, "--json", "-",
             stdin_text=json.dumps({"status": "done", "summary": "1 candidate", "data": {"findings": [bug_item]}}),
@@ -471,6 +607,132 @@ class ScenarioGroundedReviewPhase1Tests(unittest.TestCase):
             stdin_text=json.dumps({"status": "done", "summary": "Verified patch", "data": {"verified": True, "residual_risks": []}}),
         )
         self.assertEqual(fin["run_status"], "done")
+        self.assertEqual(self.cli("scenario", "status", bh, "--findings")["findings"][0]["resolution"], "fixed")
+
+    def test_round1_deep_review_regressions_eval_tags_retired_and_knowledge_validation(self):
+        import sqlite3
+        from contextlib import closing
+        from richi import scenario_findings, scenario_review
+
+        pp = ("--project-path", str(self.repo))
+        # 1. `_scope_target_key` ignores `"effort"` tuning input (M7)
+        custom_eff = {"inputs": {"target": {"type": "string"}, "effort": {"type": "string"}}}
+        self.assertEqual(
+            scenario_review._scope_target_key('{"target":"src/auth.py","effort":"standard"}', custom_eff),
+            scenario_review._scope_target_key('{"target":"src/auth.py","effort":"deep"}', custom_eff),
+        )
+
+        # 2. `release-notes` `since_ref="auto"` resolves latest tag (including when HEAD itself carries the new tag)
+        #    and single-ref `target=<commit>` never leaks dirty worktree files (F-04 / A-04)
+        c1 = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repo, text=True).strip()
+        subprocess.run(["git", "tag", "v1.0.0"], cwd=self.repo, check=True)
+        (self.repo / "src" / "rel.py").write_text("REL = 2\n", encoding="utf-8")
+        subprocess.run(["git", "add", "src/rel.py"], cwd=self.repo, check=True)
+        subprocess.run(["git", "commit", "-qm", "v1.1 changes"], cwd=self.repo, check=True)
+        c2 = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repo, text=True).strip()
+        spec_auto = scenario_findings.resolve_brief_git_spec(self.repo, {"since_ref": "auto"}, {})
+        self.assertEqual(spec_auto["base"], c1)
+        self.assertEqual(spec_auto["changed_files"], ["src/rel.py"])
+        subprocess.run(["git", "tag", "v1.1.0"], cwd=self.repo, check=True)
+        spec_tagged_head = scenario_findings.resolve_brief_git_spec(self.repo, {"since_ref": "auto"}, {})
+        self.assertEqual(spec_tagged_head["base"], c1)
+        self.assertEqual(spec_tagged_head["changed_files"], ["src/rel.py"])
+
+        (self.repo / "src" / "dirty_tmp.py").write_text("TMP = 1\n", encoding="utf-8")
+        spec_single = scenario_findings.resolve_brief_git_spec(self.repo, {"target": c2}, {})
+        self.assertEqual(spec_single["target"], c2)
+        self.assertFalse(spec_single["worktree"])
+        self.assertEqual(spec_single["changed_files"], ["src/rel.py"])
+        spec_root = scenario_findings.resolve_brief_git_spec(self.repo, {"target": c1}, {})
+        self.assertEqual(spec_root["target"], c1)
+        self.assertFalse(spec_root["worktree"])
+        (self.repo / "src" / "dirty_tmp.py").unlink()
+
+        # 3. `feature-development` under `scenario eval` advances cleanly into `independent_review` without blocking,
+        #    and implicit `disproved` grounding rejects ungrounded `data.disproved` (F-02 & F-05)
+        self.cli(
+            *pp, "scenario", "golden", "add", "--json", "-",
+            stdin_text=json.dumps({
+                "id": "fd-eval-case", "title": "FD eval", "project": "svc",
+                "base_rev": c1, "head_rev": c2,
+                "expected_bugs": [{"id": "b1", "file": "src/rel.py", "line_range": [1, 1]}],
+            }),
+        )
+        ev_fd = self.cli(*pp, "scenario", "eval", "feature-development", "--case", "fd-eval-case", "--input", "feature=Release constant")["run_id"]
+        self.cli(*pp, "scenario", "claim", ev_fd, "design_plan")
+        self.cli(*pp, "scenario", "report", ev_fd, "design_plan", "--json", "-",
+                 stdin_text=json.dumps({"status": "done", "summary": "Spec", "data": {"affected_files": ["src/rel.py"], "invariants": ["REL==2"]}}))
+        self.cli(*pp, "scenario", "answer", ev_fd, "approve_design", "implement")
+        self.cli(*pp, "scenario", "claim", ev_fd, "implement")
+        self.cli(*pp, "scenario", "report", ev_fd, "implement", "--json", "-",
+                 stdin_text=json.dumps({"status": "done", "summary": "Impl", "data": {"changed_files": ["src/rel.py"]}}))
+        self.cli(*pp, "scenario", "claim", ev_fd, "verify_tests")
+        self.cli(*pp, "scenario", "report", ev_fd, "verify_tests", "--json", "-",
+                 stdin_text=json.dumps({"status": "done", "summary": "Green", "data": {"tests_passed": True}}))
+        ir_claim = self.cli(*pp, "scenario", "next", ev_fd, "--claim")
+        self.assertEqual(ir_claim["step"]["key"], "independent_review__audit")
+        self.assertIn(f"{c1}...{c2}", ir_claim["step"]["text"])
+        rej_disp = self.cli(
+            *pp, "scenario", "report", ev_fd, "independent_review__audit", "--json", "-",
+            stdin_text=json.dumps({
+                "status": "done", "summary": "Bad disproved",
+                "data": {
+                    "findings": [], "has_issues": False,
+                    "disproved": [{"file": "../../etc/passwd", "line": 999, "severity": "P1", "title": "Bad", "evidence": "ungrounded"}],
+                },
+            }),
+        )
+        self.assertEqual(rej_disp["status"], "rejected")
+        acc_ir = self.cli(
+            *pp, "scenario", "report", ev_fd, "independent_review__audit", "--json", "-",
+            stdin_text=json.dumps({"status": "done", "summary": "Clean review", "data": {"findings": [], "has_issues": False}}),
+        )
+        self.assertEqual(acc_ir["status"], "accepted")
+
+        # 4. `knowledge-validation` full multi-step execution including `refresh_dates_only` (kills M6)
+        kv = self.cli("scenario", "run", "knowledge-validation", "--input", "scope_hint=svc")["run_id"]
+        self.cli("scenario", "claim", kv, "diagnostic_sweep")
+        self.cli("scenario", "report", kv, "diagnostic_sweep", "--json", "-",
+                 stdin_text=json.dumps({"status": "done", "summary": "Swept", "data": {"candidates": ["entry:a"], "git_drift": [], "curation_items": []}}))
+        self.cli("scenario", "claim", kv, "code_reverification")
+        self.cli("scenario", "report", kv, "code_reverification", "--json", "-",
+                 stdin_text=json.dumps({"status": "done", "summary": "Verified", "data": {"verdicts": ["still_valid:entry:a"]}}))
+        ans_kv = self.cli("scenario", "answer", kv, "approve_updates", "refresh_dates_only")
+        self.assertEqual(ans_kv["run_status"], "running")
+        self.cli("scenario", "claim", kv, "apply_validated_changes")
+        done_kv = self.cli("scenario", "report", kv, "apply_validated_changes", "--json", "-",
+                           stdin_text=json.dumps({"status": "done", "summary": "Refreshed", "data": {"updated_refs": ["entry:a"]}}))
+        self.assertEqual(done_kv["run_status"], "done")
+
+        # 5. Upgraded stores with custom scenarios embedding `block-human-signoff` expand/run cleanly, while new refs & rules get migration hints (F-07 / A-05)
+        new_bad = {
+            "format": "richi-scenario", "format_version": 1, "id": "uses-retired", "title": "Uses Retired",
+            "steps": [{"id": "sign", "type": "scenario", "needs": [], "params": {"scenario": "block-human-signoff", "inputs": {"subject": "S", "summary_text": "T"}}}],
+        }
+        err_new = self.cli("scenario", "apply", "--json", "-", stdin_text=json.dumps({"action": "add", "scope": "global", "definition": new_bad}), ok=False)
+        self.assertIn("block-human-signoff was retired", err_new["error"])
+        with closing(sqlite3.connect(self.db)) as conn, conn:
+            stored_rec = {
+                "id": "legacy-custom-flow", "scope": "global", "project_id": None, "version": 1,
+                "sha256": "0" * 64, "definition": dict(new_bad, id="legacy-custom-flow"),
+                "source": None, "changed_by": "test", "changed_by_agent": "claude",
+                "created_at": "2026-12-01T00:00:00.000000Z", "updated_at": "2026-12-01T00:00:00.000000Z",
+            }
+            conn.execute("INSERT INTO metadata(key, value) VALUES (?, ?)", ("scenario:global:legacy-custom-flow", json.dumps(stored_rec)))
+            legacy_rule = {
+                "id": "precommit-rule", "title": None, "scope": "global", "project_id": None,
+                "text": "Run pre-commit review before committing.", "skill": None, "skills": None,
+                "scenario": "pre-commit-review", "source": None, "changed_by": "test", "changed_by_agent": "claude",
+                "created_at": "2026-12-01T00:00:00.000000Z", "updated_at": "2026-12-01T00:00:00.000000Z", "check": None,
+            }
+            conn.execute("INSERT INTO metadata(key, value) VALUES (?, ?)", ("rule:precommit-rule", json.dumps(legacy_rule)))
+        leg_run = self.cli("scenario", "run", "legacy-custom-flow")["run_id"]
+        self.assertEqual(self.cli("scenario", "answer", leg_run, "sign__approve", "hold")["run_status"], "done")
+        r_show = self.cli("rules", "show", "--agent", "claude")
+        self.assertIn("scenario_problem", r_show)
+        self.assertEqual(r_show["scenario_problem"]["rules"][0]["replacement"], "review")
+        err_rule = self.cli("rules", "add", "bad-scn-rule", "--global", "--text", "Check", "--scenario", "pre-commit-review", ok=False)
+        self.assertIn("review", err_rule["error"])
 
 
 if __name__ == "__main__":

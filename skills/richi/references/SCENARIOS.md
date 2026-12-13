@@ -209,9 +209,9 @@ Rules inside the loop:
 Parallel steps, explicit lease handoff, human gates and resuming after compaction:
 
 ```sh
-richi --compact-json scenario claim run-review-20261127-0001 angle.1
-richi --compact-json scenario next run-review-20261127-0001 --step angle.1 --claim --secret-env api_token=API_TOKEN
-richi --compact-json scenario release run-review-20261127-0001 angle.1
+richi --compact-json --project-path /path/to/service-example scenario claim run-review-20261127-0001 angle.1
+richi --compact-json --project-path /path/to/service-example scenario next run-review-20261127-0001 --step angle.1 --claim --secret-env api_token=API_TOKEN
+richi --compact-json --project-path /path/to/service-example scenario release run-review-20261127-0001 angle.1
 richi --compact-json scenario answer run-review-20261127-0001 decision approve_as_is --comment 'Accepted'
 richi --compact-json scenario link-task run-review-20261127-0001 --task task:auth-fix
 richi --compact-json scenario runs --active --mine
@@ -265,7 +265,7 @@ reason for each block. Inspect the run with `richi scenario status RUN`.
 
 ```sh
 richi --compact-json scenario skip run-review-20261127-0001 angle.1 --reason 'No test changes'
-richi --compact-json scenario retry run-review-20261127-0001 merge
+richi --compact-json scenario retry run-review-20261127-0001 validate
 richi --compact-json scenario pause run-review-20261127-0001
 richi --compact-json scenario resume run-review-20261127-0001
 richi --compact-json scenario cancel run-review-20261127-0001

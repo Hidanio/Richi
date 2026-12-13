@@ -26,6 +26,7 @@ from .scenario_steps import (
     _now_dt,
     _record_event,
     _safe_link_entries,
+    decode_run_meta,
     get_baseline_run_id,
     require_scenario_schema,
 )
@@ -614,7 +615,7 @@ def _summarize_run_findings(defn, run_row, step_rows):
     if not findings:
         return {"total": 0, "open": 0, "high": 0}
     fb_map = parse_feedback_json(run_row.get("feedback_json"))
-    rem_map = remediated_files_by_step(defn, step_rows)
+    rem_map = remediated_files_by_step(defn, step_rows, manual_skips=decode_run_meta(run_row).get("manual_skips") or ())
     open_count = 0
     high_open = 0
     for item in findings:

@@ -408,7 +408,12 @@
     const sid=String(scenarioId||'').trim();
     if(!sid)return null;
     const {stored,builtins}=allScenarioCatalogEntries();
-    if(reqScope==='builtin')return builtins.find(x=>x.id===sid)||null;
+    const retiredMap=typeof scenariosState!=='undefined'?scenariosState?.data?.platform?.retired_builtins:null;
+    const retiredHit=()=>{
+      const r=retiredMap&&retiredMap[sid];
+      return r&&r.legacy_definition?{id:sid,scope:'builtin',builtin:true,retired:true,hint:r.hint||'',definition:r.legacy_definition}:null;
+    };
+    if(reqScope==='builtin')return builtins.find(x=>x.id===sid)||retiredHit();
     if(reqScope==='global')return stored.find(x=>x.id===sid&&x.scope==='global')||null;
     const effScope=contextScope||(scenariosState.scope.startsWith('project:')?'project':'global');
     const effProj=effScope==='project'?(contextProject||(scenariosState.scope.startsWith('project:')?scenariosState.scope.slice(8):'')):'';
@@ -420,7 +425,7 @@
       const projHit=stored.find(x=>x.id===sid&&x.scope==='project'&&x.project_id===effProj);
       if(projHit)return projHit;
     }
-    return stored.find(x=>x.id===sid&&x.scope==='global')||builtins.find(x=>x.id===sid)||null;
+    return stored.find(x=>x.id===sid&&x.scope==='global')||builtins.find(x=>x.id===sid)||retiredHit();
   }
   function downloadTextFile(filename,content){
     const blob=new Blob([content],{type:'application/json;charset=utf-8'});

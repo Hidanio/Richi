@@ -518,14 +518,31 @@ def _resolution_order(project_id, scope):
     return ([("project", project_id)] if project_id else []) + [("global", None), ("builtin", None)]
 
 
-def resolve(conn, scenario_id, project_id=None, *, scope=None, include_builtin=True):
+def resolve(conn, scenario_id, project_id=None, *, scope=None, include_builtin=True, include_retired_builtin=False):
     """Resolve one scenario by ID: project -> global -> built-in (or exact scope when requested)."""
     if not isinstance(scenario_id, str) or not scenario_format.SCENARIO_ID.fullmatch(scenario_id):
         raise ValueError(scenario_format.SCENARIO_ID_HELP)
     for candidate_scope, candidate_project in _resolution_order(project_id, scope):
         if candidate_scope == "builtin":
             if include_builtin or scope == "builtin":
-                return builtin_templates().get(scenario_id)
+                found = builtin_templates().get(scenario_id)
+                if found is not None:
+                    return found
+                if include_retired_builtin:
+                    retired = scenario_registry.RETIRED_BUILTINS.get(scenario_id)
+                    if retired and "legacy_definition" in retired:
+                        leg_def = scenario_format.normalize(retired["legacy_definition"])
+                        return {
+                            "id": scenario_id,
+                            "scope": "builtin",
+                            "project_id": None,
+                            "version": 1,
+                            "sha256": scenario_format.digest(leg_def),
+                            "definition": leg_def,
+                            "retired": True,
+                            "hint": retired["hint"],
+                        }
+                return None
             continue
         key = storage_key(candidate_scope, scenario_id, candidate_project)
         row = conn.execute("SELECT CAST(value AS BLOB) FROM metadata WHERE 1=1 AND key = ?", (key,)).fetchone()
@@ -613,7 +630,7 @@ def expand(conn, definition, *, project_id=None, parent_scope=None, eval_case=No
     """Expand nested `type: 'scenario'` building blocks against the workspace/project store."""
     return scenario_compose.expand_definition(
         definition,
-        lambda sid, scope=None: resolve(conn, sid, project_id, scope=scope),
+        lambda sid, scope=None: resolve(conn, sid, project_id, scope=scope, include_retired_builtin=True),
         parent_scope=parent_scope,
         project_id=project_id,
         eval_case=eval_case,
@@ -631,7 +648,7 @@ def show(conn, api, scenario_id, *, project_id=None, scope=None, agent=None, set
     except ValueError as exc:
         raise _failure(api, str(exc), "invalid_scenario") from exc
     if record is None:
-        raise api.NotFoundError("Unknown scenario: " + scenario_id + "; see scenario list or scenario templates")
+        raise api.NotFoundError(scenario_registry.unknown_scenario_message(scenario_id))
     detected = _resolve_agent(agent, settings)
     installed_by_agent = {}
 
@@ -654,7 +671,7 @@ def show(conn, api, scenario_id, *, project_id=None, scope=None, agent=None, set
                     missing_skills.append({"step": step["id"], "agent": target_agent, "skill": chosen})
     ref_blocks, missing_blocks = scenario_compose.inspect_references(
         record["definition"],
-        lambda sid, scope=None: resolve(conn, sid, project_id, scope=scope),
+        lambda sid, scope=None: resolve(conn, sid, project_id, scope=scope, include_retired_builtin=True),
     )
     result = dict(record)
     result["view"] = "scenario"
@@ -801,7 +818,7 @@ def plan(conn, api, scenario_id, *, project_id=None, project_path=None, scope=No
     except ValueError as exc:
         raise _failure(api, str(exc), "invalid_scenario") from exc
     if record is None:
-        raise api.NotFoundError("Unknown scenario: " + scenario_id + "; see scenario list or scenario templates")
+        raise api.NotFoundError(scenario_registry.unknown_scenario_message(scenario_id))
     raw_definition = record["definition"]
     try:
         definition = expand(conn, raw_definition, project_id=project_id, parent_scope=record["scope"])
@@ -1445,6 +1462,33 @@ def _validate_block_change(conn, api, scope, project_id, scenario_id, definition
                         raise _failure(api, f"Scenario '{caller_id}': {exc}", "invalid_scenario") from exc
 
 
+def _reject_new_retired_block_refs(conn, api, project_id, definition, *, prior_definition=None):
+    prior_refs = {
+        (st["params"].get("scope"), st["params"]["scenario"])
+        for st in (prior_definition or {}).get("steps", ())
+        if st.get("type") == "scenario"
+    }
+    for st in definition.get("steps", ()):
+        if st.get("type") != "scenario":
+            continue
+        req_scope = st["params"].get("scope")
+        target_id = st["params"]["scenario"]
+        if (req_scope, target_id) in prior_refs:
+            continue
+        retired = scenario_registry.RETIRED_BUILTINS.get(target_id)
+        if not retired:
+            continue
+        if req_scope == "builtin" or (
+            req_scope in (None, "global", "project")
+            and resolve(conn, target_id, project_id, scope=req_scope, include_builtin=False) is None
+        ):
+            raise _failure(
+                api,
+                f"Step '{st['id']}' references retired built-in '{target_id}': {retired['hint']}",
+                "invalid_scenario",
+            )
+
+
 def change(conn, request, api, *, checked_project=None, author=None):
     """Apply an add, update or remove change object atomically inside the caller's transaction."""
     if not isinstance(request, dict):
@@ -1488,6 +1532,7 @@ def change(conn, request, api, *, checked_project=None, author=None):
         existing = conn.execute("SELECT 1 FROM metadata WHERE 1=1 AND key = ?", (key,)).fetchone()
         if existing is not None:
             raise _failure(api, "Scenario %s already exists in %s scope" % (scenario_id, scope), "conflict")
+        _reject_new_retired_block_refs(conn, api, project_id, definition)
         _validate_block_change(conn, api, scope, project_id, scenario_id, definition)
         at = _change_time(conn, api)
         record = {
@@ -1539,6 +1584,7 @@ def change(conn, request, api, *, checked_project=None, author=None):
         new_source = current["source"] if "source" not in request else _source(request.get("source"), api)
         if definition == current["definition"] and new_source == current["source"]:
             return {"status": "unchanged", "scenario": current}
+        _reject_new_retired_block_refs(conn, api, project_id, definition, prior_definition=current["definition"])
         _validate_block_change(conn, api, scope, project_id, scenario_id, definition)
         at = _change_time(conn, api, previous=current["updated_at"])
         updated = {
