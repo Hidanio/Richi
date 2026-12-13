@@ -299,6 +299,33 @@ The JSON output reports total referenced bytes, deduplicated SHA-256 bytes, stor
 
 On the reference macOS run, the 12 versions totaled 372 file references (7,227,025 logical bytes) and 42 unique SHA-256 objects (1,539,310 raw bytes, 1,658,880 allocated file bytes). Fourteen text objects met the savings threshold while 28 already-compressed, random, or sub-1 KiB objects remained raw. `bzip2-9` stored 546,119 bytes (688,128 allocated file bytes), compared with 620,831 stored bytes for `zlib-6`, 613,610 for `zlib-9`, and 556,031 for `xz-6`. Publishing all 12 versions through the installed CLI produced the same 546,119 stored bytes. These totals exclude SQLite metadata, directory entries, and `artifact backup` bundles; actual savings depend on file formats and how much content changes between versions.
 
+## Task checkpoint handoff comparison
+
+Compare three multi-session task handoff strategies across six paired synthetic stories (13 verification checks per arm) in isolated disposable SQLite stores:
+
+```sh
+python benchmarks/checkpoints/evaluate_checkpoints.py
+python benchmarks/checkpoints/evaluate_checkpoints.py --output /tmp/richi-checkpoints.json --markdown-output /tmp/richi-checkpoints.md
+```
+
+Each story runs the same sequence of stage updates through three arms via real `richi --compact-json` subprocesses with user environment variables cleared:
+
+- `task_prose_only` updates the task entry's `summary` and `decision_card` as work moves across subsystems.
+- `notes_and_tags` records a separate `note` or `experiment` entry per topic with shared project and task tags.
+- `checkpoints` appends topic checkpoints with `checkpoint put` and inspects handoff questions with `checkpoint check`, `checkpoint list`, `checkpoint resume`, `checkpoint diff`, `checkpoint impact` and `checkpoint report`.
+
+The six stories test duplicate retry prevention after later topics overwrite the short task summary, version-to-version conclusion and measurement diffs while recovering a pinned `v1` artifact SHA-256 after `v2` is published, post-decision mutation of a cited `experiment` entry, parallel writers under shared tags with a stale `base` write attempt, recovery of interrupted trials with intact versus cleaned `cleanup start` scratch directories, and two-hop downstream blast-radius tracing of an invalidated foundation decision without flagging an independent topic.
+
+On the reference run across all 6 stories (13 checks per arm), `checkpoints` passed 13/13 checks (100.0%) in 28 write calls and 9 read calls, whereas `notes_and_tags` passed 2/13 checks (15.4%) in 34 write calls and `task_prose_only` passed 1/13 checks (7.7%) in 18 write calls:
+
+| Arm | Checks passed | Read CLI calls | Read JSON bytes | Write CLI calls | Write JSON bytes | SQLite delta bytes | Read-only store intact |
+|---|---:|---:|---:|---:|---:|---:|---|
+| `task_prose_only` | 1/13 (7.7%) | 7 | 6,641 | 18 | 6,912 | 8,192 | yes |
+| `notes_and_tags` | 2/13 (15.4%) | 7 | 7,656 | 34 | 13,787 | 8,192 | yes |
+| `checkpoints` | 13/13 (100.0%) | 9 | 24,585 | 28 | 13,677 | 16,384 | yes |
+
+These deterministic CLI checks measure stored provenance, invalidation precision, and read/write byte overhead; they do not measure live model adherence or human reading speed, which require separate blind trials.
+
 ## Other experiments
 
 | Measurement | Runner | Protocol and recorded results |
