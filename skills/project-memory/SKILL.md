@@ -167,9 +167,12 @@ check changing code, PR/release and deployment state against authoritative evide
 does not prove freshness.
 
 Before resuming or planning a known project task, read its full entry and
-[`checkpoint list TASK --project ID`](references/CHECKPOINTS.md). Review prior
-decisions, failed attempts, pauses and any `needs_recheck` reasons. Before a
-retry, run `checkpoint check TASK --project ID --topic TOPIC --condition KEY=VALUE`
+[`checkpoint list TASK --project ID`](references/CHECKPOINTS.md) (use
+`checkpoint resume` to inspect interrupted trials and surviving scratch state,
+`checkpoint diff` to compare revisions, and `checkpoint impact` to trace
+dependents of a flawed decision). Review prior decisions, failed attempts,
+pauses and any `needs_recheck` reasons. Before a retry, run
+`checkpoint check TASK --project ID --topic TOPIC --condition KEY=VALUE`
 with each proposed condition. Compare the evidence and explain what warrants a
 repeat. The suggested action alone never authorizes one.
 
@@ -227,11 +230,13 @@ authorization does not authorize external messages or changes. Search for an
 existing matching record; avoid routine activity logs and speculative aliases.
 
 For a project task, read [CHECKPOINTS.md](references/CHECKPOINTS.md) and use
-`checkpoint put` at each meaningful transition. Record what was proposed,
-decided or actually tried, by whom, why, under which conditions and with what
-evidence. Attribute approval or rejection to the user only when explicit.
+`checkpoint put` at each meaningful transition (including `cleanup_experiment`
+when a `cleanup start` scratch directory backs an active trial). Record what was
+proposed, decided or actually tried, by whom, why, under which conditions and
+with what evidence. Attribute approval or rejection to the user only when explicit.
 For failed or paused attempts, preserve the limit of the finding, the next
-step and when to revisit it. Use the current checkpoint ID as `base` on revision.
+step and when to revisit it. Use the current checkpoint ID as `base` on revision,
+and use `checkpoint report` to assemble a sourced task summary when needed.
 
 For a pending or consequential task decision, maintain its `decision_card`
 with sourced observations, an attributed recommendation and the decision
@@ -292,7 +297,7 @@ only when its specific operation or contract is needed.
 |---|---|
 | Load, add, change or remove the user's standing rules | [RULES.md](references/RULES.md) |
 | Capture a to-do, plan a backlog task, claim it on the board or read its history | [TRACKER.md](references/TRACKER.md) |
-| Resume a task, record a decision or compare conditions before a retry | [CHECKPOINTS.md](references/CHECKPOINTS.md) |
+| Resume a task, recover interrupted trials, compare conclusions, trace impact or assemble a report | [CHECKPOINTS.md](references/CHECKPOINTS.md) |
 | Create, edit, plan, run, resume or manage multi-step agent scenarios | [SCENARIOS.md](references/SCENARIOS.md); review feedback, sharing and golden eval: [SCENARIOS_EVAL.md](references/SCENARIOS_EVAL.md) |
 | Find candidates, then read several exact records | [RETRIEVAL_TOOLS.md](references/RETRIEVAL_TOOLS.md) |
 | Neighbors/links of a known node | [NEIGHBORS.md](references/NEIGHBORS.md) |

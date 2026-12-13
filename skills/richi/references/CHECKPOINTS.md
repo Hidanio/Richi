@@ -32,8 +32,13 @@ is true, pass `next_offset` as the next zero-based `--offset`.
 
 On the project page, open the task and find **Task decisions**. Choose
 **Latest by topic** or **Full history**. Follow **Topic history** to see only
-revisions of one decision. Expand **Sources and links** to see
-the evidence and dependencies. For a shared task, select the project first.
+revisions of one decision. Use **Continue research** (also available from a task
+card on the map) to inspect interrupted topics, surviving temporary files and a
+plain-text continuation prompt with CLI verification commands. Use **Compare
+with previous** or **Select to compare** to diff two revisions, **Decision
+impact** to inspect downstream dependents, and **Final report** to assemble a
+Markdown summary. Expand **Sources and links** to see the evidence and
+dependencies. For a shared task, select the project first.
 
 Check `current`, `needs_recheck`, `recheck_reasons` and the cited evidence before
 using a result. Compare it with the current code, issue and target environment.
@@ -97,7 +102,10 @@ in [artifacts](ARTIFACTS.md) and cite the exact version or file.
 Optional fields carry context forward. Use nonempty string keys and values
 in `conditions`. Keys cannot contain `=` or control characters.
 Set `experiment` to an existing experiment entry ID in this
-project. A source of the form `entry:<id>` must also belong to this project.
+project, and `cleanup_experiment` to a 32-character hex ID returned by
+`richi cleanup start` in this workspace and project so interrupted runs can
+check whether temporary files or worktrees survived on disk.
+A source of the form `entry:<id>` must also belong to this project.
 Use `depends_on` for an array of current checkpoint IDs from other topics of
 this task in this project. A change to a cited entry or a dependency can flag
 dependent conclusions for recheck, including through intermediate checkpoints.
@@ -144,3 +152,73 @@ If a new trial is warranted, explain why in `reopen_reason`, use a fresh `id` an
 set `base` to `"batch-1"` if it is still current. Record the proposal before the
 trial and the actual outcome separately. Update the task's [decision card](ENTRY_WRITE.md)
 when its current decision changes. [Tracker history](TRACKER.md) records board actions.
+
+## Recover interrupted experiments
+
+Use `checkpoint resume` to inspect unfinished (`in_progress`, `invalid`,
+`inconclusive`, `proposed`) or invalidated (`needs_recheck`) topics alongside
+any settled constraints from other topics of the task. Pass `--topic` to focus
+on one topic or reconsider an existing decision under new conditions.
+
+```sh
+richi --project-path . checkpoint resume task:EXAMPLE-17 --project demo
+richi --project-path . checkpoint resume task:EXAMPLE-17 --project demo --topic batch-size
+```
+
+Each returned item classifies `recovery_action` (`resume_scratch` when the linked
+`cleanup_experiment` directory is intact, `recreate_environment` when temporary
+files were cleaned or lost, `resume_step`, `recheck_evidence`, `fix_and_rerun`,
+`collect_missing_evidence`, `await_decision` or `revisit_conditions`), checks
+whether cited project artifacts and entries remain available at their recorded
+revisions, and lists plain-text CLI verification commands in `continuation`.
+Recorded commands and prompts are historical context only and are never executed
+automatically.
+
+## Compare two versions of a conclusion
+
+Compare two checkpoints of the same task and project with `checkpoint diff`,
+such as a revision against its `base` or two competing topics:
+
+```sh
+richi --project-path . checkpoint diff task:EXAMPLE-17 batch-1 batch-2 --project demo
+```
+
+The response reports `lineage` (`direct_revision`, `ancestor`,
+`reverse_ancestor`, `identical`, `divergent` or `separate_topics`), changed
+scalar fields (`field_changes`), added, removed or modified `condition_changes`,
+numerical `measurement_changes` with exact decimal `delta` values when both
+sides are numeric, `source_changes`, `dependency_changes` and `validity_changes`.
+
+## Trace the impact of an erroneous decision
+
+Before or after marking a checkpoint `invalid`, `rejected` or superseded, inspect
+what relies on it across the task and project:
+
+```sh
+richi --project-path . checkpoint impact task:EXAMPLE-17 batch-1 --project demo
+```
+
+`affected_checkpoints` lists direct and transitive dependents across all topics
+with their exact `chain`, flagging active conclusions (`active_risk: true`) and
+distinguishing historical revisions whose topic already moved to an unaffected
+head (`topic_migrated: true`). `remediation_order` sorts affected current topics
+upstream-first so each topic can be revised against updated parent heads. The
+response also checks whether the task's `decision_card` or other project records
+cite the same experiment or artifacts.
+
+## Assemble a final task report
+
+Compile all topic conclusions, items requiring recheck, rejected alternatives
+and failed attempts, consolidated measurements and deduplicated sources into one
+JSON and Markdown deliverable:
+
+```sh
+richi --project-path . checkpoint report task:EXAMPLE-17 --project demo
+richi --project-path . checkpoint report task:EXAMPLE-17 --project demo --language en --output ./example-17-report.md
+```
+
+`ready_to_close` is `true` only when at least one topic exists and no current
+topic is unfinished or flagged with `needs_recheck`. When `--output` writes a
+new Markdown file (existing files are never overwritten), publish it to the
+workspace store with [`artifact put`](ARTIFACTS.md) under `--type report` and
+`--task task:EXAMPLE-17`.

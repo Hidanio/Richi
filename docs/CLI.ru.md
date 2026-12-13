@@ -205,7 +205,7 @@ richi status --projects --limit 50
 | Создать базу, зарегистрировать проект, сделать backup | [CLI](../skills/richi/references/CLI.ru.md) |
 | Загрузить или изменить постоянные правила пользователя | [Правила](../skills/richi/references/RULES.ru.md) |
 | Записать мысль, запланировать задачу из бэклога, взять её на доске и указать результат | [Трекер проекта](../skills/richi/references/TRACKER.ru.md) |
-| Продолжить задачу, проверить решение или сравнить условия перед повтором | [Контрольные точки задачи](../skills/richi/references/CHECKPOINTS.ru.md) |
+| Продолжить задачу, восстановить прерванный опыт, сравнить выводы, оценить последствия или собрать отчёт | [Контрольные точки задачи](../skills/richi/references/CHECKPOINTS.ru.md) |
 | Создавать, планировать и выполнять многошаговые сценарии агентов | [Сценарии](../skills/richi/references/SCENARIOS.ru.md) |
 | Фиксировать вердикты ревью, baseline, fork, импорт/экспорт и golden eval | [Оценка и обмен сценариями](../skills/richi/references/SCENARIOS_EVAL.ru.md) |
 | Создать или полностью обновить запись, сохранить task-карточку | [Запись и защита от конфликтов](../skills/richi/references/ENTRY_WRITE.ru.md) |
