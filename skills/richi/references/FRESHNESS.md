@@ -81,4 +81,4 @@ richi freshness handoff --ref entry:decision:cache-policy --format json
 
 ## Map view and notifications
 
-Open **Settings → Maintenance → Memory & Freshness** (`#settings/punisher`) in `richi map` to review the queue, inspect local Git diffs, run one-click actions, edit TTL policies and inspect structural Punisher findings. Expired TTL cards stay silent in the workspace notification center until the configured `notify_threshold` or a `decision`/`procedure` Git drift is reached; background hourly disk checks never trigger desktop pushes or Git subprocesses for knowledge freshness. See [Diagnostics](DIAGNOSTICS.md).
+Open **Settings → Maintenance → Memory & Freshness** (`#settings/punisher`) in `richi map` to review the queue, inspect local Git diffs, run one-click actions, edit TTL policies and inspect structural Punisher findings. Expired TTL cards stay silent in the workspace notification center until the configured `notify_threshold` or a `decision`/`procedure` Git drift is reached. At any configured interval, background disk checks neither send desktop notifications about knowledge freshness nor run Git to check it. See [Diagnostics](DIAGNOSTICS.md).

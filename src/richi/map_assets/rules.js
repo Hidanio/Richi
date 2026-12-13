@@ -105,9 +105,16 @@
     }
     await loadWritingSkill(message,savedSelection);
   });
-  let sanitizerStore='',sanitizerData=null,sanitizerTimer,sanitizerReading=false,sanitizerSaving=false,sanitizerDirty=false;
+  let sanitizerStore='',sanitizerData=null,sanitizerTimer,sanitizerReading=false,sanitizerSaving=false;
   let sanitizerHasNotifications=false,readSanitizerAlert;
   const sanitizerGB=1000000000;
+  const sanitizerFields={enabled:'sanitizer-enabled',interval_hours:'sanitizer-interval',
+    min_free_bytes:'sanitizer-free',leftover_bytes:'sanitizer-leftover',growth_bytes:'sanitizer-growth'};
+  const sanitizerOriginal=new Map();
+  function sanitizerInput(key){
+    const input=$(sanitizerFields[key]);
+    return key==='enabled'?input.checked:input.valueAsNumber;
+  }
   function sanitizerSize(bytes){
     if(!Number.isFinite(bytes))return 'размер неизвестен';
     const [unit,scale]=bytes>=sanitizerGB?['ГБ',sanitizerGB]:bytes>=1000000?['МБ',1000000]:bytes>=1000?['КБ',1000]:['Б',1];
@@ -454,14 +461,17 @@
       if(target===box.dataset.receipt)focusSanitizerResult(target,box.querySelector('summary'));
     }
   }
-  function renderGrowth(data){
+  function renderGrowth(data,windowHours){
     const host=$('growth-items');host.replaceChildren();
     if(new URLSearchParams(location.search).get('section')==='growth')focusSanitizerResult('growth',$('growth-heading'));
     const rows=list(data.growth?.items);
+    if(data.growth?.window_seconds&&data.growth.window_seconds!==windowHours*3600){
+      host.append(make('p','index-detail','Последняя проверка учитывала замеры за '+data.growth.window_seconds/3600+' ч. Следующая учтёт замеры за '+windowHours+' ч.'));
+    }
     if(data.growth?.partial)host.append(make('p','index-detail','Охват неполный. Для сравнения использованы доступные полные замеры.'));
     if(!rows.length){
       const message=data.growth_bytes===0?'Уведомления о росте отключены.':
-        !data.growth?.compared?'Нужны два полных замера одного каталога в пределах двух часов.':
+        !data.growth?.compared?'Нужны два полных замера одного каталога с разницей не более '+windowHours+' ч.':
         'В сравнённых каталогах прирост ниже заданного порога.';
       host.append(make('p','',message));return;
     }
@@ -477,17 +487,21 @@
     $('sanitizer-load-error').hidden=true;
     sanitizerData=data;
     showDiskView(diskViewFromUrl());
-    if(!sanitizerDirty){
-      $('sanitizer-enabled').checked=data.enabled;
-      $('sanitizer-free').value=data.min_free_bytes/sanitizerGB;
-      $('sanitizer-leftover').value=data.leftover_bytes/sanitizerGB;
-      $('sanitizer-growth').value=(data.growth_bytes??sanitizerGB)/sanitizerGB;
+    const intervalHours=data.interval_hours??1;
+    const values={enabled:data.enabled,interval_hours:intervalHours,min_free_bytes:data.min_free_bytes/sanitizerGB,
+      leftover_bytes:data.leftover_bytes/sanitizerGB,growth_bytes:(data.growth_bytes??sanitizerGB)/sanitizerGB};
+    for(const [key,value] of Object.entries(values)){
+      const current=sanitizerInput(key);
+      const edited=sanitizerOriginal.has(key)&&current!==sanitizerOriginal.get(key);
+      sanitizerOriginal.set(key,value);
+      if(!edited&&current!==value)$(sanitizerFields[key])[key==='enabled'?'checked':'value']=value;
     }
     sanitizerControls();
     renderDiskScan(data.disk_scan,data.worktree_recovery);
     renderTaskFiles(data.task_files);
-    renderGrowth(data);
-    $('monitor-state').textContent=data.enabled?'· включена':'· выключена';
+    renderGrowth(data,intervalHours+1);
+    $('monitor-state').textContent=data.schedule_pending?'· расписание не подтверждено. Проверьте настройки и нажмите «Сохранить».':
+      data.enabled?'· включена, интервал '+intervalHours+' ч':'· выключена';
     const last=data.last_check,alert=data.alert;
     const when=last&&new Date(last.checked_at).toLocaleString('ru-RU');
     const status=last?when+' · Свободно '+sanitizerSize(last.free_bytes)+' · Файлы экспериментов '+sanitizerSize(last.known_bytes):'В этом пространстве ещё не было проверки.';
@@ -640,6 +654,7 @@
     sanitizerSaving=true;sanitizerControls();
     const feedback=$('sanitizer-feedback');
     const checking=action==='check';
+    let refresh=false;
     feedback.textContent=checking?'':'Сохраняем настройки…';
     if(checking){
       localScanRequest=true;sanitizerControls();displayProgress({scope:change.scope,started_at:Date.now()/1000});
@@ -653,11 +668,12 @@
       const body=target?{...change,task_files:target}:change;
       const data=await sendMapChange('/api/sanitizer/'+action,body,{'X-Richi-Sanitizer-Store':sanitizerStore},timeout);
       if(mapStoreChanged)return;
-      if(action==='configure')sanitizerDirty=false;
+      if(action==='configure')sanitizerOriginal.clear();
       if(keyVersion===ruleKeyVersion)renderSanitizer(data);
       feedback.textContent=checking?(data.disk_scan?.partial?'Проверка завершена. Отчёт частичный.':'Проверка завершена.'):'Настройки сохранены.';
     }catch(error){
       if(error.code==='store_changed')return reconnectPunisher();
+      refresh=action==='configure';
       feedback.textContent=editKeyProblem(error)||(error.code==='busy'?'Идёт другая проверка. Повторите позже.':'Запрос не выполнен. '+error.message);
     }finally{
       sanitizerSaving=false;
@@ -665,18 +681,37 @@
       $('sanitizer-check').textContent='Проверить сейчас';
       $('disk-data').setAttribute('aria-busy','false');
       sanitizerControls();
-      if(keyVersion!==ruleKeyVersion)loadSanitizer();else scheduleSanitizer();
+      if(refresh||keyVersion!==ruleKeyVersion)loadSanitizer();else scheduleSanitizer();
     }
   }
-  $('sanitizer-form').addEventListener('input',()=>{sanitizerDirty=true;});
   $('sanitizer-form').addEventListener('submit',event=>{
     event.preventDefault();
-    const bytes=id=>Math.round($(id).valueAsNumber*sanitizerGB);
-    const minimum=bytes('sanitizer-free'),leftover=bytes('sanitizer-leftover'),growth=bytes('sanitizer-growth');
-    if(![minimum,leftover,growth].every(value=>Number.isSafeInteger(value)&&value>=0)){
-      $('sanitizer-feedback').textContent='Укажите допустимое число гигабайт для каждого порога.';return;
+    const change={},feedback=$('sanitizer-feedback');
+    for(const [key,original] of sanitizerOriginal){
+      const value=sanitizerInput(key);
+      // Compare in displayed units before converting edited thresholds to bytes.
+      // An untouched CLI threshold may exceed the exact integer range in JS.
+      if(value===original)continue;
+      if(key==='interval_hours'){
+        const max=$('sanitizer-interval').max;
+        if(!Number.isSafeInteger(value)||value<1||value>Number(max)){
+          feedback.textContent='Укажите целое число часов от 1 до '+max+'.';return;
+        }
+      }else if(key!=='enabled'){
+        const bytes=Math.round(value*sanitizerGB);
+        if(!Number.isSafeInteger(bytes)||value<0){
+          feedback.textContent='Укажите допустимое число гигабайт для каждого порога.';return;
+        }
+        change[key]=bytes;
+        continue;
+      }
+      change[key]=value;
     }
-    changeSanitizer('configure',{enabled:$('sanitizer-enabled').checked,min_free_bytes:minimum,leftover_bytes:leftover,growth_bytes:growth});
+    // Reconcile the saved schedule under the workspace lock. A different
+    // client may have finished recovery since the last refresh.
+    if(sanitizerData?.schedule_pending)change.retry_schedule=true;
+    if(!Object.keys(change).length){feedback.textContent='Нет изменений для сохранения.';return;}
+    changeSanitizer('configure',change);
   });
   $('sanitizer-check').addEventListener('click',()=>changeSanitizer('check',{scope:$('disk-mode').value||'agents'}));
   $('sanitizer-dismiss').addEventListener('click',()=>{

@@ -19,6 +19,7 @@ class SanitizerCommandTests(unittest.TestCase):
         self.assertEqual(args.leftover_bytes, 0)
         self.assertIsNone(args.min_free_bytes)
         self.assertIsNone(args.enabled)
+        self.assertIsNone(args.interval_hours)
         args = self.parse("configure", "--disable", "--min-free-gb", "1.000000001")
         self.assertIs(args.enabled, False)
         self.assertEqual(args.min_free_bytes, 1_000_000_001)
@@ -26,6 +27,36 @@ class SanitizerCommandTests(unittest.TestCase):
         args = self.parse("configure", "--enable", "--leftover-gb", "0.0000000001")
         self.assertIs(args.enabled, True)
         self.assertEqual(args.leftover_bytes, 1)
+
+    def test_interval_changes_preserve_thresholds_and_enablement(self):
+        with tempfile.TemporaryDirectory() as root:
+            isolate_cli(self, root)
+            memory.run(self.cli.parse_args(["init"]))
+            self.assertEqual(memory.run(self.parse("status"))["interval_hours"], 1)
+            with patch("richi.sanitizer_schedule.set_enabled", return_value={}) as schedule:
+                saved = memory.run(self.parse("configure", "--interval-hours", "3"))
+                self.assertFalse(saved["enabled"])
+                self.assertEqual(saved["interval_hours"], 3)
+                schedule.assert_not_called()
+                memory.run(self.parse("configure", "--min-free-gb", "0", "--leftover-gb", "6", "--growth-gb", "0.5"))
+                enabled = memory.run(self.parse("configure", "--enable", "--interval-hours", "5"))
+                self.assertTrue(enabled["enabled"])
+                self.assertEqual(enabled["interval_hours"], 5)
+                memory.run(self.parse("configure", "--interval-hours", "8"))
+                current = memory.run(self.parse("status"))
+                self.assertTrue(current["enabled"])
+                self.assertEqual(current["interval_hours"], 8)
+                self.assertEqual(current["min_free_bytes"], 0)
+                self.assertEqual(current["leftover_bytes"], 6_000_000_000)
+                self.assertEqual(current["growth_bytes"], 500_000_000)
+                disabled = memory.run(self.parse("configure", "--disable"))
+                self.assertEqual(disabled["interval_hours"], 8)
+
+    def test_interval_requires_whole_hours_within_scheduler_range(self):
+        for value in ("0", "-1", "1.5", "nan", "596524"):
+            with self.subTest(value=value), self.assertRaises(memory.UsageError):
+                self.parse("configure", "--interval-hours", value)
+        self.assertEqual(self.parse("configure", "--interval-hours", "596523").interval_hours, 596523)
 
     def test_discovery_and_notifications_are_separate_explicit_modes(self):
         self.assertEqual(self.parse("status").action, "status")

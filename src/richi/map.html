@@ -385,12 +385,14 @@
             <form id="sanitizer-form">
               <fieldset id="sanitizer-controls" disabled>
                 <label><span><input id="sanitizer-enabled" type="checkbox"> Фоновая проверка</span></label>
+                <label>Интервал проверок, ч<input id="sanitizer-interval" type="number" step="1" min="1" max="596523" required aria-describedby="sanitizer-window"></label>
                 <label>Минимум свободного места, ГБ<input id="sanitizer-free" type="number" step="any" min="0" required aria-describedby="sanitizer-units"></label>
-                <label>Прирост за два часа, ГБ<input id="sanitizer-growth" type="number" step="any" min="0" required aria-describedby="sanitizer-units"></label>
+                <label>Прирост каталога, ГБ<input id="sanitizer-growth" type="number" step="any" min="0" required aria-describedby="sanitizer-units sanitizer-window"></label>
                 <label>Порог объёма экспериментов, ГБ<input id="sanitizer-leftover" type="number" step="any" min="0" required aria-describedby="sanitizer-units"></label>
                 <button type="submit">Сохранить</button>
               </fieldset>
             </form>
+            <p class="index-detail" id="sanitizer-window">Для оценки роста Санитайзер берёт замеры за выбранный интервал плюс один час на случай задержки проверки.</p>
             <p class="index-detail" id="sanitizer-units">1 ГБ = 1 000 000 000 байт. Ноль отключает соответствующий порог.</p>
             <h4>Последний замер порогов</h4>
             <p id="sanitizer-status" role="status">Загружаем состояние…</p>

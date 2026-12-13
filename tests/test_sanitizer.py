@@ -29,6 +29,46 @@ class SanitizerTests(unittest.TestCase):
         self.addCleanup(mock.stop)
         return mock.start()
 
+    def test_growth_compares_consecutive_five_hour_checks_and_allows_for_delay(self):
+        def check(stamp, size):
+            measured = dict(checked_at=stamp, partial=False, free_bytes=self.disk.free,
+                            known_bytes=0, items=[], item_count=0)
+            row = dict(path="/sample/run", directory_id=[1, 2], size_complete=True, bytes_allocated=size)
+            return sanitizer._publish(self.settings, measured, True, None, [row])
+
+        baseline = check("2026-03-01T10:00:00+00:00", 100)
+        self.assertEqual(baseline["growth"]["window_seconds"], 7200)
+        sanitizer.configure(self.settings, enabled=True, interval_hours=5)
+        current = check("2026-03-01T15:02:00+00:00", 100 + sanitizer.GB)
+        self.assertEqual(current["growth"]["window_seconds"], 6 * 3600)
+        self.assertEqual(current["growth"]["compared"], 1)
+        change, = current["growth"]["items"]
+        self.assertEqual(change["elapsed_seconds"], 5 * 3600 + 120)
+        self.assertEqual(change["delta_bytes"], sanitizer.GB)
+        self.assertEqual(current["alert"]["reasons"], ["rapid_growth"])
+        self.notify.assert_called_once()
+        expired = check("2026-03-01T21:02:01+00:00", 100 + 2 * sanitizer.GB)
+        self.assertEqual(expired["growth"]["compared"], 0)
+        self.assertIsNone(expired["alert"])
+        sanitizer.configure(self.settings, interval_hours=1)
+        hourly = check("2026-03-02T02:02:01+00:00", 100 + 3 * sanitizer.GB)
+        self.assertEqual(hourly["growth"]["window_seconds"], 7200)
+        self.assertIsNone(hourly["alert"])
+
+    def test_invalid_intervals_do_not_change_either_workspace(self):
+        other = SimpleNamespace(workspace="other", database=self.root / "other.sqlite")
+        other.database.touch()
+        saved = sanitizer.configure(self.settings, interval_hours=5)
+        for value in (True, False, 0, -1, 1.5, "1", 10 ** 10):
+            with self.subTest(value=value), self.assertRaises(MemoryError):
+                sanitizer.configure(self.settings, enabled=True, interval_hours=value)
+        self.assertEqual(sanitizer.status(self.settings), saved)
+        self.assertEqual(sanitizer.status(other)["interval_hours"], 1)
+        self.schedule.assert_not_called()
+        sanitizer._save(self.settings, dict(saved, interval_hours=False))
+        with self.assertRaisesRegex(MemoryError, "interval_hours"):
+            sanitizer.status(self.settings)
+
     def test_registered_directory_supersedes_stale_manual_discovery_measurements(self):
         sanitizer.configure(self.settings, growth_bytes=100)
         path = str(self.root / "agent-cache")
