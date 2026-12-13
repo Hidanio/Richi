@@ -176,8 +176,23 @@ class TrackerMapTests(unittest.TestCase):
         self.assertFalse(page2["checkpoints"]["has_more"])
         for invalid in ("checkpoint_offset=-1", "checkpoint_offset=0&checkpoint_offset=2", "checkpoint_topic=x",
                         "checkpoints=history&checkpoint_topic=",
-                        "checkpoint_offset=9999999999999999999999", "checkpoints=write"):
+                        "checkpoint_offset=9999999999999999999999", "checkpoints=write",
+                        "checkpoint_before=0", "checkpoint_after=1",
+                        "checkpoint_resume=2", "checkpoint_resume_topic=cache",
+                        "checkpoint_report=yes"):
             self.assertEqual(self.fetch("GET", url + "&" + invalid)[0], 400)
+        status, enriched = self.fetch(
+            "GET",
+            url + "&project=alpha&checkpoint_resume=1&checkpoint_resume_topic=cache"
+            "&checkpoint_before=0&checkpoint_after=6&checkpoint_impact=0&checkpoint_report=1",
+        )
+        self.assertEqual(status, 200)
+        cp = enriched["checkpoints"]
+        self.assertEqual(cp["resume"]["topic"], "cache")
+        self.assertEqual(cp["resume"]["items"][0]["checkpoint"]["id"], "6")
+        self.assertEqual(cp["diff"]["lineage"], "ancestor")
+        self.assertEqual(cp["impact"]["target"]["id"], "0")
+        self.assertIn("markdown", cp["report"])
         self.assertEqual(self.fetch("GET", "/api/tracker/card?ref=entry:task:source&project=beta")[0], 404)
 
     def test_capture_promote_or_attach_and_restore(self):

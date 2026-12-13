@@ -109,6 +109,65 @@ assert.deepEqual(links(select).map(a=>a.href.searchParams.get('project')),record
 assert.ok(links(select).every(a=>a.href.searchParams.get('checkpoint_topic')==='cache'));
 assert.ok(links(checkpointSection(record,page)).filter(a=>a.textContent==='checkpointTopic')
     .every(a=>a.href.searchParams.get('project')==='demo'));
+const richPage={
+  ...page,
+  resumable_count:1,
+  resume:{
+    topic:'cache',
+    items:[{
+      topic:'cache',
+      checkpoint:point,
+      recovery_action:'resume_scratch',
+      scratch:{experiment:'a'.repeat(32),status:'intact',scratch_dir:'/tmp/richi-exp',live_items:[{kind:'temp',path:'/tmp/richi-exp/out.bin',status:'ready'}]},
+      verified_sources:[{reference:'javascript:evil()',status:'external'},{reference:'https://example.test/v1',short_uri:'ra:1234567890abcdef',status:'verified',in_project:true}]
+    }],
+    settled:[{topic:'codec',status:'accepted',summary:'Use zstd'}],
+    continuation:{prompt:'<script>alert(1)</script>',commands:['richi entry get a']}
+  },
+  diff:{
+    before:{id:'p1',topic:'cache',status:'rejected'},
+    after:point,
+    lineage:'direct_revision',
+    identical:false,
+    field_changes:{why:{before:'Old reason',after:'Memory use grew'}},
+    condition_changes:{workers:{change:'changed',before:'2',after:'8'}},
+    measurement_changes:[{metric:'p95',unit:'ms',change:'changed',delta:'-85',
+      before:{value:'315',sample:'1000 req'},after:{value:'230',sample:'1000 req'}}],
+    source_changes:{added:[{reference:'https://example.test/v2'}],removed:[]}
+  },
+  impact:{
+    target:point,
+    task_decision_card:{needs_review:true,question:'Keep write-through?'},
+    remediation_order:[{topic:'cache',checkpoint_id:'p2'},{topic:'rollout',checkpoint_id:'r1'}],
+    affected_checkpoints:[{checkpoint:{...point,id:'r1',topic:'rollout',current:true,status:'accepted'},
+      chain:['p2','r1'],active_risk:true,topic_migrated:false}],
+    related_records:[{ref:'entry:note:1',title:'Consumer note',relation:'cites_experiment'}]
+  },
+  report:{
+    ready_to_close:false,
+    task:{title:"Task 'quote' $HOME"},
+    markdown:'# Report\n<b>literal</b>'
+  }
+};
+const renderedPanels=checkpointSection(record,richPage);
+const panelText=parts(renderedPanels).join(' ');
+for(const expected of ['<script>alert(1)</script>','recovery_resume_scratch','scratch_intact',
+  'lineage_direct_revision','-85 ms','Keep write-through?','p2 → r1','<b>literal</b>']){
+  assert.ok(panelText.includes(expected),expected);
+}
+assert.ok(!links(renderedPanels).some(a=>new URL(a.href,'http://localhost').protocol==='javascript:'));
+location.href='http://localhost/tracker?project=demo&view=backlog&ref=entry%3Aa&checkpoint_resume=1&checkpoint_resume_topic=cache&checkpoint_before=p1&checkpoint_after=p2&checkpoint_impact=p1&checkpoint_report=1';
+setUrl();
+const preserved=new URL(location.href).searchParams;
+assert.equal(preserved.get('checkpoint_resume'),'1');
+assert.equal(preserved.get('checkpoint_resume_topic'),'cache');
+assert.equal(preserved.get('checkpoint_before'),'p1');
+assert.equal(preserved.get('checkpoint_after'),'p2');
+assert.equal(preserved.get('checkpoint_impact'),'p1');
+assert.equal(preserved.get('checkpoint_report'),'1');
+for(const key of ['checkpoint_resume','checkpoint_before','checkpoint_impact','checkpoint_report']){
+  assert.equal(cardUrl('entry:other').searchParams.has(key),false);
+}
 """)
 
     def test_short_board_preview_preserves_the_full_card_text(self):

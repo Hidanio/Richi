@@ -329,6 +329,11 @@
         panel.append(make('p','source-meta',[page.project,dateText(latest.created_at),latest.by,latest.stage].join(' · ')));
         if(latest.needs_recheck)panel.append(make('p','','Нужно перепроверить'));
         panel.append(make('p','summary',latest.summary),make('p','summary','Почему · '+latest.why));
+        const resumeQuery=new URLSearchParams(query);
+        resumeQuery.set('checkpoint_resume','1');
+        const resumeLink=make('a','small primary','Продолжить исследование →');
+        resumeLink.href='/tracker?'+resumeQuery+'#checkpoints';
+        panel.append(resumeLink);
         open.textContent='Все темы и история решений →';
       }else open.textContent='Выбрать проект для просмотра решений →';
       open.href='/tracker?'+query+'#checkpoints';

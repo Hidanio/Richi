@@ -139,6 +139,11 @@ async function checkTaskDecisionPreview() {
   assert.ok(labels.some(label => label.includes('Reviewer · trial')));
   assert.ok(labels.includes('Нужно перепроверить'));
   assert.ok(labels.includes('<b>Keep current version</b>'));
+  const resumeTarget = new URL(panel.children.at(-2).href, context.location);
+  assert.equal(panel.children.at(-2).textContent, 'Продолжить исследование →');
+  assert.equal(resumeTarget.searchParams.get('project'), 'beta');
+  assert.equal(resumeTarget.searchParams.get('checkpoint_resume'), '1');
+  assert.equal(resumeTarget.hash, '#checkpoints');
   const target = new URL(panel.children.at(-1).href, context.location);
   assert.equal(target.searchParams.get('project'), 'beta');
   assert.equal(target.hash, '#checkpoints');
