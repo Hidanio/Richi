@@ -259,17 +259,17 @@
       host.append(element('p', text('В каталоге уже есть опубликованные файлы.', 'This catalog already contains published files.')));
     }
     if (row?.action === 'migration') {
-      host.append(element('p', text('До миграции Richi создаст и проверит резервную копию этой базы. Скопируйте шаги до остановки сервера карты и выполняйте их по очереди.',
-        'Richi creates and verifies a database backup before migration. Copy these steps before stopping the map server and run them one at a time.')));
+      host.append(element('p', text('До миграции Richi создаст и проверит резервную копию базы, а фоновый сервер карты перезапустит автоматически.',
+        'Richi creates and verifies a database backup before migration and restarts the background map server automatically.')));
       if (Array.isArray(details.commands) && details.commands.length) commandBlock(host, details.commands);
       host.append(element('p', details.migration_scope === 'task_corrections'
-        ? text('После запуска карты проверьте, что уведомление о связях с задачами перешло в историю.',
-          'After restarting the map, check that the task link notification has moved to history.')
+        ? text('После выполнения команды проверьте, что уведомление о связях с задачами перешло в историю.',
+          'After running the command, check that the task link notification has moved to history.')
         : access.can_publish
-        ? text('После запуска карты проверьте, что уведомление об обновлении базы перешло в историю.',
-          'After restarting the map, check that the database update notification has moved to history.')
-        : text('После запуска карты вернитесь к этой странице и проверьте доступность файлов.',
-          'After restarting the map, return here and check file access again.')));
+        ? text('После выполнения команды проверьте, что уведомление об обновлении базы перешло в историю.',
+          'After running the command, check that the database update notification has moved to history.')
+        : text('После выполнения команды вернитесь к этой странице и проверьте доступность файлов.',
+          'After running the command, return here and check file access again.')));
     } else if (row?.action === 'update' || access.state === 'update_required') {
       updateGuidance(host, details.development_source, access.config_command);
     }

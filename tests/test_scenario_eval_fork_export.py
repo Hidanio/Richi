@@ -231,16 +231,71 @@ class ScenarioPhase3Tests(unittest.TestCase):
         prod = self.cli(*prefix, "run", "deep-review")["run_id"]
         self.assertIn("current branch or working-tree changes", self.cli(*prefix, "next", prod)["step"]["text"])
         modern = self.cli(*args)["run_id"]
-        for _ in range(7):
+        for _ in range(9):
             step = self.cli(*prefix, "next", modern, "--claim")["step"]
             self.assertIn(target, step["text"])
             self.assertNotIn("working-tree changes", step["text"])
-            self.cli(*prefix, "report", modern, step["key"], "--json", "-",
-                     stdin_text=json.dumps({"status": "done", "summary": "Inspected the specified commits."}))
-        self.assertNotIn("target_notice", self.cli(*args, "--score", modern)["result"])
+            report = {"status": "done", "summary": "Inspected the specified commits."}
+            if step["key"] == "code_critic":
+                # An intermediate critic disproof that the final debate later overturns.
+                report["data"] = {"disproved": [
+                    {"file": "src/pay.py", "line": 3, "severity": "P1", "title": "Payment guard", "evidence": "Initial doubt"}
+                ]}
+            elif step["key"] == "agent_debates":
+                self.assertEqual(step["type"], "storage")
+                report["data"] = {"findings": [
+                    {"file": "src/pay.py", "line": 3, "severity": "P1", "title": "Payment guard",
+                     "evidence": "Confirmed in debate", "status": "confirmed"},
+                    {"file": "src/pay.py", "line": 1, "severity": "nit", "title": "Header style",
+                     "evidence": "Refuted in debate", "status": "disproved"},
+                ]}
+            self.cli(*prefix, "report", modern, step["key"], "--json", "-", stdin_text=json.dumps(report))
+        scored = self.cli(*args, "--score", modern)["result"]
+        self.assertNotIn("target_notice", scored)
+        self.assertEqual(scored["recall"], 1.0)
+        status_payload = self.cli(*prefix, "status", modern, "--findings")
+        reconciled = status_payload["findings"]
+        self.assertEqual([(item["file"], item["line"], item["status"]) for item in reconciled],
+                         [("src/pay.py", 3, "confirmed"), ("src/pay.py", 1, "disproved")])
+        from richi import scenario_findings, scenario_steps
+        with closing(memory.connect(self.db)) as conn:
+            defn = scenarios.builtin_templates()["deep-review"]["definition"]
+            _, modern_meta = scenario_findings._extract_run_findings(defn, scenario_steps._load_steps(conn, modern))
+        self.assertEqual(
+            modern_meta,
+            {"has_disprove": True, "candidates": 2, "disproved": 1, "has_final_step": True, "has_emitting_step": True},
+        )
+
+        # Pure Stage 9 overturn (with 0 Stage 9 disproofs) and zero-disproof Stage 9 runs keep accurate findings_meta.
+        overturn_only = self.cli(*args)["run_id"]
+        for _ in range(9):
+            step = self.cli(*prefix, "next", overturn_only, "--claim")["step"]
+            rep = {"status": "done", "summary": "Checked."}
+            if step["key"] == "code_critic":
+                rep["data"] = {
+                    "findings": [{"file": "src/pay.py", "line": 2, "severity": "P1", "title": "First payment check",
+                                  "evidence": "Kept by critic"}],
+                    "disproved": [{"file": "src/pay.py", "line": 3, "severity": "P1", "title": "Second payment check",
+                                   "evidence": "Doubtful in critic"}],
+                }
+            elif step["key"] == "agent_debates":
+                rep["data"] = {"findings": [
+                    {"file": "src/pay.py", "line": 2, "severity": "P1", "title": "First payment check",
+                     "evidence": "Confirmed", "status": "confirmed"},
+                    {"file": "src/pay.py", "line": 3, "severity": "P1", "title": "Second payment check",
+                     "evidence": "Overturned to confirmed", "status": "confirmed"},
+                ]}
+            self.cli(*prefix, "report", overturn_only, step["key"], "--json", "-", stdin_text=json.dumps(rep))
+        overturned_status = self.cli(*prefix, "status", overturn_only, "--findings")
+        self.assertTrue(all(item["status"] == "confirmed" for item in overturned_status["findings"]))
+        with closing(memory.connect(self.db)) as conn:
+            _, ov_meta = scenario_findings._extract_run_findings(defn, scenario_steps._load_steps(conn, overturn_only))
+        self.assertEqual(ov_meta["has_disprove"], True)
+        self.assertEqual(ov_meta["disproved"], 0)
+        self.assertGreaterEqual(ov_meta["candidates"], 1)
 
         # A legacy run completed its initial self-review before target binding was available.
-        with closing(sqlite3.connect(self.db)) as conn, conn:
+        with closing(memory.connect(self.db)) as conn, conn:
             row = conn.execute("SELECT definition_json FROM scenario_runs WHERE id=?", (modern,)).fetchone()
             old = json.loads(row[0])
             default_target = old["inputs"].pop("target")["default"]
@@ -249,6 +304,23 @@ class ScenarioPhase3Tests(unittest.TestCase):
                 step["params"]["text"] = text.replace("{{inputs.target}}", default_target)
             conn.execute("UPDATE scenario_runs SET definition_json=?, inputs_json='{}' WHERE id=?",
                          (json.dumps(old), modern))
+            from richi import scenario_eval, scenario_runs, scenario_steps
+            run_row = conn.execute("SELECT * FROM scenario_runs WHERE id=?", (modern,)).fetchone()
+            step_rows = scenario_steps._load_steps(conn, modern)
+            latest_def = scenarios.builtin_templates()["deep-review"]["definition"]
+            old_by_id = {s["id"]: s for s in old["steps"]}
+            new_by_id = {s["id"]: s for s in latest_def["steps"]}
+            ctxs = (
+                {"inputs": {}, "definition": old, "definitions": old_by_id, "run_row": run_row,
+                 "steps": scenario_runs._build_steps_context(step_rows, old)},
+                {"inputs": {"target": target}, "definition": latest_def, "definitions": new_by_id,
+                 "run_row": dict(run_row, scope="builtin"),
+                 "steps": scenario_runs._build_steps_context(step_rows, latest_def)},
+            )
+            deb_rows = [r for r in step_rows if r["step_id"] == "agent_debates"]
+            self.assertIsNone(
+                scenario_eval._frozen_contract_error(new_by_id["agent_debates"], old_by_id["agent_debates"], deb_rows, ctxs)
+            )
         copied = self.cli(*prefix, "fork", modern, "--from", "independent_review", "--use-latest")
         self.assertIn("self_review", copied["frozen_steps"])
         notice = self.cli(*args, "--score", copied["run_id"])["result"]["target_notice"]
@@ -257,9 +329,19 @@ class ScenarioPhase3Tests(unittest.TestCase):
         rebuilt = self.cli(*prefix, "fork", copied["run_id"], "--from", "self_review")["run_id"]
         self.assertNotIn("self_review", self.cli(*args, "--score", rebuilt)["result"].get("target_notice", ""))
         legacy = self.cli(*prefix, "fork", modern, "--from", "self_review")["run_id"]
-        task = self.cli(*prefix, "claim", legacy, "self_review")["step"]["text"]
-        self.assertIn(target, task)
-        self.assertNotIn("working-tree changes", task)
+        seen_keys = []
+        while True:
+            nxt = self.cli(*prefix, "next", legacy, "--claim")
+            if nxt["step"] is None:
+                self.assertEqual(nxt["run_status"], "done")
+                break
+            legacy_step = nxt["step"]
+            seen_keys.append((legacy_step["key"], legacy_step["type"]))
+            self.assertIn(target, legacy_step["text"])
+            self.assertNotIn("working-tree changes", legacy_step["text"])
+            self.cli(*prefix, "report", legacy, legacy_step["key"], "--json", "-",
+                     stdin_text=json.dumps({"status": "done", "summary": "Inspected legacy target."}))
+        self.assertIn(("agent_debates", "storage"), seen_keys)
 
     def test_embedded_review_and_measurement_targets(self):
         case = self._save_case()

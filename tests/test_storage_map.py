@@ -965,6 +965,8 @@ class StorageMapHTTPTests(unittest.TestCase):
         self.assertEqual(code, 200)
         self.assertEqual(ov["store_status"], "migration_required")
         self.assertIn("richi --workspace legacy migrate", ov["store_message"])
+        # The command pauses and resumes the running map itself; no manual stop/start chain.
+        self.assertNotIn("map stop", ov["store_message"])
 
         # Future unsupported schema version reports unsupported_schema rather than uninitialized.
         with closing(sqlite3.connect(legacy_db)) as conn, conn:
@@ -1216,6 +1218,7 @@ class StorageMapHTTPTests(unittest.TestCase):
             c_pend, ov_pend = self.request("GET", "/api/storage/overview")
             self.assertEqual((c_pend, ov_pend["store_status"]), (200, "restore_pending"))
             self.assertIn("--resume-pending att-777", ov_pend["recovery_command"])
+            self.assertNotIn("&&", ov_pend["recovery_command"])
         finally:
             pending_file.unlink(missing_ok=True)
 
@@ -1225,6 +1228,7 @@ class StorageMapHTTPTests(unittest.TestCase):
         self.assertEqual((c_miss, ov_miss["store_status"]), (200, "restore_required"))
         self.assertFalse(ov_miss["writable"])
         self.assertIn("artifact restore", ov_miss["recovery_command"])
+        self.assertNotIn("&&", ov_miss["recovery_command"])
         code, missing_tree = self.request("GET", "/api/storage/tree")
         self.assertEqual((code, missing_tree["code"]), (409, "database_replaced"))
 
@@ -1238,6 +1242,7 @@ class StorageMapHTTPTests(unittest.TestCase):
         c_miss, ov_miss = self.request("GET", "/api/storage/overview")
         self.assertEqual((c_miss, ov_miss["store_status"]), (200, "restore_required"))
         self.assertIn("artifact restore", ov_miss["recovery_command"])
+        self.assertNotIn("&&", ov_miss["recovery_command"])
 
     def test_download_preflight_above_8mib_integrity_and_catalog_lock_key_rotation(self):
         big_file = self.root / "big-dump.bin"

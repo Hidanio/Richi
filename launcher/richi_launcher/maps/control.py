@@ -175,13 +175,30 @@ def stop(port, health, timeout=STOP_TIMEOUT):
         pass
     except PermissionError:
         raise Refused(Reason.NOT_PERMITTED, port, pid) from None
-    deadline = time.monotonic() + timeout
+    now = time.monotonic()
+    deadline = now + timeout
+    next_signal = now + 1.0
     while True:
         live = read_health(port, timeout=0.2)
         if not (is_map(live) and live["pid"] == pid) and port_free(port):
             break
-        if time.monotonic() > deadline:
+        if is_map(live) and live["pid"] == pid and live["runtime"] != health["runtime"]:
+            raise Refused(Reason.CHANGED, port, pid)
+        now = time.monotonic()
+        if now > deadline:
             raise Refused(Reason.TIMEOUT, port, pid)
+        if now >= next_signal:
+            next_signal = now + 1.0
+            # Python can clear a signal's exception inside a weakref or GC callback; nudge
+            # the same still-listening server again without signalling anything draining or replaced.
+            if (is_map(live) and live["pid"] == pid and live["runtime"] == health["runtime"]
+                    and inspect(health, port)[0] is not None and runs_map(pid, health["runtime"])):
+                try:
+                    os.kill(pid, signal.SIGTERM)
+                except ProcessLookupError:
+                    pass
+                except PermissionError:
+                    raise Refused(Reason.NOT_PERMITTED, port, pid) from None
         time.sleep(0.05)
     deadline = time.monotonic() + EXIT_TIMEOUT
     exited = not _alive_as(pid, health["runtime"])

@@ -76,19 +76,21 @@ def stop_test_map(started, database):
     database = str(Path(database).resolve())
     port = urlsplit(started["url"]).port
     health = maps.read_health(port)
-    if maps.is_map(health) and health["pid"] == pid and health.get("database") == database:
-        if database not in (maps.process_arguments(pid) or ()):
+    active_pid = health["pid"] if maps.is_map(health) and health.get("database") == database else None
+    if active_pid is not None:
+        if database not in (maps.process_arguments(active_pid) or ()):
             raise AssertionError("Cannot verify the test store in the map's process arguments")
         # stop verifies the runner, its owner and its listening socket before signalling.
-        if maps.stop(port, health).exited:
+        if maps.stop(port, health).exited and active_pid == pid:
             return
     # A map already draining can have closed its listener and still be cleaning its files.
     # A zombie no longer has an argument vector and cannot write anything.
     deadline = time.monotonic() + 20
-    while database in (maps.process_arguments(pid) or ()):
-        if time.monotonic() >= deadline:
-            raise AssertionError("Test map %d is still running for %s" % (pid, database))
-        time.sleep(0.05)
+    for candidate in dict.fromkeys(p for p in (pid, active_pid) if p is not None):
+        while database in (maps.process_arguments(candidate) or ()):
+            if time.monotonic() >= deadline:
+                raise AssertionError("Test map %d is still running for %s" % (candidate, database))
+            time.sleep(0.05)
 
 
 def cli_environment(directory, **overrides):

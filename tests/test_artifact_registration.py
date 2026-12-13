@@ -62,19 +62,31 @@ class ArtifactRegistrationTests(unittest.TestCase):
                 old.rename(self.root / (destination + suffix))
 
     def test_live_legacy_map_guards_first_migration(self):
+        from richi_launcher.config import resolve_settings
+        from urllib.request import urlopen
+
         self.legacy_store(self.db)
         self.assertFalse(workspace.registry_path().exists())
-        started = self.installed("map", "--port", free_port(), "--no-open")
-        try:
+        # A live non-map reader still blocks first migration before touching registration.
+        with workspace.operation_lock(resolve_settings(db=str(self.db))):
             with self.assertRaises(workspace.ArtifactError) as caught:
                 self.run_cli("migrate")
             self.assertEqual(caught.exception.code, "busy")
             self.assertFalse(workspace.registry_path().exists())
             with closing(sqlite3.connect(self.db)) as conn:
                 self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 3)
+
+        # A background richi map on the unregistered legacy store is paused, migrated and resumed automatically.
+        started = self.installed("map", "--port", free_port(), "--no-open")
+        try:
+            self.assertEqual(self.installed("migrate")["status"], "migrated")
+            self.assertTrue(workspace.registry_path().exists())
+            with urlopen(started["url"].rstrip("/") + "/api/health", timeout=10) as response:
+                resumed = json.load(response)
+            self.assertEqual(resumed["database"], str(self.db))
+            self.assertNotEqual(resumed["pid"], started["pid"])
         finally:
             stop_test_map(started, str(self.db))
-        self.assertEqual(self.run_cli("migrate")["status"], "migrated")
 
     def test_foreign_database_rejected_before_reserving_path(self):
         with closing(sqlite3.connect(self.db)) as conn:

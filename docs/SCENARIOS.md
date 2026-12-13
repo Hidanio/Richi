@@ -96,7 +96,7 @@ workflow:
   |---|---|---|
   | `onboarding` | `onboarding`, `project-onboarding` | Interactive tour of all Richi capabilities (with the live `/onboarding` visual cockpit) for new installs, plus repository onboarding, `/#storage` architecture dossier & initial knowledge base |
   | `development` | `feature-development`, `release-notes` | End-to-end feature delivery (`/#storage` spec, implementation, tests, embedded `block-grounded-review`, memory & Git anchors) and release readiness with `/#storage` changelogs |
-  | `review` | `pre-commit-review`, `review`, `deep-review`, `bug-hunt` | Fast pre-commit diff checks, multi-angle PR reviews, seven-stage code & architecture reviews with `/#storage` ADR reports, and replicated adversarial bug hunts with remediation |
+  | `review` | `pre-commit-review`, `review`, `deep-review`, `bug-hunt` | Fast pre-commit diff checks, multi-angle PR reviews, nine-stage research code, test & architecture reviews with `/#storage` ADR reports, and replicated adversarial bug hunts with remediation |
   | `research` | `engineering-research`, `incident-triage`, `baseline-check` | Hypotheses & cleanup-tracked experiments with `/#storage` benchmark traces, production RCA bundles, and baseline metric comparisons |
   | `system` | `knowledge-validation`, `knowledge-curation`, `workspace-hygiene` | Periodic Richi maintenance (run in a dedicated clean service chat): Gate-D4 conditional TTL & Git-drift validation, hypothesis quarantine & provenance-safe deduplication, and SQLite / `/#storage` (`verify`/`repack`/`backup`) / worktree cleanup |
 

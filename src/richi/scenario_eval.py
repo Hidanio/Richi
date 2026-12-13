@@ -121,7 +121,7 @@ def _admission_conditions(step, context):
 def _execution_contract(step, context):
     """Bind the same parameter and check templates the scenario format validates."""
     params = dict(step.get("params", {}))
-    if step["type"] == "instruction":
+    if step["type"] in ("instruction", "storage"):
         params["text"] = scenario_runs.instruction_text(step, context["run_row"], context["definition"])
     checks = step.get("checks", [])
     fields = []

@@ -33,7 +33,14 @@ class ScenariosStoreTests(unittest.TestCase):
         self.assertEqual([step["id"] for step in review["steps"]], ["context", "angle", "merge", "approve"])
         deep = templates["deep-review"]["definition"]
         self.assertEqual(scenario_format.normalize(deep), deep)
-        self.assertEqual(len(deep["steps"]), 7)
+        self.assertEqual(
+            [step["id"] for step in deep["steps"]],
+            [
+                "self_review", "independent_review", "user_journey_check", "test_suite_review",
+                "cross_review", "code_critic", "architecture_review", "architecture_critic",
+                "agent_debates",
+            ],
+        )
         listing = scenarios.list_templates()
         self.assertEqual(
             [item["id"] for item in listing["templates"]],
