@@ -309,43 +309,48 @@ def _legacy_research_result(record):
     return None
 
 
-def _checkpoint_page(conn, record, params, *, settings=None, schema=0):
+def _checkpoint_page(conn, record, params, *, schema=0):
     """Keep decisions separate from the board shared by a task's projects."""
     from . import checkpoints
 
     history = params.get("checkpoints") == "history"
     topic = params.get("checkpoint_topic")
     for name in ("checkpoint_topic", "checkpoint_before", "checkpoint_after",
-                 "checkpoint_impact", "checkpoint_resume_topic"):
+                 "checkpoint_impact", "checkpoint_resume_topic", "checkpoint_pick"):
         if params.get(name) is not None:
             memory.identifier(params[name], name)
     scope = params.get("project")
+    task_id = record["native_id"]
     if scope is None:
         if len(record["project_ids"]) != 1:
+            if not any(checkpoints.has_any(conn, task_id, pid) for pid in record["project_ids"]):
+                return None
             return {"project": None, "history": history, "topic": topic}
         scope = record["project_ids"][0]
     offset = params.get("checkpoint_offset", 0)
     limit = 5
-    task_id = record["native_id"]
+    journal = checkpoints.open_journal(conn, task_id, scope)
     page = checkpoints.list_points(conn, task_id, scope, history=history, topic=topic,
-                                   limit=limit, offset=offset)
+                                   limit=limit, offset=offset, journal=journal)
     for point in page["items"]:
         annotate_artifact_sources(conn, point["sources"], scope, schema)
     result = dict(page, history=history, topic=topic,
-                  resumable_count=checkpoints.resumable_count(conn, task_id, scope),
+                  resumable_count=checkpoints.resumable_count(conn, task_id, scope, journal=journal),
                   previous_offset=max(0, offset - limit) if offset else None)
     if params.get("checkpoint_resume") == "1":
-        result["resume"] = checkpoints.resume(
-            conn, task_id, scope, topic=params.get("checkpoint_resume_topic"), settings=settings
+        result["_pending_resume"] = checkpoints.prepare_resume(
+            conn, task_id, scope, topic=params.get("checkpoint_resume_topic"), journal=journal
         )
     if "checkpoint_before" in params:
         result["diff"] = checkpoints.diff_points(
-            conn, task_id, scope, params["checkpoint_before"], params["checkpoint_after"]
+            conn, task_id, scope, params["checkpoint_before"], params["checkpoint_after"], journal=journal
         )
     if "checkpoint_impact" in params:
-        result["impact"] = checkpoints.impact(conn, task_id, scope, params["checkpoint_impact"])
+        result["impact"] = checkpoints.impact(
+            conn, task_id, scope, params["checkpoint_impact"], journal=journal
+        )
     if params.get("checkpoint_report") == "1":
-        result["report"] = checkpoints.report(conn, task_id, scope)
+        result["report"] = checkpoints.report(conn, task_id, scope, journal=journal)
     return result
 
 
@@ -363,6 +368,7 @@ def handle_tracker_http(database, store, workspace, settings, *, query=None, bod
                     "checkpoints", "checkpoint_offset", "checkpoint_topic",
                     "checkpoint_before", "checkpoint_after", "checkpoint_impact",
                     "checkpoint_resume", "checkpoint_resume_topic", "checkpoint_report",
+                    "checkpoint_pick",
                 }
             if project_page:
                 allowed = {"project", "view", "query", "limit", "offset", "category", "kind", "hypothesis"}
@@ -444,7 +450,9 @@ def handle_tracker_http(database, store, workspace, settings, *, query=None, bod
                     schema = conn.execute("PRAGMA user_version").fetchone()[0]
                     annotate_artifact_sources(conn, record["sources"], scope, schema)
                     if record["node_type"] == "entry" and record["kind"] == "task" and record["project_ids"]:
-                        payload["checkpoints"] = _checkpoint_page(conn, record, params, settings=settings, schema=schema)
+                        cp_page = _checkpoint_page(conn, record, params, schema=schema)
+                        if cp_page is not None:
+                            payload["checkpoints"] = cp_page
                     if record["node_type"] == "entry" and schema >= 4 and not graph.is_artifact_draft(conn):
                         membership = conn.execute(
                             "SELECT entry_id AS id, project_id, role, state, source_ref, task_id FROM tracker_items "
@@ -500,6 +508,10 @@ def handle_tracker_http(database, store, workspace, settings, *, query=None, bod
                     return None
                 payload = tracker.command(conn, action, params, experiment=experiment,
                                           task_files=task_files, review_error=review_error)
+        if reading and card and isinstance(payload.get("checkpoints"), dict) and "_pending_resume" in payload["checkpoints"]:
+            from . import checkpoints
+            pending_resume = payload["checkpoints"].pop("_pending_resume")
+            payload["checkpoints"]["resume"] = checkpoints.finish_resume(pending_resume, settings)
     except memory.MemoryError as exc:
         code = exc.code or "invalid_request"
         status = {"not_found": 404, "conflict": 409, "migration_required": 409}.get(code, 400)

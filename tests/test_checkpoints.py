@@ -220,8 +220,10 @@ class CheckpointTests(TestCase):
         self.assertEqual(self.listing("--history")["items"][1]["sources"], [source])
 
     def test_resume_verifies_scratch_experiments_artifacts_and_settled_constraints(self):
+        import shlex
         import shutil
         from pathlib import Path
+        from richi_launcher.config import resolve_settings
 
         exp_live = self.cli("--project-path", self.store.root / "repo", "cleanup", "start")
         live_file = Path(exp_live["scratch_dir"]) / "partial.bin"
@@ -272,6 +274,38 @@ class CheckpointTests(TestCase):
         self.assertEqual(by_topic["clock-skew"]["recovery_action"], "fix_and_rerun")
         self.assertTrue(any("cleanup report" in cmd for cmd in res["continuation"]["commands"]))
         self.assertIn("codec", res["continuation"]["prompt"])
+        cli_parser = memory.parser()
+        for cmd in res["continuation"]["commands"]:
+            argv = shlex.split(cmd)
+            self.assertEqual(argv[0], "richi")
+            cli_parser.parse_args(argv[1:])
+            if argv[1:3] == ["artifact", "cat"]:
+                cat_out = self.store.art("cat", argv[3])
+                self.assertEqual(cat_out["status"], "ok")
+
+        # Empty surviving scratch_dir remains intact; timed-out scan reports incomplete -> resume_step.
+        exp_empty = self.cli("--project-path", self.store.root / "repo", "cleanup", "start")
+        self.addCleanup(lambda: shutil.rmtree(exp_empty["scratch_dir"], ignore_errors=True))
+        self.put(point("empty-1", topic="empty-scratch", status="in_progress",
+                       cleanup_experiment=exp_empty["experiment"], sources=[{"reference": "ra:note-7"}]))
+        res_empty = self.cli("checkpoint", "resume", self.task, "--project", "search", "--topic", "empty-scratch")
+        self.assertEqual(res_empty["items"][0]["scratch"]["status"], "intact")
+        self.assertEqual(res_empty["items"][0]["recovery_action"], "resume_scratch")
+        self.assertEqual(res_empty["items"][0]["verified_sources"][0]["source_kind"], "external")
+        self.assertTrue(res_empty["items"][0]["all_sources_available"])
+
+        from richi import cleanup
+        settings = resolve_settings(db=self.store.db)
+        timed_out = cleanup.recovery_state(settings, exp_live["experiment"],
+                                           checked_project="search", deadline=0.0)
+        self.assertEqual(timed_out["status"], "incomplete")
+
+        # Replay idempotency holds even after cleanup_experiment receipt disappears from disk.
+        receipt_file = cleanup.registry_dir(settings) / (exp_empty["experiment"] + ".json")
+        receipt_file.unlink()
+        replay_res = self.put(point("empty-1", topic="empty-scratch", status="in_progress",
+                                    cleanup_experiment=exp_empty["experiment"], sources=[{"reference": "ra:note-7"}]))
+        self.assertEqual(replay_res[0]["status"], "replayed")
 
         single = self.cli("checkpoint", "resume", self.task, "--project", "search", "--topic", "codec")
         self.assertEqual(single["resumable_count"], 1)
@@ -384,9 +418,17 @@ class CheckpointTests(TestCase):
         self.assertEqual(imp["counts"]["current_affected"], 2)
         self.assertEqual(imp["counts"]["active_risk"], 2)
         self.assertEqual(imp["counts"]["migrated_historical"], 1)
-        self.assertEqual([x["topic"] for x in imp["remediation_order"]], ["shard-layout", "rebalance"])
+        self.assertEqual([x["topic"] for x in imp["remediation_order"]], ["hash-seed", "shard-layout", "rebalance"])
         self.assertTrue(imp["task_decision_card"]["needs_review"])
         self.assertIn("entry:note:consumer", [r["ref"] for r in imp["related_records"]])
+
+        # Impact called directly on the newly appended invalidating head h2 finds unmigrated dependents of h1.
+        imp_h2 = self.cli("checkpoint", "impact", self.task, "h2", "--project", "search")
+        self.assertEqual(imp_h2["counts"]["current_affected"], 2)
+        self.assertEqual(imp_h2["counts"]["active_risk"], 2)
+        self.assertEqual(imp_h2["counts"]["migrated_historical"], 0)
+        self.assertEqual([x["topic"] for x in imp_h2["remediation_order"]], ["hash-seed", "shard-layout", "rebalance"])
+        self.assertTrue(imp_h2["task_decision_card"]["needs_review"])
 
         out_md = self.store.root / "assembled-report.md"
         rep = self.cli("checkpoint", "report", self.task, "--project", "search",
@@ -400,6 +442,189 @@ class CheckpointTests(TestCase):
         self.assertIn("Rejected alternatives and failed attempts", md_text)
         with self.assertRaisesRegex(memory.MemoryError, "already exists"):
             self.cli("checkpoint", "report", self.task, "--project", "search", "--output", str(out_md))
+
+        # Guard managed workspace paths, case-folded DB sidecars, and directory/dot paths in write_report.
+        from richi import artifact_workspace
+        from richi_launcher.config import resolve_settings
+        settings = resolve_settings(db=self.store.db)
+        for bad_out in (
+            str(self.store.db.parent / (self.store.db.name.upper() + "-wal")),
+            str(artifact_workspace.journal_path(settings)),
+            str(self.store.root) + "/",
+            str(self.store.root / "."),
+        ):
+            with self.subTest(bad_out=bad_out), self.assertRaises(memory.MemoryError):
+                self.cli("checkpoint", "report", self.task, "--project", "search", "--output", bad_out)
+
+    def test_order_independent_measurement_diff_shortlink_impact_cycles_and_check_hints(self):
+        from richi import graph
+        from richi.errors import ArtifactError
+
+        pub = self.store.publish()
+        published = pub["files"][0]
+        short = self.store.art("shorten", published["uri"])["short_uri"]
+        ver_uri = pub["version_uri"]
+
+        # Task decision card stores raw ra:<16> shortlink while checkpoint stores canonical file URI.
+        task = self.cli("entry", "get", self.task)
+        for k in ("created_at", "history"):
+            task.pop(k, None)
+        task["expected_updated_at"] = task.pop("updated_at")
+        task["decision_card"] = {
+            "question": "Adopt trace parameters?",
+            "observations": [{"text": "Measured trace.", "reference": short}],
+            "recommendation": None,
+            "decision": {"status": "accepted", "by": "owner", "text": "Adopt.", "reference": short},
+            "reconsider_when": "Trace shifts.",
+        }
+        self.store.sqlwrite("entry", task)
+        self.store.sqlwrite("project", {"id": "foreign", "name": "Foreign"})
+        self.store.sqlwrite("entry", {"id": "exp:local", "kind": "experiment", "project_ids": ["search"],
+                                      "title": "Local exp", "summary": "S", "sources": [{"reference": "x"}]})
+        self.store.sqlwrite("entry", {"id": "note:ver-cite", "kind": "note", "project_ids": ["search"],
+                                      "title": "Cites version", "summary": "S",
+                                      "sources": [{"type": "artifact", "reference": ver_uri}]})
+        self.store.sqlwrite("entry", {"id": "note:foreign", "kind": "note", "project_ids": ["foreign"],
+                                      "title": "Foreign secret", "summary": "S",
+                                      "sources": [{"reference": "entry:exp:local"}]})
+        with closing(memory.connect(self.store.db)) as conn, memory.transaction(conn):
+            graph.put(conn, {"id": "edge:cross", "from_ref": "entry:exp:local", "to_ref": "entry:note:foreign",
+                             "kind": "informs", "description": "Cross", "knowledge_state": "confirmed",
+                             "sources": [{"reference": "x"}]}, "edge", memory)
+
+        self.put([
+            point("a1", topic="alpha", status="accepted",
+                  conditions={"batch_size": "50", "workers": "2"},
+                  sources=[{"type": "artifact", "reference": short, "sha256": published["sha256"],
+                            "observed_at": "2026-12-01",
+                            "measurements": [
+                                {"metric": "p95", "value": "100", "unit": "ms", "sample": "steady-1k"},
+                                {"metric": "p95", "value": "500", "unit": "ms", "sample": "warmup"},
+                            ]},
+                           {"reference": "entry:exp:local"}]),
+            point("b1", topic="beta", status="accepted", depends_on=["a1"]),
+        ])
+
+        # Reject circular topic dependency (a2 -> b1 -> a1).
+        with self.assertRaisesRegex(memory.MemoryError, "Circular topic dependency"):
+            self.put(point("a-cycle", base="a1", topic="alpha", depends_on=["b1"]))
+
+        # Invalidating current head flags direct dependent with dependency_invalid.
+        self.put(point("inv-root", topic="inv-topic", status="invalid"))
+        self.put(point("inv-child", topic="inv-child-topic", status="accepted", depends_on=["inv-root"]))
+        child_view = self.cli("checkpoint", "list", self.task, "--project", "search", "--topic", "inv-child-topic")["items"][0]
+        self.assertTrue(child_view["needs_recheck"])
+        self.assertIn("dependency_invalid:inv-root", child_view["recheck_reasons"])
+
+        # Order-independent two-pass measurement diff + observed_at source diff.
+        self.put([
+            point("m-order-1", topic="m-order", status="rejected",
+                  sources=[{"reference": "https://example.test/m", "observed_at": "2026-12-01",
+                            "measurements": [
+                                {"metric": "p95", "value": "145", "unit": "ms", "sample": "4w"},
+                                {"metric": "p95", "value": "230", "unit": "ms", "sample": "2w"},
+                            ]}]),
+            point("m-order-2", base="m-order-1", topic="m-order", status="rejected",
+                  sources=[{"reference": "https://example.test/m", "observed_at": "2026-12-02",
+                            "measurements": [
+                                {"metric": "p95", "value": "230", "unit": "ms", "sample": "2w"},
+                                {"metric": "p95", "value": "140", "unit": "ms", "sample": "4w-5k"},
+                            ]}]),
+            point("m-order-3", base="m-order-2", topic="m-order", status="rejected",
+                  sources=[{"reference": "https://example.test/m", "observed_at": "2026-12-02",
+                            "measurements": [
+                                {"metric": "p95", "value": "230", "unit": "ms", "sample": "2w"},
+                                {"metric": "p95", "value": "145", "unit": "ms", "sample": "4w"},
+                            ]}]),
+        ])
+        d_fwd = self.cli("checkpoint", "diff", self.task, "m-order-1", "m-order-2", "--project", "search")
+        d_rev = self.cli("checkpoint", "diff", self.task, "m-order-3", "m-order-2", "--project", "search")
+        self.assertEqual(d_fwd["measurement_changes"], d_rev["measurement_changes"])
+        self.assertEqual(d_fwd["measurement_changes"][0]["delta"], "-5")
+        self.assertEqual(len(d_fwd["source_changes"]["modified"]), 1)
+
+        # Shortlink & version-vs-file matching + cross-project graph_edges isolation in impact.
+        self.put(point("a2", base="a1", topic="alpha", status="invalid",
+                       summary="Триал `a2`\r\nстрока 2", why="Причина `x`\rразделитель",
+                       conditions={"cmd": "run `bench`"},
+                       sources=[{"reference": "https://example.test/ru"}]))
+        imp_a2 = self.cli("checkpoint", "impact", self.task, "a2", "--project", "search")
+        self.assertTrue(imp_a2["task_decision_card"]["needs_review"])
+        imp_a1 = self.cli("checkpoint", "impact", self.task, "a1", "--project", "search")
+        rel_refs = [r["ref"] for r in imp_a1["related_records"]]
+        self.assertIn("entry:note:ver-cite", rel_refs)
+        self.assertNotIn("entry:note:foreign", rel_refs)
+
+        # Check diagnostics: existing_topics on typo, omitted_conditions & suspected_key_drift on synonym.
+        no_rec = self.cli("checkpoint", "check", self.task, "--project", "search",
+                          "--topic", "alfa", "--condition", "workers=2")
+        self.assertEqual(no_rec["action"], "no_record")
+        self.assertIn("alpha", no_rec["existing_topics"])
+        drift_chk = self.cli("checkpoint", "check", self.task, "--project", "search",
+                             "--topic", "alpha", "--condition", "worker_count=2")
+        # Reset alpha to accepted (with CR/LF in summary) to test compare_changes drift & report CR stripping.
+        self.put(point("a3", base="a2", topic="alpha", status="accepted",
+                       summary="Принятый вывод\r\nвторая строка\rтретья",
+                       conditions={"batch_size": "50", "workers": "2"}))
+        # Guard huge scientific exponents, -0.00 delta, and duplicate (metric, unit, sample) row order.
+        self.put([
+            point("exp-1", topic="huge-exp", status="rejected",
+                  sources=[{"reference": "https://example.test/e",
+                            "measurements": [
+                                {"metric": "huge", "value": "1e999999999", "unit": "ops", "sample": "s1"},
+                                {"metric": "zero", "value": "0", "unit": "ms", "sample": "s1"},
+                                {"metric": "dup", "value": "100", "unit": "ms", "sample": "same"},
+                                {"metric": "dup", "value": "200", "unit": "ms", "sample": "same"},
+                            ]}]),
+            point("exp-2", base="exp-1", topic="huge-exp", status="rejected",
+                  sources=[{"reference": "https://example.test/e",
+                            "measurements": [
+                                {"metric": "huge", "value": "2e999999999", "unit": "ops", "sample": "s1"},
+                                {"metric": "zero", "value": "-0.00", "unit": "ms", "sample": "s1"},
+                                {"metric": "dup", "value": "200", "unit": "ms", "sample": "same"},
+                                {"metric": "dup", "value": "150", "unit": "ms", "sample": "same"},
+                            ]}]),
+        ])
+        huge_diff = self.cli("checkpoint", "diff", self.task, "exp-1", "exp-2", "--project", "search")
+        self.assertEqual(huge_diff["unchanged_measurements_count"], 1)
+        by_m = {m["metric"]: m for m in huge_diff["measurement_changes"]}
+        self.assertEqual(by_m["zero"]["delta"], "0")
+        self.assertEqual(by_m["dup"]["delta"], "+50")
+        self.assertTrue(by_m["huge"]["delta"] is None or len(by_m["huge"]["delta"]) < 64)
+        drift_chk = self.cli("checkpoint", "check", self.task, "--project", "search",
+                             "--topic", "alpha", "--condition", "worker_count=2")
+        self.assertEqual(drift_chk["action"], "compare_changes")
+        self.assertEqual(drift_chk["omitted_conditions"], ["batch_size", "workers"])
+        self.assertEqual(drift_chk["suspected_key_drift"][0]["recorded_key"], "workers")
+        self.assertEqual(drift_chk["suspected_key_drift"][0]["proposed_key"], "worker_count")
+
+        # Russian pluralization & Markdown code/carriage-return escaping + preview read_more.
+        rep_ru = self.cli("checkpoint", "report", self.task, "--project", "search", "--language", "ru")
+        self.assertIn("``", rep_ru["markdown"])
+        self.assertNotIn("\r", rep_ru["markdown"])
+        with closing(memory.connect(self.store.db, readonly=True)) as conn:
+            prev = checkpoints.preview(conn, self.task, "search")
+            self.assertEqual(prev["read_more"],
+                             {"command": "checkpoint list", "task": self.task, "project": "search"})
+
+        # Malformed checkpoint metadata in restore bundle maps cleanly to invalid_bundle instead of KeyError.
+        bundle = self.store.root / "bad-bundle"
+        self.store.art("backup", "--output", bundle)
+        bdb = bundle / "database.sqlite3"
+        bdb.chmod(0o600)
+        with closing(memory.connect(bdb)) as bconn, bconn:
+            bconn.execute("INSERT INTO metadata(key, value) VALUES (?, ?)",
+                          (checkpoints.POINTS + '["search","t"]:corrupt', "{}"))
+        size, sha = artifact_backup.size_digest(bdb)
+        mpath = bundle / "manifest.json"
+        mpath.chmod(0o600)
+        manifest = json.loads(mpath.read_text(encoding="utf-8"))
+        manifest["database"].update(size_bytes=size, sha256=sha)
+        mpath.write_text(json.dumps(manifest), encoding="utf-8")
+        self.store.lose_db()
+        with self.assertRaises(ArtifactError) as ctx:
+            self.store.art("restore", bundle)
+        self.assertEqual(ctx.exception.code, "invalid_bundle")
 
 
 class CheckpointCliTests(TestCase):

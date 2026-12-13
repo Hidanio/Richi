@@ -313,33 +313,39 @@
   async function taskDecisionPreview(panel,ref,project){
     const query=new URLSearchParams({ref});
     if(project)query.set('project',project);
+    let en=false;
+    try{en=typeof sessionStorage!=='undefined'&&sessionStorage.getItem('tracker-lang')==='en';}catch{}
     try{
       const response=await fetch('/api/tracker/card?'+query,{cache:'no-store'});
       if(!response.ok)throw Error();
       const {checkpoints:page}=await response.json();
       if(!panel.isConnected||!page||(page.project&&!page.items.length))return;
-      addSection(panel,'Решения по задаче');
+      addSection(panel,en?'Task decisions':'Решения по задаче');
       query.set('view','tasks');
       const open=make('a','small');
       if(page.project){
-        const status={proposed:'Предложено',accepted:'Принято',rejected:'Отклонено',in_progress:'В работе',
-          done:'Завершено',inconclusive:'Нет однозначного вывода',invalid:'Недействительно'};
-        const latest=page.items[0];
+        const status=en
+          ?{proposed:'Proposed',accepted:'Accepted',rejected:'Rejected',in_progress:'In progress',
+            done:'Done',inconclusive:'Inconclusive',invalid:'Invalid'}
+          :{proposed:'Предложено',accepted:'Принято',rejected:'Отклонено',in_progress:'В работе',
+            done:'Завершено',inconclusive:'Нет однозначного вывода',invalid:'Недействительно'};
+        const latest=page.items.find(p=>p.needs_recheck||['in_progress','invalid','inconclusive','proposed'].includes(p.status))||page.items[0];
         panel.append(make('strong','summary',latest.topic+' · '+status[latest.status]));
         panel.append(make('p','source-meta',[page.project,dateText(latest.created_at),latest.by,latest.stage].join(' · ')));
-        if(latest.needs_recheck)panel.append(make('p','','Нужно перепроверить'));
-        panel.append(make('p','summary',latest.summary),make('p','summary','Почему · '+latest.why));
+        if(latest.needs_recheck)panel.append(make('p','',en?'Needs rechecking':'Нужно перепроверить'));
+        panel.append(make('p','summary',latest.summary),make('p','summary',(en?'Why · ':'Почему · ')+latest.why));
         const resumeQuery=new URLSearchParams(query);
         resumeQuery.set('checkpoint_resume','1');
-        const resumeLink=make('a','small primary','Продолжить исследование →');
+        if(page.resumable_count===0)resumeQuery.set('checkpoint_resume_topic',latest.topic);
+        const resumeLink=make('a','small primary',en?'Continue research →':'Продолжить исследование →');
         resumeLink.href='/tracker?'+resumeQuery+'#checkpoints';
         panel.append(resumeLink);
-        open.textContent='Все темы и история решений →';
-      }else open.textContent='Выбрать проект для просмотра решений →';
+        open.textContent=en?'All topics and decision history →':'Все темы и история решений →';
+      }else open.textContent=en?'Choose a project to view decisions →':'Выбрать проект для просмотра решений →';
       open.href='/tracker?'+query+'#checkpoints';
       panel.append(open);
     }catch{
-      if(panel.isConnected)panel.append(make('p','detail-note','Не удалось загрузить решения по задаче.'));
+      if(panel.isConnected)panel.append(make('p','detail-note',en?'Could not load task decisions.':'Не удалось загрузить решения по задаче.'));
     }
   }
   function renderNodeDetail(node){

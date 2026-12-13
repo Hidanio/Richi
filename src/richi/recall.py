@@ -1444,10 +1444,7 @@ def _task_checkpoints(conn, item, record, project, checked_project):
     if not scope or scope not in projects:
         return None
     from . import checkpoints
-    preview = checkpoints.preview(conn, record["id"], scope)
-    if preview:
-        preview["read_more"] = {"command": "checkpoint list", "task": record["id"], "project": scope}
-    return preview
+    return checkpoints.preview(conn, record["id"], scope)
 
 
 def recall_with_terms(conn, args, api, *, bounded=True, additional_matches=None, planning_matches=None):

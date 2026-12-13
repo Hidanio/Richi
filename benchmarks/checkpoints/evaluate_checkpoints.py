@@ -25,13 +25,16 @@ class ArmRun:
     database: Path
     write_calls: int = 0
     write_input_bytes: int = 0
+    author_read_calls: int = 0
+    author_read_output_bytes: int = 0
     read_calls: int = 0
     read_output_bytes: int = 0
     store_bytes_after_writes: int = 0
     database_unchanged_by_reads: bool = True
     checks: dict = field(default_factory=dict)
 
-    def cli(self, *args, payload=None, is_write=False, expect_error=False, timeout=30):
+    def cli(self, *args, payload=None, is_write=False, is_author_read=False,
+            extra_input_bytes=0, expect_error=False, timeout=30):
         profile = self.database.parent / "profile"
         env = {k: v for k, v in os.environ.items()
                if not k.startswith("RICHI_") and k not in {
@@ -52,6 +55,10 @@ class ArmRun:
             self.write_calls += 1
             if stdin_text is not None:
                 self.write_input_bytes += len(stdin_text.encode("utf-8"))
+            self.write_input_bytes += extra_input_bytes
+        elif is_author_read:
+            self.author_read_calls += 1
+            self.author_read_output_bytes += len(result.stdout.encode("utf-8"))
         else:
             self.read_calls += 1
             self.read_output_bytes += len(result.stdout.encode("utf-8"))
@@ -64,11 +71,37 @@ class ArmRun:
         return result.stdout, json.loads(result.stdout)
 
 
-def _new_arm(root, case_id, arm_name, project, timeout):
+def _subprocess_config():
+    repo_root = HERE.parents[1]
+    checkout_pkg = (repo_root / "src" / "richi").resolve()
+    try:
+        active_pkg = Path(str(files("richi"))).resolve()
+    except Exception:
+        active_pkg = None
+    if active_pkg == checkout_pkg and (checkout_pkg / "checkpoints.py").is_file():
+        return {"dev": True, "development": {"source": str(repo_root)}}
+    return {}
+
+
+def _resolve_runtime_code_hashes(temp_root, config_obj, timeout):
+    probe_dir = temp_root / "_runtime_probe"
+    probe_dir.mkdir(parents=True, exist_ok=True)
+    cfg_file = probe_dir / "config.json"
+    cfg_file.write_text(json.dumps(config_obj) + "\n", encoding="utf-8")
+    probe = ArmRun(arm="probe", database=probe_dir / "probe.sqlite3")
+    _, info = probe.cli("config", "show", is_author_read=True, timeout=timeout)
+    pkg_dir = Path(info["runtime"]["package"])
+    return {
+        name: hashlib.sha256((pkg_dir / name).read_bytes()).hexdigest()
+        for name in ("checkpoints.py", "cleanup.py", "memory.py", "task_brief.py")
+    }
+
+
+def _new_arm(root, case_id, arm_name, project, timeout, config_obj=None):
     arm_dir = root / f"{case_id}-{arm_name}"
     arm_dir.mkdir(parents=True)
     db = arm_dir / "synthetic.sqlite3"
-    (arm_dir / "config.json").write_text("{}\n", encoding="utf-8")
+    (arm_dir / "config.json").write_text(json.dumps(config_obj or {}) + "\n", encoding="utf-8")
     runner = ArmRun(arm=arm_name, database=db)
     runner.cli("init", is_write=True, timeout=timeout)
     runner.cli("project", "upsert", "--json", "-", payload=[project], is_write=True, timeout=timeout)
@@ -76,10 +109,13 @@ def _new_arm(root, case_id, arm_name, project, timeout):
     baseline_bytes = db.stat().st_size
     runner.write_calls = 0
     runner.write_input_bytes = 0
+    runner.author_read_calls = 0
+    runner.author_read_output_bytes = 0
     return runner, baseline_bytes
 
 
-def _task_payload(task_id, project_id, title, summary, *, expected_updated_at=None, decision_card=None):
+def _task_payload(task_id, project_id, title, summary, *, expected_updated_at=None,
+                  decision_card=None, extra_sources=()):
     obj = {
         "id": task_id,
         "kind": "task",
@@ -89,7 +125,10 @@ def _task_payload(task_id, project_id, title, summary, *, expected_updated_at=No
         "knowledge_state": "confirmed",
         "work_state": "in_progress",
         "verified_at": "2026-12-01",
-        "sources": [{"reference": "https://example.test/tasks/" + task_id, "label": "Synthetic ticket"}],
+        "sources": [
+            {"reference": "https://example.test/tasks/" + task_id, "label": "Synthetic ticket"},
+            *extra_sources,
+        ],
         "tags": ["synthetic-benchmark"],
         "aliases": [],
         "jira_key": None,
@@ -128,12 +167,12 @@ def _verify_reads_unchanged(runner, snapshot):
     runner.database_unchanged_by_reads = runner.database.read_bytes() == snapshot
 
 
-def _run_case_1(root, case, project, timeout):
+def _run_case_1(root, case, project, timeout, config_obj=None):
     pid = project["id"]
     tid = case["task_id"]
     results = {}
     for arm in ARMS:
-        r, base_sz = _new_arm(root, case["id"], arm, project, timeout)
+        r, base_sz = _new_arm(root, case["id"], arm, project, timeout, config_obj)
         initial = _task_payload(
             tid, pid, "Tune ingestion batching and worker pipeline",
             "Rejected batch-size rows=50 with workers=2 because p95 reached 230 ms (> 200 ms target)."
@@ -160,8 +199,7 @@ def _run_case_1(root, case, project, timeout):
 
         # Later stages solve three other subsystems; task summary reflects current focus.
         for index, stage in enumerate(case["later_topics"], 1):
-            _, current_task = r.cli("entry", "get", tid, is_write=True, timeout=timeout)
-            r.write_calls -= 1
+            _, current_task = r.cli("entry", "get", tid, is_author_read=True, timeout=timeout)
             updated_summary = (
                 "Active pipeline settings: "
                 + " ".join(s["summary"] for s in case["later_topics"][:index])
@@ -216,27 +254,36 @@ def _run_case_1(root, case, project, timeout):
     return results
 
 
-def _run_case_2(root, case, project, timeout):
+def _run_case_2(root, case, project, timeout, config_obj=None):
     pid = project["id"]
     tid = case["task_id"]
     results = {}
     for arm in ARMS:
-        r, base_sz = _new_arm(root, case["id"], arm, project, timeout)
+        r, base_sz = _new_arm(root, case["id"], arm, project, timeout, config_obj)
         r.cli("entry", "put", "--json", "-", is_write=True, timeout=timeout, payload=_task_payload(
             tid, pid, "Evaluate worker scaling for batch ingestion", "Investigating batch latency across worker counts."
         ))
 
         art_file = r.database.parent / "trace.txt"
-        art_file.write_text(f"metric_ratio={case['v1_value']}\np95_ms={case['before_latency_ms']}\n", encoding="utf-8")
+        v1_body = f"metric_ratio={case['v1_value']}\np95_ms={case['before_latency_ms']}\n"
+        art_file.write_text(v1_body, encoding="utf-8")
         _, v1 = r.cli("artifact", "put", str(art_file), "--id", "batch-trace", "--base", "0",
                       "--type", "report", "--title", "Batch trace", "--project", pid,
-                      "--task", tid, "--request-id", "req-v1", is_write=True, timeout=timeout)
+                      "--task", tid, "--request-id", "req-v1",
+                      is_write=True, extra_input_bytes=len(v1_body.encode("utf-8")), timeout=timeout)
         v1_file_uri = v1["version_uri"] + "/trace.txt"
-        _, v1_show = r.cli("artifact", "show", v1_file_uri, "--project", pid, is_write=True, timeout=timeout)
-        r.write_calls -= 1
+        _, v1_show = r.cli("artifact", "show", v1_file_uri, "--project", pid, is_author_read=True, timeout=timeout)
         v1_sha = v1_show["file"]["sha256"]
 
-        if arm == "notes_and_tags":
+        if arm == "task_prose_only":
+            _, t_v1 = r.cli("entry", "get", tid, is_author_read=True, timeout=timeout)
+            r.cli("entry", "put", "--json", "-", is_write=True, timeout=timeout, payload=_task_payload(
+                tid, pid, t_v1["title"],
+                f"Rejected rows=50 with workers=2 (p95={case['before_latency_ms']} ms, ratio={case['v1_value']}).",
+                expected_updated_at=t_v1["updated_at"],
+                extra_sources=[{"type": "artifact", "reference": v1_file_uri, "sha256": v1_sha}],
+            ))
+        elif arm == "notes_and_tags":
             r.cli("entry", "put", "--json", "-", is_write=True, timeout=timeout, payload=_note_payload(
                 "note:batch-topic", pid, "Batch-size findings",
                 f"Rejected rows=50, workers=2: p95={case['before_latency_ms']} ms, ratio={case['v1_value']}.",
@@ -269,24 +316,25 @@ def _run_case_2(root, case, project, timeout):
             ])
 
         # Publish v2 artifact for 4-worker run and record updated conclusion.
-        art_file.write_text(f"metric_ratio={case['v2_value']}\np95_ms={case['after_latency_ms']}\n", encoding="utf-8")
+        v2_body = f"metric_ratio={case['v2_value']}\np95_ms={case['after_latency_ms']}\n"
+        art_file.write_text(v2_body, encoding="utf-8")
         _, v2 = r.cli("artifact", "put", str(art_file), "--id", "batch-trace", "--base", v1["version_uid"],
-                      "--project", pid, "--task", tid, "--request-id", "req-v2", is_write=True, timeout=timeout)
+                      "--project", pid, "--task", tid, "--request-id", "req-v2",
+                      is_write=True, extra_input_bytes=len(v2_body.encode("utf-8")), timeout=timeout)
         v2_file_uri = v2["version_uri"] + "/trace.txt"
-        _, v2_show = r.cli("artifact", "show", v2_file_uri, "--project", pid, is_write=True, timeout=timeout)
-        r.write_calls -= 1
+        _, v2_show = r.cli("artifact", "show", v2_file_uri, "--project", pid, is_author_read=True, timeout=timeout)
         v2_sha = v2_show["file"]["sha256"]
 
-        _, cur_task = r.cli("entry", "get", tid, is_write=True, timeout=timeout)
-        r.write_calls -= 1
+        _, cur_task = r.cli("entry", "get", tid, is_author_read=True, timeout=timeout)
         r.cli("entry", "put", "--json", "-", is_write=True, timeout=timeout, payload=_task_payload(
             tid, pid, cur_task["title"],
             f"Accepted rows=50 with workers=4 (p95={case['after_latency_ms']} ms, ratio={case['v2_value']}).",
             expected_updated_at=cur_task["updated_at"],
+            extra_sources=([{"type": "artifact", "reference": v2_file_uri, "sha256": v2_sha}]
+                           if arm == "task_prose_only" else ()),
         ))
         if arm == "notes_and_tags":
-            _, old_note = r.cli("entry", "get", "note:batch-topic", is_write=True, timeout=timeout)
-            r.write_calls -= 1
+            _, old_note = r.cli("entry", "get", "note:batch-topic", is_author_read=True, timeout=timeout)
             r.cli("entry", "put", "--json", "-", is_write=True, timeout=timeout, payload=_note_payload(
                 "note:batch-topic", pid, "Batch-size findings",
                 f"Accepted rows=50, workers=4: p95={case['after_latency_ms']} ms, ratio={case['v2_value']}.",
@@ -349,13 +397,13 @@ def _run_case_2(root, case, project, timeout):
     return results
 
 
-def _run_case_3(root, case, project, timeout):
+def _run_case_3(root, case, project, timeout, config_obj=None):
     pid = project["id"]
     tid = case["task_id"]
     exp_id = case["experiment_id"]
     results = {}
     for arm in ARMS:
-        r, base_sz = _new_arm(root, case["id"], arm, project, timeout)
+        r, base_sz = _new_arm(root, case["id"], arm, project, timeout, config_obj)
         r.cli("entry", "put", "--json", "-", is_write=True, timeout=timeout, payload=_note_payload(
             exp_id, pid, "Connection pool load trial",
             "64 connections in transaction mode held p99 under 40 ms on synthetic 5-minute load.",
@@ -394,8 +442,7 @@ def _run_case_3(root, case, project, timeout):
             })
 
         # Another session discovers an issue in exp:pool-trial-1 and updates that experiment entry alone.
-        _, exp_cur = r.cli("entry", "get", exp_id, is_write=True, timeout=timeout)
-        r.write_calls -= 1
+        _, exp_cur = r.cli("entry", "get", exp_id, is_author_read=True, timeout=timeout)
         r.cli("entry", "put", "--json", "-", is_write=True, timeout=timeout, payload=_note_payload(
             exp_id, pid, exp_cur["title"],
             "Correction: above 32 connections lock contention caused 9% timeouts in the 30-minute soak.",
@@ -431,12 +478,12 @@ def _run_case_3(root, case, project, timeout):
     return results
 
 
-def _run_case_4(root, case, project, timeout):
+def _run_case_4(root, case, project, timeout, config_obj=None):
     pid = project["id"]
     tid = case["task_id"]
     results = {}
     for arm in ARMS:
-        r, base_sz = _new_arm(root, case["id"], arm, project, timeout)
+        r, base_sz = _new_arm(root, case["id"], arm, project, timeout, config_obj)
         r.cli("entry", "put", "--json", "-", is_write=True, timeout=timeout, payload=_task_payload(
             tid, pid, "Evaluate write-through caching across database roles",
             "Comparing write-through behavior on primary writer and read replicas.",
@@ -444,8 +491,7 @@ def _run_case_4(root, case, project, timeout):
 
         stale_conflict_blocked = False
         if arm == "task_prose_only":
-            _, t1 = r.cli("entry", "get", tid, is_write=True, timeout=timeout)
-            r.write_calls -= 1
+            _, t1 = r.cli("entry", "get", tid, is_author_read=True, timeout=timeout)
             r.cli("entry", "put", "--json", "-", is_write=True, timeout=timeout, payload=_task_payload(
                 tid, pid, t1["title"], "Accepted write-through cache on read replicas.",
                 expected_updated_at=t1["updated_at"],
@@ -517,17 +563,12 @@ def _run_case_4(root, case, project, timeout):
     return results
 
 
-def _run_case_5(root, case, project, timeout):
+def _run_case_5(root, case, project, timeout, config_obj=None):
     pid = project["id"]
     tid = case["task_id"]
     results = {}
     for arm in ARMS:
-        r, base_sz = _new_arm(root, case["id"], arm, project, timeout)
-        r.cli("entry", "put", "--json", "-", is_write=True, timeout=timeout, payload=_task_payload(
-            tid, pid, "Benchmark offline index build and cold snapshot restore",
-            "Two experiments started before session interruption; zstd level 3 already accepted.",
-        ))
-
+        r, base_sz = _new_arm(root, case["id"], arm, project, timeout, config_obj)
         _, exp_intact = r.cli("cleanup", "start", is_write=True, timeout=timeout)
         (Path(exp_intact["scratch_dir"]) / "partial-index.bin").write_bytes(b"index-checkpoint-bytes")
         _, exp_cleaned = r.cli("cleanup", "start", is_write=True, timeout=timeout)
@@ -536,24 +577,40 @@ def _run_case_5(root, case, project, timeout):
             shutil.rmtree(cleaned_dir)
 
         trace_path = r.database.parent / "cold-trace.md"
-        trace_path.write_text("# Cold restore partial timings\nwarmup_s=14.2\n", encoding="utf-8")
+        trace_body = "# Cold restore partial timings\nwarmup_s=14.2\n"
+        trace_path.write_text(trace_body, encoding="utf-8")
         _, art = r.cli("artifact", "put", str(trace_path), "--id", "cold-restore-trace", "--base", "0",
                        "--type", "report", "--title", "Cold restore trace", "--project", pid,
-                       "--task", tid, "--request-id", "cold-v1", is_write=True, timeout=timeout)
+                       "--request-id", "cold-v1",
+                       is_write=True, extra_input_bytes=len(trace_body.encode("utf-8")), timeout=timeout)
         art_uri = art["version_uri"] + "/cold-trace.md"
-        _, art_info = r.cli("artifact", "show", art_uri, "--project", pid, is_write=True, timeout=timeout)
-        r.write_calls -= 1
+        _, art_info = r.cli("artifact", "show", art_uri, "--project", pid, is_author_read=True, timeout=timeout)
+
+        r.cli("entry", "put", "--json", "-", is_write=True, timeout=timeout, payload=_task_payload(
+            tid, pid, "Benchmark offline index build and cold snapshot restore",
+            (
+                f"Two experiments started before session interruption "
+                f"(index-build={exp_intact['experiment']}, cold-restore={exp_cleaned['experiment']}); "
+                f"zstd level 3 already accepted."
+            ),
+            extra_sources=([{"type": "artifact", "reference": art_uri, "sha256": art_info["file"]["sha256"]}]
+                           if arm == "task_prose_only" else ()),
+        ))
 
         try:
             if arm == "notes_and_tags":
-                for nid, topic, text in (
-                    ("note:intact", case["intact_topic"], "In progress: index-build stopped at 60%."),
-                    ("note:cleaned", case["cleaned_topic"], "In progress: cold-restore stopped before 3rd trial."),
-                    ("note:settled", case["settled_topic"], "Accepted zstd level 3."),
+                for nid, topic, text, srcs in (
+                    ("note:intact", case["intact_topic"],
+                     f"In progress: index-build ({exp_intact['experiment']}) stopped at 60%.",
+                     [{"reference": "https://example.test/105/note:intact"}]),
+                    ("note:cleaned", case["cleaned_topic"],
+                     f"In progress: cold-restore ({exp_cleaned['experiment']}) stopped before 3rd trial.",
+                     [{"type": "artifact", "reference": art_uri, "sha256": art_info["file"]["sha256"]}]),
+                    ("note:settled", case["settled_topic"], "Accepted zstd level 3.",
+                     [{"reference": "https://example.test/105/note:settled"}]),
                 ):
                     r.cli("entry", "put", "--json", "-", is_write=True, timeout=timeout, payload=_note_payload(
-                        nid, pid, topic, text, ["example-105", topic],
-                        [{"reference": "https://example.test/105/" + nid}],
+                        nid, pid, topic, text, ["example-105", topic], srcs,
                         knowledge_state="hypothesis" if nid != "note:settled" else "confirmed",
                     ))
             elif arm == "checkpoints":
@@ -591,13 +648,15 @@ def _run_case_5(root, case, project, timeout):
             snap = _seal_writes(r, base_sz)
 
             if arm == "task_prose_only":
-                _, _ = r.cli("entry", "get", tid, timeout=timeout)
-                classified_scratch = False
-                carried_settled = False
+                _, card = r.cli("entry", "get", tid, timeout=timeout)
+                # Task card stores prose only; it neither inspects live scratch state nor partitions settled topics.
+                classified_scratch = isinstance(card.get("scratch"), dict)
+                carried_settled = isinstance(card.get("settled"), list)
             elif arm == "notes_and_tags":
-                _, _ = r.cli("search", "progress", "--where",
-                             f"project = '{pid}' AND tags HAS 'example-105'", timeout=timeout)
-                classified_scratch = False
+                _, found = r.cli("search", "zstd OR progress", "--where",
+                                 f"project = '{pid}' AND tags HAS 'example-105'", timeout=timeout)
+                entries = found.get("entries", [])
+                classified_scratch = any("recovery_action" in e for e in entries)
                 carried_settled = False
             else:
                 _, res = r.cli("checkpoint", "resume", tid, "--project", pid, timeout=timeout)
@@ -622,12 +681,12 @@ def _run_case_5(root, case, project, timeout):
     return results
 
 
-def _run_case_6(root, case, project, timeout):
+def _run_case_6(root, case, project, timeout, config_obj=None):
     pid = project["id"]
     tid = case["task_id"]
     results = {}
     for arm in ARMS:
-        r, base_sz = _new_arm(root, case["id"], arm, project, timeout)
+        r, base_sz = _new_arm(root, case["id"], arm, project, timeout, config_obj)
         r.cli("entry", "put", "--json", "-", is_write=True, timeout=timeout, payload=_task_payload(
             tid, pid, "Design deterministic shard routing and rebalance plan",
             "Shard layout and rebalance schedule drafted; hash seed under verification.",
@@ -706,14 +765,13 @@ def _run_case_6(root, case, project, timeout):
             no_false_positive = True
             safe_report = False
         else:
-            _, imp = r.cli("checkpoint", "impact", tid, "h1", "--project", pid, timeout=timeout)
+            _, imp = r.cli("checkpoint", "impact", tid, "h2", "--project", pid, timeout=timeout)
             _, rep = r.cli("checkpoint", "report", tid, "--project", pid, "--language", "en", timeout=timeout)
             affected_topics = [row["checkpoint"]["topic"] for row in imp["affected_checkpoints"]]
             repair_topics = [row["topic"] for row in imp["remediation_order"]]
-            # Also check h2 repair order includes root + affected current topics when combined, or h1 orders s1 -> r1.
             exact_blast_radius = (
                 affected_topics == [case["mid_topic"], case["leaf_topic"]]
-                and repair_topics == [case["mid_topic"], case["leaf_topic"]]
+                and repair_topics == case["expected_repair_order"]
             )
             no_false_positive = case["independent_topic"] not in affected_topics
             safe_report = (
@@ -765,14 +823,15 @@ def render_markdown_summary(report):
         "",
         "## Aggregate metrics and write cost",
         "",
-        "| Arm | Checks passed | Read CLI calls | Read JSON bytes | Write CLI calls | Write JSON bytes | SQLite delta bytes | Read-only store intact |",
-        "|---|---:|---:|---:|---:|---:|---:|---|",
+        "| Arm | Checks passed | Handoff read calls | Handoff read bytes | Author read calls | Write CLI calls | Write input bytes | SQLite delta bytes | Read-only store intact |",
+        "|---|---:|---:|---:|---:|---:|---:|---:|---|",
     ]
     for arm in ARMS:
         row = agg[arm]
-        lines.append("| `{}` | {}/{} ({:.1f}%) | {} | {} | {} | {} | {} | {} |".format(
+        lines.append("| `{}` | {}/{} ({:.1f}%) | {} | {} | {} | {} | {} | {} | {} |".format(
             arm, row["checks_passed"], row["checks_total"], row["pass_rate"] * 100,
             row["read_calls"], row["read_output_bytes"],
+            row["author_read_calls"],
             row["write_calls"], row["write_input_bytes"],
             row["store_bytes_after_writes"],
             "yes" if row["database_unchanged_by_reads"] else "no",
@@ -813,14 +872,14 @@ def main(argv=None):
         if not cases or any(c.get("id") not in CASE_RUNNERS for c in cases):
             raise ValueError("Fixture cases must match registered checkpoint benchmark runners")
 
-        code_hashes = {name: hashlib.sha256(files("richi").joinpath(name).read_bytes()).hexdigest()
-                       for name in ("checkpoints.py", "cleanup.py", "memory.py", "task_brief.py")}
+        config_obj = _subprocess_config()
         started = time.monotonic()
         case_rows = []
         with tempfile.TemporaryDirectory(prefix="richi-checkpoint-eval-") as temp_dir:
             root = Path(temp_dir)
+            code_hashes = _resolve_runtime_code_hashes(root, config_obj, args.timeout)
             for case in cases:
-                arm_runs = CASE_RUNNERS[case["id"]](root, case, document["project"], args.timeout)
+                arm_runs = CASE_RUNNERS[case["id"]](root, case, document["project"], args.timeout, config_obj)
                 case_rows.append({
                     "id": case["id"],
                     "title": case["title"],
@@ -830,6 +889,8 @@ def main(argv=None):
                             "all_passed": all(r.checks.values()),
                             "write_calls": r.write_calls,
                             "write_input_bytes": r.write_input_bytes,
+                            "author_read_calls": r.author_read_calls,
+                            "author_read_output_bytes": r.author_read_output_bytes,
                             "read_calls": r.read_calls,
                             "read_output_bytes": r.read_output_bytes,
                             "store_bytes_after_writes": r.store_bytes_after_writes,
@@ -850,6 +911,8 @@ def main(argv=None):
                 "stories_all_passed": sum(1 for c in case_rows if c["arms"][arm]["all_passed"]),
                 "write_calls": sum(c["arms"][arm]["write_calls"] for c in case_rows),
                 "write_input_bytes": sum(c["arms"][arm]["write_input_bytes"] for c in case_rows),
+                "author_read_calls": sum(c["arms"][arm]["author_read_calls"] for c in case_rows),
+                "author_read_output_bytes": sum(c["arms"][arm]["author_read_output_bytes"] for c in case_rows),
                 "read_calls": sum(c["arms"][arm]["read_calls"] for c in case_rows),
                 "read_output_bytes": sum(c["arms"][arm]["read_output_bytes"] for c in case_rows),
                 "store_bytes_after_writes": sum(c["arms"][arm]["store_bytes_after_writes"] for c in case_rows),

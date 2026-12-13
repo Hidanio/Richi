@@ -133,7 +133,9 @@ const richPage={
     condition_changes:{workers:{change:'changed',before:'2',after:'8'}},
     measurement_changes:[{metric:'p95',unit:'ms',change:'changed',delta:'-85',
       before:{value:'315',sample:'1000 req'},after:{value:'230',sample:'1000 req'}}],
-    source_changes:{added:[{reference:'https://example.test/v2'}],removed:[]}
+    source_changes:{added:[{reference:'https://example.test/v2'}],removed:[],
+      modified:[{reference:'https://example.test/v1',before:[{locator:'row 1'}],after:[{locator:'row 2'}]}]},
+    dependency_changes:{added:['dep-new'],removed:['dep-old']}
   },
   impact:{
     target:point,
@@ -152,10 +154,20 @@ const richPage={
 const renderedPanels=checkpointSection(record,richPage);
 const panelText=parts(renderedPanels).join(' ');
 for(const expected of ['<script>alert(1)</script>','recovery_resume_scratch','scratch_intact',
-  'lineage_direct_revision','-85 ms','Keep write-through?','p2 → r1','<b>literal</b>']){
+  'lineage_direct_revision','-85 ms','row 1','row 2','dep-new','dep-old','Keep write-through?','p2 → r1','<b>literal</b>']){
   assert.ok(panelText.includes(expected),expected);
 }
 assert.ok(!links(renderedPanels).some(a=>new URL(a.href,'http://localhost').protocol==='javascript:'));
+const buttons=n=>typeof n==='string'?[]:n.tagName==='BUTTON'?[n]:n.children.flatMap(buttons);
+const pickBtn=buttons(renderedPanels).find(b=>b.textContent==='checkpointPickCompare');
+assert.ok(pickBtn,'pick button present');
+pickBtn.click();
+const secondPage=checkpointSection(record,{...page,items:[{...point,id:'p99'}]});
+assert.ok(links(secondPage).some(a=>a.textContent==='checkpointCompareWith (p2)'),'compare persists across page reloads');
+const dottedReport=checkpointSection(record,{project:'svc.api:prod',history:false,items:[],report:richPage.report});
+const dottedText=parts(dottedReport).join(' ');
+assert.ok(dottedText.includes('--id svc-api-prod-a-report'),'slugified artifact id');
+assert.ok(dottedText.includes('checkpointCopyTemplate'),'cold-start CLI template CTA');
 location.href='http://localhost/tracker?project=demo&view=backlog&ref=entry%3Aa&checkpoint_resume=1&checkpoint_resume_topic=cache&checkpoint_before=p1&checkpoint_after=p2&checkpoint_impact=p1&checkpoint_report=1';
 setUrl();
 const preserved=new URL(location.href).searchParams;
@@ -165,6 +177,12 @@ assert.equal(preserved.get('checkpoint_before'),'p1');
 assert.equal(preserved.get('checkpoint_after'),'p2');
 assert.equal(preserved.get('checkpoint_impact'),'p1');
 assert.equal(preserved.get('checkpoint_report'),'1');
+requests.length=0;
+replies.push(respond(card));
+await load();
+assert.equal(requests.length,1);
+await refreshBoard();
+assert.equal(requests.length,1,'quiet 5s poll paused while inspection subpanel is open');
 for(const key of ['checkpoint_resume','checkpoint_before','checkpoint_impact','checkpoint_report']){
   assert.equal(cardUrl('entry:other').searchParams.has(key),false);
 }

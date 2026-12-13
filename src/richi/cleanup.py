@@ -335,15 +335,42 @@ def verify_experiment(settings, experiment, checked_project=None):
     return experiment
 
 
-def recovery_state(settings, experiment, *, checked_project=None, timeout=5):
+def registry_dir(settings):
+    """Return the workspace experiment receipt directory path."""
+    return _registry(settings)
+
+
+def live_claims(settings):
+    """Preload live external path claims once across a batch of recovery checks."""
+    if settings is None:
+        return None
+    try:
+        registry = _registry(settings)
+        if not registry.exists():
+            return []
+        _directory(registry)
+        files = list(registry.glob("*.json"))
+    except (MemoryError, OSError):
+        return []
+    receipts = []
+    for file in files:
+        try:
+            receipts.append(_load(settings, file.stem, None))
+        except (MemoryError, OSError, ValueError, KeyError):
+            continue
+    return list(_live_claims(receipts, errors=[]))
+
+
+def recovery_state(settings, experiment, *, checked_project=None, timeout=5, claims=None, cache=None, deadline=None):
     """Inspect whether an interrupted experiment's scratch directory and tracked paths survived."""
     validate_experiment_id(experiment)
     if settings is None:
         return {"experiment": experiment, "status": "unchecked"}
     try:
         receipt = _load(settings, experiment, checked_project)
-        deadline = None if timeout is None else time.monotonic() + timeout
-        report = _report(settings, receipt, cache={}, deadline=deadline)
+        eff_deadline = deadline if deadline is not None else (None if timeout is None else time.monotonic() + timeout)
+        report = _report(settings, receipt, claims=claims,
+                         cache={} if cache is None else cache, deadline=eff_deadline)
     except MemoryError as exc:
         return {"experiment": experiment, "status": "unavailable", "reason": str(exc)}
     except (OSError, ValueError, KeyError) as exc:
@@ -351,8 +378,13 @@ def recovery_state(settings, experiment, *, checked_project=None, timeout=5):
                 "reason": "Cannot read experiment inventory: " + str(exc)}
     live = [item for item in report["items"] if item["status"] != "missing"]
     missing = [item["path"] for item in report["items"] if item["status"] == "missing"]
-    if not report["scratch_present"] and not live:
+    incomplete = bool(report.get("unmeasured_items")) or any(
+        not item.get("size_complete", True) for item in live
+    )
+    if not report["scratch_present"] and not live and not incomplete:
         status = "cleaned"
+    elif incomplete:
+        status = "incomplete"
     elif missing or (not report["scratch_present"] and live):
         status = "partial"
     else:

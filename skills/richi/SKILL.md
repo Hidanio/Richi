@@ -229,14 +229,16 @@ meaningful stage. Otherwise respect the requested read/write scope. Local memory
 authorization does not authorize external messages or changes. Search for an
 existing matching record; avoid routine activity logs and speculative aliases.
 
-For a project task, read [CHECKPOINTS.md](references/CHECKPOINTS.md) and use
-`checkpoint put` at each meaningful transition (including `cleanup_experiment`
-when a `cleanup start` scratch directory backs an active trial). Record what was
-proposed, decided or actually tried, by whom, why, under which conditions and
-with what evidence. Attribute approval or rejection to the user only when explicit.
-For failed or paused attempts, preserve the limit of the finding, the next
-step and when to revisit it. Use the current checkpoint ID as `base` on revision,
-and use `checkpoint report` to assemble a sourced task summary when needed.
+For a multi-stage, condition-dependent or multi-session project task (skip
+single-step routine edits), read [CHECKPOINTS.md](references/CHECKPOINTS.md)
+and use `checkpoint put` at each meaningful transition (including
+`cleanup_experiment` when a `cleanup start` scratch directory backs an active
+trial). Record what was proposed, decided or actually tried, by whom, why, under
+which conditions and with what evidence. Attribute approval or rejection to the
+user only when explicit. For failed or paused attempts, preserve the limit of
+the finding, the next step and when to revisit it. Use the current checkpoint ID
+as `base` on revision, and use `checkpoint report` to assemble a sourced task
+summary when needed.
 
 For a pending or consequential task decision, maintain its `decision_card`
 with sourced observations, an attributed recommendation and the decision

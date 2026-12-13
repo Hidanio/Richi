@@ -316,13 +316,13 @@ Each story runs the same sequence of stage updates through three arms via real `
 
 The six stories test duplicate retry prevention after later topics overwrite the short task summary, version-to-version conclusion and measurement diffs while recovering a pinned `v1` artifact SHA-256 after `v2` is published, post-decision mutation of a cited `experiment` entry, parallel writers under shared tags with a stale `base` write attempt, recovery of interrupted trials with intact versus cleaned `cleanup start` scratch directories, and two-hop downstream blast-radius tracing of an invalidated foundation decision without flagging an independent topic.
 
-On the reference run across all 6 stories (13 checks per arm), `checkpoints` passed 13/13 checks (100.0%) in 28 write calls and 9 read calls, whereas `notes_and_tags` passed 2/13 checks (15.4%) in 34 write calls and `task_prose_only` passed 1/13 checks (7.7%) in 18 write calls:
+On the reference run across all 6 stories (13 checks per arm), `checkpoints` passed 13/13 checks (100.0%) in 28 write calls, 8 authoring reads and 9 handoff reads, whereas `notes_and_tags` passed 2/13 checks (15.4%) in 34 write calls and `task_prose_only` passed 1/13 checks (7.7%) in 19 write calls:
 
-| Arm | Checks passed | Read CLI calls | Read JSON bytes | Write CLI calls | Write JSON bytes | SQLite delta bytes | Read-only store intact |
-|---|---:|---:|---:|---:|---:|---:|---|
-| `task_prose_only` | 1/13 (7.7%) | 7 | 6,641 | 18 | 6,912 | 8,192 | yes |
-| `notes_and_tags` | 2/13 (15.4%) | 7 | 7,656 | 34 | 13,787 | 8,192 | yes |
-| `checkpoints` | 13/13 (100.0%) | 9 | 24,585 | 28 | 13,677 | 16,384 | yes |
+| Arm | Checks passed | Handoff read calls | Handoff read bytes | Author read calls | Write CLI calls | Write input bytes | SQLite delta bytes | Read-only store intact |
+|---|---:|---:|---:|---:|---:|---:|---:|---|
+| `task_prose_only` | 1/13 (7.7%) | 7 | 7,210 | 10 | 19 | 8,308 | 8,192 | yes |
+| `notes_and_tags` | 2/13 (15.4%) | 7 | 8,347 | 9 | 34 | 14,243 | 8,192 | yes |
+| `checkpoints` | 13/13 (100.0%) | 9 | 24,368 | 8 | 28 | 13,874 | 16,384 | yes |
 
 These deterministic CLI checks measure stored provenance, invalidation precision, and read/write byte overhead; they do not measure live model adherence or human reading speed, which require separate blind trials.
 

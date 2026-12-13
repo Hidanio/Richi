@@ -1323,6 +1323,7 @@ def _run_store(args, cli, settings, held_guards):
         scenario_post_export = None
         scenario_post_reject = None
         checkpoint_post_report = None
+        checkpoint_post_resume = None
         with transaction(conn, write=writing or source_attach or adding_project or applying_scan or building_index or writing_rules or writing_freshness or writing_tracker or writing_scenarios):
             if project_path is not None:
                 from .projects import checkout_root, ensure_project_match
@@ -1351,9 +1352,13 @@ def _run_store(args, cli, settings, held_guards):
                             raise MemoryError("Relation must include checked project " + project["id"])
             if args.command == "checkpoint":
                 from . import checkpoints
-                checkpoint_res = checkpoints.run(conn, args, checked_project, items, settings, sys.modules[__name__])
+                checkpoint_res = checkpoints.run(
+                    conn, args, checked_project, items, settings, sys.modules[__name__], defer_post=True
+                )
                 if args.action == "report" and getattr(args, "output", None) is not None:
                     checkpoint_post_report = checkpoint_res
+                elif args.action == "resume":
+                    checkpoint_post_resume = checkpoint_res
                 else:
                     return checkpoint_res
             if args.command == "tracker":
@@ -1385,7 +1390,8 @@ def _run_store(args, cli, settings, held_guards):
                     scenario_post_reject = scenario_res
                 else:
                     return scenario_res
-            if scenario_post_export is None and scenario_post_reject is None and checkpoint_post_report is None:
+            if (scenario_post_export is None and scenario_post_reject is None
+                    and checkpoint_post_report is None and checkpoint_post_resume is None):
                 if scanning:
                     from .projects import project_scan
                     result = project_scan(conn, args.path, apply=args.apply, max_depth=args.max_depth)
@@ -1499,6 +1505,9 @@ def _run_store(args, cli, settings, held_guards):
                     return {"status": "ok", "schema_version": schema_ver,
                             "search_backend": search_backend, "integrity": integrity,
                             "foreign_key_violations": foreign_keys, "derived_indexes": derived}
+        if checkpoint_post_resume is not None:
+            from . import checkpoints
+            return checkpoints.finish_resume(checkpoint_post_resume, settings)
         if checkpoint_post_report is not None:
             from . import checkpoints
             return checkpoints.write_report(args.output, checkpoint_post_report, settings)

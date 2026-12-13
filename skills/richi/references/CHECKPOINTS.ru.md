@@ -15,7 +15,7 @@
 `--project-path PATH`. При работе с репозиторием указывай путь в каждой команде.
 
 ```sh
-richi --project-path . brief EXAMPLE-17 --project demo --for-planning
+richi --project-path . brief EXAMPLE-17 --project demo --for-planning --include-hypotheses
 richi --project-path . entry get task:EXAMPLE-17
 richi --project-path . checkpoint list task:EXAMPLE-17 --project demo
 richi --project-path . checkpoint list task:EXAMPLE-17 --topic batch-size --history --limit 10 --offset 0
@@ -140,8 +140,13 @@ richi --project-path . checkpoint check task:EXAMPLE-17 --project demo --topic b
 придёт `compare_changes`, а в `changes` появится
 `"workers": {"previous": "2", "proposed": "4"}`. Ключи и строковые значения
 сравниваются точно. Если с одной из сторон значение отсутствует, у него будет
-`null`. Прочти `checkpoint` и воспринимай `action` как рекомендацию. Проверка
-не меняет память и не запускает испытание.
+`null`; пропущенные записанные ключи перечисляются в `omitted_conditions`, а
+вероятное переименование ключа (например, `workers` вместо `worker_count`) —
+в `suspected_key_drift`. Если по запрошенной теме точек ещё нет, поле
+`existing_topics` возвращает список уже заведённых тем задачи по убыванию
+сходства, помогая заметить опечатку до создания дублирующей темы. Прочти
+`checkpoint` и воспринимай `action` как рекомендацию. Проверка не меняет память
+и не запускает испытание.
 
 | `action` | Как поступить |
 |---|---|

@@ -15,7 +15,7 @@ on or off the board. Select one registered project with `--project ID` or global
 `--project-path PATH`. For repository work, keep the path on every call.
 
 ```sh
-richi --project-path . brief EXAMPLE-17 --project demo --for-planning
+richi --project-path . brief EXAMPLE-17 --project demo --for-planning --include-hypotheses
 richi --project-path . entry get task:EXAMPLE-17
 richi --project-path . checkpoint list task:EXAMPLE-17 --project demo
 richi --project-path . checkpoint list task:EXAMPLE-17 --topic batch-size --history --limit 10 --offset 0
@@ -135,9 +135,13 @@ richi --project-path . checkpoint check task:EXAMPLE-17 --project demo --topic b
 The first call matches both conditions and returns `reuse`. The second returns
 `compare_changes` and reports
 `"workers": {"previous": "2", "proposed": "4"}` in `changes`. Keys and string
-values must match exactly. A missing value on either side appears as `null`.
-Read the returned `checkpoint` and treat `action` as advice. The check neither
-writes memory nor starts a run.
+values must match exactly. A missing value on either side appears as `null`;
+when recorded keys are omitted from the check, `omitted_conditions` lists them,
+and `suspected_key_drift` flags likely key renames (such as `workers` versus
+`worker_count`). When a topic has no checkpoint yet, `existing_topics` lists the
+task's recorded topics ranked by similarity so topic typos are caught before
+creating duplicate streams. Read the returned `checkpoint` and treat `action` as
+advice. The check neither writes memory nor starts a run.
 
 | `action` | How to proceed |
 |---|---|

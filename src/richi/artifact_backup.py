@@ -531,12 +531,14 @@ def restore_database_error(exc):
 def restore(settings, args, api):
     try:
         return _restore(settings, args, api)
-    except (api.MemoryError, ValueError, sqlite3.DatabaseError, OSError) as exc:
+    except (api.MemoryError, ValueError, LookupError, TypeError, RecursionError,
+            sqlite3.DatabaseError, OSError) as exc:
         if isinstance(exc, ArtifactError):
             error = exc
         elif isinstance(exc, sqlite3.DatabaseError):
             error = restore_database_error(exc)
-        elif isinstance(exc, (api.MemoryError, ValueError, FileNotFoundError)):
+        elif isinstance(exc, (api.MemoryError, ValueError, LookupError, TypeError,
+                              RecursionError, FileNotFoundError)):
             error = ArtifactError("invalid_bundle", "A restore file is missing or malformed")
         else:
             error = ArtifactError("io_error", str(exc))
