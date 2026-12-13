@@ -647,13 +647,17 @@ def _missing_db_diagnosis(settings, database, cli_words, port=None):
     init_cmd = shlex.join([*cli_words, "init"])
     try:
         records = artifact_workspace.registry()
-        if settings is not None and hasattr(settings, "workspace") and hasattr(settings, "data_dir"):
-            _, rec = artifact_workspace.entry(settings, records)
-        else:
+        rec = None
+        if settings is not None and hasattr(settings, "workspace") and getattr(settings, "data_dir", None) is not None:
+            try:
+                _, rec = artifact_workspace.entry(settings, records)
+            except ConfigError:
+                rec = None
+        if rec is None:
             _, rec = artifact_workspace.database_registration(Path(database), records)
     except ArtifactError as exc:
         return exc.code or "workspace_mismatch", str(exc), None
-    except OSError:
+    except (OSError, ConfigError):
         rec = None
     if isinstance(rec, dict) and rec.get("state") == "active":
         restore_cmd = _exclusive_cli_command(cli_words, port, ["artifact", "restore", "./richi-workspace-bundle"])

@@ -1847,6 +1847,7 @@ class OnboardingDagParityTests(unittest.TestCase):
 
             return {step_id: ancestors(step_id) for step_id in needs}
 
+        self.assertEqual(set(drawn), set(templates))
         for template_id, dag in drawn.items():
             with self.subTest(template=template_id):
                 self.assertIn(template_id, templates)
@@ -1856,6 +1857,18 @@ class OnboardingDagParityTests(unittest.TestCase):
                 for step, source_step in zip(dag["steps"], expected):
                     # The page may omit edges implied by others, never add new ones.
                     self.assertLessEqual(set(step["needs"]), set(source_step.get("needs") or ()), step["id"])
+                    if not dag.get("isBlock"):
+                        self.assertEqual(
+                            step.get("role") == "subagent",
+                            bool((source_step.get("hints") or {}).get("subagent")),
+                            step["id"],
+                        )
+                    if template_id == "deep-review":
+                        self.assertEqual(
+                            list(step.get("checks") or ()),
+                            [chk["kind"] for chk in (source_step.get("checks") or ())],
+                            step["id"],
+                        )
                 self.assertEqual(closure(dag["steps"]), closure(expected))
 
 

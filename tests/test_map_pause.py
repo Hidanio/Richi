@@ -567,3 +567,215 @@ class PartialNamespaceFullEndpointTests(Temporary):
         self.assertEqual(answers2[0][0], 200)
         update_card, = [card for card in answers2[0][1]["active"] if card["action"] == "update"]
         self.assertEqual(update_card["details"]["development_source"], str(dev_src))
+
+        # 3. Omitting dev defaults cleanly to dev=False; missing-db diagnosis handles data_dir=None & unregistered names.
+        no_dev = SimpleNamespace(database=database, workspace="default", data_dir=self.root, development_source=dev_src)
+        no_dev_handler = serve.handler_for(database, workspace="default", settings=no_dev,
+                                           store=["--workspace", "default", "--db", str(database)])
+        page3 = object.__new__(no_dev_handler)
+        page3.path, page3.command = "/api/notifications", "GET"
+        page3.server = SimpleNamespace(server_address=("127.0.0.1", 19876))
+        page3.headers = Message()
+        page3.headers["Host"] = "127.0.0.1:19876"
+        answers3 = []
+        page3.send_data = lambda status, data, *args, **kwargs: answers3.append((status, data))
+        page3.do_GET()
+        self.assertEqual(answers3[0][0], 200)
+        upd_no_dev, = [card for card in answers3[0][1]["active"] if card["action"] == "update"]
+        self.assertFalse(upd_no_dev["details"]["dev"])
+        self.assertIsNone(upd_no_dev["details"]["development_source"])
+
+        missing_db = self.root / "missing.sqlite3"
+        for syn in (
+            SimpleNamespace(database=missing_db, workspace="default", data_dir=None),
+            SimpleNamespace(database=missing_db, workspace="unregistered_synthetic", data_dir=self.root),
+        ):
+            syn_handler = serve.handler_for(missing_db, workspace=syn.workspace, settings=syn, store=[])
+            page4 = object.__new__(syn_handler)
+            page4.path, page4.command = "/api/storage/overview", "GET"
+            page4.server = SimpleNamespace(server_address=("127.0.0.1", 19876))
+            page4.headers = Message()
+            page4.headers["Host"] = "127.0.0.1:19876"
+            answers4 = []
+            page4.send_data = lambda status, data, *args, **kwargs: answers4.append((status, data))
+            page4.do_GET()
+            self.assertEqual((answers4[0][0], answers4[0][1]["store_status"]), (200, "uninitialized"))
+
+
+class RoundThreeHardeningTests(Temporary):
+    def test_key_for_partial_namespaces_and_clear_port_unsafe_runtime_teardown(self):
+        import shutil
+
+        real_default = resolve_settings(workspace="default")
+        real_default.data_dir.mkdir(parents=True, exist_ok=True)
+        ns_default = SimpleNamespace(database=real_default.database, workspace="default", config_file=None)
+        self.assertEqual(artifact_workspace.key_for(ns_default), artifact_workspace.key_for(real_default))
+
+        bare_db = self.root / "bare.sqlite3"
+        ns_bare = SimpleNamespace(database=bare_db)
+        self.assertEqual(artifact_workspace.key_for(ns_bare), "database:" + str(bare_db.resolve()))
+
+        map_access.record_port(bare_db, 18765)
+        rt = bare_db.resolve().parent / "runtime"
+        shutil.rmtree(rt)
+        (self.root / "decoy").mkdir()
+        rt.symlink_to(self.root / "decoy")
+        # Teardown must suppress unsafe runtime_dir OSError instead of crashing serve.py finally:.
+        map_access.clear_port(bare_db, 18765)
+
+    def test_open_append_log_and_launch_lock_refuse_symlinks_and_non_regular_targets(self):
+        database = self.root / "store.sqlite3"
+        rt = map_access.runtime_dir(database, create=True)
+        target = self.root / "outside.txt"
+        target.write_text("secret", encoding="utf-8")
+        (rt / "map-server.log").symlink_to(target)
+        with self.assertRaises(OSError):
+            launch_map._open_append_log(rt / "map-server.log")
+        (rt / "map-server.log").unlink()
+        os.mkfifo(str(rt / "map-server.log"))
+        with self.assertRaises(OSError):
+            launch_map._open_append_log(rt / "map-server.log")
+
+        (rt / "map-launch.lock").symlink_to(target)
+        with self.assertRaises(OSError):
+            with launch_map._launch_lock(database):
+                pass
+
+    def test_multi_map_resume_preserves_secret_and_avoids_port_steal_and_failed_op_records_notices(self):
+        database = self.root / "multi.sqlite3"
+        database.write_bytes(b"sqlite")
+        rt = map_access.runtime_dir(database, create=True)
+        settings = SimpleNamespace(database=database, data_dir=self.root, workspace="default", config_file=None, port=8765)
+        started_order = []
+
+        def fake_resume_port(port, first_port, _db, exclude=()):
+            candidates = [port, 8765, 8766, 8767]
+            occupied = {8764} | set(exclude)
+            return next((c for c in candidates if c not in occupied), None)
+
+        def fake_start(target_port, _db, _cfg, _rt, _req, _ws, _rdir, *, resumed_secret=None, **_kw):
+            started_order.append((target_port, resumed_secret))
+            return {"url": serve.url(target_port), "status": "started"}
+
+        # p2=8764 (no secret, port 8764 now occupied!) is listed BEFORE p1=8765 (has active secret).
+        paused = [
+            (8764, None, False, "default", str(self.root), None),
+            (8765, None, False, "default", str(self.root), "a" * 64),
+        ]
+        with mock.patch.object(launch_map, "database_schema", return_value=8), \
+                mock.patch.object(launch_map, "_resume_port", side_effect=fake_resume_port), \
+                mock.patch.object(launch_map, "_start", side_effect=fake_start):
+            notices = launch_map._resume_paused_maps(paused, database, 8765, settings, rt)
+        # p1 kept 8765 and started LAST with its secret; p2 drifted to 8766 and started FIRST without stealing 8765!
+        self.assertEqual(started_order, [(8766, None), (8765, "a" * 64)])
+        self.assertEqual(len(notices), 1)
+        self.assertIn("moved from http://127.0.0.1:8764/ to http://127.0.0.1:8766/", notices[0])
+        self.assertIn("moved from http://127.0.0.1:8764/", (rt / "map-server.log").read_text(encoding="utf-8"))
+
+        # When an exclusive operation fails and a paused map drifted, stderr stays empty while error details carry map_notices.
+        health = {
+            "application": "project-memory-map", "pid": 4242, "database": str(database.resolve()),
+            "workspace": "default", "config_file": None, "data_dir": str(self.root),
+            "store_arguments": ["--workspace", "default"], "runtime": {"identity": "x"}, "capabilities": [],
+        }
+        with mock.patch.object(launch_map, "_pause_ports", return_value=[8764]), \
+                mock.patch.object(launch_map, "_store_restarts", return_value=([], [])), \
+                mock.patch.object(launch_map, "read_health", side_effect=lambda p, **_k: health if p == 8764 else None), \
+                mock.patch.object(launch_map.maps, "verify", return_value=(SimpleNamespace(terminal=False), None)), \
+                mock.patch.object(launch_map.maps, "stop", return_value=SimpleNamespace(pid=4242, exited=True)), \
+                mock.patch.object(launch_map, "database_schema", return_value=8), \
+                mock.patch.object(launch_map, "_resume_port", return_value=8766), \
+                mock.patch.object(launch_map, "_start", return_value={"status": "started"}), \
+                mock.patch("sys.stderr", new=io.StringIO()) as err:
+            with self.assertRaises(artifact_workspace.ArtifactError) as boom:
+                with launch_map.pause_for_exclusive(settings):
+                    raise artifact_workspace.ArtifactError("invalid_bundle", "Bad bundle")
+        self.assertEqual(err.getvalue(), "")
+        self.assertEqual(len(boom.exception.details["map_notices"]), 1)
+        self.assertIn("8766", boom.exception.details["map_notices"][0])
+
+    def test_wait_stopped_drain_cross_runtime_resume_and_registry_same_store(self):
+        # 1. _wait_stopped_drain waits until process_arguments / runner_launcher clears.
+        alive_states = ["launcher", "launcher", None]
+        with mock.patch.object(launch_map.maps, "process_arguments", return_value=["python", "-m", "richi"]), \
+                mock.patch.object(launch_map.maps, "runner_launcher", side_effect=lambda *_a: alive_states.pop(0)), \
+                mock.patch("time.sleep"):
+            launch_map._wait_stopped_drain(9999, {"identity": "id"})
+        self.assertEqual(alive_states, [])
+
+        # 2. _resume_runtime resolves cross-workspace runtime when RICHI_ACTIVE_RUNTIME is set.
+        other_cfg = self.root / "other.json"
+        other_cfg.write_text("{}", encoding="utf-8")
+        db = self.root / "db.sqlite3"
+        base_rt = launch_map.current_runtime()
+        alt_rt = SimpleNamespace(mode="dev", package=self.root, version="1.5.0", identity="alt")
+        with mock.patch.dict(os.environ, {launch_map.ACTIVE_RUNTIME: "1"}), \
+                mock.patch.object(launch_map, "current_runtime", return_value=base_rt), \
+                mock.patch.object(launch_map, "resolve_settings", return_value=SimpleNamespace(config_file=other_cfg)), \
+                mock.patch.object(launch_map, "resolve_runtime", return_value=alt_rt), \
+                mock.patch.object(launch_map, "preflight") as pf:
+            picked = launch_map._resume_runtime(db, other_cfg, True, SimpleNamespace(config_file=self.root / "cur.json"))
+        self.assertIs(picked, alt_rt)
+        pf.assert_called_once()
+        self.assertIsNot(picked, base_rt)
+
+        # 3. registry._same_store matches symlinks and same-inode paths while keeping distinct missing files apart.
+        real_db = self.root / "real.sqlite3"
+        real_db.write_bytes(b"x")
+        alias_dir = self.root / "alias"
+        alias_dir.symlink_to(self.root)
+        self.assertTrue(launch_map.maps.registry._same_store(str(alias_dir / "real.sqlite3"), real_db))
+        self.assertFalse(launch_map.maps.registry._same_store(str(self.root / "one.sqlite3"), self.root / "two.sqlite3"))
+
+    def test_control_stop_retries_sigterm_when_first_signal_is_swallowed_and_server_service_actions_stops(self):
+        import signal
+        import threading
+
+        # 1. LoopbackHTTPServer.service_actions wakes serve_forever cleanly via request_stop().
+        srv = serve.LoopbackHTTPServer(("127.0.0.1", 0), serve.BaseHTTPRequestHandler)
+        self.addCleanup(srv.server_close)
+        stopped_exc = []
+
+        def run_srv():
+            try:
+                srv.serve_forever(poll_interval=0.02)
+            except KeyboardInterrupt as exc:
+                stopped_exc.append(exc)
+
+        t = threading.Thread(target=run_srv, daemon=True)
+        t.start()
+        srv.request_stop()
+        t.join(timeout=2.0)
+        self.assertFalse(t.is_alive())
+        self.assertTrue(srv.stopping())
+        self.assertEqual(len(stopped_exc), 1)
+
+        # 2. maps.control.stop re-sends SIGTERM after 1s if the verified process swallowed the first signal.
+        health = {
+            "application": "project-memory-map", "pid": 54321,
+            "runtime": {"identity": "rt1", "version": "1.0.1"}, "capabilities": [],
+        }
+        kills = []
+        clock = [100.0]
+
+        def fake_monotonic():
+            clock[0] += 0.4
+            return clock[0]
+
+        def fake_kill(pid, sig):
+            kills.append((pid, sig))
+
+        with mock.patch.object(launch_map.maps.control, "verify", return_value=(SimpleNamespace(terminal=False), None)), \
+                mock.patch.object(launch_map.maps.control, "_same_process", return_value=True), \
+                mock.patch.object(launch_map.maps.control, "runs_map", return_value=True), \
+                mock.patch.object(launch_map.maps.control, "inspect", return_value=(SimpleNamespace(terminal=False), None)), \
+                mock.patch.object(launch_map.maps.control, "read_health",
+                                  side_effect=lambda *_a, **_k: health if len(kills) < 2 else None), \
+                mock.patch.object(launch_map.maps.control, "port_free", side_effect=lambda _p: len(kills) >= 2), \
+                mock.patch.object(launch_map.maps.control, "_alive_as", return_value=False), \
+                mock.patch.object(launch_map.maps.control.os, "kill", side_effect=fake_kill), \
+                mock.patch.object(launch_map.maps.control.time, "monotonic", side_effect=fake_monotonic), \
+                mock.patch.object(launch_map.maps.control.time, "sleep"):
+            stopped = launch_map.maps.control.stop(18765, health, timeout=5.0)
+        self.assertTrue(stopped.exited)
+        self.assertEqual(kills, [(54321, signal.SIGTERM), (54321, signal.SIGTERM)])

@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import shlex
 import socket
+import sqlite3
 import stat
 import subprocess
 import sys
@@ -140,13 +141,21 @@ def _verified_runtime_dir(database):
 
 
 def _open_append_log(log_path):
-    flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0)
+    nonblock = getattr(os, "O_NONBLOCK", 0)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | nonblock | getattr(os, "O_NOFOLLOW", 0)
     descriptor = os.open(str(log_path), flags, 0o600)
     try:
         info = os.fstat(descriptor)
         if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
             raise OSError(errno.EPERM, "Unsafe map server log file", str(log_path))
         os.fchmod(descriptor, 0o600)
+        if nonblock:
+            try:
+                import fcntl
+                current = fcntl.fcntl(descriptor, fcntl.F_GETFL)
+                fcntl.fcntl(descriptor, fcntl.F_SETFL, current & ~nonblock)
+            except (ImportError, OSError):
+                pass
         return os.fdopen(descriptor, "ab")
     except BaseException:
         os.close(descriptor)
@@ -162,7 +171,9 @@ def _launch_lock(database):
     runtime = _verified_runtime_dir(database)
     lock_file = runtime / "map-launch.lock"
     # Serialize double-clicks so the launcher never starts duplicate instances.
-    descriptor = private_files.open_lock(str(lock_file), os.O_RDWR | getattr(os, "O_NOFOLLOW", 0))
+    descriptor = private_files.open_lock(
+        str(lock_file), os.O_RDWR | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0)
+    )
     try:
         info = os.fstat(descriptor)
         if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
@@ -398,7 +409,7 @@ def _launch_locked(database, first_port, config_file, runtime_selection, config_
     # A map reports the resolved path of its store.
     served = Path(database).resolve()
     # A map re-executing on a new version has no health for a moment.
-    restarting, _ = _store_restarts(known, database)
+    restarting, _ = _store_restarts(known, served)
     transitioning, stale, foreign = [], None, None
     for port in known:
         health = read_health(port)
@@ -443,7 +454,7 @@ def _launch_locked(database, first_port, config_file, runtime_selection, config_
     if restarting:
         # Not back yet and its storage is unknown: it may be this one, so no second map.
         raise RuntimeError(RESTARTING % url(restarting[0]))
-    restarting, reserved = _store_restarts(known, database, timeout=0)
+    restarting, reserved = _store_restarts(known, served, timeout=0)
     if restarting:
         # A map began to restart while this scan looked at its port: look again.
         raise MapRefused(maps.Reason.CHANGED, first_port)
@@ -470,9 +481,9 @@ def stop(database, first_port, config_file=None):
 
 def _stop_locked(database, first_port, config_file):
     ports = _known_ports(_ports(first_port), database)
-    # Otherwise a map re-executing right now would be reported as not running.
-    restarting, _ = _store_restarts(ports, database)
     served = Path(database).resolve()
+    # Otherwise a map re-executing right now would be reported as not running.
+    restarting, _ = _store_restarts(ports, served)
     for port in ports:
         health = read_health(port)
         if managed_health(health, served, config_file):
@@ -543,17 +554,32 @@ def _capture_secret(resolved_database, health):
     return None
 
 
-def _restarting_ports(ports, database, resolved_database, **options):
-    restarting, _ = _store_restarts(ports, database, **options)
+def _restarting_ports(ports, database, resolved_database, target_guards=(), **options):
+    candidates = [database]
     if resolved_database != database:
-        extra, _ = _store_restarts(ports, resolved_database, **options)
+        candidates.append(resolved_database)
+    registry = getattr(maps, "registry", None)
+    root = os.environ.get(getattr(maps, "ROOT_ENV", None) or "RICHI_INSTALLATION_ROOT")
+    entries = registry.directory(root) if registry is not None and root else None
+    if entries is not None:
+        seen = {str(item) for item in candidates}
+        for port in ports:
+            entry = registry.read_json(entries / ("%d.json" % port))
+            recorded = entry.get("database") if isinstance(entry, dict) else None
+            if (_valid_health_database(recorded) and recorded not in seen
+                    and _same_workspace_database(recorded, database, resolved_database, target_guards)):
+                seen.add(recorded)
+                candidates.append(Path(recorded))
+    restarting = []
+    for candidate in candidates:
+        extra, _ = _store_restarts(ports, candidate, **options)
         restarting = list(dict.fromkeys([*restarting, *extra]))
     return restarting
 
 
 def _pause_matching_maps(database, resolved_database, target_guards, first_port, paused, *, can_read_secret):
     ports = _pause_ports(database, resolved_database, first_port)
-    pre_restarting = _restarting_ports(ports, database, resolved_database)
+    pre_restarting = _restarting_ports(ports, database, resolved_database, target_guards)
     paused_ports = {item[0] for item in paused}
     matches = []
     retry_ports = []
@@ -591,7 +617,7 @@ def _pause_matching_maps(database, resolved_database, target_guards, first_port,
             )
         matches.append((port, health))
     newly_restarting = [
-        port for port in _restarting_ports(ports, database, resolved_database, timeout=0)
+        port for port in _restarting_ports(ports, database, resolved_database, target_guards, timeout=0)
         if port not in pre_restarting and port not in paused_ports
     ]
     if newly_restarting:
@@ -665,20 +691,31 @@ def _resume_data_dir(database, paused_data_dir, settings):
     return None
 
 
-def _resume_port(port, first_port, database):
+def _resume_port(port, first_port, database, exclude=()):
     """The paused map's port, else the next free one near it, then in the configured range.
 
     A port another map reserved while it re-executes is skipped, as richi map does.
     """
     candidates = list(dict.fromkeys([*_ports(port), *_ports(first_port)]))
     _, reserved = _store_restarts(candidates, database, timeout=0)
-    return next((candidate for candidate in candidates if candidate not in reserved and available(candidate)), None)
+    blocked = set(reserved) | set(exclude)
+    return next((candidate for candidate in candidates if candidate not in blocked and available(candidate)), None)
 
 
 def _notice(message):
     try:
         print("Richi: " + message, file=sys.stderr, flush=True)
     except (OSError, ValueError):
+        pass
+
+
+def _log_resume_line(runtime_dir, message):
+    if runtime_dir is None:
+        return
+    try:
+        with _open_append_log(runtime_dir / "map-server.log") as log:
+            log.write((message + "\n").encode("utf-8", "replace"))
+    except OSError:
         pass
 
 
@@ -696,16 +733,18 @@ def _resume_paused_maps(paused, database, first_port, settings, runtime_dir):
         database = canonical_database(database)
     except (ArtifactError, ConfigError, OSError, ValueError):
         pass
-    if database_schema(database) in (None, 0, 1):
-        return [
+    if not database.is_file() or database_schema(database) in (None, 0, 1):
+        notices = [
             "the map on %s was not restarted: the store is not ready; run %s"
             % (url(port), _map_command(database, cfg_path, ws_name, cfg_required,
                                        _resume_data_dir(database, paused_data_dir, settings)))
             for port, cfg_path, cfg_required, ws_name, paused_data_dir, _saved_secret in paused
         ]
-    notices = []
-    base_runtime = current_runtime()
-    for port, cfg_path, cfg_required, ws_name, paused_data_dir, saved_secret in paused:
+        for message in notices:
+            _log_resume_line(runtime_dir, "Auto-resume after exclusive operation: " + message)
+        return notices
+    entries = []
+    for idx, (port, cfg_path, cfg_required, ws_name, paused_data_dir, saved_secret) in enumerate(paused):
         effective_cfg = cfg_path
         if effective_cfg is None:
             try:
@@ -714,32 +753,63 @@ def _resume_paused_maps(paused, database, first_port, settings, runtime_dir):
                 effective_cfg = None
         target_data_dir = _resume_data_dir(database, paused_data_dir, settings)
         command_hint = _map_command(database, effective_cfg, ws_name, cfg_required, target_data_dir)
-        target_port = _resume_port(port, first_port, database)
+        entries.append({
+            "idx": idx,
+            "port": port,
+            "effective_cfg": effective_cfg,
+            "cfg_required": cfg_required,
+            "ws_name": ws_name,
+            "target_data_dir": target_data_dir,
+            "command_hint": command_hint,
+            "saved_secret": saved_secret,
+            "target_port": None,
+            "effective_secret": None,
+        })
+    if runtime_dir is None:
+        return ["the map on %s was not restarted; run %s" % (url(item["port"]), item["command_hint"]) for item in entries]
+    # Allocate ports to secret-bearing maps first so a drifting sibling never steals an active session's port.
+    claimed_ports = set()
+    notices_by_idx = {}
+    for item in sorted(entries, key=lambda row: (row["saved_secret"] is None, row["idx"])):
+        target_port = (
+            _resume_port(item["port"], first_port, database, exclude=claimed_ports)
+            if claimed_ports else _resume_port(item["port"], first_port, database)
+        )
         if target_port is None:
-            notices.append("the map on %s was not restarted: no free local port; run %s" % (url(port), command_hint))
+            msg = "the map on %s was not restarted: no free local port; run %s" % (url(item["port"]), item["command_hint"])
+            notices_by_idx[item["idx"]] = msg
+            _log_resume_line(runtime_dir, "Auto-resume after exclusive operation: " + msg)
             continue
+        claimed_ports.add(target_port)
+        item["target_port"] = target_port
+        item["effective_secret"] = item["saved_secret"] if target_port == item["port"] else None
+    # Start non-editing maps first so the secret-bearing map resumes last and keeps the store's edit key.
+    base_runtime = current_runtime()
+    launchable = [item for item in entries if item["target_port"] is not None]
+    for item in sorted(launchable, key=lambda row: (row["effective_secret"] is not None, row["idx"])):
+        port, target_port, command_hint = item["port"], item["target_port"], item["command_hint"]
         try:
-            chosen_runtime = _resume_runtime(database, effective_cfg, cfg_required, settings)
+            chosen_runtime = _resume_runtime(database, item["effective_cfg"], item["cfg_required"], settings)
             _start(
-                target_port, database, effective_cfg, chosen_runtime, cfg_required, ws_name, runtime_dir,
-                resumed_secret=saved_secret if target_port == port else None,
+                target_port, database, item["effective_cfg"], chosen_runtime, item["cfg_required"],
+                item["ws_name"], runtime_dir,
+                resumed_secret=item["effective_secret"],
                 clean_env_overrides=True,
-                data_dir=target_data_dir,
+                data_dir=item["target_data_dir"],
                 cross_runtime=chosen_runtime != base_runtime,
             )
         except (OSError, RuntimeError, ConfigError, TypeError, MapRefused) as exc:
-            try:
-                with _open_append_log(runtime_dir / "map-server.log") as log:
-                    log.write(("Auto-resume after exclusive operation failed: " + str(exc) + "\n").encode("utf-8", "replace"))
-            except OSError:
-                pass
-            notices.append("the map on %s was not restarted; run %s. Details: %s"
-                           % (url(port), command_hint, runtime_dir / "map-server.log"))
+            _log_resume_line(runtime_dir, "Auto-resume after exclusive operation failed: " + str(exc))
+            notices_by_idx[item["idx"]] = (
+                "the map on %s was not restarted; run %s. Details: %s"
+                % (url(port), command_hint, runtime_dir / "map-server.log")
+            )
             continue
         if target_port != port:
-            notices.append("the map moved from %s to %s; open it with %s"
-                           % (url(port), url(target_port), command_hint))
-    return notices
+            msg = "the map moved from %s to %s; open it with %s" % (url(port), url(target_port), command_hint)
+            notices_by_idx[item["idx"]] = msg
+            _log_resume_line(runtime_dir, "Auto-resume after exclusive operation: " + msg)
+    return [notices_by_idx[idx] for idx in sorted(notices_by_idx)]
 
 
 @contextmanager
@@ -758,6 +828,7 @@ def pause_for_exclusive(settings):
     first_port = port_hint if type(port_hint) is int and 1 <= port_hint <= 65535 else 8765
     paused = []
     failed = False
+    caught = None
     with ExitStack() as stack:
         runtime_dir = None
         try:
@@ -786,23 +857,33 @@ def pause_for_exclusive(settings):
                 for port in retry_ports:
                     _settle(port)
             yield bool(paused)
-        except BaseException:
+        except BaseException as exc:
             failed = True
+            caught = exc
             raise
         finally:
             if paused:
                 notices = []
                 try:
-                    if database.is_file():
-                        if runtime_dir is None:
-                            runtime_dir = stack.enter_context(_launch_lock(database.resolve()))
-                        notices = _resume_paused_maps(paused, database, first_port, settings, runtime_dir)
+                    resolved_after = database.resolve()
+                    if runtime_dir is None and resolved_after.parent.is_dir():
+                        runtime_dir = stack.enter_context(_launch_lock(resolved_after))
+                    notices = _resume_paused_maps(paused, database, first_port, settings, runtime_dir)
                 except (OSError, RuntimeError, ConfigError, TypeError):
                     pass
-                # A failed command reports its own error as JSON on stderr; the map log keeps the rest.
+                # A failed command reports its own error as JSON on stderr; notices go to details and the map log.
                 if not failed:
                     for message in notices:
                         _notice(message)
+                elif notices and caught is not None and isinstance(caught, (MemoryError, sqlite3.Error, OSError, ValueError)):
+                    existing_details = getattr(caught, "details", None)
+                    if isinstance(existing_details, dict):
+                        existing_details.setdefault("map_notices", list(notices))
+                    elif existing_details is None:
+                        try:
+                            caught.details = {"map_notices": list(notices)}
+                        except (AttributeError, TypeError):
+                            pass
 
 
 def _main(argv=None):

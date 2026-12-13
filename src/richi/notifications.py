@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 import hashlib
 import importlib
 import json
+import re
 import shlex
 import sqlite3
 import uuid
@@ -439,6 +440,56 @@ def record_sanitizer(settings):
 def record_punisher(settings, report, *, api):
     """Record the summary of a completed, workspace-wide check from the map or CLI."""
     return list_notifications(settings, api=api, punisher_report=report)
+
+
+def map_notification_snapshot(settings, *, api, store, read_token, punisher_report, db_matches, mark_body=(False, None)):
+    changing, body = mark_body
+    if changing and (
+        not isinstance(body, dict) or set(body) != {"store_key", "ids"}
+        or not isinstance(body["store_key"], str) or not re.fullmatch(r"[a-f0-9]{64}", body["store_key"])
+        or not isinstance(body["ids"], list) or not 1 <= len(body["ids"]) <= 100
+        or not all(isinstance(item, str) and re.fullmatch(r"[a-f0-9]{32}", item) for item in body["ids"])
+        or len(set(body["ids"])) != len(body["ids"])
+    ):
+        return 400, {"error": "Нужны ключ рабочего пространства и список уведомлений", "code": "invalid_request"}
+    try:
+        if not db_matches():
+            return 409, {"error": "База рабочего пространства изменилась. Откройте карту снова", "code": "store_changed"}
+        if not changing:
+            snapshot = list_notifications(settings, api=api, punisher_report=punisher_report)
+        else:
+            snapshot = mark_read(settings, notification_ids=body["ids"], expected_store_key=body["store_key"],
+                                 api=api, punisher_report=punisher_report)
+    except MemoryError as exc:
+        status = {"store_changed": 409, "workspace_mismatch": 409, "not_found": 404, "invalid_request": 400}.get(exc.code, 503)
+        return status, {"error": str(exc), "code": exc.code}
+    except (OSError, sqlite3.Error):
+        return 503, {"error": "Уведомления временно недоступны", "code": "unavailable"}
+    for card in snapshot["active"]:
+        if card["action"] == "migration":
+            # Explicit database selection must preserve the artifact directory as well.
+            command = ["richi", *store]
+            if "--db" in store:
+                command = ["env", "RICHI_DATA_DIR=" + str(settings.data_dir), *command]
+            card["details"]["commands"] = [shlex.join([*command, "migrate"])]
+        elif card["action"] == "update" and getattr(settings, "dev", False) and getattr(settings, "development_source", None):
+            card["details"]["development_source"] = str(settings.development_source)
+    return 200, dict(snapshot, read_token=read_token)
+
+
+def map_record_notification_report(settings, report, *, api, db_matches):
+    if settings is None or getattr(settings, "data_dir", None) is None:
+        return None
+    try:
+        if not db_matches():
+            return "База рабочего пространства изменилась"
+        snapshot = record_punisher(settings, report, api=api)
+        if snapshot["source_status"]["punisher"] != "unknown" and "punisher" not in snapshot["source_errors"]:
+            return None
+    except (MemoryError, OSError, sqlite3.Error):
+        pass
+    # The report remains usable. A later panel refresh retries with the cached report.
+    return "Не удалось сохранить уведомление о проверке"
 
 
 def mark_read(settings, notification_id=None, *, api, all_active=False, notification_ids=None,

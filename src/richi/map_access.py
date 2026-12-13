@@ -309,8 +309,10 @@ def recorded_ports(database, limit=32):
 
 def clear_port(database, port):
     """Drop the record while it still names this process and port: a map started after this one keeps its own."""
-    path = port_path(database)
     try:
+        path = port_path(database)
+        if not path.parent.is_dir():
+            return
         with private_files.locked(path, FORGET_LOCK_SECONDS):
             value = json.loads(_read_private(path) or "null")
             if isinstance(value, dict) and value.get("pid") == os.getpid() and value.get("port") == port:
@@ -333,7 +335,7 @@ def forget_secret(database, *, own_only=False):
             if not own_only or secret(database) is not None:
                 with suppress(FileNotFoundError):
                     os.unlink(str(path))
-    except FileNotFoundError:
+    except (FileNotFoundError, NotADirectoryError):
         # The runtime directory was removed meanwhile: there is no key left to forget.
         pass
 

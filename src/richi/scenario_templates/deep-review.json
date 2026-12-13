@@ -194,6 +194,10 @@
           "findings": {
             "type": "list",
             "required": false
+          },
+          "disproved": {
+            "type": "list",
+            "required": false
           }
         }
       }

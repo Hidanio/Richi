@@ -1081,10 +1081,14 @@ def _extract_run_findings(defn, step_rows):
                 p = chk.get("path") or "findings"
                 if p != "disproved" and p not in candidate_paths:
                     candidate_paths.append(p)
+        out_data = (spec.get("outputs") or {}).get("data")
+        declares_disproved = isinstance(out_data, dict) and "disproved" in out_data
         for f_path in candidate_paths:
             found_f, f_list = _lookup_dotted_dict(data, f_path)
             if not found_f or not isinstance(f_list, list):
                 continue
+            if declares_disproved:
+                critic_step_ids.add(sid)
             per_step_active.setdefault(sid, [])
             for item in f_list:
                 if not isinstance(item, dict):
@@ -1149,14 +1153,25 @@ def _extract_run_findings(defn, step_rows):
         all_disproved_raw.extend(items)
     if all_disproved_raw and terminal_active_raw:
         # A later debate step may overrule an earlier critic's disproof and confirm the issue.
+        def _exact_sig(item):
+            return (
+                _normalize_file(item.get("file") or ""),
+                item.get("line"),
+                " ".join(str(item.get("title") or "").strip().lower().split()),
+            )
+
+        def _overturns(active, disp):
+            if disp.get("step_id") not in ancestry.get(active.get("step_id"), ()) or not findings_similar(active, disp):
+                return False
+            kept_siblings = per_step_active.get(disp.get("step_id"), ())
+            disp_sig = _exact_sig(disp)
+            if _exact_sig(active) == disp_sig and all(_exact_sig(kept) != disp_sig for kept in kept_siblings):
+                return True
+            return not any(findings_similar(active, kept) for kept in kept_siblings)
+
         all_disproved_raw = [
             disp for disp in all_disproved_raw
-            if not any(
-                disp.get("step_id") in ancestry.get(active.get("step_id"), ())
-                and findings_similar(active, disp)
-                and not any(findings_similar(active, kept) for kept in per_step_active.get(disp.get("step_id"), ()))
-                for active in terminal_active_raw
-            )
+            if not any(_overturns(active, disp) for active in terminal_active_raw)
         ]
 
     terminal_deduped = dedupe_findings(terminal_active_raw, replicated_totals=replicated_totals)
@@ -1261,7 +1276,19 @@ def _extract_run_findings(defn, step_rows):
         }
         critic_active_raw = [it for cid in terminal_critics for it in per_step_active.get(cid, ())]
         critic_survived = len(dedupe_findings(critic_active_raw, replicated_totals=replicated_totals)) if critic_active_raw else 0
-        disprove_candidates = max(upstream_cnt, critic_survived + disprove_removed)
+        critic_descendants = {sid for sid, anc in ancestry.items() if anc & critic_step_ids}
+        uncritiqued_emitting = done_emitting - (critic_step_ids | critic_ancestors | critic_descendants)
+        adjudicated_terminal = []
+        for tf in terminal_deduped:
+            tf_steps = {sk.split(".", 1)[0] for sk in (tf.get("source_steps") or ()) if sk}
+            if tf.get("step_id"):
+                tf_steps.add(tf["step_id"])
+            if (tf_steps & (critic_step_ids | critic_ancestors)) or (
+                (tf_steps & critic_descendants) and not (tf_steps & uncritiqued_emitting)
+            ):
+                adjudicated_terminal.append(tf)
+        survived_cnt = max(critic_survived, len(adjudicated_terminal))
+        disprove_candidates = max(upstream_cnt, survived_cnt + disprove_removed)
 
     combined = terminal_deduped + disproved_deduped
     combined.sort(key=lambda x: (

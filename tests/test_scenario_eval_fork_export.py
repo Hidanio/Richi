@@ -253,9 +253,46 @@ class ScenarioPhase3Tests(unittest.TestCase):
         scored = self.cli(*args, "--score", modern)["result"]
         self.assertNotIn("target_notice", scored)
         self.assertEqual(scored["recall"], 1.0)
-        reconciled = self.cli(*prefix, "status", modern, "--findings")["findings"]
+        status_payload = self.cli(*prefix, "status", modern, "--findings")
+        reconciled = status_payload["findings"]
         self.assertEqual([(item["file"], item["line"], item["status"]) for item in reconciled],
                          [("src/pay.py", 3, "confirmed"), ("src/pay.py", 1, "disproved")])
+        from richi import scenario_findings, scenario_steps
+        with closing(memory.connect(self.db)) as conn:
+            defn = scenarios.builtin_templates()["deep-review"]["definition"]
+            _, modern_meta = scenario_findings._extract_run_findings(defn, scenario_steps._load_steps(conn, modern))
+        self.assertEqual(
+            modern_meta,
+            {"has_disprove": True, "candidates": 2, "disproved": 1, "has_final_step": True, "has_emitting_step": True},
+        )
+
+        # Pure Stage 9 overturn (with 0 Stage 9 disproofs) and zero-disproof Stage 9 runs keep accurate findings_meta.
+        overturn_only = self.cli(*args)["run_id"]
+        for _ in range(9):
+            step = self.cli(*prefix, "next", overturn_only, "--claim")["step"]
+            rep = {"status": "done", "summary": "Checked."}
+            if step["key"] == "code_critic":
+                rep["data"] = {
+                    "findings": [{"file": "src/pay.py", "line": 2, "severity": "P1", "title": "First payment check",
+                                  "evidence": "Kept by critic"}],
+                    "disproved": [{"file": "src/pay.py", "line": 3, "severity": "P1", "title": "Second payment check",
+                                   "evidence": "Doubtful in critic"}],
+                }
+            elif step["key"] == "agent_debates":
+                rep["data"] = {"findings": [
+                    {"file": "src/pay.py", "line": 2, "severity": "P1", "title": "First payment check",
+                     "evidence": "Confirmed", "status": "confirmed"},
+                    {"file": "src/pay.py", "line": 3, "severity": "P1", "title": "Second payment check",
+                     "evidence": "Overturned to confirmed", "status": "confirmed"},
+                ]}
+            self.cli(*prefix, "report", overturn_only, step["key"], "--json", "-", stdin_text=json.dumps(rep))
+        overturned_status = self.cli(*prefix, "status", overturn_only, "--findings")
+        self.assertTrue(all(item["status"] == "confirmed" for item in overturned_status["findings"]))
+        with closing(memory.connect(self.db)) as conn:
+            _, ov_meta = scenario_findings._extract_run_findings(defn, scenario_steps._load_steps(conn, overturn_only))
+        self.assertEqual(ov_meta["has_disprove"], True)
+        self.assertEqual(ov_meta["disproved"], 0)
+        self.assertGreaterEqual(ov_meta["candidates"], 1)
 
         # A legacy run completed its initial self-review before target binding was available.
         with closing(memory.connect(self.db)) as conn, conn:
