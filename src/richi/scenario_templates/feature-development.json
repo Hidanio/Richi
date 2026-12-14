@@ -143,7 +143,7 @@
       "type": "gate",
       "title": "Triage review findings",
       "needs": ["independent_review"],
-      "if": "steps.independent_review.status == 'done' and (steps.independent_review.data.has_issues == true or steps.independent_review.data.findings != [])",
+      "if": "steps.independent_review.status == 'done' and (steps.independent_review.data.has_issues == true or (steps.independent_review.data.findings != null and steps.independent_review.data.findings != []))",
       "params": {
         "question": "Independent review reported findings for '{{inputs.feature}}':\n{{steps.independent_review.summary}}\n\nFix findings before sign-off?",
         "options": ["fix_now", "accept_as_is", "hold"],
@@ -157,7 +157,7 @@
       "needs": ["remediation_gate"],
       "if": "steps.remediation_gate.status == 'done' and steps.remediation_gate.answer == 'fix_now'",
       "params": {
-        "text": "Address the confirmed review findings ({{steps.independent_review.data.findings}}) following triage guidance ({{steps.remediation_gate.comment | default('none')}}): add or tighten failing regression tests first, apply fixes, re-run all impacted test callers across `tests/` and configured linters (`deslop-please`), and inspect the full Git diff to ensure fixes introduced no neighbor regressions. Return data.fixed_files (list) and data.tests_passed (true only when fresh checks on the revised diff exited 0)."
+        "text": "Address the confirmed review findings ({{steps.independent_review.data.findings | default('[]')}}) following triage guidance ({{steps.remediation_gate.comment | default('none')}}): add or tighten failing regression tests first, apply fixes, re-run all impacted test callers across `tests/` and configured linters (`deslop-please`), and inspect the full Git diff to ensure fixes introduced no neighbor regressions. Return data.fixed_files (list) and data.tests_passed (true only when fresh checks on the revised diff exited 0); do not emit data.findings or data.disproved."
       },
       "outputs": {
         "data": {
@@ -188,9 +188,9 @@
         "remediation_gate",
         "fix_and_retest"
       ],
-      "if": "steps.verify_tests.status == 'done' and steps.verify_tests.data.tests_passed == true and steps.independent_review.status == 'done' and ((steps.independent_review.data.has_issues == false and steps.independent_review.data.findings == []) or (steps.remediation_gate.status == 'done' and (steps.remediation_gate.answer == 'accept_as_is' or (steps.remediation_gate.answer == 'fix_now' and steps.fix_and_retest.status == 'done' and steps.fix_and_retest.data.tests_passed == true))))",
+      "if": "steps.verify_tests.status == 'done' and steps.verify_tests.data.tests_passed == true and steps.independent_review.status == 'done' and ((steps.independent_review.data.has_issues != true and (steps.independent_review.data.findings == null or steps.independent_review.data.findings == [])) or (steps.remediation_gate.status == 'done' and (steps.remediation_gate.answer == 'accept_as_is' or (steps.remediation_gate.answer == 'fix_now' and steps.fix_and_retest.status == 'done' and steps.fix_and_retest.data.tests_passed == true))))",
       "params": {
-        "text": "Write one self-contained line of at most 600 characters in data.conclusion. Keep the decisive evidence, scope and limitations together, with no omission markers. Use optional data.details (up to 2000 characters) for supporting explanations. Use the user’s language for '{{inputs.feature}}'. Describe the implemented behavior, the contract it preserves, why it was chosen and the evidence and limits of verification. Use the actual implementation, test results, independent review and any subsequent fixes. Include unresolved findings, rollout state and evidence references where applicable. Keep progress updates in the step log.\nImplementation: {{steps.implement.summary}}\nTests: {{steps.verify_tests.summary}}\nReview: {{steps.independent_review.summary}}\nTriage: {{steps.remediation_gate.summary | default('no findings')}}\nRetest: {{steps.fix_and_retest.summary | default('no remediation')}}"
+        "text": "Write one self-contained line of at most 600 characters in data.conclusion. Keep the decisive evidence, scope and limitations together, with no omission markers. Use optional data.details (up to 2000 characters) for supporting explanations (do not emit data.findings or data.disproved). Use the user’s language for '{{inputs.feature}}'. Describe the implemented behavior, the contract it preserves, why it was chosen and the evidence and limits of verification. Use the actual implementation, test results, independent review and any subsequent fixes. Include unresolved findings, rollout state and evidence references where applicable. Keep progress updates in the step log.\nImplementation: {{steps.implement.summary}}\nTests: {{steps.verify_tests.summary}}\nReview: {{steps.independent_review.summary}}\nTriage: {{steps.remediation_gate.summary | default('no findings')}}\nRetest: {{steps.fix_and_retest.summary | default('no remediation')}}"
       },
       "outputs": {
         "data": {

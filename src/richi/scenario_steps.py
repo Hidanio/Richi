@@ -1240,16 +1240,21 @@ def _step_data_for_compare(conn, run_id, step_id, *, step_rows=None):
     if len(rows) == 1 and rows[0]["matrix_index"] is None:
         if rows[0]["status"] == "done" and rows[0]["result_json"]:
             try:
-                return json.loads(rows[0]["result_json"]).get("data") or {}
+                parsed = json.loads(rows[0]["result_json"])
             except (ValueError, TypeError):
                 return {}
+            data = parsed.get("data") if isinstance(parsed, dict) else None
+            return data if isinstance(data, dict) else {}
         return {}
     buckets = {}
     for row in rows:
         if row["status"] == "done" and row["result_json"]:
             try:
-                data = json.loads(row["result_json"]).get("data") or {}
+                parsed = json.loads(row["result_json"])
             except (ValueError, TypeError):
+                continue
+            data = parsed.get("data") if isinstance(parsed, dict) else None
+            if not isinstance(data, dict):
                 continue
             for k, v in data.items():
                 buckets.setdefault(k, []).append(v)

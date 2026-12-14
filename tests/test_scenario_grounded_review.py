@@ -1346,6 +1346,188 @@ class ScenarioGroundedReviewPhase1Tests(unittest.TestCase):
             self.assertEqual(res_dom.returncode, 0, res_dom.stderr)
             self.assertEqual(res_dom.stdout.strip(), "DOM_OK")
 
+    def test_round4_finding_contracts_onboarding_corridors_partial_skip_and_import_preview(self):
+        from contextlib import closing
+        import shutil
+        from types import SimpleNamespace
+        from richi import rules, scenario_artifacts, scenario_commands, scenario_compose, scenario_findings, scenario_registry, scenario_runs, scenario_steps, serve
+
+        pp = ("--project-path", str(self.repo))
+
+        # 1. F-1 / A-1: Downstream remediation/verifier steps (`fix_and_verify`, `verify_fix`) emitting auxiliary
+        #    `findings: []` / string lists / ungrounded dicts must NEVER wipe upstream confirmed findings!
+        (self.repo / "src" / "other.py").write_text("def parse_payload(raw):\n    return eval(raw)\n", encoding="utf-8")
+        subprocess.run(["git", "add", "."], cwd=self.repo, check=True)
+        subprocess.run(["git", "commit", "-q", "-m", "add other.py"], cwd=self.repo, check=True)
+        bh = self.cli(*pp, "scenario", "run", "bug-hunt", "--project", "svc", "--input", "trajectories=state-and-concurrency")["run_id"]
+        sw_k = next(s["key"] for s in self.cli("scenario", "status", bh)["steps"] if s["id"] == "sweep")
+        self.cli(*pp, "scenario", "claim", bh, sw_k)
+        f_items = [
+            {"file": "src/auth.py", "line": 2, "severity": "P1", "title": "Token check bug", "evidence": "if not token:"},
+            {"file": "src/other.py", "line": 2, "severity": "P1", "title": "Unsafe eval execution", "evidence": "return eval(raw)"},
+        ]
+        self.cli(*pp, "scenario", "report", bh, sw_k, "--json", "-", stdin_text=json.dumps({"status": "done", "summary": "2 bugs", "data": {"findings": f_items}}))
+        self.cli(*pp, "scenario", "claim", bh, "disprove")
+        self.cli(*pp, "scenario", "report", bh, "disprove", "--json", "-", stdin_text=json.dumps({"status": "done", "summary": "2 confirmed", "data": {"findings": f_items, "disproved": []}}))
+        self.cli(*pp, "scenario", "answer", bh, "triage", "fix_blockers")
+        self.cli(*pp, "scenario", "claim", bh, "fix_and_verify")
+        self.cli(*pp, "scenario", "report", bh, "fix_and_verify", "--json", "-", stdin_text=json.dumps({
+            "status": "done", "summary": "Fixed token check",
+            "data": {"fixed_files": ["src/auth.py"], "tests_passed": True, "findings": []},
+        }))
+        self.cli(*pp, "scenario", "claim", bh, "verify_fix")
+        self.cli(*pp, "scenario", "report", bh, "verify_fix", "--json", "-", stdin_text=json.dumps({
+            "status": "done", "summary": "Clean remediation diff",
+            "data": {"verified": False, "residual_risks": [], "findings": [], "disproved": []},
+        }))
+        st_bh = self.cli(*pp, "scenario", "status", bh, "--findings")
+        self.assertEqual(len(st_bh["findings"]), 2)
+        self.assertTrue(all(it["status"] == "confirmed" for it in st_bh["findings"]))
+        self.assertTrue(all(it["resolution"] == "open" for it in st_bh["findings"]))
+
+        # Implicit `findings` check on custom-path `findings_grounded` step rejects ungrounded extra `data.findings`
+        custom_g_spec = {"type": "instruction", "checks": [{"kind": "findings_grounded", "path": "custom_bugs"}]}
+        g_paths_without = scenario_findings.grounded_check_paths(custom_g_spec, {"custom_bugs": []})
+        self.assertEqual(g_paths_without, [("custom_bugs", True)])
+        g_paths_with = scenario_findings.grounded_check_paths(custom_g_spec, {"custom_bugs": [], "findings": [{"file": "ghost.py", "line": 1}]})
+        self.assertIn(("findings", False), g_paths_with)
+
+        # 2. F-3: `feature-development` partial manual skip of `independent_review__audit` after `brief` is `done`
+        #    auto-skips `remediation_gate` & `fix_and_retest` and advances directly to `prepare_outcome`!
+        fd = self.cli(*pp, "scenario", "run", "feature-development", "--project", "svc", "--input", "feature=Auth refresh")["run_id"]
+        self.cli(*pp, "scenario", "claim", fd, "design_plan")
+        self.cli(*pp, "scenario", "report", fd, "design_plan", "--json", "-", stdin_text=json.dumps({
+            "status": "done", "summary": "Designed", "data": {"affected_files": ["src/auth.py"], "invariants": ["token non-empty"]},
+        }))
+        self.cli(*pp, "scenario", "answer", fd, "approve_design", "implement")
+        self.cli(*pp, "scenario", "claim", fd, "implement")
+        self.cli(*pp, "scenario", "report", fd, "implement", "--json", "-", stdin_text=json.dumps({
+            "status": "done", "summary": "Implemented", "data": {"changed_files": ["src/auth.py"]},
+        }))
+        self.cli(*pp, "scenario", "claim", fd, "verify_tests")
+        self.cli(*pp, "scenario", "report", fd, "verify_tests", "--json", "-", stdin_text=json.dumps({"status": "done", "summary": "Green", "data": {"tests_passed": True}}))
+        self.cli(*pp, "scenario", "skip", fd, "independent_review__audit", "--reason", "operator skipped audit")
+        fd_steps = {s["id"]: s["status"] for s in self.cli("scenario", "status", fd)["steps"]}
+        self.assertEqual(fd_steps["remediation_gate"], "skipped")
+        self.assertEqual(fd_steps["fix_and_retest"], "skipped")
+        self.assertEqual(fd_steps["prepare_outcome"], "ready")
+
+        # 3. F-4 / A-2a: Non-dict `compare_step_data` & `_step_data_for_compare` guards + `scenario import --inspect` retired warning
+        self.assertEqual(scenario_artifacts.compare_step_data(None, None), ({}, [], 0))
+        self.assertEqual(scenario_artifacts.compare_step_data(["bad"], {"x": 2}), ({"x": {"baseline": None, "current": 2, "changed": True}}, ["x: changed"], 1))
+        ret_bundle = self.root / "retired_bundle.json"
+        ret_bundle.write_text(json.dumps({
+            "format": "richi-scenario", "format_version": 1, "id": "ext-retired-flow", "title": "Ext Flow",
+            "steps": [{"id": "s1", "type": "scenario", "needs": [], "params": {"scenario": "pre-commit-review"}}],
+        }), encoding="utf-8")
+        insp = self.cli("scenario", "import", str(ret_bundle), "--global", "--inspect")
+        self.assertEqual(insp["status"], "inspect")
+        self.assertEqual(insp["retired_subscenarios"][0]["scenario"], "pre-commit-review")
+        self.assertIn("depth=fast", insp["warnings"][0])
+        trust_err = self.cli("scenario", "import", str(ret_bundle), "--global", ok=False)
+        self.assertEqual(trust_err["code"], "trust_required")
+        self.assertEqual(trust_err["retired_subscenarios"][0]["scenario"], "pre-commit-review")
+
+        # 4. F-5: Mut-6 (semantic preflight `skip` & `fork`), Mut-7 (depth-2 `_block_parent` in `recorded_source_errors`),
+        #    Mut-1b (pre-upgrade leaf `"all steps in block were skipped"` & expanded matrix verifier), and `inline_preview -> apply -> run`!
+        sem_flow = {
+            "format": "richi-scenario", "format_version": 1, "id": "sem-skip-flow", "title": "Sem Skip",
+            "steps": [
+                {"id": "s_pre", "type": "instruction", "needs": [], "params": {"text": "Pre"}},
+                {"id": "s_rec", "type": "memory.recall", "needs": ["s_pre"], "params": {"query": "Q={{steps.s_pre.summary | default('AUTO_DEF')}}"}},
+            ],
+        }
+        self.cli("scenario", "apply", "--json", "-", stdin_text=json.dumps({"action": "add", "scope": "global", "definition": sem_flow}))
+        sem_rid = self.cli("scenario", "run", "sem-skip-flow")["run_id"]
+        with closing(memory.connect(self.db)) as conn:
+            author = rules.Author("claude:chat-p1", "claude")
+            skip_args = SimpleNamespace(action="skip", run_id=sem_rid, step_key="s_pre", reason="if evaluated to false", secrets=None, secret_envs=None)
+            with mock.patch.object(memory, "semantic_settings", return_value={"enabled": True}), \
+                    mock.patch.object(memory, "embed_semantic_queries", return_value={}) as emb_skip:
+                scenario_commands._preflight_runtime_io(conn, skip_args, memory, database=self.db, author=author)
+                self.assertEqual(emb_skip.call_args.args[1], ["Q=skipped: if evaluated to false"])
+        self.cli("scenario", "skip", sem_rid, "s_pre", "--reason", "if evaluated to false")
+        with closing(memory.connect(self.db)) as conn:
+            fork_args = SimpleNamespace(action="fork", run_id=sem_rid, from_step="s_rec", use_latest=False)
+            with mock.patch.object(memory, "semantic_settings", return_value={"enabled": True}), \
+                    mock.patch.object(memory, "embed_semantic_queries", return_value={}) as emb_fork:
+                scenario_commands._preflight_runtime_io(conn, fork_args, memory, database=self.db, author=author)
+                self.assertEqual(emb_fork.call_args.args[1], ["Q=skipped: if evaluated to false"])
+
+            # Mut-7: depth-2 `_block_parent` walk in `scenario_artifacts._enabled`
+            by_id_d2 = {
+                "outer": {"id": "outer", "type": "scenario"},
+                "outer__inner": {"id": "outer__inner", "type": "scenario", "_block_parent": "outer"},
+                "outer__inner__save": {"id": "outer__inner__save", "type": "memory.record", "_block_parent": "outer__inner", "params": {"evidence_from": "m"}},
+            }
+            ctx_d2 = {"run": {"block_context": {"outer": False}}, "steps": {}}
+            self.assertFalse(scenario_artifacts._enabled(by_id_d2["outer__inner__save"], by_id_d2, ctx_d2))
+
+        # Mut-1b: pre-upgrade leaf with `reason="all steps in block were skipped"` and expanded matrix verifier in `remediated_files_by_step`
+        d1_def = {"steps": [{"id": "b__leaf", "type": "instruction", "params": {"text": "x"}}, {"id": "b", "type": "scenario", "_block_steps": ["b__leaf"], "params": {"scenario": "s"}}]}
+        ctx_m1b = scenario_steps._build_steps_context([
+            {"step_id": "b__leaf", "step_key": "b__leaf", "status": "skipped", "reason": "all steps in block were skipped"},
+            {"step_id": "b", "step_key": "b", "status": "skipped", "reason": "all steps in block were skipped"},
+        ], d1_def, manual_skips=())
+        self.assertEqual(ctx_m1b["b"].get("summary"), "skipped: all steps in block were skipped")
+
+        mat_ver_def = {
+            "steps": [
+                {"id": "fix", "type": "instruction", "needs": [], "params": {"text": "f"}, "outputs": {"data": {"fixed_files": {"type": "list"}}}},
+                {"id": "ver", "type": "instruction", "needs": ["fix"], "matrix": {"m": ["a"]}, "params": {"text": "v"}, "outputs": {"data": {"verified": {"type": "boolean"}}}},
+            ]
+        }
+        self.assertEqual(scenario_findings.remediated_files_by_step(mat_ver_def, [
+            {"step_id": "fix", "status": "done", "result_json": json.dumps({"data": {"fixed_files": ["a.py"]}})},
+            {"step_id": "ver", "step_key": "ver.0", "matrix_index": 0, "status": "skipped", "reason": "if evaluated to false"},
+        ]), {})
+
+        # Unpack retired `block-human-signoff` via `inline_preview` + save via `scenario apply` + run!
+        leg_draft = {
+            "format": "richi-scenario", "format_version": 1, "id": "unpack-signoff-r4", "title": "Unpack Signoff",
+            "steps": [{"id": "sign", "type": "scenario", "needs": [], "params": {"scenario": "block-human-signoff", "inputs": {"subject": "Ship", "summary_text": "Ready"}}}],
+        }
+        with closing(memory.connect(self.db)) as conn, conn:
+            conn.execute("INSERT INTO metadata(key, value) VALUES (?, ?)", ("scenario:global:unpack-signoff-r4", json.dumps({
+                "id": "unpack-signoff-r4", "scope": "global", "project_id": None, "version": 1, "sha256": "0" * 64,
+                "definition": leg_draft, "source": None, "changed_by": "t", "changed_by_agent": "claude",
+                "created_at": "2026-12-01T00:00:00.000000Z", "updated_at": "2026-12-01T00:00:00.000000Z",
+            })))
+        unpacked = scenario_compose.inline_preview({
+            "draft": leg_draft, "step": "sign",
+            "target": scenario_registry.RETIRED_BUILTINS["block-human-signoff"]["legacy_definition"],
+        })
+        self.cli("scenario", "apply", "--json", "-", stdin_text=json.dumps({
+            "action": "update", "id": "unpack-signoff-r4", "scope": "global",
+            "expected_updated_at": "2026-12-01T00:00:00.000000Z", "definition": unpacked,
+        }))
+        unp_rid = self.cli("scenario", "run", "unpack-signoff-r4")["run_id"]
+        self.assertEqual(self.cli("scenario", "answer", unp_rid, "sign__approve", "confirm")["run_status"], "done")
+
+        # 5. F-2 / A-2b: Node geometric check on `onboarding.js` `computeDagLayout` across `engineering-research` & `feature-development`
+        node = shutil.which("node")
+        if node:
+            onb_src = (serve.BASE / "map_assets" / "onboarding.js").read_text(encoding="utf-8")
+            d0 = onb_src.index("  const BUILTIN_DAGS = {")
+            d1 = onb_src.index("  function initScenariosDag(", d0)
+            geom_js = (
+                "const assert = require('assert');\n"
+                + onb_src[d0:d1]
+                + "\nconst er = BUILTIN_DAGS['engineering-research'];\n"
+                  "const erLay = computeDagLayout(er.steps, er.bypass);\n"
+                  "const alt = erLay.positions['explore_alternatives'];\n"
+                  "assert.ok(erLay.bandBounds[0].bypassRailY > alt.y + alt.h, 'rail must clear explore_alternatives');\n"
+                  "assert.ok(erLay.bandBounds[0].corridorY >= erLay.bandBounds[0].bypassRailY + 40, 'corridor must clear bypass label');\n"
+                  "const fd = BUILTIN_DAGS['feature-development'];\n"
+                  "const fdLay = computeDagLayout(fd.steps, fd.bypass);\n"
+                  "assert.ok(fdLay.bandBounds[1].bypassRailY > fdLay.bandBounds[1].bottom);\n"
+                  "assert.ok(fdLay.bandBounds[1].corridorY >= fdLay.bandBounds[1].bypassRailY + 40);\n"
+                  "process.stdout.write('GEOM_OK\\n');\n"
+            )
+            res_g = subprocess.run([node, "-"], input=geom_js, capture_output=True, text=True, timeout=20)
+            self.assertEqual(res_g.returncode, 0, res_g.stderr)
+            self.assertEqual(res_g.stdout.strip(), "GEOM_OK")
+
 
 if __name__ == "__main__":
     unittest.main()

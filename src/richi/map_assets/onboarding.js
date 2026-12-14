@@ -1525,7 +1525,9 @@
     return [line1, line2];
   }
 
-  function computeDagLayout(steps, hasBypass) {
+  function computeDagLayout(steps, bypass) {
+    const hasBypass = Boolean(bypass);
+    const bypassObj = (bypass && typeof bypass === 'object' && bypass.from && bypass.to) ? bypass : null;
     const byId = {};
     const childrenOf = {};
     steps.forEach(function (s, idx) {
@@ -1585,7 +1587,6 @@
       let maxColCount = 1;
       cols.forEach(function (c) { if (c.length > maxColCount) maxColCount = c.length; });
       const baseH = Math.max(226, maxColCount * nodeH + (maxColCount - 1) * vGap + 68);
-      const canvasH = baseH + (hasBypass ? 44 : 0);
       let minTop = baseH;
       let maxBot = 0;
 
@@ -1603,18 +1604,26 @@
           };
         });
       });
+      const singleBypassRailY = hasBypass ? (maxBot + 24) : 0;
+      const canvasH = hasBypass ? Math.max(baseH + 44, singleBypassRailY + 44) : baseH;
       return {
         positions: positions,
         height: canvasH,
         serpentine: false,
         corridorY: 0,
-        bandBounds: [{ top: minTop, bottom: maxBot, corridorY: 0 }]
+        bandBounds: [{ top: minTop, bottom: maxBot, corridorY: 0, bypassRailY: singleBypassRailY }]
       };
     }
 
     const nodeW = 186;
     const xGrid = [21, 249, 477, 705, 933];
     const numBands = Math.ceil(totalRanks / 5);
+    let bypassBottomBand = -1;
+    if (bypassObj && byId[bypassObj.from] && byId[bypassObj.to]) {
+      const bfb = Math.min(numBands - 1, Math.floor(byId[bypassObj.from].rank / 5));
+      const btb = Math.min(numBands - 1, Math.floor(byId[bypassObj.to].rank / 5));
+      bypassBottomBand = Math.max(bfb, btb);
+    }
     const bands = [];
     for (let b = 0; b < numBands; b++) {
       bands.push([[], [], [], [], []]);
@@ -1634,8 +1643,10 @@
       bands[b].forEach(function (c) { if (c.length > maxRows) maxRows = c.length; });
       const bandH = maxRows * nodeH + (maxRows - 1) * 18;
       const bandBottom = curTop + bandH;
-      const corridorBelow = (b < numBands - 1) ? (bandBottom + 38) : 0;
-      bandBounds.push({ top: curTop, bottom: bandBottom, corridorY: corridorBelow });
+      const ownsBypass = (bypassBottomBand === b);
+      const bypassRailY = ownsBypass ? (bandBottom + 24) : 0;
+      const corridorBelow = (b < numBands - 1) ? (bandBottom + (ownsBypass ? 68 : 38)) : 0;
+      bandBounds.push({ top: curTop, bottom: bandBottom, corridorY: corridorBelow, bypassRailY: bypassRailY });
       bands[b].forEach(function (colSteps, c) {
         colSteps.forEach(function (s, i) {
           positions[s.id] = {
@@ -1654,8 +1665,9 @@
       curTop = corridorBelow + 38;
     }
 
-    const lastBandBottom = bandBounds[numBands - 1].bottom;
-    const totalH = lastBandBottom + (hasBypass ? 68 : 28);
+    const lastBand = bandBounds[numBands - 1];
+    const needsBottomPad = hasBypass && (bypassBottomBand < 0 || bypassBottomBand === numBands - 1);
+    const totalH = lastBand.bypassRailY ? (lastBand.bypassRailY + 44) : (lastBand.bottom + (needsBottomPad ? 68 : 28));
     return {
       positions: positions,
       height: totalH,
@@ -1737,8 +1749,7 @@
 
     function drawDag(restoreStepFocusId) {
       const dag = BUILTIN_DAGS[activeId] || BUILTIN_DAGS['feature-development'];
-      const hasBypass = Boolean(dag.bypass);
-      const layout = computeDagLayout(dag.steps, hasBypass);
+      const layout = computeDagLayout(dag.steps, dag.bypass || null);
       svg.replaceChildren();
       svg.setAttribute('viewBox', '0 0 1140 ' + layout.height);
 
@@ -1852,14 +1863,18 @@
         const bFrom = layout.positions[dag.bypass.from];
         const bTo = layout.positions[dag.bypass.to];
         if (bFrom.band === bTo.band) {
-          const x1 = bFrom.x + Math.floor(bFrom.w / 2);
-          const y1 = bFrom.y + bFrom.h;
-          const x2 = bTo.x + Math.floor(bTo.w / 2);
-          const y2 = bTo.y + bTo.h;
-          const baseBottom = Math.max(y1, y2);
-          const ctrlY = baseBottom + 40;
-          const apexY = Math.round(0.25 * baseBottom + 0.75 * ctrlY);
-          const arcD = 'M ' + x1 + ' ' + y1 + ' C ' + x1 + ' ' + ctrlY + ', ' + x2 + ' ' + ctrlY + ', ' + x2 + ' ' + y2;
+          const bInfo = (layout.bandBounds && layout.bandBounds[bFrom.band]) || null;
+          const fromHasBelow = bFrom.row < ((bFrom.colCount || 1) - 1);
+          const toHasBelow = bTo.row < ((bTo.colCount || 1) - 1);
+          const x1 = fromHasBelow ? (bFrom.x - 10) : (bFrom.x + Math.floor(bFrom.w / 2));
+          const y1 = fromHasBelow ? (bFrom.y + Math.floor(bFrom.h / 2)) : (bFrom.y + bFrom.h);
+          const x2 = toHasBelow ? (bTo.x + bTo.w + 10) : (bTo.x + Math.floor(bTo.w / 2) - 22);
+          const y2 = toHasBelow ? (bTo.y + Math.floor(bTo.h / 2)) : (bTo.y + bTo.h);
+          const baseBottom = Math.max(bFrom.y + bFrom.h, bTo.y + bTo.h, bInfo ? bInfo.bottom : 0);
+          const railY = (bInfo && bInfo.bypassRailY) ? bInfo.bypassRailY : (baseBottom + 24);
+          const startSeg = fromHasBelow ? ('M ' + bFrom.x + ' ' + y1 + ' L ' + x1 + ' ' + y1) : ('M ' + x1 + ' ' + y1);
+          const endSeg = toHasBelow ? (' L ' + x2 + ' ' + y2 + ' L ' + (bTo.x + bTo.w) + ' ' + y2) : (' L ' + x2 + ' ' + y2);
+          const arcD = startSeg + ' L ' + x1 + ' ' + railY + ' L ' + x2 + ' ' + railY + endSeg;
           svg.append(svgEl('path', {
             d: arcD,
             class: 'svg-wire green' + (focusedStepId ? ' is-dim-wire' : ''),
@@ -1867,7 +1882,7 @@
           }));
           svg.append(svgEl('text', {
             x: Math.floor((x1 + x2) / 2),
-            y: apexY + 19,
+            y: railY + 18,
             'text-anchor': 'middle',
             class: 'svg-pill-text green'
           }, '✓ ' + dag.bypass.label));
@@ -1876,11 +1891,13 @@
           const sy = bFrom.y + bFrom.h;
           const tx = bTo.x + Math.floor(bTo.w / 2);
           const ty = bTo.y + bTo.h;
-          const b0 = (layout.bandBounds && layout.bandBounds[bFrom.band]) || { bottom: sy };
-          const bLast = (layout.bandBounds && layout.bandBounds[bTo.band]) || { bottom: ty };
+          const topBand = Math.min(bFrom.band, bTo.band);
+          const botBand = Math.max(bFrom.band, bTo.band);
+          const b0 = (layout.bandBounds && layout.bandBounds[topBand]) || { bottom: sy };
+          const bLast = (layout.bandBounds && layout.bandBounds[botBand]) || { bottom: ty };
           const railTop = b0.bottom + 14;
           const railLeft = 10;
-          const railBottom = bLast.bottom + 26;
+          const railBottom = bLast.bypassRailY || (bLast.bottom + 26);
           const crossD = 'M ' + sx + ' ' + sy +
             ' L ' + sx + ' ' + railTop +
             ' L ' + railLeft + ' ' + railTop +

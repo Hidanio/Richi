@@ -1210,7 +1210,8 @@ def _extract_run_findings(defn, step_rows):
             continue
         sid = row["step_id"]
         spec = by_def.get(sid) or {}
-        if spec.get("type") == "scenario":
+        active_paths, can_disprove, declares_disproved = _step_finding_contract(spec)
+        if not active_paths and not can_disprove:
             continue
         matrix_label = ""
         if row["matrix_json"]:
@@ -1222,12 +1223,12 @@ def _extract_run_findings(defn, step_rows):
                 pass
         matrix_mode = spec.get("matrix_mode") or "orthogonal"
 
-        d_list = data.get("disproved")
-        if isinstance(d_list, list):
+        d_list = data.get("disproved") if can_disprove else None
+        if isinstance(d_list, list) and (not d_list or any(_is_finding_dict(it) for it in d_list)):
             critic_step_ids.add(sid)
             per_step_disproved.setdefault(sid, [])
             for item in d_list:
-                if not isinstance(item, dict):
+                if not _is_finding_dict(item):
                     continue
                 per_step_disproved[sid].append({
                     "file": item.get("file", ""),
@@ -1243,23 +1244,15 @@ def _extract_run_findings(defn, step_rows):
                     "matrix_mode": "orthogonal",
                 })
 
-        candidate_paths = ["findings"]
-        for chk in spec.get("checks") or ():
-            if chk.get("kind") == "findings_grounded":
-                p = chk.get("path") or "findings"
-                if p != "disproved" and p not in candidate_paths:
-                    candidate_paths.append(p)
-        out_data = (spec.get("outputs") or {}).get("data")
-        declares_disproved = isinstance(out_data, dict) and "disproved" in out_data
-        for f_path in candidate_paths:
+        for f_path in active_paths:
             found_f, f_list = _lookup_dotted_dict(data, f_path)
-            if not found_f or not isinstance(f_list, list):
+            if not found_f or not isinstance(f_list, list) or (f_list and not any(_is_finding_dict(it) for it in f_list)):
                 continue
             if declares_disproved:
                 critic_step_ids.add(sid)
             per_step_active.setdefault(sid, [])
             for item in f_list:
-                if not isinstance(item, dict):
+                if not _is_finding_dict(item):
                     continue
                 if item.get("status") == "disproved":
                     critic_step_ids.add(sid)
@@ -1484,8 +1477,54 @@ def _lookup_dotted_field(obj, dotted):
     return True, cur
 
 
+def _is_finding_dict(item):
+    return isinstance(item, dict) and ("file" in item or "title" in item)
+
+
+def _step_finding_contract(spec):
+    """Return `(active_paths, can_disprove, declares_disproved)` for a step specification."""
+    if not isinstance(spec, dict):
+        return ("findings",), True, False
+    stype = spec.get("type")
+    if stype is not None and stype not in ("instruction", "skill", "command", "storage"):
+        return (), False, False
+    out_data = (spec.get("outputs") or {}).get("data")
+    has_out_schema = isinstance(out_data, dict) and bool(out_data)
+    f_spec = out_data.get("findings") if has_out_schema else None
+    d_spec = out_data.get("disproved") if has_out_schema else None
+    findings_is_list = isinstance(f_spec, dict) and f_spec.get("type") == "list"
+    disproved_is_list = isinstance(d_spec, dict) and d_spec.get("type") == "list"
+    disproved_non_list = isinstance(d_spec, dict) and d_spec.get("type") != "list"
+
+    grounded_paths = []
+    for chk in spec.get("checks") or ():
+        if isinstance(chk, dict) and chk.get("kind") == "findings_grounded":
+            p = chk.get("path") or "findings"
+            if p not in grounded_paths:
+                grounded_paths.append(p)
+
+    if grounded_paths:
+        active = []
+        if "findings" in grounded_paths or findings_is_list or not has_out_schema:
+            active.append("findings")
+        for p in grounded_paths:
+            if p != "disproved" and p not in active:
+                active.append(p)
+        can_disp = ("disproved" in grounded_paths) or not disproved_non_list
+        return tuple(active), can_disp, disproved_is_list
+
+    if has_out_schema:
+        if not findings_is_list and not disproved_is_list:
+            return (), False, False
+        active = ("findings",) if findings_is_list else ()
+        can_disp = disproved_is_list or (findings_is_list and not disproved_non_list)
+        return active, can_disp, disproved_is_list
+
+    return ("findings",), True, False
+
+
 def grounded_check_paths(step_spec, data):
-    """Return ordered `(path, required)` pairs for `findings_grounded`, including implicit `disproved` guard."""
+    """Return ordered `(path, required)` pairs for `findings_grounded`, including implicit `findings`/`disproved` guards."""
     checks = step_spec.get("checks") or ()
     out_data = ((step_spec.get("outputs") or {}).get("data") or {})
     pairs = []
@@ -1500,8 +1539,12 @@ def grounded_check_paths(step_spec, data):
         field_spec = out_data.get(path) if isinstance(out_data, dict) else None
         req = bool(field_spec.get("required", True)) if isinstance(field_spec, dict) else True
         pairs.append((path, req))
-    if pairs and "disproved" not in seen and isinstance(data, dict) and "disproved" in data:
-        pairs.append(("disproved", False))
+    if pairs and isinstance(data, dict):
+        active_paths, can_disprove, _ = _step_finding_contract(step_spec)
+        if "findings" in active_paths and "findings" not in seen and "findings" in data:
+            pairs.append(("findings", False))
+        if can_disprove and "disproved" not in seen and "disproved" in data:
+            pairs.append(("disproved", False))
     return pairs
 
 

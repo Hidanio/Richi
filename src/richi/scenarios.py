@@ -1465,12 +1465,14 @@ def _validate_block_change(conn, api, scope, project_id, scenario_id, definition
                         raise _failure(api, f"Scenario '{caller_id}': {exc}", "invalid_scenario") from exc
 
 
-def _reject_new_retired_block_refs(conn, api, project_id, definition, *, prior_definition=None):
+def find_retired_block_refs(conn, project_id, definition, *, prior_definition=None):
+    """Return unshadowed retired built-in `type: 'scenario'` step references not grandfathered by `prior_definition`."""
     prior_refs = {
         (st["id"], st["params"].get("scope"), st["params"]["scenario"])
         for st in (prior_definition or {}).get("steps", ())
-        if st.get("type") == "scenario"
+        if isinstance(st, dict) and st.get("type") == "scenario" and isinstance(st.get("params"), dict)
     }
+    found = []
     for st in definition.get("steps", ()):
         if st.get("type") != "scenario":
             continue
@@ -1481,14 +1483,28 @@ def _reject_new_retired_block_refs(conn, api, project_id, definition, *, prior_d
         retired = scenario_registry.RETIRED_BUILTINS.get(target_id)
         if not retired or req_scope not in (None, "builtin"):
             continue
-        if req_scope is None:
+        if req_scope is None and conn is not None:
             keys = scenario_registry.scenario_storage_keys(target_id, project_id)
             marks = ",".join("?" for _ in keys)
             if conn.execute("SELECT 1 FROM metadata WHERE 1=1 AND key IN (" + marks + ") LIMIT 1", keys).fetchone() is not None:
                 continue
+        found.append({
+            "step_id": st["id"],
+            "scenario": target_id,
+            "scope": req_scope,
+            "replacement": retired["replacement"],
+            "hint": retired["hint"],
+        })
+    return found
+
+
+def _reject_new_retired_block_refs(conn, api, project_id, definition, *, prior_definition=None):
+    found = find_retired_block_refs(conn, project_id, definition, prior_definition=prior_definition)
+    if found:
+        first = found[0]
         raise _failure(
             api,
-            f"Step '{st['id']}' references retired built-in '{target_id}': {retired['hint']}",
+            f"Step '{first['step_id']}' references retired built-in '{first['scenario']}': {first['hint']}",
             "invalid_scenario",
         )
 

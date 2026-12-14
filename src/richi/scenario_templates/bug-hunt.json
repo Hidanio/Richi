@@ -137,7 +137,7 @@
       "needs": ["triage"],
       "if": "steps.triage.status == 'done' and steps.triage.answer == 'fix_blockers'",
       "params": {
-        "text": "Remediate the confirmed bugs selected in '{{steps.triage.comment | default('all confirmed blockers')}}' ({{steps.disprove.data.findings}}) using strict Red-Green TDD: (1) write a regression test that reproduces each defect and observe it fail (`rc != 0`) before editing production code; (2) apply the minimal root-cause fix; (3) run all impacted test suites across `tests/` and configured architectural linters (`deslop-please` when present). Report data.fixed_files (marking remediated findings as fixed in Review Hub) and data.tests_passed (true only when fresh test & lint runs exited 0)."
+        "text": "Remediate the confirmed bugs selected in '{{steps.triage.comment | default('all confirmed blockers')}}' ({{steps.disprove.data.findings}}) using strict Red-Green TDD: (1) write a regression test that reproduces each defect and observe it fail (`rc != 0`) before editing production code; (2) apply the minimal root-cause fix; (3) run all impacted test suites across `tests/` and configured architectural linters (`deslop-please` when present). Report data.fixed_files (marking remediated findings as fixed in Review Hub) and data.tests_passed (true only when fresh test & lint runs exited 0); do not emit data.findings or data.disproved."
       },
       "outputs": {
         "data": {
@@ -168,7 +168,7 @@
         "subagent": true
       },
       "params": {
-        "text": "In a clean read-only subagent context without modifying files, audit the remediation diff ({{steps.fix_and_verify.data.fixed_files}}; {{steps.fix_and_verify.summary}}) against {{steps.disprove.data.findings}}: verify that every selected defect is genuinely closed, the regression test is non-tautological, and neighboring working scenarios and existing callers remain intact. Return data.verified (boolean) and data.residual_risks (list, may be empty [])."
+        "text": "In a clean read-only subagent context without modifying files, audit the remediation diff ({{steps.fix_and_verify.data.fixed_files}}; {{steps.fix_and_verify.summary}}) against {{steps.disprove.data.findings}}: verify that every selected defect is genuinely closed, the regression test is non-tautological, and neighboring working scenarios and existing callers remain intact. Return data.verified (boolean) and data.residual_risks (list, may be empty []); do not emit data.findings or data.disproved."
       },
       "outputs": {
         "data": {

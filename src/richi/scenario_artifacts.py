@@ -525,11 +525,13 @@ def _compare_measurement_lists(b_list, c_list, *, prefix="measurements", filter_
 
 def compare_step_data(base_data, current_data, explicit_metrics=None):
     """Compare flat metrics, generic lists, and structured `measurement_evidence` observations."""
-    metric_paths = list(dict.fromkeys(explicit_metrics)) if explicit_metrics else sorted(set(base_data) | set(current_data))
+    b_dict = base_data if isinstance(base_data, dict) else {}
+    c_dict = current_data if isinstance(current_data, dict) else {}
+    metric_paths = list(dict.fromkeys(explicit_metrics)) if explicit_metrics else sorted(set(b_dict) | set(c_dict))
     diffs = {}
     entries = []
-    b_meas = base_data.get("measurements") if isinstance(base_data, dict) else None
-    c_meas = current_data.get("measurements") if isinstance(current_data, dict) else None
+    b_meas = b_dict.get("measurements")
+    c_meas = c_dict.get("measurements")
     has_meas_obs = _is_measurements_list(b_meas) or _is_measurements_list(c_meas)
 
     def _emit(dkey, payload, changed, text):

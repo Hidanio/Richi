@@ -932,10 +932,36 @@ def import_scenario(conn, api, raw_definition, *, scope="project", project_id=No
     tkey = _trust_key(eff_project, sha)
     already_trusted = _is_trusted(conn, eff_project, sha)
     existing_key = scenarios.storage_key(scope, defn["id"], eff_project)
+    existing_row = conn.execute("SELECT CAST(value AS BLOB) FROM metadata WHERE key = ?", (existing_key,)).fetchone()
+    prior_def = None
+    if existing_row is not None:
+        try:
+            raw_existing = json.loads(existing_row[0].decode("utf-8"))
+            if isinstance(raw_existing, dict) and isinstance(raw_existing.get("definition"), dict):
+                prior_def = raw_existing["definition"]
+        except (UnicodeDecodeError, ValueError, TypeError):
+            prior_def = None
+    prior_triples = {
+        (st.get("id"), (st.get("params") or {}).get("scope"), (st.get("params") or {}).get("scenario"))
+        for st in (prior_def or {}).get("steps", ())
+        if isinstance(st, dict) and st.get("type") == "scenario"
+    }
+    retired_refs = scenarios.find_retired_block_refs(
+        conn, eff_project, defn, prior_definition=prior_def if replace else None
+    )
+    if retired_refs and prior_triples and not replace:
+        retired_refs = [
+            dict(r, grandfathered_on_replace=((r["step_id"], r["scope"], r["scenario"]) in prior_triples))
+            for r in retired_refs
+        ]
+    retired_warnings = [
+        f"Step '{r['step_id']}' references retired built-in '{r['scenario']}': {r['hint']}"
+        + (" (grandfathered if imported with --replace)" if r.get("grandfathered_on_replace") else "")
+        for r in retired_refs
+    ]
 
     if inspect:
-        existing_exists = conn.execute("SELECT 1 FROM metadata WHERE key = ?", (existing_key,)).fetchone() is not None
-        return {
+        out_inspect = {
             "view": "scenario-import",
             "status": "inspect",
             "id": defn["id"],
@@ -944,9 +970,13 @@ def import_scenario(conn, api, raw_definition, *, scope="project", project_id=No
             "sha256": sha,
             "requires_trust": bool(sec["requires_trust"]),
             "already_trusted": bool(already_trusted),
-            "exists": bool(existing_exists),
+            "exists": existing_row is not None,
             "security_summary": sec,
         }
+        if retired_refs:
+            out_inspect["retired_subscenarios"] = retired_refs
+            out_inspect["warnings"] = retired_warnings
+        return out_inspect
 
     # Always verify an explicitly supplied --trust-sha256 pin even if already trusted or trust-exempt.
     if trust_sha256 is not None:
@@ -960,6 +990,7 @@ def import_scenario(conn, api, raw_definition, *, scope="project", project_id=No
     should_record_trust = False
     if sec["requires_trust"] and not already_trusted:
         if trust_sha256 is None:
+            extra_trust = {"retired_subscenarios": retired_refs, "warnings": retired_warnings} if retired_refs else {}
             raise scenario_runs._failure(
                 api,
                 f"Scenario '{defn['id']}' requires explicit SHA-256 trust; inspect security_summary and re-run with --trust-sha256 {sha}",
@@ -972,10 +1003,9 @@ def import_scenario(conn, api, raw_definition, *, scope="project", project_id=No
                 sha256=sha,
                 security_summary=sec,
                 note="Review security_summary and re-run with --trust-sha256 " + sha,
+                **extra_trust,
             )
         should_record_trust = True
-
-    existing_row = conn.execute("SELECT CAST(value AS BLOB) FROM metadata WHERE key = ?", (existing_key,)).fetchone()
     if existing_row is not None:
         if not replace:
             raise scenario_runs._failure(

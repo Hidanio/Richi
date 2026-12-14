@@ -588,6 +588,27 @@
         if(surf.subScenarios.length){
           appendSurfaceDetail(previewBox,'Вложенные кубики / сценарии ('+surf.subScenarios.length+'):',
             surf.subScenarios.map(s=>'['+s.stepId+'] '+s.scenario+(s.scope?' (scope: '+s.scope+')':'')+'\n'+JSON.stringify(s.inputs,null,2)));
+          const rMap=scenariosState?.data?.platform?.retired_builtins;
+          const ctxIsProj=scopeSel.value.startsWith('project:');
+          const ctxScope=ctxIsProj?'project':'global',ctxProj=ctxIsProj?scopeSel.value.slice(8):'';
+          const priorSet=new Set(
+            (existing&&replaceCb.checked?list(existing.definition?.steps):[])
+              .filter(st=>st&&st.type==='scenario')
+              .map(st=>st.id+'::'+(st.params?.scope||'')+'::'+(st.params?.scenario||''))
+          );
+          const retiredSubNotes=[];
+          for(const s of surf.subScenarios){
+            if(priorSet.has(s.stepId+'::'+(s.scope||'')+'::'+s.scenario))continue;
+            const rec=resolveScenarioTargetRecord(s.scenario,s.scope||'',ctxScope,ctxProj);
+            if(rec?.retired){
+              retiredSubNotes.push('«'+s.stepId+'» → '+s.scenario+': '+(rec.hint||'выведен из библиотеки'));
+            }else if(!rec&&(!s.scope||s.scope==='builtin')&&rMap?.[s.scenario]){
+              retiredSubNotes.push('«'+s.stepId+'» → '+s.scenario+': '+(rMap[s.scenario].hint||'выведен из библиотеки'));
+            }
+          }
+          if(retiredSubNotes.length){
+            toolWarning(previewBox,'Пакет ссылается на выведенный из библиотеки встроенный шаблон ('+retiredSubNotes.join('; ')+'). Сохранение нового определения будет отклонено — нажмите «Открыть в конструкторе» ниже, чтобы развернуть кубик или заменить шаг.');
+          }
         }
         if(surf.commands.length){
           appendSurfaceDetail(previewBox,'Консольные команды ('+surf.commands.length+', без сокращений):',
@@ -637,6 +658,7 @@
     ta.addEventListener('input',()=>{trustAckCb.checked=false;refreshPreview();});
     idInp.addEventListener('input',()=>{idManuallyEdited=true;refreshPreview();});
     scopeSel.addEventListener('change',refreshPreview);
+    replaceCb.addEventListener('change',refreshPreview);
     catSel.addEventListener('change',refreshPreview);
     blockTagCb.addEventListener('change',()=>{catFieldWrap.hidden=blockTagCb.checked;refreshPreview();});
 
