@@ -570,6 +570,7 @@
         const targetId=idInp.value.trim()||res.definition.id;
         const existing=findExisting(targetId,scopeSel.value);
         replaceLbl.hidden=!existing;
+        if(!existing)replaceCb.checked=false;
         const surf=res.surface,def=res.definition;
         catFieldWrap.hidden=blockTagCb.checked||scenarioIsBlock(def);
         previewBox.hidden=false;
@@ -676,8 +677,10 @@
       refreshPreview();
       const def=buildEditedDef();
       if(!def)return;
+      const isProj=scopeSel.value.startsWith('project:'),pid=isProj?scopeSel.value.slice(8):'';
+      const existing=replaceCb.checked?findExisting(def.id,scopeSel.value):null;
       dialog.close();
-      openScenarioEditorWithDraft(def,{scope:scopeSel.value.startsWith('project:')?'project':'global',project_id:scopeSel.value.startsWith('project:')?scopeSel.value.slice(8):'',returnSubtab:defaultAsBlock?'blocks':'definitions'});
+      openScenarioEditorWithDraft(def,{scope:isProj?'project':'global',project_id:pid,existing,returnSubtab:defaultAsBlock?'blocks':'definitions'});
     });
     const submit=make('button','scn-btn-primary',rulesState.editing?'Импортировать и сохранить':'Показать команду CLI');
     submit.type='submit';
@@ -738,28 +741,36 @@
     dialog.showModal();
   }
   function openScenarioEditorWithDraft(def,opts={}){
-    const clean=scenarioClone(def);
-    if(!clean.inputs||typeof clean.inputs!=='object')clean.inputs={};
-    if(!Array.isArray(clean.tags))clean.tags=[];
-    ensureDraftPositions(clean);
-    const scope=opts.scope||'global',projectId=opts.project_id||'';
+    const prep=raw=>{
+      const d=scenarioNormalizeDraft(scenarioClone(raw));
+      if(!d.inputs||typeof d.inputs!=='object')d.inputs={};
+      if(!Array.isArray(d.tags))d.tags=[];
+      ensureDraftPositions(d);
+      return d;
+    };
+    const existing=opts.existing||null;
+    const clean=prep(def);
+    if(existing)clean.id=existing.id;
+    const baseDef=existing?prep(existing.definition):scenarioClone(clean);
+    const scope=existing?existing.scope:(opts.scope||'global');
+    const projectId=existing?(existing.project_id||''):(opts.project_id||'');
     scenariosState.editing={
-      mode:'add',
-      fromCopy:true,
+      mode:existing?'update':'add',
+      fromCopy:!existing,
       returnSubtab:opts.returnSubtab||(scenarioIsBlock(clean)?'blocks':'definitions'),
-      idTouched:Boolean(clean.id),
-      baselineIdTouched:Boolean(clean.id),
+      idTouched:existing?true:Boolean(clean.id),
+      baselineIdTouched:existing?true:Boolean(clean.id),
       invalidFields:new Map(),
-      original:null,
+      original:existing,
       scope,
       project_id:projectId,
-      expected_updated_at:null,
+      expected_updated_at:existing?(existing.updated_at||null):null,
       draft:clean,
-      baseline:scenarioClone(clean),
+      baseline:baseDef,
       baselineScope:scope,
       baselineProject:projectId,
       undoStack:[],
-      dirty:true,
+      dirty:existing?scenarioDraftChanged(clean,baseDef):true,
     };
     scenariosState.selectedStepId=clean.steps[0]?.id||'';
     scenariosState.saveError='';scenariosState.commandText='';scenariosState.showJson=false;
@@ -1012,9 +1023,15 @@
       syncExtractionPreview();
       if(!currentExtract)return;
       const bDef=currentExtract.blockDef;
-      const vErr=scenarioValidateDraft(bDef);
-      if(vErr){problem(vErr);return;}
       const isProj=scopeSel.value.startsWith('project:'),pid=isProj?scopeSel.value.slice(8):'';
+      const vErr=scenarioValidateDraft(bDef,{
+        scope:isProj?'project':'global',
+        projectId:pid,
+        knownScenarios:allScenarioCatalogEntries().all,
+        retiredBuiltins:scenariosState.data?.platform?.retired_builtins||null,
+        priorDefinition:null,
+      });
+      if(vErr){problem(vErr);return;}
       if(ed.scope==='global'&&isProj&&replaceCb.checked){
         problem('Глобальный сценарий не может ссылаться на проектный кубик — выберите глобальную область для кубика или снимите галочку замены.');
         return;

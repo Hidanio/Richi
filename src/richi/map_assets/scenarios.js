@@ -598,7 +598,21 @@
     }
     return out;
   }
-  function scenarioValidateDraft(def){
+  function scenarioSubscenarioTriples(defObj){
+    const out=new Set();
+    if(!defObj||typeof defObj!=='object'||!Array.isArray(defObj.steps))return out;
+    for(const st of defObj.steps){
+      if(!st||typeof st!=='object'||st.type!=='scenario')continue;
+      const sid=typeof st.id==='string'?st.id.trim():'';
+      const sp=st.params&&typeof st.params==='object'?st.params:null;
+      const tid=sp&&typeof sp.scenario==='string'?sp.scenario.trim():'';
+      if(!sid||!tid)continue;
+      const sc=['global','project','builtin'].includes(sp.scope)?sp.scope:'';
+      out.add(JSON.stringify([sid,sc,tid]));
+    }
+    return out;
+  }
+  function scenarioValidateDraft(def,contextOpts=null){
     if(!def||typeof def!=='object')return 'Определение сценария должно быть объектом.';
     if(!SCN_ID_RE.test(def.id||''))return 'ID сценария: 1–100 символов (латиница, цифры, «.», «_», «:», «-»), начиная с буквы или цифры.';
     if(!String(def.title||'').trim())return 'Укажите название сценария.';
@@ -694,6 +708,19 @@
         if(!SCN_ID_RE.test(targetScn))return 'Шаг «'+step.id+'»: некорректный ID кубика/сценария «'+targetScn+'».';
         if(targetScn===def.id&&!p.scope)return 'Шаг «'+step.id+'»: сценарий не может вызывать сам себя рекурсивно.';
         if(p.scope!==undefined&&!['global','project','builtin'].includes(p.scope))return 'Шаг «'+step.id+'»: область кубика должна быть global, project или builtin.';
+        const rMap=contextOpts&&typeof contextOpts==='object'&&contextOpts.retiredBuiltins&&typeof contextOpts.retiredBuiltins==='object'?contextOpts.retiredBuiltins:null;
+        const reqScope=['global','project','builtin'].includes(p.scope)?p.scope:'';
+        if(rMap&&(reqScope===''||reqScope==='builtin')&&Object.prototype.hasOwnProperty.call(rMap,targetScn)){
+          const cScope=String(contextOpts.scope||''),cProj=String(contextOpts.projectId||contextOpts.project_id||''),hasCtx=Boolean(cScope);
+          const known=Array.isArray(contextOpts.knownScenarios)?contextOpts.knownScenarios:null;
+          const shadowed=reqScope===''&&Array.isArray(known)&&known.some(r=>r&&!r.builtin&&r.id===targetScn&&(
+            r.scope==='global'||(r.scope==='project'&&(!hasCtx||(cScope==='project'&&Boolean(cProj)&&(r.project_id||'')===cProj)))
+          ));
+          const priorTriples=scenarioSubscenarioTriples(contextOpts.priorDefinition);
+          if(!shadowed&&!priorTriples.has(JSON.stringify([step.id,reqScope,targetScn]))){
+            return 'Шаг «'+step.id+'» ссылается на выведенный из библиотеки шаблон «'+targetScn+'»: '+(rMap[targetScn]?.hint||'обновите шаг перед сохранением')+'.';
+          }
+        }
         if(p.inputs&&typeof p.inputs==='object'){
           const anc=scenarioAncestors(def.steps,step.id);
           for(const [ik,iv] of Object.entries(p.inputs)){
@@ -1145,24 +1172,45 @@
         if(ctxScope==='global'&&p.scope==='project'){
           push(step.id,'err','Глобальный сценарий не может явно требовать проектный кубик (scope: project).');
         }
-        if(targetScn&&SCN_ID_RE.test(targetScn)&&Array.isArray(knownScenarios)){
+        const rMap=contextOpts&&typeof contextOpts==='object'&&contextOpts.retiredBuiltins&&typeof contextOpts.retiredBuiltins==='object'?contextOpts.retiredBuiltins:null;
+        const priorTriples=scenarioSubscenarioTriples(contextOpts?.priorDefinition);
+        const reqScope=['global','project','builtin'].includes(p.scope)?p.scope:'';
+        if(targetScn&&SCN_ID_RE.test(targetScn)&&(Array.isArray(knownScenarios)||rMap)){
+          const knownList=Array.isArray(knownScenarios)?knownScenarios:[];
           const matchProj=r=>{
             if(!r||r.builtin||r.scope!=='project')return false;
             if(!hasCtx)return true;
             return ctxScope==='project'&&Boolean(ctxProj)&&(r.project_id||'')===ctxProj;
           };
-          const findRec=(sid,sc)=>{
-            if(sc==='builtin')return knownScenarios.find(r=>r&&(r.builtin||r.scope==='builtin')&&r.id===sid)||null;
-            if(sc==='global')return knownScenarios.find(r=>r&&!r.builtin&&r.scope==='global'&&r.id===sid)||null;
-            if(sc==='project')return knownScenarios.find(r=>matchProj(r)&&r.id===sid)||null;
-            return knownScenarios.find(r=>matchProj(r)&&r.id===sid)
-              ||knownScenarios.find(r=>r&&!r.builtin&&r.scope==='global'&&r.id===sid)
-              ||knownScenarios.find(r=>r&&(r.builtin||r.scope==='builtin')&&r.id===sid)||null;
+          const findRec=(sid,sc,allowLegacy=false)=>{
+            let found=null;
+            if(Array.isArray(knownScenarios)){
+              if(sc==='builtin')found=knownList.find(r=>r&&(r.builtin||r.scope==='builtin')&&r.id===sid)||null;
+              else if(sc==='global')found=knownList.find(r=>r&&!r.builtin&&r.scope==='global'&&r.id===sid)||null;
+              else if(sc==='project')found=knownList.find(r=>matchProj(r)&&r.id===sid)||null;
+              else found=knownList.find(r=>matchProj(r)&&r.id===sid)
+                ||knownList.find(r=>r&&!r.builtin&&r.scope==='global'&&r.id===sid)
+                ||knownList.find(r=>r&&(r.builtin||r.scope==='builtin')&&r.id===sid)||null;
+            }
+            if(!found&&allowLegacy&&rMap&&(sc===''||sc==='builtin')&&Object.prototype.hasOwnProperty.call(rMap,sid)&&rMap[sid]?.legacy_definition){
+              return {id:sid,builtin:true,scope:'builtin',retired:true,definition:rMap[sid].legacy_definition};
+            }
+            return found;
           };
-          const rec=findRec(targetScn,p.scope||'');
-          if(!rec){
+          let rec=findRec(targetScn,reqScope,false);
+          if(!rec&&(reqScope===''||reqScope==='builtin')&&rMap&&Object.prototype.hasOwnProperty.call(rMap,targetScn)){
+            const rInfo=rMap[targetScn]||{};
+            const isGf=priorTriples.has(JSON.stringify([step.id,reqScope,targetScn]));
+            if(!isGf){
+              push(step.id,'err','Шаг ссылается на выведенный из библиотеки шаблон «'+targetScn+'»: '+(rInfo.hint||'обновите шаг перед сохранением')+'.');
+            }else{
+              push(step.id,'warn','Шаг ссылается на устаревший шаблон «'+targetScn+'» (сохранён для совместимости): '+(rInfo.hint||'рекомендуется обновить шаг')+'.');
+              if(rInfo.legacy_definition)rec={id:targetScn,builtin:true,scope:'builtin',retired:true,definition:rInfo.legacy_definition};
+            }
+          }else if(!rec&&Array.isArray(knownScenarios)){
             push(step.id,'warn','Кубик / сценарий «'+targetScn+'» не найден в доступной области ('+(ctxScope==='project'&&ctxProj?('проект '+ctxProj+' / global / builtin'):'global / builtin')+').');
-          }else{
+          }
+          if(rec){
             const cDef=rec.definition||rec;
             const cInputs=cDef.inputs&&typeof cDef.inputs==='object'?cDef.inputs:{};
             const pInputs=def.inputs&&typeof def.inputs==='object'?def.inputs:{};
@@ -1208,7 +1256,7 @@
               for(const cs of Array.isArray(curDef?.steps)?curDef.steps:[]){
                 cnt+=1;
                 if(cs?.type==='scenario'){
-                  const sr=findRec(String(cs.params?.scenario||'').trim(),cs.params?.scope||'');
+                  const sr=findRec(String(cs.params?.scenario||'').trim(),cs.params?.scope||'',true);
                   if(sr)cnt+=countExpandedSteps(sr.definition||sr,depth+1);
                 }
               }
@@ -1221,7 +1269,7 @@
                 const subId=String(cs.params?.scenario||'').trim();
                 const subScope=cs.params?.scope||'';
                 if(!subId)continue;
-                const subRec=findRec(subId,subScope);
+                const subRec=findRec(subId,subScope,true);
                 const key=(subRec?(subRec.builtin?'builtin':(subRec.scope==='project'?('project:'+(subRec.project_id||'')):subRec.scope)):'auto')+':'+subId;
                 if(chain.includes(key)||(subId===def.id&&!subScope)){
                   return 'Обнаружен цикл вложенности сценариев: '+[...chain,key].map(x=>x.split(':').slice(-1)[0]).join(' → ')+'.';
@@ -2012,7 +2060,14 @@
       renderScenarios();return false;
     }
     const def=scenarioNormalizeDraft(ed.draft);
-    const invalid=scenarioValidateDraft(def);
+    const allDefs=[...list(scenariosState.data?.scenarios),...list(scenariosState.data?.builtin_templates)];
+    const invalid=scenarioValidateDraft(def,{
+      scope:ed.scope,
+      projectId:ed.project_id,
+      knownScenarios:allDefs,
+      retiredBuiltins:(ed.scope==='project'&&!ed.project_id)?null:(scenariosState.data?.platform?.retired_builtins||null),
+      priorDefinition:ed.mode==='update'?(ed.original?.definition||null):null,
+    });
     if(invalid){scenariosState.saveError=invalid;renderScenarios();return false;}
     if(ed.scope==='project'&&!ed.project_id){scenariosState.saveError='Выберите проект для проектного сценария.';renderScenarios();return false;}
     const request={action:ed.mode,scope:ed.scope,definition:def};
@@ -4819,7 +4874,12 @@
     right.append(toolButton('✓ Проверить',()=>{
       const skillNames=rulesState.skills?list(rulesState.skills.skills).map(s=>s.name):null;
       const allDefs=[...list(scenariosState.data?.scenarios),...list(scenariosState.data?.builtin_templates)];
-      scenariosState.lintResult=scenarioLintDraft(def,skillNames,allDefs,{scope:ed.scope,projectId:ed.project_id});
+      scenariosState.lintResult=scenarioLintDraft(def,skillNames,allDefs,{
+        scope:ed.scope,
+        projectId:ed.project_id,
+        retiredBuiltins:scenariosState.data?.platform?.retired_builtins||null,
+        priorDefinition:ed.mode==='update'?(ed.original?.definition||null):null,
+      });
       announce(scenariosState.lintResult.ok?'Проверка пайплайна: ошибок не найдено':'Проверка пайплайна: найдены замечания ('+scenariosState.lintResult.issues.length+')');
       renderScenarios();
     },'small'));

@@ -547,27 +547,19 @@ def _build_steps_context(step_rows, definition, *, manual_skips=()):
                     payload["artifacts"] = []
                 result[step_id] = payload
             elif row["status"] == "skipped":
-                raw_reason = scenario_format.row_opt(row, "reason")
-                reason_txt = str(raw_reason).strip() if raw_reason else ""
-                skey = scenario_format.row_opt(row, "step_key") or step_id
-                auto_skip = skey not in manual_set and (
-                    reason_txt == "if evaluated to false"
-                    or (
-                        reason_txt == "all steps in block were skipped"
-                        and scenario_compose.is_auto_skipped_block(step_id, by_def, grouped, manual_set)
-                    )
-                )
-                result[step_id] = {"status": "skipped"} if auto_skip else {
-                    "status": "skipped",
-                    "summary": ("skipped: " + reason_txt) if reason_txt else "skipped",
-                }
+                skip_sum = scenario_compose.skipped_step_summary(step_id, spec, rows, by_def, grouped, manual_set)
+                result[step_id] = {"status": "skipped"} if skip_sum is None else {"status": "skipped", "summary": skip_sum}
             else:
                 result[step_id] = {"status": row["status"]}
             continue
 
         # Matrix step: placeholder row before expansion or N instance rows after expansion.
         if len(rows) == 1 and scenario_format.row_opt(rows[0], "matrix_index") is None:
-            result[step_id] = {"status": rows[0]["status"], "items": [], "data": {}, "files": [], "artifacts": []}
+            ph_entry = {"status": rows[0]["status"], "items": [], "data": {}, "files": [], "artifacts": []}
+            skip_sum = scenario_compose.skipped_step_summary(step_id, spec, rows, by_def, grouped, manual_set)
+            if skip_sum is not None:
+                ph_entry["summary"] = skip_sum
+            result[step_id] = ph_entry
             continue
 
         items, files, artifacts = [], [], []
@@ -605,16 +597,7 @@ def _build_steps_context(step_rows, definition, *, manual_skips=()):
         mat_summary = None
         if all(st == "skipped" for st in statuses):
             agg_status = "skipped"
-            manual_reasons = []
-            for row in rows:
-                skey = scenario_format.row_opt(row, "step_key") or step_id
-                raw_reason = scenario_format.row_opt(row, "reason")
-                rtxt = str(raw_reason).strip() if raw_reason else ""
-                if skey in manual_set or rtxt != "if evaluated to false":
-                    manual_reasons.append(rtxt)
-            if manual_reasons:
-                first_r = next((r for r in manual_reasons if r), "")
-                mat_summary = ("skipped: " + first_r) if first_r else "skipped"
+            mat_summary = scenario_compose.skipped_step_summary(step_id, spec, rows, by_def, grouped, manual_set)
         elif any(st == "failed" for st in statuses):
             agg_status = "failed"
         elif all(st in ("done", "skipped") for st in statuses):
@@ -1555,7 +1538,7 @@ def _run_richi_step(conn, api, database, run_row, step_spec, ctx, *,
     if kind == "scenario":
         defn = definition
         if defn is None:
-            raw_defn = run_row.get("definition_json")
+            raw_defn = scenario_format.row_opt(run_row, "definition_json")
             defn = json.loads(raw_defn) if raw_defn else {"steps": []}
         return scenario_compose.aggregate_block_result(step_spec, ctx.get("steps") or {}, defn)
     run_meta = decode_run_meta(run_row) if simulate_only else get_run_meta(conn, run_row["id"])

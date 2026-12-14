@@ -1615,18 +1615,21 @@ class ScenarioGroundedReviewPhase1Tests(unittest.TestCase):
         # 2. F-3/A-2: Partial manual skip preserves tail notice under 500-char budget while `if`-skipped optional sinks stay silent
         long_brief = "B" * 700
         blk_spec = {"id": "independent_review", "type": "scenario", "_block_steps": ["independent_review__brief", "independent_review__audit"]}
-        anc_blk = {"independent_review__brief": set(), "independent_review__audit": {"independent_review__brief"}}
+        blk_def = {"steps": [
+            {"id": "independent_review__brief", "type": "memory.brief", "needs": []},
+            {"id": "independent_review__audit", "type": "instruction", "needs": ["independent_review__brief"]},
+        ]}
         agg_manual = scenario_compose.aggregate_block_result(blk_spec, {
             "independent_review__brief": {"status": "done", "summary": long_brief},
             "independent_review__audit": {"status": "skipped", "summary": "skipped: operator skipped audit"},
-        }, anc_blk)
+        }, blk_def)
         self.assertLessEqual(len(agg_manual["summary"]), 500)
         self.assertTrue(agg_manual["summary"].endswith("; audit (skipped: operator skipped audit)"))
 
         agg_if_skip = scenario_compose.aggregate_block_result(blk_spec, {
             "independent_review__brief": {"status": "done", "summary": "Clean brief"},
             "independent_review__audit": {"status": "skipped"},
-        }, anc_blk)
+        }, blk_def)
         self.assertEqual(agg_if_skip["summary"], "Clean brief")
 
         # Live `feature-development` `prepare_outcome` rendered text shows `audit (skipped: ...)`
@@ -1647,6 +1650,135 @@ class ScenarioGroundedReviewPhase1Tests(unittest.TestCase):
         self.cli(*pp, "scenario", "skip", fd, "independent_review__audit", "--reason", "operator skipped audit")
         prep_claim = self.cli(*pp, "scenario", "claim", fd, "prepare_outcome")
         self.assertIn("audit (skipped: operator skipped audit)", prep_claim["step"]["text"])
+
+    def test_round6_decoded_grandfathering_matrix_skip_summaries_and_map_studio_retired_lint(self):
+        from contextlib import closing
+        import shutil
+        import sqlite3
+        from richi import scenario_compose, scenario_registry, scenario_steps, serve
+
+        # 1. A-1: Damaged (`version: 0`) & non-UTF-8 existing rows never falsely advertise `grandfathered_on_replace: True`
+        bundle = self.root / "r6_flow.json"
+        bundle_def = {
+            "format": "richi-scenario", "format_version": 1, "id": "r6-damaged-flow", "title": "R6 Flow",
+            "steps": [{"id": "s1", "type": "scenario", "needs": [], "params": {"scenario": "pre-commit-review"}}],
+        }
+        bundle.write_text(json.dumps(bundle_def), encoding="utf-8")
+        with closing(memory.connect(self.db)) as conn, conn:
+            conn.execute("INSERT OR REPLACE INTO metadata(key, value) VALUES (?, ?)", (
+                "scenario:global:r6-damaged-flow",
+                json.dumps({
+                    "id": "r6-damaged-flow", "scope": "global", "project_id": None,
+                    "version": 0, "sha256": "0" * 64, "definition": bundle_def,
+                    "created_at": "2026-12-01T00:00:00.000000Z", "updated_at": "2026-12-01T00:00:00.000000Z",
+                }),
+            ))
+        insp_bad_ver = self.cli("scenario", "import", str(bundle), "--global", "--inspect")
+        self.assertFalse(insp_bad_ver["retired_subscenarios"][0].get("grandfathered_on_replace", False))
+        self.assertIn("new references are rejected on save", insp_bad_ver["warnings"][0])
+        tr_bad_ver = self.cli("scenario", "import", str(bundle), "--global", "--replace", ok=False)
+        self.assertEqual(tr_bad_ver["code"], "trust_required")
+        self.assertEqual(tr_bad_ver["retired_subscenarios"][0]["scenario"], "pre-commit-review")
+
+        with closing(memory.connect(self.db)) as conn, conn:
+            conn.execute("INSERT OR REPLACE INTO metadata(key, value) VALUES (?, ?)", ("scenario:global:r6-damaged-flow", sqlite3.Binary(b"\xff\xfe\x00bad")))
+        self.assertEqual(self.cli("scenario", "import", str(bundle), "--global", "--inspect")["status"], "inspect")
+        self.assertIsNone(scenarios.stored_definition(123, b"{}"))
+
+        # 2. A-4 & A-5: Unexpanded & expanded matrix skip summaries, mid-block manual skips, and sqlite3.Row `row_opt`
+        m_def = {"steps": [
+            {"id": "blk__prep", "type": "instruction", "needs": []},
+            {"id": "blk__sweep", "type": "instruction", "needs": ["blk__prep"], "matrix": {"m": ["a", "b"]}},
+            {"id": "blk__tail", "type": "instruction", "needs": ["blk__sweep"]},
+            {"id": "blk", "type": "scenario", "needs": ["blk__tail"], "_block_steps": ["blk__prep", "blk__sweep", "blk__tail"], "params": {"scenario": "x"}},
+        ]}
+        # Unexpanded auto-if-skipped matrix placeholder -> NO summary; unexpanded manual skip -> HAS summary
+        ctx_auto_ph = scenario_steps._build_steps_context([
+            {"step_id": "blk__sweep", "step_key": "blk__sweep", "matrix_index": None, "status": "skipped", "reason": "if evaluated to false"},
+        ], m_def, manual_skips=())
+        self.assertNotIn("summary", ctx_auto_ph["blk__sweep"])
+
+        ctx_man_ph = scenario_steps._build_steps_context([
+            {"step_id": "blk__prep", "step_key": "blk__prep", "status": "done", "result_json": json.dumps({"summary": "Prep done"})},
+            {"step_id": "blk__sweep", "step_key": "blk__sweep", "matrix_index": None, "status": "skipped", "reason": "empty target list"},
+            {"step_id": "blk__tail", "step_key": "blk__tail", "status": "done", "result_json": json.dumps({"summary": "Tail done"})},
+        ], m_def, manual_skips=("blk__sweep",))
+        self.assertEqual(ctx_man_ph["blk__sweep"]["summary"], "skipped: empty target list")
+        agg_mid = scenario_compose.aggregate_block_result(m_def["steps"][3], ctx_man_ph, m_def)
+        self.assertEqual(agg_mid["summary"], "Tail done; sweep (skipped: empty target list)")
+
+        # Expanded matrix rows skipped even with spoofed `if evaluated to false` and empty `manual_skips` -> HAS summary
+        ctx_exp_mat = scenario_steps._build_steps_context([
+            {"step_id": "blk__sweep", "step_key": "blk__sweep.0", "matrix_index": 0, "status": "skipped", "reason": "if evaluated to false"},
+            {"step_id": "blk__sweep", "step_key": "blk__sweep.1", "matrix_index": 1, "status": "skipped", "reason": "operator skipped b"},
+        ], m_def, manual_skips=())
+        self.assertEqual(ctx_exp_mat["blk__sweep"]["summary"], "skipped: if evaluated to false")
+
+        # `sqlite3.Row` safety on `_run_richi_step` with `definition=None`
+        with closing(sqlite3.connect(":memory:")) as mconn:
+            mconn.row_factory = sqlite3.Row
+            mconn.execute("CREATE TABLE r (id TEXT, definition_json TEXT)")
+            mconn.execute("INSERT INTO r VALUES (?, ?)", ("run-1", json.dumps(m_def)))
+            srow = mconn.execute("SELECT * FROM r").fetchone()
+            out_blk = scenario_steps._run_richi_step(
+                mconn, memory, None, srow, m_def["steps"][3], {"steps": ctx_man_ph}, definition=None,
+            )
+            self.assertEqual(out_blk["summary"], "Tail done; sweep (skipped: empty target list)")
+
+        # 3. A-2, A-3 & GAP-3: Pure-JS `scenarioLintDraft` / `scenarioValidateDraft` retired+grandfathering,
+        #    `openScenarioEditorWithDraft` update-mode/key-order parity, and `onboarding.js` single-band slack-pull
+        node = shutil.which("node")
+        if node:
+            scn_js = (serve.BASE / "map_assets" / "scenarios.js").read_text(encoding="utf-8")
+            p0 = scn_js.index("  // scenarios-pure: begin.")
+            p1 = scn_js.index("  // scenarios-pure: end.", p0)
+            blk_js = (serve.BASE / "map_assets" / "scenario_blocks.js").read_text(encoding="utf-8")
+            e0 = blk_js.index("  function openScenarioEditorWithDraft(")
+            e1 = blk_js.index("  function openNewBlockEditor(", e0)
+            onb_js = (serve.BASE / "map_assets" / "onboarding.js").read_text(encoding="utf-8")
+            o0 = onb_js.index("  const BUILTIN_DAGS = {")
+            o1 = onb_js.index("  function initScenariosDag(", o0)
+            retired_json = json.dumps(scenario_registry.RETIRED_BUILTINS)
+
+            js_test = (
+                "const assert = require('assert');\n"
+                + scn_js[p0:p1] + "\n"
+                + "const scenariosState = {editing:null, subtab:'', selectedStepId:'', saveError:'', commandText:'', showJson:false, cameraFitNeeded:false, lintResult:null};\n"
+                + "function scenarioClone(x){ return JSON.parse(JSON.stringify(x)); }\n"
+                + "function scenarioIsBlock(d){ return Array.isArray(d?.tags)&&d.tags.includes('block'); }\n"
+                + "function ensureDraftPositions(d){ if(!d.layout) d.layout={positions:{}}; }\n"
+                + "function renderScenarios(){}\nfunction syncScenarioTabBadge(){}\n"
+                + blk_js[e0:e1] + "\n"
+                + onb_js[o0:o1] + "\n"
+                + f"const RETIRED = {retired_json};\n"
+                + "const newRetired = {id:'f1', title:'F1', steps:[{id:'s1', title:'S1', type:'scenario', needs:[], params:{scenario:'pre-commit-review'}}]};\n"
+                + "const lintNew = scenarioLintDraft(newRetired, null, [], {scope:'global', retiredBuiltins:RETIRED});\n"
+                + "assert.strictEqual(lintNew.ok, false);\n"
+                + "assert.ok(scenarioValidateDraft(scenarioNormalizeDraft(newRetired), {scope:'global', knownScenarios:[], retiredBuiltins:RETIRED}).includes('pre-commit-review'));\n"
+                + "const shadowLint = scenarioLintDraft(newRetired, null, [{id:'pre-commit-review', scope:'global', builtin:false, definition:{id:'pre-commit-review', steps:[{id:'x', title:'X', type:'instruction', params:{text:'ok'}}]}}], {scope:'global', retiredBuiltins:RETIRED});\n"
+                + "assert.strictEqual(shadowLint.ok, true);\n"
+                + "const gfSignoff = {id:'f2', title:'F2', steps:[{id:'s1', title:'S1', type:'scenario', needs:[], params:{scenario:'block-human-signoff', inputs:{subject:'Ship', summary_text:'Ready'}}}]};\n"
+                + "const lintGfOk = scenarioLintDraft(gfSignoff, null, [], {scope:'global', retiredBuiltins:RETIRED, priorDefinition:gfSignoff});\n"
+                + "assert.strictEqual(lintGfOk.ok, true);\n"
+                + "assert.strictEqual(lintGfOk.byStep.s1.severity, 'warn');\n"
+                + "const gfMissingInput = {id:'f2', title:'F2', steps:[{id:'s1', title:'S1', type:'scenario', needs:[], params:{scenario:'block-human-signoff', inputs:{subject:'Ship'}}}]};\n"
+                + "const lintGfErr = scenarioLintDraft(gfMissingInput, null, [], {scope:'global', retiredBuiltins:RETIRED, priorDefinition:gfSignoff});\n"
+                + "assert.strictEqual(lintGfErr.ok, false);\n"
+                + "const existingRec = {id:'f2', scope:'project', project_id:'svc', updated_at:'2026-12-01T00:00:00Z', definition:{title:'F2', id:'f2', steps:[{params:{text:'hi'}, type:'instruction', title:'A', id:'a'}]}};\n"
+                + "openScenarioEditorWithDraft({id:'f2', title:'F2', steps:[{id:'a', title:'A', type:'instruction', params:{text:'hi'}}]}, {existing:existingRec});\n"
+                + "assert.strictEqual(scenariosState.editing.mode, 'update');\n"
+                + "assert.strictEqual(scenariosState.editing.expected_updated_at, '2026-12-01T00:00:00Z');\n"
+                + "assert.strictEqual(scenariosState.editing.dirty, false);\n"
+                + "openScenarioEditorWithDraft({id:'f3', title:'F3', steps:[{id:'a', title:'A', type:'instruction', params:{text:'hi'}}]}, {scope:'global'});\n"
+                + "assert.strictEqual(scenariosState.editing.mode, 'add');\n"
+                + "assert.strictEqual(scenariosState.editing.dirty, true);\n"
+                + "const drLay = computeDagLayout(BUILTIN_DAGS['deep-review'].steps, BUILTIN_DAGS['deep-review'].bypass);\n"
+                + "assert.strictEqual(drLay.positions['code_critic'].x, drLay.positions['architecture_critic'].x);\n"
+                + "process.stdout.write('R6_JS_OK\\n');\n"
+            )
+            res_js = subprocess.run([node, "-"], input=js_test, capture_output=True, text=True, timeout=20)
+            self.assertEqual(res_js.returncode, 0, res_js.stderr)
+            self.assertEqual(res_js.stdout.strip(), "R6_JS_OK")
 
 
 if __name__ == "__main__":

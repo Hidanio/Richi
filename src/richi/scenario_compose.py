@@ -873,6 +873,32 @@ def is_auto_skipped_block(block_id, by_def, grouped, manual_set):
     return True
 
 
+def skipped_step_summary(step_id, spec, rows, by_def, grouped, manual_set):
+    """Return `'skipped: <reason>'` / `'skipped'` for manually skipped step rows, or `None` for auto-`if` skips."""
+    if not rows or not all(scenario_format.row_opt(r, "status") == "skipped" for r in rows):
+        return None
+    is_mat = "matrix" in (spec or {})
+    manual_reasons = []
+    for row in rows:
+        skey = scenario_format.row_opt(row, "step_key") or step_id
+        raw_reason = scenario_format.row_opt(row, "reason")
+        rtxt = str(raw_reason).strip() if raw_reason else ""
+        expanded_instance = is_mat and scenario_format.row_opt(row, "matrix_index") is not None
+        auto_skip = not expanded_instance and skey not in manual_set and (
+            rtxt == "if evaluated to false"
+            or (
+                rtxt == "all steps in block were skipped"
+                and is_auto_skipped_block(step_id, by_def, grouped, manual_set)
+            )
+        )
+        if not auto_skip:
+            manual_reasons.append(rtxt)
+    if not manual_reasons:
+        return None
+    first_r = next((r for r in manual_reasons if r), "")
+    return ("skipped: " + first_r) if first_r else "skipped"
+
+
 def _legacy_entry(block, by_id, rows):
     """Recover an old call decision from issued work, before evaluating any more guards."""
     owned = transitive_block_steps(by_id, block["id"])
@@ -1231,8 +1257,6 @@ def aggregate_block_result(step_spec, steps_ctx, definition):
     for sid in inner_ids:
         sinfo = steps_ctx.get(sid) or {}
         if sinfo.get("status") != "skipped":
-            continue
-        if any(sid in ancestry.get(other, ()) for other in done_ids if other != sid):
             continue
         skip_sum = str(sinfo.get("summary") or "").strip()
         if not skip_sum:

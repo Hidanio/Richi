@@ -120,17 +120,14 @@ def _stored_version(raw):
     return recovery_version(raw)
 
 
-def stored_definition_preview(raw):
-    """Best-effort raw `definition` dict from a stored `metadata` value for read-only/import preview."""
-    text = _text_of(raw)
-    if text is not None and len(text.encode("utf-8")) <= MAX_STORED:
-        try:
-            parsed = json.loads(text)
-            if isinstance(parsed, dict) and isinstance(parsed.get("definition"), dict):
-                return parsed["definition"]
-        except (ValueError, TypeError, RecursionError):
-            pass
-    return None
+def stored_definition(key, raw):
+    """Return normalized `definition` dict if `(key, raw)` decodes cleanly via `_decode`, else `None`."""
+    if not isinstance(key, str):
+        return None
+    try:
+        return _decode(key, raw)["definition"]
+    except (ValueError, TypeError, RecursionError):
+        return None
 
 
 def _optional_utf8_text(value, name):

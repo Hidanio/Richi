@@ -933,7 +933,7 @@ def import_scenario(conn, api, raw_definition, *, scope="project", project_id=No
     already_trusted = _is_trusted(conn, eff_project, sha)
     existing_key = scenarios.storage_key(scope, defn["id"], eff_project)
     existing_row = conn.execute("SELECT CAST(value AS BLOB) FROM metadata WHERE key = ?", (existing_key,)).fetchone()
-    prior_def = scenarios.stored_definition_preview(existing_row[0]) if existing_row is not None else None
+    prior_def = scenarios.stored_definition(existing_key, existing_row[0]) if existing_row is not None else None
     prior_triples = set(scenarios.iter_subscenario_triples(prior_def))
     retired_refs = scenarios.find_retired_block_refs(
         conn, eff_project, defn, prior_definition=prior_def if replace else None
