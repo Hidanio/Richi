@@ -91,8 +91,8 @@ richi --compact-json scenario review-hub --project service-example --limit 30
 ## Fork a run from a mid-DAG step
 
 ```sh
-richi --compact-json scenario fork run-review-20261127-0001 --from merge --dry-run
-richi --compact-json scenario fork run-review-20261127-0001 --from merge --use-latest
+richi --compact-json scenario fork run-review-20261127-0001 --from validate --dry-run
+richi --compact-json scenario fork run-review-20261127-0001 --from validate --use-latest
 ```
 
 - `scenario fork` freezes compatible terminal upstream steps strictly by DAG
@@ -219,13 +219,13 @@ named `base`, `branch` and `target`. An explicit value for one of these inputs m
 match the case. Custom definitions can assign a string or text input an
 `eval_role` of `base`, `head` or `range`. Use `"eval_role": "input"` when a field
 with a conventional name takes an ordinary user value. The built-in
-`pre-commit-review` instructs the agent to read the historical diff in eval
-and the staged and unstaged diff in an ordinary run.
+`review` instructs the agent to read the historical diff in eval
+and the working-tree or branch diff in an ordinary run.
 In `deep-review`, each reviewer receives the golden range, including agents
 working in an independent chat. When a result from an earlier built-in review
 template may describe the working tree, its score identifies the affected steps
 in `target_notice`. Forks retain the notice for reused results. In
-`baseline-check`, `target` names the service or suite to measure during eval.
+`engineering-research`, `question` (`"eval_role": "input"`) names the research question or suite to measure during eval.
 The same input roles apply to embedded blocks. A block with a Git role receives
 the case revision when its caller omits the argument. An explicit argument must
 match that revision before the block can issue work. To rerun an old embedded

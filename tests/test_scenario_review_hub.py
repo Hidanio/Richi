@@ -91,8 +91,8 @@ class ScenarioReviewHubPhase2Tests(unittest.TestCase):
                 self.assertEqual(hub["runs_analyzed"], 1)
 
     def test_feedback_fp_memory_injection_review_hub_and_likely_fixed(self):
-        # Run 1 of pre-commit-review with 2 grounded findings (one P0 real bug, one P2 FP)
-        r1 = self.cli("--project-path", str(self.repo), "scenario", "run", "pre-commit-review")["run_id"]
+        # Run 1 of review (depth=fast) with 2 grounded findings (one P0 real bug, one P2 FP)
+        r1 = self.cli("--project-path", str(self.repo), "scenario", "run", "review", "--input", "depth=fast")["run_id"]
         self.cli("--project-path", str(self.repo), "scenario", "next", r1, "--claim")
         f_list = [
             {
@@ -106,7 +106,7 @@ class ScenarioReviewHubPhase2Tests(unittest.TestCase):
                 "evidence": "if not token: return False returns False instead of raising ValueError",
             },
         ]
-        self.cli("--project-path", str(self.repo), "scenario", "report", r1, "diff_check", "--json", "-",
+        self.cli("--project-path", str(self.repo), "scenario", "report", r1, "fast_check", "--json", "-",
                  stdin_text=json.dumps({"status": "done", "summary": "Found 2", "data": {"findings": f_list}}))
         self.cli("--project-path", str(self.repo), "scenario", "answer", r1, "decision", "fix_blockers")
 
@@ -219,9 +219,10 @@ class ScenarioReviewHubPhase2Tests(unittest.TestCase):
         self.assertEqual(rc, 1)
         self.assertIn("forbidden", err_buf.getvalue())
 
-        # Run 2 of pre-commit-review: memory.brief(include_learnings: true) injects the FP pattern in untrusted evidence,
+        # Run 2 of review (EVEN across depth=standard -> depth=fast because `depth` is a tuning input!):
+        # memory.brief(include_learnings: true) injects the FP pattern in untrusted evidence,
         # and empty findings [] in Run 2 makes the open P0 bug from Run 1 show up as `likely_fixed = True`!
-        r2 = self.cli("--project-path", str(self.repo), "scenario", "run", "pre-commit-review", "--input", "focus=auth")["run_id"]
+        r2 = self.cli("--project-path", str(self.repo), "scenario", "run", "review", "--input", "depth=fast", "--input", "focus=auth")["run_id"]
         st2 = self.cli("--project-path", str(self.repo), "scenario", "status", r2)
         ctx2 = next(s for s in st2["steps"] if s["id"] == "context")
         self.assertIn(pat_id, ctx2["summary"])
@@ -229,9 +230,9 @@ class ScenarioReviewHubPhase2Tests(unittest.TestCase):
         self.assertNotIn("do not flag", ctx2["summary"].lower())
 
         self.cli("--project-path", str(self.repo), "scenario", "next", r2, "--claim")
-        self.cli("--project-path", str(self.repo), "scenario", "report", r2, "diff_check", "--json", "-",
+        self.cli("--project-path", str(self.repo), "scenario", "report", r2, "fast_check", "--json", "-",
                  stdin_text=json.dumps({"status": "done", "summary": "Clean after fix", "data": {"findings": []}}))
-        self.cli("--project-path", str(self.repo), "scenario", "answer", r2, "decision", "commit_as_is")
+        self.cli("--project-path", str(self.repo), "scenario", "answer", r2, "decision", "approve_as_is")
 
         conn = sqlite3.connect(str(self.db))
         conn.row_factory = sqlite3.Row

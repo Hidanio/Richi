@@ -204,7 +204,7 @@ class ScenarioPackage6FinalTests(unittest.TestCase):
         # 2. Unbound chat (even AFTER default workspace is initialized with an unclaimed run!) -> exit 0, ZERO leakage!
         self.assertEqual(run_sub("init").returncode, 0)
         self.assertEqual(run_sub("project", "add", str(self.repo), "--id", "svc").returncode, 0)
-        self.assertEqual(run_sub("--project-path", str(self.repo), "scenario", "run", "pre-commit-review").returncode, 0)
+        self.assertEqual(run_sub("--project-path", str(self.repo), "scenario", "run", "review", "--input", "depth=fast").returncode, 0)
 
         for extra_args in ((), ("--project-path", str(self.repo))):
             for ev in ("session-start", "stop", "pre-compact"):
@@ -258,12 +258,12 @@ class ScenarioPackage6FinalTests(unittest.TestCase):
 
         # Run 1: Agent misses line 2 completely and reports ONLY the trap on line 4
         ev1 = self.cli(
-            "--project-path", str(self.repo), "scenario", "eval", "pre-commit-review", "--case", "nearby-trap",
+            "--project-path", str(self.repo), "scenario", "eval", "review", "--input", "depth=fast", "--case", "nearby-trap",
             chat="claude:c1",
         )["run_id"]
         self.cli("--project-path", str(self.repo), "scenario", "next", ev1, "--claim", chat="claude:c1")
         self.cli(
-            "--project-path", str(self.repo), "scenario", "report", ev1, "diff_check", "--json", "-",
+            "--project-path", str(self.repo), "scenario", "report", ev1, "fast_check", "--json", "-",
             stdin_text=json.dumps({
                 "status": "done", "summary": "Trap only",
                 "data": {"findings": [{
@@ -273,8 +273,8 @@ class ScenarioPackage6FinalTests(unittest.TestCase):
             }),
             chat="claude:c1",
         )
-        self.cli("--project-path", str(self.repo), "scenario", "answer", ev1, "decision", "commit_as_is", chat="claude:c1")
-        sc1 = self.cli("scenario", "eval", "pre-commit-review", "--case", "nearby-trap", "--score", ev1)["result"]
+        self.cli("--project-path", str(self.repo), "scenario", "answer", ev1, "decision", "approve_as_is", chat="claude:c1")
+        sc1 = self.cli("scenario", "eval", "review", "--case", "nearby-trap", "--score", ev1)["result"]
         self.assertEqual(sc1["recall"], 0.0)
         self.assertEqual(sc1["traps_triggered_count"], 1)
         self.assertEqual(sc1["detected"], [])
@@ -282,12 +282,12 @@ class ScenarioPackage6FinalTests(unittest.TestCase):
 
         # Run 2: Agent reports BOTH the real bug on line 2 AND the trap on line 4
         ev2 = self.cli(
-            "--project-path", str(self.repo), "scenario", "eval", "pre-commit-review", "--case", "nearby-trap",
+            "--project-path", str(self.repo), "scenario", "eval", "review", "--input", "depth=fast", "--case", "nearby-trap",
             chat="claude:c1",
         )["run_id"]
         self.cli("--project-path", str(self.repo), "scenario", "next", ev2, "--claim", chat="claude:c1")
         self.cli(
-            "--project-path", str(self.repo), "scenario", "report", ev2, "diff_check", "--json", "-",
+            "--project-path", str(self.repo), "scenario", "report", ev2, "fast_check", "--json", "-",
             stdin_text=json.dumps({
                 "status": "done", "summary": "Both",
                 "data": {"findings": [
@@ -304,7 +304,7 @@ class ScenarioPackage6FinalTests(unittest.TestCase):
             chat="claude:c1",
         )
         self.cli("--project-path", str(self.repo), "scenario", "answer", ev2, "decision", "fix_blockers", chat="claude:c1")
-        sc2 = self.cli("scenario", "eval", "pre-commit-review", "--case", "nearby-trap", "--score", ev2)["result"]
+        sc2 = self.cli("scenario", "eval", "review", "--case", "nearby-trap", "--score", ev2)["result"]
         self.assertEqual(sc2["recall"], 1.0)
         self.assertEqual(sc2["traps_triggered_count"], 1)
 
@@ -327,10 +327,10 @@ class ScenarioPackage6FinalTests(unittest.TestCase):
             (self.repo / "src" / fn).write_text("x = 1\n", encoding="utf-8")
         subprocess.run(["git", "add", "."], cwd=self.repo, check=True)
         subprocess.run(["git", "commit", "-qm", "add 4 files"], cwd=self.repo, check=True)
-        rid = self.cli("--project-path", str(self.repo), "scenario", "run", "pre-commit-review", chat="claude:c1")["run_id"]
+        rid = self.cli("--project-path", str(self.repo), "scenario", "run", "review", "--input", "depth=fast", chat="claude:c1")["run_id"]
         self.cli("--project-path", str(self.repo), "scenario", "next", rid, "--claim", chat="claude:c1")
         self.cli(
-            "--project-path", str(self.repo), "scenario", "report", rid, "diff_check", "--json", "-",
+            "--project-path", str(self.repo), "scenario", "report", rid, "fast_check", "--json", "-",
             stdin_text=json.dumps({
                 "status": "done", "summary": "4 findings",
                 "data": {"findings": [

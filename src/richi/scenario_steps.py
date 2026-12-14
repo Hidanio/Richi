@@ -526,9 +526,10 @@ def _validate_runtime_secrets(secrets_runtime, definition, api):
     return validated
 
 
-def _build_steps_context(step_rows, definition):
+def _build_steps_context(step_rows, definition, *, manual_skips=()):
     """Build the `steps` dict for templating/conditions, with aggregate shape for matrix steps (A2, R2-J16)."""
     by_def = _step_by_id_map(definition)
+    manual_set = set(manual_skips or ())
     grouped = {}
     for row in step_rows:
         grouped.setdefault(row["step_id"], []).append(row)
@@ -538,25 +539,27 @@ def _build_steps_context(step_rows, definition):
         spec = by_def.get(step_id, {})
         if "matrix" not in spec:
             row = rows[0]
-            if row["status"] in ("done", "failed") and row["result_json"]:
-                payload = json.loads(row["result_json"])
+            raw_res = scenario_format.row_opt(row, "result_json")
+            if row["status"] in ("done", "failed") and raw_res:
+                payload = json.loads(raw_res)
                 payload["status"] = row["status"]
                 if "artifacts" in scenario_format.STEP_KINDS.get(spec.get("type"), {}).get("results", ()) and "artifacts" not in payload:
                     payload["artifacts"] = []
                 result[step_id] = payload
             elif row["status"] == "skipped":
-                reason_txt = str(row["reason"]).strip() if row["reason"] else ""
-                result[step_id] = {
-                    "status": "skipped",
-                    "summary": ("skipped: " + reason_txt) if reason_txt else "skipped",
-                }
+                skip_sum = scenario_compose.skipped_step_summary(step_id, spec, rows, by_def, grouped, manual_set)
+                result[step_id] = {"status": "skipped"} if skip_sum is None else {"status": "skipped", "summary": skip_sum}
             else:
                 result[step_id] = {"status": row["status"]}
             continue
 
         # Matrix step: placeholder row before expansion or N instance rows after expansion.
-        if len(rows) == 1 and rows[0]["matrix_index"] is None:
-            result[step_id] = {"status": rows[0]["status"], "items": [], "data": {}, "files": [], "artifacts": []}
+        if len(rows) == 1 and scenario_format.row_opt(rows[0], "matrix_index") is None:
+            ph_entry = {"status": rows[0]["status"], "items": [], "data": {}, "files": [], "artifacts": []}
+            skip_sum = scenario_compose.skipped_step_summary(step_id, spec, rows, by_def, grouped, manual_set)
+            if skip_sum is not None:
+                ph_entry["summary"] = skip_sum
+            result[step_id] = ph_entry
             continue
 
         items, files, artifacts = [], [], []
@@ -564,10 +567,12 @@ def _build_steps_context(step_rows, definition):
         statuses = []
         for row in rows:
             statuses.append(row["status"])
-            parsed = json.loads(row["result_json"]) if row["result_json"] else {}
-            matrix_vals = json.loads(row["matrix_json"]) if row["matrix_json"] else {}
+            raw_res = scenario_format.row_opt(row, "result_json")
+            raw_mat = scenario_format.row_opt(row, "matrix_json")
+            parsed = json.loads(raw_res) if raw_res else {}
+            matrix_vals = json.loads(raw_mat) if raw_mat else {}
             item = dict(parsed)
-            item["key"] = row["step_key"]
+            item["key"] = scenario_format.row_opt(row, "step_key") or step_id
             item["matrix"] = matrix_vals
             item["status"] = row["status"]
             items.append(item)
@@ -589,8 +594,10 @@ def _build_steps_context(step_rows, definition):
             else:
                 aggregated_data[key] = vals
 
+        mat_summary = None
         if all(st == "skipped" for st in statuses):
             agg_status = "skipped"
+            mat_summary = scenario_compose.skipped_step_summary(step_id, spec, rows, by_def, grouped, manual_set)
         elif any(st == "failed" for st in statuses):
             agg_status = "failed"
         elif all(st in ("done", "skipped") for st in statuses):
@@ -598,10 +605,13 @@ def _build_steps_context(step_rows, definition):
         else:
             agg_status = "running"
 
-        result[step_id] = {
+        mat_entry = {
             "status": agg_status, "items": items, "data": aggregated_data,
             "files": files, "artifacts": artifacts,
         }
+        if mat_summary is not None:
+            mat_entry["summary"] = mat_summary
+        result[step_id] = mat_entry
     return result
 
 
@@ -778,12 +788,14 @@ def _context(run_row, step_rows, definition, *, project_path=None, agent=None, n
             if key in secret_names:
                 inputs[key] = val
     now_date = (now_dt or datetime.now(timezone.utc)).strftime("%Y-%m-%d")
+    meta = decode_run_meta(run_row)
     if block_entries is None:
-        block_entries = decode_run_meta(run_row).get("block_entries", {})
+        block_entries = meta.get("block_entries", {})
+    manual_skips = tuple(meta.get("manual_skips") or ())
     return {
         "inputs": inputs,
-        "steps": _build_steps_context(step_rows, definition),
-        "run": {"id": run_row["id"], "block_context": block_entries},
+        "steps": _build_steps_context(step_rows, definition, manual_skips=manual_skips),
+        "run": {"id": run_row["id"], "block_context": block_entries, "manual_skips": manual_skips},
         "project": {"path": str(project_path) if project_path else ""},
         "agent": {"id": agent or ""},
         "now": {"date": now_date},
@@ -1225,16 +1237,21 @@ def _step_data_for_compare(conn, run_id, step_id, *, step_rows=None):
     if len(rows) == 1 and rows[0]["matrix_index"] is None:
         if rows[0]["status"] == "done" and rows[0]["result_json"]:
             try:
-                return json.loads(rows[0]["result_json"]).get("data") or {}
+                parsed = json.loads(rows[0]["result_json"])
             except (ValueError, TypeError):
                 return {}
+            data = parsed.get("data") if isinstance(parsed, dict) else None
+            return data if isinstance(data, dict) else {}
         return {}
     buckets = {}
     for row in rows:
         if row["status"] == "done" and row["result_json"]:
             try:
-                data = json.loads(row["result_json"]).get("data") or {}
+                parsed = json.loads(row["result_json"])
             except (ValueError, TypeError):
+                continue
+            data = parsed.get("data") if isinstance(parsed, dict) else None
+            if not isinstance(data, dict):
                 continue
             for k, v in data.items():
                 buckets.setdefault(k, []).append(v)
@@ -1521,7 +1538,7 @@ def _run_richi_step(conn, api, database, run_row, step_spec, ctx, *,
     if kind == "scenario":
         defn = definition
         if defn is None:
-            raw_defn = run_row.get("definition_json")
+            raw_defn = scenario_format.row_opt(run_row, "definition_json")
             defn = json.loads(raw_defn) if raw_defn else {"steps": []}
         return scenario_compose.aggregate_block_result(step_spec, ctx.get("steps") or {}, defn)
     run_meta = decode_run_meta(run_row) if simulate_only else get_run_meta(conn, run_row["id"])
@@ -1853,42 +1870,9 @@ def _run_richi_step(conn, api, database, run_row, step_spec, ctx, *,
                 "data": {"has_baseline": False, "baseline_run_id": None, "diffs": {}, "changed_count": 0},
             }
         base_data = _step_data_for_compare(conn, base_run_id, target_step)
-        metric_paths = list(params["metrics"]) if params.get("metrics") else sorted(set(base_data) | set(current_data))
-        diffs = {}
-        summary_parts = []
-        changed_count = 0
-        for path in metric_paths:
-            b_ok, b_val = _lookup_dotted(base_data, path)
-            c_ok, c_val = _lookup_dotted(current_data, path)
-            if not b_ok and not c_ok:
-                continue
-            if (isinstance(b_val, (int, float)) and not isinstance(b_val, bool)
-                    and isinstance(c_val, (int, float)) and not isinstance(c_val, bool)):
-                delta = round(c_val - b_val, 6)
-                pct = round((delta / b_val) * 100.0, 2) if b_val != 0 else None
-                changed = delta != 0
-                if changed:
-                    changed_count += 1
-                diffs[path] = {"baseline": b_val, "current": c_val, "delta": delta, "pct": pct, "changed": changed}
-                sign = "+" if delta > 0 else ""
-                pct_str = f" ({sign}{pct}%)" if pct is not None else ""
-                summary_parts.append(f"{path}: {b_val} -> {c_val} [{sign}{delta}{pct_str}]")
-            elif isinstance(b_val, list) or isinstance(c_val, list):
-                b_n = len(b_val) if isinstance(b_val, list) else 0
-                c_n = len(c_val) if isinstance(c_val, list) else 0
-                delta = c_n - b_n
-                changed = delta != 0
-                if changed:
-                    changed_count += 1
-                diffs[path] = {"baseline_count": b_n, "current_count": c_n, "delta": delta, "changed": changed}
-                sign = "+" if delta > 0 else ""
-                summary_parts.append(f"{path}: {b_n} -> {c_n} items [{sign}{delta}]")
-            else:
-                changed = not templating._equal(b_val, c_val)
-                if changed:
-                    changed_count += 1
-                diffs[path] = {"baseline": b_val, "current": c_val, "changed": changed}
-                summary_parts.append(f"{path}: {'changed' if changed else 'unchanged'}")
+        diffs, summary_parts, changed_count = scenario_artifacts.compare_step_data(
+            base_data, current_data, params.get("metrics")
+        )
         summary = ("Compared with %s: %s" % (base_run_id, "; ".join(summary_parts[:6]))) if summary_parts else ("Compared with %s: no comparable metrics." % base_run_id)
         return {
             "status": "done",

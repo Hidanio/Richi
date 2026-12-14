@@ -80,7 +80,7 @@ def _review_domain_spec():
     for dv in scenario_registry.DOMAIN_VIEWS:
         if dv.get("id") == "review":
             return dv
-    return {"match_tags": ["review", "bug-hunt", "pre-commit"], "empty_cta_templates": ["pre-commit-review", "bug-hunt"]}
+    return {"match_tags": ["review", "bug-hunt", "pre-commit"], "empty_cta_templates": ["review", "bug-hunt"]}
 
 
 REVIEW_TAGS = frozenset(str(t).lower() for t in _review_domain_spec().get("match_tags") or ("review", "bug-hunt", "pre-commit"))
@@ -269,13 +269,15 @@ def record_feedback(conn, api, run_id, items, *, checked_project=None, author=No
         extracted_findings, _ = _extract_run_findings(run_defn, run_steps)
         findings_by_id = {f["finding_id"]: f for f in extracted_findings}
         known_fids = set(findings_by_id)
-        rem_map = scenario_findings.remediated_files_by_step(run_defn, run_steps)
+        rem_map = scenario_findings.remediated_files_by_step(
+            run_defn, run_steps, manual_skips=scenario_runs.decode_run_meta(run_row).get("manual_skips") or ()
+        )
     except (ValueError, TypeError, KeyError):
         known_fids = None
         findings_by_id = {}
         rem_map = {}
 
-    current = parse_feedback_json(run_row.get("feedback_json"))
+    current = parse_feedback_json(scenario_format.row_opt(run_row, "feedback_json"))
     pending_patterns = []
     recorded_patterns = []
     audit_items = []
@@ -429,7 +431,7 @@ def _is_review_definition(defn):
     return False
 
 
-_TUNING_INPUTS = frozenset({"focus", "strict", "angles", "passes", "focus_areas", "test_cmd"})
+_TUNING_INPUTS = frozenset({"focus", "strict", "angles", "passes", "trajectories", "depth", "effort", "focus_areas", "test_cmd"})
 
 
 def _clean_scope_val(val):
@@ -494,7 +496,7 @@ def review_hub_snapshot(conn, api=None, *, project_id=None, limit=30, strict_cli
             api.require_project(conn, project_id)
     caps = scenario_registry.detect_capabilities(conn)
     domain_spec = _review_domain_spec()
-    empty_ctas = list(domain_spec.get("empty_cta_templates") or ["pre-commit-review", "bug-hunt"])
+    empty_ctas = list(domain_spec.get("empty_cta_templates") or ["review", "bug-hunt"])
     projects = [{"id": r[0], "name": r[1], "repo_path": r[2] or ""} for r in conn.execute(
         "SELECT id, name, repo_path FROM projects ORDER BY name, id")]
     now_dt = datetime.now(timezone.utc)
@@ -541,8 +543,8 @@ def review_hub_snapshot(conn, api=None, *, project_id=None, limit=30, strict_cli
     review_runs = []
     prefetched_steps = {}
     rows = conn.execute(
-        "SELECT r.id, r.scenario_id, r.scenario_version, r.project_id, r.status, r.definition_json, "
-        "r.inputs_json, r.feedback_json, r.created_at, r.updated_at "
+        "SELECT r.id, r.scenario_id, r.scenario_version, r.project_id, r.status, r.run_kind, r.definition_json, "
+        "r.inputs_json, r.feedback_json, r.meta_json, r.created_at, r.updated_at "
         "FROM scenario_runs r" + where + " ORDER BY r.created_at DESC, r.id DESC", params,
     )
     for r in rows:
@@ -586,7 +588,9 @@ def review_hub_snapshot(conn, api=None, *, project_id=None, limit=30, strict_cli
     for run_idx, (r, defn) in enumerate(review_runs):
         step_rows = steps_by_run.get(r["id"], [])
         deduped, dmeta = _extract_run_findings(defn, step_rows)
-        rem_map = scenario_findings.remediated_files_by_step(defn, step_rows)
+        rem_map = scenario_findings.remediated_files_by_step(
+            defn, step_rows, manual_skips=scenario_runs.decode_run_meta(r).get("manual_skips") or ()
+        )
         remediated_by_run[r["id"]] = rem_map
         per_run_extracted.append((run_idx, r, defn, deduped, dmeta))
         scope_key = _scope_target_key(r["inputs_json"], defn)

@@ -37,9 +37,9 @@ richi --compact-json scenario category update ml-ops --title 'ML Platform'
 richi --compact-json scenario category remove ml-ops
 richi --compact-json scenario category remove ml-ops --clear-scenarios
 richi --compact-json scenario show review --agent codex
-richi --compact-json scenario plan review --input branch=feature_x --agent codex
-richi --compact-json --project-path /path/to/service-example scenario plan pre-commit-review --definition-scope builtin
-richi --compact-json --project-path /path/to/service-example scenario run pre-commit-review --definition-scope builtin
+richi --compact-json scenario plan review --input target=main...feature_x --agent codex
+richi --compact-json --project-path /path/to/service-example scenario plan review --input depth=fast --definition-scope builtin
+richi --compact-json --project-path /path/to/service-example scenario run review --input depth=fast --definition-scope builtin
 richi --compact-json scenario copy review --project service-example --id service-review
 richi --compact-json scenario apply --json change.json
 ```
@@ -51,12 +51,11 @@ richi --compact-json scenario apply --json change.json
 `research`, `system`), `artifact_uri_contract` и предметные разделы. Встроенные
 шаблоны охватывают онбординг (`onboarding`, `project-onboarding`), разработку и релизы
 (`feature-development`, `release-notes`), ревью (`deep-review`, `review`,
-`pre-commit-review`, `bug-hunt`), исследования (`engineering-research`,
-`incident-triage`, `baseline-check`), периодическое системное обслуживание самого
-Richi (`knowledge-validation`, `knowledge-curation`, `workspace-hygiene` — для
+`bug-hunt`), исследования (`engineering-research`,
+`incident-triage`), периодическое системное обслуживание самого
+Richi (`knowledge-validation`, `workspace-hygiene` — для
 запуска в отдельном чистом сервисном чате) и переиспользуемые кубики
-(`block-context-preflight`, `block-grounded-review`, `block-evidence-anchor`,
-`block-human-signoff`). В определении сценария
+(`block-context-preflight`, `block-grounded-review`, `block-evidence-anchor`). В определении сценария
 можно указать необязательное поле `category` (строчный slug `1-48` символов
 латиницы, цифр, `_` или `-`, начинающийся со строчной буквы; `all` и
 `uncategorized` зарезервированы, при этом `--category uncategorized` фильтрует
@@ -104,8 +103,7 @@ Richi (`knowledge-validation`, `knowledge-curation`, `workspace-hygiene` — д�
   подстановка `{{...}}` внутри `command.params.command` обязана заканчиваться на
   `| shell`).
 - Помечай переиспользуемые заготовки тегом `"block"` (как встроенные
-  `block-context-preflight`, `block-grounded-review`, `block-evidence-anchor` и
-  `block-human-signoff`) и встраивай другой сценарий
+  `block-context-preflight`, `block-grounded-review` и `block-evidence-anchor`) и встраивай другой сценарий
   одним узлом с `type: "scenario"` и
   `params: {"scenario": "<id>", "scope": "project"|"global"|"builtin", "inputs": {...}}`
   (секретные входы дочернего блока требуют `{{inputs.<parent_secret>}}`). При
@@ -169,9 +167,9 @@ richi --compact-json scenario plan quick-check
 снимает отпечаток рабочей копии именно в момент взятия шага.
 
 ```sh
-richi --compact-json --project-path /path/to/service-example scenario run pre-commit-review
-richi --compact-json --project-path /path/to/service-example scenario next run-pre-commit-review-20261127-0001 --claim
-richi --compact-json --project-path /path/to/service-example scenario report run-pre-commit-review-20261127-0001 diff_check --json - <<'EOF'
+richi --compact-json --project-path /path/to/service-example scenario run review --input depth=fast
+richi --compact-json --project-path /path/to/service-example scenario next run-review-20261127-0001 --claim
+richi --compact-json --project-path /path/to/service-example scenario report run-review-20261127-0001 fast_check --json - <<'EOF'
 {"status":"done","summary":"Проверен diff ветки; найдена 1 подтверждённая проблема.","data":{"findings":[{"file":"src/auth.py","line":42,"severity":"P1","title":"Нет проверки session на None","evidence":"Строка 42 обращается к session.user без проверки session is not None"}]}}
 EOF
 ```
@@ -220,10 +218,10 @@ EOF
 Параллельные шаги, передача аренды, вопросы человеку и продолжение после сжатия:
 
 ```sh
-richi --compact-json scenario claim run-review-20261127-0001 angle.1
-richi --compact-json scenario next run-review-20261127-0001 --step angle.1 --claim --secret-env api_token=API_TOKEN
-richi --compact-json scenario release run-review-20261127-0001 angle.1
-richi --compact-json scenario answer run-review-20261127-0001 approve all --comment 'Принято'
+richi --compact-json --project-path /path/to/service-example scenario claim run-review-20261127-0001 angle.1
+richi --compact-json --project-path /path/to/service-example scenario next run-review-20261127-0001 --step angle.1 --claim --secret-env api_token=API_TOKEN
+richi --compact-json --project-path /path/to/service-example scenario release run-review-20261127-0001 angle.1
+richi --compact-json scenario answer run-review-20261127-0001 decision approve_as_is --comment 'Принято'
 richi --compact-json scenario link-task run-review-20261127-0001 --task task:auth-fix
 richi --compact-json scenario runs --active --mine
 richi --compact-json scenario runs --unlinked
@@ -277,7 +275,7 @@ richi --compact-json scenario status run-review-20261127-0001 --step angle.1
 
 ```sh
 richi --compact-json scenario skip run-review-20261127-0001 angle.1 --reason 'Тесты не менялись'
-richi --compact-json scenario retry run-review-20261127-0001 merge
+richi --compact-json scenario retry run-review-20261127-0001 validate
 richi --compact-json scenario pause run-review-20261127-0001
 richi --compact-json scenario resume run-review-20261127-0001
 richi --compact-json scenario cancel run-review-20261127-0001

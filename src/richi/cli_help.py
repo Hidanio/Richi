@@ -938,9 +938,9 @@ DETAILS = {
         every edit and run event in a unified journal. Agents propose a matching
         scenario and ask before starting it unless the user requested it.""",
         examples=(("List scenarios and built-in templates", "richi scenario list"),
-                  ("Preview the built-in pre-commit review", "richi scenario plan pre-commit-review"),
+                  ("Preview the built-in code review", "richi scenario plan review"),
                   ("Start a review run in a project",
-                   "richi --project-path /path/to/service scenario run review --input branch=feature_x")),
+                   "richi --project-path /path/to/service scenario run review --input target=feature_x")),
         see=("rules", "brief", "map", "migrate"), guide="SCENARIOS.md"),
     "scenario list": dict(about="""
         Stored definitions live in metadata and never appear in recall or search;
@@ -1007,15 +1007,15 @@ DETAILS = {
         and 100 compiled steps) and known matrices, resolves skills for the active
         agent and previews the run title without writing to the store.
         --definition-scope selects the exact project, global or builtin definition.""",
-        examples=(("", "richi scenario plan review --input branch=feature_x"),
-                  ("", "richi scenario plan review --input branch=feature_x --agent codex"))),
+        examples=(("", "richi scenario plan review --input target=feature_x"),
+                  ("", "richi scenario plan review --input target=feature_x --agent codex"))),
     "scenario run": dict(about="""
         Starts a prod run on schema 8: freezes a definition snapshot, redacts
         secret inputs so raw values are never written to SQLite, creates a
         hypothesis task entry tagged scenario-run (optionally linked to --task),
         and executes immediately ready Richi steps. --definition-scope selects the
         exact definition. Use --project or --project-path for the execution project.""",
-        examples=(("", "richi --project-path /path/to/service scenario run review --input branch=feature_x"),
+        examples=(("", "richi --project-path /path/to/service scenario run review --input target=feature_x"),
                   ("With JSON inputs", "richi scenario run review --inputs-json inputs.json"))),
     "scenario link-task": dict(about="""
         Links an existing prod or fork run to a canonical backlog task (--task),
@@ -1036,9 +1036,9 @@ DETAILS = {
         Acquires a 30-minute lease on one ready agent step and returns its
         rendered payload; steps with no_dirty_git require --project-path to
         snapshot the worktree.""",
-        examples=(("", "richi scenario claim run-review-20261127-0001 angle.0"),)),
+        examples=(("", "richi --project-path /path/to/service scenario claim run-review-20261127-0001 angle.0"),)),
     "scenario release": dict(
-        examples=(("", "richi scenario release run-review-20261127-0001 angle.0"),)),
+        examples=(("", "richi --project-path /path/to/service scenario release run-review-20261127-0001 angle.0"),)),
     "scenario report": dict(about="""
         Validates declared outputs and checks (see richi scenario catalog). All
         project-bound checks (file_exists, evidence_git, no_dirty_git,
@@ -1047,12 +1047,12 @@ DETAILS = {
         --fail-on-reject in shell pipelines to exit 1 after committing rejection
         telemetry.""",
         examples=(("", "richi --project-path /path/to/service scenario report run-review-20261127-0001 angle.0 --json report.json"),
-                  ("From stdin", "richi --compact-json scenario report run-review-20261127-0001 angle.0 --json -"))),
+                  ("From stdin", "richi --compact-json --project-path /path/to/service scenario report run-review-20261127-0001 angle.0 --json -"))),
     "scenario answer": dict(about="""
         Records a user reply for a waiting_human gate or checklist step (for
         checklists, pass all/done/ok, 0-based indices such as 0,2, or exact item
         text).""",
-        examples=(("", "richi scenario answer run-review-20261127-0001 approve all --comment 'Looks good'"),)),
+        examples=(("", "richi scenario answer run-review-20261127-0001 decision approve_as_is --comment 'Looks good'"),)),
     "scenario skip": dict(about="""
         Skips a step with a recorded reason and advances downstream steps; a
         skipped dependency still satisfies ordering unless a downstream if
@@ -1060,7 +1060,7 @@ DETAILS = {
         examples=(("", "richi scenario skip run-review-20261127-0001 angle.1 --reason 'No test changes'"),)),
     "scenario retry": dict(
         examples=(("", "richi scenario retry run-review-20261127-0001"),
-                  ("One specific step", "richi scenario retry run-review-20261127-0001 merge"))),
+                  ("One specific step", "richi scenario retry run-review-20261127-0001 validate"))),
     "scenario pause": dict(
         examples=(("", "richi scenario pause run-review-20261127-0001"),)),
     "scenario resume": dict(

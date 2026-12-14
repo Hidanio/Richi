@@ -39,7 +39,7 @@ Models and chat sessions are disposable; **your engineering judgment should comp
 | **Silently rotting docs:** chat summaries and `CLAUDE.md` drift after every refactor | Claims bind to exact `(repo, path, commit SHA, Git blob, SHA-256)` bytes — `richi freshness status --check-git` flags real drift read-only. |
 | **Context loss across tools:** switching from Cursor to Claude Code or Codex resets everything | **Model-agnostic local SQLite store** shared across Claude Code, Codex, Cursor, and Antigravity — with per-chat isolation so repos never bleed. |
 | **Instruction hijacking:** retrieved notes or pasted PR snippets subtly alter agent behavior | **Hard trust wall**: standing `#rules` stay isolated from `recall`/`brief`/artifacts, and unverified LLM conclusions remain quarantined as `hypothesis`. |
-| **Unverified AI reviews:** ad-hoc prompts skip checklists and overwrite last week's spec | **14 built-in DAG scenarios** (`11` delivery/review/research + `3` system maintenance) + **4 blocks** enforce human gates, 8 mechanical report checks (`findings_grounded`, `no_dirty_git`, etc.), and SHA-256 artifacts in `/#storage`. |
+| **Unverified AI reviews:** ad-hoc prompts skip checklists and overwrite last week's spec | **11 built-in DAG scenarios** (`9` delivery/review/research + `2` system maintenance) + **3 blocks** enforce human gates, 9 mechanical report checks (`findings_grounded`, `no_dirty_git`, etc.), and SHA-256 artifacts in `/#storage`. |
 
 ### The Decision Lifecycle in 60 Seconds
 
@@ -73,7 +73,7 @@ Inspect active and superseded decisions, rejected experiments, RCAs, and project
 *Right panel: confirmed decision `Outbox + unique key` (`48 ms → 6.4 ms p99`), its reconsider trigger, and pinned Git commit actions (`Code`, `History`, `Diff`, `Check`).*
 
 ### 2. Visual DAG Scenarios & Multi-Agent Reviews (`/#scenarios`)
-Run and customize **11 delivery/review/research workflows** (`feature-development`, `deep-review`, `bug-hunt`, `incident-triage`, etc.) alongside **3 system maintenance scenarios** (`knowledge-validation`, `knowledge-curation`, `workspace-hygiene`) with drag-and-wire steps, reusable Blocks, `storage` steps, and human approval gates. Unlike external workflow runners (LangGraph, n8n), Richi stays zero-daemon and never executes arbitrary shell code or spawns hidden agents — it governs step state, Git/report gates, and decision provenance for your existing coding agent.
+Run and customize **9 delivery/review/research workflows** (`feature-development`, `review`, `deep-review`, `bug-hunt`, `engineering-research`, `incident-triage`, etc.) alongside **2 system maintenance scenarios** (`knowledge-validation`, `workspace-hygiene`) with drag-and-wire steps, reusable Blocks, `storage` steps, and human approval gates. Unlike external workflow runners (LangGraph, n8n), Richi stays zero-daemon and never executes arbitrary shell code or spawns hidden agents — it governs step state, Git/report gates, and decision provenance for your existing coding agent.
 
 <img alt="Richi Visual DAG Scenarios editor showing parallel reviewers, critics, and ADR verdict step" src="docs/assets/ui-scenarios.png" width="100%">
 
@@ -114,7 +114,7 @@ Richi separates **model intelligence** (swappable LLMs), **execution orchestrati
 - **Decision Graph & Scoped Encyclopedia**: Engineering decisions (`kind="decision"`), structured `decision_card`s attached to tasks (`question`, `observations`, `recommendation`, `decision`, `reconsider_when` returned inline by `richi brief` and `entry get`), RCAs, confirmed dead-end experiments, cross-project dependencies, tools, and project-scoped term definitions.
 - **Git Byte-Level Provenance**: `sources capture` records `(repo, path, commit SHA, Git blob, byte SHA-256)` — including read-only snapshots of uncommitted files — while `sources impact`, `sources git-check`, and `sources diff` inspect code drift without mutating branches.
 - **Standing `#rules` & Safety Gates**: Global or per-project instructions isolated from `recall`/`brief` (audit-logged in `rule-log:`), automated branch-name checks (`richi rules check branch-name`), per-agent skill resolution, and SHA-256 trust pinning (`--trust-sha256`) on imported scenarios.
-- **Visual DAG Scenarios & Composable Blocks**: **14 built-in scenarios** (`11` onboarding/delivery/review/research + `3` system maintenance) + **4 reusable blocks**, **12 step types** (including customizable `storage` steps), and **8 mechanical report checks** (such as `findings_grounded` verifying cited file paths/line ranges against the repository and `no_dirty_git` enforcing read-only reviews). Richi owns state and gates — never executes arbitrary shell commands or spawns hidden agents.
+- **Visual DAG Scenarios & Composable Blocks**: **11 built-in scenarios** (`9` onboarding/delivery/review/research + `2` system maintenance) + **3 reusable blocks**, **12 step types** (including customizable `storage` steps), and **9 mechanical report checks** (such as `findings_grounded` verifying cited file paths/line ranges against the repository and `no_dirty_git` enforcing read-only reviews). Richi owns state and gates — never executes arbitrary shell commands or spawns hidden agents.
 - **Immutable Artifact Store (`/#storage`)**: Content-addressed SHA-256 bundles, adaptive `bzip2-9` compression, workspace-local short URIs (`ra:<token>`), diffs, and `artifact verify` / `repack` / `backup` / `restore`.
 - **Knowledge Maintenance & Hygiene**: Orthogonal `knowledge_state` (`hypothesis` quarantine / `confirmed` / `superseded`) vs. `work_state`, conditional TTL & Git-drift auditing (`richi freshness` — zero calendar noise on untouched code), structural graph hygiene checks (**Punisher**), token-confirmed cleanup of temp folders & stale Git worktrees (**Sanitizer**), and a built-in bilingual `engineering-writing` skill.
 
@@ -128,7 +128,7 @@ Compare how each category handles the **full lifecycle of an engineering decisio
 | **Central question** | *"What static rules apply?"* | *"What happened before?"* | *"What task runs next?"* | ***"Why did we decide this — and does it still hold?"*** |
 | **Drift & invalidation** | Manual edits; rots silently | Bi-temporal / recency chat graphs | Git-tracked issue status | **Git byte SHA-256 anchors** + `reconsider_when` + `freshness` queue |
 | **Trust boundary** | None (all text = rules) | Memory mixed into context | Notes mixed into context | **Hard trust wall**: `#rules` isolated from data + `hypothesis` quarantine |
-| **Lifecycles & artifacts** | Checklists & repo files | Memory layer only | Issue dependency tracker | **14 DAGs (11 delivery + 3 maintenance)**, 4 blocks, 8 checks, CAS `/#storage` |
+| **Lifecycles & artifacts** | Checklists & repo files | Memory layer only | Issue dependency tracker | **11 DAGs (9 delivery + 2 maintenance)**, 3 blocks, 9 checks, CAS `/#storage` |
 | **Context footprint** | Root files loaded every turn | RAG chunks / session digests | Queryable ready queues | **Split guides (`−26%`)**, `--compact-json`, `discover`+`fetch`, `query` |
 | **Local core & deps** | Local files, 0 deps | SaaS or DB / vector / LLM stack | Go binary + SQLite/Dolt/JSONL | **100% local SQLite**, `Python 3.9+` stdlib (`0` deps), **4 adapters** + 12 presets |
 | **Best fit / Trade-off** | Zero setup, Git-diffable team docs | Managed cloud (`Mem0`/`Zep`) or passive hooks (`claude-mem`) | Git-native team issue sync | Free for solo (incl. commercial) work; paid only for shared team stores; macOS/Linux CLI-first |
@@ -234,7 +234,7 @@ All guides are maintained in **English** and **Russian** (`*.md` / `*.ru.md`) an
 <details>
 <summary><strong>How is an EDOS different from agent memory tools like Mem0, Graphiti, or claude-mem?</strong></summary>
 
-Memory tools focus on storing and retrieving past chat observations. In Richi, memory is only one layer: the primary object is an **engineering decision** linked to Git byte anchors, immutable versioned artifacts (`/#storage`), rejected dead ends, `reconsider_when` triggers, isolated standing `#rules`, and mechanically checked DAG workflows (including 3 dedicated maintenance scenarios that audit drift and hypotheses).
+Memory tools focus on storing and retrieving past chat observations. In Richi, memory is only one layer: the primary object is an **engineering decision** linked to Git byte anchors, immutable versioned artifacts (`/#storage`), rejected dead ends, `reconsider_when` triggers, isolated standing `#rules`, and mechanically checked DAG workflows (including 2 dedicated maintenance scenarios that audit drift, hypotheses, graph curation, and workspace hygiene).
 
 </details>
 

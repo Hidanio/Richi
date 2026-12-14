@@ -321,10 +321,6 @@ class PartialSettingsNotificationTests(unittest.TestCase):
         self.assertEqual(answers[0][1]["code"], "unavailable")
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class RuntimeDirectoryTrustTests(Temporary):
     def test_missing_or_same_uid_0755_directory_is_accepted_on_read_and_tightened_on_create(self):
         database = self.root / "shared" / "memory.sqlite3"
@@ -779,3 +775,7 @@ class RoundThreeHardeningTests(Temporary):
             stopped = launch_map.maps.control.stop(18765, health, timeout=5.0)
         self.assertTrue(stopped.exited)
         self.assertEqual(kills, [(54321, signal.SIGTERM), (54321, signal.SIGTERM)])
+
+
+if __name__ == "__main__":
+    unittest.main()
