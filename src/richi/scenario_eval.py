@@ -933,19 +933,8 @@ def import_scenario(conn, api, raw_definition, *, scope="project", project_id=No
     already_trusted = _is_trusted(conn, eff_project, sha)
     existing_key = scenarios.storage_key(scope, defn["id"], eff_project)
     existing_row = conn.execute("SELECT CAST(value AS BLOB) FROM metadata WHERE key = ?", (existing_key,)).fetchone()
-    prior_def = None
-    if existing_row is not None:
-        try:
-            raw_existing = json.loads(existing_row[0].decode("utf-8"))
-            if isinstance(raw_existing, dict) and isinstance(raw_existing.get("definition"), dict):
-                prior_def = raw_existing["definition"]
-        except (UnicodeDecodeError, ValueError, TypeError):
-            prior_def = None
-    prior_triples = {
-        (st.get("id"), (st.get("params") or {}).get("scope"), (st.get("params") or {}).get("scenario"))
-        for st in (prior_def or {}).get("steps", ())
-        if isinstance(st, dict) and st.get("type") == "scenario"
-    }
+    prior_def = scenarios.stored_definition_preview(existing_row[0]) if existing_row is not None else None
+    prior_triples = set(scenarios.iter_subscenario_triples(prior_def))
     retired_refs = scenarios.find_retired_block_refs(
         conn, eff_project, defn, prior_definition=prior_def if replace else None
     )
@@ -956,7 +945,11 @@ def import_scenario(conn, api, raw_definition, *, scope="project", project_id=No
         ]
     retired_warnings = [
         f"Step '{r['step_id']}' references retired built-in '{r['scenario']}': {r['hint']}"
-        + (" (grandfathered if imported with --replace)" if r.get("grandfathered_on_replace") else "")
+        + (
+            " (grandfathered if imported with --replace)"
+            if r.get("grandfathered_on_replace")
+            else " (new references are rejected on save; update the step before importing)"
+        )
         for r in retired_refs
     ]
 

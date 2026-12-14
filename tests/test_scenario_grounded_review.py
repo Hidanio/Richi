@@ -1528,6 +1528,126 @@ class ScenarioGroundedReviewPhase1Tests(unittest.TestCase):
             self.assertEqual(res_g.returncode, 0, res_g.stderr)
             self.assertEqual(res_g.stdout.strip(), "GEOM_OK")
 
+    def test_round5_malformed_import_preview_grandfathering_and_partial_block_skip_summary(self):
+        from contextlib import closing
+        from richi import scenario_compose
+
+        pp = ("--project-path", str(self.repo))
+
+        # 1. F-1/A-1 & F-2: Malformed + FORMAT_VERSION+1 existing metadata rows never crash `scenario import`
+        bundle = self.root / "r5_flow.json"
+        bundle_def = {
+            "format": "richi-scenario", "format_version": 1, "id": "r5-import-flow", "title": "R5 Flow",
+            "steps": [{"id": "s1", "type": "scenario", "needs": [], "params": {"scenario": "pre-commit-review"}}],
+        }
+        bundle.write_text(json.dumps(bundle_def), encoding="utf-8")
+        sha = scenario_format.digest(scenario_format.normalize(bundle_def))
+
+        malformed_defs = [
+            {"id": "r5-import-flow", "steps": None},
+            {"id": "r5-import-flow", "steps": [{"id": "s1", "type": "scenario", "params": [1]}]},
+            {"id": "r5-import-flow", "steps": [{"id": ["unhashable"], "type": "scenario", "params": {"scenario": "review"}}]},
+            {"id": "r5-import-flow", "steps": [{"type": "scenario", "params": {}}]},
+        ]
+        for bad_def in malformed_defs:
+            with closing(memory.connect(self.db)) as conn, conn:
+                conn.execute("INSERT OR REPLACE INTO metadata(key, value) VALUES (?, ?)", (
+                    "scenario:global:r5-import-flow",
+                    json.dumps({
+                        "format": "richi-scenario-record", "format_version": 1,
+                        "id": "r5-import-flow", "scope": "global", "project_id": None,
+                        "version": 1, "sha256": "0" * 64, "definition": bad_def,
+                        "created_at": "2026-12-01T00:00:00.000000Z", "updated_at": "2026-12-01T00:00:00.000000Z",
+                    }),
+                ))
+            insp = self.cli("scenario", "import", str(bundle), "--global", "--inspect")
+            self.assertEqual(insp["status"], "inspect")
+            self.assertTrue(insp["exists"])
+            self.assertIn("new references are rejected on save", insp["warnings"][0])
+            rep_err = self.cli("scenario", "import", str(bundle), "--global", "--replace", "--trust-sha256", sha, ok=False)
+            self.assertEqual(rep_err["code"], "invalid_scenario")
+
+        # Newer format_version (FORMAT_VERSION + 1) row: `--inspect` succeeds and `--replace` returns `unsupported_scenario`
+        with closing(memory.connect(self.db)) as conn, conn:
+            conn.execute("INSERT OR REPLACE INTO metadata(key, value) VALUES (?, ?)", (
+                "scenario:global:r5-import-flow",
+                json.dumps({
+                    "id": "r5-import-flow", "scope": "global", "project_id": None,
+                    "version": 1, "sha256": "0" * 64,
+                    "definition": {
+                        "format": "richi-scenario", "format_version": scenario_format.FORMAT_VERSION + 1,
+                        "steps": [{"type": "scenario", "params": {"target_v2": "x"}}],
+                    },
+                    "created_at": "2026-12-01T00:00:00.000000Z", "updated_at": "2026-12-01T00:00:00.000000Z",
+                }),
+            ))
+        self.assertEqual(self.cli("scenario", "import", str(bundle), "--global", "--inspect")["status"], "inspect")
+        unsup_err = self.cli("scenario", "import", str(bundle), "--global", "--replace", "--trust-sha256", sha, ok=False)
+        self.assertEqual(unsup_err["code"], "unsupported_scenario")
+
+        # Valid pre-upgrade row with `(s1, None, pre-commit-review)`: grandfathered on `--replace`, rejects newly added retired step
+        with closing(memory.connect(self.db)) as conn, conn:
+            conn.execute("INSERT OR REPLACE INTO metadata(key, value) VALUES (?, ?)", (
+                "scenario:global:r5-import-flow",
+                json.dumps({
+                    "id": "r5-import-flow", "scope": "global", "project_id": None,
+                    "version": 1, "sha256": "0" * 64, "definition": bundle_def,
+                    "source": None, "changed_by": "t", "changed_by_agent": "claude",
+                    "created_at": "2026-12-01T00:00:00.000000Z", "updated_at": "2026-12-01T00:00:00.000000Z",
+                }),
+            ))
+        gf_insp = self.cli("scenario", "import", str(bundle), "--global", "--inspect")
+        self.assertTrue(gf_insp["retired_subscenarios"][0]["grandfathered_on_replace"])
+        self.assertIn("grandfathered if imported with --replace", gf_insp["warnings"][0])
+        gf_upd = self.cli("scenario", "import", str(bundle), "--global", "--replace", "--trust-sha256", sha)
+        self.assertEqual(gf_upd["status"], "updated")
+
+        bundle_extra = self.root / "r5_flow_extra.json"
+        extra_def = dict(bundle_def, steps=bundle_def["steps"] + [
+            {"id": "s2", "type": "scenario", "needs": ["s1"], "params": {"scenario": "baseline-check"}},
+        ])
+        bundle_extra.write_text(json.dumps(extra_def), encoding="utf-8")
+        sha_extra = scenario_format.digest(scenario_format.normalize(extra_def))
+        extra_err = self.cli("scenario", "import", str(bundle_extra), "--global", "--replace", "--trust-sha256", sha_extra, ok=False)
+        self.assertEqual(extra_err["code"], "invalid_scenario")
+        self.assertIn("s2", extra_err["error"])
+
+        # 2. F-3/A-2: Partial manual skip preserves tail notice under 500-char budget while `if`-skipped optional sinks stay silent
+        long_brief = "B" * 700
+        blk_spec = {"id": "independent_review", "type": "scenario", "_block_steps": ["independent_review__brief", "independent_review__audit"]}
+        anc_blk = {"independent_review__brief": set(), "independent_review__audit": {"independent_review__brief"}}
+        agg_manual = scenario_compose.aggregate_block_result(blk_spec, {
+            "independent_review__brief": {"status": "done", "summary": long_brief},
+            "independent_review__audit": {"status": "skipped", "summary": "skipped: operator skipped audit"},
+        }, anc_blk)
+        self.assertLessEqual(len(agg_manual["summary"]), 500)
+        self.assertTrue(agg_manual["summary"].endswith("; audit (skipped: operator skipped audit)"))
+
+        agg_if_skip = scenario_compose.aggregate_block_result(blk_spec, {
+            "independent_review__brief": {"status": "done", "summary": "Clean brief"},
+            "independent_review__audit": {"status": "skipped"},
+        }, anc_blk)
+        self.assertEqual(agg_if_skip["summary"], "Clean brief")
+
+        # Live `feature-development` `prepare_outcome` rendered text shows `audit (skipped: ...)`
+        fd = self.cli(*pp, "scenario", "run", "feature-development", "--project", "svc", "--input", "feature=Idempotency key")["run_id"]
+        self.cli(*pp, "scenario", "claim", fd, "design_plan")
+        self.cli(*pp, "scenario", "report", fd, "design_plan", "--json", "-", stdin_text=json.dumps({
+            "status": "done", "summary": "Designed", "data": {"affected_files": ["src/api.py"], "invariants": ["idempotent"]},
+        }))
+        self.cli(*pp, "scenario", "answer", fd, "approve_design", "implement")
+        self.cli(*pp, "scenario", "claim", fd, "implement")
+        self.cli(*pp, "scenario", "report", fd, "implement", "--json", "-", stdin_text=json.dumps({
+            "status": "done", "summary": "Implemented", "data": {"changed_files": ["src/api.py"]},
+        }))
+        self.cli(*pp, "scenario", "claim", fd, "verify_tests")
+        self.cli(*pp, "scenario", "report", fd, "verify_tests", "--json", "-", stdin_text=json.dumps({
+            "status": "done", "summary": "Green", "data": {"tests_passed": True},
+        }))
+        self.cli(*pp, "scenario", "skip", fd, "independent_review__audit", "--reason", "operator skipped audit")
+        prep_claim = self.cli(*pp, "scenario", "claim", fd, "prepare_outcome")
+        self.assertIn("audit (skipped: operator skipped audit)", prep_claim["step"]["text"])
+
 
 if __name__ == "__main__":
     unittest.main()

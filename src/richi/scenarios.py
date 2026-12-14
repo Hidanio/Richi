@@ -120,6 +120,19 @@ def _stored_version(raw):
     return recovery_version(raw)
 
 
+def stored_definition_preview(raw):
+    """Best-effort raw `definition` dict from a stored `metadata` value for read-only/import preview."""
+    text = _text_of(raw)
+    if text is not None and len(text.encode("utf-8")) <= MAX_STORED:
+        try:
+            parsed = json.loads(text)
+            if isinstance(parsed, dict) and isinstance(parsed.get("definition"), dict):
+                return parsed["definition"]
+        except (ValueError, TypeError, RecursionError):
+            pass
+    return None
+
+
 def _optional_utf8_text(value, name):
     if value is None:
         return None
@@ -1465,20 +1478,32 @@ def _validate_block_change(conn, api, scope, project_id, scenario_id, definition
                         raise _failure(api, f"Scenario '{caller_id}': {exc}", "invalid_scenario") from exc
 
 
+def iter_subscenario_triples(definition):
+    """Yield validated `(step_id, scope, scenario_id)` triples from a normalized or raw definition dict."""
+    if not isinstance(definition, dict):
+        return
+    steps = definition.get("steps")
+    if not isinstance(steps, (list, tuple)):
+        return
+    for st in steps:
+        if not isinstance(st, dict) or st.get("type") != "scenario":
+            continue
+        step_id = st.get("id")
+        params = st.get("params")
+        if not isinstance(step_id, str) or not isinstance(params, dict):
+            continue
+        req_scope = params.get("scope")
+        target_id = params.get("scenario")
+        if (req_scope is None or isinstance(req_scope, str)) and isinstance(target_id, str):
+            yield (step_id, req_scope, target_id)
+
+
 def find_retired_block_refs(conn, project_id, definition, *, prior_definition=None):
     """Return unshadowed retired built-in `type: 'scenario'` step references not grandfathered by `prior_definition`."""
-    prior_refs = {
-        (st["id"], st["params"].get("scope"), st["params"]["scenario"])
-        for st in (prior_definition or {}).get("steps", ())
-        if isinstance(st, dict) and st.get("type") == "scenario" and isinstance(st.get("params"), dict)
-    }
+    prior_refs = set(iter_subscenario_triples(prior_definition))
     found = []
-    for st in definition.get("steps", ()):
-        if st.get("type") != "scenario":
-            continue
-        req_scope = st["params"].get("scope")
-        target_id = st["params"]["scenario"]
-        if (st["id"], req_scope, target_id) in prior_refs:
+    for step_id, req_scope, target_id in iter_subscenario_triples(definition):
+        if (step_id, req_scope, target_id) in prior_refs:
             continue
         retired = scenario_registry.RETIRED_BUILTINS.get(target_id)
         if not retired or req_scope not in (None, "builtin"):
@@ -1489,7 +1514,7 @@ def find_retired_block_refs(conn, project_id, definition, *, prior_definition=No
             if conn.execute("SELECT 1 FROM metadata WHERE 1=1 AND key IN (" + marks + ") LIMIT 1", keys).fetchone() is not None:
                 continue
         found.append({
-            "step_id": st["id"],
+            "step_id": step_id,
             "scenario": target_id,
             "scope": req_scope,
             "replacement": retired["replacement"],

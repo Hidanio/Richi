@@ -602,8 +602,19 @@ def _build_steps_context(step_rows, definition, *, manual_skips=()):
             else:
                 aggregated_data[key] = vals
 
+        mat_summary = None
         if all(st == "skipped" for st in statuses):
             agg_status = "skipped"
+            manual_reasons = []
+            for row in rows:
+                skey = scenario_format.row_opt(row, "step_key") or step_id
+                raw_reason = scenario_format.row_opt(row, "reason")
+                rtxt = str(raw_reason).strip() if raw_reason else ""
+                if skey in manual_set or rtxt != "if evaluated to false":
+                    manual_reasons.append(rtxt)
+            if manual_reasons:
+                first_r = next((r for r in manual_reasons if r), "")
+                mat_summary = ("skipped: " + first_r) if first_r else "skipped"
         elif any(st == "failed" for st in statuses):
             agg_status = "failed"
         elif all(st in ("done", "skipped") for st in statuses):
@@ -611,10 +622,13 @@ def _build_steps_context(step_rows, definition, *, manual_skips=()):
         else:
             agg_status = "running"
 
-        result[step_id] = {
+        mat_entry = {
             "status": agg_status, "items": items, "data": aggregated_data,
             "files": files, "artifacts": artifacts,
         }
+        if mat_summary is not None:
+            mat_entry["summary"] = mat_summary
+        result[step_id] = mat_entry
     return result
 
 

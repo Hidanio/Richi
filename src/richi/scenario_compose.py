@@ -1226,16 +1226,33 @@ def aggregate_block_result(step_spec, steps_ctx, definition):
                 seen_artifacts.add(akey)
                 artifacts.append(art)
 
+    prefix = step_spec["id"] + "__"
+    manual_skip_notes = []
+    for sid in inner_ids:
+        sinfo = steps_ctx.get(sid) or {}
+        if sinfo.get("status") != "skipped":
+            continue
+        if any(sid in ancestry.get(other, ()) for other in done_ids if other != sid):
+            continue
+        skip_sum = str(sinfo.get("summary") or "").strip()
+        if not skip_sum:
+            continue
+        local_id = sid[len(prefix):] if sid.startswith(prefix) else sid
+        manual_skip_notes.append(f"{local_id} ({skip_sum})")
+
     summaries = [
         str((steps_ctx.get(sid) or {}).get("summary") or "").strip()
         for sid in terminal_done
     ]
     summaries = [s for s in summaries if s]
+    skip_suffix = ("; " + "; ".join(manual_skip_notes))[:240] if manual_skip_notes else ""
     if summaries:
-        summary = "; ".join(summaries)[:500]
+        done_text = "; ".join(summaries)
+        summary = (done_text[:max(0, 500 - len(skip_suffix))] + skip_suffix)[:500] if skip_suffix else done_text[:500]
     else:
         label = step_spec.get("title") or step_spec["id"]
-        summary = f"Completed block {label} ({len(done_ids)}/{len(inner_ids)} steps)"[:500]
+        base = f"Completed block {label} ({len(done_ids)}/{len(inner_ids)} steps)"
+        summary = (base[:max(0, 500 - len(skip_suffix))] + skip_suffix)[:500] if skip_suffix else base[:500]
 
     return {
         "status": "done",
