@@ -751,15 +751,13 @@ def _preflight_runtime_io(conn, args, api, *, request=None, project_path=None, d
                     definition, src_def, src_steps, src_row, args.from_step, api,
                     fork_inputs=(stored_in, redacted_inputs, resolved["scope"]) if args.use_latest else None,
                 )
-                src_is_eval = (src_row["run_kind"] == "eval") or src_meta.get("kind") == "eval" or src_meta.get("case_id") is not None
-                run_meta = {"kind": "eval" if src_is_eval else "fork", "parent_run_id": args.run_id, "fork_from": args.from_step}
                 frozen = [s["id"] for s in definition["steps"] if s["id"] not in recompute_ids]
                 if frozen and src_row["run_kind"] == "eval":
                     scenario_eval.validate_stored_eval_inputs(src_row, src_def, src_meta, api)
-                run_meta["block_entries"] = scenario_compose.inherited_entries(src_meta, definition, src_def, frozen)
-                for k in ("memory_mode", "case_id", "commit_time", "base_rev", "head_rev", "current_fp"):
-                    if src_meta.get(k) is not None:
-                        run_meta[k] = src_meta[k]
+                run_meta = scenario_eval.build_fork_run_meta(
+                    src_row, src_meta, src_def, src_steps, definition, args.from_step, frozen,
+                    use_latest=args.use_latest,
+                )
                 new_id = scenario_runs._next_run_id(conn, src_row["scenario_id"], at_dt)
                 runtime_io["new_run_id"] = new_id
                 rk_s, pr_s, ff_s, ut_s, mj_s = scenario_runs.split_run_meta(run_meta)
@@ -771,7 +769,7 @@ def _preflight_runtime_io(conn, args, api, *, request=None, project_path=None, d
                     "run_kind": rk_s,
                     "parent_run_id": pr_s,
                     "fork_from": ff_s,
-                    "user_task_id": None,
+                    "user_task_id": ut_s,
                     "task_entry_id": None,
                     "inputs_json": json.dumps(redacted_inputs, ensure_ascii=False, separators=(",", ":")),
                     "meta_json": mj_s,
@@ -825,13 +823,19 @@ def _preflight_runtime_io(conn, args, api, *, request=None, project_path=None, d
                         if reasons:
                             return runtime_io
                         trow["status"] = request["status"]
-                        trow["result_json"] = json.dumps({
-                            "status": request["status"],
-                            "summary": request.get("summary") if isinstance(request.get("summary"), str) else "",
-                            "data": request.get("data") if isinstance(request.get("data"), dict) else {},
-                            "files": request.get("files") if isinstance(request.get("files"), list) else [],
-                            "artifacts": artifacts,
-                        }, ensure_ascii=False, separators=(",", ":"))
+                        trow["reason"] = str(request.get("reason") or "") if request["status"] == "failed" else None
+                        sim_rep = dict(
+                            request,
+                            summary=request.get("summary") if isinstance(request.get("summary"), str) else "",
+                            data=request.get("data") if isinstance(request.get("data"), dict) else {},
+                            files=request.get("files") if isinstance(request.get("files"), list) else [],
+                            evidence=request.get("evidence") if isinstance(request.get("evidence"), list) else [],
+                            artifacts=artifacts,
+                        )
+                        trow["result_json"] = json.dumps(
+                            scenario_runs._stored_report(sim_rep, author or rules.Author(None, active_agent)),
+                            ensure_ascii=False, separators=(",", ":"),
+                        )
                         trow["finished_at"] = at_iso
                 elif action == "answer":
                     trow = next((r for r in base_sim_steps if r["step_key"] == args.step_key), None)
@@ -869,6 +873,11 @@ def _preflight_runtime_io(conn, args, api, *, request=None, project_path=None, d
                         trow["result_json"] = None
                         trow["reason"] = str(args.reason or "").strip()
                         trow["finished_at"] = at_iso
+                        skips = list(run_meta.get("manual_skips") or ())
+                        if args.step_key not in skips:
+                            skips.append(args.step_key)
+                        run_meta["manual_skips"] = skips
+                        sim_run_row["meta_json"] = scenario_runs.split_run_meta(run_meta)[4]
                 elif action == "retry":
                     anc_retry = scenario_format.ancestors(definition)
                     if args.step_key is None:

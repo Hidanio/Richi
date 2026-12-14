@@ -318,6 +318,8 @@ class ScenarioGroundedReviewPhase1Tests(unittest.TestCase):
         self.assertIn(frozen_run, [r["run_id"] for r in listed["runs"]])
         hub = self.cli("scenario", "review-hub", "--project", "svc")
         self.assertTrue(any(f["run_id"] == frozen_run for f in hub["findings"]))
+        err_fk_lat = self.cli("--project-path", str(self.repo), "scenario", "fork", frozen_run, "--from", "fast_check", "--use-latest", ok=False)
+        self.assertIn("depth=fast", err_fk_lat["error"])
 
     def test_review_effort_scaling_and_cross_depth_likely_fixed(self):
         pp = ("--project-path", str(self.repo))
@@ -622,9 +624,15 @@ class ScenarioGroundedReviewPhase1Tests(unittest.TestCase):
             scenario_review._scope_target_key('{"target":"src/auth.py","effort":"deep"}', custom_eff),
         )
 
-        # 2. `release-notes` `since_ref="auto"` resolves latest tag (including when HEAD itself carries the new tag)
-        #    and single-ref `target=<commit>` never leaks dirty worktree files (F-04 / A-04)
+        # 2. `release-notes` `since_ref="auto"` resolves non-root latest tag (including when HEAD or `until_ref`
+        #    carries the new tag, killing Mut-E0), fails closed on explicit typos, and single-ref `target=<commit>`
+        #    never leaks dirty worktree files (F-04 / A-04 / R2-F6 / R2-A3)
+        c0 = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repo, text=True).strip()
+        (self.repo / "src" / "rel.py").write_text("REL = 1\n", encoding="utf-8")
+        subprocess.run(["git", "add", "src/rel.py"], cwd=self.repo, check=True)
+        subprocess.run(["git", "commit", "-qm", "v1.0 baseline (non-root)"], cwd=self.repo, check=True)
         c1 = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repo, text=True).strip()
+        self.assertNotEqual(c0, c1)
         subprocess.run(["git", "tag", "v1.0.0"], cwd=self.repo, check=True)
         (self.repo / "src" / "rel.py").write_text("REL = 2\n", encoding="utf-8")
         subprocess.run(["git", "add", "src/rel.py"], cwd=self.repo, check=True)
@@ -637,19 +645,32 @@ class ScenarioGroundedReviewPhase1Tests(unittest.TestCase):
         spec_tagged_head = scenario_findings.resolve_brief_git_spec(self.repo, {"since_ref": "auto"}, {})
         self.assertEqual(spec_tagged_head["base"], c1)
         self.assertEqual(spec_tagged_head["changed_files"], ["src/rel.py"])
+        self.assertIsNone(scenario_findings.resolve_brief_git_spec(self.repo, {"since_ref": "v9.9.9-typo"}, {}))
+        self.assertIsNone(scenario_findings.resolve_brief_git_spec(self.repo, {"since_ref": "auto", "until_ref": "v9.9.9-typo"}, {}))
 
         (self.repo / "src" / "dirty_tmp.py").write_text("TMP = 1\n", encoding="utf-8")
         spec_single = scenario_findings.resolve_brief_git_spec(self.repo, {"target": c2}, {})
         self.assertEqual(spec_single["target"], c2)
         self.assertFalse(spec_single["worktree"])
         self.assertEqual(spec_single["changed_files"], ["src/rel.py"])
-        spec_root = scenario_findings.resolve_brief_git_spec(self.repo, {"target": c1}, {})
-        self.assertEqual(spec_root["target"], c1)
+        spec_root = scenario_findings.resolve_brief_git_spec(self.repo, {"target": c0}, {})
+        self.assertEqual(spec_root["target"], c0)
         self.assertFalse(spec_root["worktree"])
         (self.repo / "src" / "dirty_tmp.py").unlink()
 
-        # 3. `feature-development` under `scenario eval` advances cleanly into `independent_review` without blocking,
-        #    and implicit `disproved` grounding rejects ungrounded `data.disproved` (F-02 & F-05)
+        # Advance HEAD to c3 after v1.1.0 to prove `until_ref` isolation in both `resolve_brief_git_spec` and `scenario eval release-notes`
+        (self.repo / "src" / "post_release.py").write_text("POST = 1\n", encoding="utf-8")
+        subprocess.run(["git", "add", "src/post_release.py"], cwd=self.repo, check=True)
+        subprocess.run(["git", "commit", "-qm", "post-release commit"], cwd=self.repo, check=True)
+        c3 = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repo, text=True).strip()
+        spec_until_tag = scenario_findings.resolve_brief_git_spec(
+            self.repo, {"since_ref": "auto", "until_ref": "v1.1.0"}, {}
+        )
+        self.assertEqual(spec_until_tag["base"], c1)
+        self.assertEqual(spec_until_tag["target"], c2)
+        self.assertEqual(spec_until_tag["changed_files"], ["src/rel.py"])
+
+        # 3. `feature-development` & `release-notes` under `scenario eval` pin historical `c1..c2` even after HEAD moved to `c3`
         self.cli(
             *pp, "scenario", "golden", "add", "--json", "-",
             stdin_text=json.dumps({
@@ -658,6 +679,18 @@ class ScenarioGroundedReviewPhase1Tests(unittest.TestCase):
                 "expected_bugs": [{"id": "b1", "file": "src/rel.py", "line_range": [1, 1]}],
             }),
         )
+        ev_rn = self.cli(*pp, "scenario", "eval", "release-notes", "--case", "fd-eval-case", "--input", "version=v1.1.0")["run_id"]
+        rn_claim = self.cli(*pp, "scenario", "next", ev_rn, "--claim")
+        self.assertEqual(rn_claim["step"]["key"], "release_risk_audit")
+        self.assertIn(f"..{c2}", rn_claim["step"]["text"])
+        self.assertNotIn("..HEAD", rn_claim["step"]["text"])
+        self.assertNotIn(c3, rn_claim["step"]["text"])
+        self.cli(*pp, "scenario", "report", ev_rn, "release_risk_audit", "--json", "-",
+                 stdin_text=json.dumps({"status": "done", "summary": "Audited", "data": {"resolved_base": c1, "breaking_changes": [], "migration_notes": []}}))
+        rn_draft = self.cli(*pp, "scenario", "next", ev_rn, "--claim")
+        self.assertIn(f"{c1}..{c2}", rn_draft["step"]["text"])
+        self.assertNotIn("..HEAD", rn_draft["step"]["text"])
+
         ev_fd = self.cli(*pp, "scenario", "eval", "feature-development", "--case", "fd-eval-case", "--input", "feature=Release constant")["run_id"]
         self.cli(*pp, "scenario", "claim", ev_fd, "design_plan")
         self.cli(*pp, "scenario", "report", ev_fd, "design_plan", "--json", "-",
@@ -704,13 +737,24 @@ class ScenarioGroundedReviewPhase1Tests(unittest.TestCase):
                            stdin_text=json.dumps({"status": "done", "summary": "Refreshed", "data": {"updated_refs": ["entry:a"]}}))
         self.assertEqual(done_kv["run_status"], "done")
 
-        # 5. Upgraded stores with custom scenarios embedding `block-human-signoff` expand/run cleanly, while new refs & rules get migration hints (F-07 / A-05)
+        # 5. Upgraded stores with custom scenarios embedding `block-human-signoff`, retired `#rules`, and block validation (R2-F2..F4)
         new_bad = {
             "format": "richi-scenario", "format_version": 1, "id": "uses-retired", "title": "Uses Retired",
             "steps": [{"id": "sign", "type": "scenario", "needs": [], "params": {"scenario": "block-human-signoff", "inputs": {"subject": "S", "summary_text": "T"}}}],
         }
         err_new = self.cli("scenario", "apply", "--json", "-", stdin_text=json.dumps({"action": "add", "scope": "global", "definition": new_bad}), ok=False)
         self.assertIn("block-human-signoff was retired", err_new["error"])
+
+        # R2-F2: global scenario with explicit `scope: "project"` forward-ref to a custom block named `block-human-signoff` must NOT crash with ValueError
+        proj_fwd = {
+            "format": "richi-scenario", "format_version": 1, "id": "global-calls-proj-shadow", "title": "Global Fwd",
+            "steps": [{"id": "s1", "type": "scenario", "needs": [], "params": {"scenario": "block-human-signoff", "scope": "project"}}],
+        }
+        self.assertEqual(
+            self.cli("scenario", "apply", "--json", "-", stdin_text=json.dumps({"action": "add", "scope": "global", "definition": proj_fwd}))["status"],
+            "created",
+        )
+
         with closing(sqlite3.connect(self.db)) as conn, conn:
             stored_rec = {
                 "id": "legacy-custom-flow", "scope": "global", "project_id": None, "version": 1,
@@ -719,20 +763,236 @@ class ScenarioGroundedReviewPhase1Tests(unittest.TestCase):
                 "created_at": "2026-12-01T00:00:00.000000Z", "updated_at": "2026-12-01T00:00:00.000000Z",
             }
             conn.execute("INSERT INTO metadata(key, value) VALUES (?, ?)", ("scenario:global:legacy-custom-flow", json.dumps(stored_rec)))
-            legacy_rule = {
-                "id": "precommit-rule", "title": None, "scope": "global", "project_id": None,
-                "text": "Run pre-commit review before committing.", "skill": None, "skills": None,
-                "scenario": "pre-commit-review", "source": None, "changed_by": "test", "changed_by_agent": "claude",
-                "created_at": "2026-12-01T00:00:00.000000Z", "updated_at": "2026-12-01T00:00:00.000000Z", "check": None,
-            }
-            conn.execute("INSERT INTO metadata(key, value) VALUES (?, ?)", ("rule:precommit-rule", json.dumps(legacy_rule)))
+            for rid, rscn in (("precommit-rule", "pre-commit-review"), ("signoff-rule", "block-human-signoff")):
+                legacy_rule = {
+                    "id": rid, "title": None, "scope": "global", "project_id": None,
+                    "text": f"Legacy rule for {rscn}.", "skill": None, "skills": None,
+                    "scenario": rscn, "source": None, "changed_by": "test", "changed_by_agent": "claude",
+                    "created_at": "2026-12-01T00:00:00.000000Z", "updated_at": "2026-12-01T00:00:00.000000Z", "check": None,
+                }
+                conn.execute("INSERT INTO metadata(key, value) VALUES (?, ?)", ("rule:" + rid, json.dumps(legacy_rule)))
+
         leg_run = self.cli("scenario", "run", "legacy-custom-flow")["run_id"]
         self.assertEqual(self.cli("scenario", "answer", leg_run, "sign__approve", "hold")["run_status"], "done")
+
+        # R2-F4: `scenario export` resolves `block-human-signoff` identically to `scenario show`, and `copy`/`export`/`eval` emit retirement hints
+        exp_leg = self.cli("scenario", "export", "legacy-custom-flow")
+        self.assertEqual(exp_leg.get("missing_scenarios"), [])
+        self.assertEqual(exp_leg["referenced_scenarios"][0]["scenario"], "block-human-signoff")
+        for subcmd in (("copy", "pre-commit-review", "--global"), ("export", "pre-commit-review"), ("eval", "pre-commit-review", "--case", "fd-eval-case")):
+            err_ret = self.cli(*pp, "scenario", *subcmd, ok=False)
+            self.assertIn("depth=fast", err_ret["error"], subcmd)
+        with closing(memory.connect(self.db)) as conn:
+            from richi import rules as rules_mod
+            partial_listed = rules_mod.listing(conn, memory, fields=("id", "scope", "project_id", "text"))
+        self.assertIn("scenario_problem", partial_listed)
+
+        # R2-F2 & R2-F4: updating `legacy-custom-flow` rejects adding a 2nd `block-human-signoff` step, bogus inputs, or secret leaks
+        ts_leg = "2026-12-01T00:00:00.000000Z"
+        dup_def = dict(new_bad, id="legacy-custom-flow", steps=[
+            new_bad["steps"][0],
+            {"id": "sign2", "type": "scenario", "needs": ["sign"], "params": {"scenario": "block-human-signoff", "inputs": {"subject": "S2", "summary_text": "T2"}}},
+        ])
+        err_dup = self.cli("scenario", "apply", "--json", "-", stdin_text=json.dumps({
+            "action": "update", "id": "legacy-custom-flow", "scope": "global", "expected_updated_at": ts_leg, "definition": dup_def,
+        }), ok=False)
+        self.assertIn("sign2", err_dup["error"])
+        bogus_def = dict(new_bad, id="legacy-custom-flow", steps=[
+            {"id": "sign", "type": "scenario", "needs": [], "params": {"scenario": "block-human-signoff", "inputs": {"bogus": "1"}}},
+        ])
+        err_bogus = self.cli("scenario", "apply", "--json", "-", stdin_text=json.dumps({
+            "action": "update", "id": "legacy-custom-flow", "scope": "global", "expected_updated_at": ts_leg, "definition": bogus_def,
+        }), ok=False)
+        self.assertIn("bogus", err_bogus["error"])
+        sec_leak_def = dict(
+            new_bad, id="legacy-custom-flow", inputs={"tok": {"type": "secret"}},
+            steps=[{"id": "sign", "type": "scenario", "needs": [], "params": {"scenario": "block-human-signoff", "inputs": {"subject": "{{inputs.tok}}", "summary_text": "T"}}}],
+        )
+        err_sec = self.cli("scenario", "apply", "--json", "-", stdin_text=json.dumps({
+            "action": "update", "id": "legacy-custom-flow", "scope": "global", "expected_updated_at": ts_leg, "definition": sec_leak_def,
+        }), ok=False)
+        self.assertIn("secret", err_sec["error"].lower())
+
+        # R2-F3: Both `rules show` and `rules list` emit `scenario_problem`, and executing `next` for `signoff-rule` (`replacement=None`) clears `scenario` to `None`!
+        import shlex
         r_show = self.cli("rules", "show", "--agent", "claude")
+        r_list = self.cli("rules", "list")
         self.assertIn("scenario_problem", r_show)
-        self.assertEqual(r_show["scenario_problem"]["rules"][0]["replacement"], "review")
+        self.assertIn("scenario_problem", r_list)
+        by_rule = {r["rule_id"]: r for r in r_show["scenario_problem"]["rules"]}
+        self.assertEqual(by_rule["precommit-rule"]["replacement"], "review")
+        self.assertIsNone(by_rule["signoff-rule"]["replacement"])
+        for rinfo in (by_rule["precommit-rule"], by_rule["signoff-rule"]):
+            words = shlex.split(rinfo["next"])
+            self.assertEqual(words[0], "richi")
+            self.cli(*words[1:])
+        r_after = self.cli("rules", "list")
+        self.assertNotIn("scenario_problem", r_after)
+        rules_map = {r["id"]: r for r in r_after["rules"]}
+        self.assertEqual(rules_map["precommit-rule"]["scenario"], "review")
+        self.assertIsNone(rules_map["signoff-rule"]["scenario"])
         err_rule = self.cli("rules", "add", "bad-scn-rule", "--global", "--text", "Check", "--scenario", "pre-commit-review", ok=False)
         self.assertIn("review", err_rule["error"])
+
+    def test_round2_mutations_manual_skips_compare_overflow_nested_blocks_and_js_retired(self):
+        """Kills Mut-E1..E4 and verifies R2-F1 (`r.meta_json` in review-hub & runs_for_task) and R2-F5 (`>2**53` & `inf`)."""
+        from contextlib import closing
+        import shutil
+        from richi import scenario_artifacts, scenario_registry, scenario_tasks, serve
+
+        pp = ("--project-path", str(self.repo))
+
+        # 1. R2-F1 & Mut-E1: Manual skip of `verify_fix` with `--reason "if evaluated to false"` must NEVER mark bug fixed
+        #    across `scenario status --findings`, `scenario review-hub`, or `scenario_tasks.runs_for_task`!
+        t_res = self.cli(*pp, "tracker", "add", "Audit auth bug", "--outcome", "Verify fix anti-spoofing", "--project", "svc", "--request-id", "req-bh-spoof")
+        task_id = t_res["task_id"]
+        bh = self.cli(*pp, "scenario", "run", "bug-hunt", "--task", task_id, "--input", "trajectories=state-and-concurrency")["run_id"]
+        sw_key = next(s["key"] for s in self.cli("scenario", "status", bh)["steps"] if s["id"] == "sweep")
+        self.cli(*pp, "scenario", "claim", bh, sw_key)
+        finding = [{"file": "src/auth.py", "line": 2, "severity": "P1", "title": "Token check bug", "evidence": "if not token:"}]
+        self.cli(*pp, "scenario", "report", bh, sw_key, "--json", "-",
+                 stdin_text=json.dumps({"status": "done", "summary": "1 candidate", "data": {"findings": finding}}))
+        self.cli(*pp, "scenario", "claim", bh, "disprove")
+        self.cli(*pp, "scenario", "report", bh, "disprove", "--json", "-",
+                 stdin_text=json.dumps({"status": "done", "summary": "Confirmed P1", "data": {"findings": finding, "disproved": []}}))
+        self.cli(*pp, "scenario", "answer", bh, "triage", "fix_blockers")
+        self.cli(*pp, "scenario", "claim", bh, "fix_and_verify")
+        self.cli(*pp, "scenario", "report", bh, "fix_and_verify", "--json", "-",
+                 stdin_text=json.dumps({"status": "done", "summary": "Patched", "data": {"fixed_files": ["src/auth.py"], "tests_passed": True}}))
+        self.cli(*pp, "scenario", "skip", bh, "verify_fix", "--reason", "if evaluated to false")
+
+        st_bh = self.cli(*pp, "scenario", "status", bh, "--findings")
+        self.assertEqual(st_bh["findings"][0]["resolution"], "open")
+        hub_bh = self.cli(*pp, "scenario", "review-hub", "--project", "svc")
+        bh_hub_item = next(f for f in hub_bh["findings"] if f["run_id"] == bh)
+        self.assertEqual(bh_hub_item["resolution"], "open")
+        self.assertGreaterEqual(hub_bh["kpis"]["open_blockers"]["p1"], 1)
+        with closing(memory.connect(self.db)) as conn:
+            task_runs = scenario_tasks.runs_for_task(conn, task_id, project_id="svc")
+            cat_snap = scenario_registry.platform_catalog(conn)
+        self.assertEqual(task_runs["runs"][0]["findings"], {"total": 1, "open": 1, "high": 1})
+
+        # 2. R2-F5, Mut-E2a, Mut-E2b: `compare_step_data` unit mismatch, >6 changed-first sorting, >2**53 exact ints, and `inf`/`10**400` SQLite safety
+        big_a, big_b = str(2**53), str(2**53 + 1)
+        huge_a, huge_b = "1" + ("0" * 350), "1" + ("0" * 349) + "1"
+        b_obs = [
+            *[{"metric": f"m{i}", "value": "10", "unit": "ms"} for i in range(1, 7)],
+            {"metric": "m7_regressed", "value": "10", "unit": "ms"},
+            {"metric": "lat_unit", "value": "20", "unit": "ms"},
+            {"metric": "seq64", "value": big_a, "unit": "id"},
+            {"metric": "grouped", "value": "1,250.5", "unit": "ops/s"},
+            {"metric": "allocs", "value": "40", "unit": "cnt", "sample": "cold"},
+            {"metric": "allocs", "value": "10", "unit": "cnt", "sample": "warm"},
+            {"metric": "huge_str", "value": huge_a, "unit": "raw"},
+        ]
+        c_obs = [
+            *[{"metric": f"m{i}", "value": "10", "unit": "ms"} for i in range(1, 7)],
+            {"metric": "m7_regressed", "value": "25", "unit": "ms"},
+            {"metric": "lat_unit", "value": "20", "unit": "s"},
+            {"metric": "seq64", "value": big_b, "unit": "id"},
+            {"metric": "grouped", "value": "1,500.5", "unit": "ops/s"},
+            {"metric": "allocs", "value": "35", "unit": "cnt", "sample": "cold"},
+            {"metric": "allocs", "value": "10", "unit": "cnt", "sample": "warm"},
+            {"metric": "huge_str", "value": huge_b, "unit": "raw"},
+        ]
+        diffs, parts, _ = scenario_artifacts.compare_step_data(
+            {"measurements": b_obs, "tiny_overflow": 1e-300, "huge_int": 10**400},
+            {"measurements": c_obs, "tiny_overflow": 1e20, "huge_int": 10**400 + 1},
+        )
+        self.assertTrue(diffs["measurements.lat_unit"]["unit_changed"])
+        self.assertEqual(diffs["measurements.seq64 (id)"]["delta"], 1)
+        self.assertTrue(diffs["measurements.seq64 (id)"]["changed"])
+        self.assertEqual(diffs["measurements.grouped (ops/s)"]["delta"], 250.0)
+        self.assertEqual(diffs["measurements.allocs (cnt, cold)"]["delta"], -5)
+        self.assertFalse(diffs["measurements.allocs (cnt, warm)"]["changed"])
+        self.assertIsNone(diffs["tiny_overflow"]["pct"])
+        self.assertTrue(diffs["huge_int"]["changed"])
+        # Changed entries MUST precede the 6 unchanged `m1..m6` metrics so `summary_parts[:6]` never drops regressions (kills Mut-E2b)
+        self.assertTrue(any("m7_regressed" in p for p in parts[:6]), parts[:6])
+        self.assertTrue(any("[unit changed]" in p for p in parts[:6]), parts[:6])
+        f_diffs, _, f_chg = scenario_artifacts.compare_step_data(
+            {"measurements": b_obs}, {"measurements": c_obs}, explicit_metrics=["seq64"]
+        )
+        self.assertEqual(list(f_diffs), ["measurements.seq64 (id)"])
+        self.assertEqual(f_chg, 1)
+
+        # Persist extreme `1e-300 -> 1e20` (`pct=None`, not `inf`) through a real SQLite `compare` step (`CHECK json_valid(result_json)`)
+        cmp_scn = {
+            "format": "richi-scenario", "format_version": 1, "id": "cmp-extreme", "title": "Compare Extreme",
+            "steps": [
+                {"id": "meas", "type": "instruction", "needs": [], "params": {"text": "Measure"}, "outputs": {"data": {"x": {"type": "number"}}}},
+                {"id": "cmp", "type": "compare", "needs": ["meas"], "params": {"step": "meas"}},
+            ],
+        }
+        self.cli("scenario", "apply", "--json", "-", stdin_text=json.dumps({"action": "add", "scope": "global", "definition": cmp_scn}))
+        r_b = self.cli("scenario", "run", "cmp-extreme")["run_id"]
+        self.cli("scenario", "claim", r_b, "meas")
+        self.cli("scenario", "report", r_b, "meas", "--json", "-", stdin_text=json.dumps({"status": "done", "summary": "b", "data": {"x": 1e-300}}))
+        self.cli("scenario", "baseline", r_b)
+        r_c = self.cli("scenario", "run", "cmp-extreme")["run_id"]
+        self.cli("scenario", "claim", r_c, "meas")
+        rep_c = self.cli("scenario", "report", r_c, "meas", "--json", "-", stdin_text=json.dumps({"status": "done", "summary": "c", "data": {"x": 1e20}}))
+        self.assertEqual(rep_c["run_status"], "done")
+        cmp_step = self.cli("scenario", "status", r_c, "--step", "cmp")
+        self.assertIsNone(cmp_step["data"]["diffs"]["x"]["pct"])
+
+        # 3. Mut-E3: Nested block `all steps in block were skipped` auto-skip suppresses summary for `| default(...)`,
+        #    whereas manual skip of the inner step preserves `"skipped: all steps in block were skipped"` (and across `fork`)!
+        opt_blk = {
+            "format": "richi-scenario", "format_version": 1, "id": "opt-inner-blk", "title": "Opt Block", "tags": ["block"],
+            "inputs": {"run_inner": {"type": "boolean", "default": False}},
+            "steps": [{"id": "inner", "type": "instruction", "needs": [], "if": "inputs.run_inner == true", "params": {"text": "Inner"}}],
+        }
+        opt_parent = {
+            "format": "richi-scenario", "format_version": 1, "id": "opt-parent-flow", "title": "Opt Parent",
+            "inputs": {"run_inner": {"type": "boolean", "default": False}},
+            "steps": [
+                {"id": "blk", "type": "scenario", "needs": [], "params": {"scenario": "opt-inner-blk", "inputs": {"run_inner": "{{inputs.run_inner}}"}}},
+                {"id": "after", "type": "instruction", "needs": ["blk"], "params": {"text": "Result={{steps.blk.summary | default('clean fallback')}}"}},
+            ],
+        }
+        for d_item in (opt_blk, opt_parent):
+            self.cli("scenario", "apply", "--json", "-", stdin_text=json.dumps({"action": "add", "scope": "global", "definition": d_item}))
+        r_auto = self.cli("scenario", "run", "opt-parent-flow")["run_id"]
+        cl_auto = self.cli("scenario", "claim", r_auto, "after")
+        self.assertEqual(cl_auto["step"]["text"], "Result=clean fallback")
+
+        r_man = self.cli("scenario", "run", "opt-parent-flow", "--input", "run_inner=true")["run_id"]
+        self.cli("scenario", "skip", r_man, "blk__inner", "--reason", "if evaluated to false")
+        cl_man = self.cli("scenario", "claim", r_man, "after")
+        self.assertIn("skipped: all steps in block were skipped", cl_man["step"]["text"])
+        fk_man = self.cli("scenario", "fork", r_man, "--from", "after")["run_id"]
+        cl_fk = self.cli("scenario", "claim", fk_man, "after")
+        self.assertIn("skipped: all steps in block were skipped", cl_fk["step"]["text"])
+
+        # 4. Mut-E4: Node VM check on `map_assets/scenario_blocks.js` `resolveScenarioTargetRecord` (both `builtin` and unscoped `retiredHit()`)
+        node = shutil.which("node")
+        if node:
+            blk_src = (serve.BASE / "map_assets" / "scenario_blocks.js").read_text(encoding="utf-8")
+            b0 = blk_src.index("  function resolveScenarioTargetRecord(")
+            b1 = blk_src.index("  function downloadTextFile(", b0)
+            js_harness = (
+                "const assert = require('assert');\n"
+                f"const retiredMapData = {json.dumps(cat_snap['retired_builtins'])};\n"
+                "let storedList = [];\n"
+                "const scenariosState = {scope: 'global', data: {platform: {retired_builtins: retiredMapData}}};\n"
+                "function allScenarioCatalogEntries(){ return {stored: storedList, builtins: [{id: 'block-context-preflight', scope: 'builtin', builtin: true}]}; }\n"
+                + blk_src[b0:b1]
+                + "\nconst hitBuiltin = resolveScenarioTargetRecord('block-human-signoff', 'builtin');\n"
+                  "assert.ok(hitBuiltin && hitBuiltin.retired === true);\n"
+                  "assert.equal(hitBuiltin.definition.steps.length, 2);\n"
+                  "const hitUnscoped = resolveScenarioTargetRecord('block-human-signoff', '');\n"
+                  "assert.ok(hitUnscoped && hitUnscoped.retired === true);\n"
+                  "assert.equal(resolveScenarioTargetRecord('block-human-signoff', 'global'), null);\n"
+                  "storedList = [{id: 'block-human-signoff', scope: 'global', builtin: false, definition: {steps: [{id: 'custom'}]}}];\n"
+                  "const hitShadow = resolveScenarioTargetRecord('block-human-signoff', '');\n"
+                  "assert.equal(hitShadow.builtin, false);\n"
+                  "assert.equal(hitShadow.definition.steps[0].id, 'custom');\n"
+                  "process.stdout.write('OK\\n');\n"
+            )
+            res = subprocess.run([node, "-"], input=js_harness, capture_output=True, text=True, timeout=20)
+            self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertEqual(res.stdout.strip(), "OK")
 
 
 if __name__ == "__main__":

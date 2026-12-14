@@ -675,7 +675,7 @@ def runs_for_tasks(conn, task_ids, *, project_id=None, per_task_limit=PER_TASK_R
         params.append(project_id)
     raw_runs = conn.execute(
         "SELECT r.id, r.scenario_id, r.scope, r.project_id, r.scenario_version, r.run_kind, "
-        "r.status, r.user_task_id, r.task_entry_id, r.definition_json, r.feedback_json, "
+        "r.status, r.user_task_id, r.task_entry_id, r.definition_json, r.feedback_json, r.meta_json, "
         "r.created_by_agent, r.created_at, r.updated_at "
         "FROM scenario_runs r WHERE " + " AND ".join(clauses) + " ORDER BY r.updated_at DESC, r.id DESC",
         params,

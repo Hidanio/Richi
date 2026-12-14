@@ -1989,11 +1989,17 @@
     if(ruleHasSkill(rule))card.append(ruleSkillChips(rule));
     if(rule.scenario){
       const scnRow=make('div','rule-meta');
+      const retiredEntry=list(rulesState.data?.scenario_problem?.rules).find(it=>it&&it.rule_id===rule.id);
+      const jumpId=retiredEntry?(retiredEntry.replacement||''):rule.scenario;
       scnRow.append(make('span','','Рекомендуемый сценарий:'),toolButton(rule.scenario,()=>{
-        const openCatalog=()=>{scenariosState.subtab='definitions';scenariosState.scope='';scenariosState.category='all';state.scenarioQuery=rule.scenario;setMode('scenarios');};
+        const openCatalog=()=>{scenariosState.subtab='definitions';scenariosState.scope='';scenariosState.category='all';state.scenarioQuery=jumpId;setMode('scenarios');};
         if(typeof confirmLeaveScenarioEditor==='function'&&scenariosState?.editing)confirmLeaveScenarioEditor(openCatalog,'перейти к сценарию');
         else openCatalog();
       },'small'));
+      if(retiredEntry){
+        const note=make('span','rule-skill-agents warn','устарел: '+retiredEntry.hint);
+        scnRow.append(note);
+      }
       card.append(scnRow);
     }
     if(rule.check)card.append(make('p','rule-meta',branchCheckLabel(rule.check)));
@@ -2038,6 +2044,7 @@
     if(rulesState.failure)toolWarning(root,'Изменение не сохранено. '+rulesState.failure);
     if(rulesState.outcome)toolWarning(root,rulesState.outcome);
     if(rulesState.data.agent_settings_problem)toolWarning(root,'Richi сейчас не может использовать все настройки агентов (подробности на вкладке «Агенты»): в списках агентов здесь нет ваших агентов из этих настроек, и одинаковые скиллы всех агентов не объединяются в общий.');
+    if(rulesState.data.scenario_problem?.error)toolWarning(root,'Обновите рекомендуемый сценарий в правилах: '+rulesState.data.scenario_problem.error);
     // A row that cannot be read is not a rule any more: agents do not get it, and only removing it helps.
     for(const item of list(rulesState.data.invalid_rules).filter(item=>item&&typeof item.id==='string')){
       const box=make('div','tools-warning rule-invalid');box.setAttribute('role','status');

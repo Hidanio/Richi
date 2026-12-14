@@ -1112,6 +1112,9 @@
       return;
     }
 
+    if(targetRec.retired){
+      toolWarning(box,'Кубик «'+targetRec.id+'» выведен из встроенной библиотеки: '+(targetRec.hint||'разверните его в обычные шаги на холсте кнопкой ниже.'));
+    }
     const tDef=targetRec.definition||{};
     const tInputs=Object.entries(tDef.inputs||{});
     if(tInputs.length){
@@ -1195,12 +1198,14 @@
         scenariosState.saveError=err.message;renderScenarios();
       }
     },'small primary'));
-    pActs.append(toolButton(targetRec.builtin?'Открыть копию кубика':'Редактировать сам кубик',()=>{
-      confirmLeaveScenarioEditor(()=>{
-        if(targetRec.builtin)openScenarioEditor({copyFrom:targetRec,returnSubtab:'blocks'});
-        else openScenarioEditor({record:targetRec,returnSubtab:'blocks'});
-      },'открыть кубик');
-    },'small'));
+    if(!targetRec.retired){
+      pActs.append(toolButton(targetRec.builtin?'Открыть копию кубика':'Редактировать сам кубик',()=>{
+        confirmLeaveScenarioEditor(()=>{
+          if(targetRec.builtin)openScenarioEditor({copyFrom:targetRec,returnSubtab:'blocks'});
+          else openScenarioEditor({record:targetRec,returnSubtab:'blocks'});
+        },'открыть кубик');
+      },'small'));
+    }
     previewCard.append(pActs);
     box.append(previewCard);
   }

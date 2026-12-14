@@ -1427,6 +1427,9 @@ def _validate_block_change(conn, api, scope, project_id, scenario_id, definition
     """Check outgoing contracts and newly visible secret bindings before committing a change."""
     stored, _, _ = scan(conn)
     catalog = {}
+    for rid, rinfo in scenario_registry.RETIRED_BUILTINS.items():
+        if "legacy_definition" in rinfo:
+            catalog.setdefault(rid, {})[("builtin", None)] = scenario_format.normalize(rinfo["legacy_definition"])
     for rec in [*builtin_templates().values(), *stored]:
         catalog.setdefault(rec["id"], {})[(rec["scope"], rec["project_id"])] = rec["definition"]
 
@@ -1464,7 +1467,7 @@ def _validate_block_change(conn, api, scope, project_id, scenario_id, definition
 
 def _reject_new_retired_block_refs(conn, api, project_id, definition, *, prior_definition=None):
     prior_refs = {
-        (st["params"].get("scope"), st["params"]["scenario"])
+        (st["id"], st["params"].get("scope"), st["params"]["scenario"])
         for st in (prior_definition or {}).get("steps", ())
         if st.get("type") == "scenario"
     }
@@ -1473,20 +1476,21 @@ def _reject_new_retired_block_refs(conn, api, project_id, definition, *, prior_d
             continue
         req_scope = st["params"].get("scope")
         target_id = st["params"]["scenario"]
-        if (req_scope, target_id) in prior_refs:
+        if (st["id"], req_scope, target_id) in prior_refs:
             continue
         retired = scenario_registry.RETIRED_BUILTINS.get(target_id)
-        if not retired:
+        if not retired or req_scope not in (None, "builtin"):
             continue
-        if req_scope == "builtin" or (
-            req_scope in (None, "global", "project")
-            and resolve(conn, target_id, project_id, scope=req_scope, include_builtin=False) is None
-        ):
-            raise _failure(
-                api,
-                f"Step '{st['id']}' references retired built-in '{target_id}': {retired['hint']}",
-                "invalid_scenario",
-            )
+        if req_scope is None:
+            keys = scenario_registry.scenario_storage_keys(target_id, project_id)
+            marks = ",".join("?" for _ in keys)
+            if conn.execute("SELECT 1 FROM metadata WHERE 1=1 AND key IN (" + marks + ") LIMIT 1", keys).fetchone() is not None:
+                continue
+        raise _failure(
+            api,
+            f"Step '{st['id']}' references retired built-in '{target_id}': {retired['hint']}",
+            "invalid_scenario",
+        )
 
 
 def change(conn, request, api, *, checked_project=None, author=None):
@@ -1641,7 +1645,7 @@ def copy_template(conn, api, template_id, *, new_id=None, scope="global", projec
     except ValueError as exc:
         raise _failure(api, str(exc), "invalid_scenario") from exc
     if source is None:
-        raise api.NotFoundError("Unknown scenario or template: " + template_id + "; see scenario templates")
+        raise api.NotFoundError(scenario_registry.unknown_scenario_message(template_id))
     definition = json.loads(json.dumps(source["definition"]))
     if new_id is not None:
         definition["id"] = new_id

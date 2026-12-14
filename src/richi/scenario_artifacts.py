@@ -356,6 +356,7 @@ def attach_report_sources(conn, sources, upstream, project):
 
 
 _GROUPED_NUMBER_RE = re.compile(r"^[+-]?\d{1,3}(?:,\d{3})+(?:\.\d+)?$")
+_EXACT_INT_RE = re.compile(r"^[+-]?\d+$")
 
 
 def _lookup_dotted_data(obj, dotted):
@@ -367,17 +368,51 @@ def _lookup_dotted_data(obj, dotted):
     return True, cur
 
 
+def _is_finite_num(val):
+    if not isinstance(val, (int, float)) or isinstance(val, bool):
+        return False
+    try:
+        return math.isfinite(float(val))
+    except OverflowError:
+        return False
+
+
+def _safe_delta_and_pct(b_val, c_val):
+    if isinstance(b_val, int) and isinstance(c_val, int):
+        delta = int(c_val - b_val)
+        if not _is_finite_num(delta):
+            return None, None
+    else:
+        try:
+            delta = round(float(c_val) - float(b_val), 6)
+        except OverflowError:
+            return None, None
+        if not math.isfinite(delta):
+            return None, None
+    pct = None
+    if b_val != 0:
+        try:
+            raw_pct = (delta / b_val) * 100.0
+            if math.isfinite(raw_pct):
+                pct = round(raw_pct, 2)
+        except OverflowError:
+            pct = None
+    return delta, pct
+
+
 def _parse_finite_measurement(raw):
     if isinstance(raw, (int, float)) and not isinstance(raw, bool):
-        val = float(raw)
-        return (int(raw) if isinstance(raw, int) else val) if math.isfinite(val) else None
+        return (int(raw) if isinstance(raw, int) else float(raw)) if _is_finite_num(raw) else None
     if not isinstance(raw, str):
         return None
     txt = raw.strip()
-    if not txt:
+    if not txt or len(txt) > 320:
         return None
     if _GROUPED_NUMBER_RE.fullmatch(txt):
         txt = txt.replace(",", "")
+    if _EXACT_INT_RE.fullmatch(txt):
+        iv = int(txt)
+        return iv if _is_finite_num(iv) else None
     try:
         val = float(txt)
     except ValueError:
@@ -473,11 +508,8 @@ def _compare_measurement_lists(b_list, c_list, *, prefix="measurements", filter_
                 else:
                     b_raw, c_raw = b_it["value"].strip(), c_it["value"].strip()
                     bf, cf = _parse_finite_measurement(b_raw), _parse_finite_measurement(c_raw)
-                    if bf is not None and cf is not None:
-                        delta = round(cf - bf, 6)
-                        if isinstance(bf, int) and isinstance(cf, int):
-                            delta = int(cf - bf)
-                        pct = round((delta / bf) * 100.0, 2) if bf != 0 else None
+                    delta, pct = _safe_delta_and_pct(bf, cf) if (bf is not None and cf is not None) else (None, None)
+                    if delta is not None:
                         changed = delta != 0
                         if changed:
                             changed_count += 1
@@ -514,18 +546,19 @@ def compare_step_data(base_data, current_data, explicit_metrics=None):
                     entries.extend(m_entries)
                     changed_count += m_chg
             continue
-        if (isinstance(b_val, (int, float)) and not isinstance(b_val, bool)
-                and isinstance(c_val, (int, float)) and not isinstance(c_val, bool)
-                and math.isfinite(b_val) and math.isfinite(c_val)):
-            delta = round(c_val - b_val, 6)
-            pct = round((delta / b_val) * 100.0, 2) if b_val != 0 else None
-            changed = delta != 0
+        num_delta, num_pct = (
+            _safe_delta_and_pct(b_val, c_val)
+            if (_is_finite_num(b_val) and _is_finite_num(c_val))
+            else (None, None)
+        )
+        if num_delta is not None:
+            changed = num_delta != 0
             if changed:
                 changed_count += 1
-            diffs[path] = {"baseline": b_val, "current": c_val, "delta": delta, "pct": pct, "changed": changed}
-            sign = "+" if delta > 0 else ""
-            pct_str = f" ({sign}{pct}%)" if pct is not None else ""
-            entries.append((changed, f"{path}: {b_val} -> {c_val} [{sign}{delta}{pct_str}]"))
+            diffs[path] = {"baseline": b_val, "current": c_val, "delta": num_delta, "pct": num_pct, "changed": changed}
+            sign = "+" if num_delta > 0 else ""
+            pct_str = f" ({sign}{num_pct}%)" if num_pct is not None else ""
+            entries.append((changed, f"{path}: {b_val} -> {c_val} [{sign}{num_delta}{pct_str}]"))
         elif (path == "measurements" or path.endswith(".measurements")) and (_is_measurements_list(b_val) or _is_measurements_list(c_val)):
             m_diffs, m_entries, m_chg = _compare_measurement_lists(b_val, c_val, prefix=path)
             diffs.update(m_diffs)

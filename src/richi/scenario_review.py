@@ -543,8 +543,8 @@ def review_hub_snapshot(conn, api=None, *, project_id=None, limit=30, strict_cli
     review_runs = []
     prefetched_steps = {}
     rows = conn.execute(
-        "SELECT r.id, r.scenario_id, r.scenario_version, r.project_id, r.status, r.definition_json, "
-        "r.inputs_json, r.feedback_json, r.created_at, r.updated_at "
+        "SELECT r.id, r.scenario_id, r.scenario_version, r.project_id, r.status, r.run_kind, r.definition_json, "
+        "r.inputs_json, r.feedback_json, r.meta_json, r.created_at, r.updated_at "
         "FROM scenario_runs r" + where + " ORDER BY r.created_at DESC, r.id DESC", params,
     )
     for r in rows:

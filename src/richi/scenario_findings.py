@@ -1084,11 +1084,20 @@ def resolve_brief_git_spec(repo_path, inputs=None, run_meta=None):
                         return _single_ref_spec(br, t_sha)
 
             raw_since = inputs.get("since_ref")
-            if isinstance(raw_since, str) and raw_since.strip() and head_sha:
+            if isinstance(raw_since, str) and raw_since.strip():
+                raw_until = inputs.get("until_ref")
+                if isinstance(raw_until, str) and raw_until.strip():
+                    until_sha = _resolve_commit_quiet(root, raw_until.strip())
+                    if not until_sha:
+                        return None
+                else:
+                    until_sha = head_sha
+                if not until_sha:
+                    return None
                 rs = raw_since.strip()
                 b_sha = None
                 if rs == "auto":
-                    for desc_target in (head_sha, head_sha + "~1"):
+                    for desc_target in (until_sha, until_sha + "~1"):
                         if desc_target.endswith("~1") and not _resolve_commit_quiet(root, desc_target):
                             break
                         d_out, d_rc = git_evidence._git(
@@ -1097,22 +1106,23 @@ def resolve_brief_git_spec(repo_path, inputs=None, run_meta=None):
                         if d_rc == 0 and d_out.strip():
                             tag_name = (d_out.decode("utf-8", errors="replace") if isinstance(d_out, bytes) else d_out).splitlines()[0].strip()
                             cand_sha = _resolve_commit_quiet(root, tag_name)
-                            if cand_sha and cand_sha != head_sha:
+                            if cand_sha and cand_sha != until_sha:
                                 b_sha = cand_sha
                                 break
+                    if b_sha is None:
+                        roots_out, r_rc = git_evidence._git(root, ["rev-list", "--max-parents=0", until_sha], allowed=(0, 1))
+                        if r_rc == 0 and roots_out.strip():
+                            first_root = (roots_out.decode("ascii", errors="replace") if isinstance(roots_out, bytes) else roots_out).splitlines()[0].strip()
+                            if re.fullmatch(r"[0-9a-fA-F]{40,64}", first_root):
+                                b_sha = first_root
                 else:
                     b_sha = _resolve_commit_quiet(root, rs)
-                if b_sha is None:
-                    roots_out, r_rc = git_evidence._git(root, ["rev-list", "--max-parents=0", head_sha], allowed=(0, 1))
-                    if r_rc == 0 and roots_out.strip():
-                        first_root = (roots_out.decode("ascii", errors="replace") if isinstance(roots_out, bytes) else roots_out).splitlines()[0].strip()
-                        if re.fullmatch(r"[0-9a-fA-F]{40,64}", first_root):
-                            b_sha = first_root
-                if b_sha:
-                    return {
-                        "base": b_sha, "target": head_sha, "worktree": False, "repo": str(root),
-                        "changed_files": _list_changed_paths_quiet(root, b_sha, head_sha, False),
-                    }
+                if not b_sha:
+                    return None
+                return {
+                    "base": b_sha, "target": until_sha, "worktree": False, "repo": str(root),
+                    "changed_files": _list_changed_paths_quiet(root, b_sha, until_sha, False),
+                }
 
             if head_sha:
                 wt_files = _list_changed_paths_quiet(root, head_sha, None, True)
