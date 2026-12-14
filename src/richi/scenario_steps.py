@@ -539,21 +539,22 @@ def _build_steps_context(step_rows, definition, *, manual_skips=()):
         spec = by_def.get(step_id, {})
         if "matrix" not in spec:
             row = rows[0]
-            if row["status"] in ("done", "failed") and row["result_json"]:
-                payload = json.loads(row["result_json"])
+            raw_res = scenario_format.row_opt(row, "result_json")
+            if row["status"] in ("done", "failed") and raw_res:
+                payload = json.loads(raw_res)
                 payload["status"] = row["status"]
                 if "artifacts" in scenario_format.STEP_KINDS.get(spec.get("type"), {}).get("results", ()) and "artifacts" not in payload:
                     payload["artifacts"] = []
                 result[step_id] = payload
             elif row["status"] == "skipped":
-                reason_txt = str(row["reason"]).strip() if row["reason"] else ""
-                inner_ids = set(spec.get("_block_steps") or ())
-                auto_skip = row["step_key"] not in manual_set and (
+                raw_reason = scenario_format.row_opt(row, "reason")
+                reason_txt = str(raw_reason).strip() if raw_reason else ""
+                skey = scenario_format.row_opt(row, "step_key") or step_id
+                auto_skip = skey not in manual_set and (
                     reason_txt == "if evaluated to false"
                     or (
                         reason_txt == "all steps in block were skipped"
-                        and bool(inner_ids)
-                        and not any(r["step_key"] in manual_set for r in step_rows if r["step_id"] in inner_ids)
+                        and scenario_compose.is_auto_skipped_block(step_id, by_def, grouped, manual_set)
                     )
                 )
                 result[step_id] = {"status": "skipped"} if auto_skip else {
@@ -565,7 +566,7 @@ def _build_steps_context(step_rows, definition, *, manual_skips=()):
             continue
 
         # Matrix step: placeholder row before expansion or N instance rows after expansion.
-        if len(rows) == 1 and rows[0]["matrix_index"] is None:
+        if len(rows) == 1 and scenario_format.row_opt(rows[0], "matrix_index") is None:
             result[step_id] = {"status": rows[0]["status"], "items": [], "data": {}, "files": [], "artifacts": []}
             continue
 
@@ -574,10 +575,12 @@ def _build_steps_context(step_rows, definition, *, manual_skips=()):
         statuses = []
         for row in rows:
             statuses.append(row["status"])
-            parsed = json.loads(row["result_json"]) if row["result_json"] else {}
-            matrix_vals = json.loads(row["matrix_json"]) if row["matrix_json"] else {}
+            raw_res = scenario_format.row_opt(row, "result_json")
+            raw_mat = scenario_format.row_opt(row, "matrix_json")
+            parsed = json.loads(raw_res) if raw_res else {}
+            matrix_vals = json.loads(raw_mat) if raw_mat else {}
             item = dict(parsed)
-            item["key"] = row["step_key"]
+            item["key"] = scenario_format.row_opt(row, "step_key") or step_id
             item["matrix"] = matrix_vals
             item["status"] = row["status"]
             items.append(item)

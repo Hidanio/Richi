@@ -8,7 +8,7 @@ import json
 import re
 import uuid
 
-from . import rules, scenario_registry, scenario_steps
+from . import rules, scenario_format, scenario_registry, scenario_steps
 from .scenario_findings import (
     _extract_run_findings,
     default_finding_resolution,
@@ -614,7 +614,7 @@ def _summarize_run_findings(defn, run_row, step_rows):
     findings = [f for f in deduped if isinstance(f, dict) and f.get("status") != "disproved"]
     if not findings:
         return {"total": 0, "open": 0, "high": 0}
-    fb_map = parse_feedback_json(run_row.get("feedback_json"))
+    fb_map = parse_feedback_json(scenario_format.row_opt(run_row, "feedback_json"))
     rem_map = remediated_files_by_step(defn, step_rows, manual_skips=decode_run_meta(run_row).get("manual_skips") or ())
     open_count = 0
     high_open = 0

@@ -1107,7 +1107,13 @@
     const targetRec=resolveScenarioTargetRecord(p.scenario,p.scope||'',ed.scope,ed.project_id);
     if(!targetRec){
       if(p.scenario){
-        toolWarning(box,'Кубик или сценарий «'+p.scenario+'» пока не найден в текущем workspace. Импортируйте его на вкладке «Кубики» или выберите существующий выше.');
+        const rMap=scenariosState?.data?.platform?.retired_builtins;
+        const rInfo=(!p.scope||p.scope==='builtin')&&rMap?rMap[p.scenario]:null;
+        if(rInfo){
+          toolWarning(box,'Встроенный сценарий «'+p.scenario+'» выведен из библиотеки: '+(rInfo.hint||'выберите актуальный шаблон выше.'));
+        }else{
+          toolWarning(box,'Кубик или сценарий «'+p.scenario+'» пока не найден в текущем workspace. Импортируйте его на вкладке «Кубики» или выберите существующий выше.');
+        }
       }
       return;
     }

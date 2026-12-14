@@ -254,10 +254,15 @@ def _record_context(ctx, spec):
     return dict(ctx, steps=steps)
 
 
-def _enabled(step, ctx):
+def _enabled(step, by_id, ctx):
     """Return None while a guard could still change before the write."""
-    if step.get("_block_parent") and ctx["run"]["block_context"].get(step["_block_parent"]) is False:
-        return False
+    cur_parent = step.get("_block_parent")
+    seen_parents = set()
+    while cur_parent and cur_parent not in seen_parents:
+        seen_parents.add(cur_parent)
+        if ctx["run"]["block_context"].get(cur_parent) is False:
+            return False
+        cur_parent = (by_id.get(cur_parent) or {}).get("_block_parent")
     if not step.get("if"):
         return True
     guard = templating.parse_condition(step["if"])
@@ -276,7 +281,7 @@ def _append_target(conn, api, step, by_id, ctx, project):
         return None
     try:
         target = templating.parse_template(params["entry_id"])
-        if not _known_paths(target, ctx) or not _enabled(step, ctx):
+        if not _known_paths(target, ctx) or not _enabled(step, by_id, ctx):
             return None
         entry_id = templating.render(target, ctx)
         current = api.entry_record(conn, entry_id)
@@ -290,7 +295,7 @@ def _append_target(conn, api, step, by_id, ctx, project):
             if params.get("knowledge_state") != "confirmed":
                 return None
             verifier = params.get("verified_by")
-            if verifier and (ctx["steps"][verifier]["status"] == "skipped" or not _enabled(by_id[verifier], ctx)):
+            if verifier and (ctx["steps"][verifier]["status"] == "skipped" or not _enabled(by_id[verifier], by_id, ctx)):
                 return None
         return current
     except ValueError:
@@ -320,9 +325,10 @@ def recorded_source_errors(conn, report, definition, spec, run, upstream, *, api
                              and scenario_registry.has_artifact_tables(conn))
         try:
             sources = report_sources(conn, report, project, checked=checked, require_links=require_links)
+            by_id = {step["id"]: step for step in definition["steps"]}
             if ctx is not None:
                 ctx = _record_context(ctx, spec)
-                recorded = [step for step in recorded if _enabled(step, ctx) is not False]
+                recorded = [step for step in recorded if _enabled(step, by_id, ctx) is not False]
             if recorded and "matrix" in spec and run["run_kind"] != "eval":
                 # The current instance is still claimed. Merge only the completed
                 # siblings, using the same citation identity as the eventual write.
@@ -333,7 +339,6 @@ def recorded_source_errors(conn, report, definition, spec, run, upstream, *, api
             meta = run_meta or {}
             if (recorded and run["run_kind"] == "prod" and api is not None and ctx is not None
                     and meta.get("case_id") is None and meta.get("memory_mode") is None):
-                by_id = {step["id"]: step for step in definition["steps"]}
                 for step in recorded:
                     current = _append_target(conn, api, step, by_id, ctx, project)
                     if current is None:
@@ -453,21 +458,19 @@ def _compare_measurement_lists(b_list, c_list, *, prefix="measurements", filter_
             metrics_order.append(m)
     diffs = {}
     entries = []
-    changed_count = 0
     for m in metrics_order:
         bm = [it for it in b_rows if it["metric"].strip() == m]
         cm = [it for it in c_rows if it["metric"].strip() == m]
         b_units = [str(it.get("unit") or "").strip() for it in bm]
         c_units = [str(it.get("unit") or "").strip() for it in cm]
         if len(bm) == 1 and len(cm) == 1 and b_units[0] != c_units[0]:
-            changed_count += 1
             dkey = f"{prefix}.{m}" if prefix else m
             diffs[dkey] = {
                 "baseline": bm[0]["value"].strip(), "baseline_unit": b_units[0],
                 "current": cm[0]["value"].strip(), "current_unit": c_units[0],
                 "unit_changed": True, "changed": True,
             }
-            entries.append((True, f"{m}: {bm[0]['value'].strip()} {b_units[0]} -> {cm[0]['value'].strip()} {c_units[0]} [unit changed]"))
+            entries.append((dkey, True, f"{m}: {bm[0]['value'].strip()} {b_units[0]} -> {cm[0]['value'].strip()} {c_units[0]} [unit changed]"))
             continue
         units_order = []
         for u in (*b_units, *c_units):
@@ -496,55 +499,71 @@ def _compare_measurement_lists(b_list, c_list, *, prefix="measurements", filter_
             for lbl, b_it, c_it in pairs:
                 dkey = f"{prefix}.{lbl}" if prefix else lbl
                 if b_it is None:
-                    changed_count += 1
                     c_raw = c_it["value"].strip()
                     diffs[dkey] = {"baseline": None, "current": c_raw, "unit": u, "added": True, "changed": True}
-                    entries.append((True, f"{lbl}: added {c_raw}"))
+                    entries.append((dkey, True, f"{lbl}: added {c_raw}"))
                 elif c_it is None:
-                    changed_count += 1
                     b_raw = b_it["value"].strip()
                     diffs[dkey] = {"baseline": b_raw, "current": None, "unit": u, "removed": True, "changed": True}
-                    entries.append((True, f"{lbl}: removed (was {b_raw})"))
+                    entries.append((dkey, True, f"{lbl}: removed (was {b_raw})"))
                 else:
                     b_raw, c_raw = b_it["value"].strip(), c_it["value"].strip()
                     bf, cf = _parse_finite_measurement(b_raw), _parse_finite_measurement(c_raw)
                     delta, pct = _safe_delta_and_pct(bf, cf) if (bf is not None and cf is not None) else (None, None)
                     if delta is not None:
                         changed = delta != 0
-                        if changed:
-                            changed_count += 1
                         diffs[dkey] = {"baseline": bf, "current": cf, "unit": u, "delta": delta, "pct": pct, "changed": changed}
                         sign = "+" if delta > 0 else ""
                         pct_str = f" ({sign}{pct}%)" if pct is not None else ""
-                        entries.append((changed, f"{lbl}: {bf} -> {cf} [{sign}{delta}{pct_str}]"))
+                        entries.append((dkey, changed, f"{lbl}: {bf} -> {cf} [{sign}{delta}{pct_str}]"))
                     else:
                         changed = b_raw != c_raw
-                        if changed:
-                            changed_count += 1
                         diffs[dkey] = {"baseline": b_raw, "current": c_raw, "unit": u, "changed": changed}
-                        entries.append((changed, f"{lbl}: {'changed' if changed else 'unchanged'}"))
-    return diffs, entries, changed_count
+                        entries.append((dkey, changed, f"{lbl}: {'changed' if changed else 'unchanged'}"))
+    return diffs, entries
 
 
 def compare_step_data(base_data, current_data, explicit_metrics=None):
     """Compare flat metrics, generic lists, and structured `measurement_evidence` observations."""
-    metric_paths = list(explicit_metrics) if explicit_metrics else sorted(set(base_data) | set(current_data))
+    metric_paths = list(dict.fromkeys(explicit_metrics)) if explicit_metrics else sorted(set(base_data) | set(current_data))
     diffs = {}
     entries = []
-    changed_count = 0
     b_meas = base_data.get("measurements") if isinstance(base_data, dict) else None
     c_meas = current_data.get("measurements") if isinstance(current_data, dict) else None
     has_meas_obs = _is_measurements_list(b_meas) or _is_measurements_list(c_meas)
+
+    def _emit(dkey, payload, changed, text):
+        if dkey not in diffs:
+            diffs[dkey] = payload
+            entries.append((changed, text))
+
+    def _emit_measurements(m_diffs, m_entries):
+        for dkey, chg, txt in m_entries:
+            _emit(dkey, m_diffs[dkey], chg, txt)
+
     for path in metric_paths:
         b_ok, b_val = _lookup_dotted_data(base_data, path)
         c_ok, c_val = _lookup_dotted_data(current_data, path)
         if not b_ok and not c_ok:
-            if explicit_metrics and has_meas_obs:
-                m_diffs, m_entries, m_chg = _compare_measurement_lists(b_meas, c_meas, prefix="measurements", filter_metric=path)
+            if explicit_metrics:
+                m_diffs, m_entries = ({}, [])
+                if has_meas_obs:
+                    m_diffs, m_entries = _compare_measurement_lists(b_meas, c_meas, prefix="measurements", filter_metric=path)
+                if not m_diffs and "." in path:
+                    parts = path.split(".")
+                    for idx in range(len(parts) - 1):
+                        if parts[idx] != "measurements":
+                            continue
+                        meas_prefix = ".".join(parts[:idx + 1])
+                        sub_metric = ".".join(parts[idx + 1:])
+                        _, sub_b = _lookup_dotted_data(base_data, meas_prefix)
+                        _, sub_c = _lookup_dotted_data(current_data, meas_prefix)
+                        if _is_measurements_list(sub_b) or _is_measurements_list(sub_c):
+                            m_diffs, m_entries = _compare_measurement_lists(sub_b, sub_c, prefix=meas_prefix, filter_metric=sub_metric)
+                            if m_diffs:
+                                break
                 if m_diffs:
-                    diffs.update(m_diffs)
-                    entries.extend(m_entries)
-                    changed_count += m_chg
+                    _emit_measurements(m_diffs, m_entries)
             continue
         num_delta, num_pct = (
             _safe_delta_and_pct(b_val, c_val)
@@ -553,32 +572,37 @@ def compare_step_data(base_data, current_data, explicit_metrics=None):
         )
         if num_delta is not None:
             changed = num_delta != 0
-            if changed:
-                changed_count += 1
-            diffs[path] = {"baseline": b_val, "current": c_val, "delta": num_delta, "pct": num_pct, "changed": changed}
             sign = "+" if num_delta > 0 else ""
             pct_str = f" ({sign}{num_pct}%)" if num_pct is not None else ""
-            entries.append((changed, f"{path}: {b_val} -> {c_val} [{sign}{num_delta}{pct_str}]"))
+            _emit(
+                path,
+                {"baseline": b_val, "current": c_val, "delta": num_delta, "pct": num_pct, "changed": changed},
+                changed,
+                f"{path}: {b_val} -> {c_val} [{sign}{num_delta}{pct_str}]",
+            )
         elif (path == "measurements" or path.endswith(".measurements")) and (_is_measurements_list(b_val) or _is_measurements_list(c_val)):
-            m_diffs, m_entries, m_chg = _compare_measurement_lists(b_val, c_val, prefix=path)
-            diffs.update(m_diffs)
-            entries.extend(m_entries)
-            changed_count += m_chg
+            m_diffs, m_entries = _compare_measurement_lists(b_val, c_val, prefix=path)
+            _emit_measurements(m_diffs, m_entries)
         elif isinstance(b_val, list) or isinstance(c_val, list):
             b_n = len(b_val) if isinstance(b_val, list) else 0
             c_n = len(c_val) if isinstance(c_val, list) else 0
             delta = c_n - b_n
             changed = delta != 0
-            if changed:
-                changed_count += 1
-            diffs[path] = {"baseline_count": b_n, "current_count": c_n, "delta": delta, "changed": changed}
             sign = "+" if delta > 0 else ""
-            entries.append((changed, f"{path}: {b_n} -> {c_n} items [{sign}{delta}]"))
+            _emit(
+                path,
+                {"baseline_count": b_n, "current_count": c_n, "delta": delta, "changed": changed},
+                changed,
+                f"{path}: {b_n} -> {c_n} items [{sign}{delta}]",
+            )
         else:
             changed = not templating._equal(b_val, c_val)
-            if changed:
-                changed_count += 1
-            diffs[path] = {"baseline": b_val, "current": c_val, "changed": changed}
-            entries.append((changed, f"{path}: {'changed' if changed else 'unchanged'}"))
+            _emit(
+                path,
+                {"baseline": b_val, "current": c_val, "changed": changed},
+                changed,
+                f"{path}: {'changed' if changed else 'unchanged'}",
+            )
     ordered_parts = [txt for chg, txt in entries if chg] + [txt for chg, txt in entries if not chg]
+    changed_count = sum(1 for d in diffs.values() if d.get("changed"))
     return diffs, ordered_parts, changed_count

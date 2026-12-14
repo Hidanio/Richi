@@ -11,7 +11,7 @@ import math
 import re
 import shlex
 
-from . import scenario_format, templating
+from . import scenario_format, scenario_registry, templating
 
 
 MAX_INCLUDE_DEPTH = 5
@@ -715,7 +715,10 @@ def expand_definition(definition, resolve_scenario, *, parent_scope=None, projec
                 )
             child_rec = resolve_scenario(target_id, scope=req_scope)
             if child_rec is None:
-                raise LookupError(f"Unknown sub-scenario '{target_id}' referenced by step '{block_id}'")
+                raise LookupError(
+                    f"Unknown sub-scenario '{target_id}' referenced by step '{block_id}'"
+                    + _retired_subscenario_suffix(target_id, req_scope)
+                )
             child_scope = child_rec.get("scope")
             child_proj = child_rec.get("project_id") if child_scope == "project" else None
             child_key = (child_scope, child_proj, child_rec["id"])
@@ -824,14 +827,55 @@ def _own_guard(step, by_id):
     return step.get("if")
 
 
-def _legacy_entry(block, by_id, rows):
-    """Recover an old call decision from issued work, before evaluating any more guards."""
+def _retired_subscenario_suffix(target_id, req_scope):
+    if req_scope in (None, "builtin"):
+        info = scenario_registry.RETIRED_BUILTINS.get(target_id)
+        if info is not None:
+            return f" ({info['hint']})"
+    return ""
+
+
+def transitive_block_steps(by_id, block_id):
+    """Return strict descendant step IDs compiled from nested `_block_steps` under `block_id`."""
     owned = set()
-    stack = list(block["_block_steps"])
+    stack = list((by_id.get(block_id) or {}).get("_block_steps") or ())
     while stack:
         child = stack.pop()
-        owned.add(child)
-        stack.extend(by_id[child].get("_block_steps", ()))
+        if child not in owned:
+            owned.add(child)
+            stack.extend((by_id.get(child) or {}).get("_block_steps") or ())
+    return owned
+
+
+def is_auto_skipped_block(block_id, by_def, grouped, manual_set):
+    """True iff every transitive inner step row under `block_id` skipped purely via `if` evaluation."""
+    inner_ids = transitive_block_steps(by_def, block_id)
+    if not inner_ids:
+        return False
+    for sid in inner_ids:
+        s_rows = grouped.get(sid)
+        if not s_rows:
+            return False
+        s_spec = by_def.get(sid) or {}
+        is_sub_block = bool(s_spec.get("_block_steps"))
+        if "matrix" in s_spec and len(s_rows) != 1:
+            return False
+        for r in s_rows:
+            if scenario_format.row_opt(r, "status") != "skipped":
+                return False
+            skey = scenario_format.row_opt(r, "step_key") or scenario_format.row_opt(r, "step_id")
+            if skey in manual_set or scenario_format.row_opt(r, "matrix_index") is not None:
+                return False
+            r_reason = str(scenario_format.row_opt(r, "reason") or "").strip()
+            if r_reason == "if evaluated to false" or (is_sub_block and r_reason == "all steps in block were skipped"):
+                continue
+            return False
+    return True
+
+
+def _legacy_entry(block, by_id, rows):
+    """Recover an old call decision from issued work, before evaluating any more guards."""
+    owned = transitive_block_steps(by_id, block["id"])
     states = [r for r in rows if r["step_id"] in owned]
     if any(r["status"] in ("ready", "claimed", "done", "failed", "waiting_human") for r in states):
         return True
@@ -993,7 +1037,10 @@ def inline_step(definition, step_id, resolve_scenario, *, project_id=None, hoist
         )
     child_rec = resolve_scenario(params["scenario"], scope=req_scope)
     if child_rec is None:
-        raise LookupError(f"Unknown sub-scenario '{params['scenario']}'")
+        raise LookupError(
+            f"Unknown sub-scenario '{params['scenario']}'"
+            + _retired_subscenario_suffix(params["scenario"], req_scope)
+        )
     child_def = scenario_format.normalize(child_rec["definition"])
 
     parent_inputs = norm.get("inputs") or {}
@@ -1094,7 +1141,11 @@ def inspect_references(definition, resolve_scenario):
         except (ValueError, LookupError):
             rec = None
         if rec is None:
-            missing.append({"step": step["id"], "scenario": target_id, "scope": req_scope})
+            miss_item = {"step": step["id"], "scenario": target_id, "scope": req_scope}
+            if req_scope in (None, "builtin") and target_id in scenario_registry.RETIRED_BUILTINS:
+                rinfo = scenario_registry.RETIRED_BUILTINS[target_id]
+                miss_item.update(retired=True, replacement=rinfo["replacement"], hint=rinfo["hint"])
+            missing.append(miss_item)
         else:
             reference = {
                 "step": step["id"],
@@ -1103,6 +1154,10 @@ def inspect_references(definition, resolve_scenario):
                 "version": rec.get("version", 1),
                 "steps": len(rec["definition"]["steps"]),
             }
+            if rec.get("retired"):
+                reference["retired"] = True
+                if rec.get("hint"):
+                    reference["hint"] = rec["hint"]
             try:
                 _bind_subscenario_inputs(step, rec["definition"], definition.get("inputs", {}))
             except (scenario_format.FormatError, templating.TemplateError) as exc:

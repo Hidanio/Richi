@@ -277,7 +277,7 @@ def record_feedback(conn, api, run_id, items, *, checked_project=None, author=No
         findings_by_id = {}
         rem_map = {}
 
-    current = parse_feedback_json(run_row.get("feedback_json"))
+    current = parse_feedback_json(scenario_format.row_opt(run_row, "feedback_json"))
     pending_patterns = []
     recorded_patterns = []
     audit_items = []

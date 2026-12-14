@@ -994,6 +994,358 @@ class ScenarioGroundedReviewPhase1Tests(unittest.TestCase):
             self.assertEqual(res.returncode, 0, res.stderr)
             self.assertEqual(res.stdout.strip(), "OK")
 
+    def test_round3_nested_blocks_partial_rows_compare_keys_shadows_and_ui_contracts(self):
+        import shutil
+        from richi import scenario_artifacts, scenario_commands, scenario_findings, scenario_format, scenario_registry, scenario_runs, scenario_steps, serve
+
+        # 1. F-2 / A-1 / Mut-6b: Depth-2 nested blocks (`top -> mid -> leaf`), `fork --use-latest`,
+        #    and pre-upgrade historical runs (`manual_skips=()`) + expanded matrix manual skips.
+        leaf_blk = {
+            "format": "richi-scenario", "format_version": 1, "id": "r3-leaf-blk", "title": "Leaf", "tags": ["block"],
+            "inputs": {"run_leaf": {"type": "boolean", "default": False}},
+            "steps": [{"id": "work", "type": "instruction", "needs": [], "if": "inputs.run_leaf == true", "params": {"text": "Leaf work"}}],
+        }
+        mid_blk = {
+            "format": "richi-scenario", "format_version": 1, "id": "r3-mid-blk", "title": "Mid", "tags": ["block"],
+            "inputs": {"run_leaf": {"type": "boolean", "default": False}},
+            "steps": [{"id": "sub", "type": "scenario", "needs": [], "params": {"scenario": "r3-leaf-blk", "inputs": {"run_leaf": "{{inputs.run_leaf}}"}}}],
+        }
+        top_flow = {
+            "format": "richi-scenario", "format_version": 1, "id": "r3-top-flow", "title": "Top",
+            "inputs": {"run_leaf": {"type": "boolean", "default": False}},
+            "steps": [
+                {"id": "outer", "type": "scenario", "needs": [], "params": {"scenario": "r3-mid-blk", "inputs": {"run_leaf": "{{inputs.run_leaf}}"}}},
+                {"id": "after", "type": "instruction", "needs": ["outer"], "params": {"text": "Out={{steps.outer.summary | default('auto fallback')}}"}},
+            ],
+        }
+        for item in (leaf_blk, mid_blk, top_flow):
+            self.cli("scenario", "apply", "--json", "-", stdin_text=json.dumps({"action": "add", "scope": "global", "definition": item}))
+
+        r_auto2 = self.cli("scenario", "run", "r3-top-flow")["run_id"]
+        self.assertEqual(self.cli("scenario", "claim", r_auto2, "after")["step"]["text"], "Out=auto fallback")
+
+        r_man2 = self.cli("scenario", "run", "r3-top-flow", "--input", "run_leaf=true")["run_id"]
+        self.cli("scenario", "skip", r_man2, "outer__sub__work", "--reason", "if evaluated to false")
+        self.assertIn("skipped: all steps in block were skipped", self.cli("scenario", "claim", r_man2, "after")["step"]["text"])
+
+        # Update top_flow to v2 (adding a step that reads `steps.outer.summary`) and fork `--use-latest` (`Mut-6b`)
+        top_cur = self.cli("scenario", "show", "r3-top-flow")
+        top_v2 = json.loads(json.dumps(top_flow))
+        top_v2["description"] = "v2 description for --use-latest"
+        self.cli("scenario", "apply", "--json", "-", stdin_text=json.dumps({
+            "action": "update", "id": "r3-top-flow", "scope": "global",
+            "expected_updated_at": top_cur["updated_at"], "definition": top_v2,
+        }))
+        fk_latest = self.cli("scenario", "fork", r_man2, "--from", "after", "--use-latest")["run_id"]
+        self.assertIn("skipped: all steps in block were skipped", self.cli("scenario", "claim", fk_latest, "after")["step"]["text"])
+
+        # Pre-upgrade historical run (`manual_skips=()`) + expanded 1-instance matrix skip inside a block
+        conn = memory.connect(self.db)
+        try:
+            src_row = scenario_runs._load_run(conn, r_man2, memory)
+            compiled_def = json.loads(src_row["definition_json"])
+            hist_steps = [
+                {"step_id": "outer__sub__work", "step_key": "outer__sub__work", "status": "skipped", "reason": "operator skip"},
+                {"step_id": "outer__sub", "step_key": "outer__sub", "status": "skipped", "reason": "all steps in block were skipped"},
+                {"step_id": "outer", "step_key": "outer", "status": "skipped", "reason": "all steps in block were skipped"},
+            ]
+            ctx_hist = scenario_steps._build_steps_context(hist_steps, compiled_def, manual_skips=())
+            self.assertEqual(ctx_hist["outer"].get("summary"), "skipped: all steps in block were skipped")
+
+            mat_def = {
+                "steps": [
+                    {"id": "blk__m", "type": "instruction", "matrix": {"env": ["prod"]}, "params": {"text": "m"}},
+                    {"id": "blk", "type": "scenario", "_block_steps": ["blk__m"], "params": {"scenario": "x"}},
+                ]
+            }
+            mat_rows = [
+                {"step_id": "blk__m", "step_key": "blk__m.0", "matrix_index": 0, "status": "skipped", "reason": "if evaluated to false"},
+                {"step_id": "blk", "step_key": "blk", "matrix_index": None, "status": "skipped", "reason": "all steps in block were skipped"},
+            ]
+            ctx_mat = scenario_steps._build_steps_context(mat_rows, mat_def, manual_skips=())
+            self.assertEqual(ctx_mat["blk"].get("summary"), "skipped: all steps in block were skipped")
+        finally:
+            conn.close()
+
+        # 2. F-3 / A-3b / Mut-2b: `compare_step_data` dotted measurement selectors, overlapping metrics, and added/removed observations
+        b_data = {
+            "x": 10,
+            "measurements": [
+                {"metric": "p95", "value": "20", "unit": "ms", "sample": "s1"},
+                {"metric": "http.p95", "value": "50", "unit": "ms", "sample": "s1"},
+                {"metric": "old_only", "value": "7", "unit": "ops", "sample": "s1"},
+            ],
+            "bench": {"measurements": [{"metric": "tput", "value": "100", "unit": "rps"}]},
+        }
+        c_data = {
+            "x": 15,
+            "measurements": [
+                {"metric": "p95", "value": "45", "unit": "ms", "sample": "s1"},
+                {"metric": "http.p95", "value": "40", "unit": "ms", "sample": "s1"},
+                {"metric": "new_only", "value": "9", "unit": "ops", "sample": "s1"},
+            ],
+            "bench": {"measurements": [{"metric": "tput", "value": "125", "unit": "rps"}]},
+        }
+        d1, p1, chg1 = scenario_artifacts.compare_step_data(b_data, c_data, ["measurements.p95", "bench.measurements.tput"])
+        self.assertEqual(chg1, 2)
+        self.assertEqual(d1["measurements.p95 (ms)"]["delta"], 25)
+        self.assertEqual(d1["bench.measurements.tput (rps)"]["delta"], 25)
+
+        d_dot, _, chg_dot = scenario_artifacts.compare_step_data(b_data, c_data, ["measurements.http.p95"])
+        self.assertEqual(chg_dot, 1)
+        self.assertEqual(d_dot["measurements.http.p95 (ms)"]["delta"], -10)
+
+        # Overlapping & reversed order & duplicate flat metrics + added/removed observations (`Mut-2b`)
+        d_ov, p_ov, chg_ov = scenario_artifacts.compare_step_data(b_data, c_data, ["p95", "measurements", "measurements.p95", "x", "x"])
+        self.assertEqual(len(d_ov), len(p_ov))
+        self.assertEqual(chg_ov, sum(1 for v in d_ov.values() if v.get("changed")))
+        self.assertTrue(d_ov["measurements.old_only (ops)"]["removed"])
+        self.assertTrue(d_ov["measurements.new_only (ops)"]["added"])
+
+        # Real nested dict named `measurements` keeps priority over measurement-list fallback
+        d_real, _, chg_real = scenario_artifacts.compare_step_data({"measurements": {"p95": 1}}, {"measurements": {"p95": 4}}, ["measurements.p95"])
+        self.assertEqual(chg_real, 1)
+        self.assertEqual(d_real["measurements.p95"]["delta"], 3)
+
+        # 3. F-4 / A-3a / Mut-1b: Partial step dicts in `remediated_files_by_step` + `record_feedback` & `map_run_worker` `manual_skips`
+        bh_def = self.cli("scenario", "show", "bug-hunt")["definition"]
+        rem_partial_auto = scenario_findings.remediated_files_by_step(
+            bh_def,
+            [
+                {"step_id": "fix_and_verify", "status": "done", "result_json": json.dumps({"data": {"fixed_files": ["app.py"]}})},
+                {"step_id": "verify_fix", "status": "skipped", "reason": "if evaluated to false"},
+            ],
+        )
+        self.assertTrue(rem_partial_auto)
+        rem_partial_spoof = scenario_findings.remediated_files_by_step(
+            bh_def,
+            [
+                {"step_id": "fix_and_verify", "status": "done", "result_json": json.dumps({"data": {"fixed_files": ["app.py"]}})},
+                {"step_id": "verify_fix", "status": "skipped", "reason": "if evaluated to false"},
+            ],
+            manual_skips=("verify_fix",),
+        )
+        self.assertEqual(rem_partial_spoof, {})
+        self.assertEqual(
+            scenario_findings.remediated_files_by_step(bh_def, [{"step_id": "fix_and_verify", "status": "done"}]),
+            {},
+        )
+
+        # Mut-1b: `record_feedback` and `map_run_worker` enforce `manual_skips`
+        pp = ("--project-path", str(self.repo))
+        bh_r3 = self.cli(*pp, "scenario", "run", "bug-hunt", "--definition-scope", "builtin", "--project", "svc", "--input", "trajectories=state-and-concurrency")["run_id"]
+        sw_k3 = next(s["key"] for s in self.cli("scenario", "status", bh_r3)["steps"] if s["id"] == "sweep")
+        self.cli(*pp, "scenario", "claim", bh_r3, sw_k3)
+        f3 = [{"file": "src/auth.py", "line": 2, "severity": "P1", "title": "Token check bug", "evidence": "if not token:"}]
+        self.cli(*pp, "scenario", "report", bh_r3, sw_k3, "--json", "-", stdin_text=json.dumps({"status": "done", "summary": "1 candidate", "data": {"findings": f3}}))
+        self.cli(*pp, "scenario", "claim", bh_r3, "disprove")
+        self.cli(*pp, "scenario", "report", bh_r3, "disprove", "--json", "-", stdin_text=json.dumps({"status": "done", "summary": "Confirmed P1", "data": {"findings": f3, "disproved": []}}))
+        self.cli(*pp, "scenario", "answer", bh_r3, "triage", "fix_blockers")
+        self.cli(*pp, "scenario", "claim", bh_r3, "fix_and_verify")
+        self.cli(*pp, "scenario", "report", bh_r3, "fix_and_verify", "--json", "-", stdin_text=json.dumps({"status": "done", "summary": "Patched", "data": {"fixed_files": ["src/auth.py"], "tests_passed": True}}))
+        self.cli(*pp, "scenario", "skip", bh_r3, "verify_fix", "--reason", "if evaluated to false")
+        st_find = self.cli(*pp, "scenario", "status", bh_r3, "--findings")
+        fid = st_find["findings"][0]["finding_id"]
+        raw_buf = io.BytesIO()
+        with mock.patch("sys.stdout", type("S", (), {"buffer": raw_buf})()):
+            self.assertEqual(scenario_commands.map_run_worker(str(self.db), bh_r3, memory), 0)
+        map_detail = json.loads(raw_buf.getvalue().decode("utf-8"))
+        self.assertEqual(map_detail["run"]["findings"][0]["resolution"], "open")
+        fb_out = self.cli(
+            *pp, "scenario", "feedback", bh_r3,
+            "--finding", fid, "--verdict", "actionable_bug", "--note", "still unverified",
+        )
+        self.assertEqual(fb_out["feedback"][fid]["resolution"], "open")
+
+        # 4. A-2b / Mut-4b: Embedded retired non-block hints, `referenced_scenarios` retired flag vs user shadow, and `rules` custom shadow
+        emb_ret = {
+            "format": "richi-scenario", "format_version": 1, "id": "legacy-embed-pcr", "title": "Embed Retired",
+            "steps": [{"id": "s1", "type": "scenario", "needs": [], "params": {"scenario": "pre-commit-review"}}],
+        }
+        leg_bhs = {
+            "format": "richi-scenario", "format_version": 1, "id": "legacy-signoff-r3", "title": "Legacy Signoff",
+            "steps": [{"id": "sign", "type": "scenario", "needs": [], "params": {"scenario": "block-human-signoff", "inputs": {"subject": "S", "summary_text": "T"}}}],
+        }
+        conn = memory.connect(self.db)
+        try:
+            with conn:
+                for sid, sdef in (("legacy-embed-pcr", emb_ret), ("legacy-signoff-r3", leg_bhs)):
+                    rec = {
+                        "id": sid, "scope": "global", "project_id": None, "version": 1,
+                        "sha256": "0" * 64, "definition": scenario_format.normalize(sdef),
+                        "source": None, "changed_by": "test", "changed_by_agent": "claude",
+                        "created_at": "2026-12-01T00:00:00.000000Z", "updated_at": "2026-12-01T00:00:00.000000Z",
+                    }
+                    conn.execute("INSERT INTO metadata(key, value) VALUES (?, ?)", ("scenario:global:" + sid, json.dumps(rec)))
+        finally:
+            conn.close()
+        sh_emb = self.cli("scenario", "show", "legacy-embed-pcr")
+        self.assertTrue(sh_emb["missing_scenarios"][0]["retired"])
+        self.assertEqual(sh_emb["missing_scenarios"][0]["replacement"], "review")
+        pl_emb = self.cli("scenario", "plan", "legacy-embed-pcr", ok=False)
+        self.assertIn("--input depth=fast", pl_emb["error"])
+
+        # `referenced_scenarios` marks `retired: True` on `legacy-signoff-r3` before shadowing, and clears it when shadowed
+        sh_leg_before = self.cli("scenario", "show", "legacy-signoff-r3")
+        self.assertTrue(sh_leg_before["referenced_scenarios"][0].get("retired"))
+        custom_bhs = {
+            "format": "richi-scenario", "format_version": 1, "id": "block-human-signoff", "title": "Custom Signoff", "tags": ["block"],
+            "inputs": {"subject": {"type": "string", "required": True}, "summary_text": {"type": "text", "required": True}},
+            "steps": [{"id": "custom_gate", "type": "instruction", "needs": [], "params": {"text": "{{inputs.subject}}: {{inputs.summary_text}}"}}],
+        }
+        self.cli("scenario", "apply", "--json", "-", stdin_text=json.dumps({"action": "add", "scope": "global", "definition": custom_bhs}))
+        sh_leg_shadow = self.cli("scenario", "show", "legacy-signoff-r3")
+        self.assertFalse(sh_leg_shadow["referenced_scenarios"][0].get("retired", False))
+
+        # Mut-4b: Custom project shadow of `pre-commit-review` allows project rule `add`/`update` and suppresses `scenario_problem`,
+        # while updating an existing rule to an unshadowed retired ID (`baseline-check`) fails, and updating `--title` on a legacy rule succeeds!
+        custom_pcr = {
+            "format": "richi-scenario", "format_version": 1, "id": "pre-commit-review", "title": "Custom PCR",
+            "steps": [{"id": "s1", "type": "instruction", "needs": [], "params": {"text": "Custom check"}}],
+        }
+        self.cli(*pp, "scenario", "apply", "--json", "-", stdin_text=json.dumps({
+            "action": "add", "scope": "project", "project": "svc", "definition": custom_pcr,
+        }))
+        add_shadow_rule = self.cli(
+            *pp, "rules", "add", "proj-shadow-pcr",
+            "--project", "svc", "--text", "Use custom project pre-commit-review", "--scenario", "pre-commit-review",
+        )
+        r_ver = add_shadow_rule["rule"]["updated_at"]
+        upd_bad = self.cli(
+            *pp, "rules", "update", "proj-shadow-pcr",
+            "--scenario", "baseline-check", "--expected-updated-at", r_ver,
+            ok=False,
+        )
+        self.assertIn("engineering-research", upd_bad["error"])
+
+        conn = memory.connect(self.db)
+        try:
+            with conn:
+                conn.execute(
+                    "INSERT INTO metadata(key, value) VALUES (?, ?)",
+                    ("rule:legacy-kc", json.dumps({
+                        "id": "legacy-kc", "title": "Old", "scope": "project", "project_id": "svc",
+                        "text": "Legacy curation rule", "skill": None, "skills": None, "scenario": "knowledge-curation",
+                        "source": None, "changed_by": None, "changed_by_agent": None,
+                        "created_at": "2026-11-01T00:00:00.000000Z", "updated_at": "2026-11-01T00:00:00.000000Z", "check": None,
+                    })),
+                )
+        finally:
+            conn.close()
+        upd_title_ok = self.cli(
+            "--project-path", str(self.repo), "rules", "update", "legacy-kc",
+            "--title", "Renamed Legacy Rule", "--expected-updated-at", "2026-11-01T00:00:00.000000Z",
+        )
+        self.assertEqual(upd_title_ok["rule"]["scenario"], "knowledge-curation")
+        shown_after = self.cli("--project-path", str(self.repo), "rules", "show")
+        flagged_ids = [it["rule_id"] for it in shown_after["scenario_problem"]["rules"]]
+        self.assertIn("legacy-kc", flagged_ids)
+        self.assertNotIn("proj-shadow-pcr", flagged_ids)
+
+        # 5. F-5 & Mut-7b: Docs/SVG check count parity (`9` checks) + DOM-level JS checks on `rules.js` & `scenario_blocks.js`
+        self.assertEqual(len(scenario_registry.CHECK_REGISTRY), 9)
+        repo_root = Path(__file__).resolve().parent.parent
+        for svg_name in ("architecture-dark.svg", "architecture-light.svg"):
+            svg_txt = (repo_root / "docs" / "assets" / svg_name).read_text(encoding="utf-8")
+            self.assertIn("9 flows · 9 checks", svg_txt)
+            self.assertIn("2 system scenarios", svg_txt)
+        self.assertIn("9 mechanical report checks", (repo_root / "README.md").read_text(encoding="utf-8"))
+        self.assertIn("9 автоматических проверок", (repo_root / "README.ru.md").read_text(encoding="utf-8"))
+
+        node = shutil.which("node")
+        if node:
+            rules_src = (serve.BASE / "map_assets" / "rules.js").read_text(encoding="utf-8")
+            rc0 = rules_src.index("  function renderRuleCard(")
+            rc1 = rules_src.index("  function renderRuleMode(", rc0)
+            blk_src = (serve.BASE / "map_assets" / "scenario_blocks.js").read_text(encoding="utf-8")
+            r0 = blk_src.index("  function resolveScenarioTargetRecord(")
+            r1 = blk_src.index("  function downloadTextFile(", r0)
+            i0 = blk_src.index("  function renderScenarioBlockInspector(")
+            i1 = blk_src.index("  function renderBlockCard(", i0)
+            cat_snap = self.cli("scenario", "catalog")
+            dom_harness = (
+                "const assert = require('assert');\n"
+                "function el(tag, cls='', txt=''){\n"
+                "  return {tag, className: cls, textContent: txt, dataset: {}, style: {}, children: [], listeners: {},\n"
+                "    classList: {add(){}, toggle(){return false;}},\n"
+                "    append(...xs){ for(const x of xs) if(x!=null) this.children.push(typeof x==='string'?{tag:'#text',textContent:x,children:[]}:x); },\n"
+                "    replaceChildren(...xs){ this.children=[]; this.append(...xs); },\n"
+                "    setAttribute(k,v){ this[k]=v; },\n"
+                "    addEventListener(ev,fn){ this.listeners[ev]=fn; },\n"
+                "    add(opt){ this.children.push(opt); }\n"
+                "  };\n"
+                "}\n"
+                "function allText(n){ return (n.textContent||'') + ' ' + (n.children||[]).map(allText).join(' '); }\n"
+                "function findButtons(n, out=[]){ if(n.tag==='button') out.push(n); for(const c of (n.children||[])) findButtons(c, out); return out; }\n"
+                "global.Option = function(t,v){ return {tag:'option', textContent:t, value:v, children:[]}; };\n"
+                "global.document = {createTextNode: t=>({tag:'#text', textContent:t, children:[]})};\n"
+                "const make = (t,c='',x='')=>el(t,c,x);\n"
+                "const list = v=>Array.isArray(v)?v:[];\n"
+                "const cut = (s,n)=>String(s||'').slice(0,n);\n"
+                "const normalized = s=>String(s||'').toLowerCase();\n"
+                "const plural = (n,f)=>n+' '+f[0];\n"
+                "const keyed = (x)=>x;\n"
+                "const toolButton = (lbl,fn,cls='')=>{ const b=el('button',cls,lbl); b.onclick=fn; return b; };\n"
+                "const toolWarning = (parent,msg)=>{ parent.append(el('div','tools-warning',msg)); };\n"
+                "const ruleField = (lbl,ctrl)=>{ const w=el('div','rule-field',lbl); w.append(ctrl); return w; };\n"
+                "const ruleScopeText = r=>r.scope;\n"
+                "const ruleMark = ()=>el('span');\n"
+                "const ruleHasSkill = ()=>false;\n"
+                "const ruleLength = s=>String(s||'').length;\n"
+                "const dateText = s=>String(s||'');\n"
+                "const changedBy = ()=>'';\n"
+                "const openRuleEditor = ()=>{};\n"
+                "const openRuleRemoval = ()=>{};\n"
+                "const state = {scenarioQuery: 'unchanged'};\n"
+                "let lastMode = '';\n"
+                "const setMode = m=>{ lastMode = m; };\n"
+                f"const retiredMapData = {json.dumps(cat_snap['retired_builtins'])};\n"
+                "const scenariosState = {subtab:'', scope:'global', category:'', editing:null, data:{platform:{retired_builtins:retiredMapData}}};\n"
+                "const rulesState = {data:{scenario_problem:{error:'retired rule', rules:["
+                "{rule_id:'r1', replacement:'review', hint:'use review'},"
+                "{rule_id:'r2', replacement:null, hint:'unpack signoff'}"
+                "]}}};\n"
+                + rules_src[rc0:rc1]
+                + "\nconst c1 = renderRuleCard({id:'r1', scope:'global', text:'t', scenario:'pre-commit-review', updated_at:'now'});\n"
+                  "assert.ok(allText(c1).includes('устарел: use review'));\n"
+                  "findButtons(c1).find(b=>b.textContent==='pre-commit-review').onclick();\n"
+                  "assert.equal(state.scenarioQuery, 'review');\n"
+                  "assert.equal(lastMode, 'scenarios');\n"
+                  "const c2 = renderRuleCard({id:'r2', scope:'global', text:'t', scenario:'block-human-signoff', updated_at:'now'});\n"
+                  "findButtons(c2).find(b=>b.textContent==='block-human-signoff').onclick();\n"
+                  "assert.equal(state.scenarioQuery, '');\n"
+                  "function allScenarioCatalogEntries(){ return {stored:[], builtins:[], all:[]}; }\n"
+                  "function isScenarioVisibleInContext(){ return true; }\n"
+                  "function scenarioIsBlock(){ return true; }\n"
+                  "function scenarioScopeText(){ return 'builtin'; }\n"
+                  "function scenarioBlockReference(it){ return {scenario:it.id}; }\n"
+                  "function scenarioStepRole(){ return 'agent'; }\n"
+                  "function prettyStepLabel(s){ return s.title||s.id; }\n"
+                  "const SCN_STEP_META = {};\n"
+                  "function pushScenarioUndo(){}\n"
+                  "function markScenarioDirty(){}\n"
+                  "function renderScenarios(){}\n"
+                  "function confirmLeaveScenarioEditor(fn){ fn(); }\n"
+                + blk_src[r0:r1]
+                + "\n"
+                + blk_src[i0:i1]
+                + "\nconst box1 = el('div');\n"
+                  "renderScenarioBlockInspector({scope:'global', project_id:null, draft:{steps:[]}}, {id:'st1', type:'scenario', params:{scenario:'block-human-signoff'}}, {\n"
+                  "  box:box1, def:{id:'p', inputs:{}}, createRichPromptEditor:()=>({wrap:el('div'), ta:el('textarea')}), bindTextUndo:()=>()=>{}, setActivePrompt:()=>{}\n"
+                  "});\n"
+                  "assert.ok(allText(box1).includes('выведен из встроенной библиотеки'));\n"
+                  "assert.ok(!findButtons(box1).some(b=>b.textContent.includes('Открыть копию кубика')));\n"
+                  "const box2 = el('div');\n"
+                  "renderScenarioBlockInspector({scope:'global', project_id:null, draft:{steps:[]}}, {id:'st2', type:'scenario', params:{scenario:'pre-commit-review'}}, {\n"
+                  "  box:box2, def:{id:'p', inputs:{}}, createRichPromptEditor:()=>({wrap:el('div'), ta:el('textarea')}), bindTextUndo:()=>()=>{}, setActivePrompt:()=>{}\n"
+                  "});\n"
+                  "assert.ok(allText(box2).includes('выведен из библиотеки'));\n"
+                  "process.stdout.write('DOM_OK\\n');\n"
+            )
+            res_dom = subprocess.run([node, "-"], input=dom_harness, capture_output=True, text=True, timeout=20)
+            self.assertEqual(res_dom.returncode, 0, res_dom.stderr)
+            self.assertEqual(res_dom.stdout.strip(), "DOM_OK")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -227,13 +227,7 @@ def fork_partition(definition, src_def, src_steps, source_run, from_step_id, api
 
     # A compiled block finalizes after its children. The children belong to the fork
     # even though they are DAG ancestors of the finalizer, including nested blocks.
-    owned = set()
-    pending = [from_step_id]
-    while pending:
-        sid = pending.pop()
-        if sid not in owned:
-            owned.add(sid)
-            pending.extend(by_def[sid].get("_block_steps", ()))
+    owned = {from_step_id} | scenario_compose.transitive_block_steps(by_def, from_step_id)
     src_by_def = {s["id"]: s for s in src_def["steps"]}
     contexts = None
     if fork_inputs is not None:
@@ -313,7 +307,11 @@ def _legacy_target_results(run_row, definition, steps):
 def build_fork_run_meta(src_row, src_meta, src_def, src_steps, definition, from_step_id, frozen_ids, *,
                         use_latest=False, source_retries=None):
     """Assemble fork run metadata identically for preflight simulation and persisted `fork_run`."""
-    src_is_eval = (src_row["run_kind"] == "eval") or src_meta.get("kind") == "eval" or src_meta.get("case_id") is not None
+    src_is_eval = (
+        scenario_format.row_opt(src_row, "run_kind") == "eval"
+        or src_meta.get("kind") == "eval"
+        or src_meta.get("case_id") is not None
+    )
     fork_meta = {
         "kind": "eval" if src_is_eval else "fork",
         "forked": True,
@@ -327,13 +325,18 @@ def build_fork_run_meta(src_row, src_meta, src_def, src_steps, definition, from_
     retries = source_retries or {}
     fork_meta["frozen_steps"] = list(frozen_ids)
     fork_meta["failed_retries"] = {
-        row["step_key"]: retries[row["step_key"]]
-        for row in src_steps if row["step_id"] in frozen_set and row["step_key"] in retries
+        skey: retries[skey]
+        for row in src_steps
+        for skey in (scenario_format.row_opt(row, "step_key") or scenario_format.row_opt(row, "step_id"),)
+        if scenario_format.row_opt(row, "step_id") in frozen_set and skey in retries
     }
     fork_meta["block_entries"] = scenario_compose.inherited_entries(src_meta, definition, src_def, frozen_ids)
+    src_manual_set = set(src_meta.get("manual_skips") or ())
     inherited_skips = [
-        row["step_key"] for row in src_steps
-        if row["step_id"] in frozen_set and row["step_key"] in set(src_meta.get("manual_skips") or ())
+        skey
+        for row in src_steps
+        for skey in (scenario_format.row_opt(row, "step_key") or scenario_format.row_opt(row, "step_id"),)
+        if scenario_format.row_opt(row, "step_id") in frozen_set and skey in src_manual_set
     ]
     if inherited_skips:
         fork_meta["manual_skips"] = inherited_skips
@@ -345,8 +348,9 @@ def build_fork_run_meta(src_row, src_meta, src_def, src_steps, definition, from_
     ):
         if src_meta.get(inherit_key) is not None:
             fork_meta[inherit_key] = src_meta[inherit_key]
-    if not src_is_eval and src_row["user_task_id"] is not None:
-        fork_meta["user_task_id"] = src_row["user_task_id"]
+    src_task_id = scenario_format.row_opt(src_row, "user_task_id")
+    if not src_is_eval and src_task_id is not None:
+        fork_meta["user_task_id"] = src_task_id
     return fork_meta
 
 

@@ -1865,7 +1865,7 @@ def run_status(conn, api, run_id, *, checked_project=None, include_findings=Fals
     if include_findings:
         deduped, _ = scenario_findings._extract_run_findings(definition, step_rows)
         rem_map = scenario_findings.remediated_files_by_step(definition, step_rows, manual_skips=decode_run_meta(run_row).get("manual_skips") or ())
-        fb_map = scenario_findings.parse_feedback_json(run_row.get("feedback_json"))
+        fb_map = scenario_findings.parse_feedback_json(scenario_format.row_opt(run_row, "feedback_json"))
         enriched = []
         for f in deduped:
             fb = fb_map.get(f["finding_id"]) or {}

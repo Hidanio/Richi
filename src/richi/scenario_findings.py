@@ -1564,16 +1564,16 @@ def remediated_files_by_step(defn, step_rows, *, manual_skips=()):
     tracked_ids = rem_step_ids | ver_step_ids
     rows_by_sid = {}
     for srow in step_rows:
-        sid = srow["step_id"]
+        sid = scenario_format.row_opt(srow, "step_id")
         if sid in tracked_ids:
             rows_by_sid.setdefault(sid, []).append(srow)
     manual_set = set(manual_skips or ())
     by_ancestor = {}
     for rem_sid in rem_step_ids:
         rows = rows_by_sid.get(rem_sid) or ()
-        if not rows or not all(r["status"] in {"done", "skipped"} for r in rows):
+        if not rows or not all(scenario_format.row_opt(r, "status") in {"done", "skipped"} for r in rows):
             continue
-        done_rows = [r for r in rows if r["status"] == "done"]
+        done_rows = [r for r in rows if scenario_format.row_opt(r, "status") == "done"]
         if not done_rows:
             continue
         downstream_verifiers = [vid for vid in ver_step_ids if rem_sid in ancestry.get(vid, ())]
@@ -1586,19 +1586,21 @@ def remediated_files_by_step(defn, step_rows, *, manual_skips=()):
             active_v = [
                 vr for vr in v_rows
                 if not (
-                    vr["status"] == "skipped"
-                    and vr["step_key"] not in manual_set
-                    and (str(vr["reason"] or "").strip() == "if evaluated to false")
+                    scenario_format.row_opt(vr, "status") == "skipped"
+                    and scenario_format.row_opt(vr, "matrix_index") is None
+                    and (scenario_format.row_opt(vr, "step_key") or scenario_format.row_opt(vr, "step_id")) not in manual_set
+                    and (str(scenario_format.row_opt(vr, "reason") or "").strip() == "if evaluated to false")
                 )
             ]
             if not active_v:
                 continue
             for vr in active_v:
-                if vr["status"] != "done" or not vr["result_json"]:
+                raw_vres = scenario_format.row_opt(vr, "result_json")
+                if scenario_format.row_opt(vr, "status") != "done" or not raw_vres:
                     verified_ok = False
                     break
                 try:
-                    vp = json.loads(vr["result_json"])
+                    vp = json.loads(raw_vres)
                 except (ValueError, TypeError):
                     verified_ok = False
                     break
@@ -1612,7 +1614,7 @@ def remediated_files_by_step(defn, step_rows, *, manual_skips=()):
             continue
         fixed_files = set()
         for r in done_rows:
-            raw_res = r["result_json"]
+            raw_res = scenario_format.row_opt(r, "result_json")
             if not raw_res:
                 continue
             try:
