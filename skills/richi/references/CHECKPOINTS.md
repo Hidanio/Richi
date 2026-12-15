@@ -6,6 +6,11 @@ Before planning the next stage, find out what was tried, who decided what and
 which conditions could change the decision. A checkpoint records one stage or
 decision on one topic. Each topic has a current checkpoint and its own history.
 
+Use a checkpoint-aware release for backups and integrity checks after the first
+checkpoint. Older releases can omit Git snapshots referenced only by checkpoints
+from a backup or flag a rebuilt search index as invalid. Take a full backup
+before switching runtimes.
+
 ## Resume a task
 
 Follow [workspace and project checks](../SKILL.md) first. These examples assume
@@ -373,9 +378,10 @@ richi --project-path . checkpoint report task:EXAMPLE-17 --project demo --langua
 ```
 
 `ready_to_close` is `true` only when at least one topic exists and no current
-topic is unfinished or flagged with `needs_recheck`. When `--output` writes the
-`markdown` field to a new file (existing files are never overwritten), publish
-it to the workspace store with [`artifact put`](ARTIFACTS.md) under `--type report` and
+topic is unfinished or flagged with `needs_recheck`. The `--output` option
+writes the `markdown` field to a new file accessible only to its owner.
+Existing files are never overwritten. Publish the report to the workspace
+store with [`artifact put`](ARTIFACTS.md) under `--type report` and
 `--task task:EXAMPLE-17`.
 
 ## What changes the next action

@@ -213,14 +213,21 @@ function branchChoices(point,panelRoute){
 }
 
 function timelineImpact(point,task,page,panelLink){
+  const store=data.store_id;
   const slot=node('div',undefined,'point-impact');
   slot.setAttribute('aria-live','polite');
   async function show(){
     slot.replaceChildren(node('span',t('loading'),'meta'));
     try{
       const q=new URLSearchParams({ref:'entry:'+task,project:page.project,checkpoint_impact:point.id});
-      const impact=page.impact?.target.id===point.id?page.impact:
-        (await jsonRequest('/api/tracker/card?'+q,{headers:headers()})).checkpoints.impact;
+      let impact=page.impact;
+      if(impact?.target.id!==point.id){
+        const result=await jsonRequest('/api/tracker/card?'+q,{headers:headers()});
+        const details=result.checkpoints;
+        if(result.store_id!==store||details?.project!==page.project||details.task!==task||
+           details.impact?.target.id!==point.id)throw Error('Changed checkpoint scope');
+        impact=details.impact;
+      }
       const rows=impact.affected_checkpoints;
       slot.replaceChildren(node('strong',t('checkpointDependents')+' · '+rows.length));
       if(!rows.length)slot.append(node('span',t('checkpointNoDependents'),'meta'));

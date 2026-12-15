@@ -287,12 +287,39 @@ class ScenarioTaskLinkingCLITests(unittest.TestCase):
         self.assertNotIn("obsolete", text)
 
     def _submit(self, run, key, report, *, rejected=False):
-        result = self.cli("scenario", "report", run, key, "--json", "-", stdin_text=json.dumps(report))
+        result = self.cli("--project-path", str(self.repo), "scenario", "report", run, key,
+                          "--json", "-", stdin_text=json.dumps(report))
         self.assertEqual(result["status"], "rejected" if rejected else "accepted", result)
         if rejected:
             self.assertEqual(result["step_status"], "claimed")
             self.assertTrue(result["lease_until"])
         return result
+
+    def test_delegated_review_captures_nested_grounded_findings_without_prompting_the_reviewer(self):
+        step = dict(id="audit", type="instruction", params={"text": "Audit the diff"},
+                    hints=dict(subagent=True), checks=[dict(kind="findings_grounded", path="audit.bugs")])
+        definition = dict(format="richi-scenario", format_version=1, id="nested", title="Review", steps=[step])
+        self.cli("scenario", "apply", "--json", "-", stdin_text=json.dumps(
+            dict(action="add", scope="project", project="svc", definition=definition)))
+        scope = ("--project", "svc")
+        task = self.cli("tracker", "add", "Audit", *scope, "--outcome", "Review", "--request-id", "r")["task_id"]
+        point = dict(id="prior", topic="review", base=None, stage="review", status="done", by="author",
+                     summary="Prior finding", why="Constant value", sources=[{"reference": "app.py"}])
+        self.cli("checkpoint", "put", task, *scope, "--json", "-", stdin_text=json.dumps(point))
+        finding = dict(file="app.py", line=1, severity="P2", title="Constant", evidence="Line one sets x = 1")
+        for bugs in ([], [finding]):
+            run = self.cli("scenario", "run", "nested", *scope, "--task", task)["run_id"]
+            claim = self.cli("scenario", "next", run, "--claim")["step"]
+            self.assertIn("audit.bugs", claim["checkpoint_capture"]["required_on_nonempty_data"])
+            self.assertEqual(claim["text"], "Audit the diff")
+            self.assertIn("Parent only", claim["checkpoint_guidance"])
+            self.assertEqual(claim["checkpoint_context"]["items"][0]["id"], "prior")
+            report = dict(status="done", summary="Reviewed", data={"audit": {"bugs": bugs}})
+            if bugs:
+                rejected = self._submit(run, "audit", report, rejected=True)
+                self.assertEqual(rejected["checkpoint_capture"]["trigger"], "data.audit.bugs")
+                report["checkpoint"] = dict(task=task, id="prior")
+            self._submit(run, "audit", report)
 
     def test_linked_experiment_captures_once_at_submission_and_reaches_the_critic(self):
         scope = ("--project", "svc")
@@ -370,6 +397,32 @@ class ScenarioTaskLinkingCLITests(unittest.TestCase):
         self.assertEqual(self.cli("scenario", "status", run, "--step", key)["checkpoint"], receipt)
         self.assertEqual(steps[final["key"]]["checkpoint"]["skip"], reason)
         self.assertEqual([p["id"] for p in self.cli(*history)["items"]], [point["id"]])
+
+    def test_failed_measurement_captures_timeout_with_partial_results(self):
+        scope = ("--project", "svc")
+        task = self.cli("tracker", "add", "Trial", *scope, "--outcome", "Check target", "--request-id", "t")["task_id"]
+        run = self.cli("scenario", "run", "engineering-research", *scope, "--task", task,
+                       "--input", "question=Does this improve p95?")["run_id"]
+        first = self.cli("scenario", "next", run, "--claim")["step"]
+        self._submit(run, first["key"], dict(status="done", summary="Compare",
+                     data=dict(hypotheses=["p95 drops"], kill_criteria=["p95 grows"])))
+        self.cli("scenario", "answer", run, "approve_experiment", "run_experiments")
+        key = self.cli("scenario", "next", run, "--claim")["step"]["key"]
+        trace = self.root / "trial.log"
+        trace.write_text("Timeout before first sample", encoding="utf-8")
+        source = self.cli("artifact", "put", str(trace), *scope, "--id", "trace", "--base", "0",
+                          "--title", "Log", "--type", "report", "--request-id", "trace", chat=None)["files"][0]
+        report = dict(status="failed", summary="Timeout", data=dict(measurements=[{"error": "Timeout"}]),
+                      artifacts=[source["uri"]])
+        point = dict(id="timeout", topic="latency", stage="trial", base=None, status="inconclusive",
+                     by="author", summary="Timeout", why="No readings")
+        outcome = dict(report, checkpoint=dict(task=task, point=point))
+        self._submit(run, key, outcome, rejected=True)
+        point["sources"] = [dict(reference=source["uri"])]
+        self.assertEqual(self._submit(run, key, outcome)["step_status"], "failed")
+        saved = self.cli("checkpoint", "list", task, *scope, "--history")["items"][0]
+        self.assertEqual(saved["sources"][0]["sha256"], source["sha256"])
+        self.assertNotIn("measurements", saved["sources"][0])
 
     def test_stopping_research_reminds_the_agent_without_inventing_a_decision(self):
         scope = ("--project", "svc")

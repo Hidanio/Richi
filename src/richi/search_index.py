@@ -116,8 +116,11 @@ def _build_annotation_index(conn, objects, api):
     conn.execute("DROP TABLE IF EXISTS " + ANNOTATIONS)
     conn.execute("CREATE TABLE " + ANNOTATIONS + " (sidecar TEXT, prefix TEXT, "
                  "PRIMARY KEY (sidecar, prefix)) WITHOUT ROWID")
-    families = ANNOTATION_FAMILIES
+    # Preserve the original triggers on stores that have never indexed checkpoints.
+    families = LEGACY_ANNOTATION_FAMILIES
     for key, raw in _annotation_rows(conn):
+        if key.startswith(checkpoints.POINTS):
+            families = ANNOTATION_FAMILIES
         try:
             prefixes = _annotation_prefixes(key, raw)
         except (ValueError, TypeError, KeyError, AttributeError, RecursionError):

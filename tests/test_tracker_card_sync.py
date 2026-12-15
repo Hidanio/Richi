@@ -277,7 +277,17 @@ assert.equal(new URL(location.href).searchParams.has('checkpoint_expand'),false)
 const result={target:point,related_records:[],affected_checkpoints:[
   {checkpoint:child,chain:['a','cache']},
   {checkpoint:{...nested,current:false},chain:['old','cache','trial']}]};
-replies.push(respond({checkpoints:{impact:result}}));
+const detail={store_id:'demo',checkpoints:{task:'a',project:'demo',impact:result}};
+for(const mismatch of [{...detail,store_id:'other-store'},
+    {...detail,checkpoints:{...detail.checkpoints,project:'other'}},
+    {...detail,checkpoints:{...detail.checkpoints,task:'other'}},
+    {...detail,checkpoints:{...detail.checkpoints,impact:{...result,target:child}}}]){
+  replies.push(respond(mismatch));
+  const slot=timelineImpact(point,'a',page,label=>node('a',label));
+  await new Promise(setImmediate);requests.pop();
+  assert.ok(text(slot).includes('failed')&&!text(slot).includes('cache'));
+}
+replies.push(respond(detail));
 main.click();await new Promise(setImmediate);
 assert.equal(cardRequest().get('checkpoint_impact'),'a');
 const q=new URL(requests[0].url,location.href).searchParams;
