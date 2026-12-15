@@ -1447,7 +1447,9 @@ def _checkpoint_matches(conn, query, question_text, terms, keys, states, project
     measured = measurements.MeasurementQuery(question_text)
     # Keep values verbatim. Tokenization discards single digits and can
     # conflate a measurement or another field with the requested condition.
-    conditions = re.findall(r"(?:^|[\s,;])([\w.-]+)\s*=\s*([^\s,;?]*)", question_text)
+    conditions = re.findall(r"""(?:^|[\s,;(\[{"'`])([\w.-]+)\s*=\s*([^\s,;?()\[\]{}"'`=]*)""", question_text)
+    # Never label a partial parse as an exact match.
+    complete = bool(conditions) and len(conditions) == question_text.count("=")
     if conditions:
         # A structured match shares at least one key. Even one-letter keys
         # and stop words have prefixes, while punctuation-only keys may not.
@@ -1501,7 +1503,7 @@ def _checkpoint_matches(conn, query, question_text, terms, keys, states, project
             measurement_hits.clear()
             exact_units.clear()
         matched = term_hits | measurement_hits
-        exact = bool(conditions) and all(recorded.get(k) == v for k, v in conditions)
+        exact = complete and all(recorded.get(k) == v for k, v in conditions)
         if exact:
             matched.update(k + "=" + v for k, v in conditions)
         if not matched:

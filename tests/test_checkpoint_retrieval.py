@@ -84,7 +84,8 @@ class CheckpointRetrievalTests(unittest.TestCase):
                 with memory.transaction(self.conn):
                     search_index.build(self.conn, memory)
             for cmd in ("recall", "brief"):
-                for query in ("workers=2", "workers=2 rows=5", "DEMO-17 workers=2"):
+                for query in ("workers=2", "workers=2 rows=5", "DEMO-17 workers=2",
+                              "rows=5 (workers=2)", "rows=5 [workers=2]", "rows=5 `workers=2`"):
                     with self.subTest(cmd=cmd, query=query, indexed=indexed):
                         view = self.read(cmd, query, project="alpha")["results"][0]["checkpoints"]
                         self.assertEqual(view["condition_match"], "exact")
@@ -119,7 +120,8 @@ class CheckpointRetrievalTests(unittest.TestCase):
                         self.assertEqual(matches, {self.task: "approximate", "other": "exact"})
                 single = self.read(cmd, "x=1", project="alpha")["results"][0]
                 self.assertEqual(single["checkpoints"]["condition_match"], "exact")
-                for query in ("workers=2,rows=", "workers=2;rows = 9", "workers=2,workers=4"):
+                for query in ("workers=2,rows=", "workers=2;rows = 9", "workers=2,workers=4",
+                              "workers=2 (rows=100)", "workers=2 rows=5=unknown"):
                     for card in self.read(cmd, query, project="alpha")["results"]:
                         self.assertNotEqual(card.get("checkpoints", {}).get("condition_match"), "exact")
                 outside = self.read(cmd, "workers=2,rows=5", project="beta")["results"]
@@ -152,6 +154,10 @@ class CheckpointRetrievalTests(unittest.TestCase):
         self.assertEqual(check["checkpoint"]["id"], "next")
         self.assertEqual(check["past_attempts"][0]["id"], "p1")
         self.assertFalse(check["past_attempts"][0]["current"])
+        resumed = checkpoints.resume(*args[:3], topic="batch-size")
+        self.assertEqual(resumed["past_attempts"], check["past_attempts"])
+        self.assertIn("workers=2", resumed["continuation"]["prompt"])
+        self.assertIn("Earlier attempts", resumed["continuation"]["prompt"])
         self.assertEqual(checkpoints.check(*args, {})["action"], "review")
         self.assertEqual(checkpoints.check(*args, {"workers": "4"})["action"], "resume")
         self.assertEqual(checkpoints.check(*args, {"workers": "9"})["past_attempts"], [])
@@ -343,6 +349,8 @@ class CheckpointRetrievalTests(unittest.TestCase):
         journal = checkpoints.open_journal(self.conn, self.task, "alpha")
         head = journal.get("p2")
         for fields in ({"status": []}, {"depends_on": 2}, {"base": None}, {"evidence_revisions": {"x": 1}},
+                       {"status": "accepted", "confirmation": {"by": "editor", "reason": "Looked again"}},
+                       {"confirmation": {"by": "editor", "reason": "x" * 6500}},
                        {"sources": [{"reference": "richi://artifact/foreign", "type": "artifact"}]}):
             with self.subTest(fields=fields), self.assertRaisesRegex(memory.MemoryError, "Corrupt checkpoint"):
                 with memory.transaction(self.conn):

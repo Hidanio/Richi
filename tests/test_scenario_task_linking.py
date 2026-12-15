@@ -171,6 +171,28 @@ class ScenarioTaskLinkingCLITests(unittest.TestCase):
             self.assertNotIn("checkpoint_context", step)
             self.assertNotEqual(step.get("user_task_id"), task)
 
+    def test_prior_brief_is_a_snapshot_when_an_accepted_trial_changes_before_claim(self):
+        scope = ("--project", "svc")
+        task = "task:review-latency"
+        record = dict(id=task, kind="task", title="Batching", summary="Compare throughput",
+                      project_ids=["svc"], knowledge_state="confirmed", sources=[{"reference": "trace.log"}])
+        self.cli("entry", "put", "--json", "-", stdin_text=json.dumps(record))
+        trial = dict(id="old", topic="batch", stage="trial", base=None, status="accepted", by="owner",
+                     conditions={"workers": "2"}, summary="Accept two workers.", why="140 ms",
+                     sources=[{"reference": "trace.log"}])
+        put = ("checkpoint", "put", task, *scope, "--json", "-")
+        self.cli(*put, stdin_text=json.dumps(trial))
+        run = self.cli("scenario", "run", "engineering-research", *scope, "--task", task,
+                       "--input", "question=workers=2")["run_id"]
+        first = self.cli("scenario", "next", run)["step"]
+        self.cli(*put, stdin_text=json.dumps(dict(trial, id="new", base="old", status="rejected",
+                                                  summary="Reject two workers.", why="Corrected p95 240 ms")))
+        step = self.cli("scenario", "claim", run, first["key"])["step"]
+        self.assertIn("140 ms", step["text"])
+        self.assertIn("snapshot only", step["text"])
+        self.assertEqual(step["checkpoint_context"]["items"][0]["why"], "Corrected p95 240 ms")
+        self.assertIn("fresh topic heads", step["checkpoint_guidance"])
+
     def test_reclassified_task_does_not_block_claim_or_offer_a_dead_link(self):
         self._add_review_and_record_scenario()
         task = "task:review-target"

@@ -11,7 +11,7 @@ import shlex
 import time
 
 from .checkpoint_data import analysis
-from .checkpoint_data.index import (INDEX, POINTS, PREFIX, STATUSES, UNFINISHED_STATUSES,
+from .checkpoint_data.index import (INDEX, MAX_CHARS, POINTS, PREFIX, STATUSES, UNFINISHED_STATUSES,
                                     current_points, scope_key, validate_store)
 from .entity_scope import entity_projects
 from .errors import MemoryError
@@ -19,7 +19,6 @@ from .errors import MemoryError
 OPTIONAL_TEXT = {"next_step", "revisit_when", "reopen_reason"}
 FIELDS = OPTIONAL_TEXT | {"id", "base", "branch_from", "topic", "stage", "status", "summary", "why", "by",
                           "sources", "experiment", "cleanup_experiment", "conditions", "depends_on"}
-MAX_CHARS = 6000
 MAX_TASK_TOPICS = 1000
 LANGUAGES = ("en", "ru")
 _SETTLED_STATUSES = {"accepted", "rejected", "done"}
@@ -437,6 +436,8 @@ class _Journal:
         saved = dict(point, created_at=stamp, task_updated_at=self.task_revision,
                      evidence_revisions=_evidence(self.conn, self.project, point))
         if confirmation is not None:
+            if len(api.dumps(dict(point, confirmation=confirmation))) > MAX_CHARS:
+                raise MemoryError("Checkpoint including confirmation exceeds 6000 characters")
             saved["confirmation"] = confirmation
         if head:
             self.conn.execute("DELETE FROM metadata WHERE key=?",
@@ -1005,7 +1006,7 @@ def _task_command(command, task_id, *options):
     return ["richi", "checkpoint", command, *args]
 
 
-def _build_continuation(task_meta, project, items, settled, lang):
+def _build_continuation(task_meta, project, items, settled, lang, *, past=(), past_truncated=False):
     task_id = task_meta["id"]
     scope = _option("--project", project)
     commands = [
@@ -1069,6 +1070,17 @@ def _build_continuation(task_meta, project, items, settled, lang):
                 lines.append(("  Следующий вопрос / шаг: {}" if ru else "  Next question / step: {}").format(p["next_step"]))
             if p.get("revisit_when"):
                 lines.append(("  Условие пересмотра: {}" if ru else "  Reconsider when: {}").format(p["revisit_when"]))
+    if past or past_truncated:
+        lines.extend(["", ("Ранее по этим темам. Сверь условия с текущей версией." if ru else
+                           "Earlier attempts. Compare these inputs with the current revision.")])
+        for old in past:
+            conditions = ", ".join(f"{k}={v}" for k, v in sorted(old.get("conditions", {}).items()))
+            lines.append("- {} ({}, {}, {}) — {} — {} · {}".format(
+                old["topic"], old["id"], old["status"], conditions or "—", old["summary"],
+                old["why"], old["source"]["reference"]))
+        if past_truncated:
+            lines.append("Часть истории скрыта. Проверь историю тем." if ru else
+                         "Some history is omitted. Read the topic histories.")
     if settled:
         lines.extend(["", ("Действующие решения по другим темам (учитывай как контекст и ограничения):" if ru else
                            "Established decisions on other topics:")])
@@ -1121,8 +1133,10 @@ def prepare_resume(conn, task_id, project, *, topic=None, journal=None):
         "exp_state": _experiment_state(conn, project, point),
         "db_sources": [_verify_source_db(conn, project, point, src, schema, checks) for src in point["sources"]],
     } for point in all_heads]
+    past, truncated = _past_attempts(journal, topic=topic)
     return {"task_id": task_id, "project": project, "topic": topic, "task_meta": task_meta,
-            "all_heads": all_heads, "artifact_checks": checks, "prepared": prepared}
+            "all_heads": all_heads, "artifact_checks": checks, "prepared": prepared,
+            "past_attempts": past, "past_attempts_truncated": truncated}
 
 
 def _verify_resume_sources(state, settings):
@@ -1225,7 +1239,9 @@ def finish_resume(state, settings=None):
         "project": project, "topic": state["topic"],
         "resumable_count": len(items), "settled_count": len(settled),
         "items": items, "settled": settled_brief,
-        "continuation": _build_continuation(task_meta, project, items, settled, lang),
+        "past_attempts": state["past_attempts"], "past_attempts_truncated": state["past_attempts_truncated"],
+        "continuation": _build_continuation(task_meta, project, items, settled, lang,
+                                            past=state["past_attempts"], past_truncated=state["past_attempts_truncated"]),
     }
 
 
@@ -1356,8 +1372,8 @@ def _render_report_markdown(data, lang):
     lines.append("## {}".format("Действующие выводы по темам" if ru else "Current decisions by topic"))
     lines.append("")
     if not data["active_decisions"]:
-        lines.append("_{}_".format("Подтверждённых действующих решений пока нет." if ru
-                                   else "No settled topic decisions recorded yet."))
+        lines.append("_{}_".format("Среди актуальных выводов нет принятых или завершённых." if ru
+                                   else "No current conclusions marked accepted or done."))
         lines.append("")
     for p in data["active_decisions"]:
         lines.append("### {} ({}, {})".format(_md_inline(p["topic"]), _md_code(p["status"]), _md_code(p["id"])))

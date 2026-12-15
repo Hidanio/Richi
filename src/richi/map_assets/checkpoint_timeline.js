@@ -5,9 +5,7 @@ function taskCheckpointTabs(el,record,page){
   area.id='checkpoints';
   function tab(label,selected,mode,focus){
     const url=new URL(location.href);
-    for(const key of [...url.searchParams.keys()]){
-      if(key==='checkpoints'||key.startsWith('checkpoint_'))url.searchParams.delete(key);
-    }
+    clearCheckpointQuery(url);
     url.hash=mode?'checkpoints':'';
     if(mode)url.searchParams.set('checkpoints',mode);
     if(focus)url.searchParams.set('checkpoint_impact',focus);
@@ -237,6 +235,7 @@ function timelineImpact(point,task,page,panelLink){
       if(impact.task_decision_card?.needs_review)slot.append(node('span',t('checkpointCardReview'),'warning'));
       if(rows.length||impact.related_records.length||impact.task_decision_card?.needs_review){
         const all=node('details');
+        all.dataset.checkpointFold='impact';
         all.append(node('summary',t('checkpointAllImpact')));
         all.ontoggle=()=>{
           if(all.open&&all.children.length===1)all.append(renderCheckpointImpactPanel(impact,task,page.project,null,panelLink));

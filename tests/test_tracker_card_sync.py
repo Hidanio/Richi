@@ -186,15 +186,18 @@ function detail(stale){
   const point={...rows[250],by:'agent',why:'Measured',created_at:'2026-01-02T03:04:05Z',sources:[],
     needs_recheck:stale,recheck_reasons:stale?['entry_changed:proof']:[]};
   return respond({...card,checkpoints:{tree:true,project,items:[point],
-    impact:{target:point,affected_checkpoints:[],related_records:[]}}});
+    impact:{target:point,affected_checkpoints:[],related_records:stale?[{ref:'entry:note'}]:[]}}});
 }
 replies.push(detail(false));find('tree:p250').click({detail:0});await turn();
 const inspect=host.querySelector('.tree-inspector');
 assert.ok(text(inspect).includes('Measured'));
 assert.ok(!text(inspect).includes('checkpointRecheck'));
 const left=viewport.scrollLeft;assert.ok(left>10000);
+inspect.querySelector('details').open=true;
 replies.push(respond(response),detail(true));
 await refreshBoard();
+assert.deepEqual(inspect.querySelectorAll('details').map(el=>[el.dataset.checkpointFold,!!el.open]),
+  [['impact',false],['evidence',true]]);
 assert.ok(text(inspect).includes('entry_changed · proof'));
 assert.ok(text(find('tree:p250')).includes('checkpointRecheck'));
 assert.equal(viewport.scrollLeft,left);
@@ -202,6 +205,24 @@ assert.equal(find('tree:p250').attributes['aria-expanded'],'true');
 inspect.onkeydown({key:'Escape',stopPropagation(){},preventDefault(){}});
 assert.equal(document.activeElement.dataset.checkpoint,'tree:p250');
 assert.equal(find('tree:p250').attributes['aria-expanded'],'false');
+
+// The first poll after selecting a point includes its impact and redraws the inspector.
+document.activeElement=null;
+const origin={...rows[0],by:'agent',why:'Measured',created_at:'2026-01-02T03:04:05Z',sources:[],branches:[]};
+const mainPage={...page,items:[origin]};
+const impact={target:origin,affected_checkpoints:[],related_records:[{ref:'entry:note'}]};
+let line=checkpointSection({native_id:'a'},mainPage);
+document.getElementById=id=>line.querySelectorAll('button').find(b=>b.id===id)||line.querySelectorAll('div').find(d=>d.id===id);
+draw=()=>{line=checkpointSection({native_id:'a'},data.checkpoints)};
+replies.push(respond({checkpoints:{impact}}));
+line.querySelector('.path-point').click();
+await turn();
+const folds=()=>line.querySelectorAll('details');
+assert.equal(folds().length,2);
+for(const el of folds())el.open=true;
+replies.push(respond({...card,checkpoints:{...mainPage,impact}}));
+await refreshBoard();
+assert.deepEqual(folds().map(el=>el.open),[true,true]);
 """)
 
     def test_task_summary_and_lane_keep_experiments_separate_from_dependencies(self):
@@ -305,7 +326,7 @@ const point={id:'p2',base:'p1',topic:'cache',stage:'trial',by:'agent',status:'re
   created_at:'2026-01-02T03:04:05Z',summary:'<img src=x>',why:'Memory use grew',conditions:{workers:'8'},
   needs_recheck:true,recheck_reasons:['entry_changed:trial:one'],depends_on:['baseline'],experiment:'trial:one',
   confirmation:{by:'reviewer',reason:'Rechecked source'},
-  sources:[{reference:'javascript:alert(1)'},{reference:'https://example.test',locator:'log 12',revision:'run 4',
+  sources:[{reference:'entry:a'},{reference:'javascript:alert(1)'},{reference:'https://example.test',locator:'log 12',revision:'run 4',
     measurements:[{metric:'p95',value:'230',unit:'ms',sample:'1000 requests'}]}]};
 const page={history:true,project:'demo',items:[point],previous_offset:0,has_more:true,next_offset:10};
 const section=checkpointSection(record,page);
@@ -331,6 +352,11 @@ assert.equal(links(filtered).find(a=>a.textContent==='next').href.searchParams.g
 assert.equal(links(filtered).find(a=>a.textContent==='checkpointHistory').href.searchParams.has('checkpoint_topic'),false);
 assert.equal(urls['experiment · trial:one'].searchParams.has('checkpoints'),false);
 assert.equal(urls['experiment · trial:one'].searchParams.has('checkpoint_offset'),false);
+const self=urls['entry:a'];
+assert.equal(self.searchParams.get('ref'),cardRef);
+assert.equal(self.searchParams.get('project'),project);
+assert.equal(self.searchParams.get('offset'),'25');
+assert.ok(![...self.searchParams.keys()].some(key=>key.startsWith('checkpoint')));
 location.href+='&checkpoint_topic=cache';
 setUrl();replies.push(respond(card),respond(card));await load();await refreshBoard();
 for(const request of requests){
@@ -367,7 +393,11 @@ const richPage={
     after:point,
     lineage:'direct_revision',
     identical:false,
-    field_changes:{why:{before:'Old reason',after:'Memory use grew'}},
+    field_changes:{why:{before:'Old reason',after:'Memory use grew'},
+      confirmation:{before:{by:'first',reason:'First review',token:'hide-me'},
+        after:{by:'second',reason:'Reviewed revision',token:'hide-me'}}},
+    evidence_changes:{'trial:one':{before:'2026-03-01T10:00:00Z',after:'2026-03-01T10:30:00Z'},
+      'note:added':{before:null,after:'2026-03-01T10:15:00Z'}},
     condition_changes:{workers:{change:'changed',before:'2',after:'8'}},
     measurement_changes:[{metric:'p95',unit:'ms',change:'changed',delta:'-85',
       before:{value:'315',sample:'1000 req',label:'Old run',revision:'rev-1'},
@@ -392,6 +422,12 @@ const richPage={
 };
 const renderedPanels=checkpointSection(record,richPage);
 const panelText=parts(renderedPanels).join(' ');
+assert.ok(!panelText.includes('hide-me')&&!panelText.includes('[object Object]'));
+assert.ok(panelText.includes('checkpointBefore · first · First review'));
+assert.ok(panelText.includes('checkpointAfter · second · Reviewed revision'));
+assert.ok(panelText.includes('checkpointEvidenceEntry'));
+assert.ok(panelText.includes('trial:one 2026-03-01T10:00:00Z 2026-03-01T10:30:00Z'));
+assert.ok(panelText.includes('note:added — 2026-03-01T10:15:00Z'));
 for(const expected of ['<script>alert(1)</script>','recovery_resume_scratch','scratch_intact',
   'lineage_direct_revision','-85 ms','Old run','rev-1','d'.repeat(64),'2026-03-02','row 1','row 2','dep-new','dep-old','Keep write-through?','p2 → r1','<b>literal</b>']){
   assert.ok(panelText.includes(expected),expected);

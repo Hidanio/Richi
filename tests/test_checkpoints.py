@@ -149,6 +149,8 @@ class CheckpointTests(TestCase):
         args = ("checkpoint", "confirm", self.task, "--project", "search")
         with self.assertRaises(checkpoints.CheckpointConflict):
             self.cli(*args, "c1", "--id", "c2")
+        with self.assertRaisesRegex(memory.MemoryError, "6000"):
+            self.cli(*args, "c2", "--id", "c3", "--reason", "x" * 12000)
         self.cli(*args, "c2", "--id", "c3", "--by", "reviewer", "--reason", "Same inputs")
         with self.assertRaises(checkpoints.CheckpointConflict):
             self.cli(*args, "c2", "--id", "c3")
@@ -192,6 +194,13 @@ class CheckpointTests(TestCase):
         self.assertEqual(set(review["evidence_revisions"]), {"experiment", "note"})
         self.assertEqual(self.cli(*args, "--review-token", review["token"])["status"], "created")
         self.assertEqual(self.listing()["items"][0]["evidence_revisions"], review["evidence_revisions"])
+        diff = self.cli("checkpoint", "diff", self.task, "c1", "c2", "--project", "search")
+        self.assertFalse(diff["identical"])
+        self.assertEqual(set(diff["evidence_changes"]), {"experiment", "note"})
+        for key, versions in diff["evidence_changes"].items():
+            self.assertEqual(versions["before"], diff["before"]["evidence_revisions"][key])
+            self.assertEqual(versions["after"], review["evidence_revisions"][key])
+        self.assertEqual(diff["field_changes"]["confirmation"]["after"], {"by": None, "reason": None})
 
     def test_projected_topic_cycle_is_rejected_and_legacy_cycle_can_be_repaired(self):
         self.put([point("a1", topic="alpha"), point("b1", topic="beta"),

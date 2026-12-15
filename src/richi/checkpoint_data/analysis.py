@@ -151,6 +151,17 @@ def diff_points(journal, before_id, after_id):
         if b_val != a_val:
             field_changes[field] = {"before": b_val, "after": a_val}
 
+    def reviewer(point):
+        if "confirmation" in point:
+            return {k: point["confirmation"].get(k) for k in ("by", "reason")}
+        return None
+
+    if reviewer(before) != reviewer(after):
+        field_changes["confirmation"] = {"before": reviewer(before), "after": reviewer(after)}
+    b_pins, a_pins = before["evidence_revisions"], after["evidence_revisions"]
+    evidence_changes = {key: {"before": b_pins.get(key), "after": a_pins.get(key)}
+                        for key in sorted(set(b_pins) | set(a_pins)) if b_pins.get(key) != a_pins.get(key)}
+
     b_cond = before.get("conditions", {})
     a_cond = after.get("conditions", {})
     condition_changes = {}
@@ -172,7 +183,8 @@ def diff_points(journal, before_id, after_id):
     return {
         "task": journal.task_id, "project": journal.project, "before": before, "after": after,
         "same_topic": before["topic"] == after["topic"], "lineage": lineage,
-        "identical": (not field_changes and not condition_changes and not measurement_changes
+        "evidence_changes": evidence_changes,
+        "identical": (not field_changes and not evidence_changes and not condition_changes and not measurement_changes
                       and not source_changes["added"] and not source_changes["removed"]
                       and not source_changes["modified"] and b_deps == a_deps),
         "field_changes": field_changes, "condition_changes": condition_changes,

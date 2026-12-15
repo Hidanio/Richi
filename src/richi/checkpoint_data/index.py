@@ -8,6 +8,7 @@ from .. import artifact_objects, cleanup
 from ..errors import MemoryError
 
 
+MAX_CHARS = 6000
 PREFIX = "checkpoint:v1:"
 POINTS = PREFIX + "point:"
 INDEX = PREFIX + "index:"
@@ -98,10 +99,15 @@ def _validate_point(conn, project, point, cid, store, api):
     if "cleanup_experiment" in point:
         # A restore does not include live experiment receipts.
         cleanup.validate_experiment_id(point["cleanup_experiment"])
+    generated = {"evidence_revisions", "created_at", "task_updated_at"}
+    if len(api.dumps({k: v for k, v in point.items() if k not in generated})) > MAX_CHARS:
+        raise ValueError("oversized checkpoint")
     if "confirmation" in point:
         confirmation = point["confirmation"]
         if not isinstance(confirmation, dict) or point["base"] is None:
             raise ValueError("invalid confirmation")
+        if set(confirmation) - {"by", "reason", "review_token"} or not {"by", "reason"} <= set(confirmation):
+            raise ValueError("invalid confirmation fields")
         if confirmation.get("by") is not None:
             api.identifier(confirmation["by"], "by")
         api.string(confirmation.get("reason"), "reason", nullable=True)
@@ -175,6 +181,25 @@ def _expected_index(conn, scope, points):
     return expected
 
 
+def _validate_confirmation(conn, scope, point):
+    prefix = POINTS + scope_key(*scope)
+
+    def read(identity):
+        row = conn.execute("SELECT value FROM metadata WHERE key=?", (prefix + identity,)).fetchone()
+        if not row:
+            raise ValueError("missing confirmation input")
+        return json.loads(row[0])
+
+    base = read(point["base"])
+    mutable = {"id", "base", "created_at", "task_updated_at", "confirmation",
+               "evidence_revisions", "depends_on"}
+    if any(point.get(k) != base.get(k) for k in (point.keys() | base.keys()) - mutable):
+        raise ValueError("confirmation changes the decision")
+    if ([read(d)["topic"] for d in point.get("depends_on", [])]
+            != [read(d)["topic"] for d in base.get("depends_on", [])]):
+        raise ValueError("confirmation changes dependency topics")
+
+
 def validate_store(conn, api):
     """Check all journal keys without trusting the stored indexes or reading external sources."""
     if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='metadata'").fetchone():
@@ -189,6 +214,8 @@ def validate_store(conn, api):
                 raise ValueError("invalid point encoding")
             point = json.loads(raw)
             _validate_point(conn, scope[0], point, cid, store, api)
+            if "confirmation" in point:
+                _validate_confirmation(conn, scope, point)
             by_scope.setdefault(scope, []).append((point["created_at"], cid, point["topic"],
                                                    point["base"], point.get("depends_on", []), point.get("branch_from")))
         expected = {}
@@ -199,7 +226,7 @@ def validate_store(conn, api):
                 raise ValueError("unexpected index entry " + key)
         if expected:
             raise ValueError("missing index entry " + next(iter(expected)))
-    except (ValueError, TypeError, RecursionError, MemoryError) as exc:
+    except (ValueError, TypeError, RecursionError, MemoryError, KeyError, AttributeError) as exc:
         raise MemoryError("Corrupt checkpoint metadata: " + str(exc)) from exc
 
 

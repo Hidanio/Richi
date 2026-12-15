@@ -328,3 +328,5 @@ When using `checkpoint resume`, check the basis of active topics first. The prom
 A confirmation preserves the decision author and retry reason. Fields `confirmation.by` and `confirmation.reason` identify the review. It adds a revision without counting another trial. If a legacy cycle blocks repair, inspect `remediation_blocked_by_cycle` and correct the dependency with a new `put` revision.
 
 The publication command from the task checks the reviewed Markdown with `--expected-sha256`. Reopen the report if it changed. A failed write stops publication.
+
+In `checkpoint resume`, `past_attempts` contains up to three prior failed attempts from the most recent 100 revisions. Use `--topic` to restrict the history scan to one topic. Check `evidence_changes` in `checkpoint diff` to compare pinned entry revisions. Confirmation details count toward the 6000-character checkpoint limit.

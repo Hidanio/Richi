@@ -233,9 +233,8 @@ function drawCheckpointDiagram({host,content,count,state,model,page,panelRoute,r
           if(target)labelPoint(target,p);
         }
         const updated=checkpointEntry(point,page.task,result,(label,opts)=>panelRoute(label,opts,result));
-        const expanded=Array.from(body.querySelectorAll('details'),el=>el.open);
+        restoreCheckpointFolds(body,updated);
         body.replaceChildren(updated);
-        body.querySelectorAll('details').forEach((el,i)=>{if(expanded[i])el.open=true;});
         if(initial&&focus!==null){
           const top=inspect.getBoundingClientRect().top;
           if(top>innerHeight-200)window.scrollBy(0,top-innerHeight+200);

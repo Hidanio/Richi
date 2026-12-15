@@ -861,7 +861,8 @@ def _memory_lines(card, position, include_summary):
                 flags.append("recheck")
             if preview.get("condition_match") == "approximate":
                 flags.append("approximate")
-            marker = heading + " — checkpoint " + _memory_text(point["id"]) + " (" + ", ".join(flags) + ")"
+            marker = (heading + " — snapshot only, verify the current topic before use. Checkpoint "
+                      + _memory_text(point["id"]) + " (" + ", ".join(flags) + ")")
             conditions = json.dumps(point.get("conditions", {}), ensure_ascii=False, sort_keys=True)
             yield (marker + " in " + scope + " " + _memory_text(conditions) + " — "
                    + _memory_text(point["summary"]) + " — " + _memory_text(point["why"]))
