@@ -7,6 +7,7 @@ from unittest import TestCase
 from unittest.mock import patch
 
 from richi import artifact_backup, checkpoints, git_evidence, memory
+from richi.checkpoint_data import analysis
 import test_artifact_storage
 import test_git_evidence
 import test_tracker_cli
@@ -109,8 +110,8 @@ class CheckpointTests(TestCase):
                     else:
                         saved["branch_from"] = anchor
                     conn.execute("UPDATE metadata SET value=? WHERE key=?", (memory.dumps(saved), key))
-                    checkpoints.validate_store(conn)
-            checkpoints.validate_store(conn)
+                    checkpoints.validate_store(conn, memory)
+            checkpoints.validate_store(conn, memory)
 
     def test_long_lineage_includes_the_earliest_branch_and_dependency_anchor(self):
         with closing(memory.connect(self.store.db)) as conn:
@@ -119,7 +120,7 @@ class CheckpointTests(TestCase):
                 journal.cache[str(n)] = dict(id=str(n), topic="limit", base=str(n - 1) if n else None)
             self.assertEqual(journal.lineage("0", "10000"), "ancestor")
             self.assertEqual(journal.lineage("10000", "0"), "reverse_ancestor")
-            self.assertEqual(checkpoints._ancestor_ids(journal.get("10000"), journal.cache)[-1], "0")
+            self.assertEqual(analysis._ancestor_ids(journal.get("10000"), journal.cache)[-1], "0")
 
     def test_topic_limit_does_not_prevent_finishing_or_replaying_a_long_trial(self):
         with patch.object(checkpoints, "MAX_TASK_TOPICS", 1):
@@ -148,11 +149,156 @@ class CheckpointTests(TestCase):
         args = ("checkpoint", "confirm", self.task, "--project", "search")
         with self.assertRaises(checkpoints.CheckpointConflict):
             self.cli(*args, "c1", "--id", "c2")
+        with self.assertRaisesRegex(memory.MemoryError, "6000"):
+            self.cli(*args, "c2", "--id", "c3", "--reason", "x" * 12000)
         self.cli(*args, "c2", "--id", "c3", "--by", "reviewer", "--reason", "Same inputs")
         with self.assertRaises(checkpoints.CheckpointConflict):
             self.cli(*args, "c2", "--id", "c3")
+        with self.assertRaises(checkpoints.CheckpointConflict):
+            self.put(point("c3", base="c2", summary="A different conclusion"))
         self.assertEqual(self.cli(*args, "c2", "--id", "c3", "--by", "reviewer",
                                   "--reason", "Same inputs")["status"], "replayed")
+
+    def test_confirmation_compares_reviewed_dependencies_and_replays_even_after_a_later_revision(self):
+        self.put([point("a1", topic="alpha"), point("b1", topic="beta", depends_on=["a1"]),
+                  point("a2", topic="alpha", base="a1", status="accepted", summary="50 ms")])
+        args = ("checkpoint", "confirm", self.task, "b1", "--id", "b2", "--project", "search")
+        reviewed = self.check(topic="beta")["checkpoint"]["confirmation_review"]
+        self.assertEqual(reviewed["depends_on"], ["a2"])
+        with self.assertRaisesRegex(checkpoints.CheckpointConflict, "review-token"):
+            self.cli(*args)
+        self.put(point("a3", topic="alpha", base="a2", summary="500 ms", status="rejected"))
+        with self.assertRaises(checkpoints.CheckpointConflict):
+            self.cli(*args, "--review-token", reviewed["token"])
+        fresh = self.check(topic="beta")["checkpoint"]["confirmation_review"]
+        self.assertEqual(fresh["depends_on"], ["a3"])
+        guarded = (*args, "--review-token", fresh["token"])
+        self.assertEqual(self.cli(*guarded)["status"], "created")
+        self.assertEqual(self.check(topic="beta")["checkpoint"]["depends_on"], ["a3"])
+        self.put(point("a4", topic="alpha", base="a3"))
+        self.assertEqual(self.cli(*guarded)["status"], "replayed")
+        with self.assertRaises(checkpoints.CheckpointConflict):
+            self.cli(*args, "--review-token", reviewed["token"])
+
+    def test_confirmation_compares_reviewed_experiment_and_source_revisions(self):
+        for kind in ("experiment", "note"):
+            self.store.sqlwrite("entry", dict(id=kind, title="Trial", kind=kind, project_ids=["search"],
+                                               summary="50 rows", knowledge_state="confirmed"))
+        self.put(point(experiment="experiment", sources=[{"reference": "entry:note"}]))
+        args = ("checkpoint", "confirm", self.task, "c1", "--id", "c2", "--project", "search")
+        for kind in ("experiment", "note"):
+            previous = self.listing()["items"][0].get("confirmation_review")
+            self.store.sqlwrite("entry", dict(id=kind, title="Trial", kind=kind, project_ids=["search"],
+                                               summary="500 rows", knowledge_state="confirmed"))
+            with self.assertRaises(checkpoints.CheckpointConflict):
+                self.cli(*args, *(("--review-token", previous["token"]) if previous else ()))
+        review = self.listing()["items"][0]["confirmation_review"]
+        self.assertEqual(set(review["evidence_revisions"]), {"experiment", "note"})
+        self.assertEqual(self.cli(*args, "--review-token", review["token"])["status"], "created")
+        self.assertEqual(self.listing()["items"][0]["evidence_revisions"], review["evidence_revisions"])
+        diff = self.cli("checkpoint", "diff", self.task, "c1", "c2", "--project", "search")
+        self.assertFalse(diff["identical"])
+        self.assertEqual(set(diff["evidence_changes"]), {"experiment", "note"})
+        for key, versions in diff["evidence_changes"].items():
+            self.assertEqual(versions["before"], diff["before"]["evidence_revisions"][key])
+            self.assertEqual(versions["after"], review["evidence_revisions"][key])
+        self.assertEqual(diff["field_changes"]["confirmation"]["after"], {"by": None, "reason": None})
+
+    def test_projected_topic_cycle_is_rejected_and_legacy_cycle_can_be_repaired(self):
+        self.put([point("a1", topic="alpha"), point("b1", topic="beta"),
+                  point("c1", topic="charlie", depends_on=["b1"]),
+                  point("b2", topic="beta", base="b1", depends_on=["a1"])])
+        cycle = point("a2", topic="alpha", base="a1", depends_on=["c1"])
+        with self.assertRaisesRegex(memory.MemoryError, "Circular topic dependency"):
+            self.put(cycle)
+        # Simulate a journal written before projected-topic validation.
+        with patch.object(checkpoints._Journal, "_check_dependencies"):
+            self.put(cycle)
+        args = ("checkpoint", "impact", self.task, "a2", "--project", "search")
+        legacy = self.cli(*args)
+        self.assertEqual(legacy["remediation_order"], [])
+        self.assertEqual(legacy["remediation_blocked_by_cycle"], ["alpha", "beta", "charlie"])
+        self.put(point("a3", topic="alpha", base="a2"))
+        self.assertEqual(self.cli(*args)["remediation_blocked_by_cycle"], [])
+        self.assertEqual(len(self.listing("--history")["items"]), 6)
+
+    def test_impact_orders_only_live_dependencies_when_topics_change_direction(self):
+        self.put([point("root", topic="root", status="accepted"),
+                  point("b1", topic="beta", depends_on=["root"]),
+                  point("c1", topic="charlie", depends_on=["b1"]),
+                  point("c2", topic="charlie", base="c1", depends_on=["root"]),
+                  point("b2", topic="beta", base="b1", depends_on=["c2"])])
+        impact = self.cli("checkpoint", "impact", self.task, "root", "--project", "search")
+        self.assertEqual([item["checkpoint_id"] for item in impact["remediation_order"]], ["c2", "b2"])
+        self.assertEqual(impact["remediation_blocked_by_cycle"], [])
+
+    def test_diff_tracks_source_and_locator_across_measurement_swaps_and_reordering(self):
+        def measured(ref, locator, value):
+            return {"reference": ref, "locator": locator,
+                    "measurements": [{"metric": "p95", "value": value, "unit": "ms", "sample": "1k"}]}
+
+        before = [measured("one", "a", "200"), measured("two", "a", "100"), measured("two", "b", "50")]
+        after = [measured("two", "b", "100"), measured("one", "a", "50"), measured("two", "a", "200")]
+        self.put([point(sources=before), point("c2", base="c1", sources=list(reversed(before))),
+                  point("c3", base="c2", sources=after)])
+        args = ("checkpoint", "diff", self.task, "c1", "--project", "search")
+        self.assertTrue(self.cli(*args, "c2")["identical"])
+        result = self.cli(*args, "c3")
+        self.assertFalse(result["identical"])
+        self.assertEqual(result["unchanged_measurements_count"], 0)
+        self.assertEqual([(m["after"]["reference"], m["after"]["locator"], m["delta"])
+                          for m in result["measurement_changes"]],
+                         [("one", "a", "-150"), ("two", "a", "+100"), ("two", "b", "+50")])
+
+    def test_same_file_revisions_bind_each_measurement(self):
+        def measured(revision, value):
+            return dict(reference="run.csv", locator="row 1", revision=revision,
+                        measurements=[dict(metric="p95", unit="ms", value=value, sample="1k")])
+        self.put([point(sources=[measured("v1", "100"), measured("v2", "200")]),
+                  point("c2", base="c1", sources=[measured("v1", "200"), measured("v2", "100")]),
+                  point("c3", base="c2", sources=[measured("v1", "150"), measured("v2", "150")])])
+        diff = self.cli("checkpoint", "diff", self.task, "c1", "c2", "--project", "search")
+        self.assertFalse(diff["identical"])
+        self.assertEqual([(m["after"]["revision"], m["delta"]) for m in diff["measurement_changes"]],
+                         [("v1", "+100"), ("v2", "-100")])
+        report = self.cli("checkpoint", "report", self.task, "--project", "search")
+        self.assertEqual(report["counts"]["measurements"], 6)
+        self.assertIn("run.csv (row 1) · v2", report["markdown"])
+
+    def test_publication_requires_the_reviewed_markdown(self):
+        import hashlib
+        self.put(point())
+        args = ("checkpoint", "report", self.task, "--project", "search")
+        reviewed = self.cli(*args)["markdown"]
+        guard = ("--expected-sha256", hashlib.sha256(reviewed.encode()).hexdigest())
+        self.assertEqual(self.cli(*args, *guard)["markdown"], reviewed)
+        self.put(point("revision", base="c1", why="Changed before publication"))
+        path = self.store.root / "stale.md"
+        with self.assertRaises(checkpoints.CheckpointConflict):
+            self.cli(*args, *guard, "--output", str(path))
+        self.assertFalse(path.exists())
+
+    def test_confirmations_preserve_decision_author_and_do_not_inflate_trials(self):
+        self.put([point(), point("c2", base="c1", reopen_reason="Different hardware")])
+        for i in range(2, 6):
+            self.cli("checkpoint", "confirm", self.task, "c%d" % i, "--id", "c%d" % (i + 1),
+                     "--project", "search", "--by", "reviewer", "--reason", "Formatting")
+        head = self.listing()["items"][0]
+        self.assertEqual((head["by"], head["reopen_reason"]), ("owner", "Different hardware"))
+        self.assertEqual(head["confirmation"], {"by": "reviewer", "reason": "Formatting"})
+        past = self.check("workers=2", "rows=50")["past_attempts"]
+        self.assertEqual([p["id"] for p in past], ["c1"])
+        report = self.cli("checkpoint", "report", self.task, "--project", "search")
+        self.assertEqual(report["counts"]["revisions"], 6)
+        self.assertEqual(report["counts"]["rejected"], 2)
+
+    def test_decimal_delta_is_exact_or_unavailable_with_extreme_exponents(self):
+        delta = analysis._decimal_delta
+        self.assertEqual(delta("1", "1e29"), "+" + "9" * 29)
+        self.assertEqual(delta("0", "1e-500"), "+1E-500")
+        self.assertIsNone(delta("0", "1e-1000500"))
+        self.assertIsNone(delta("1", "1e500"))
+        self.assertIsNone(delta("1", "NaN"))
 
     def test_batch_topics_history_clock_replay_after_completion(self):
         initial = self.cli("entry", "get", self.task, "--history")
@@ -407,7 +553,7 @@ class CheckpointTests(TestCase):
         self.assertEqual(res_empty["items"][0]["scratch"]["status"], "intact")
         self.assertEqual(res_empty["items"][0]["recovery_action"], "resume_scratch")
         self.assertEqual(res_empty["items"][0]["verified_sources"][0]["source_kind"], "external")
-        self.assertTrue(res_empty["items"][0]["all_sources_available"])
+        self.assertIsNone(res_empty["items"][0]["all_sources_available"])
 
         from richi import cleanup
         settings = resolve_settings(db=self.store.db)
@@ -544,6 +690,8 @@ class CheckpointTests(TestCase):
         self.assertEqual(imp_h2["counts"]["migrated_historical"], 0)
         self.assertEqual([x["topic"] for x in imp_h2["remediation_order"]], ["hash-seed", "shard-layout", "rebalance"])
         self.assertTrue(imp_h2["task_decision_card"]["needs_review"])
+        self.assertEqual([(r["ref"], r["relation"]) for r in imp_h2["related_records"]],
+                         [("entry:note:consumer", "cites_experiment")])
 
         out_md = self.store.root / "assembled-report.md"
         rep = self.cli("checkpoint", "report", self.task, "--project", "search",
@@ -654,7 +802,11 @@ class CheckpointTests(TestCase):
         ])
         d_fwd = self.cli("checkpoint", "diff", self.task, "m-order-1", "m-order-2", "--project", "search")
         d_rev = self.cli("checkpoint", "diff", self.task, "m-order-3", "m-order-2", "--project", "search")
-        self.assertEqual(d_fwd["measurement_changes"], d_rev["measurement_changes"])
+        forward, reverse = d_fwd["measurement_changes"], d_rev["measurement_changes"]
+        self.assertEqual(forward[0]["before"]["observed_at"], "2026-12-01")
+        self.assertEqual(reverse[0]["before"]["observed_at"], "2026-12-02")
+        self.assertEqual(forward[0]["after"], reverse[0]["after"])
+        self.assertEqual(forward[0]["delta"], reverse[0]["delta"])
         self.assertEqual(d_fwd["measurement_changes"][0]["delta"], "-5")
         self.assertEqual(len(d_fwd["source_changes"]["modified"]), 1)
 
@@ -665,6 +817,9 @@ class CheckpointTests(TestCase):
                        sources=[{"reference": "https://example.test/ru"}]))
         imp_a2 = self.cli("checkpoint", "impact", self.task, "a2", "--project", "search")
         self.assertTrue(imp_a2["task_decision_card"]["needs_review"])
+        inherited = [r["ref"] for r in imp_a2["related_records"]]
+        self.assertIn("entry:note:ver-cite", inherited)
+        self.assertNotIn("entry:note:foreign", inherited)
         imp_a1 = self.cli("checkpoint", "impact", self.task, "a1", "--project", "search")
         rel_refs = [r["ref"] for r in imp_a1["related_records"]]
         self.assertIn("entry:note:ver-cite", rel_refs)
@@ -792,6 +947,15 @@ class CheckpointCliTests(TestCase):
         self.assertEqual([c["id"] for c in fixture["cases"]], list(mod.CASE_RUNNERS))
         with patch("sys.stderr", io.StringIO()):
             self.assertEqual(mod.main(["--output", str(fixture_path)]), 1)
+        import tempfile
+        collision = next(c for c in fixture["cases"] if c["id"] == "parallel_topic_collision")
+        with tempfile.TemporaryDirectory() as tmp:
+            arms = mod._run_case_4(Path(tmp), collision, fixture["project"], 60, mod._subprocess_config())
+            self.assertEqual(set(arms), set(mod.ARMS))
+            for arm in arms.values():
+                self.assertTrue(arm.checks["stale_write_blocked"])
+                self.assertTrue(arm.checks["unambiguous_parallel_role_decisions"])
+                self.assertTrue(arm.database_unchanged_by_reads)
 
     def test_confirm_finish_readiness_tracker_search_punisher_and_integrity(self):
         from contextlib import closing
@@ -840,11 +1004,12 @@ class CheckpointCliTests(TestCase):
         self.assertIn("Confirm upstream dependency first", premature["error"])
 
         # Confirm a1 -> a2 (and test idempotent replay of a2).
-        c_a2 = cli(*actor, "checkpoint", "confirm", task, "a1", "--id", "a2", *project,
-                   "--by", "reviewer", "--reason", "Editorial update only")
+        review = items["hash-fn"]["confirmation_review"]
+        args = (*actor, "checkpoint", "confirm", task, "a1", "--id", "a2", *project,
+                "--by", "reviewer", "--reason", "Editorial update only", "--review-token", review["token"])
+        c_a2 = cli(*args)
         self.assertEqual(c_a2["status"], "created")
-        replay_a2 = cli(*actor, "checkpoint", "confirm", task, "a1", "--id", "a2", *project,
-                        "--by", "reviewer", "--reason", "Editorial update only")
+        replay_a2 = cli(*args)
         self.assertEqual(replay_a2["status"], "replayed")
 
         # Confirming stale non-head a1 with a new ID conflicts.
@@ -852,13 +1017,15 @@ class CheckpointCliTests(TestCase):
         self.assertEqual(stale_conf["code"], "conflict")
 
         # Confirm downstream b1 -> b2: upgrades depends_on from ["a1"] to ["a2"] and clears needs_recheck.
-        c_b2 = cli(*actor, "checkpoint", "confirm", task, "b1", "--id", "b2", *project)
+        b1 = cli(*actor, "checkpoint", "list", task, *project, "--topic", "pool-workers")["items"][0]
+        c_b2 = cli(*actor, "checkpoint", "confirm", task, "b1", "--id", "b2", *project,
+                   "--review-token", b1["confirmation_review"]["token"])
         self.assertEqual(c_b2["status"], "created")
         refreshed = {p["topic"]: p for p in cli(*actor, "checkpoint", "list", task, *project)["items"]}
         self.assertFalse(refreshed["hash-fn"]["needs_recheck"])
         self.assertFalse(refreshed["pool-workers"]["needs_recheck"])
         self.assertEqual(refreshed["pool-workers"]["depends_on"], ["a2"])
-        self.assertEqual(refreshed["hash-fn"]["reopen_reason"], "Editorial update only")
+        self.assertEqual(refreshed["hash-fn"]["confirmation"]["reason"], "Editorial update only")
 
         # 2. Finishing a task while b2 is still in_progress surfaces checkpoint_readiness AND punisher review finding.
         plan = cli(*actor, "tracker", "plan", task, *project, "--request-id", "plan-t1")
@@ -893,4 +1060,4 @@ class CheckpointCliTests(TestCase):
         self.assertIn("corrupt_checkpoint_metadata", bad_pun["finding_counts"])
         with closing(memory.connect(db_path, readonly=True)) as v_conn:
             with self.assertRaisesRegex(memory.MemoryError, "Corrupt checkpoint metadata"):
-                checkpoints.validate_store(v_conn)
+                checkpoints.validate_store(v_conn, memory)

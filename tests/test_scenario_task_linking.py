@@ -149,6 +149,103 @@ class ScenarioTaskLinkingCLITests(unittest.TestCase):
             self.assertNotIn("checkpoint_hint", rendered)
             self.assertNotIn("checkpoint_guidance", rendered)
 
+    def test_brief_for_a_different_task_forwards_scope_and_rejection_without_becoming_a_link(self):
+        scope = ("--project", "svc")
+        task = "task:DEMO-17"
+        record = dict(id=task, kind="task", title="Batching", summary="Try larger batches.",
+                      project_ids=["svc"], knowledge_state="confirmed", sources=[{"reference": "trace.log"}])
+        self.cli("entry", "put", "--json", "-", stdin_text=json.dumps(record))
+        trial = dict(id="reject-2", topic="batch", stage="trial", base=None, status="rejected", by="owner",
+                     conditions={"workers": "2"}, summary="Reject two workers.", why="230 ms exceeds 200 ms",
+                     sources=[{"reference": "trace.log"}])
+        self.cli("checkpoint", "put", task, *scope, "--json", "-", stdin_text=json.dumps(trial))
+        start = ("scenario", "run", "engineering-research", *scope, "--input", "question=workers=2")
+        other = self.cli("tracker", "add", "Another study", *scope, "--outcome", "Check cost",
+                         "--request-id", "second-study")["task_id"]
+        for extra in ((), ("--task", other)):
+            run = self.cli(*start, *extra)["run_id"]
+            step = self.cli("scenario", "next", run)["step"]
+            self.assertIn("reject-2", step["text"])
+            self.assertIn("230 ms exceeds 200 ms", step["text"])
+            self.assertNotIn("Try larger batches.", step["text"])
+            self.assertNotIn("checkpoint_context", step)
+            self.assertNotEqual(step.get("user_task_id"), task)
+
+    def test_prior_brief_is_a_snapshot_when_an_accepted_trial_changes_before_claim(self):
+        scope = ("--project", "svc")
+        task = "task:review-latency"
+        record = dict(id=task, kind="task", title="Batching", summary="Compare throughput",
+                      project_ids=["svc"], knowledge_state="confirmed", sources=[{"reference": "trace.log"}])
+        self.cli("entry", "put", "--json", "-", stdin_text=json.dumps(record))
+        trial = dict(id="old", topic="batch", stage="trial", base=None, status="accepted", by="owner",
+                     conditions={"workers": "2"}, summary="Accept two workers.", why="140 ms",
+                     sources=[{"reference": "trace.log"}])
+        put = ("checkpoint", "put", task, *scope, "--json", "-")
+        self.cli(*put, stdin_text=json.dumps(trial))
+        run = self.cli("scenario", "run", "engineering-research", *scope, "--task", task,
+                       "--input", "question=workers=2")["run_id"]
+        first = self.cli("scenario", "next", run)["step"]
+        self.cli(*put, stdin_text=json.dumps(dict(trial, id="new", base="old", status="rejected",
+                                                  summary="Reject two workers.", why="Corrected p95 240 ms")))
+        step = self.cli("scenario", "claim", run, first["key"])["step"]
+        self.assertIn("140 ms", step["text"])
+        self.assertIn("snapshot only", step["text"])
+        self.assertEqual(step["checkpoint_context"]["items"][0]["why"], "Corrected p95 240 ms")
+        self.assertIn("fresh topic heads", step["checkpoint_guidance"])
+
+    def test_reclassified_task_does_not_block_claim_or_offer_a_dead_link(self):
+        self._add_review_and_record_scenario()
+        task = "task:review-target"
+        record = dict(id=task, kind="task", title="Review", summary="Test",
+                      project_ids=["svc"], knowledge_state="hypothesis")
+        self.cli("entry", "put", "--json", "-", stdin_text=json.dumps(record))
+        run = self.cli("scenario", "run", "audit-and-record", "--project", "svc", "--task", task)["run_id"]
+        stamp = self.cli("entry", "get", task)["updated_at"]
+        self.cli("entry", "put", "--json", "-", stdin_text=json.dumps(
+            dict(record, kind="note", expected_updated_at=stamp)))
+        for args in (("next", run), ("claim", run, "audit")):
+            step = self.cli("scenario", *args)["step"]
+            self.assertNotIn("checkpoint_hint", step)
+            self.assertNotIn("checkpoint_context", step)
+            self.assertIn("artifact_task_id", step)
+
+    def test_linked_research_refreshes_rejections_across_chats_claims_and_gate(self):
+        scope = ("--project", "svc")
+        task = self.cli("tracker", "add", "Latency", *scope, "--outcome", "Pick worker count",
+                        "--request-id", "work")["task_id"]
+        trial = dict(id="reject-2", topic="batch", stage="trial", base=None, status="rejected", by="owner",
+                     conditions={"workers": "2"}, summary="Reject two workers.", why="230 ms exceeds 200 ms",
+                     revisit_when="Change worker count", sources=[{"reference": "trace.log", "locator": "line 17"}])
+        self.cli("checkpoint", "put", task, *scope, "--json", "-", stdin_text=json.dumps(trial))
+        start = ("scenario", "run", "engineering-research", *scope, "--input", "question=Queue latency")
+        other = self.cli(*start)["run_id"]
+        self.assertNotIn("checkpoint_context", self.cli("scenario", "next", other)["step"])
+        chat = "antigravity:new-chat"
+        run = self.cli(*start, "--task", task, chat=chat)["run_id"]
+        def step(*args):
+            return self.cli("scenario", *args, chat=chat)["step"]
+        first = step("next", run)
+        ctx = first["checkpoint_context"]
+        self.assertEqual(ctx["task_state"], "hypothesis")
+        self.assertEqual(ctx["items"][0]["why"], trial["why"])
+        self.assertIn("avoid repeating", first["checkpoint_guidance"])
+        self.assertEqual(first["artifact_task_id"], "task:scenario-" + run)
+        next_trial = dict(trial, id="accept-4", base="reject-2", conditions={"workers": "4"},
+                          status="accepted", summary="Use four workers", why="145 ms")
+        self.cli("checkpoint", "put", task, *scope, "--json", "-", stdin_text=json.dumps(next_trial))
+        fresh = step("claim", run, first["key"])["checkpoint_context"]
+        self.assertEqual(fresh["items"][0]["id"], "accept-4")
+        self.assertFalse(fresh["past_attempts"][0]["current"])
+        self.assertEqual(fresh["past_attempts"][0]["source"]["locator"], "line 17")
+        result = dict(status="done", summary="Check worker count",
+                      data=dict(hypotheses=["improved latency"], kill_criteria=["p95 over 200 ms"]))
+        self.cli("scenario", "report", run, first["key"], "--json", "-", stdin_text=json.dumps(result), chat=chat)
+        gate = step("next", run)
+        self.assertEqual(gate["checkpoint_context"], fresh)
+        self.assertEqual(gate["id"], "approve_experiment")
+        self.assertNotIn("report_command", gate)
+        self.assertNotIn("artifact_task_id", gate)
+
     def test_backlog_excludes_synthetic_scenario_run_entries_and_blocks_todo_promotion_to_them(self):
         self._add_review_and_record_scenario()
         added = self.cli("tracker", "add", "Real backlog task", "--project", "svc", "--outcome", "Clean UI", "--request-id", "req-add-1")

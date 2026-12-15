@@ -30,12 +30,12 @@ class CheckpointRetrievalTests(unittest.TestCase):
         with memory.transaction(self.conn):
             memory.entry_put(self.conn, dict(record, **fields))
 
-    def point(self, project="alpha", **fields):
+    def point(self, project="alpha", *, task=None, **fields):
         point = dict(id="p1", topic="batch-size", base=None, stage="review", status="rejected",
                      by="owner", summary="Keep batches small.", why="Larger batches exceeded the latency limit.",
                      sources=[{"reference": "trial.log"}])
         with memory.transaction(self.conn):
-            checkpoints.put(self.conn, self.task, project, dict(point, **fields), memory)
+            checkpoints.put(self.conn, task or self.task, project, dict(point, **fields), memory)
 
     def read(self, command, query="DEMO-17", **options):
         defaults = dict(query=query, limit=6, max_chars=16000, no_semantic=True, for_planning=command == "brief")
@@ -71,6 +71,130 @@ class CheckpointRetrievalTests(unittest.TestCase):
                     self.assertEqual(current["next_step"], "Measure smaller batches.")
                     self.assertTrue(current["needs_recheck"])
                     self.assertNotIn("checkpoints", cards.get("trial", {}))
+
+    def test_exact_conditions_match_one_trial_and_survive_single_digit_tokenization(self):
+        from richi import search_index
+
+        self.entry()
+        for i in (2, 20, 7, 8, 9):
+            self.point(id=f"p{i}", topic=f"t{i}", status="rejected" if i == 2 else "accepted",
+                       conditions={"workers": str(i), "rows": "5" if i == 2 else "2"})
+        for indexed in (False, True):
+            if indexed:
+                with memory.transaction(self.conn):
+                    search_index.build(self.conn, memory)
+            for cmd in ("recall", "brief"):
+                for query in ("workers=2", "workers=2 rows=5", "DEMO-17 workers=2",
+                              "rows=5 (workers=2)", "rows=5 [workers=2]", "rows=5 `workers=2`"):
+                    with self.subTest(cmd=cmd, query=query, indexed=indexed):
+                        view = self.read(cmd, query, project="alpha")["results"][0]["checkpoints"]
+                        self.assertEqual(view["condition_match"], "exact")
+                        self.assertEqual(view["items"][0]["id"], "p2")
+                        self.assertEqual(view["items"][0]["conditions"]["workers"], "2")
+                approx = self.read(cmd, "workers=2 rows=2", project="alpha")["results"][0]["checkpoints"]
+                self.assertEqual(approx["condition_match"], "approximate")
+
+    def test_condition_pairs_stay_together_and_outrank_other_tasks_prose(self):
+        from richi import search_index
+
+        self.entry()
+        self.point(conditions={"workers": "2", "rows": "5", "x": "1"})
+        self.entry("other", jira_key=None, title="Workers and rows", summary="Queue backpressure on workers.")
+        self.point(task="other", status="accepted", conditions={"workers": "2", "rows": "50"},
+                   summary="Queue backpressure on workers.")
+        self.entry("unrelated", jira_key=None)
+        self.point(task="unrelated", conditions={"pool": "2"}, summary="Workers and rows.")
+        for indexed in (False, True):
+            if indexed:
+                with memory.transaction(self.conn):
+                    search_index.build(self.conn, memory)
+            for cmd in ("recall", "brief"):
+                for separator in (",", ";", ", ", "; ", " "):
+                    with self.subTest(cmd=cmd, indexed=indexed, separator=separator):
+                        query = f"workers=2{separator}rows=5 queue backpressure"
+                        first = self.read(cmd, query, project="alpha", limit=1)["results"][0]
+                        self.assertEqual(first["id"], self.task)
+                        self.assertEqual(first["checkpoints"]["condition_match"], "exact")
+                        cards = self.read(cmd, f"workers=2{separator}rows=50", project="alpha")["results"]
+                        matches = {c["id"]: c["checkpoints"]["condition_match"] for c in cards}
+                        self.assertEqual(matches, {self.task: "approximate", "other": "exact"})
+                single = self.read(cmd, "x=1", project="alpha")["results"][0]
+                self.assertEqual(single["checkpoints"]["condition_match"], "exact")
+                for query in ("workers=2,rows=", "workers=2;rows = 9", "workers=2,workers=4",
+                              "workers=2 (rows=100)", "workers=2 rows=5=unknown"):
+                    for card in self.read(cmd, query, project="alpha")["results"]:
+                        self.assertNotEqual(card.get("checkpoints", {}).get("condition_match"), "exact")
+                outside = self.read(cmd, "workers=2,rows=5", project="beta")["results"]
+                self.assertFalse(any("checkpoints" in card for card in outside))
+
+    def test_sentence_ending_punctuation_is_a_fallback_after_literal_values(self):
+        self.entry()
+        self.point(conditions={"workers": "2"})
+        self.point(id="p2", topic="alternative", status="accepted", conditions={"workers": "4"})
+        def selected(command):
+            result = self.read(command, "Should we retry workers=2?", project="alpha")
+            preview = result["results"][0]["checkpoints"]
+            return preview["items"][0]["id"], preview["condition_match"]
+
+        for command in ("recall", "brief"):
+            self.assertEqual(selected(command), ("p1", "approximate"))
+        self.point(id="literal", topic="literal", conditions={"workers": "2?"})
+        for command in ("recall", "brief"):
+            self.assertEqual(selected(command), ("literal", "exact"))
+
+    def test_literal_condition_values_are_never_matched_as_a_prefix(self):
+        from richi import search_index
+
+        self.entry()
+        values = {"dataset": "batch[0]", "type": "decimal(18,2)", "workers": "2,000", "lang": "python(3.12)"}
+        self.point(conditions=values)
+        self.point(id="p2", topic="alternative", status="accepted",
+                   conditions=dict(dataset="batch", type="decimal", workers="2", lang="python"))
+        for indexed in (False, True):
+            if indexed:
+                with memory.transaction(self.conn):
+                    search_index.build(self.conn, memory)
+            for cmd in ("recall", "brief"):
+                for query in [*(f"{k}={v}" for k, v in values.items()), "workers=2,000,type=decimal(18,2)"]:
+                    with self.subTest(query=query, cmd=cmd, indexed=indexed):
+                        preview = self.read(cmd, query, project="alpha")["results"][0]["checkpoints"]
+                        self.assertEqual(preview["condition_match"], "exact")
+                        self.assertEqual(preview["items"][0]["id"], "p1")
+
+    def test_handoff_carries_direct_rejection_and_marks_truncation(self):
+        self.entry()
+        self.point(id="stop", why="230 ms exceeds 200 ms", conditions={"workers": "2"},
+                   revisit_when="New worker count")
+        for i in range(9):
+            self.point(id=f"p{i}", topic=f"t{i}", status="accepted")
+        self.point(id="next", topic="stage", status="in_progress", depends_on=["stop"])
+        args = (self.conn, self.task, "alpha")
+        for cmd in ("brief", "recall"):
+            view = self.read(cmd)["results"][0]["checkpoints"]
+            self.assertEqual([p["id"] for p in view["items"]][:2], ["next", "stop"])
+        res = checkpoints.resume(*args)
+        self.assertEqual(len(res["settled"]), 10)
+        for text in ("stop", "230 ms", "workers=2", "New worker count", "trial.log", "2 decisions omitted"):
+            self.assertIn(text, res["continuation"]["prompt"])
+        self.assertIn("richi checkpoint resume task:DEMO-17 --project alpha", res["continuation"]["commands"])
+
+    def test_check_changed_inputs_and_prior_failure_are_not_resume_instructions(self):
+        self.entry()
+        self.point(conditions={"workers": "2"})
+        self.point(id="next", base="p1", status="in_progress", conditions={"workers": "4"})
+        args = (self.conn, self.task, "alpha", "batch-size")
+        check = checkpoints.check(*args, {"workers": "2"})
+        self.assertEqual(check["action"], "compare_changes")
+        self.assertEqual(check["checkpoint"]["id"], "next")
+        self.assertEqual(check["past_attempts"][0]["id"], "p1")
+        self.assertFalse(check["past_attempts"][0]["current"])
+        resumed = checkpoints.resume(*args[:3], topic="batch-size")
+        self.assertEqual(resumed["past_attempts"], check["past_attempts"])
+        self.assertIn("workers=2", resumed["continuation"]["prompt"])
+        self.assertIn("Earlier attempts", resumed["continuation"]["prompt"])
+        self.assertEqual(checkpoints.check(*args, {})["action"], "review")
+        self.assertEqual(checkpoints.check(*args, {"workers": "4"})["action"], "resume")
+        self.assertEqual(checkpoints.check(*args, {"workers": "9"})["past_attempts"], [])
 
     def test_project_and_checkout_are_strict_even_though_ordinary_recall_only_boosts(self):
         self.entry(project_ids=["alpha", "beta"])
@@ -227,7 +351,7 @@ class CheckpointRetrievalTests(unittest.TestCase):
         self.point("beta", topic="hash", summary="Другой проект", why="Иные условия")
         for i in range(4):
             self.point(id="recent-" + str(i), topic="other-" + str(i))
-        checkpoints.validate_store(self.conn)
+        checkpoints.validate_store(self.conn, memory)
         for indexed in (False, True):
             if indexed:
                 with memory.transaction(self.conn):
@@ -259,16 +383,18 @@ class CheckpointRetrievalTests(unittest.TestCase):
         journal = checkpoints.open_journal(self.conn, self.task, "alpha")
         head = journal.get("p2")
         for fields in ({"status": []}, {"depends_on": 2}, {"base": None}, {"evidence_revisions": {"x": 1}},
+                       {"status": "accepted", "confirmation": {"by": "editor", "reason": "Looked again"}},
+                       {"confirmation": {"by": "editor", "reason": "x" * 6500}},
                        {"sources": [{"reference": "richi://artifact/foreign", "type": "artifact"}]}):
             with self.subTest(fields=fields), self.assertRaisesRegex(memory.MemoryError, "Corrupt checkpoint"):
                 with memory.transaction(self.conn):
                     self.conn.execute("UPDATE metadata SET value=? WHERE key=?",
                                       (json.dumps(dict(head, **fields)), journal.data + "p2"))
-                    checkpoints.validate_store(self.conn)
+                    checkpoints.validate_store(self.conn, memory)
         with self.assertRaisesRegex(memory.MemoryError, "Corrupt checkpoint"), memory.transaction(self.conn):
             self.conn.execute("UPDATE metadata SET value='p1' WHERE key=?", (journal.index + "head:batch-size",))
             self.conn.execute("UPDATE metadata SET key=?,value='p1' WHERE key=?",
                               (journal.index + "current:" + journal.get("p1")["created_at"],
                                journal.index + "current:" + head["created_at"]))
-            checkpoints.validate_store(self.conn)
-        checkpoints.validate_store(self.conn)
+            checkpoints.validate_store(self.conn, memory)
+        checkpoints.validate_store(self.conn, memory)

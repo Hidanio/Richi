@@ -2,15 +2,18 @@
 
 from datetime import datetime
 import json
+import re
 
-from . import artifact_objects, measurement_values
-from .errors import ArtifactError, MemoryError
+from .. import artifact_objects, cleanup
+from ..errors import MemoryError
 
 
+MAX_CHARS = 6000
 PREFIX = "checkpoint:v1:"
 POINTS = PREFIX + "point:"
 INDEX = PREFIX + "index:"
 STATUSES = {"proposed", "accepted", "rejected", "in_progress", "done", "inconclusive", "invalid"}
+UNFINISHED_STATUSES = {"in_progress", "invalid", "inconclusive", "proposed"}
 _DECODER = json.JSONDecoder()
 
 
@@ -76,7 +79,7 @@ def current_points(conn, project=None, *, gate="", patterns=()):
             yield pid, tid, point
 
 
-def _validate_point(point, cid, store):
+def _validate_point(conn, project, point, cid, store, api):
     if (not isinstance(point, dict) or point.get("id") != cid
             or not all(_text(point.get(k)) for k in ("topic", "stage", "by", "summary", "why", "created_at", "task_updated_at"))
             or not _text(point.get("status")) or point["status"] not in STATUSES
@@ -87,28 +90,62 @@ def _validate_point(point, cid, store):
         raise ValueError("invalid checkpoint fields")
     if datetime.fromisoformat(point["created_at"].replace("Z", "+00:00")).tzinfo is None:
         raise ValueError("invalid checkpoint timestamp")
+    for key in ("id", "topic", "stage", "by", "branch_from", "experiment"):
+        if key in point:
+            api.identifier(point[key], key)
+    for key in ("next_step", "reopen_reason", "revisit_when"):
+        if key in point:
+            api.string(point[key], key)
+    if "cleanup_experiment" in point:
+        # A restore does not include live experiment receipts.
+        cleanup.validate_experiment_id(point["cleanup_experiment"])
+    generated = {"evidence_revisions", "created_at", "task_updated_at"}
+    if len(api.dumps({k: v for k, v in point.items() if k not in generated})) > MAX_CHARS:
+        raise ValueError("oversized checkpoint")
+    if "confirmation" in point:
+        confirmation = point["confirmation"]
+        if not isinstance(confirmation, dict) or point["base"] is None:
+            raise ValueError("invalid confirmation")
+        if set(confirmation) - {"by", "reason", "review_token"} or not {"by", "reason"} <= set(confirmation):
+            raise ValueError("invalid confirmation fields")
+        if confirmation.get("by") is not None:
+            api.identifier(confirmation["by"], "by")
+        api.string(confirmation.get("reason"), "reason", nullable=True)
+        token = confirmation.get("review_token")
+        if token is not None and (not isinstance(token, str) or not re.fullmatch("[0-9a-f]{64}", token)):
+            raise ValueError("invalid review token")
     deps = point.get("depends_on", [])
-    if not isinstance(deps, list) or not all(map(_text, deps)) or len(set(deps)) != len(deps):
+    if len(api.string_list(deps, "depends_on")) != len(deps):
         raise ValueError("invalid dependencies")
     conditions = point.get("conditions", {})
-    if not isinstance(conditions, dict) or not all(_text(k) and _text(v) for k, v in conditions.items()):
+    if not isinstance(conditions, dict) or any(
+        not _text(k) or "=" in k or any(ord(char) < 32 for char in k) or not _text(v)
+        for k, v in conditions.items()
+    ):
         raise ValueError("invalid conditions")
     evidence = set()
     if "experiment" in point:
         if not _text(point["experiment"]):
             raise ValueError("invalid experiment")
         evidence.add(point["experiment"])
-    for src in point["sources"]:
-        if not isinstance(src, dict) or not _text(src.get("reference")):
-            raise ValueError("invalid source")
+    for src in api.sources(point["sources"]):
         if src["reference"].startswith("entry:"):
             evidence.add(src["reference"][6:])
         if src["reference"].startswith("richi://artifact/") or src.get("type") == "artifact":
             if src.get("type") != "artifact":
                 raise ValueError("untyped artifact reference")
-            artifact_objects.parse(src["reference"], store)
-        if "measurements" in src:
-            measurement_values.validate(src["measurements"])
+            entity, uid, path = artifact_objects.parse(src["reference"], store)
+            # Versions, manifests and project memberships are append-only. A missing
+            # target is corruption even when only a historical checkpoint cites it.
+            row = conn.execute(
+                """SELECT f.sha256 FROM artifact_versions v
+                   JOIN artifact_projects p ON p.entity_id=v.entity_id AND p.project_id=?
+                   LEFT JOIN artifact_files f ON f.entity_id=v.entity_id AND f.version_uid=v.version_uid AND f.path=?
+                   WHERE v.entity_id=? AND v.version_uid=? AND v.closed=1""",
+                (project, path, entity, uid),
+            ).fetchone()
+            if row is None or (path is not None and row[0] is None) or src.get("sha256") != row[0]:
+                raise ValueError("invalid artifact citation for " + cid)
     pins = point["evidence_revisions"]
     if evidence != set(pins) or not all(map(_text, pins.values())):
         raise ValueError("invalid evidence revisions")
@@ -144,7 +181,26 @@ def _expected_index(conn, scope, points):
     return expected
 
 
-def validate_store(conn):
+def _validate_confirmation(conn, scope, point):
+    prefix = POINTS + scope_key(*scope)
+
+    def read(identity):
+        row = conn.execute("SELECT value FROM metadata WHERE key=?", (prefix + identity,)).fetchone()
+        if not row:
+            raise ValueError("missing confirmation input")
+        return json.loads(row[0])
+
+    base = read(point["base"])
+    mutable = {"id", "base", "created_at", "task_updated_at", "confirmation",
+               "evidence_revisions", "depends_on"}
+    if any(point.get(k) != base.get(k) for k in (point.keys() | base.keys()) - mutable):
+        raise ValueError("confirmation changes the decision")
+    if ([read(d)["topic"] for d in point.get("depends_on", [])]
+            != [read(d)["topic"] for d in base.get("depends_on", [])]):
+        raise ValueError("confirmation changes dependency topics")
+
+
+def validate_store(conn, api):
     """Check all journal keys without trusting the stored indexes or reading external sources."""
     if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='metadata'").fetchone():
         return
@@ -157,7 +213,9 @@ def validate_store(conn):
             if not isinstance(raw, str):
                 raise ValueError("invalid point encoding")
             point = json.loads(raw)
-            _validate_point(point, cid, store)
+            _validate_point(conn, scope[0], point, cid, store, api)
+            if "confirmation" in point:
+                _validate_confirmation(conn, scope, point)
             by_scope.setdefault(scope, []).append((point["created_at"], cid, point["topic"],
                                                    point["base"], point.get("depends_on", []), point.get("branch_from")))
         expected = {}
@@ -168,7 +226,7 @@ def validate_store(conn):
                 raise ValueError("unexpected index entry " + key)
         if expected:
             raise ValueError("missing index entry " + next(iter(expected)))
-    except (ValueError, TypeError, RecursionError, ArtifactError) as exc:
+    except (ValueError, TypeError, RecursionError, MemoryError, KeyError, AttributeError) as exc:
         raise MemoryError("Corrupt checkpoint metadata: " + str(exc)) from exc
 
 

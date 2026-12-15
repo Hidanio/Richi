@@ -1420,7 +1420,45 @@ def _task_checkpoints(conn, item, record, project, checked_project):
     if not scope or scope not in projects:
         return None
     from . import checkpoints
-    return checkpoints.preview(conn, record["id"], scope, preferred=item.get("checkpoint_id"))
+    preview = checkpoints.preview(conn, record["id"], scope, preferred=item.get("checkpoint_id"))
+    if preview and "checkpoint" in item["reasons"]:
+        for match in ("exact", "approximate"):
+            if "checkpoint_condition_" + match in item["reasons"]:
+                preview["condition_match"] = match
+    return preview
+
+
+def _prefer_exact_conditions(items):
+    """Keep actual inputs ahead of similar prose, including after semantic reranking."""
+    preferred = EXACT_QUERY_ROUTES | {"checkpoint_condition_exact"}
+
+    def priority(item):
+        if not preferred.isdisjoint(item["reasons"]):
+            return 0
+        return 1 if "checkpoint_condition_punctuation" in item["reasons"] else 2
+
+    if any("checkpoint_condition_exact" in item["reasons"] or "checkpoint_condition_punctuation" in item["reasons"]
+           for item in items):
+        items.sort(key=priority)
+
+
+def _condition_pairs(question):
+    """Preserve values like decimal(18,2), batch[0] and 2,000 verbatim."""
+    wrappers = {"(": ")", "[": "]", "{": "}", '"': '"', "'": "'", "`": "`"}
+    # A comma or semicolon separates two assignments only when a key follows.
+    # A value ends at whitespace or the next assignment, never at punctuation
+    # inside it. Remove a matching wrapper only if it opened before the key.
+    markers = list(re.finditer(r"""(?:^|\s|[,;]\s*)([(\[{"'`]?)([\w.-]+)\s*=\s*""", question))
+    pairs = []
+    for i, marker in enumerate(markers):
+        opener, key = marker.groups()
+        stop = markers[i + 1].start() if i + 1 < len(markers) else len(question)
+        tokens = question[marker.end():stop].split(maxsplit=1)
+        value = tokens[0] if tokens else ""
+        if opener and value.endswith(wrappers[opener]):
+            value = value[:-1]
+        pairs.append((key, value))
+    return pairs, bool(pairs) and len(pairs) == question.count("=") and all(v for _, v in pairs)
 
 
 def _checkpoint_matches(conn, query, question_text, terms, keys, states, project, anchor_project, api):
@@ -1433,17 +1471,27 @@ def _checkpoint_matches(conn, query, question_text, terms, keys, states, project
     scope_project = anchor_project or project
     cp_terms = [normalize(term) for term in terms if len(term) > 1]
     measured = measurements.MeasurementQuery(question_text)
-    probes = measured.lookup_terms().union(cp_terms)
-    for term in cp_terms:
-        probes.update(search_prefixes(term))
-    if not probes:
-        return
-    gate, patterns = search_index.annotation_gate(conn, probes)
+    conditions, complete = _condition_pairs(question_text)
+    if conditions:
+        # A structured match shares at least one key. Even one-letter keys
+        # and stop words have prefixes, while punctuation-only keys may not.
+        words = [WORDS.search(normalize(key)) for key, _ in conditions]
+        probes = {word.group() for word in words} if all(words) else set()
+    else:
+        probes = measured.lookup_terms().union(cp_terms)
+        for term in cp_terms:
+            probes.update(search_prefixes(term))
+        if not probes:
+            return
+    gate, patterns = search_index.annotation_gate(conn, probes) if probes else ("", [])
     subjects, symbols = technical_subjects(query), short_subjects(query)
     anchors = source_anchors.query_anchors(conn, query, project=anchor_project)
     best_by_ref = {}
     records = {}
     for proj, task_id, point in checkpoints.current_points(conn, scope_project, gate=gate, patterns=patterns):
+        recorded = point.get("conditions", {})
+        if conditions and not any(key in recorded for key, _ in conditions):
+            continue
         ref = "entry:" + task_id
         if ref not in records:
             records[ref] = load_record(conn, ref, states, api)
@@ -1477,9 +1525,16 @@ def _checkpoint_matches(conn, query, question_text, terms, keys, states, project
             measurement_hits.clear()
             exact_units.clear()
         matched = term_hits | measurement_hits
+        exact = complete and all(recorded.get(k) == v for k, v in conditions)
+        # A sentence may end in workers=2? The literal value wins if it
+        # exists. Otherwise keep this near match ahead of unrelated inputs.
+        near = complete and not exact and all(
+            recorded.get(k) in (v, v.rstrip("?!.,;:…")) for k, v in conditions)
+        if exact or near:
+            matched.update(k + "=" + recorded[k] for k, _ in conditions)
         if not matched:
             continue
-        if cp_terms and not (measured.numbers and measurement_hits):
+        if not (exact or near) and cp_terms and not (measured.numbers and measurement_hits):
             rec_fields = record_fields(record)
             combined_hits = set(term_hits) | {t for t in cp_terms if term_points(t, rec_fields)}
             min_terms = 2 if len(cp_terms) >= 3 else 1
@@ -1487,13 +1542,17 @@ def _checkpoint_matches(conn, query, question_text, terms, keys, states, project
                 continue
         written_units = measured.matched_quantity_units(measurement_hits) if rows else ()
         annotated = dict(record, summary=" ".join((record["summary"], cp_norm, *units, *measurement_hits, *written_units, *exact_units)))
-        if not (keys and matches_key(record, keys)) and (
+        if not (exact or near) and not (keys and matches_key(record, keys)) and (
             not matches_subject(annotated, subjects, matched_anchors=matched_anchors)
             or not matches_short_subjects(annotated, symbols, matched_anchors=matched_anchors)
         ):
             continue
         score = 2 * len(matched) + 28 * len(matched) / max(len(terms), len(cp_terms), len(matched))
         reasons = ["checkpoint"]
+        if conditions:
+            reasons.append("checkpoint_condition_exact" if exact else "checkpoint_condition_approximate")
+            if near:
+                reasons.append("checkpoint_condition_punctuation")
         if measurement_hits:
             reasons.append("measurement")
         for hit in matched_anchors:
@@ -1506,7 +1565,9 @@ def _checkpoint_matches(conn, query, question_text, terms, keys, states, project
             score += 18
             reasons.append(p_reason)
         prev = best_by_ref.get(ref)
-        if prev is None or (score, point["created_at"]) > (prev["score"], prev["checkpoint_time"]):
+        if prev is None or (exact, near, score, point["created_at"]) > (
+                "checkpoint_condition_exact" in prev["reasons"], "checkpoint_condition_punctuation" in prev["reasons"],
+                prev["score"], prev["checkpoint_time"]):
             best_by_ref[ref] = {"ref": ref, "record": record, "score": score, "reasons": reasons,
                                 "checkpoint_id": point["id"], "checkpoint_time": point["created_at"]}
     for item in best_by_ref.values():
@@ -1620,6 +1681,7 @@ def _recall(conn, args, api, *, bounded=True, additional_matches=None, planning_
     direct, weak, absent_terms, coverage_rule = coverage_gate(
         conn, rank(direct_by_ref.values()), terms, keys, states, backend == "fts5", trace, anchors=anchors, history=history
     )
+    _prefer_exact_conditions(direct)
     # Meaning orders what the words found and proposes unverified leads. It is not
     # consulted when the query names a record exactly, is an opaque anchor, or is only an issue key.
     exact_query = (
@@ -1655,7 +1717,8 @@ def _recall(conn, args, api, *, bounded=True, additional_matches=None, planning_
     graph_only = rank(item for node_ref, item in graph_by_ref.items() if node_ref not in {x["ref"] for x in direct[:args.limit]})
     protected = sum(
         any(
-            reason in {"exact_id", "exact_jira_key", "exact_alias", "exact_concept_alias"}
+            reason in {"exact_id", "exact_jira_key", "exact_alias", "exact_concept_alias",
+                          "checkpoint_condition_exact", "checkpoint_condition_punctuation"}
             or reason.startswith("source_anchor:")
             for reason in item["reasons"]
         )
@@ -1676,6 +1739,7 @@ def _recall(conn, args, api, *, bounded=True, additional_matches=None, planning_
     selected_direct = direct[:args.limit - len(additions)]
     if reordered:
         selected_direct = evidence_order(selected_direct, ranked)
+        _prefer_exact_conditions(selected_direct)
     chosen = selected_direct + additions
     if trace:
         trace.selection(direct, graph_by_ref, chosen, fts_truncated, graph_truncated)

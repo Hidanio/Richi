@@ -1479,14 +1479,15 @@ def _run_store(args, cli, settings, held_guards):
                     return context(conn, args)
                 if args.command == "check":
                     import time
-                    from . import checkpoint_index, index_check, search_index, semantic_index, storage
+                    from . import index_check, search_index, semantic_index, storage
+                    from .checkpoint_data import index as checkpoint_index
 
                     check_deadline = time.monotonic() + 15.0
                     try:
                         with storage.sql_deadline(conn, 15.0):
                             integrity = [row[0] for row in conn.execute("PRAGMA integrity_check")]
                             foreign_keys = [list(row) for row in conn.execute("PRAGMA foreign_key_check")]
-                            checkpoint_index.validate_store(conn)
+                            checkpoint_index.validate_store(conn, sys.modules[__name__])
                             derived, index_errors = index_check.verify(
                                 conn, search_backend, sys.modules[__name__], deadline=check_deadline,
                                 search_index=search_index, semantic_index=semantic_index,

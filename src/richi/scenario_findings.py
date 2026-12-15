@@ -849,6 +849,26 @@ def _memory_lines(card, position, include_summary):
             yield heading + ": " + title
         yield heading
         return
+    preview = card.get("checkpoints")
+    if preview:
+        # A task may have matched only through its journal. Forward that
+        # evidence with its scope instead of unrelated task prose.
+        scope = _memory_text(preview["project"])
+        pointer = heading + " — check task checkpoints in project " + scope + " before use."
+        for point in preview["items"][:1]:
+            flags = [point["status"]]
+            if point.get("needs_recheck"):
+                flags.append("recheck")
+            if preview.get("condition_match") == "approximate":
+                flags.append("approximate")
+            marker = (heading + " — snapshot only, verify the current topic before use. Checkpoint "
+                      + _memory_text(point["id"]) + " (" + ", ".join(flags) + ")")
+            conditions = json.dumps(point.get("conditions", {}), ensure_ascii=False, sort_keys=True)
+            yield (marker + " in " + scope + " " + _memory_text(conditions) + " — "
+                   + _memory_text(point["summary"]) + " — " + _memory_text(point["why"]))
+            yield marker + " in " + scope + ". Read the complete checkpoint before use."
+        yield pointer
+        return
     text = card.get("summary_excerpt") or ""
     # Sentence selection can leave gaps in a legacy record. A self-contained
     # authored lead, on the other hand, is safe to pass on as a whole.

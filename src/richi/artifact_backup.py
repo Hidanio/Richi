@@ -224,7 +224,7 @@ def _validate_db(conn, store, api, expected_schema, layout_error, check_contents
         artifact_shortlinks.validate_links(conn, store)
     from . import checkpoints
     try:
-        checkpoints.validate_store(conn)
+        checkpoints.validate_store(conn, api)
     except api.MemoryError as exc:
         raise ArtifactError(layout_error, str(exc)) from exc
 

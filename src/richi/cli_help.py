@@ -562,8 +562,10 @@ DETAILS = {
         verifying that updated entries or replaced upstream topic checkpoints do
         not change its conclusion. Preserves existing conditions, sources and
         measurements while re-pinning current evidence revisions and upstream
-        dependency heads. Retry with the same --id after an interrupted reply.""",
-        examples=(("", "richi checkpoint confirm task:EXAMPLE-17 batch-1 --id batch-2 --project demo --reason 'Formatting update only'"),),
+        dependency heads. Review confirmation_review from checkpoint list and
+        pass its token with --review-token when inputs changed. A concurrent
+        change requires a new review. Retry with identical arguments after a lost reply.""",
+        examples=(("", "richi checkpoint confirm task:EXAMPLE-17 batch-1 --id batch-2 --project demo --review-token TOKEN --reason 'Formatting update only'"),),
         see=("checkpoint list", "checkpoint resume", "checkpoint impact", "checkpoint put")),
     "checkpoint resume": dict(about="""
         Find unfinished, invalid or invalidated topics on the task, verify
@@ -592,7 +594,9 @@ DETAILS = {
         Compile current topic decisions, conclusions requiring recheck,
         rejected options and failed attempts, consolidated measurements and
         deduplicated sources into structured JSON and Markdown. Pass --output
-        to write the Markdown report to a new file ready for artifact put.""",
+        to write the Markdown report to a new file ready for artifact put.
+        To publish a reviewed preview, pass its --expected-sha256 digest.
+        A change in the Markdown stops the command before file creation.""",
         examples=(("", "richi checkpoint report task:EXAMPLE-17 --project demo"),
                   ("Save Markdown to a new file", "richi checkpoint report task:EXAMPLE-17 --project demo --language en --output ./task-report.md")),
         see=("checkpoint list", "checkpoint impact", "artifact put")),

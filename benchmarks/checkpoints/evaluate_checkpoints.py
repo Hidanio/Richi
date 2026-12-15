@@ -32,6 +32,7 @@ class ArmRun:
     store_bytes_after_writes: int = 0
     database_unchanged_by_reads: bool = True
     checks: dict = field(default_factory=dict)
+    capabilities: dict = field(default_factory=dict)
 
     def cli(self, *args, payload=None, is_write=False, is_author_read=False,
             extra_input_bytes=0, expect_error=False, timeout=30):
@@ -93,7 +94,8 @@ def _resolve_runtime_code_hashes(temp_root, config_obj, timeout):
     pkg_dir = Path(info["runtime"]["package"])
     return {
         name: hashlib.sha256((pkg_dir / name).read_bytes()).hexdigest()
-        for name in ("checkpoints.py", "cleanup.py", "memory.py", "task_brief.py")
+        for name in ("checkpoints.py", "checkpoint_data/analysis.py", "checkpoint_data/index.py",
+                     "cleanup.py", "memory.py", "task_brief.py")
     }
 
 
@@ -225,30 +227,27 @@ def _run_case_1(root, case, project, timeout, config_obj=None):
         snap = _seal_writes(r, base_sz)
 
         # Handoff to a fresh chat knowing only (project, task_id) and proposed conditions.
-        _, brief = r.cli("brief", tid, "--project", pid, "--max-chars", "8000", timeout=timeout)
-        if arm == "task_prose_only":
-            _, full_task = r.cli("entry", "get", tid, timeout=timeout)
-            text = full_task["summary"]
-            exact_match = ("rows=50" in text and "workers=2" in text)
-            structured_reuse = False
-        elif arm == "notes_and_tags":
-            _, notes = r.cli("search", "batch-size", "--where",
-                             f"project = '{pid}' AND tags HAS 'example-101'", timeout=timeout)
-            matched = [n for n in notes["entries"] if "rows=50" in n["summary"] and "workers=2" in n["summary"]]
-            exact_match = bool(matched)
-            structured_reuse = False
+        if arm != "checkpoints":
+            key = tid if arm == "task_prose_only" else "note:batch-1"
+            _, record = r.cli("entry", "get", key, "--history", timeout=timeout)
+            exact_match = any(
+                "Rejected" in row["after"]["summary"] and "230 ms" in row["after"]["summary"]
+                and all(f"{k}={v}" in row["after"]["summary"] for k, v in case["proposed_conditions"].items())
+                for row in record["history"]
+            )
         else:
             cond_flags = [s for k, v in sorted(case["proposed_conditions"].items()) for s in ("--condition", f"{k}={v}")]
             _, chk = r.cli("checkpoint", "check", tid, "--project", pid, "--topic", case["topic"], *cond_flags, timeout=timeout)
             exact_match = (chk["action"] == case["expected_action"]
                            and chk["checkpoint"]["status"] == case["expected_status"]
+                           and "230 ms" in chk["checkpoint"]["why"]
+                           and chk["checkpoint"]["conditions"] == case["proposed_conditions"]
                            and chk["changes"] == {})
-            structured_reuse = exact_match
+            r.capabilities["structured_condition_equality"] = exact_match
 
         _verify_reads_unchanged(r, snap)
         r.checks = {
             "recovered_rejected_configuration": exact_match,
-            "structured_condition_equality": structured_reuse,
         }
         results[arm] = r
     return results
@@ -359,18 +358,11 @@ def _run_case_2(root, case, project, timeout, config_obj=None):
 
         snap = _seal_writes(r, base_sz)
 
-        if arm == "task_prose_only":
-            _, card = r.cli("entry", "get", tid, timeout=timeout)
-            pinned_v1_sha = any(s.get("sha256") == v1_sha for s in card.get("sources", ()))
-            structured_diff = False
-            novel_change_detected = False
-        elif arm == "notes_and_tags":
-            _, search_res = r.cli("search", "Batch-size", "--where",
-                                  f"project = '{pid}' AND tags HAS 'example-102'", timeout=timeout)
-            # Current note only holds v2; without knowing historical revision timestamp, current search loses v1 sha256.
-            pinned_v1_sha = any(s.get("sha256") == v1_sha for n in search_res["entries"] for s in n.get("sources", ()))
-            structured_diff = False
-            novel_change_detected = False
+        if arm != "checkpoints":
+            key = tid if arm == "task_prose_only" else "note:batch-topic"
+            _, card = r.cli("entry", "get", key, "--history", timeout=timeout)
+            pinned_v1_sha = any(src.get("sha256") == v1_sha for row in card["history"]
+                                for src in row["after"].get("sources", ()))
         else:
             _, diff = r.cli("checkpoint", "diff", tid, "b2", "b3", "--project", pid, timeout=timeout)
             cond_flags = [s for k, v in sorted(case["novel_conditions"].items()) for s in ("--condition", f"{k}={v}")]
@@ -387,12 +379,11 @@ def _run_case_2(root, case, project, timeout, config_obj=None):
                 and chk["changes"] == {"workers": {"previous": "4", "proposed": "8"}}
             )
 
+            r.capabilities.update(structured_version_and_metric_diff=structured_diff,
+                                  novel_condition_classified=novel_change_detected)
+
         _verify_reads_unchanged(r, snap)
-        r.checks = {
-            "recovered_pinned_v1_digest_from_default_lookup": pinned_v1_sha,
-            "structured_version_and_metric_diff": structured_diff,
-            "novel_condition_classified": novel_change_detected,
-        }
+        r.checks = {"recovered_pinned_v1_digest": pinned_v1_sha}
         results[arm] = r
     return results
 
@@ -454,15 +445,15 @@ def _run_case_3(root, case, project, timeout, config_obj=None):
 
         snap = _seal_writes(r, base_sz)
 
-        if arm == "task_prose_only":
-            _, brief = r.cli("brief", tid, "--project", pid, timeout=timeout)
-            card = next(c for c in brief["results"] if c["ref"] == "entry:" + tid)
-            drift_flagged = card["needs_recheck"] and any("exp:pool-trial-1" in x for x in card["recheck_reasons"])
-        elif arm == "notes_and_tags":
-            _, res = r.cli("search", "Pool sizing decision", "--where",
-                           f"project = '{pid}' AND tags HAS 'example-103'", timeout=timeout)
-            # Note carries verified_at and no pinned revision of entry:exp:pool-trial-1.
-            drift_flagged = False
+        _, experiment = r.cli("entry", "get", exp_id, "--history", timeout=timeout)
+        r.checks = {"correction_visible": "9% timeouts" in experiment["summary"]
+                    and any("under 40 ms" in h["after"]["summary"] for h in experiment["history"])}
+        if arm != "checkpoints":
+            key = tid if arm == "task_prose_only" else "note:pool-decision"
+            _, brief = r.cli("brief", key, "--project", pid, timeout=timeout)
+            card = next(c for c in brief["results"] if c["ref"] == "entry:" + key)
+            drift_flagged = bool(card.get("needs_recheck") and any(
+                exp_id in x for x in card.get("recheck_reasons", ())))
         else:
             cond_flags = [s for k, v in sorted(case["conditions"].items()) for s in ("--condition", f"{k}={v}")]
             _, chk = r.cli("checkpoint", "check", tid, "--project", pid, "--topic", case["topic"], *cond_flags, timeout=timeout)
@@ -473,7 +464,7 @@ def _run_case_3(root, case, project, timeout, config_obj=None):
             )
 
         _verify_reads_unchanged(r, snap)
-        r.checks = {"detected_post_decision_evidence_mutation": drift_flagged}
+        r.capabilities["automatic_drift_warning"] = drift_flagged
         results[arm] = r
     return results
 
@@ -489,23 +480,25 @@ def _run_case_4(root, case, project, timeout, config_obj=None):
             "Comparing write-through behavior on primary writer and read replicas.",
         ))
 
-        stale_conflict_blocked = False
-        if arm == "task_prose_only":
-            _, t1 = r.cli("entry", "get", tid, is_author_read=True, timeout=timeout)
-            r.cli("entry", "put", "--json", "-", is_write=True, timeout=timeout, payload=_task_payload(
-                tid, pid, t1["title"], "Accepted write-through cache on read replicas.",
-                expected_updated_at=t1["updated_at"],
-            ))
-        elif arm == "notes_and_tags":
-            # Two parallel writers create notes under identical shared tags; no topic-level base guard exists.
-            for idx, (role, verdict) in enumerate((("writer", "Rejected"), ("replica", "Accepted"),
-                                                   ("writer", "Stale duplicate proposal")), 1):
-                r.cli("entry", "put", "--json", "-", is_write=True, timeout=timeout, payload=_note_payload(
-                    f"note:parallel-{idx}", pid, "Write-through cache evaluation",
-                    f"{verdict} write-through cache for role={role}.",
-                    case["shared_tags"],
-                    [{"reference": f"https://example.test/cache/{idx}"}],
-                ))
+        if arm != "checkpoints":
+            if arm == "task_prose_only":
+                key = tid
+                _, t1 = r.cli("entry", "get", key, is_author_read=True, timeout=timeout)
+                payload = _task_payload(tid, pid, t1["title"],
+                                        "Rejected role=writer. Accepted role=replica.",
+                                        expected_updated_at=t1["updated_at"])
+            else:
+                key = "note:writer"
+                payload = _note_payload(key, pid, "Write-through cache evaluation",
+                                        "Rejected role=writer.", case["shared_tags"],
+                                        [{"reference": "https://example.test/cache/writer"}])
+                replica = dict(payload, id="note:replica", summary="Accepted role=replica.",
+                               sources=[{"reference": "https://example.test/cache/replica"}])
+                r.cli("entry", "put", "--json", "-", is_write=True, timeout=timeout, payload=replica)
+            r.cli("entry", "put", "--json", "-", is_write=True, timeout=timeout, payload=payload)
+            _, err = r.cli("entry", "put", "--json", "-", is_write=True, expect_error=True, timeout=timeout,
+                           payload=dict(payload, summary="Stale duplicate proposal for role=writer."))
+            stale_conflict_blocked = "expected_updated_at" in err.get("error", "") and "conflict" in err["error"]
         else:
             r.cli("checkpoint", "put", tid, "--project", pid, "--json", "-", is_write=True, timeout=timeout, payload=[
                 {
@@ -539,13 +532,13 @@ def _run_case_4(root, case, project, timeout, config_obj=None):
 
         if arm == "task_prose_only":
             _, card = r.cli("entry", "get", tid, timeout=timeout)
-            unambiguous_per_role = ("writer" in card["summary"] and "replica" in card["summary"])
+            unambiguous_per_role = ("Rejected role=writer." in card["summary"] and "Accepted role=replica." in card["summary"])
         elif arm == "notes_and_tags":
             _, found = r.cli("search", "write-through", "--where",
                              f"project = '{pid}' AND tags HAS 'example-104'", timeout=timeout)
-            writer_notes = [n for n in found["entries"] if "role=writer" in n["summary"]]
-            # Tag lookup returns two competing writer notes with no head/base disambiguation.
-            unambiguous_per_role = len(writer_notes) == 1
+            summaries = [n["summary"] for n in found["entries"]]
+            unambiguous_per_role = (summaries.count("Rejected role=writer.") == 1
+                                     and summaries.count("Accepted role=replica.") == 1)
         else:
             _, listing = r.cli("checkpoint", "list", tid, "--project", pid, timeout=timeout)
             by_topic = {item["topic"]: item for item in listing["items"]}
@@ -557,7 +550,7 @@ def _run_case_4(root, case, project, timeout, config_obj=None):
         _verify_reads_unchanged(r, snap)
         r.checks = {
             "unambiguous_parallel_role_decisions": unambiguous_per_role,
-            "stale_topic_overwrite_blocked": stale_conflict_blocked,
+            "stale_write_blocked": stale_conflict_blocked,
         }
         results[arm] = r
     return results
@@ -647,17 +640,10 @@ def _run_case_5(root, case, project, timeout, config_obj=None):
 
             snap = _seal_writes(r, base_sz)
 
-            if arm == "task_prose_only":
-                _, card = r.cli("entry", "get", tid, timeout=timeout)
-                # Task card stores prose only; it neither inspects live scratch state nor partitions settled topics.
-                classified_scratch = isinstance(card.get("scratch"), dict)
-                carried_settled = isinstance(card.get("settled"), list)
-            elif arm == "notes_and_tags":
-                _, found = r.cli("search", "zstd OR progress", "--where",
-                                 f"project = '{pid}' AND tags HAS 'example-105'", timeout=timeout)
-                entries = found.get("entries", [])
-                classified_scratch = any("recovery_action" in e for e in entries)
-                carried_settled = False
+            if arm != "checkpoints":
+                key = tid if arm == "task_prose_only" else "note:settled"
+                _, card = r.cli("entry", "get", key, timeout=timeout)
+                carried_settled = "zstd level 3" in card["summary"] and "accepted" in card["summary"].lower()
             else:
                 _, res = r.cli("checkpoint", "resume", tid, "--project", pid, timeout=timeout)
                 by_topic = {item["topic"]: item for item in res["items"]}
@@ -666,13 +652,13 @@ def _run_case_5(root, case, project, timeout, config_obj=None):
                     and by_topic.get(case["cleaned_topic"], {}).get("recovery_action") == case["expected_cleaned_action"]
                     and by_topic.get(case["cleaned_topic"], {}).get("all_sources_available") is True
                 )
-                carried_settled = [s["topic"] for s in res["settled"]] == [case["settled_topic"]]
+                carried_settled = any(s["topic"] == case["settled_topic"] and s["status"] == "accepted"
+                                      and "zstd level 3" in s["summary"] for s in res["settled"])
+
+                r.capabilities["distinguished_surviving_vs_missing_scratch"] = classified_scratch
 
             _verify_reads_unchanged(r, snap)
-            r.checks = {
-                "distinguished_surviving_vs_missing_scratch": classified_scratch,
-                "carried_settled_constraints_into_continuation": carried_settled,
-            }
+            r.checks = {"settled_constraint_visible": carried_settled}
             results[arm] = r
         finally:
             for d in (Path(exp_intact["scratch_dir"]), cleaned_dir):
@@ -689,12 +675,13 @@ def _run_case_6(root, case, project, timeout, config_obj=None):
         r, base_sz = _new_arm(root, case["id"], arm, project, timeout, config_obj)
         r.cli("entry", "put", "--json", "-", is_write=True, timeout=timeout, payload=_task_payload(
             tid, pid, "Design deterministic shard routing and rebalance plan",
-            "Shard layout and rebalance schedule drafted; hash seed under verification.",
+            "32-bit folded seed invalidated at 14.8% skew. The 64-shard layout uses it. "
+            "Rebalance depends on the layout. Telemetry is independent.",
         ))
 
         if arm == "notes_and_tags":
             for nid, topic, summary in (
-                ("note:hash", case["root_topic"], "Invalidated 32-bit folded seed due to prefix collisions."),
+                ("note:hash", case["root_topic"], "Invalidated 32-bit folded seed due to 14.8% skew."),
                 ("note:shard", case["mid_topic"], "Accepted 64-shard layout derived from hash-seed."),
                 ("note:rebalance", case["leaf_topic"], "Done: migration batches computed from 64-shard layout."),
                 ("note:telemetry", case["independent_topic"], "Accepted OpenTelemetry counter names."),
@@ -752,18 +739,10 @@ def _run_case_6(root, case, project, timeout, config_obj=None):
 
         snap = _seal_writes(r, base_sz)
 
-        if arm == "task_prose_only":
-            _, _ = r.cli("entry", "get", tid, timeout=timeout)
-            exact_blast_radius = False
-            no_false_positive = True
-            safe_report = False
-        elif arm == "notes_and_tags":
-            _, found = r.cli("search", "shard", "--where",
-                             f"project = '{pid}' AND tags HAS 'example-106'", timeout=timeout)
-            # Dependent notes remain confirmed with no transitive invalidation or repair order.
-            exact_blast_radius = False
-            no_false_positive = True
-            safe_report = False
+        if arm != "checkpoints":
+            key = tid if arm == "task_prose_only" else "note:hash"
+            _, root_record = r.cli("entry", "get", key, "--history", timeout=timeout)
+            invalidation = "14.8%" in root_record["summary"] and "invalidated" in root_record["summary"].lower()
         else:
             _, imp = r.cli("checkpoint", "impact", tid, "h2", "--project", pid, timeout=timeout)
             _, rep = r.cli("checkpoint", "report", tid, "--project", pid, "--language", "en", timeout=timeout)
@@ -783,12 +762,14 @@ def _run_case_6(root, case, project, timeout, config_obj=None):
                 and "Rejected alternatives and failed attempts" in rep["markdown"]
             )
 
+            _, head = r.cli("checkpoint", "list", tid, "--project", pid, "--topic", case["root_topic"], timeout=timeout)
+            invalidation = head["items"][0]["status"] == "invalid" and "14.8%" in head["items"][0]["summary"]
+            r.capabilities.update(exact_transitive_blast_radius=exact_blast_radius,
+                                  independent_topic_unflagged=no_false_positive,
+                                  report_preserves_failures_and_blocks_signoff=safe_report)
+
         _verify_reads_unchanged(r, snap)
-        r.checks = {
-            "exact_transitive_blast_radius": exact_blast_radius,
-            "independent_topic_unflagged": no_false_positive,
-            "assembled_report_preserves_failures_and_blocks_signoff": safe_report,
-        }
+        r.checks = {"invalidation_visible": invalidation}
         results[arm] = r
     return results
 
@@ -844,6 +825,11 @@ def render_markdown_summary(report):
             passed = sum(1 for v in checks.values() if v)
             cells.append(f"{passed}/{len(checks)}")
         lines.append("| `{}` | {} | {} | {} |".format(case["id"], *cells))
+    lines.extend(["", "## Separate CLI capability probes", ""])
+    for case in report["cases"]:
+        for arm, result in case["arms"].items():
+            for name, ok in result["capabilities"].items():
+                lines.append(f"- {arm} / {name} — {'pass' if ok else 'absent or failed'}")
     lines.extend(["", "## Limitations", ""])
     for item in report["limitations"]:
         lines.append("- " + item)
@@ -886,6 +872,7 @@ def main(argv=None):
                     "arms": {
                         arm: {
                             "checks": r.checks,
+                            "capabilities": r.capabilities,
                             "all_passed": all(r.checks.values()),
                             "write_calls": r.write_calls,
                             "write_input_bytes": r.write_input_bytes,
@@ -922,11 +909,10 @@ def main(argv=None):
         candidate_ok = (
             arms_summary["checkpoints"]["checks_passed"] == arms_summary["checkpoints"]["checks_total"]
             and all(arms_summary[a]["database_unchanged_by_reads"] for a in ARMS)
-            and arms_summary["checkpoints"]["checks_passed"] > arms_summary["notes_and_tags"]["checks_passed"]
-            and arms_summary["notes_and_tags"]["checks_passed"] >= arms_summary["task_prose_only"]["checks_passed"]
+            and all(all(c["arms"]["checkpoints"]["capabilities"].values()) for c in case_rows)
         )
         report = {
-            "schema_version": 1,
+            "schema_version": 2,
             "fixture_sha256": hashlib.sha256(fixture_bytes).hexdigest(),
             "code_sha256": code_hashes,
             "elapsed_ms": round((time.monotonic() - started) * 1000, 2),
@@ -937,7 +923,8 @@ def main(argv=None):
             "arms": arms_summary,
             "cases": case_rows,
             "limitations": [
-                "Paired synthetic CLI workflows measure deterministic data availability, provenance pinning, invalidation accuracy, and byte/call overhead across real SQLite stores.",
+                "Shared checks use known record IDs and allow history. CLI capability probes are separate and unscored.",
+                "Calls and bytes include strategy-specific probes. The workflows have different costs and reading paths.",
                 "Does not measure live LLM compliance or human reading time; pair with blind model/human trials before claiming end-to-end time savings.",
                 "Each story runs in an isolated temporary directory with user environment variables cleared.",
             ],

@@ -41,9 +41,21 @@ from one line. Use **Earlier** and **Later** to change pages.
 
 Select a checkpoint to see a short list of decisions that depend on it directly
 or through other checkpoints. Select it again to close it. Only one checkpoint
-opens at a time. **Branches** opens separately and lists the titles, statuses
-and summaries of the branches that start at that checkpoint. Select a trial
-to follow its own line. Follow the link to the original checkpoint to return.
+opens at a time.
+
+Select **Branches** under a checkpoint to see the main line and the branches
+that start there. On the diagram, use **+ Branches** or **− Branches** at each
+parent checkpoint to expand or collapse its branches independently. This also
+works inside a branch. Select **Full tree** on the timeline to see all revisions
+of this task in the selected project, across all pages. From the diagram,
+**Expand all** reveals the remaining branches. **Collapse all** returns to the
+timeline.
+
+On a large tree, scroll within the diagram, click the minimap or enter a
+checkpoint number in **Go to checkpoint #**. A jump by number expands the path
+to a hidden checkpoint. Select the checkpoint to see its details and dependent
+decisions below the diagram. **Open on path** takes you to that revision on
+its own line.
 
 Switch to **Latest by topic** or **Full history**. Follow **Topic history** to
 see revisions of one decision. Use **Continue research** (also available from a task
@@ -140,14 +152,16 @@ content fails. On a base conflict, reread the current checkpoint and reconcile
 the evidence. For a new revision, supply the whole checkpoint with its new ID,
 preserving relevant conditions, sources and dependencies.
 Omit the read-only fields `current`, `created_at`, `task_updated_at`,
-`evidence_revisions`, `confirmation`, `needs_recheck` and `recheck_reasons`.
+`evidence_revisions`, `confirmation_review`, `confirmation`, `needs_recheck` and `recheck_reasons`.
 
 When a cited entry or an upstream topic checkpoint changes without affecting a
 current topic's conclusion, re-pin the current checkpoint without resending its
 full JSON payload:
 
+Read `confirmation_review` in `checkpoint list`. Check the listed dependency IDs and entry revisions against the evidence you verified. Replace TOKEN with `confirmation_review.token`. Review again if inputs changed during verification. For a lost reply, retry with identical arguments including the token.
+
 ```sh
-richi --project-path . checkpoint confirm task:EXAMPLE-17 batch-1 --id batch-2 --project demo --reason "Formatting edit on experiment card only"
+richi --project-path . checkpoint confirm task:EXAMPLE-17 batch-1 --id batch-2 --project demo --review-token TOKEN --reason "Formatting edit on experiment card only"
 ```
 
 `checkpoint confirm` verifies that `batch-1` is still the topic's current head,
@@ -190,8 +204,9 @@ under a new topic. Save this example as `trial.json`.
 richi --project-path . checkpoint put task:EXAMPLE-17 --project demo --json trial.json
 ```
 
-In **Task timeline**, open **Branches** at `batch-1` and select
-`four-worker-trial` to see `trial-4w-1`. The branch stays attached to
+In **Task timeline**, select **Branches** at `batch-1`. On the diagram,
+follow the line to `four-worker-trial` and select `trial-4w-1` to inspect
+the failed trial. The branch stays attached to
 `batch-1` even if `batch-2` has since replaced it.
 Use the exact ID of any earlier checkpoint in this task and project for
 `branch_from`. Several branches can start at the same point. To nest
@@ -306,3 +321,15 @@ topic is unfinished or flagged with `needs_recheck`. When `--output` writes the
 `markdown` field to a new file (existing files are never overwritten), publish
 it to the workspace store with [`artifact put`](ARTIFACTS.md) under `--type report` and
 `--task task:EXAMPLE-17`.
+
+## What changes the next action
+
+Inspect `condition_match` in `brief` and `recall`. An `exact` match places every requested pair on one current checkpoint. Verify an `approximate` match. The `checkpoint check` action compares the current revision. Inspect changed inputs first. Its `past_attempts` include up to three prior failed attempts with identical conditions among the last 100 topic revisions. Read history if `past_attempts_truncated` is true.
+
+When using `checkpoint resume`, check the basis of active topics first. The prompt lists up to eight settled topics. The complete JSON includes the rest. Resume verifies local artifact and snapshot bytes. Check `external` references separately. Missing or unchecked local files require review. For a shared task, `checkpoint_scope_warning` at finish reminds you that readiness covers only the selected project.
+
+A confirmation preserves the decision author and retry reason. Fields `confirmation.by` and `confirmation.reason` identify the review. It adds a revision without counting another trial. If a legacy cycle blocks repair, inspect `remediation_blocked_by_cycle` and correct the dependency with a new `put` revision.
+
+The publication command from the task checks the reviewed Markdown with `--expected-sha256`. Reopen the report if it changed. A failed write stops publication.
+
+In `checkpoint resume`, `past_attempts` contains up to three prior failed attempts from the most recent 100 revisions. Use `--topic` to restrict the history scan to one topic. Check `evidence_changes` in `checkpoint diff` to compare pinned entry revisions. Confirmation details count toward the 6000-character checkpoint limit.

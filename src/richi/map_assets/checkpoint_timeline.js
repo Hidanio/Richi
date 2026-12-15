@@ -5,9 +5,7 @@ function taskCheckpointTabs(el,record,page){
   area.id='checkpoints';
   function tab(label,selected,mode,focus){
     const url=new URL(location.href);
-    for(const key of [...url.searchParams.keys()]){
-      if(key==='checkpoints'||key.startsWith('checkpoint_'))url.searchParams.delete(key);
-    }
+    clearCheckpointQuery(url);
     url.hash=mode?'checkpoints':'';
     if(mode)url.searchParams.set('checkpoints',mode);
     if(focus)url.searchParams.set('checkpoint_impact',focus);
@@ -32,6 +30,7 @@ function taskCheckpointTabs(el,record,page){
 
 // The URL identifies the open panel, even when a live update moves it across pages.
 const timelineViews=new Map();
+let activeDiagram;
 function checkpointTimeline(section,record,page,route,panelRoute){
   const key=JSON.stringify([data?.store_id,page.project,record.native_id,page.lane?.topic,page.offset]);
   const state=timelineViews.get(key)||{};
@@ -59,6 +58,7 @@ function checkpointTimeline(section,record,page,route,panelRoute){
   }
   const left=step('checkpointLeft','←',-1),right=step('checkpointRight','→',1);
   function updateScroll(){
+    if(active?.branch)return;
     const max=line.scrollWidth-line.clientWidth;
     arrows.hidden=max<=1;
     left.disabled=line.scrollLeft<2;right.disabled=line.scrollLeft>=max-2;
@@ -75,10 +75,10 @@ function checkpointTimeline(section,record,page,route,panelRoute){
   title.append(arrows);section.append(title,line,inspector);
 
   function placePanel(){
-    if(active&&narrow())active.item.append(inspector);
+    if(active&&!active.branch&&narrow())active.item.append(inspector);
     else line.after(inspector);
   }
-  function select(control,restore=false){
+  function select(control,restore=false,keyboard=false){
     if(active){
       active.btn.setAttribute('aria-expanded','false');
       active.btn.removeAttribute('id');
@@ -86,10 +86,13 @@ function checkpointTimeline(section,record,page,route,panelRoute){
     }
     active=control===active?null:control;
     inspector.replaceChildren();inspector.hidden=!active;
+    section.classList.toggle('diagram-active',Boolean(active?.branch));
+    if(!active?.branch)activeDiagram=null;
     if(!restore){
       const url=new URL(location.href);
       url.searchParams.set('checkpoints','tree');
-      url.searchParams.delete('checkpoint_pick');url.searchParams.delete('checkpoint_impact');
+      url.searchParams.delete('checkpoint_pick');url.searchParams.delete('checkpoint_impact');url.searchParams.delete('checkpoint_expand');
+      if(active?.all)url.searchParams.set('checkpoint_expand','all');
       if(active)url.searchParams.set(active.branch?'checkpoint_pick':'checkpoint_impact',active.point.id);
       url.searchParams.set('checkpoint_offset',String(page.offset));
       if(page.lane)url.searchParams.set('checkpoint_lane',page.lane.id);
@@ -99,22 +102,36 @@ function checkpointTimeline(section,record,page,route,panelRoute){
     }
     if(!active)return;
     const {item,point,btn,branch}=active;
-    btn.id='checkpoint-selected';
+    if(!branch)btn.id='checkpoint-selected';
     item.classList.add('chosen');btn.setAttribute('aria-expanded','true');
-    const close=button(t('checkpointClose')+' ×',()=>{select(control);btn.focus();});
-    inspector.onkeydown=e=>{if(e.key==='Escape'){e.preventDefault();select(control);btn.focus();}};
+    const collapse=()=>{
+      select(control);
+      if(branch&&!narrow())line.scrollLeft=state.left??line.scrollWidth;
+      btn.focus();
+    };
+    inspector.onkeydown=e=>{if(e.key==='Escape'){e.preventDefault();collapse();}};
+    if(branch){
+      placePanel();
+      const scope=JSON.stringify([data.store_id,page.project,record.native_id,point.id,!!control.all]);
+      if(activeDiagram?.scope!==scope)activeDiagram={scope,anchor:point.id,all:!!control.all};
+      const host=node('div',undefined,'tree-host');
+      inspector.append(host);
+      globalThis.requestAnimationFrame?.(()=>{
+        if(host.isConnected)checkpointDiagram(host,activeDiagram,page,panelRoute,collapse,keyboard);
+      });
+      return;
+    }
+    const close=button(t('checkpointClose')+' ×',collapse);
     close.classList.add('path-close');
-    const body=branch?branchChoices(point,panelRoute):checkpointEntry(point,record.native_id,page,panelRoute);
-    if(!branch&&(point.base||!point.current))body.append(route(t('checkpointTopic'),'history',{topic:point.topic}));
+    const body=checkpointEntry(point,record.native_id,page,panelRoute);
+    if(point.base||!point.current)body.append(route(t('checkpointTopic'),'history',{topic:point.topic}));
     inspector.append(close,body);placePanel();
     if(!restore)btn.scrollIntoView({block:'nearest',inline:'nearest'});
+    if(keyboard)close.focus();
   }
   function toggle(item,point,branch){
     const control={item,point,branch};
-    const btn=button('',event=>{
-      select(control);
-      if(active&&event?.detail===0)inspector.querySelector(branch?'.branch-options a':'.path-close').focus();
-    });
+    const btn=button('',event=>select(control,false,event?.detail===0));
     control.btn=btn;controls.push(control);
     btn.className=branch?'path-fork':'path-point';
     btn.dataset.checkpoint=(branch?'branch:':'point:')+point.id;
@@ -133,6 +150,7 @@ function checkpointTimeline(section,record,page,route,panelRoute){
         if(step==null)return;
         e.preventDefault();controls.find(c=>!c.branch&&c.point===page.items[step])?.btn.focus();
       };
+      if(point.current===false)btn.append(node('span',t('checkpointPrevious'),'checkpoint-badge'));
       if(point.needs_recheck)btn.append(node('span',t('checkpointRecheck'),'checkpoint-badge warn'));
       btn.title=point.summary;
     }
@@ -147,13 +165,22 @@ function checkpointTimeline(section,record,page,route,panelRoute){
   const query=new URL(location.href).searchParams;
   const focus=query.get('checkpoint_impact'),fork=query.get('checkpoint_pick');
   const sameTask=query.get('ref')==='entry:'+record.native_id&&(!query.has('project')||query.get('project')===page.project);
-  const selected=sameTask&&controls.find(c=>c.branch?c.point.id===fork:c.point.id===focus);
+  let selected=sameTask&&controls.find(c=>c.branch?c.point.id===fork:c.point.id===focus);
+  if(page.branch_count||page.total>20){
+    const anchor=page.items.find(p=>p.id===(fork||focus))||page.items[page.items.length-1];
+    const all={item:title,point:anchor,branch:true,all:true};
+    all.btn=button(t('checkpointWholeTree'),event=>select(all,false,event?.detail===0));
+    all.btn.classList.add('path-expand-all');
+    all.btn.setAttribute('aria-controls',inspector.id);all.btn.setAttribute('aria-expanded','false');
+    title.append(all.btn);
+    if(sameTask&&fork&&query.get('checkpoint_expand')==='all')selected=all;
+  }
   if(selected)select(selected,true);
   // The card is still detached during drawRead. Measure after mounting.
   globalThis.requestAnimationFrame?.(()=>{
     if(!line.isConnected)return;
     if(!narrow())line.scrollLeft=state.left??line.scrollWidth;
-    if(selected&&!narrow()){
+    if(selected&&!selected.branch&&!narrow()){
       const box=selected.item.getBoundingClientRect(),rail=line.getBoundingClientRect();
       if(box.left<rail.left||box.right>rail.right)line.scrollLeft+=box.left-rail.left;
     }
@@ -161,7 +188,7 @@ function checkpointTimeline(section,record,page,route,panelRoute){
     if(globalThis.ResizeObserver){
       const observer=new ResizeObserver(()=>{
         if(!line.isConnected){observer.disconnect();return;}
-        if(active&&narrow()!==(inspector.parentElement===active.item))placePanel();
+        if(active&&!active.branch&&narrow()!==(inspector.parentElement===active.item))placePanel();
         updateScroll();
       });
       observer.observe(line);
@@ -208,6 +235,7 @@ function timelineImpact(point,task,page,panelLink){
       if(impact.task_decision_card?.needs_review)slot.append(node('span',t('checkpointCardReview'),'warning'));
       if(rows.length||impact.related_records.length||impact.task_decision_card?.needs_review){
         const all=node('details');
+        all.dataset.checkpointFold='impact';
         all.append(node('summary',t('checkpointAllImpact')));
         all.ontoggle=()=>{
           if(all.open&&all.children.length===1)all.append(renderCheckpointImpactPanel(impact,task,page.project,null,panelLink));

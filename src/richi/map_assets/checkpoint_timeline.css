@@ -187,3 +187,79 @@
   .task-progress .checkpoint-nav a { padding-block: 4px }
   .path-dependent .meta { margin-left: 0 }
 }
+
+.diagram-active > :is(.path-heading,.decision-path,.checkpoint-pager) { display:none }
+.tree-host,.tree-content,.tree-inspector { display:grid; grid-template-columns:minmax(0,1fr); gap:9px }
+.tree-inspector:empty { display:none }
+.tree-toolbar,.tree-tools,.tree-locate,.tree-locate label {
+  display:flex;
+  align-items:center;
+  gap:8px;
+  flex-wrap:wrap;
+  font-size:13px;
+}
+.tree-toolbar { border-top:1px solid var(--line); padding-top:10px }
+.tree-toolbar strong { font-size:15px }
+.tree-toolbar button,.tree-inspector .tree-tools button,.tree-overview { margin-left:auto }
+.path-expand-all,.tree-tools button,.tree-toolbar button { min-height:34px; color:var(--accent); font-weight:550 }
+.tree-locate input { padding:5px 7px; width:78px; height:34px; font-variant-numeric:tabular-nums }
+.tree-overview { width:180px; height:48px; background:var(--panel); border:1px solid var(--line); border-radius:6px; cursor:crosshair }
+.tree-frame { position:relative; min-width:0 }
+.tree-nearest { position:absolute; top:50%; left:50%; transform:translate(-50%,-50%); width:max-content; max-width:90%; min-height:44px; color:var(--accent) }
+.tree-viewport {
+  position:relative;
+  max-height:clamp(280px,68vh,680px);
+  width:100%;
+  min-width:0;
+  overflow:auto;
+  overscroll-behavior-x:contain;
+  overflow-anchor:none;
+  contain:strict;
+  background:radial-gradient(var(--line-subtle) 1px,transparent 1px) 0 0 / 16px 16px var(--bg);
+  border:1px solid var(--line);
+  border-radius:10px;
+}
+.tree-surface { position:relative }
+.tree-node,.tree-elbow,.tree-rail { position:absolute }
+.tree-rail { border-top:2px solid var(--line-strong) }
+.tree-elbow { border:solid var(--accent); border-width:0 0 2px 2px; border-bottom-left-radius:14px }
+.tree-node {
+  display:flex;
+  flex-direction:column;
+  align-items:flex-start;
+  width:var(--tree-card);
+}
+.tree-node .path-point {
+  min-height:0;
+  height:112px;
+  padding:7px 10px;
+  grid-template-columns:minmax(0,1fr);
+  grid-template-rows:17px 20px 17px 36px;
+  gap:2px;
+  border-left:3px solid var(--marker,var(--accent));
+}
+.tree-node .path-point-meta { flex-wrap:nowrap; gap:6px; line-height:17px }
+.tree-node .path-status,.tree-node .path-point strong,.tree-node .path-stage {
+  display:block;
+  overflow:hidden;
+  text-overflow:ellipsis;
+  white-space:nowrap;
+}
+.tree-node .path-point strong { font-size:14px }
+.tree-node .path-stage { font-size:12px; line-height:17px }
+.tree-node .path-point .path-excerpt { -webkit-line-clamp:2; line-height:18px; font-size:13px }
+.tree-inspector h4 { padding-top:0; margin-right:0 }
+.tree-inspector .checkpoint { overflow-wrap:anywhere }
+.tree-node .path-point::after { top:11px; right:12px }
+.tree-node .path-fork { margin:0 0 0 7px; height:36px; min-height:0; border-top-left-radius:0; border-top-right-radius:0 }
+.tree-node .path-fork::before { display:none }
+.tree-node button:hover,.tree-node button:focus-visible { background:var(--soft); border-color:var(--accent) }
+.tree-inspector .checkpoint { background:var(--panel); padding:14px; border-radius:10px; min-width:0 }
+@media (max-width:700px) {
+  .tree-node .path-fork,.tree-tools button,.tree-toolbar button,.path-expand-all,.tree-locate input { height:44px }
+  .tree-toolbar button,.tree-overview { margin-left:0 }
+  .tree-overview { width:100% }
+  .tree-host .tree-locate { gap:4px }
+  .tree-host .tree-locate label { gap:4px }
+  .tree-locate input { width:68px }
+}

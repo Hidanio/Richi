@@ -53,8 +53,8 @@ from . import (
 
 BASE = Path(__file__).resolve().parent
 MAP_ASSETS = {
-    "checkpoint_timeline.css": "text/css; charset=utf-8",
-    "checkpoint_timeline.js": "application/javascript; charset=utf-8",
+    "checkpoint_timeline.css": "text/css; charset=utf-8", "checkpoint_timeline.js": "application/javascript; charset=utf-8",
+    "checkpoint_diagram.js": "application/javascript; charset=utf-8",
     "map.css": "text/css; charset=utf-8", "onboarding.css": "text/css; charset=utf-8",
     **dict.fromkeys(("markdown.css", "scenario_run_window.css"), "text/css; charset=utf-8"),
     **dict.fromkeys(("markdown.js", "core.js", "onboarding.js", "rules.js", "scenarios.js",

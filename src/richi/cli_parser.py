@@ -283,14 +283,18 @@ def add_checkpoint_commands(commands, bounded):
     put.add_argument("--json", required=True, metavar="FILE")
     confirm.add_argument("checkpoint", metavar="CHECKPOINT", help="Exact current checkpoint ID to confirm")
     confirm.add_argument("--id", required=True, metavar="NEW_ID", help="New checkpoint ID for the confirmed revision")
-    confirm.add_argument("--by", help="Author identifier for the confirmation (default: previous checkpoint author)")
+    confirm.add_argument("--by", help="Reviewer identifier recorded separately from the original author")
     confirm.add_argument("--reason", help="Optional note explaining why the conclusion still holds")
+    confirm.add_argument("--review-token", metavar="TOKEN",
+                         help="Token from checkpoint list confirmation_review, required to pin changed inputs")
     resume.add_argument("--topic", help="Inspect and prepare continuation for one exact topic")
     diff.add_argument("before", metavar="BEFORE", help="Baseline checkpoint ID within this task and project")
     diff.add_argument("after", metavar="AFTER", help="Target checkpoint ID within this task and project")
     impact.add_argument("checkpoint", metavar="CHECKPOINT", help="Checkpoint ID to trace downstream dependents from")
     report.add_argument("--language", choices=("en", "ru"),
                         help="Report language; inferred from task and checkpoint text when omitted")
+    report.add_argument("--expected-sha256", metavar="DIGEST",
+                        help="Require the SHA-256 of the reviewed Markdown before returning or writing the report")
     report.add_argument("--output", metavar="FILE",
                         help="Write the assembled Markdown report to a new UTF-8 file")
 

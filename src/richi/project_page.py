@@ -339,6 +339,29 @@ def _checkpoint_summary(journal):
                 latest=dict(_checkpoint_preview(latest), stage=latest["stage"]) if latest else None)
 
 
+def _checkpoint_diagram(journal, offset):
+    """Read oldest first so appending a revision cannot shift the next page."""
+    limit = 250
+    prefix = journal.stream(None)
+    total = _checkpoint_count(journal)
+    journal.load_heads()
+    rows = journal.conn.execute("""
+        SELECT value FROM metadata WHERE key >= ? AND key < ?
+        ORDER BY key LIMIT ? OFFSET ?
+    """, (prefix, prefix[:-1] + ";", limit, offset))
+    items = []
+    for number, (identity,) in enumerate(rows, offset + 1):
+        point = journal.view(identity)
+        item = _checkpoint_preview(point)
+        item.update(number=number, stage=point["stage"], current=point["current"],
+                    needs_recheck=point["needs_recheck"])
+        if "branch_from" in point:
+            item["branch_from"] = point["branch_from"]
+        items.append(item)
+    return dict(diagram=True, project=journal.project, total=total, items=items,
+                next_offset=offset + limit if offset + limit < total else None)
+
+
 def _checkpoint_window(journal, topics, offset, limit):
     """Merge main topics by timestamp without materializing the history of any lane."""
     if len(topics) == 1:
@@ -412,8 +435,21 @@ def _checkpoint_tree(journal, offset, limit, selected, lane_id):
         point.update(number=number(cid), branches=_checkpoint_branches(journal, branches.get(cid, ()), child_counts))
         items.append(point)
     more = offset + limit < total
+    # A previous revision may cite evidence no head uses anymore. The latest
+    # entry history ID catches edits and additions, the count catches removals.
+    # Both lookups use project membership and history indexes, not journal bodies.
+    evidence = None
+    if revisions > len(heads):
+        evidence = tuple(journal.conn.execute("""
+            SELECT count(*), max((SELECT h.id FROM entry_history h
+                                  WHERE h.entry_id=p.entry_id ORDER BY h.id DESC LIMIT 1))
+            FROM entry_projects p WHERE p.project_id=?
+        """, (journal.project,)).fetchone())
+    stale = [head["id"] for head in heads if journal.view(head["id"])["needs_recheck"]]
+    validity = hashlib.sha256(memory.dumps([stale, evidence]).encode()).hexdigest()
     return dict(tree=True, project=journal.project, task=journal.task_id, lane=lane,
-                latest_id=latest_id, items=items, total=total, offset=offset,
+                diagram_validity=validity,
+                latest_id=latest_id, items=items, total=total, offset=offset, revision_count=revisions,
                 branch_count=sum(map(len, branches.values())), has_more=more,
                 next_offset=offset + limit if more else None)
 
@@ -435,8 +471,8 @@ def _checkpoint_page(conn, record, params, *, schema=0):
         if len(record["project_ids"]) != 1:
             if not any(checkpoints.has_any(conn, task_id, pid) for pid in record["project_ids"]):
                 return None
-            if mode == "summary":
-                return {"project": None, "summary": True}
+            if mode in {"summary", "diagram"}:
+                return {"project": None, mode: True}
             chooser = {"project": None, "history": history, "topic": topic}
             if mode == "tree":
                 chooser["tree"] = True
@@ -447,6 +483,8 @@ def _checkpoint_page(conn, record, params, *, schema=0):
     journal = checkpoints.open_journal(conn, task_id, scope)
     if mode == "summary":
         return _checkpoint_summary(journal)
+    if mode == "diagram":
+        return _checkpoint_diagram(journal, offset)
     if mode == "tree":
         limit = 20
         selected = params.get("checkpoint_impact") or params.get("checkpoint_pick")
@@ -473,7 +511,15 @@ def _checkpoint_page(conn, record, params, *, schema=0):
             conn, task_id, scope, params["checkpoint_impact"], journal=journal
         )
     if params.get("checkpoint_report") == "1":
-        result["report"] = checkpoints.report(conn, task_id, scope, journal=journal, web=True)
+        report = checkpoints.report(conn, task_id, scope, journal=journal, web=True)
+        # Slugs can collide. Bind publication to the exact project, task and report revision.
+        identity = hashlib.sha256(memory.dumps([scope, task_id]).encode())
+        report["publication_scope"] = identity.hexdigest()[:16]
+        markdown = report["markdown"].encode()
+        report["markdown_sha256"] = hashlib.sha256(markdown).hexdigest()
+        identity.update(markdown)
+        report["publication_revision"] = identity.hexdigest()[:24]
+        result["report"] = report
     return result
 
 
@@ -515,7 +561,8 @@ def handle_tracker_http(database, store, workspace, settings, *, query=None, bod
             params = {key: values[0] for key, values in fields.items()}
             mode = params.get("checkpoints", "current")
             if card and (params.get("full", "0") not in {"0", "1"}
-                         or mode not in {"current", "history", "tree", "summary"}
+                         or mode not in {"current", "history", "tree", "summary", "diagram"}
+                         or (mode == "diagram" and params.keys() - {"ref", "project", "checkpoints", "checkpoint_offset"})
                          or (mode == "summary" and any(name.startswith("checkpoint_") for name in params))
                          or ("checkpoint_lane" in params and mode != "tree")
                          or ("checkpoint_topic" in params and mode != "history")
@@ -558,6 +605,7 @@ def handle_tracker_http(database, store, workspace, settings, *, query=None, bod
             if reading:
                 if (project_page or card) and conn.execute("PRAGMA user_version").fetchone()[0] < 2:
                     raise tracker.MigrationRequired("Project and node pages require a store with graph support")
+                store_id = hashlib.sha256(os.fsencode(database)).hexdigest()[:24]
                 if project_page:
                     payload = read(conn, **params)
                 elif card:
@@ -572,6 +620,11 @@ def handle_tracker_http(database, store, workspace, settings, *, query=None, bod
                         record["project_ids"] = recall.entity_projects(conn, ref, record["kind"], ["confirmed"])
                     if scope is not None and scope not in record["project_ids"]:
                         raise memory.NotFoundError("No such node in this project: " + ref)
+                    if mode == "diagram":
+                        if record["node_type"] != "entry" or record["kind"] != "task" or not record["project_ids"]:
+                            raise memory.MemoryError("A checkpoint diagram requires a project task")
+                        return 200, dict(workspace=workspace, store_id=store_id,
+                                         checkpoints=_checkpoint_page(conn, record, params))
                     if params.get("full") != "1":
                         measurements.preview_rows(conn, record["node_type"], record["native_id"], record["sources"])
                     payload = {"card": record, "memberships": []}
@@ -642,7 +695,7 @@ def handle_tracker_http(database, store, workspace, settings, *, query=None, bod
                     scenario_tasks.annotate_tracker_tasks(conn, payload["items"], project=params.get("project"))
                 payload.update(editing=editing, workspace=workspace,
                                board_available=conn.execute("PRAGMA user_version").fetchone()[0] >= 5,
-                               store_id=hashlib.sha256(os.fsencode(database)).hexdigest()[:24],
+                               store_id=store_id,
                                projects=[dict(row) for row in conn.execute(
                                    "SELECT id,name FROM projects ORDER BY name COLLATE NOCASE,id")])
             else:
