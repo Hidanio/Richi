@@ -80,6 +80,22 @@ Use `artifact suggest PREFIX` to find words in titles, file names and tags acros
 
 In the map, storage search also checks earlier versions in the selected project and task. When multiple matching versions contain the same path in a card, its suggestion opens the newest of those versions. In List, a card row opens the edition shown on its badge. To open a particular historical file, choose its path in a search suggestion or in Tree.
 
+The **Storage** tab opens complete `.md` and `.markdown` files in the same Markdown viewer as the map and task cards. **Исходник** opens the source. **Копировать** copies the source in either view.
+
+The viewer supports headings, emphasis, lists, quotes, code, tables and links. To show a code block, enclose it in triple backticks or leave a blank line and indent each line by four spaces. The viewer shows HTML as text and displays image descriptions without loading the images.
+
+Storage recognizes the standard English and Russian checkpoint reports by their document structure. It preserves literal values in the generated measurement table and source list. If you edit the structure or publish only an excerpt, surround paths and formulas with backticks to keep their punctuation visible.
+
+If a current decision summary starts with code, wrap the example in triple backticks. The Markdown export trims leading whitespace from the summary. Without fences the first line can lose its indentation, and link syntax in the example can become an active link.
+
+Exported open steps put the summary, rationale and signature on one line. A dash inside any of them can look like a field separator. When the signature boundary is ambiguous, Storage shows that part literally to keep names and file paths intact. Open **Final report** on the task card to see each field with its original formatting.
+
+Leave a blank line before the next paragraph or table. Inside a table, a plain line without pipes counts as a one-cell row and a row of dashes such as `| - | - |` counts as data. Keep the leading pipe in this example. Without it, `- | -` starts a list. If rows have different numbers of cells, the viewer shows the original table with a warning. Escape a pipe inside a cell as `\|`.
+
+The preview reads up to 65,536 bytes. For longer files, Storage shows the raw prefix with a warning. The last line can cut through a number or link. Choose **Скачать полную версию** to download the verified file from that version. Browser downloads are limited to 64 MiB. For larger files, run `richi artifact export FILE_URI ./report-copy.md` with the exact file URI from that version and a new destination path.
+
+Use HTTP(S), `ra:` or `richi://artifact/` destinations in Markdown links. HTTP(S) links open in a new tab. Only **Storage** resolves relative paths such as `data/results.csv` against the open file's version. A relative link with a query (`?...`) or fragment (`#...`) stays plain text. Storage checks artifact links against the current project filter. If it cannot verify the target, the document stays open.
+
 Tags describe the card across its versions and projects. Before editing, read its `updated_at` from `artifact list` or `entity get artifact:ID` and substitute that timestamp in the example above. Use `--add TAG` and `--remove TAG` as often as needed. When there is a conflicting edit, reread the card before retrying. Changing tags records a card revision and preserves all file URIs. When a list row or tag receipt marks `tags_truncated`, follow `read_more` for the complete tag set.
 
 For file dependencies across a whole version, use its URI with `--section outgoing` (sources) or `--section incoming` (dependents). Each link includes its local file path and the exact URI of the related file. Use a file URI with the same section to restrict the result to that file.

@@ -4,17 +4,33 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
 
-function element() {
+function element(tag = 'div') {
   return {
-    children: [], events: {}, attrs: {}, focus() {}, add() {}, close() {}, showModal() {},
+    tag, children: [], events: {}, attrs: {}, focus() {}, add() {}, close() {}, showModal() {},
+    get textContent() {return this.children.map(node => node.textContent ?? node).join('');},
+    set textContent(value) {this.children = [String(value)];},
     get childElementCount() {return this.children.length;},
+    get firstElementChild() {return this.children.find(child => typeof child === 'object');},
+    cloneNode() {return Object.assign(element(this.tag), {className:this.className});},
     addEventListener(name, fn) {this.events[name] = fn;},
     setAttribute(key, value) {this.attrs[key] = value;},
-    append(...items) {this.children.push(...items);},
+    append(...items) {
+      for (const item of items) {
+        if (typeof item === 'object') {
+          if (item.parent) item.parent.children = item.parent.children.filter(child => child !== item);
+          item.parent = this;
+        }
+        this.children.push(item);
+      }
+    },
     replaceChildren(...items) {this.children = items;},
     classList: {toggle() {}, add() {}, remove() {}}, dataset: {}, style: {},
     querySelector: () => null, querySelectorAll: () => [],
   };
+}
+
+function descendants(root) {
+  return typeof root === 'object' ? [root, ...root.children.flatMap(descendants)] : [];
 }
 
 const elements = new Map();
@@ -96,9 +112,6 @@ function checkBlockSelection() {
     openInsertBlockDialog(editor);
   `, context);
 
-  function descendants(root) {
-    return [root, ...root.children.flatMap(descendants)];
-  }
   const cards = descendants(context.panel.body).filter(el => el.className === 'scn-block-pick-row');
   assert.equal(cards.length, 3, 'foreign-project block must stay hidden');
   for (const scope of ['global', 'project', 'builtin']) {
@@ -124,12 +137,12 @@ function checkBlockSelection() {
 async function checkTaskDecisionPreview() {
   const task = {id:'entry:task:shared', kind:'task', project_ids:['alpha','beta']};
   context.task = task;
-  const panel = context.decisionPanel = {...element(), isConnected:true};
+  const panel = context.decisionPanel = Object.assign(element(), {isConnected:true});
   context.fetch = async url => {
     const query = new URL(url, context.location).searchParams;
     assert.equal(query.get('ref'), task.id);
     assert.equal(query.get('project'), 'beta');
-    const item = {topic:'cache', status:'rejected', summary:'<b>Keep current version</b>', why:'RSS grew',
+    const item = {topic:'cache', status:'rejected', summary:'**<b>Keep current version</b>**', why:'[RSS grew](ra:sample)',
       needs_recheck:true, by:'Reviewer', stage:'trial', created_at:'2026-01-02T03:04:05Z'};
     return {ok:true, json:async () => ({store_id:'alpha-store',checkpoints:{task:'task:shared',project:'beta',items:[item]}})};
   };
@@ -146,6 +159,10 @@ async function checkTaskDecisionPreview() {
   assert.ok(labels.some(label => label.includes('Reviewer · trial')));
   assert.ok(labels.includes('Нужно перепроверить'));
   assert.ok(labels.includes('<b>Keep current version</b>'));
+  assert.ok(descendants(panel).some(el => el.tag === 'strong' && el.textContent === '<b>Keep current version</b>'));
+  assert.ok(!descendants(panel).some(el => el.tag === 'b'));
+  assert.equal(descendants(panel).find(el => el.textContent === 'RSS grew' && el.tag === 'a').attrs.href,
+    '#storage?uri=ra%3Asample&project=beta');
   const resumeTarget = new URL(panel.children.at(-2).href, context.location);
   assert.equal(panel.children.at(-2).textContent, 'Продолжить исследование →');
   assert.equal(resumeTarget.searchParams.get('project'), 'beta');
@@ -155,4 +172,103 @@ async function checkTaskDecisionPreview() {
   assert.equal(target.searchParams.get('project'), 'beta');
   assert.equal(target.hash, '#checkpoints');
 }
-checkUnpack().then(checkBlockSelection).then(checkTaskDecisionPreview).catch(err => {console.error(err); process.exitCode = 1;});
+
+function checkMarkdownCards() {
+  const detail = document.getElementById('detail');
+  context.note = {id:'entry:note:cache', kind:'note', title:'**Literal title**', project_ids:['alpha','beta'],
+    summary:'## Cache\n\n| key | value |\n| --- | --- |\n| size | **42** |\n\n[Report](ra:sample)'};
+  vm.runInContext("state.focus='project:beta';renderNodeDetail(note);", context);
+  const card = descendants(detail);
+  assert.equal(card.find(node => node.tag === 'h2').textContent, context.note.title);
+  assert.equal(card.find(node => node.tag === 'strong').textContent, '42');
+  assert.ok(card.some(node => node.tag === 'table'));
+  assert.equal(card.find(node => node.tag === 'a' && node.textContent === 'Report').attrs.href,
+    '#storage?uri=ra%3Asample&project=beta');
+
+  vm.runInContext("state.focus='project:other';renderNodeDetail(note);", context);
+  assert.equal(descendants(detail).find(node => node.tag === 'a' && node.textContent === 'Report').attrs.href,
+    '#storage?uri=ra%3Asample');
+  vm.runInContext("renderEdgeDetail({origin:'explicit', description:'See *tests*'})", context);
+  assert.equal(descendants(detail).find(node => node.tag === 'em').textContent, 'tests');
+
+  vm.runInContext(`
+    const concept = {id:'entity:cache', kind:'concept', project_ids:[], summary:'[Scope](ra:sample)'};
+    state.nodeMap.set('project:beta', {id:'project:beta', kind:'project'});
+    const scope = {from_ref:concept.id, to_ref:'project:beta', origin:'explicit', kind:'used_in',
+      knowledge_state:'confirmed', sources:[{reference:'manual'}]};
+    state.adjacency.set(concept.id,[scope,{...scope},{...scope,knowledge_state:'hypothesis'}]);
+    renderNodeDetail(concept);
+  `, context);
+  assert.equal(descendants(detail).find(node => node.tag === 'a' && node.textContent === 'Scope').attrs.href,
+    '#storage?uri=ra%3Asample&project=beta');
+
+  vm.runInContext(`
+    const graphTool = {id:'entity:tool',kind:'tool',project_ids:[],summary:'[Result](ra:sample)'};
+    const usage = {id:'entry:usage',kind:'note',knowledge_state:'confirmed',project_ids:['beta']};
+    const usageEdge = {...scope,kind:'uses_tool',from_ref:usage.id,to_ref:graphTool.id};
+    const directEdge = {...scope,from_ref:graphTool.id,to_ref:'project:alpha'};
+    state.nodeMap.set(usage.id,usage);
+    state.nodeMap.set('project:alpha',{id:'project:alpha',kind:'project'});
+    state.adjacency.set(graphTool.id,[directEdge,usageEdge]);
+    state.focus='project:beta';
+    renderNodeDetail(graphTool);
+  `, context);
+  assert.equal(descendants(detail).find(node => node.tag==='a' && node.textContent==='Result').attrs.href,
+    '#storage?uri=ra%3Asample&project=beta');
+  const toolScope = (setup, current='') => vm.runInContext(
+    setup + ';nodeProjectScope(graphTool,' + JSON.stringify(current) + ')', context);
+  assert.equal(toolScope(''), '');
+  assert.equal(toolScope('state.adjacency.set(graphTool.id,[usageEdge])'), 'beta');
+  assert.equal(toolScope("usage.knowledge_state='hypothesis'"), '');
+  assert.equal(toolScope("usage.knowledge_state='confirmed';state.adjacency.set(graphTool.id,[{...usageEdge,sources:[]}])"), '');
+  assert.equal(toolScope("state.adjacency.set(graphTool.id,[{...usageEdge,knowledge_state:'superseded'}])"), '');
+  assert.equal(toolScope('state.adjacency.set(graphTool.id,[directEdge]);state.truncated=true','beta'), 'beta');
+  assert.equal(toolScope(''), '');
+  assert.equal(toolScope("state.truncated=false;state.focus='project:other'"), 'alpha');
+
+  context.toolPanel = element();
+  context.tool = {projects:[{id:'alpha'}],summary:'Intro\n\n~~~\nstart\n\nend\n~~~\n\n[Guide](ra:usage)'};
+  vm.runInContext("renderToolDescription(toolPanel,tool)", context);
+  const content = descendants(context.toolPanel);
+  assert.equal(content.find(node => node.tag === 'code').textContent, 'start\n\nend');
+  const fold = content.find(node => node.tag === 'details');
+  assert.equal(descendants(fold).find(node => node.tag === 'a').attrs.href, '#storage?uri=ra%3Ausage&project=alpha');
+
+  const block = vm.runInContext("renderBlockCard({id:'trial',scope:'project',project_id:'alpha',definition:{description:'*Trial*'}})", context);
+  assert.equal(descendants(block).find(node => node.tag === 'em').textContent, 'Trial');
+  context.note.tags = ['scenario-run'];
+  vm.runInContext("renderNodeDetail(note);", context);
+  assert.ok(descendants(detail).some(node => node.textContent === context.note.summary));
+  assert.ok(!descendants(detail).some(node => node.tag === 'table'));
+  const comment = 'keep /tmp/__scratch__ only\n[raw](ra:other)';
+  context.note.kind = 'experiment';
+  context.note.tags = ['scenario:engineering-research'];
+  for (const label of ['Reviewer comment:', 'Outcome (adopt_recommendation):', 'Confirmed via gate:', 'Mitigation selected:']) {
+    context.note.summary = '**Verified**\n\n' + label + ' ' + comment;
+    vm.runInContext("renderNodeDetail(note);", context);
+    const body = descendants(detail).find(node => node.className === 'richi-markdown');
+    assert.ok(body.textContent.endsWith(comment));
+    assert.deepEqual(descendants(body).filter(node => node.tag === 'strong').map(node => node.textContent), ['Verified']);
+    assert.ok(!descendants(body).some(node => node.tag === 'a' || node.tag === 'details'));
+  }
+  const run = n => 'run-engineering-research-20260203-000'+n;
+  const cite = n => ({type:'scenario-run',reference:'scenario-run:'+run(n),label:run(n)});
+  context.note.sources = [cite(1),cite(2)];
+  const reply = comment+'\n\n--- Run '+run(1)+' ---\n[raw](ra:other) __literal__';
+  context.note.summary = '**First**\n\nReviewer comment: '+reply+'\n\n--- Run '+run(2)+' ---\n**Second**';
+  vm.runInContext("renderNodeDetail(note);", context);
+  const combined = descendants(detail).find(node => node.className === 'richi-markdown');
+  assert.deepEqual(descendants(combined).filter(node => node.tag === 'strong').map(node => node.textContent),
+    ['First','Second']);
+  assert.equal(descendants(combined).find(node => node.className === 'rw-step-text').textContent,
+    'Reviewer comment: '+reply);
+  assert.ok(!descendants(combined).some(node => node.tag === 'a'));
+  context.note.tags = [];
+  vm.runInContext("renderNodeDetail(note);", context);
+  assert.ok(descendants(detail).some(node => node.tag === 'a' && node.textContent === 'raw'));
+  context.entry = {id:'sample',definition:{title:'Sample',when_to_use:'~~~sh\n[cmd](ra:sample)\n~~~',steps:[]}};
+  const sample = vm.runInContext("renderScenarioCard(entry)", context);
+  assert.ok(descendants(sample).some(node => node.tag === 'code' && node.textContent === '[cmd](ra:sample)'));
+}
+checkUnpack().then(checkBlockSelection).then(checkTaskDecisionPreview).then(checkMarkdownCards)
+  .catch(err => {console.error(err); process.exitCode = 1;});

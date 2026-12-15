@@ -99,6 +99,24 @@ class AgentSetupTests(AgentSetupFixture, unittest.TestCase):
         self.assertIn(b"richi cleanup start", path.read_bytes())
         self.assertEqual(agent_setup.rules_setup_notices(), [])
 
+    def test_task_rule_instructions_follow_the_skill_across_a_frozen_update(self):
+        configured = self.configure()
+        path = Path(configured["instructions"])
+        before = path.read_bytes()
+        skill = Path(configured["skill"]) / "SKILL.md"
+        self.assertIn("Synthetic release 0.1.0", skill.read_text())
+        with patch.object(installation, "_collect", return_value={}):
+            installation._activate(self.ctx, self.next_state(), "updated")
+        self.assertEqual(path.read_bytes(), before)
+        instructions = skill.read_text()
+        self.assertIn("Synthetic release 0.2.0", instructions)
+        self.assertIn("rules show --task TASK --revision N --claim-id CLAIM_ID", instructions)
+        self.assertIn("task_rules.rules", instructions)
+        self.assertIn("other_task_rules_disabled", instructions)
+        status = agent_setup.command(["--status"])
+        self.assertEqual((status["status"], status["changes"]), ("configured", []))
+        self.assertEqual(agent_setup.rules_setup_notices(), [])
+
     def test_pre_rules_branded_rollback_window_keeps_status_configured_until_next_update(self):
         # Simulate v1.2.1 (branded richi skill, pre-rules instructions) -> v1.2.2 -> v1.2.3.
         pre_rules_skill = "---\nname: richi\ndescription: Richi 1.2.1\n---\n# Richi\n"

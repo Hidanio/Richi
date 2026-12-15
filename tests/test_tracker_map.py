@@ -143,7 +143,8 @@ class TrackerMapTests(unittest.TestCase):
 
     def test_decisions_are_read_only_scoped_and_paginated_separately_from_board_history(self):
         point = dict(topic="cache", stage="trial", status="rejected", by="agent", summary="Skip cache",
-                     why="Peak RSS grew", sources=[{"reference": "run.log", "locator": "line 3"}])
+                     why="Peak RSS grew", sources=[{"reference": "run.log", "locator": "line 3", "measurements": [
+                         {"metric": "memory", "value": "3*4*5", "unit": "B", "sample": "__trial__"}]}])
         with closing(memory.connect(self.database)) as conn, memory.transaction(conn):
             memory.entry_put(conn, {"id": "shared", "kind": "task", "title": "Shared task",
                                     "summary": "Check both options", "project_ids": ["alpha", "beta"]})
@@ -212,6 +213,11 @@ class TrackerMapTests(unittest.TestCase):
         self.assertEqual(cp["impact"]["target"]["id"], "0")
         report = cp["report"]
         self.assertEqual(report["markdown_sha256"], hashlib.sha256(report["markdown"].encode()).hexdigest())
+        self.assertIn("Skip cache", report["before_measurements"])
+        self.assertEqual(len(report["measurement_columns"]), 5)
+        self.assertEqual(report["measurements"][0]["display_source"], "run.log (line 3)")
+        self.assertIn("run.log", report["preview_markdown"])
+        self.assertIn("3*4*5 B", report["markdown"])
 
         def publication():
             return self.fetch("GET", url + "&project=alpha&checkpoint_report=1")[1]["checkpoints"]["report"]
@@ -687,6 +693,116 @@ class TrackerMapTests(unittest.TestCase):
                          (409, "migration_required", "richi --workspace sandbox migrate"))
         with closing(memory.connect(self.database, readonly=True)) as conn:
             self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 4)
+
+    def test_editable_task_card_reviews_only_its_project_and_confirms_disabled_rules(self):
+        task = self.write("add", "add", text="Review", outcome="Record findings")["id"]
+        params = dict(project="alpha", task_id=task)
+        path = "/api/tracker/card?" + urlencode({"ref": "entry:" + task})
+        scoped = path + "&project=alpha"
+        self.write("plan", "plan", **params)
+        self.assertEqual(self.fetch("GET", scoped, key=self.key)[1]["task_rules"]["version"], 0)
+        add = dict(params, action="task-rule-add", text="Only synthetic results", revision=1, expected_version=0)
+        self.assertEqual(self.fetch("POST", "/api/tracker", add)[0], 403)
+        self.assertEqual(self.fetch("POST", "/api/tracker", dict(add, actor="chat:a"), self.key)[0], 400)
+        self.assertEqual(self.fetch("POST", "/api/tracker", dict(add, project="beta"), self.key)[0], 404)
+        self.assertEqual(self.fetch("POST", "/api/tracker", add, self.key)[1]["version"], 1)
+        self.assertEqual(self.fetch("POST", "/api/tracker", add, self.key)[0], 409)
+        claim = self.write("claim", "claim", revision=1, **params)
+        active = self.fetch("GET", scoped, key=self.key)[1]["task_rules"]
+        self.assertEqual(active["rules"][0]["text"], add["text"])
+        self.assertNotIn("review_token", active)
+        self.assertNotIn("task_rules", self.fetch("GET", scoped)[1])
+        self.assertNotIn("task_rules", self.fetch("GET", path, key=self.key)[1])
+        result = self.write("finish", "finish", revision=2, claim_id=claim["claim_id"], result="Done", **params)
+        self.assertTrue(result["task_rules_disabled"])
+        self.assertNotIn(add["text"], json.dumps(result))
+        review = self.fetch("GET", scoped, key=self.key)[1]["task_rules"]
+        self.assertEqual(review["board_stage"], "done")
+        self.assertEqual(review["rules"], active["rules"])
+        delete = dict(params, action="task-rules-delete", revision=3, expected_version=review["version"],
+                      review_token=review["review_token"])
+        self.assertEqual(self.fetch("POST", "/api/tracker", delete)[0], 403)
+        self.assertEqual(self.fetch("POST", "/api/tracker", dict(delete, request_id="illegal-retry"), self.key)[0], 400)
+        self.assertEqual(self.fetch("POST", "/api/tracker", dict(delete, review_token="bad"), self.key)[0], 409)
+        status, deleted = self.fetch("POST", "/api/tracker", delete, self.key)
+        self.assertEqual((status, deleted["version"], deleted["deleted_version"], deleted["rules"]), (200, 0, 1, []))
+        self.assertNotIn("review_token", deleted)
+        self.assertEqual(self.fetch("POST", "/api/tracker", delete, self.key)[0], 409)
+        self.assertNotIn(add["text"], json.dumps(self.fetch("GET", scoped, key=self.key)[1]))
+
+    def test_invalid_task_rule_bytes_leave_the_card_readable_and_block_mutations(self):
+        task = self.write("add", "add", text="Review", outcome="Record findings")["id"]
+        params = dict(project="alpha", task_id=task)
+        self.write("plan", "plan", **params)
+        path = "/api/tracker/card?" + urlencode({"ref": "entry:" + task, "project": "alpha"})
+        add = dict(params, action="task-rule-add", text="Only synthetic results", revision=1, expected_version=0)
+        self.assertEqual(self.fetch("POST", "/api/tracker", add, self.key)[0], 200)
+        with closing(memory.connect(self.database)) as conn:
+            for value in ("CAST(value AS BLOB)", "CAST(x'ff' AS TEXT)"):
+                with self.subTest(value=value):
+                    with memory.transaction(conn):
+                        conn.execute("UPDATE metadata SET value=" + value + " WHERE key LIKE 'task-rules:%'")
+                    status, card = self.fetch("GET", path, key=self.key)
+                    self.assertEqual(status, 200)
+                    self.assertEqual(card["board"]["board_stage"], "planned")
+                    self.assertIn("complete task rule set", card["task_rules_problem"])
+                    self.assertNotIn("task_rules", card)
+                    self.assertNotIn("task_rules_problem", self.fetch("GET", path)[1])
+                    self.assertEqual(self.fetch("POST", "/api/tracker", dict(add, expected_version=1), self.key)[0], 400)
+
+    def test_invalid_store_identity_blocks_deletion_without_hiding_the_finished_card(self):
+        task = self.write("add", "add", text="Review", outcome="Record findings")["id"]
+        params = dict(project="alpha", task_id=task)
+        self.write("plan", "plan", **params)
+        add = dict(params, action="task-rule-add", text="Keep private", revision=1, expected_version=0)
+        self.assertEqual(self.fetch("POST", "/api/tracker", add, self.key)[0], 200)
+        claim = self.write("claim", "claim", revision=1, **params)
+        self.write("finish", "finish", revision=2, claim_id=claim["claim_id"], result="Done", **params)
+        path = "/api/tracker/card?" + urlencode({"ref": "entry:" + task, "project": "alpha"})
+        token = self.fetch("GET", path, key=self.key)[1]["task_rules"]["review_token"]
+        delete = dict(params, action="task-rules-delete", revision=3, expected_version=1, review_token=token)
+        with closing(memory.connect(self.database)) as conn:
+            for name in ("artifact_store_uuid", "artifact_generation"):
+                original = conn.execute("SELECT value FROM metadata WHERE key=?", (name,)).fetchone()[0]
+                for value in ("CAST(value AS BLOB)", "CAST(x'ff' AS TEXT)"):
+                    with self.subTest(name=name, value=value):
+                        with memory.transaction(conn):
+                            conn.execute("UPDATE metadata SET value=" + value + " WHERE key=?", (name,))
+                        status, card = self.fetch("GET", path, key=self.key)
+                        self.assertEqual(status, 200)
+                        self.assertEqual(card["board"]["board_stage"], "done")
+                        self.assertIn("store identity", card["task_rules_problem"])
+                        self.assertNotIn("task_rules", card)
+                        self.assertNotIn(add["text"], json.dumps(card))
+                        self.assertEqual(self.fetch("POST", "/api/tracker", delete, self.key)[0], 400)
+                        with memory.transaction(conn):
+                            conn.execute("UPDATE metadata SET value=? WHERE key=?", (original, name))
+                        self.assertEqual(self.fetch("GET", path, key=self.key)[1]["task_rules"]["review_token"], token)
+
+    def test_invalid_unicode_timestamp_cannot_break_the_finished_task_card(self):
+        task = self.write("add", "add", text="Review", outcome="Record findings")["id"]
+        params = dict(project="alpha", task_id=task)
+        self.write("plan", "plan", **params)
+        add = dict(params, action="task-rule-add", text="Keep private", revision=1, expected_version=0)
+        self.assertEqual(self.fetch("POST", "/api/tracker", add, self.key)[0], 200)
+        claim = self.write("claim", "claim", revision=1, **params)
+        self.write("finish", "finish", revision=2, claim_id=claim["claim_id"], result="Done", **params)
+        path = "/api/tracker/card?" + urlencode({"ref": "entry:" + task, "project": "alpha"})
+        token = self.fetch("GET", path, key=self.key)[1]["task_rules"]["review_token"]
+        with closing(memory.connect(self.database)) as conn, memory.transaction(conn):
+            key, raw = conn.execute("SELECT key, value FROM metadata WHERE key LIKE 'task-rules:%'").fetchone()
+            damaged = json.loads(raw)
+            # Some ISO parsers allow any character between date and time.
+            damaged["rules"][0]["created_at"] = "2026-01-02\ud80012:00:00Z"
+            conn.execute("UPDATE metadata SET value=? WHERE key=?", (json.dumps(damaged), key))
+        status, card = self.fetch("GET", path, key=self.key)
+        self.assertEqual(status, 200)
+        self.assertEqual(card["board"]["board_stage"], "done")
+        self.assertIn("complete task rule set", card["task_rules_problem"])
+        self.assertNotIn("task_rules", card)
+        self.assertNotIn(add["text"], json.dumps(card))
+        delete = dict(params, action="task-rules-delete", revision=3, expected_version=1, review_token=token)
+        self.assertEqual(self.fetch("POST", "/api/tracker", delete, self.key)[0], 400)
 
     def test_human_recovery_fences_a_claim_and_history_is_public(self):
         task_id = self.write("add", "add-board", text="Measure vector recall", outcome="One report")["id"]

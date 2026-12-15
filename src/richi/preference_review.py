@@ -252,7 +252,7 @@ def _previous_promotion(conn, stored, entry, project, args, check, api):
                              "inspect rules list and use rules update for a new decision", "conflict")
     wording = args.text if args.text is not None else entry["summary"]
     if (args.dismiss or args.covered_by or args.update_rule or (args.rule_id is not None and args.rule_id != rule_id)
-            or rules._text(wording, api) != rule["text"]
+            or rules.rule_text(wording, api) != rule["text"]
             or ("check" in check and check["check"] != rule["check"])):
         raise rules._failure(api, "A different promotion decision is already recorded; inspect rule " + rule_id, "conflict")
     return {"status": "already_promoted", "rule_id": rule_id, "entry_id": entry["id"]}
@@ -294,14 +294,14 @@ def _coverage_retry(previous, action, target, witnesses, applicable, args, check
     previous_target = previous.get("target")
     previous_action = "update" if previous["refined"] else ("add" if previous_target else "cover")
     if (action == previous_action and target == previous_target and witnesses == set(previous["rules"])
-            and (target is None or (rules._text(args.text, api) == applicable[target]["text"]
+            and (target is None or (rules.rule_text(args.text, api) == applicable[target]["text"]
                                     and ("check" not in check or check["check"] == applicable[target]["check"])))):
         return {"status": "already_reviewed", "entry_id": args.entry_id, "rule_ids": sorted(witnesses)}
     raise rules._failure(api, "A different preference decision is already recorded", "conflict")
 
 
 def _rule_change(action, entry, args, target, check, applicable, api):
-    wording = rules._text(args.text if args.text is not None else entry["summary"], api)
+    wording = rules.rule_text(args.text if args.text is not None else entry["summary"], api)
     if action == "update":
         rule = applicable.get(target)
         if not rule or rule["project_id"] != args.project:
