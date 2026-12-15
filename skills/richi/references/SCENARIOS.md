@@ -188,6 +188,8 @@ Rules inside the loop:
 2. For `hints.subagent: true`, **the parent chat keeps the lease**: claim the
    step (or parallel steps via `scenario claim`), pass only the rendered prompt
    to the subagent, and submit `scenario report` from the parent chat.
+   The template may request a memory snapshot in the prompt. The parent
+   keeps the separate `checkpoint_context` and adds no other history.
 3. For `findings_grounded`, each finding requires a valid repo-relative `file`,
    positive `line` (`>= 1`, optional `end_line`), `severity`
    (`P0|P1|P2|nit`), `title` (3–300 chars) and `evidence` (10–4000 chars), up
@@ -227,6 +229,8 @@ Rules inside the loop:
    [`checkpoint`](CHECKPOINTS.md#report-a-scenario-result) in `scenario report`
    for any of the following cases.
    - The report has `status: "failed"`.
+   - A `findings_grounded` check has results at its declared path, including
+     nested fields such as `data.audit.bugs`. An empty list alone needs no checkpoint.
    - The step checks `measurement_evidence`, even with no measurements.
    - `data.tests_passed`, `data.verified` or `data.fix_verified` is false, even if the step completed.
    - Any of `data.measurements`, `data.findings`, `data.disproved`,

@@ -178,14 +178,17 @@ def checkpoint_choice(conn, report, project, choice):
     failed = report.get("status") == "failed"
     if failed and "sources" not in point:
         raise ArtifactError("invalid_reference", "A failed trial needs explicit checkpoint sources")
+    if "sources" in point and not isinstance(point["sources"], list):
+        return choice
+    # Failed trials can have incomplete rows. Only validate them when the point cites measurements.
+    if failed and not any(isinstance(s, dict) and s.get("measurements") for s in point["sources"]):
+        report = dict(report, data={})
     try:
         attached = report_sources(conn, report, project, checked=True, require_links=True)
     except ValueError as exc:
         raise ArtifactError("invalid_reference", str(exc)) from exc
     if "sources" not in point:
         return dict(choice, point=dict(point, sources=attached))
-    if not isinstance(point["sources"], list):
-        return choice
     by_uri = {s["reference"]: s for s in attached}
     sources = []
     for source in point["sources"]:
