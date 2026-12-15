@@ -421,9 +421,9 @@ def _activate(ctx, state, action, *, switch=None):
         setup_files.recover(ctx)
         # The seed lease protects running legacy processes. Release it before
         # collection takes the same lease to prune the retired seed.
-        with switch if switch is not None else nullcontext([]) as changes:
-            if switch is not None:
-                _register_leases(ctx, [state["current"], state["previous"]])
+        leases = (_register_leases(ctx, [state["current"], state["previous"]])
+                  if switch is not None else nullcontext())
+        with switch if switch is not None else nullcontext([]) as changes, leases:
             operations = agent_setup.activation_operations(ctx, state)
             changes.extend(operations)
             transaction = setup_files.begin(ctx, changes, generation=state["current"]) if changes else None
@@ -492,7 +492,9 @@ def _discard(ctx, candidates):
                 pass
 
 
+@contextmanager
 def _register_leases(ctx, candidates):
+    """Keep the original descriptors through publication to identify failed attempts."""
     leases = Path(ctx["root"]) / "leases"
     leases.mkdir(parents=True, exist_ok=True, mode=0o700)
     if leases.resolve() != leases:
@@ -506,11 +508,18 @@ def _register_leases(ctx, candidates):
             created[path] = fd
         sync_directory(leases)
         sync_directory(leases.parent)
+        yield
     except BaseException:
-        # Publication has not started. Only retire names we still own.
+        # A failed directory sync may follow a successful pointer replacement.
+        # Keep published and uncertain leases, even on an exception.
         for path, fd in created.items():
             try:
-                if os.path.samestat(path.lstat(), os.fstat(fd)):
+                if _candidate_referenced(ctx, path.stem):
+                    continue
+                import fcntl
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                info = path.lstat()
+                if not info.st_size and os.path.samestat(info, os.fstat(fd)):
                     path.unlink()
             except OSError:
                 pass
@@ -602,9 +611,7 @@ def apply_release(release, *, expected_generation=None, blocking=True,
             with guard as allowed:
                 if not allowed:
                     return dict(_summary(ctx, state), status="cancelled")
-                if not migrate:
-                    _register_leases(ctx, candidates)
-                else:
+                if migrate:
                     before = state
                     state = dict(before, generations=dict(before["generations"]), managed_python=str(interpreter))
                     switch = runtime_transition.switch(ctx, before, state, interpreter, record)
@@ -614,7 +621,9 @@ def apply_release(release, *, expected_generation=None, blocking=True,
                 if callable(allowed):
                     allowed(generation)
                 options = {"switch": switch} if switch else {}
-                result = _activate(ctx, state, "updated", **options)
+                # Switching registers both leases inside the exclusive seed lock.
+                with nullcontext() if migrate else _register_leases(ctx, candidates):
+                    result = _activate(ctx, state, "updated", **options)
                 committed = True
                 return result
     except _InstallationBusy as exc:

@@ -228,7 +228,8 @@ class InstallationTests(unittest.TestCase):
         existing = leases / "previous.lock"
         existing.write_bytes(b"keep")
         with self.assertRaises(FileExistsError):
-            installation._register_leases(self.ctx, ["new", "previous"])
+            with installation._register_leases(self.ctx, ["new", "previous"]):
+                self.fail("overwrote a previous lease")
         self.assertEqual(list(leases.iterdir()), [existing])
         self.assertEqual(existing.read_bytes(), b"keep")
 
@@ -238,9 +239,59 @@ class InstallationTests(unittest.TestCase):
             raise OSError("sync")
         with patch.object(installation_files, "sync_directory", side_effect=fail):
             with self.assertRaisesRegex(OSError, "sync"):
-                installation._register_leases(self.ctx, ["new", "backup"])
+                with installation._register_leases(self.ctx, ["new", "backup"]):
+                    self.fail("published before syncing the leases")
         self.assertEqual((leases / "new.lock").read_bytes(), b"other")
         self.assertFalse((leases / "backup.lock").exists())
+
+    def test_failed_publication_preserves_in_use_and_modified_leases(self):
+        import fcntl
+        leases = self.root / "leases"
+        reader = None
+        try:
+            with self.assertRaisesRegex(ConfigError, "activation failed"):
+                with installation._register_leases(self.ctx, ["held", "edited", "unused"]):
+                    reader = os.open(leases / "held.lock", os.O_RDONLY)
+                    fcntl.flock(reader, fcntl.LOCK_SH)
+                    (leases / "edited.lock").write_bytes(b"keep")
+                    raise ConfigError("activation failed")
+            self.assertTrue((leases / "held.lock").exists())
+            self.assertEqual((leases / "edited.lock").read_bytes(), b"keep")
+            self.assertFalse((leases / "unused.lock").exists())
+        finally:
+            if reader is not None:
+                os.close(reader)
+
+    def test_rejected_switch_removes_only_unpublished_lease_files(self):
+        from richi_launcher import agent_setup
+        with self.transition():
+            before = self.state()
+            directory = self.root / "leases"
+            original = {p: p.stat().st_ino for p in directory.iterdir()}
+            def reject(ctx, state):
+                self.assertEqual(len(set(directory.iterdir()) - original.keys()), 2)
+                raise ConfigError("local edits")
+            with patch.object(agent_setup, "activation_operations", side_effect=reject):
+                with self.assertRaisesRegex(ConfigError, "local edits"):
+                    self.apply("0.4.0")
+            self.assertEqual(self.state(), before)
+            self.assertEqual({p: p.stat().st_ino for p in directory.iterdir()}, original)
+            self.assertEqual(self.apply("0.4.0")["status"], "updated")
+
+    def test_failure_after_switch_keeps_published_leases(self):
+        with self.transition():
+            write = installation._atomic_json
+            def fail(path, data):
+                write(path, data)
+                if path.name == "state.json":
+                    raise OSError("fsync after publish")
+            with patch.object(installation, "_atomic_json", side_effect=fail):
+                with self.assertRaisesRegex(ConfigError, "fsync after publish"):
+                    self.apply("0.4.0")
+            for previous, version in ((False, "0.4.0"), (True, "0.3.0")):
+                record, _, descriptor = bootstrap.select(self.ctx, previous=previous)
+                os.close(descriptor)
+                self.assertEqual(record["version"], version)
 
     def test_refuses_shared_or_editable_environment_without_creating_state(self):
         extra = self.site / "unrelated-1.dist-info"
@@ -1039,6 +1090,7 @@ class InstallationTests(unittest.TestCase):
     def test_pre_replace_failure_removes_unactivated_candidate(self):
         first = self.apply("0.2.0")
         before = (self.root / "state.json").read_bytes()
+        leases = set((self.root / "leases").iterdir())
         write = installation._atomic_json
         def fail_before_replace(path, data):
             if path.name == "state.json":
@@ -1049,6 +1101,7 @@ class InstallationTests(unittest.TestCase):
                 self.apply("0.3.0")
         self.assertEqual((self.root / "state.json").read_bytes(), before)
         self.assertEqual(list((self.root / "versions").iterdir()), [Path(first["current"]["prefix"])])
+        self.assertEqual(set((self.root / "leases").iterdir()), leases)
 
 
 class ReleaseCompilationTests(unittest.TestCase):

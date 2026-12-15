@@ -127,6 +127,20 @@ class FirstInstallFailureTests(unittest.TestCase):
         provision.assert_called_once()
         self.assertEqual(json.loads((self.prefix / installer.MARKER).read_text())["managed_python"], str(private))
 
+    def test_disappearing_python_target_stops_before_creating_venv(self):
+        manifest = {"version": "1.5.1", "wheel": {"sha256": "a" * 64}}
+        with patch.object(installer.releases, "fetch_release", return_value={"manifest": manifest}), \
+                patch.object(installer.releases, "download_wheel", return_value=self.home / "wheel"), \
+                patch("richi_launcher.installation._compatible"), \
+                patch.object(installer.managed_runtime, "target", side_effect=["cpython-3.15.3", None]), \
+                patch.object(installer, "_run") as run:
+            with self.assertRaisesRegex(ConfigError, "target changed"):
+                self.run_install()
+        run.assert_not_called()
+        marker = json.loads((self.prefix / installer.MARKER).read_text())
+        self.assertEqual(marker["phase"], "creating")
+        self.assertNotIn("managed_python", marker)
+
     def test_persistent_bytecode_contention_is_a_retryable_install_error(self):
         import richi_bootstrap as bootstrap
         from richi_launcher import installation_files
