@@ -243,6 +243,12 @@ class CheckpointRetrievalTests(unittest.TestCase):
                     self.assertEqual(len(result["items"]), 3)
         self.point(id="p2", base="p1", topic="hash", summary="Решение пересмотрено")
         self.assertTrue(self.read("recall", "перекос корзин", project="alpha")["no_match"])
+        with memory.transaction(self.conn):
+            search_index.build(self.conn, memory)
+        journal = checkpoints.open_journal(self.conn, self.task, "alpha")
+        keys = {row[0] for row in self.conn.execute("SELECT DISTINCT sidecar FROM " + search_index.ANNOTATIONS)}
+        self.assertIn(journal.data + "p2", keys)
+        self.assertNotIn(journal.data + "p1", keys)
 
     def test_integrity_rejects_malformed_payloads_and_rolled_back_heads(self):
         import json

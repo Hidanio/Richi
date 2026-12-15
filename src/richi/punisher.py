@@ -235,8 +235,10 @@ def _inspect(conn, args, api, *, full_group_refs=False):
         checkpoint_integrity_ok = False
         add("corrupt_checkpoint_metadata", "error", _short(exc, 300))
 
+    checkpoint_projects = defaultdict(set)
     if checkpoint_integrity_ok:
         for pid, tid, point in checkpoints.current_points(conn, project):
+            checkpoint_projects[tid].add(pid)
             if point["status"] != "in_progress":
                 continue
             age = (as_of - date.fromisoformat(point["created_at"][:10])).days
@@ -471,15 +473,14 @@ WHERE 1=1
 LIMIT 1
 ;""", (ref, ref)).fetchone():
             add("orphan_entity", "review", "No explicit incoming or outgoing edge exists; an isolated concept may still be useful.", ref)
-        if checkpoint_integrity_ok and record["family"] == "entry" and record["kind"] == "task":
+        if record["family"] == "entry" and record["id"] in checkpoint_projects:
             finished = record.get("work_state") in {"done", "implemented", "merged", "released"}
             if not finished and version >= 5 and freshness._table_exists(conn, "tracker_board"):
                 b_row = conn.execute("SELECT stage FROM tracker_board WHERE task_id = ?", (record["id"],)).fetchone()
                 finished = bool(b_row and b_row[0] == "done")
             if finished:
-                check_pids = [project] if project is not None else record["project_ids"]
                 open_by_proj = {}
-                for pid in check_pids:
+                for pid in sorted(checkpoint_projects[record["id"]]):
                     cp_ready = checkpoints.readiness(conn, record["id"], pid)
                     if cp_ready is not None and not cp_ready["ready_to_close"]:
                         open_by_proj[pid] = {

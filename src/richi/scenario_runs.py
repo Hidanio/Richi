@@ -626,31 +626,6 @@ def _prepare_claim_baselines(api, step_row, spec, project_path, claim_fingerprin
     return baselines, detail_patch
 
 
-def _attach_artifact_task_hint(rendered, run_row, prefix):
-    """Keep run artifacts separate from the linked user's decision journal."""
-    if run_row["project_id"] is not None and run_row["task_entry_id"] is not None:
-        proj = shlex.quote(run_row["project_id"])
-        rendered["artifact_task_id"] = run_row["task_entry_id"]
-        rendered["artifact_put_hint"] = "%sartifact put PATH --id ARTIFACT_ID --title TITLE --type report --base 0 --project %s --task %s --request-id REQ_ID" % (
-            prefix, proj, shlex.quote(run_row["task_entry_id"]),
-        )
-        if run_row["run_kind"] == "prod" and run_row["user_task_id"] is not None:
-            task = shlex.quote(run_row["user_task_id"])
-            rendered["user_task_id"] = run_row["user_task_id"]
-            rendered["checkpoint_hint"] = "%scheckpoint list %s --project %s" % (prefix, task, proj)
-            if run_row["scenario_id"] == "engineering-research":
-                action = {
-                    "formulate_hypotheses": "Use checkpoint check to compare conditions with rejected trials before retrying.",
-                    "run_experiment": "Check for an existing trial with checkpoint resume. For an approved new trial, "
-                                      "use checkpoint put to record in_progress, conditions, sources, next_step and "
-                                      "any cleanup_experiment before the work can be interrupted.",
-                    "finalize_and_cleanup": "Use checkpoint put to append the supported conclusion with the current "
-                                            "base, sources and reconsideration conditions. Review checkpoint report.",
-                }.get(rendered["id"])
-                if action:
-                    rendered["checkpoint_guidance"] = action
-
-
 def next_step(conn, api, database, run_id, *, claim=False, step_key=None, checked_project=None,
               project_path=None, agent=None, author=None, secrets_runtime=None, expected_revision=None,
               installed_skills=_UNSET, claim_fingerprint=None, runtime_io=None, now_override=None):
@@ -819,7 +794,7 @@ def next_step(conn, api, database, run_id, *, claim=False, step_key=None, checke
         rendered["answer_command"] = "%sscenario answer %s %s VALUE" % (prefix, run_id, chosen["step_key"])
     else:
         rendered["report_command"] = "%sscenario report %s %s --json -" % (prefix, run_id, chosen["step_key"])
-        _attach_artifact_task_hint(rendered, run_row, prefix)
+        scenario_tasks.attach_task_hints(rendered, run_row, prefix)
         if spec["type"] == "storage":
             rendered["storage"] = build_storage_step_context(conn, run_row, rendered, prefix)
 
@@ -937,7 +912,7 @@ def claim_step(conn, api, database, run_id, step_key, *, checked_project=None, p
     rendered["status"] = "claimed"
     rendered["lease_until"] = lease_until
     rendered["report_command"] = "%sscenario report %s %s --json -" % (prefix, run_id, step_key)
-    _attach_artifact_task_hint(rendered, run_row, prefix)
+    scenario_tasks.attach_task_hints(rendered, run_row, prefix)
     if spec["type"] == "storage":
         rendered["storage"] = build_storage_step_context(conn, run_row, rendered, prefix)
     return {"status": "claimed", "run_id": run_id, "step_key": step_key, "lease_until": lease_until, "step": rendered}

@@ -131,19 +131,21 @@ class ScenarioTaskLinkingCLITests(unittest.TestCase):
         )
 
     def test_research_checkpoint_guidance_requires_a_linked_production_run(self):
-        from richi import scenario_runs
-
         run = dict(project_id="svc", task_entry_id="task:scenario-1", user_task_id="task:trial one",
-                   run_kind="prod", scenario_id="engineering-research")
+                   run_kind="prod", scope="builtin", scenario_id="engineering-research")
         for step, command in (("formulate_hypotheses", "checkpoint check"),
                               ("run_experiment", "checkpoint resume"), ("finalize_and_cleanup", "checkpoint put")):
             rendered = {"id": step}
-            scenario_runs._attach_artifact_task_hint(rendered, run, "richi ")
+            scenario_tasks.attach_task_hints(rendered, run, "richi ")
             self.assertEqual(rendered["checkpoint_hint"], "richi checkpoint list 'task:trial one' --project svc")
             self.assertIn(command, rendered["checkpoint_guidance"])
+        custom = {"id": "run_experiment"}
+        scenario_tasks.attach_task_hints(custom, dict(run, scope="project"), "richi ")
+        self.assertIn("checkpoint_hint", custom)
+        self.assertNotIn("checkpoint_guidance", custom)
         for override in (dict(project_id=None), dict(user_task_id=None), dict(run_kind="eval"), dict(run_kind="fork")):
             rendered = {"id": "run_experiment"}
-            scenario_runs._attach_artifact_task_hint(rendered, dict(run, **override), "richi ")
+            scenario_tasks.attach_task_hints(rendered, dict(run, **override), "richi ")
             self.assertNotIn("checkpoint_hint", rendered)
             self.assertNotIn("checkpoint_guidance", rendered)
 

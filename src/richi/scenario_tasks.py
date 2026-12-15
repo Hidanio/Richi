@@ -6,6 +6,7 @@ technical records so human/agent backlogs stay clean and show attached runs insi
 """
 import json
 import re
+import shlex
 import uuid
 
 from . import rules, scenario_registry, scenario_steps
@@ -35,6 +36,37 @@ MAX_TASK_OUTCOME = 8000
 PER_TASK_RUNS_LIMIT = 10
 PREVIEW_STEPS_LIMIT = 14
 PREVIEW_ARTIFACTS_LIMIT = 5
+
+
+RESEARCH_CHECKPOINT_GUIDANCE = {
+    "formulate_hypotheses": "Use checkpoint check to compare conditions with rejected trials before retrying.",
+    "run_experiment": "Check for an existing trial with checkpoint resume. For an approved new trial, "
+                      "use checkpoint put to record in_progress, conditions, sources, next_step and "
+                      "any cleanup_experiment before the work can be interrupted.",
+    "finalize_and_cleanup": "Use checkpoint put to append the supported conclusion with the current "
+                            "base, sources and reconsideration conditions. Review checkpoint report.",
+}
+
+
+def attach_task_hints(rendered, run_row, prefix):
+    """Keep run artifacts separate from the linked user's decision journal."""
+    if run_row["project_id"] is None or run_row["task_entry_id"] is None:
+        return
+    project = shlex.quote(run_row["project_id"])
+    rendered["artifact_task_id"] = run_row["task_entry_id"]
+    rendered["artifact_put_hint"] = (
+        "%sartifact put PATH --id ARTIFACT_ID --title TITLE --type report --base 0 --project %s "
+        "--task %s --request-id REQ_ID" % (prefix, project, shlex.quote(run_row["task_entry_id"]))
+    )
+    if run_row["run_kind"] != "prod" or run_row["user_task_id"] is None:
+        return
+    task = shlex.quote(run_row["user_task_id"])
+    rendered["user_task_id"] = run_row["user_task_id"]
+    rendered["checkpoint_hint"] = "%scheckpoint list %s --project %s" % (prefix, task, project)
+    if run_row["scope"] == "builtin" and run_row["scenario_id"] == "engineering-research":
+        action = RESEARCH_CHECKPOINT_GUIDANCE.get(rendered["id"])
+        if action:
+            rendered["checkpoint_guidance"] = action
 
 
 def is_scenario_run_tags(raw_tags):

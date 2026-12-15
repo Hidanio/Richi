@@ -9,7 +9,7 @@ History snapshots and evidence bodies are never copied into this index.
 import json
 import re
 
-from . import checkpoints, decision_cards, measurements, source_anchors
+from . import checkpoint_index, checkpoints, decision_cards, measurements, source_anchors
 
 
 VERSION = "2"
@@ -94,6 +94,15 @@ def _annotation_prefixes(key, raw):
     return prefixes
 
 
+def _annotation_rows(conn):
+    yield from conn.execute("SELECT key, value FROM metadata WHERE key GLOB ? OR key GLOB ?",
+                            LEGACY_ANNOTATION_FAMILIES)
+    # A long research history can contain thousands of superseded trials.
+    # Only the current revision of each topic can contribute to live retrieval.
+    for _, _, key, raw in checkpoint_index.current_rows(conn):
+        yield key, raw
+
+
 def _build_annotation_index(conn, objects, api):
     version = conn.execute("SELECT value FROM metadata WHERE key = ?", (ANNOTATION_VERSION,)).fetchone()
     owned = {ANNOTATIONS, *ANNOTATION_TRIGGERS}
@@ -107,8 +116,7 @@ def _build_annotation_index(conn, objects, api):
     conn.execute("CREATE TABLE " + ANNOTATIONS + " (sidecar TEXT, prefix TEXT, "
                  "PRIMARY KEY (sidecar, prefix)) WITHOUT ROWID")
     families = ANNOTATION_FAMILIES
-    where_sql = " OR ".join("key GLOB ?" for _ in families)
-    for key, raw in conn.execute("SELECT key, value FROM metadata WHERE " + where_sql, families):
+    for key, raw in _annotation_rows(conn):
         try:
             prefixes = _annotation_prefixes(key, raw)
         except (ValueError, TypeError, KeyError, AttributeError, RecursionError):

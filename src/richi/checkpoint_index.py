@@ -36,7 +36,7 @@ def _rows(conn, prefix):
                         (prefix, prefix[:-1] + ";"))
 
 
-def current_points(conn, project=None, *, gate="", patterns=()):
+def current_rows(conn, project=None, *, gate="", patterns=()):
     """Read only live revisions, with an optional prefix index filter on the point rows."""
     prefix = INDEX if project is None else INDEX + "[" + json.dumps(project) + ","
     end = prefix[:-1] + (";" if project is None else "-")
@@ -48,13 +48,7 @@ def current_points(conn, project=None, *, gate="", patterns=()):
         marks = ",".join("?" for _ in pending)
         sql = "SELECT m.key, m.value FROM metadata m WHERE m.key IN (" + marks + ")" + gate
         for key, raw in conn.execute(sql, [*pending, *patterns]):
-            try:
-                point = json.loads(raw)
-            except (TypeError, ValueError, RecursionError):
-                continue  # check reports malformed records separately
-            if (isinstance(point, dict) and _text(point.get("id")) and _text(point.get("created_at"))
-                    and isinstance(point.get("sources"), list)):
-                yield (*pending[key], point)
+            yield (*pending[key], key, raw)
 
     for key, cid in heads:
         try:
@@ -68,6 +62,18 @@ def current_points(conn, project=None, *, gate="", patterns=()):
                 pending.clear()
     if pending:
         yield from fetch()
+
+
+def current_points(conn, project=None, *, gate="", patterns=()):
+    for pid, tid, key, raw in current_rows(conn, project, gate=gate, patterns=patterns):
+        try:
+            point = json.loads(raw)
+        except (TypeError, ValueError, RecursionError):
+            continue  # check reports malformed records separately
+        if (isinstance(point, dict) and _text(point.get("id")) and _text(point.get("created_at"))
+                and isinstance(point.get("sources"), list)
+                and key == POINTS + scope_key(pid, tid) + point["id"]):
+            yield pid, tid, point
 
 
 def _validate_point(point, cid, store):
