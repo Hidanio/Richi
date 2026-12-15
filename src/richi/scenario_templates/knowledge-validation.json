@@ -2,18 +2,18 @@
   "format": "richi-scenario",
   "format_version": 1,
   "id": "knowledge-validation",
-  "title": "Knowledge validation and source freshness audit",
-  "description": "Periodic Richi maintenance scenario: check conditional TTL, Git drift, decision reconsideration triggers, standing rules and aged Review Hub false-positive patterns against current code, publish a diffable /#storage audit report, and apply Gate-D4-verified updates.",
-  "when_to_use": "After releases or major refactors in a dedicated clean service chat to audit conditional TTL, Git drift, decision triggers and Review Hub governance against current code.",
-  "run_title": "Knowledge Validation: {{inputs.scope_hint}}",
+  "title": "Knowledge validation, freshness audit and graph curation",
+  "description": "Unified Richi knowledge maintenance scenario: audit conditional TTL, Git drift, active-decision contradictions and aged Review Hub FP patterns against current code (Gate D4), triage quarantined hypotheses, plan safe CAS deduplication and Encyclopedia graph links with a diffable /#storage provenance report, and apply human-approved updates.",
+  "when_to_use": "Periodically or after releases/refactors in a dedicated clean service chat to audit code drift, resolve contradictions, triage quarantined hypotheses and curate duplicates/graph links in one pass.",
+  "run_title": "Knowledge Audit & Curation: {{inputs.scope_hint}}",
   "category": "system",
-  "tags": ["system", "maintenance", "validation", "richi"],
+  "tags": ["system", "maintenance", "validation", "curation", "richi"],
   "inputs": {
     "scope_hint": {
       "type": "string",
-      "title": "Target project or topic",
+      "title": "Workspace or project scope",
       "eval_role": "input",
-      "description": "Project ID, topic or ref subset to validate",
+      "description": "Project ID, topic or ref subset to audit and curate",
       "default": "current project or workspace"
     },
     "stale_days": {
@@ -27,10 +27,10 @@
     {
       "id": "prior_audits",
       "type": "memory.brief",
-      "title": "Check prior validation runs and scope context",
+      "title": "Check prior knowledge audits and scope context",
       "needs": [],
       "params": {
-        "question": "knowledge validation audit {{inputs.scope_hint}}",
+        "question": "knowledge validation curation audit {{inputs.scope_hint}}",
         "limit": 10,
         "include_past_runs": true
       }
@@ -38,10 +38,10 @@
     {
       "id": "diagnostic_sweep",
       "type": "instruction",
-      "title": "Run Freshness, Punisher, decision-trigger and governance sweep",
+      "title": "Sweep Freshness, Git drift, contradictions, quarantine & graph gaps",
       "needs": ["prior_audits"],
       "params": {
-        "text": "Run a read-only validation and governance sweep for '{{inputs.scope_hint}}' (prior: {{steps.prior_audits.summary}}; omit `--project-path` on workspace-wide runs). Execute `richi status --projects`, `richi freshness status --check-git`, `richi freshness policy show`, `richi freshness handoff --format json` (add `--project <ID>` when project-scoped), `richi punisher` (pass `--stale-days <INT>` only when `{{inputs.stale_days}} >= 1`), `richi query select --family entry --where \"kind IN ('decision', 'task')\"` (inspect `decision_card.reconsider_when` and reconsideration triggers), `richi rules list`, and `richi scenario review-hub` (`--project <ID>` when project-scoped) to check `git_drift`, `ttl_expired`, rule references and aged (>90d) `kpis.fp_health.stale` patterns. Return data.candidates (list) and data.git_drift (list)."
+        "text": "Run a strictly read-only knowledge, drift and curation sweep for '{{inputs.scope_hint}}' (prior: {{steps.prior_audits.summary}}; omit `--project-path` on workspace-wide runs and do not modify repository files). Execute: (1) `richi status --projects`, `richi freshness status --check-git`, `richi freshness policy show`, `richi freshness handoff --format json` (add `--project <ID>` when project-scoped), and `richi punisher` (pass `--stale-days <INT>` only when `{{inputs.stale_days}} >= 1`); (2) `richi query select --family entry --where \"kind IN ('decision', 'task')\"` to inspect `decision_card.reconsider_when` and detect **contradictions between active `confirmed` cards** sharing `source_anchors` or module scope; (3) `richi freshness status --group hypothesis_quarantine`, `richi query select --family all --where \"knowledge_state = 'hypothesis' AND id NOT LIKE 'task:scenario-%' AND NOT (tags HAS 'scenario-run')\" --include-hypotheses` (never treat tracker tasks/to-dos or `task:scenario-%` as draft knowledge), duplicate/isolated-entity checks (`richi graph neighbors --view compact <REF>`, Encyclopedia `concept` cards missing `used_in -> project:<id>`), `richi rules list`, `richi rules review-preferences`, and `richi scenario review-hub` (`kpis.fp_health.stale` > 90d). Return data.candidates (list), data.git_drift (list) and data.curation_items (list)."
       },
       "outputs": {
         "data": {
@@ -50,6 +50,10 @@
             "required": true
           },
           "git_drift": {
+            "type": "list",
+            "required": true
+          },
+          "curation_items": {
             "type": "list",
             "required": true
           }
@@ -63,20 +67,24 @@
         {
           "kind": "data_required",
           "path": "git_drift"
+        },
+        {
+          "kind": "data_required",
+          "path": "curation_items"
         }
       ]
     },
     {
       "id": "code_reverification",
       "type": "storage",
-      "title": "Gate D4 code reverification and /#storage audit report",
+      "title": "Gate D4 code audit, contradiction & merge plan and /#storage report",
       "needs": ["diagnostic_sweep"],
       "if": "steps.diagnostic_sweep.status == 'done'",
       "hints": {
         "subagent": true
       },
       "params": {
-        "text": "In a clean read-only context, enforce Gate D4 (never confirm from metadata, age or passing tests alone): read full payloads (`richi entry get <ID>`, `richi entity get <ID>`, `richi edge get <ID>`), `richi sources diff --ref <REF>` and current repository files for {{steps.diagnostic_sweep.data.candidates | default('[]')}} and {{steps.diagnostic_sweep.data.git_drift | default('[]')}}. Classify each into `still_valid`, `needs_supersede_or_edit`, `broken_contract_backlog` (code broke a confirmed invariant), or `leave_unchanged`. When `step.storage.commands.put_stdin` is present and >= 1 project exists (`step.storage.registered_projects`), publish a diffable report via `step.storage.commands.put_stdin` (`--name validation.md`, `--base` from `step.storage.recommended_base`, omitting `--title`/`--type` on v2+ and omitting `--task` if workspace-wide; run `richi artifact diff <PREV_URI> <NEW_URI>` when `step.storage.existing` is present) + `richi artifact shorten <NEW_URI>` and attach `artifacts: [\"<SHORT_URI>\"]`. Return data.verdicts (list).",
+        "text": "In a clean read-only critic context (do not modify repository files), enforce Gate D4 (never confirm from metadata, age or passing tests alone; never promote unverified hypotheses): read full payloads (`richi entry get <ID>`, `richi entity get <ID>`, `richi edge get <ID>`), `richi sources diff --ref <REF>` and current repository files for {{steps.diagnostic_sweep.data.candidates | default('[]')}}, {{steps.diagnostic_sweep.data.git_drift | default('[]')}} and {{steps.diagnostic_sweep.data.curation_items | default('[]')}}. Audit against MEMORY_AUDIT.md, FRESHNESS.md and ENCYCLOPEDIA.md: (1) classify drifted/expired records into `still_valid`, `contradicts_active_card`, `needs_supersede_or_edit`, `broken_contract_backlog` (code broke a confirmed invariant), or `leave_unchanged`; (2) reject unsafe lossy merges (keep distinct versions, failed dead-end experiments, numeric measurements and tracker items separate) and plan reversible `supersedes` consolidations, `used_in` graph edges, `freshness archive/set` quarantine actions, `preference:*` candidates and bilingual `semantic-index questions` hints. When `step.storage.commands.put_stdin` is present and >= 1 project exists (`step.storage.registered_projects`), publish a diffable audit & provenance report via `step.storage.commands.put_stdin` (`--name validation.md`, `--base` from `step.storage.recommended_base`, omitting `--title`/`--type` on v2+ and omitting `--task` if workspace-wide; run `richi artifact diff <PREV_URI> <NEW_URI>` when `step.storage.existing` is present) + `richi artifact shorten <NEW_URI>` and attach `artifacts: [\"<SHORT_URI>\"]`. Return data.verdicts (list).",
         "artifact_id": "knowledge-validation",
         "artifact_type": "report"
       },
@@ -98,11 +106,11 @@
     {
       "id": "approve_updates",
       "type": "gate",
-      "title": "Approve knowledge validation actions",
+      "title": "Approve knowledge validation & curation actions",
       "needs": ["code_reverification"],
       "if": "steps.code_reverification.status == 'done'",
       "params": {
-        "question": "Knowledge validation verdicts for '{{inputs.scope_hint}}':\n{{steps.code_reverification.summary}}\n\nWhich updates should be applied?",
+        "question": "Knowledge validation & curation verdicts for '{{inputs.scope_hint}}':\n{{steps.code_reverification.summary}}\n\nSafety invariants: preserve all unique claims, numbers/units/samples, failed dead-end experiments and sources; back up SQLite before edits/merges.\n\nWhich updates should be applied?",
         "options": ["apply_approved", "refresh_dates_only", "report_only"],
         "allow_comment": true
       }
@@ -110,11 +118,11 @@
     {
       "id": "apply_validated_changes",
       "type": "instruction",
-      "title": "Apply Gate-D4-verified updates with CAS",
+      "title": "Backup store and apply Gate-D4 & curation updates with CAS",
       "needs": ["approve_updates"],
       "if": "steps.approve_updates.status == 'done' and steps.approve_updates.answer != 'report_only'",
       "params": {
-        "text": "Execute '{{steps.approve_updates.answer}}' (notes: {{steps.approve_updates.comment | default('none')}}) on Gate-D4-verified items in {{steps.code_reverification.summary}}: (1) for `still_valid` records, run `richi freshness confirm <REF> --expected-updated-at <TIMESTAMP>` (add `--reanchor-git --reason <TEXT>` for cosmetic `source.git` edits, or `richi sources capture --project <ID> --path <REL_PATH> --output <TMP_DIR>/src.json` + `richi sources attach --ref <REF> --json <TMP_DIR>/src.json --expected-updated-at <TIMESTAMP>` for legacy `git:` refs); (2) before content edits or superseding (`apply_approved`), run `richi backup` (omit `--project-path`), read full payloads, keep observations and their limits together, preserve sources and measurements, and write with `expected_updated_at` CAS (recording a `supersedes` edge before marking a replaced card `superseded`); (3) create a `/board` task via `richi tracker add <TITLE> --outcome <DETAILS> --project <ID> --request-id <KEY>` ONLY for confirmed `broken_contract_backlog` items (zero `/board` hygiene spam). Run `richi check` and return data.updated_refs (list)."
+        "text": "Execute '{{steps.approve_updates.answer}}' (notes: {{steps.approve_updates.comment | default('none')}}) on verified items in {{steps.code_reverification.summary}}: (1) for `still_valid` records, run `richi freshness confirm <REF> --expected-updated-at <TIMESTAMP>` (add `--reanchor-git --reason <TEXT>` for cosmetic `source.git` edits, or `richi sources capture --project <ID> --path <REL_PATH> --output <TMP_DIR>/src.json` + `richi sources attach --ref <REF> --json <TMP_DIR>/src.json --expected-updated-at <TIMESTAMP>` for legacy `git:` refs); (2) when `answer == 'apply_approved'`, run `richi backup` (omit `--project-path`), archive/snooze approved non-tracker hypotheses (`richi freshness archive <REF> --expected-updated-at <TIMESTAMP> --reason <TEXT>` / `richi freshness set <REF> --snooze-days <N> --reason <TEXT>`), snapshot sources before merges (`richi sources snapshot` + `sources check`), read full payloads, preserve all sources/measurements/limits, apply CAS `entry/entity/edge put` (`supersedes` edge before marking a contradicted or consolidated card `superseded`), promote explicitly approved `preference:*` rules (`richi rules promote`), and update `richi semantic-index questions --json -` (omit `--project-path`); (3) create a `/board` task via `richi tracker add <TITLE> --outcome <DETAILS> --project <ID> --request-id <KEY>` ONLY for confirmed `broken_contract_backlog` items. Run `richi check` and return data.updated_refs (list)."
       },
       "outputs": {
         "data": {

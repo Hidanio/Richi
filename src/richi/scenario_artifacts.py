@@ -1,5 +1,8 @@
 """Artifact references and source-bound measurements in scenario reports."""
 
+import math
+import re
+
 from . import artifact_format, artifact_objects, artifact_shortlinks, measurement_values, scenario_registry, templating
 from .errors import ArtifactError
 
@@ -167,6 +170,42 @@ def report_sources(conn, report, project, *, checked=False, require_links=False)
     return list(citations.values())
 
 
+def checkpoint_choice(conn, report, project, choice):
+    """Reuse the checked files and observations of this measurement step only."""
+    point = choice.get("point") if isinstance(choice, dict) else None
+    if not isinstance(point, dict) or not report.get("artifacts"):
+        return choice
+    failed = report.get("status") == "failed"
+    if failed and "sources" not in point:
+        raise ArtifactError("invalid_reference", "A failed trial needs explicit checkpoint sources")
+    try:
+        attached = report_sources(conn, report, project, checked=True, require_links=True)
+    except ValueError as exc:
+        raise ArtifactError("invalid_reference", str(exc)) from exc
+    if "sources" not in point:
+        return dict(choice, point=dict(point, sources=attached))
+    if not isinstance(point["sources"], list):
+        return choice
+    by_uri = {s["reference"]: s for s in attached}
+    sources = []
+    for source in point["sources"]:
+        ref = source.get("reference") if isinstance(source, dict) else None
+        if isinstance(ref, str) and (ref.startswith("richi://artifact/") or artifact_shortlinks.is_token(ref)):
+            uri = artifact_shortlinks.expand(conn, ref, project=project)
+            citation = by_uri.get(artifact_objects.uppercase_escapes(uri))
+            if citation:
+                if "measurements" in source:
+                    rows = source["measurements"]
+                    if not isinstance(rows, list) or any(row not in citation.get("measurements", ()) for row in rows):
+                        raise ArtifactError("invalid_reference", "Checkpoint measurements must come from this report's matching artifact")
+                # Failed reports bypass normal measurement checks. Never infer observations from them.
+                if failed:
+                    citation = {k: v for k, v in citation.items() if k != "measurements"}
+                source = {**citation, **source}
+        sources.append(source)
+    return dict(choice, point=dict(point, sources=sources))
+
+
 def _append_observation(source, observation):
     rows = source.setdefault("measurements", [])
     if len(rows) >= measurement_values.MAX_OBSERVATIONS:
@@ -251,10 +290,15 @@ def _record_context(ctx, spec):
     return dict(ctx, steps=steps)
 
 
-def _enabled(step, ctx):
+def _enabled(step, by_id, ctx):
     """Return None while a guard could still change before the write."""
-    if step.get("_block_parent") and ctx["run"]["block_context"].get(step["_block_parent"]) is False:
-        return False
+    cur_parent = step.get("_block_parent")
+    seen_parents = set()
+    while cur_parent and cur_parent not in seen_parents:
+        seen_parents.add(cur_parent)
+        if ctx["run"]["block_context"].get(cur_parent) is False:
+            return False
+        cur_parent = (by_id.get(cur_parent) or {}).get("_block_parent")
     if not step.get("if"):
         return True
     guard = templating.parse_condition(step["if"])
@@ -273,7 +317,7 @@ def _append_target(conn, api, step, by_id, ctx, project):
         return None
     try:
         target = templating.parse_template(params["entry_id"])
-        if not _known_paths(target, ctx) or not _enabled(step, ctx):
+        if not _known_paths(target, ctx) or not _enabled(step, by_id, ctx):
             return None
         entry_id = templating.render(target, ctx)
         current = api.entry_record(conn, entry_id)
@@ -287,7 +331,7 @@ def _append_target(conn, api, step, by_id, ctx, project):
             if params.get("knowledge_state") != "confirmed":
                 return None
             verifier = params.get("verified_by")
-            if verifier and (ctx["steps"][verifier]["status"] == "skipped" or not _enabled(by_id[verifier], ctx)):
+            if verifier and (ctx["steps"][verifier]["status"] == "skipped" or not _enabled(by_id[verifier], by_id, ctx)):
                 return None
         return current
     except ValueError:
@@ -317,9 +361,10 @@ def recorded_source_errors(conn, report, definition, spec, run, upstream, *, api
                              and scenario_registry.has_artifact_tables(conn))
         try:
             sources = report_sources(conn, report, project, checked=checked, require_links=require_links)
+            by_id = {step["id"]: step for step in definition["steps"]}
             if ctx is not None:
                 ctx = _record_context(ctx, spec)
-                recorded = [step for step in recorded if _enabled(step, ctx) is not False]
+                recorded = [step for step in recorded if _enabled(step, by_id, ctx) is not False]
             if recorded and "matrix" in spec and run["run_kind"] != "eval":
                 # The current instance is still claimed. Merge only the completed
                 # siblings, using the same citation identity as the eventual write.
@@ -330,7 +375,6 @@ def recorded_source_errors(conn, report, definition, spec, run, upstream, *, api
             meta = run_meta or {}
             if (recorded and run["run_kind"] == "prod" and api is not None and ctx is not None
                     and meta.get("case_id") is None and meta.get("memory_mode") is None):
-                by_id = {step["id"]: step for step in definition["steps"]}
                 for step in recorded:
                     current = _append_target(conn, api, step, by_id, ctx, project)
                     if current is None:
@@ -350,3 +394,253 @@ def attach_report_sources(conn, sources, upstream, project):
     for report in upstream.get("items", [upstream]):
         if report["status"] == "done":
             _merge_sources(sources, report_sources(conn, report, project))
+
+
+_GROUPED_NUMBER_RE = re.compile(r"^[+-]?\d{1,3}(?:,\d{3})+(?:\.\d+)?$")
+_EXACT_INT_RE = re.compile(r"^[+-]?\d+$")
+
+
+def _lookup_dotted_data(obj, dotted):
+    cur = obj
+    for part in dotted.split("."):
+        if not isinstance(cur, dict) or part not in cur:
+            return False, None
+        cur = cur[part]
+    return True, cur
+
+
+def _is_finite_num(val):
+    if not isinstance(val, (int, float)) or isinstance(val, bool):
+        return False
+    try:
+        return math.isfinite(float(val))
+    except OverflowError:
+        return False
+
+
+def _safe_delta_and_pct(b_val, c_val):
+    if isinstance(b_val, int) and isinstance(c_val, int):
+        delta = int(c_val - b_val)
+        if not _is_finite_num(delta):
+            return None, None
+    else:
+        try:
+            delta = round(float(c_val) - float(b_val), 6)
+        except OverflowError:
+            return None, None
+        if not math.isfinite(delta):
+            return None, None
+    pct = None
+    if b_val != 0:
+        try:
+            raw_pct = (delta / b_val) * 100.0
+            if math.isfinite(raw_pct):
+                pct = round(raw_pct, 2)
+        except OverflowError:
+            pct = None
+    return delta, pct
+
+
+def _parse_finite_measurement(raw):
+    if isinstance(raw, (int, float)) and not isinstance(raw, bool):
+        return (int(raw) if isinstance(raw, int) else float(raw)) if _is_finite_num(raw) else None
+    if not isinstance(raw, str):
+        return None
+    txt = raw.strip()
+    if not txt or len(txt) > 320:
+        return None
+    if _GROUPED_NUMBER_RE.fullmatch(txt):
+        txt = txt.replace(",", "")
+    if _EXACT_INT_RE.fullmatch(txt):
+        iv = int(txt)
+        return iv if _is_finite_num(iv) else None
+    try:
+        val = float(txt)
+    except ValueError:
+        return None
+    if not math.isfinite(val):
+        return None
+    if val.is_integer() and "." not in txt and "e" not in txt.lower():
+        return int(val)
+    return val
+
+
+def _is_measurements_list(val):
+    return (
+        isinstance(val, list)
+        and bool(val)
+        and all(
+            isinstance(it, dict)
+            and isinstance(it.get("metric"), str)
+            and it["metric"].strip()
+            and isinstance(it.get("value"), str)
+            for it in val
+        )
+    )
+
+
+def _compare_measurement_lists(b_list, c_list, *, prefix="measurements", filter_metric=None):
+    b_rows = [it for it in (b_list if isinstance(b_list, list) else ()) if isinstance(it, dict) and isinstance(it.get("metric"), str) and isinstance(it.get("value"), str)]
+    c_rows = [it for it in (c_list if isinstance(c_list, list) else ()) if isinstance(it, dict) and isinstance(it.get("value"), str) and isinstance(it.get("metric"), str)]
+    if filter_metric is not None:
+        b_rows = [it for it in b_rows if it["metric"].strip() == filter_metric]
+        c_rows = [it for it in c_rows if it["metric"].strip() == filter_metric]
+    metrics_order = []
+    seen_m = set()
+    for it in (*b_rows, *c_rows):
+        m = it["metric"].strip()
+        if m not in seen_m:
+            seen_m.add(m)
+            metrics_order.append(m)
+    diffs = {}
+    entries = []
+    for m in metrics_order:
+        bm = [it for it in b_rows if it["metric"].strip() == m]
+        cm = [it for it in c_rows if it["metric"].strip() == m]
+        b_units = [str(it.get("unit") or "").strip() for it in bm]
+        c_units = [str(it.get("unit") or "").strip() for it in cm]
+        if len(bm) == 1 and len(cm) == 1 and b_units[0] != c_units[0]:
+            dkey = f"{prefix}.{m}" if prefix else m
+            diffs[dkey] = {
+                "baseline": bm[0]["value"].strip(), "baseline_unit": b_units[0],
+                "current": cm[0]["value"].strip(), "current_unit": c_units[0],
+                "unit_changed": True, "changed": True,
+            }
+            entries.append((dkey, True, f"{m}: {bm[0]['value'].strip()} {b_units[0]} -> {cm[0]['value'].strip()} {c_units[0]} [unit changed]"))
+            continue
+        units_order = []
+        for u in (*b_units, *c_units):
+            if u not in units_order:
+                units_order.append(u)
+        for u in units_order:
+            bu = [it for it in bm if str(it.get("unit") or "").strip() == u]
+            cu = [it for it in cm if str(it.get("unit") or "").strip() == u]
+            base_label = f"{m} ({u})" if u else m
+            if len(bu) <= 1 and len(cu) <= 1:
+                pairs = [(base_label, bu[0] if bu else None, cu[0] if cu else None)]
+            else:
+                samples_order = []
+                for it in (*bu, *cu):
+                    s = str(it.get("sample") or "").strip()
+                    if s not in samples_order:
+                        samples_order.append(s)
+                pairs = []
+                for s in samples_order:
+                    bs = [it for it in bu if str(it.get("sample") or "").strip() == s]
+                    cs = [it for it in cu if str(it.get("sample") or "").strip() == s]
+                    s_lbl = f"{m} ({u}, {s})" if (u and s) else (f"{m} ({u or s})" if (u or s) else m)
+                    for idx in range(max(len(bs), len(cs))):
+                        lbl = f"{s_lbl} #{idx + 1}" if max(len(bs), len(cs)) > 1 else s_lbl
+                        pairs.append((lbl, bs[idx] if idx < len(bs) else None, cs[idx] if idx < len(cs) else None))
+            for lbl, b_it, c_it in pairs:
+                dkey = f"{prefix}.{lbl}" if prefix else lbl
+                if b_it is None:
+                    c_raw = c_it["value"].strip()
+                    diffs[dkey] = {"baseline": None, "current": c_raw, "unit": u, "added": True, "changed": True}
+                    entries.append((dkey, True, f"{lbl}: added {c_raw}"))
+                elif c_it is None:
+                    b_raw = b_it["value"].strip()
+                    diffs[dkey] = {"baseline": b_raw, "current": None, "unit": u, "removed": True, "changed": True}
+                    entries.append((dkey, True, f"{lbl}: removed (was {b_raw})"))
+                else:
+                    b_raw, c_raw = b_it["value"].strip(), c_it["value"].strip()
+                    bf, cf = _parse_finite_measurement(b_raw), _parse_finite_measurement(c_raw)
+                    delta, pct = _safe_delta_and_pct(bf, cf) if (bf is not None and cf is not None) else (None, None)
+                    if delta is not None:
+                        changed = delta != 0
+                        diffs[dkey] = {"baseline": bf, "current": cf, "unit": u, "delta": delta, "pct": pct, "changed": changed}
+                        sign = "+" if delta > 0 else ""
+                        pct_str = f" ({sign}{pct}%)" if pct is not None else ""
+                        entries.append((dkey, changed, f"{lbl}: {bf} -> {cf} [{sign}{delta}{pct_str}]"))
+                    else:
+                        changed = b_raw != c_raw
+                        diffs[dkey] = {"baseline": b_raw, "current": c_raw, "unit": u, "changed": changed}
+                        entries.append((dkey, changed, f"{lbl}: {'changed' if changed else 'unchanged'}"))
+    return diffs, entries
+
+
+def compare_step_data(base_data, current_data, explicit_metrics=None):
+    """Compare flat metrics, generic lists, and structured `measurement_evidence` observations."""
+    b_dict = base_data if isinstance(base_data, dict) else {}
+    c_dict = current_data if isinstance(current_data, dict) else {}
+    metric_paths = list(dict.fromkeys(explicit_metrics)) if explicit_metrics else sorted(set(b_dict) | set(c_dict))
+    diffs = {}
+    entries = []
+    b_meas = b_dict.get("measurements")
+    c_meas = c_dict.get("measurements")
+    has_meas_obs = _is_measurements_list(b_meas) or _is_measurements_list(c_meas)
+
+    def _emit(dkey, payload, changed, text):
+        if dkey not in diffs:
+            diffs[dkey] = payload
+            entries.append((changed, text))
+
+    def _emit_measurements(m_diffs, m_entries):
+        for dkey, chg, txt in m_entries:
+            _emit(dkey, m_diffs[dkey], chg, txt)
+
+    for path in metric_paths:
+        b_ok, b_val = _lookup_dotted_data(base_data, path)
+        c_ok, c_val = _lookup_dotted_data(current_data, path)
+        if not b_ok and not c_ok:
+            if explicit_metrics:
+                m_diffs, m_entries = ({}, [])
+                if has_meas_obs:
+                    m_diffs, m_entries = _compare_measurement_lists(b_meas, c_meas, prefix="measurements", filter_metric=path)
+                if not m_diffs and "." in path:
+                    parts = path.split(".")
+                    for idx in range(len(parts) - 1):
+                        if parts[idx] != "measurements":
+                            continue
+                        meas_prefix = ".".join(parts[:idx + 1])
+                        sub_metric = ".".join(parts[idx + 1:])
+                        _, sub_b = _lookup_dotted_data(base_data, meas_prefix)
+                        _, sub_c = _lookup_dotted_data(current_data, meas_prefix)
+                        if _is_measurements_list(sub_b) or _is_measurements_list(sub_c):
+                            m_diffs, m_entries = _compare_measurement_lists(sub_b, sub_c, prefix=meas_prefix, filter_metric=sub_metric)
+                            if m_diffs:
+                                break
+                if m_diffs:
+                    _emit_measurements(m_diffs, m_entries)
+            continue
+        num_delta, num_pct = (
+            _safe_delta_and_pct(b_val, c_val)
+            if (_is_finite_num(b_val) and _is_finite_num(c_val))
+            else (None, None)
+        )
+        if num_delta is not None:
+            changed = num_delta != 0
+            sign = "+" if num_delta > 0 else ""
+            pct_str = f" ({sign}{num_pct}%)" if num_pct is not None else ""
+            _emit(
+                path,
+                {"baseline": b_val, "current": c_val, "delta": num_delta, "pct": num_pct, "changed": changed},
+                changed,
+                f"{path}: {b_val} -> {c_val} [{sign}{num_delta}{pct_str}]",
+            )
+        elif (path == "measurements" or path.endswith(".measurements")) and (_is_measurements_list(b_val) or _is_measurements_list(c_val)):
+            m_diffs, m_entries = _compare_measurement_lists(b_val, c_val, prefix=path)
+            _emit_measurements(m_diffs, m_entries)
+        elif isinstance(b_val, list) or isinstance(c_val, list):
+            b_n = len(b_val) if isinstance(b_val, list) else 0
+            c_n = len(c_val) if isinstance(c_val, list) else 0
+            delta = c_n - b_n
+            changed = delta != 0
+            sign = "+" if delta > 0 else ""
+            _emit(
+                path,
+                {"baseline_count": b_n, "current_count": c_n, "delta": delta, "changed": changed},
+                changed,
+                f"{path}: {b_n} -> {c_n} items [{sign}{delta}]",
+            )
+        else:
+            changed = not templating._equal(b_val, c_val)
+            _emit(
+                path,
+                {"baseline": b_val, "current": c_val, "changed": changed},
+                changed,
+                f"{path}: {'changed' if changed else 'unchanged'}",
+            )
+    ordered_parts = [txt for chg, txt in entries if chg] + [txt for chg, txt in entries if not chg]
+    changed_count = sum(1 for d in diffs.values() if d.get("changed"))
+    return diffs, ordered_parts, changed_count

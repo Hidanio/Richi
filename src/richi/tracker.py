@@ -85,6 +85,9 @@ def _params(action, params):
         value = params.get(field)
         if field in TEXT_LIMITS:
             values[field] = _text(value, field, TEXT_LIMITS[field])
+        elif field == "checkpoint_skip":
+            from . import checkpoints
+            values[field] = checkpoints.skip_reason(value)
         elif field == "revision":
             if type(value) is not int or not 1 <= value < 2**63:
                 raise memory.MemoryError("revision must be a positive SQLite integer")
@@ -185,6 +188,8 @@ def command_receipt(conn, action, params, *, experiment=None, task_files=None, r
     # in the small tracker receipt; the potentially large live inventory can change on retry.
     if experiment is not None:
         values["experiment"] = experiment
+    elif "checkpoint_skip" in values:
+        raise memory.MemoryError("--checkpoint-skip requires --experiment")
     if run_id is not None:
         values["run_id"] = run_id
     digest = hashlib.sha256(memory.dumps([action, values]).encode("utf-8")).hexdigest()

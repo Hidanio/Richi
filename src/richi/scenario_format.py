@@ -1281,3 +1281,15 @@ def executor(step):
     if "agent" in pinned:
         return ("agent", pinned["agent"])
     return (STEP_KINDS[step["type"]]["executor"], None)
+
+
+def row_opt(row, key, default=None):
+    """Read an optional field from either a `dict` or a `sqlite3.Row` without `AttributeError`/`KeyError`/`IndexError`."""
+    if isinstance(row, dict):
+        return row.get(key, default)
+    if row is None:
+        return default
+    try:
+        return row[key]
+    except (KeyError, IndexError, TypeError):
+        return default

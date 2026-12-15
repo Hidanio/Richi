@@ -567,6 +567,10 @@ class CheckpointTests(TestCase):
         replay_res = self.put(point("empty-1", topic="empty-scratch", status="in_progress",
                                     cleanup_experiment=exp_empty["experiment"], sources=[{"reference": "ra:note-7"}]))
         self.assertEqual(replay_res[0]["status"], "replayed")
+        confirmed = self.cli("checkpoint", "confirm", self.task, "empty-1", "--id", "empty-2", "--project", "search")
+        self.assertEqual(confirmed["status"], "created")
+        with self.assertRaisesRegex(memory.MemoryError, "Experiment not found"):
+            self.put(point("empty-3", topic="empty-scratch", base="empty-2", cleanup_experiment=exp_empty["experiment"]))
 
         single = self.cli("checkpoint", "resume", self.task, "--project", "search", "--topic", "codec")
         self.assertEqual(single["resumable_count"], 1)

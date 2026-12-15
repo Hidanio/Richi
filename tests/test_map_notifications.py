@@ -94,8 +94,7 @@ class MapNotificationTests(unittest.TestCase):
         commands = [shlex.split(line) for line in migration["details"]["commands"]]
         scope = ["env", "RICHI_DATA_DIR=" + str(self.settings.data_dir), "richi",
                  "--workspace", "default", "--db", str(self.db)]
-        self.assertEqual(commands, [scope + args for args in (
-            ["map", "stop", "--port", str(self.port)], ["migrate"], ["map", "--port", str(self.port), "--no-open"])])
+        self.assertEqual(commands, [scope + ["migrate"]])
         self.assertEqual(before["source_status"]["punisher"], "unknown")
 
         # A check finishes after the user opened the panel. Its new receipt was never on that page.
@@ -159,7 +158,8 @@ class MapNotificationTests(unittest.TestCase):
         self.assertTrue(storage["can_publish"])
         warning, = before["active"]
         self.assertEqual(warning["action"], "migration")
-        self.assertEqual(shlex.split(warning["details"]["commands"][1])[-1], "migrate")
+        self.assertEqual(len(warning["details"]["commands"]), 1)
+        self.assertEqual(shlex.split(warning["details"]["commands"][0])[-1], "migrate")
         self.assertIn("связи файлов с задачами", warning["message"])
         self.assertEqual(self.cli("artifact", "list")["rows"], [])
         self.cli("project", "add", str(self.root), "--id", "sample")

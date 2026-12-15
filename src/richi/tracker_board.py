@@ -11,7 +11,7 @@ ACTIONS = {
     "plan": (("task_id",), ()),
     "claim": (("task_id", "actor", "revision"), ()),
     "release": (("task_id", "actor", "revision", "claim_id"), ()),
-    "finish": (("task_id", "actor", "revision", "claim_id", "result"), ()),
+    "finish": (("task_id", "actor", "revision", "claim_id", "result"), ("checkpoint_skip",)),
     "requeue": (("task_id", "actor", "revision"), ()),
 }
 
@@ -64,6 +64,35 @@ def owns_claim(row, actor, claim_id):
             and hmac.compare_digest(row["claim_id"].encode(), claim_id.encode()))
 
 
+def _checkpoint_hint(values):
+    from . import checkpoints
+    return "richi " + checkpoints.list_arguments(values["task_id"], values["project"])
+
+
+def _experiment_outcome(conn, values):
+    """Check current outcomes after verifying ownership and before changing the board."""
+    from . import checkpoints
+    if "checkpoint_skip" in values:
+        return {"checkpoint_skip": values["checkpoint_skip"]}
+    if not values["actor"].startswith("chat:") or "experiment" not in values:
+        return {}
+    journal = checkpoints.open_journal(conn, values["task_id"], values["project"])
+    journal.preload()
+    for identity in journal.all_ids(history=False):
+        point = journal.get(identity)
+        if (point.get("cleanup_experiment") == values["experiment"]
+                and point["status"] in {"done", "accepted", "rejected", "inconclusive", "invalid"}
+                and not journal.view(identity)["needs_recheck"]):
+            return {"checkpoint_id": identity}
+    error = memory.MemoryError(
+        "Record a current outcome with checkpoint put and set cleanup_experiment to this experiment ID. "
+        "If there is no outcome to record, explain why with --checkpoint-skip REASON.")
+    error.code = "checkpoint_required"
+    error.details = {"task_id": values["task_id"], "project": values["project"],
+                     "cleanup_experiment": values["experiment"], "checkpoint_hint": _checkpoint_hint(values)}
+    raise error
+
+
 def transition(conn, action, values, conflict):
     task_id = values["task_id"]
     member = _enrolled(conn, task_id, values["project"])
@@ -84,6 +113,7 @@ def transition(conn, action, values, conflict):
     if not row or row["revision"] != values["revision"]:
         raise _conflict(conflict, "The board revision has changed; read the current assignment", task_id, row)
     claim_id = None
+    outcome = {}
     owner = None
     result = None
     if action == "claim":
@@ -97,6 +127,7 @@ def transition(conn, action, values, conflict):
         if action != "requeue" and not owns_claim(row, actor, values["claim_id"]):
             raise _conflict(conflict, "The active assignment belongs to a different claim", task_id, row)
         if action == "finish":
+            outcome = _experiment_outcome(conn, values)
             stage, status, owner, result = "done", "finished", actor, values["result"]
         else:
             stage, status = "planned", "requeued" if action == "requeue" else "released"
@@ -107,4 +138,11 @@ def transition(conn, action, values, conflict):
               "revision": revision, "owner": owner, "result": result}
     if claim_id is not None:
         answer["claim_id"] = claim_id
+    if actor.startswith("chat:"):
+        answer["checkpoint_hint"] = _checkpoint_hint(values)
+        answer["checkpoint_guidance"] = (
+            "Read the current journal before retrying or handing off. When authorized, use checkpoint put "
+            "for decisions, failed or paused attempts and changed assumptions. Include conditions, reason, "
+            "evidence and the next step. Skip routine edits. For an experiment, link the outcome via cleanup_experiment.")
+    answer.update(outcome)
     return answer

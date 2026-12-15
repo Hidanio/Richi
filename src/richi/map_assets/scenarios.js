@@ -34,7 +34,7 @@
     },
     'project-onboarding':{
       title:'Онбординг проекта и первичная база знаний',
-      description:'Изучить существующий репозиторий в режиме чтения, найти точки входа, проверить команды сборки и тестов, опубликовать досье архитектуры в /#storage и записать привязанные к Git карточки знаний.',
+      description:'Параллельно изучить репозиторий в режиме чтения, проверить работоспособность команд сборки и тестов, опубликовать досье архитектуры в /#storage и записать привязанные к реальным файлам карточки знаний.',
       when_to_use:'Когда подключаете существующий репозиторий к Richi и формируете начальную карту проекта и Энциклопедии',
       inputs:{
         repo_target:{title:'Репозиторий или подсистема',description:'Путь к репозиторию, имя проекта или модуль для изучения'},
@@ -42,182 +42,156 @@
       },
       steps:{
         existing_memory:'Проверить существующие записи в памяти',
-        structure_and_commands:'Найти точки входа, команды сборки и тестов',
+        structure_and_commands:'Найти точки входа и проверить команды',
         architecture_and_concepts:'Выделить границы модулей и доменные понятия',
-        synthesize_plan:'Собрать план первичной базы знаний',
+        synthesize_plan:'Собрать план привязанной к файлам базы знаний',
         approve_onboarding:'Согласовать карточки для сохранения',
         persist_knowledge:'Зарегистрировать проект, сохранить знания и досье /#storage',
       },
     },
     'feature-development':{
-      title:'Разработка функциональности с обновлением знаний',
-      description:'Полный инженерный цикл: контекст из памяти, публикация спецификации в /#storage и согласование контрактов, реализация с автотестами, встроенный кубик независимого ревью diff с доработкой и запись решений.',
-      when_to_use:'Единый рабочий сценарий реализации фичи от ТЗ в /#storage до тестов, ревью и привязки к Git',
+      title:'Разработка фичи по спецификации с двухфазным ревью',
+      description:'Полный инженерный цикл: трассировка путей выполнения (code-explorer), сравнение 2–3 вариантов архитектуры в /#storage, реализация по Red-Green TDD с проверкой Default-FAIL, двухфазный кубик ревью реального Git diff и запись решений.',
+      when_to_use:'Единый рабочий сценарий реализации фичи от выбора архитектуры в /#storage до тестов, ревью diff и привязки к Git',
       inputs:{
         feature:{title:'Цель фичи или задачи',description:'Краткое описание функциональности, которую нужно реализовать'},
         test_cmd:{title:'Команда проверки тестов',description:'Команда запуска тестов или auto для автоопределения по проекту'},
       },
       steps:{
         context:'Загрузить контекст, правила и прошлые решения',
-        design_plan:'Анализ влияния, дизайн и спецификация в /#storage',
-        approve_design:'Согласовать план реализации',
-        implement:'Реализовать функциональность и тесты',
-        verify_tests:'Прогнать тесты и линтеры',
-        independent_review:'Кубик: независимое ревью diff и контрактов',
+        design_plan:'Трассировка, варианты архитектуры и спека в /#storage',
+        approve_design:'Согласовать архитектурный план',
+        implement:'Red-Green реализация и автотесты',
+        verify_tests:'Проверка всех тестов и линтеров (Default-FAIL)',
+        independent_review:'Кубик: двухфазное ревью реального Git diff и спеки',
         remediation_gate:'Решение по замечаниям ревью',
-        fix_and_retest:'Исправить замечания и повторить тесты',
+        fix_and_retest:'Исправить замечания и перепроверить diff',
         prepare_outcome:'Сформулировать проверенный результат',
         signoff:'Финальное подтверждение результата',
         record_outcome:'Зафиксировать решения и контракты в памяти',
       },
     },
     'release-notes':{
-      title:'Подготовка релизных заметок (Release Notes)',
-      description:'Собрать архитектурные решения и затронутые Git-привязки релиза из памяти, опубликовать версионированный changelog в /#storage, пройти релизный чек-лист и сохранить карточку релиза.',
-      when_to_use:'При выпуске новой версии для сборки changelog в /#storage и проверки готовности релиза',
+      title:'Аудит готовности релиза и формирование changelog',
+      description:'Автоматически определить предыдущий тег, провести независимый аудит breaking changes, миграций и отката по реальному git diff, опубликовать changelog в /#storage, пройти чек-лист и сохранить релиз.',
+      when_to_use:'Перед выпуском версии для сверки реального git diff с миграциями, рисками отката и changelog в /#storage',
       inputs:{
         version:{title:'Версия релиза',description:'Тег или номер выпускаемой версии (например, v1.5.0)'},
-        since_ref:{title:'Базовый тег или коммит',description:'От какой ревизии собирать изменения'},
+        since_ref:{title:'Базовый тег или коммит',description:'Предыдущий тег или auto для автоопределения через git describe'},
+        until_ref:{title:'Целевой тег или коммит',description:'Коммит, ветка или тег выпускаемой версии (по умолчанию HEAD)'},
       },
       steps:{
         context:'Загрузить решения и риски релиза',
+        release_risk_audit:'Независимый аудит breaking changes и миграций по git diff',
         draft_notes:'Сформировать заметки релиза и changelog в /#storage',
         release_checklist:'Чек-лист готовности релиза',
         save_release:'Записать релиз в память Richi',
       },
     },
-    'pre-commit-review':{
-      title:'Быстрая самопроверка перед коммитом',
-      description:'Лёгкая проверка локальных правок в один проход без субагентов: сверка с памятью проекта, поиск очевидных ошибок в текущем diff и быстрое решение перед git commit.',
-      when_to_use:'Быстрая проверка локального git diff за 1–2 минуты перед коммитом',
-      inputs:{
-        target:{title:'Что проверять в Git',description:'Рабочее дерево, HEAD или диапазон коммитов'},
-        focus:{title:'Фокус внимания',description:'На какие риски смотреть в первую очередь'},
-      },
-      steps:{
-        context:'Подтянуть память проекта и прошлые паттерны',
-        diff_check:'Проверить Git diff (read-only)',
-        decision:'Решение перед коммитом',
-      },
-    },
     'review':{
-      title:'Многоаспектное ревью ветки или PR',
-      description:'Параллельная проверка изменений ветки по нескольким направлениям (логика, безопасность, тесты) со слиянием и ранжированием подтверждённых в коде замечаний.',
-      when_to_use:'Стандартное ревью PR или ветки по нескольким ракурсам одновременно',
+      title:'Ревью кода, локального diff и PR с фильтром шума',
+      description:'Единый сценарий ежедневного ревью с масштабированием глубины: быстрая предкоммитная проверка за 1–2 минуты (depth=fast) или параллельные специализированные линзы с валидатором уверенности >= 80 и отчётом в /#storage (depth=standard).',
+      when_to_use:'Перед git commit (depth=fast) или для ревью ветки/PR по предметным линзам с отсевом ложного шума (depth=standard)',
       inputs:{
-        branch:{title:'Проверяемая ветка',description:'Имя ветки или HEAD'},
-        base:{title:'Базовая ветка',description:'Целевая ветка слияния (например, main)'},
-        angles:{title:'Направления проверки',description:'Ракурсы параллельного ревью'},
-        strict:{title:'Строгий режим',description:'Повышенная требовательность к граничным случаям'},
+        target:{title:'Diff или диапазон веток Git',description:'Рабочее дерево или диапазон вроде main...HEAD'},
+        depth:{title:'Глубина проверки',description:'standard — параллельные линзы + валидатор >= 80; fast — быстрый проход перед коммитом'},
+        angles:{title:'Специализированные линзы (standard)',description:'Параллельные ракурсы pr-review-toolkit в чистых контекстах'},
+        focus:{title:'Фокус внимания',description:'Подсистема, задача или зона повышенного риска'},
       },
       steps:{
-        context:'Загрузить контекст памяти для diff',
-        angle:'Ревью ракурса ({{matrix.angle}})',
-        merge:'Объединить и ранжировать находки',
-        approve:'Решение по итогам ревью',
+        context:'Подтянуть память проекта и прошлые FP-паттерны',
+        fast_check:'Быстрая read-only проверка Git diff',
+        angle:'Специализированная линза ({{matrix.angle}})',
+        validate:'Валидация уверенности >= 80 и отчёт в /#storage',
+        decision:'Решение по итогам ревью',
       },
     },
     'deep-review':{
       title:'Глубокое ревью кода и архитектуры с дебатами',
-      description:'Семиэтапное ревью кода и архитектуры: self-review, независимый ревьюер, кросс-ревью, критик кода, аудит границ/связности/рантайм-архитектуры с критиком и итоговый синтез с ADR-отчётом в /#storage.',
-      when_to_use:'Крупные PR, рефакторинги или изменения подсистем, где нужны глубокая верификация кода и аудит архитектуры',
+      description:'Девятиэтапное исследовательское ревью с фиксацией SHA и чистыми контекстами: self-review, независимый агент, проверка глазами пользователя, ревью самих тестов, кросс-ревью с маршрутизацией по ID, функциональный критик, аудит границ и архитектуры с критиком соседних сценариев и финальные дебаты с ADR-отчётом в /#storage.',
+      when_to_use:'Крупные PR, рефакторинги или изменения подсистем, где нужны глубокая верификация кода, пользовательских сценариев, тестов и аудит архитектуры',
       inputs:{target:{title:'Изменения Git для ревью',description:'Диапазон веток или коммитов (например, main...HEAD)'}},
       steps:{
-        self_review:'Self-review изменений',
-        independent_review:'Независимое ревью в чистом контексте',
-        cross_review:'Кросс-ревью и сверка выводов',
-        code_critic:'Проверка функциональным критиком',
-        architecture_review:'Аудит границ и архитектуры изменений',
-        architecture_critic:'Проверка архитектурным критиком',
-        agent_debates:'Дебаты агентов и ADR-вердикт в /#storage',
+        self_review:'1. Self-review изменений',
+        independent_review:'2. Ревью независимым агентом',
+        user_journey_check:'3. Проверка глазами пользователя',
+        test_suite_review:'4. Ревью самих тестов',
+        cross_review:'5. Кросс-ревью и маршрутизация ID',
+        code_critic:'6. Критик функциональных замечаний',
+        architecture_review:'7. Аудит границ и архитектуры',
+        architecture_critic:'8. Критик архитектурных замечаний',
+        agent_debates:'9. Дебаты и вердикт в /#storage',
       },
     },
     'bug-hunt':{
-      title:'Охота на баги с состязательной верификацией',
-      description:'Несколько независимых проходов поиска скрытых дефектов в модуле или ветке с состязательным опровержением кандидатов, отчётом в /#storage и опциональным исправлением блокеров.',
-      when_to_use:'Целенаправленный поиск и устранение багов в критичном модуле или перед важным релизом',
+      title:'Охота на баги с состязательной фальсификацией и Red-Green TDD',
+      description:'Параллельный поиск дефектов по ортогональным траекториям отказов (гонки/состояние, границы доверия/ввода, пути ошибок), состязательное опровержение контрпримерами в /#storage, фикс по Red-Green TDD и чистая перепроверка патча.',
+      when_to_use:'Целенаправленный поиск и устранение скрытых дефектов в критичном модуле или перед важным релизом',
       inputs:{
         target:{title:'Целевой модуль, путь или ветка',description:'Например, HEAD или src/payments'},
-        passes:{title:'Независимые проходы поиска',description:'Число параллельных проходов для консенсуса'},
+        trajectories:{title:'Охотничьи траектории',description:'Ортогональные классы отказов в параллельных чистых контекстах'},
       },
       steps:{
         context:'Загрузить контекст и паттерны ложных срабатываний',
-        sweep:'Поиск багов ({{matrix.pass_name}})',
-        disprove:'Состязательная проверка (попытка опровергнуть)',
+        sweep:'Охота по траектории ({{matrix.trajectory}})',
+        disprove:'Состязательная фальсификация и досье в /#storage',
         triage:'Решение по подтверждённым багам',
-        fix_and_verify:'Исправить блокеры и проверить тестами',
+        fix_and_verify:'Red-Green TDD исправление и прогон тестов',
+        verify_fix:'Независимая проверка патча фикса и соседей',
       },
     },
     'engineering-research':{
-      title:'Инженерное исследование, эксперименты и решение',
-      description:'Изучить прошлые наработки, сформулировать фальсифицируемые гипотезы и критерии отказа, провести воспроизводимый эксперимент с учётом временных папок, оценить данные и записать решение.',
-      when_to_use:'Проверка гипотез, бенчмарки и выбор технического решения до основной разработки',
+      title:'Инженерное исследование, эксперименты и сверка с baseline',
+      description:'Масштабируемый сценарий исследований и замеров (Effort Scaling): быстрая сверка метрик с эталоном (baseline_only), управляемый A/B-эксперимент (standard) или параллельная разведка кода и альтернатив (deep) с публикацией в /#storage, сверкой цифр и Pre-mortem критикой.',
+      when_to_use:'Архитектурные развилки, воспроизводимые бенчмарки, контроль регрессий относительно baseline и проверка гипотез',
       inputs:{
-        question:{title:'Исследовательский вопрос',description:'Гипотеза, узкое место или архитектурная развилка'},
+        question:{title:'Исследовательский вопрос или цель замера',description:'Гипотеза, узкое место, развилка или набор тестов для бенчмарка'},
+        effort:{title:'Масштаб исследования (Effort Scaling)',description:'baseline_only — быстрый замер к эталону; standard — гипотезы + опыт; deep — параллельная разведка до гипотез'},
+        compare_baseline:{title:'Сравнить с закреплённым baseline',description:'Автоматически вычислить дельту метрик относительно richi scenario baseline'},
         criteria:{title:'Критерии оценки',description:'Метрики и ограничения для выбора варианта'},
       },
       steps:{
-        prior_work:'Подтянуть прошлые эксперименты и ограничения',
-        formulate_hypotheses:'Сформулировать гипотезы и критерии отказа',
+        prior_work:'Подтянуть прошлые эксперименты, эталоны и ограничения',
+        explore_codebase:'Разведка ограничений кодовой базы (чистый контекст)',
+        explore_alternatives:'Разведка альтернатив и подходов (чистый контекст)',
+        formulate_hypotheses:'Сформулировать фальсифицируемые гипотезы и kill criteria',
         approve_experiment:'Согласовать план эксперимента',
-        run_experiment:'Провести воспроизводимый эксперимент и замеры',
-        evidence_critic:'Критика данных и подготовка вариантов решения',
+        run_experiment:'Воспроизводимый замер и публикация в /#storage',
+        compare_baseline:'Сравнить метрики с закреплённым baseline',
+        evidence_critic:'Сверка цифр с /#storage, Pre-mortem и варианты решения',
         decision_gate:'Выбрать инженерное решение',
         finalize_and_cleanup:'Оформить решение и очистить одобренные черновики',
         record_research:'Сохранить результаты эксперимента в память',
       },
     },
     'incident-triage':{
-      title:'Разбор инцидента и поиск первопричины (RCA)',
-      description:'Проверить похожие сбои в памяти, воспроизвести и локализовать первопричину без догадок, согласовать план устранения, применить фикс и задокументировать разбор.',
-      when_to_use:'При сбое в продакшене, регрессии или сложной ошибке с неясной причиной',
+      title:'Системная отладка инцидента и верификация первопричины (RCA)',
+      description:'Строгий контур systematic-debugging без гаданий: воспроизведение и граница «работает/сломано», фальсификация >= 2 конкурирующих гипотез с RCA-досье в /#storage, Red-Green фикс с предохранителем 3 попыток и точная запись confirmed либо hypothesis.',
+      when_to_use:'При сбое, регрессии или сложной ошибке, где запрещено патчить код до доказательства первопричины',
       inputs:{symptom:{title:'Симптом или текст ошибки',description:'Что сломалось, логи или условия проявления'}},
       steps:{
         prior:'Найти похожие инциденты в памяти',
-        rca:'Воспроизвести и локализовать первопричину',
+        rca:'Воспроизвести, проверить конкурирующие гипотезы и RCA в /#storage',
         mitigate_gate:'Выбрать стратегию устранения',
-        apply_fix:'Применить согласованное исправление',
-        record_rca:'Записать расследование в память Richi',
-      },
-    },
-    'baseline-check':{
-      title:'Сверка метрик с эталонным запуском (Baseline)',
-      description:'Снять контрольные метрики производительности или качества, автоматически сравнить их с закреплённым эталонным запуском и принять решение при отклонениях.',
-      when_to_use:'Регулярный контроль времени выполнения, размера или предупреждений относительно baseline',
-      inputs:{target:{title:'Объект замера',description:'Сборка, тест или модуль для измерения'}},
-      steps:{
-        context:'Загрузить историю прошлых замеров',
-        measure:'Измерить текущие метрики',
-        compare_base:'Сравнить с закреплённым baseline',
-        verdict:'Принять дельту метрик?',
+        apply_fix:'Red-Green исправление и проверка соседних путей',
+        record_confirmed_rca:'Записать подтверждённый постмортем в память',
+        record_rca:'Записать неподтверждённую гипотезу расследования',
       },
     },
     'knowledge-validation':{
-      title:'Проверка актуальности и свежести знаний',
-      description:'Периодический системный сценарий Richi: аудит условного TTL, Git-дрейфа, триггеров пересмотра решений, правил и устаревших FP-паттернов со строгой проверкой по коду (Gate D4) и отчётом в /#storage.',
-      when_to_use:'В отдельном чистом сервисном чате после релизов или крупных рефакторингов',
+      title:'Аудит свежести знаний, сверка с кодом и курация графа',
+      description:'Единый системный сценарий знаний Richi: проверка условного TTL, Git-дрейфа, противоречий активных решений и старых FP-паттернов по живому коду (Gate D4), разбор карантина гипотез, безопасная CAS-дедупликация со связями Энциклопедии и отчёт в /#storage.',
+      when_to_use:'Периодически или после релизов/рефакторингов в отдельном сервисном чате для ревизии дрейфа, противоречий, гипотез и дубликатов за один проход',
       inputs:{
-        scope_hint:{title:'Проект или тема для проверки',description:'ID проекта, раздел знаний или весь workspace'},
+        scope_hint:{title:'Проект или область ревизии',description:'ID проекта, раздел знаний или весь workspace'},
         stale_days:{title:'Переопределение календарного TTL (дней)',description:'Необязательный порог в днях для living_confirmed (0 — использовать политики TTL из «Память и свежесть»)'},
       },
       steps:{
         prior_audits:'Проверить прошлые ревизии знаний',
-        diagnostic_sweep:'Прогнать Freshness, Punisher, триггеры решений и правила',
-        code_reverification:'Сверить утверждения с кодом (Gate D4) и отчёт /#storage',
-        approve_updates:'Одобрить обновления карточек',
-        apply_validated_changes:'Применить обновления и перепривязку с CAS',
-      },
-    },
-    'knowledge-curation':{
-      title:'Ревизия карточек, дедупликация и гигиена графа',
-      description:'Еженедельный системный сценарий Richi: разбор карантина гипотез, безопасная дедупликация с картой происхождения в /#storage, связывание понятий Энциклопедии и ревизия предпочтений.',
-      when_to_use:'Раз в неделю в отдельном чистом сервисном чате для поддержания чистоты графа знаний',
-      inputs:{scope_hint:{title:'Область ревизии',description:'ID проекта или весь текущий workspace'}},
-      steps:{
-        inventory:'Инвентаризация гипотез, дубликатов, предпочтений и графа',
-        curation_plan:'Проверить безопасность слияний и собрать план',
-        approve_curation:'Согласовать план ревизии карточек',
-        apply_curation:'Бэкап базы, CAS-обновление и карта в /#storage',
+        diagnostic_sweep:'Собрать Freshness, Git-дрейф, противоречия, карантин и граф',
+        code_reverification:'Аудит кода (Gate D4), план курации и отчёт в /#storage',
+        approve_updates:'Одобрить обновления и курацию карточек',
+        apply_validated_changes:'Бэкап базы и применение Gate-D4/CAS обновлений',
       },
     },
     'workspace-hygiene':{
@@ -236,26 +210,27 @@
       },
     },
     'block-context-preflight':{
-      title:'Контекстный префлайт из памяти Richi',
-      description:'Готовый стартовый кубик: собирает сжатую сводку из памяти Richi и прошлых запусков, после чего проверяет Git-привязки (sources related) и риски в режиме чтения.',
-      when_to_use:'Вставляйте в начало любого инженерного сценария для автоматической загрузки контекста',
-      inputs:{topic:{title:'Тема или область',description:'По какой теме собрать контекст из памяти'}},
+      title:'Контекстный префлайт и трассировка code-explorer',
+      description:'Готовый стартовый кубик: собирает целевую сводку из памяти Richi, трассирует пути выполнения, владельцев состояния, тесты и Git-привязки (sources related) в режиме чтения.',
+      when_to_use:'Вставляйте в начало сценариев разработки, рефакторинга и миграций для карты инвариантов до правки кода',
+      inputs:{topic:{title:'Тема или область',description:'По какой теме собрать контекст и трассировку'}},
       steps:{
         brief:'Собрать целевую сводку из памяти',
-        preflight:'Оценка рисков и Git-привязок (read-only)',
+        preflight:'Трассировка путей выполнения и инвариантов (read-only)',
       },
     },
     'block-grounded-review':{
-      title:'Независимое grounded-ревью в чистом контексте',
-      description:'Готовый кубик ревью: подтягивает память и паттерны ложных срабатываний, затем запускает субагента в чистом контексте с проверкой реальных строк в Git (findings_grounded и no_dirty_git).',
+      title:'Двухфазное ревью спеки и кода в чистом контексте',
+      description:'Готовый кубик ревью: подтягивает память и FP-паттерны для перепроверки, затем запускает субагента в два прохода (соответствие спеке/инвариантам и поиск проглоченных ошибок/поломок тестов) с отсечкой уверенности >= 80.',
       when_to_use:'Встраивайте внутрь сценариев разработки и рефакторинга перед финальной приёмкой',
       inputs:{
-        target:{title:'Diff, ветка или область ревью',description:'Диапазон Git, название фичи или проверяемый модуль'},
-        context_notes:{title:'Инварианты и фокус проверки',description:'Спецификация, контракты или ограничения из предыдущих шагов'},
+        target:{title:'Diff, ветка или область ревью',description:'Диапазон Git, рабочее дерево или проверяемый модуль'},
+        context_notes:{title:'Спецификация и инварианты',description:'Утверждённая спека, контракты или ограничения из предыдущих шагов'},
+        changed_files:{title:'Затронутые файлы',description:'Список изменённых путей или auto для проверки git status/diff'},
       },
       steps:{
         brief:'Подтянуть память и исключённые ложные паттерны',
-        audit:'Независимое ревью в чистом контексте субагента',
+        audit:'Двухфазное ревью спеки и дефектов в чистом контексте',
       },
     },
     'block-evidence-anchor':{
@@ -269,19 +244,6 @@
       },
       steps:{
         anchor:'Опубликовать отчёт в /#storage и привязать источники Git',
-      },
-    },
-    'block-human-signoff':{
-      title:'Подтверждение человеком и запись вывода в память',
-      description:'Готовый финальный кубик: запрашивает подтверждение в чате и при согласии автоматически сохраняет верифицированное решение (confirmed) со ссылкой на задачу.',
-      when_to_use:'Вставляйте в конец сценария для согласования результата и сохранения в память',
-      inputs:{
-        subject:{title:'Заголовок решения',description:'Название сохраняемой карточки решения'},
-        summary_text:{title:'Краткий итог',description:'Сводка принятого решения и доказательств'},
-      },
-      steps:{
-        approve:'Подтверждение человеком в чате',
-        record:'Записать подтверждённое решение в память',
       },
     },
   };
@@ -636,7 +598,21 @@
     }
     return out;
   }
-  function scenarioValidateDraft(def){
+  function scenarioSubscenarioTriples(defObj){
+    const out=new Set();
+    if(!defObj||typeof defObj!=='object'||!Array.isArray(defObj.steps))return out;
+    for(const st of defObj.steps){
+      if(!st||typeof st!=='object'||st.type!=='scenario')continue;
+      const sid=typeof st.id==='string'?st.id.trim():'';
+      const sp=st.params&&typeof st.params==='object'?st.params:null;
+      const tid=sp&&typeof sp.scenario==='string'?sp.scenario.trim():'';
+      if(!sid||!tid)continue;
+      const sc=['global','project','builtin'].includes(sp.scope)?sp.scope:'';
+      out.add(JSON.stringify([sid,sc,tid]));
+    }
+    return out;
+  }
+  function scenarioValidateDraft(def,contextOpts=null){
     if(!def||typeof def!=='object')return 'Определение сценария должно быть объектом.';
     if(!SCN_ID_RE.test(def.id||''))return 'ID сценария: 1–100 символов (латиница, цифры, «.», «_», «:», «-»), начиная с буквы или цифры.';
     if(!String(def.title||'').trim())return 'Укажите название сценария.';
@@ -732,6 +708,19 @@
         if(!SCN_ID_RE.test(targetScn))return 'Шаг «'+step.id+'»: некорректный ID кубика/сценария «'+targetScn+'».';
         if(targetScn===def.id&&!p.scope)return 'Шаг «'+step.id+'»: сценарий не может вызывать сам себя рекурсивно.';
         if(p.scope!==undefined&&!['global','project','builtin'].includes(p.scope))return 'Шаг «'+step.id+'»: область кубика должна быть global, project или builtin.';
+        const rMap=contextOpts&&typeof contextOpts==='object'&&contextOpts.retiredBuiltins&&typeof contextOpts.retiredBuiltins==='object'?contextOpts.retiredBuiltins:null;
+        const reqScope=['global','project','builtin'].includes(p.scope)?p.scope:'';
+        if(rMap&&(reqScope===''||reqScope==='builtin')&&Object.prototype.hasOwnProperty.call(rMap,targetScn)){
+          const cScope=String(contextOpts.scope||''),cProj=String(contextOpts.projectId||contextOpts.project_id||''),hasCtx=Boolean(cScope);
+          const known=Array.isArray(contextOpts.knownScenarios)?contextOpts.knownScenarios:null;
+          const shadowed=reqScope===''&&Array.isArray(known)&&known.some(r=>r&&!r.builtin&&r.id===targetScn&&(
+            r.scope==='global'||(r.scope==='project'&&(!hasCtx||(cScope==='project'&&Boolean(cProj)&&(r.project_id||'')===cProj)))
+          ));
+          const priorTriples=scenarioSubscenarioTriples(contextOpts.priorDefinition);
+          if(!shadowed&&!priorTriples.has(JSON.stringify([step.id,reqScope,targetScn]))){
+            return 'Шаг «'+step.id+'» ссылается на выведенный из библиотеки шаблон «'+targetScn+'»: '+(rMap[targetScn]?.hint||'обновите шаг перед сохранением')+'.';
+          }
+        }
         if(p.inputs&&typeof p.inputs==='object'){
           const anc=scenarioAncestors(def.steps,step.id);
           for(const [ik,iv] of Object.entries(p.inputs)){
@@ -1183,24 +1172,45 @@
         if(ctxScope==='global'&&p.scope==='project'){
           push(step.id,'err','Глобальный сценарий не может явно требовать проектный кубик (scope: project).');
         }
-        if(targetScn&&SCN_ID_RE.test(targetScn)&&Array.isArray(knownScenarios)){
+        const rMap=contextOpts&&typeof contextOpts==='object'&&contextOpts.retiredBuiltins&&typeof contextOpts.retiredBuiltins==='object'?contextOpts.retiredBuiltins:null;
+        const priorTriples=scenarioSubscenarioTriples(contextOpts?.priorDefinition);
+        const reqScope=['global','project','builtin'].includes(p.scope)?p.scope:'';
+        if(targetScn&&SCN_ID_RE.test(targetScn)&&(Array.isArray(knownScenarios)||rMap)){
+          const knownList=Array.isArray(knownScenarios)?knownScenarios:[];
           const matchProj=r=>{
             if(!r||r.builtin||r.scope!=='project')return false;
             if(!hasCtx)return true;
             return ctxScope==='project'&&Boolean(ctxProj)&&(r.project_id||'')===ctxProj;
           };
-          const findRec=(sid,sc)=>{
-            if(sc==='builtin')return knownScenarios.find(r=>r&&(r.builtin||r.scope==='builtin')&&r.id===sid)||null;
-            if(sc==='global')return knownScenarios.find(r=>r&&!r.builtin&&r.scope==='global'&&r.id===sid)||null;
-            if(sc==='project')return knownScenarios.find(r=>matchProj(r)&&r.id===sid)||null;
-            return knownScenarios.find(r=>matchProj(r)&&r.id===sid)
-              ||knownScenarios.find(r=>r&&!r.builtin&&r.scope==='global'&&r.id===sid)
-              ||knownScenarios.find(r=>r&&(r.builtin||r.scope==='builtin')&&r.id===sid)||null;
+          const findRec=(sid,sc,allowLegacy=false)=>{
+            let found=null;
+            if(Array.isArray(knownScenarios)){
+              if(sc==='builtin')found=knownList.find(r=>r&&(r.builtin||r.scope==='builtin')&&r.id===sid)||null;
+              else if(sc==='global')found=knownList.find(r=>r&&!r.builtin&&r.scope==='global'&&r.id===sid)||null;
+              else if(sc==='project')found=knownList.find(r=>matchProj(r)&&r.id===sid)||null;
+              else found=knownList.find(r=>matchProj(r)&&r.id===sid)
+                ||knownList.find(r=>r&&!r.builtin&&r.scope==='global'&&r.id===sid)
+                ||knownList.find(r=>r&&(r.builtin||r.scope==='builtin')&&r.id===sid)||null;
+            }
+            if(!found&&allowLegacy&&rMap&&(sc===''||sc==='builtin')&&Object.prototype.hasOwnProperty.call(rMap,sid)&&rMap[sid]?.legacy_definition){
+              return {id:sid,builtin:true,scope:'builtin',retired:true,definition:rMap[sid].legacy_definition};
+            }
+            return found;
           };
-          const rec=findRec(targetScn,p.scope||'');
-          if(!rec){
+          let rec=findRec(targetScn,reqScope,false);
+          if(!rec&&(reqScope===''||reqScope==='builtin')&&rMap&&Object.prototype.hasOwnProperty.call(rMap,targetScn)){
+            const rInfo=rMap[targetScn]||{};
+            const isGf=priorTriples.has(JSON.stringify([step.id,reqScope,targetScn]));
+            if(!isGf){
+              push(step.id,'err','Шаг ссылается на выведенный из библиотеки шаблон «'+targetScn+'»: '+(rInfo.hint||'обновите шаг перед сохранением')+'.');
+            }else{
+              push(step.id,'warn','Шаг ссылается на устаревший шаблон «'+targetScn+'» (сохранён для совместимости): '+(rInfo.hint||'рекомендуется обновить шаг')+'.');
+              if(rInfo.legacy_definition)rec={id:targetScn,builtin:true,scope:'builtin',retired:true,definition:rInfo.legacy_definition};
+            }
+          }else if(!rec&&Array.isArray(knownScenarios)){
             push(step.id,'warn','Кубик / сценарий «'+targetScn+'» не найден в доступной области ('+(ctxScope==='project'&&ctxProj?('проект '+ctxProj+' / global / builtin'):'global / builtin')+').');
-          }else{
+          }
+          if(rec){
             const cDef=rec.definition||rec;
             const cInputs=cDef.inputs&&typeof cDef.inputs==='object'?cDef.inputs:{};
             const pInputs=def.inputs&&typeof def.inputs==='object'?def.inputs:{};
@@ -1246,7 +1256,7 @@
               for(const cs of Array.isArray(curDef?.steps)?curDef.steps:[]){
                 cnt+=1;
                 if(cs?.type==='scenario'){
-                  const sr=findRec(String(cs.params?.scenario||'').trim(),cs.params?.scope||'');
+                  const sr=findRec(String(cs.params?.scenario||'').trim(),cs.params?.scope||'',true);
                   if(sr)cnt+=countExpandedSteps(sr.definition||sr,depth+1);
                 }
               }
@@ -1259,7 +1269,7 @@
                 const subId=String(cs.params?.scenario||'').trim();
                 const subScope=cs.params?.scope||'';
                 if(!subId)continue;
-                const subRec=findRec(subId,subScope);
+                const subRec=findRec(subId,subScope,true);
                 const key=(subRec?(subRec.builtin?'builtin':(subRec.scope==='project'?('project:'+(subRec.project_id||'')):subRec.scope)):'auto')+':'+subId;
                 if(chain.includes(key)||(subId===def.id&&!subScope)){
                   return 'Обнаружен цикл вложенности сценариев: '+[...chain,key].map(x=>x.split(':').slice(-1)[0]).join(' → ')+'.';
@@ -2050,7 +2060,14 @@
       renderScenarios();return false;
     }
     const def=scenarioNormalizeDraft(ed.draft);
-    const invalid=scenarioValidateDraft(def);
+    const allDefs=[...list(scenariosState.data?.scenarios),...list(scenariosState.data?.builtin_templates)];
+    const invalid=scenarioValidateDraft(def,{
+      scope:ed.scope,
+      projectId:ed.project_id,
+      knownScenarios:allDefs,
+      retiredBuiltins:(ed.scope==='project'&&!ed.project_id)?null:(scenariosState.data?.platform?.retired_builtins||null),
+      priorDefinition:ed.mode==='update'?(ed.original?.definition||null):null,
+    });
     if(invalid){scenariosState.saveError=invalid;renderScenarios();return false;}
     if(ed.scope==='project'&&!ed.project_id){scenariosState.saveError='Выберите проект для проектного сценария.';renderScenarios();return false;}
     const request={action:ed.mode,scope:ed.scope,definition:def};
@@ -2507,11 +2524,10 @@
         box.append(actRow);
         stageWrap.append(pBar,box);
       }else{
-        stageWrap.append(make('p','scn-onboard-lead','Richi умеет чистить и проверять сам себя! Нажмите на любого из трёх «хранителей порядка» ниже, а затем запустите живой квест в чате:'));
+        stageWrap.append(make('p','scn-onboard-lead','Richi умеет чистить и проверять сам себя! Нажмите на любого из двух «хранителей порядка» ниже, а затем запустите живой квест в чате:'));
         const HYG=[
-          {lbl:'⚖ Память и свежесть (knowledge-validation)',head:'Условный TTL, локальный Git-дрейф и Punisher',mono:'richi freshness status --check-git  ·  richi freshness confirm <ref> --expected-updated-at <ts>',note:'Условный TTL не шумит на коде с Git-якорями (проверяя реальный дрейф файлов), а Punisher проверяет структуру графа и условия пересмотра решений.',hash:'#settings/punisher',btn:'↗ Память и свежесть (#settings/punisher)'},
-          {lbl:'🧹 Ревизия (knowledge-curation)',head:'Разбор карантина гипотез и склейка дубликатов',mono:'richi freshness status --group hypothesis_quarantine  ·  richi freshness archive <ref> --expected-updated-at <ts>',note:'Отделяет черновые гипотезы от задач трекера, наводит порядок в графе без потери источников и обновляет поисковые вопросы.',hash:'#settings/punisher',btn:'↗ Очередь разбора и структура (#settings/punisher)'},
-          {lbl:'🩺 Санитайзер (workspace-hygiene)',head:'Контроль диска, временных worktree и индексов',mono:'richi cleanup apply <EXP> --proposal <TOKEN> --path <PATH>  ·  richi sanitizer check --discover',note:'Временные папки и Git worktree экспериментов никогда не удаляются молча — только по вашему токену подтверждения, проверяя отсутствие незакоммиченных правок!',hash:'#settings/sanitizer',btn:'↗ Санитайзер (#settings/sanitizer)'},
+          {lbl:'⚖ Знания, свежесть и граф (knowledge-validation)',head:'Условный TTL, Git-дрейф, противоречия, карантин гипотез и дедупликация',mono:'richi freshness status --check-git  ·  richi freshness confirm <ref> --expected-updated-at <ts>',note:'Единый сценарий знаний: сверяет Git-якоря и противоречия карточек с живым кодом (Gate D4), разбирает карантин гипотез без шума на задачах трекера и безопасно склеивает дубликаты с CAS.',hash:'#settings/punisher',btn:'↗ Память и свежесть (#settings/punisher)'},
+          {lbl:'🩺 Санитайзер и база (workspace-hygiene)',head:'Контроль диска, SQLite, /#storage и временных worktree',mono:'richi cleanup apply <EXP> --proposal <TOKEN> --path <PATH>  ·  richi sanitizer check --discover',note:'Временные папки и Git worktree экспериментов никогда не удаляются молча — только по вашему токену подтверждения, проверяя отсутствие незакоммиченных правок!',hash:'#settings/sanitizer',btn:'↗ Санитайзер (#settings/sanitizer)'},
         ];
         const hBar=make('div','scn-onboard-toggle-row');
         HYG.forEach((hg,idx)=>{
@@ -4859,7 +4875,12 @@
     right.append(toolButton('✓ Проверить',()=>{
       const skillNames=rulesState.skills?list(rulesState.skills.skills).map(s=>s.name):null;
       const allDefs=[...list(scenariosState.data?.scenarios),...list(scenariosState.data?.builtin_templates)];
-      scenariosState.lintResult=scenarioLintDraft(def,skillNames,allDefs,{scope:ed.scope,projectId:ed.project_id});
+      scenariosState.lintResult=scenarioLintDraft(def,skillNames,allDefs,{
+        scope:ed.scope,
+        projectId:ed.project_id,
+        retiredBuiltins:scenariosState.data?.platform?.retired_builtins||null,
+        priorDefinition:ed.mode==='update'?(ed.original?.definition||null):null,
+      });
       announce(scenariosState.lintResult.ok?'Проверка пайплайна: ошибок не найдено':'Проверка пайплайна: найдены замечания ('+scenariosState.lintResult.issues.length+')');
       renderScenarios();
     },'small'));

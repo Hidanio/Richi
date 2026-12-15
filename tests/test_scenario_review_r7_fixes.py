@@ -539,7 +539,8 @@ class ReviewR7RegressionTests(unittest.TestCase):
 
         # Source contract checks: CR7-2, CR7-11, CR7-12, XR7-3, D-STY-2
         self.assertIn("confirmLeaveScenarioEditor(openCatalog", rules_js)
-        self.assertIn("state.scenarioQuery=rule.scenario", rules_js)
+        self.assertIn("const jumpId=retiredEntry?(retiredEntry.replacement||''):rule.scenario;", rules_js)
+        self.assertIn("state.scenarioQuery=jumpId", rules_js)
         self.assertIn("baseScenario=freshScenario", rules_js)
         self.assertIn("if(state.mode!=='scenarios')setMode('scenarios')", scenarios_js)
         self.assertIn("values[name]??''", scenarios_js.replace(" ", ""))
@@ -641,7 +642,7 @@ console.log('JS_OK');
         self.assertIn("10-4000", fg["description"])
 
         tpls = scenarios.builtin_templates()
-        self.assertEqual(len(tpls), 18)
+        self.assertEqual(len(tpls), 14)
         for tid, defn in tpls.items():
             raw = json.dumps(defn, ensure_ascii=False)
             for forbidden in ("OhMyBug", "ДОКАЗАТЬ", "~2 мин", "Spec-Driven Development"):

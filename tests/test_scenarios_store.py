@@ -30,19 +30,26 @@ class ScenariosStoreTests(unittest.TestCase):
         self.assertIn("deep-review", templates)
         review = templates["review"]["definition"]
         self.assertEqual(scenario_format.normalize(review), review)
-        self.assertEqual([step["id"] for step in review["steps"]], ["context", "angle", "merge", "approve"])
+        self.assertEqual([step["id"] for step in review["steps"]], ["context", "fast_check", "angle", "validate", "decision"])
         deep = templates["deep-review"]["definition"]
         self.assertEqual(scenario_format.normalize(deep), deep)
-        self.assertEqual(len(deep["steps"]), 7)
+        self.assertEqual(
+            [step["id"] for step in deep["steps"]],
+            [
+                "self_review", "independent_review", "user_journey_check", "test_suite_review",
+                "cross_review", "code_critic", "architecture_review", "architecture_critic",
+                "agent_debates",
+            ],
+        )
         listing = scenarios.list_templates()
         self.assertEqual(
             [item["id"] for item in listing["templates"]],
             [
-                "baseline-check", "block-context-preflight", "block-evidence-anchor",
-                "block-grounded-review", "block-human-signoff", "bug-hunt", "deep-review",
+                "block-context-preflight", "block-evidence-anchor",
+                "block-grounded-review", "bug-hunt", "deep-review",
                 "engineering-research", "feature-development", "incident-triage",
-                "knowledge-curation", "knowledge-validation", "onboarding",
-                "pre-commit-review", "project-onboarding", "release-notes",
+                "knowledge-validation", "onboarding",
+                "project-onboarding", "release-notes",
                 "review", "workspace-hygiene",
             ],
         )
@@ -160,17 +167,18 @@ class ScenariosStoreTests(unittest.TestCase):
         with mock.patch("richi.scenarios._installed_skills", return_value={"other-skill"}):
             missing = scenarios.plan(self.conn, memory, "review", agent="codex")
         self.assertFalse(missing["ready_to_run"])
-        self.assertEqual(missing["missing_required_inputs"], ["branch"])
+        self.assertEqual(missing["missing_required_inputs"], [])
+        self.assertTrue(any("project-bound checks" in warning for warning in missing["warnings"]))
         self.assertTrue(any("code-review" in warning for warning in missing["warnings"]))
 
         with mock.patch("richi.scenarios._installed_skills", return_value={"code-review"}):
-            ready = scenarios.plan(self.conn, memory, "review", agent="codex",
-                                   raw_inputs=["branch=feature_x", "angles=security,api"])
+            ready = scenarios.plan(self.conn, memory, "review", project_id="alpha", agent="codex",
+                                   raw_inputs=["target=main...feature_x", "angles=security-boundaries,tests-breakage"])
         self.assertTrue(ready["ready_to_run"])
-        self.assertEqual(ready["run_title"], "Review: feature_x")
+        self.assertEqual(ready["run_title"], "Review (standard): main...feature_x")
         self.assertEqual(ready["warnings"], [])
         angle_step = next(step for step in ready["steps"] if step["id"] == "angle")
-        self.assertEqual(angle_step["matrix_instances"], [{"angle": "security"}, {"angle": "api"}])
+        self.assertEqual(angle_step["matrix_instances"], [{"angle": "security-boundaries"}, {"angle": "tests-breakage"}])
         self.assertEqual(angle_step["skill"], "code-review")
 
     def test_scenarios_never_appear_in_recall_or_search(self):

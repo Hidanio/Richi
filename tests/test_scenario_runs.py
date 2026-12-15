@@ -610,15 +610,16 @@ class ScenarioRunsTests(unittest.TestCase):
             run = scenario_runs.start_run(
                 self.conn, memory, self.db, "review",
                 project_id="demo", project_path=self.repo,
-                raw_inputs=["branch=auth-boundary", "angles=security,tests"],
+                raw_inputs=["target=auth-boundary", "angles=security-boundaries,tests-breakage"],
                 author=self.chat_a, now_override=self.t0,
             )
         run_id = run["run_id"]
         self.assertEqual(run["status"], "running")
-        # Richi already ran `context` (memory.brief) and expanded `angle` into shell-safe keys angle.0 and angle.1!
+        # Richi already ran `context` (memory.brief), skipped `fast_check`, and expanded `angle` into angle.0 and angle.1!
         keys = [step["key"] for step in run["steps"]]
-        self.assertEqual(keys, ["context", "angle.0", "angle.1", "merge", "approve"])
+        self.assertEqual(keys, ["context", "fast_check", "angle.0", "angle.1", "validate", "decision"])
         self.assertEqual(run["steps"][0]["status"], "done")
+        self.assertEqual(run["steps"][1]["status"], "skipped")
         # R2-J01: memory.brief actually reads res["results"] and finds the seeded decision:auth-boundary!
         self.assertIn("Auth boundary", run["steps"][0]["summary"])
         ctx_row = self.conn.execute(
@@ -628,7 +629,7 @@ class ScenarioRunsTests(unittest.TestCase):
         # Task entry created in "scenario-run" category.
         task = memory.entry_get(self.conn, run["task_entry_id"])
         self.assertEqual(task["kind"], "task")
-        self.assertEqual(task["title"], "Review: auth-boundary")
+        self.assertEqual(task["title"], "Review (standard): auth-boundary")
         self.assertIn("scenario-run", task["tags"])
         self.assertEqual(task["work_state"], "in_progress")
 
@@ -656,16 +657,24 @@ class ScenarioRunsTests(unittest.TestCase):
         self.assertEqual(bad["step_status"], "claimed")
         self.assertTrue(bad["reasons"])
 
+        finding_s1 = {
+            "file": "README.md", "line": 1, "severity": "P1",
+            "title": "S1: check token", "evidence": "Line 1 executes without verifying auth token boundary",
+        }
+        finding_t1 = {
+            "file": "README.md", "line": 1, "severity": "P2",
+            "title": "T1: add unit test", "evidence": "Line 1 has no regression test for missing auth header",
+        }
         # Valid report for angle.0 succeeds.
         with memory.transaction(self.conn):
             ok0 = scenario_runs.report_step(
                 self.conn, memory, self.db, run_id, "angle.0",
-                {"status": "done", "summary": "1 security finding", "data": {"findings": ["S1: check token"]}},
+                {"status": "done", "summary": "1 security finding", "data": {"findings": [finding_s1]}},
                 project_path=self.repo, author=self.chat_a, now_override=self.t0 + timedelta(minutes=2),
             )
         self.assertEqual(ok0["status"], "accepted")
 
-        # Resume in a DIFFERENT chat (chat B) for angle.1 and merge!
+        # Resume in a DIFFERENT chat (chat B) for angle.1 and validate!
         with memory.transaction(self.conn):
             nxt1 = scenario_runs.next_step(self.conn, memory, self.db, run_id, claim=True,
                                            project_path=self.repo, author=self.chat_b,
@@ -674,25 +683,25 @@ class ScenarioRunsTests(unittest.TestCase):
         with memory.transaction(self.conn):
             scenario_runs.report_step(
                 self.conn, memory, self.db, run_id, "angle.1",
-                {"status": "done", "summary": "1 test finding", "data": {"findings": ["T1: add unit test"]}},
+                {"status": "done", "summary": "1 test finding", "data": {"findings": [finding_t1]}},
                 project_path=self.repo, author=self.chat_b, now_override=self.t0 + timedelta(minutes=4),
             )
 
-        # Merge step receives concatenated findings from both matrix instances (A2)!
+        # Validate step receives concatenated findings from both matrix instances (A2)!
         with memory.transaction(self.conn):
-            nxt_merge = scenario_runs.next_step(self.conn, memory, self.db, run_id, claim=True,
-                                                project_path=self.repo, author=self.chat_b,
-                                                now_override=self.t0 + timedelta(minutes=5))
-        self.assertEqual(nxt_merge["step"]["key"], "merge")
-        self.assertIn("S1: check token", nxt_merge["step"]["text"])
-        self.assertIn("T1: add unit test", nxt_merge["step"]["text"])
+            nxt_val = scenario_runs.next_step(self.conn, memory, self.db, run_id, claim=True,
+                                              project_path=self.repo, author=self.chat_b,
+                                              now_override=self.t0 + timedelta(minutes=5))
+        self.assertEqual(nxt_val["step"]["key"], "validate")
+        self.assertIn("S1: check token", nxt_val["step"]["text"])
+        self.assertIn("T1: add unit test", nxt_val["step"]["text"])
         with memory.transaction(self.conn):
-            merged = scenario_runs.report_step(
-                self.conn, memory, self.db, run_id, "merge",
-                {"status": "done", "summary": "2 findings ranked", "data": {"findings": ["S1", "T1"]}},
+            validated = scenario_runs.report_step(
+                self.conn, memory, self.db, run_id, "validate",
+                {"status": "done", "summary": "2 findings ranked", "data": {"findings": [finding_s1], "disproved": [finding_t1]}},
                 project_path=self.repo, author=self.chat_b, now_override=self.t0 + timedelta(minutes=6),
             )
-        self.assertEqual(merged["run_status"], "waiting")
+        self.assertEqual(validated["run_status"], "waiting")
 
         # Task entry transitioned to blocked (waiting on human gate).
         self.assertEqual(memory.entry_get(self.conn, run["task_entry_id"])["work_state"], "blocked")
@@ -700,10 +709,10 @@ class ScenarioRunsTests(unittest.TestCase):
         # Gate rejects invalid option and accepts valid option from chat.
         with self.assertRaises(memory.MemoryError):
             with memory.transaction(self.conn):
-                scenario_runs.answer_step(self.conn, memory, self.db, run_id, "approve", "invalid",
+                scenario_runs.answer_step(self.conn, memory, self.db, run_id, "decision", "invalid",
                                           project_path=self.repo, author=self.chat_b)
         with memory.transaction(self.conn):
-            done = scenario_runs.answer_step(self.conn, memory, self.db, run_id, "approve", "all",
+            done = scenario_runs.answer_step(self.conn, memory, self.db, run_id, "decision", "approve_as_is",
                                              comment="Fix both", project_path=self.repo, author=self.chat_b,
                                              now_override=self.t0 + timedelta(minutes=7))
         self.assertEqual(done["run_status"], "done")
@@ -713,7 +722,7 @@ class ScenarioRunsTests(unittest.TestCase):
         self.assertEqual(final_task["work_state"], "done")
         self.assertEqual(scenario_runs.scenario_stats(self.conn, memory, scenario_id="review")["first_pass_rate"], 0.0)
         self.assertIn("Decisions:", final_task["summary"])
-        self.assertIn(" — all", final_task["summary"])
+        self.assertIn(" — approve_as_is", final_task["summary"])
         self.assertNotIn("2 findings ranked", final_task["summary"])
         self.assertNotIn("Steps:", final_task["summary"])
         journal = scenarios.log(self.conn, run_id=run_id, entries=50)
@@ -795,15 +804,16 @@ class ScenarioRunsTests(unittest.TestCase):
     def test_lease_expiry_releases_step_for_another_chat(self):
         with memory.transaction(self.conn):
             run = scenario_runs.start_run(self.conn, memory, self.db, "review",
-                                          project_id="demo", raw_inputs=["branch=b1", "angles=security"],
+                                          project_id="demo", project_path=self.repo,
+                                          raw_inputs=["target=b1", "angles=security-boundaries"],
                                           author=self.chat_a, now_override=self.t0)
             scenario_runs.next_step(self.conn, memory, self.db, run["run_id"], claim=True,
-                                    author=self.chat_a, now_override=self.t0)
+                                    project_path=self.repo, author=self.chat_a, now_override=self.t0)
         # After 31 minutes, lease expires and chat B can claim angle.0.
         later = self.t0 + timedelta(minutes=31)
         with memory.transaction(self.conn):
             nxt = scenario_runs.next_step(self.conn, memory, self.db, run["run_id"], claim=True,
-                                          author=self.chat_b, now_override=later)
+                                          project_path=self.repo, author=self.chat_b, now_override=later)
         self.assertEqual(nxt["step"]["key"], "angle.0")
         self.assertEqual(nxt["step"]["status"], "claimed")
         journal = scenarios.log(self.conn, run_id=run["run_id"], entries=20)

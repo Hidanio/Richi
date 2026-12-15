@@ -98,7 +98,7 @@ class ScenarioBlocksBackendTests(unittest.TestCase):
         self.assertEqual(block_entry["exposes"], ["summary", "status", "data", "files", "artifacts"])
 
         templates = scenarios.builtin_templates()
-        for bid in ("block-context-preflight", "block-human-signoff"):
+        for bid in ("block-context-preflight", "block-grounded-review", "block-evidence-anchor"):
             self.assertIn(bid, templates)
             defn = templates[bid]["definition"]
             self.assertIn("block", defn.get("tags", []))
@@ -377,13 +377,35 @@ class ScenarioBlocksBackendTests(unittest.TestCase):
             dump = "\n".join(conn.iterdump())
         self.assertNotIn("sec'ret!42", dump)
 
+    def _register_signoff_block(self):
+        self._add_scenario({
+            "format": "richi-scenario", "format_version": 1, "id": "custom-human-signoff",
+            "title": "Human sign-off & verified memory record", "tags": ["block", "governance", "memory"],
+            "inputs": {
+                "subject": {"type": "string", "title": "Decision title", "required": True},
+                "summary_text": {"type": "text", "title": "Outcome summary", "required": True},
+            },
+            "steps": [
+                {"id": "approve", "type": "gate", "title": "Human confirmation", "needs": [],
+                 "params": {"question": "Confirm outcome for '{{inputs.subject}}':\n{{inputs.summary_text}}",
+                            "options": ["confirm", "hold"], "allow_comment": True}},
+                {"id": "record", "type": "memory.record", "title": "Record verified decision",
+                 "needs": ["approve"], "if": "steps.approve.answer == 'confirm'",
+                 "params": {"kind": "decision", "knowledge_state": "confirmed", "verified_by": "approve",
+                            "title": "{{inputs.subject}}",
+                            "summary": "{{inputs.summary_text}}\n\nConfirmed via gate: {{steps.approve.summary}}",
+                            "link_task": True}},
+            ],
+        })
+
     def test_waiting_queue_renders_the_same_block_and_plain_gate_as_next(self):
+        self._register_signoff_block()
         self._add_scenario({
             "format": "richi-scenario", "format_version": 1, "id": "signoff-queue", "title": "Sign-off",
             "steps": [
                 {"id": "draft", "type": "instruction", "params": {"text": "Draft the outcome"}},
                 {"id": "signoff", "type": "scenario", "needs": ["draft"], "params": {
-                    "scenario": "block-human-signoff",
+                    "scenario": "custom-human-signoff",
                     "inputs": {"subject": "{{agent.id}}", "summary_text": "{{steps.draft.summary}}"},
                 }},
                 {"id": "plain", "type": "gate", "needs": ["draft"], "params": {
@@ -450,7 +472,8 @@ class ScenarioBlocksBackendTests(unittest.TestCase):
         })
 
         # Parent scenario 1: NO downstream critic (findings must stay stage="candidate", NOT falsely promoted!)
-        # Also includes `compare` targeting the block step `review_blk` and `signoff` (`block-human-signoff`)!
+        # Also includes `compare` targeting the block step `review_blk` and `signoff` (`custom-human-signoff`)!
+        self._register_signoff_block()
         self._add_scenario({
             "format": "richi-scenario",
             "format_version": 1,
@@ -494,7 +517,7 @@ class ScenarioBlocksBackendTests(unittest.TestCase):
                     "needs": ["vs_base"],
                     "if": "inputs.run_signoff == true",
                     "params": {
-                        "scenario": "block-human-signoff",
+                        "scenario": "custom-human-signoff",
                         "inputs": {
                             "subject": "Review outcome",
                             "summary_text": "Summary: {{steps.review_blk.summary}}",

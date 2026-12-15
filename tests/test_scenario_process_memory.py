@@ -451,6 +451,7 @@ class ScenarioProcessMemoryTests(unittest.TestCase):
         self.cli("--project-path", str(self.repo), "scenario", "next", r1_id, "--claim")
         rep1 = self.cli("--project-path", str(self.repo), "scenario", "report", r1_id, "bench", "--json", "-",
                         stdin_text=json.dumps({"status": "done", "summary": "p95=100ms",
+                                               "checkpoint": {"task": "task:perf-opt", "skip": "Initial baseline only."},
                                                "data": {"p95_ms": 100, "findings": ["slow-query-1"]}}))
         self.assertEqual(rep1["run_status"], "done")
         st1 = self.cli("--project-path", str(self.repo), "scenario", "status", r1_id)

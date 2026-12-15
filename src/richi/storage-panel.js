@@ -51,7 +51,7 @@
     return `${versionUri}/${encodeCanonicalPath(filePath)}`;
   }
 
-  function buildBundleCommand(cliPrefix, scenario, extraUri, mapPort = null) {
+  function buildBundleCommand(cliPrefix, scenario, extraUri, _mapPort = null) {
     const prefix = String(cliPrefix || 'richi').trim() || 'richi';
     let tail;
     if (scenario === 'backup') {
@@ -67,12 +67,7 @@
     } else {
       tail = shellJoin(['artifact', 'verify']);
     }
-    const actionCmd = `${prefix} ${tail}`;
-    if (mapPort && (scenario === 'restore' || scenario === 'migrate')) {
-      const pStr = shellQuote(String(mapPort));
-      return `${prefix} map stop --port ${pStr} && ${actionCmd} && ${prefix} map --port ${pStr} --no-open`;
-    }
-    return actionCmd;
+    return `${prefix} ${tail}`;
   }
 
   function buildAgentArtifactPrompt(workspaceName, cardTitle, versionNum, fileRef, filePath, options = {}) {

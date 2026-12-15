@@ -53,7 +53,17 @@ missing. Ask about conflicts.
 richi --project-path . rules show --task TASK_ID --revision 2 --claim-id CLAIM_ID
 ```
 
-If the work included an experiment, add `--experiment EXPERIMENT` to the finish command below. Substitute the ID from `richi cleanup start`. Richi builds a read-only inventory before marking the task done and includes it in `cleanup_report`. Show it to the user for separate approval of individual paths. [Experiment cleanup](CLEANUP.md)
+**Keep the next agent informed.** Chat receipts for `claim`, `release` and `finish` include `checkpoint_hint` and `checkpoint_guidance`. Read the current journal before retrying an experiment. When authorized, [save a checkpoint](CHECKPOINTS.md) for a decision, a changed assumption or an unsuccessful or paused trial. Before a handoff, record what remains to be checked. Skip routine edits. A board transition does not create a checkpoint.
+
+**Finish an experiment.** Add `--experiment EXPERIMENT` to the finish command below, using the ID from `richi cleanup start`. Richi builds a read-only inventory before marking the task done and includes it in `cleanup_report`. Show it to the user for separate approval of individual paths. [Experiment cleanup](CLEANUP.md)
+
+For a chat assignment, save the outcome first with `checkpoint put`. Set `cleanup_experiment` to that same ID. Richi looks for a current checkpoint in this task and project with no `needs_recheck` flag. Outcomes include `done`, `accepted`, `rejected`, `invalid` and `inconclusive`. A proposal or an ongoing trial cannot serve as the outcome. If Richi returns `checkpoint_required`, the claim stays open. Check the journal, record the missing result and retry. The successful receipt includes `checkpoint_id`.
+
+If there was no outcome to record, use `--checkpoint-skip` with a reason on one line (1–300 characters). The reason appears in the receipt as `checkpoint_skip`. Keep it unchanged when retrying a successful request. This option requires `--experiment`. Finishing without an experiment or as a local operator needs no checkpoint.
+
+```sh
+richi --project-path . tracker finish TASK_ID --project demo --revision 2 --claim-id CLAIM_ID --result "Prepared the fixture" --request-id fixture-1 --experiment EXPERIMENT --checkpoint-skip "Only generated disposable test files"
+```
 
 **Capture a related thought and finish.** For `--source`, prefix the entire returned task ID with `entry:`. For example, `task:abc` becomes `entry:task:abc`. For board commands, `--task-id`, `entry get` and `tracker history`, use the original ID. Finish with the revision and private ID from your claim and describe the actual result.
 

@@ -326,7 +326,7 @@ def start_run(conn, api, database, scenario_id, *, project_id=None, project_path
     except ValueError as exc:
         raise _failure(api, str(exc), "invalid_scenario") from exc
     if record is None:
-        raise api.NotFoundError("Unknown scenario: " + scenario_id + "; see scenario list or scenario templates")
+        raise api.NotFoundError(scenario_registry.unknown_scenario_message(scenario_id))
 
     try:
         definition = scenarios.expand(
@@ -512,7 +512,7 @@ def _render_step_payload(run_row, step_row, step_spec, ctx, definition, *, proje
         if "tail_lines" in params:
             payload["tail_lines"] = params["tail_lines"]
     elif kind == "storage":
-        payload["text"] = _render_field(params["text"], step_ctx, line=False,
+        payload["text"] = _render_field(instruction_text(step_spec, run_row, definition), step_ctx, line=False,
                                         limit=templating.MAX_RENDERED, field="params.text", empty=False)
         if "artifact_id" in params:
             payload["artifact_id"] = _render_field(params["artifact_id"], title_ctx, line=True,
@@ -1084,6 +1084,7 @@ def prepare_report_preflight(conn, api, run_id, step_key, report, *, checked_pro
         "project_path": str(project_path) if project_path is not None else None,
         "findings_rev": _eval_findings_rev(conn, run_id),
         "checks": checks,
+        "step_spec": spec,
         "step_ctx": step_ctx,
         "evidence": report.get("evidence") if isinstance(report.get("evidence"), list) else [],
         "data": report.get("data") if isinstance(report.get("data"), dict) else {},
@@ -1096,6 +1097,7 @@ def run_report_preflight_io(prepared):
         return None
     project_path = prepared["project_path"]
     findings_rev = prepared.get("findings_rev")
+    step_spec = prepared.get("step_spec") or {"checks": prepared["checks"]}
     step_ctx = prepared["step_ctx"]
     evidence = prepared["evidence"]
     data = prepared.get("data") if isinstance(prepared.get("data"), dict) else {}
@@ -1124,15 +1126,9 @@ def run_report_preflight_io(prepared):
         elif check["kind"] == "no_dirty_git" and io_results["worktree"] is None:
             io_results["worktree"] = scenario_findings.compute_worktree_fingerprint(project_path)
         elif check["kind"] == "findings_grounded":
-            path = check.get("path") or "findings"
-            if path not in io_results["findings_grounded"]:
-                found, val = _lookup_dotted(data, path)
-                if not found:
-                    io_results["findings_grounded"][path] = [f"check findings_grounded failed: missing data.{path}"]
-                else:
-                    io_results["findings_grounded"][path] = scenario_findings.verify_findings_grounded_io(
-                        val, project_path, path_label=path, rev=findings_rev
-                    )
+            io_results["findings_grounded"] = scenario_findings.preflight_findings_grounded_io(
+                step_spec, data, project_path, rev=findings_rev, cache=io_results["findings_grounded"]
+            )
     return io_results
 
 
@@ -1314,20 +1310,10 @@ def _validate_report(report, step_row, step_spec, ctx, project_path, preflight_i
                     "check artifacts_required failed: report.artifacts needs at least %d sealed artifact URI(s) (got %d)"
                     % (need_count, actual_count)
                 )
-        elif kind == "findings_grounded":
-            path = check.get("path") or "findings"
-            if (preflight_matches_root and path in (preflight_io.get("findings_grounded") or {})
-                    and preflight_io.get("data") == data
-                    and preflight_io.get("findings_rev") == findings_rev):
-                reasons.extend(preflight_io["findings_grounded"][path])
-            else:
-                found, val = _lookup_dotted(data, path)
-                if not found:
-                    reasons.append(f"check findings_grounded failed: missing data.{path}")
-                else:
-                    reasons.extend(scenario_findings.verify_findings_grounded_io(
-                        val, project_path, path_label=path, rev=findings_rev
-                    ))
+    reasons.extend(scenario_findings.evaluate_findings_grounded_checks(
+        step_spec, data, project_path, rev=findings_rev,
+        preflight_io=preflight_io, preflight_matches_root=preflight_matches_root,
+    ))
     return reasons
 
 
@@ -1350,7 +1336,12 @@ def _report_preview(report, step, step_rows, definition, ctx):
     proposed = dict(step, status="done", result_json=json.dumps(report, ensure_ascii=False))
     rows = [proposed if row["step_key"] == step["step_key"] else row for row in step_rows]
     entries = dict(ctx["run"]["block_context"])
-    preview = dict(ctx, steps=_build_steps_context(rows, definition), run=dict(ctx["run"], block_context=entries))
+    manual_skips = ctx["run"].get("manual_skips", ())
+    preview = dict(
+        ctx,
+        steps=_build_steps_context(rows, definition, manual_skips=manual_skips),
+        run=dict(ctx["run"], block_context=entries),
+    )
     return rows, preview
 
 
@@ -1461,6 +1452,7 @@ def report_step(conn, api, database, run_id, step_key, report, *, checked_projec
         if not reasons:
             reasons.extend(_measurement_instruction_errors(
                 spec["id"], rows, run_row, definition, preview, stored, ctx["steps"]))
+    capture = scenario_tasks.capture_report(conn, api, run_row, spec, report, stored, reasons)
     if reasons:
         lease_until = _format_iso(at_dt + timedelta(seconds=LEASE_SECONDS))
         conn.execute(
@@ -1471,7 +1463,7 @@ def report_step(conn, api, database, run_id, step_key, report, *, checked_projec
         _record_event(conn, at_iso, run_row["scenario_id"], run_id, step_key,
                       "report_rejected", author.by, author.agent, {"reasons": reasons})
         return {"status": "rejected", "run_id": run_id, "step_key": step_key,
-                "step_status": "claimed", "lease_until": lease_until, "reasons": reasons}
+                "step_status": "claimed", "lease_until": lease_until, "reasons": reasons, **capture}
 
     new_step_status = stored["status"]
     _adopt_unowned_run_if_needed(conn, run_row, author.by, author.agent, pre_steps=step_rows)
@@ -1481,7 +1473,7 @@ def report_step(conn, api, database, run_id, step_key, report, *, checked_projec
         (new_step_status, json.dumps(stored, ensure_ascii=False, separators=(",", ":")),
          report.get("reason") if new_step_status == "failed" else None, at_iso, run_id, step_key),
     )
-    event_detail = {"summary": stored["summary"][:300]}
+    event_detail = {"summary": stored["summary"][:300], **capture}
     if new_step_status == "failed" and report.get("reason"):
         event_detail["reason"] = str(report["reason"])[:500]
     if "exit_code" in stored:
@@ -1496,7 +1488,7 @@ def report_step(conn, api, database, run_id, step_key, report, *, checked_projec
     if task_milestone:
         scenario_tasks.sync_run_task(conn, api, run_row, step_rows, definition)
     return {"status": "accepted", "run_id": run_id, "step_key": step_key,
-            "step_status": new_step_status, "run_status": run_row["status"]}
+            "step_status": new_step_status, "run_status": run_row["status"], **capture}
 
 
 def answer_step(conn, api, database, run_id, step_key, value, *, comment=None, checked_project=None,
@@ -1563,7 +1555,8 @@ def answer_step(conn, api, database, run_id, step_key, value, *, comment=None, c
                                                   runtime_io=runtime_io)
     if task_milestone:
         scenario_tasks.sync_run_task(conn, api, run_row, step_rows, definition)
-    return {"status": "answered", "run_id": run_id, "step_key": step_key, "run_status": run_row["status"]}
+    return {"status": "answered", "run_id": run_id, "step_key": step_key, "run_status": run_row["status"],
+            **scenario_tasks.terminal_checkpoint_hint(conn, run_row, step)}
 
 
 def _has_other_blocking_failure(step_rows, by_def, exclude_key):
@@ -1622,6 +1615,10 @@ def skip_step(conn, api, database, run_id, step_key, reason, *, checked_project=
         "WHERE run_id = ? AND step_key = ?",
         (reason.strip(), at_iso, run_id, step_key),
     )
+    skips = list(decode_run_meta(run_row).get("manual_skips") or ())
+    if step_key not in skips:
+        skips.append(step_key)
+    set_run_meta(conn, run_id, {"manual_skips": skips})
     _record_event(conn, at_iso, run_row["scenario_id"], run_id, step_key,
                   "step_skipped", author.by, author.agent, {"reason": reason.strip()})
     if previous_status == "failed" and not _has_other_blocking_failure(step_rows, by_def, step_key):
@@ -1798,6 +1795,8 @@ def _format_status(run_row, step_rows, definition, *, view="scenario-status", is
         if row["result_json"]:
             parsed = json.loads(row["result_json"])
             item["summary"] = parsed.get("summary", "")
+            if "checkpoint" in parsed:
+                item["checkpoint"] = parsed["checkpoint"]
             if "answer" in parsed:
                 item["answer"] = parsed["answer"]
             if parsed.get("artifacts"):
@@ -1843,7 +1842,7 @@ def step_result(conn, api, run_id, step_key, *, checked_project=None):
         raise api.NotFoundError("Unknown run step")
     attempts, status, result_json, matrix_json = row
     result = json.loads(result_json) if result_json else {}
-    fields = ("summary", "files", "evidence", "exit_code", "agent", "chat")
+    fields = ("summary", "files", "evidence", "exit_code", "agent", "chat", "checkpoint")
     output = {key: result[key] for key in fields if key in result}
     if matrix_json:
         output["matrix"] = json.loads(matrix_json)
@@ -1861,8 +1860,8 @@ def run_status(conn, api, run_id, *, checked_project=None, include_findings=Fals
     out = _format_status(run_row, step_rows, definition, is_baseline=is_base)
     if include_findings:
         deduped, _ = scenario_findings._extract_run_findings(definition, step_rows)
-        rem_map = scenario_findings.remediated_files_by_step(definition, step_rows)
-        fb_map = scenario_findings.parse_feedback_json(run_row.get("feedback_json"))
+        rem_map = scenario_findings.remediated_files_by_step(definition, step_rows, manual_skips=decode_run_meta(run_row).get("manual_skips") or ())
+        fb_map = scenario_findings.parse_feedback_json(scenario_format.row_opt(run_row, "feedback_json"))
         enriched = []
         for f in deduped:
             fb = fb_map.get(f["finding_id"]) or {}

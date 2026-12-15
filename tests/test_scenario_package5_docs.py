@@ -360,7 +360,7 @@ class ScenarioPackage5DocsTests(unittest.TestCase):
                 "`referenced_scenarios`",
                 "`missing_scenarios`",
                 "`block-context-preflight`",
-                "`block-human-signoff`",
+                "`block-evidence-anchor`",
                 "`run_id`",
             ):
                 self.assertIn(token, txt, f"Contract token {token!r} missing in {rel}")
@@ -417,7 +417,7 @@ class ScenarioPackage5DocsTests(unittest.TestCase):
         self.assertEqual({b["type"] for b in planned_blocks}, {"artifact.fetch", "artifact.publish"})
 
         # Terminal-started prod run -> active_scenarios.unclaimed_runs in rules show, unclaimed_runs in session-start
-        rc_run, out_run, _ = self._run_cli("--project-path", str(repo), "scenario", "run", "pre-commit-review")
+        rc_run, out_run, _ = self._run_cli("--project-path", str(repo), "scenario", "run", "review", "--input", "depth=fast")
         self.assertEqual(rc_run, 0)
         rid = json.loads(out_run)["run_id"]
 
@@ -545,7 +545,7 @@ class ScenarioPackage5DocsTests(unittest.TestCase):
         })
         self.assertEqual(self._run_cli("scenario", "golden", "add", "--json", "-", stdin_text=case_json)[0], 0)
         rc_ev, out_ev, _ = self._run_cli(
-            "--project-path", str(repo), "scenario", "eval", "pre-commit-review",
+            "--project-path", str(repo), "scenario", "eval", "review", "--input", "depth=fast",
             "--case", "g1", "--memory-mode", "with_fp_only", "--current-fp", chat="claude:c1",
         )
         self.assertEqual(rc_ev, 0)

@@ -80,11 +80,13 @@ flags its checkpoints for review.
 
 ## Record a decision or attempt
 
-When workspace writes are authorized, append a checkpoint at a meaningful
-change of stage, decision, pause, failure or completion. Keep the same `topic`
-for revisions. Separate what the agent proposed from what the owner explicitly
-decided. A planned test has no measured outcome yet. For an interrupted attempt,
-record where it stopped and what remains unknown.
+When writes are authorized, record a decision or result as soon as it
+changes what another agent should try, avoid or verify. A rejected option,
+a corrected measurement and a failed experiment all qualify. Skip routine
+edits, progress updates and repeated checks that add no evidence. Before a
+pause or handoff, save where work stopped, what remains unknown and the next
+check. Keep the same `topic` for revisions. Separate proposals from explicit
+owner decisions. A planned test has no measured outcome yet.
 
 Suppose the owner declined batches of 50 after a trial with two workers.
 The decision applies to that configuration. For a new topic, save this
@@ -138,6 +140,9 @@ Set `experiment` to an existing experiment entry ID in this
 project, and `cleanup_experiment` to a 32-character hex ID returned by
 `richi cleanup start` in this workspace and project so interrupted runs can
 check whether temporary files or worktrees survived on disk.
+Before a chat calls [`tracker finish`](TRACKER.md) with `--experiment`,
+save a current outcome with that same `cleanup_experiment`. If there was
+no outcome, give the reason with `--checkpoint-skip`.
 A source of the form `entry:<id>` must also belong to this project.
 Use `depends_on` for an array of current checkpoint IDs from other topics of
 this task in this project. A change to a cited entry or a dependency can flag
@@ -178,6 +183,55 @@ Current topic checkpoints (`topic`, `summary`, `why`, `conditions` and inline
 `tracker list --query`, so tried or rejected hypotheses discover the owning task
 without its ID. Completing a task via `tracker finish` includes
 `checkpoint_readiness` when unfinished or `needs_recheck` topics remain.
+
+## Report a scenario result
+
+For a project run linked to a task, check `step.checkpoint_capture` and the
+[report requirements](SCENARIOS.md). Set `checkpoint.task` to `user_task_id`.
+Use `artifact_task_id` only for the run's artifacts. Choose exactly one field
+alongside `task` in the top-level `checkpoint` object.
+
+| Field | When to use it |
+|---|---|
+| `point` | Send one complete `checkpoint put` object. Richi saves it and the accepted report in one transaction. |
+| `id` | The current checkpoint already describes this outcome. Check its sources and `needs_recheck` first. For `cleanup_experiment` or working-tree Git sources, save with `checkpoint put` first and cite the resulting ID. |
+| `skip` | Nothing new belongs in the journal. Explain why in one nonempty line of up to 300 characters. Richi keeps the reason on the step. |
+
+On a successful `measurement_evidence` step, omit `point.sources` to reuse
+the attached artifacts and their checked measurements. To cite a subset,
+supply only the relevant references. For each matching attachment Richi
+fills in the missing type, file hash and measurements. For a large report,
+select the decisive rows in `sources[].measurements` to keep the checkpoint
+within its size limit. Use an object of string values for `conditions`.
+
+An `in_progress` checkpoint cannot satisfy a required outcome. Suppose a trial
+failed before it could measure latency. This report preserves the missing
+input and the next check without claiming a latency result.
+
+```json
+{
+  "status": "failed",
+  "summary": "The load generator could not read the sample.",
+  "reason": "The input file was empty.",
+  "checkpoint": {
+    "task": "task:EXAMPLE-17",
+    "point": {
+      "id": "load-1", "topic": "load-sample", "base": null,
+      "stage": "trial", "status": "inconclusive", "by": "agent",
+      "summary": "No latency measurements are available.",
+      "why": "The generator read zero rows.",
+      "sources": [{"reference": "https://example.invalid/trials/18", "locator": "Line 6"}],
+      "next_step": "Check the sample row count before retrying."
+    }
+  }
+}
+```
+
+If `load-1` is already current and verified, use
+`"checkpoint":{"task":"task:EXAMPLE-17","id":"load-1"}`.
+Check `checkpoint` in the accepted response or the step in `scenario status`
+to see the recorded ID or skip reason. A rejected report leaves the step
+claimed and creates no inline checkpoint. Correct the report before resubmitting.
 
 ## Record a trial on a side branch
 

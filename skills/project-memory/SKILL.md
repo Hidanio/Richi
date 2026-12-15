@@ -249,17 +249,25 @@ meaningful stage. Otherwise respect the requested read/write scope. Local memory
 authorization does not authorize external messages or changes. Search for an
 existing matching record; avoid routine activity logs and speculative aliases.
 
-For a multi-stage, condition-dependent or multi-session project task (skip
-single-step routine edits), read [CHECKPOINTS.md](references/CHECKPOINTS.md)
-and use `checkpoint put` at each meaningful transition (including
-`cleanup_experiment` when a `cleanup start` scratch directory backs an active
-trial). Record what was proposed, decided or actually tried, by whom, why, under
-which conditions and with what evidence. Attribute approval or rejection to the
-user only when explicit. For failed or paused attempts, preserve the limit of
-the finding, the next step and when to revisit it. Use the current checkpoint ID
-as `base` on revision. To branch from a checkpoint, start a new topic with
-its ID in `branch_from`. Declare dependencies separately in `depends_on`.
-Use `checkpoint report` to assemble a sourced task summary when needed.
+For multi-stage tasks, work that spans chats or decisions that depend on
+conditions, read [CHECKPOINTS.md](references/CHECKPOINTS.md). Before changing
+course, retrying, pausing, handing off or finishing, ask what the next agent
+would repeat or get wrong without this result. With write permission, record
+decisions, changed assumptions and failed or inconclusive attempts as they
+happen. Skip routine edits. Use `checkpoint put` with the actor, reason,
+conditions, sources, next step and when to reconsider. Include
+`cleanup_experiment` for a trial using `cleanup start`. Attribute approval or
+rejection to the user only when explicit. Never write on read-only requests.
+
+On linked scenario steps, read `step.checkpoint_capture` before reporting.
+When required, include the point, its current ID or a concrete reason to skip
+in the top-level `checkpoint` of `scenario report`. Check the returned status.
+Fix a rejected report without repeating the work.
+
+Use the current checkpoint ID as `base` on revision. To branch from a
+checkpoint, start a new topic with its ID in `branch_from`. Declare
+dependencies separately in `depends_on`. Use `checkpoint report` to assemble
+a sourced task summary when needed.
 
 For a pending or consequential task decision, maintain its `decision_card`
 with sourced observations, an attributed recommendation and the decision
