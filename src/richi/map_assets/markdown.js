@@ -158,7 +158,10 @@
 
   function prepareReportItem(item, depth) {
     const line = item[0];
-    if (depth === 1) return /^\*(?:Later outcome on topic|Дальнейший ход темы):\* `.+?` \(`\w+`\) —/.exec(line)?.[0].length;
+    if (depth === 1) {
+      const later = /^\*(?:Later outcome on topic|Дальнейший ход темы):\* `.+?` \(`\w+`\) —/.exec(line);
+      return later && { offset: later[0].length };
+    }
     if (depth) return;
     const author = /^(\*\*(?:Автор и этап|Author & stage):\*\* )(.+)$/.exec(line);
     if (author) {
@@ -189,15 +192,17 @@
     }
     // In open steps the author and stage precede the citations or conditions.
     const rest = tail.startsWith(' — ') ? tail.split(' — ') : [tail];
+    let metadata;
     for (let i = 3; i < rest.length - 1; i++) {
       if (rest[i].includes(' · ') && rest[i + 1].startsWith('`')) {
+        metadata = rest.slice(0, i).join(' — ').length;
         rest[i] = reportLiteral(rest[i]);
         break;
       }
     }
     const prefix = '**' + reportLiteral(recap[1]) + '** ' + recap[2] + by + ')';
     item[0] = prefix + rest.join(' — ') + reasons;
-    return prefix.length;
+    return { offset: prefix.length, metadata: metadata == null ? null : prefix.length + metadata };
   }
 
   // An exported file has no field offsets. A boundary requires a complete
@@ -249,38 +254,60 @@
       const item = /^- \*\*(.+?)\*\* \((`.+?`), (`(?:accepted|done)`)\)(?: — |$)/.exec(lines[i]);
       if (item) known.add('### ' + item[1] + ' (' + item[3] + ', ' + item[2] + ')');
     }
-    // Collect complete examples first. A bare opener in a second summary
-    // can look like a close, so preserve corroborated boundaries and give
-    // priority to Markdown and plain-text examples over other languages.
-    const examples = [];
-    let fence, close, quoted = [];
-    for (let i = current + 2; i < lastSection; i++) {
-      if (ends.has(i)) {
-        if (close) quoted.push(i);
-        i = ends.get(i);
-      } else if (close) {
-        if (!close.test(lines[i])) continue;
-        const language = fence.language;
-        for (const index of quoted) {
-          examples.push({ index, confirmed: known.has(lines[ends.get(index)]),
-            example: /^(md|markdown|text|txt)\b/i.test(language) || !language,
-            exact: lines[i].trim() === fence.marker, length: fence.marker.length });
-        }
-        quoted = [];
-        close = null;
-      } else {
-        const marker = markdownFence.exec(lines[i]);
-        if (marker) {
-          fence = { language: lines[i].slice(marker[0].length).trim(), marker: marker[1] };
-          close = closingFence(marker[1]);
+    // A bare fence can close an earlier block AND open an independent
+    // example in the next topic. Index possible closes right to left so
+    // considering both roles never requires rescanning the whole suffix.
+    const groups = [...ends];
+    const closing = { '`': [], '~': [] }, examples = [];
+    let group = groups.length, enSources, ruSources, embedded;
+    for (let i = lastSection; i > current; i--) {
+      const line = lines[i];
+      if (/^1\. `/.test(lines[i + 2]) && lines[i + 1] === '') {
+        if (line === '## Sources') enSources = i;
+        if (line === '## Источники') ruSources = i;
+      }
+      if (group && i === groups[group - 1][1]) {
+        i = groups[--group][0];
+        continue;
+      }
+      if (lines[i + 1] === '' && lines[i + 3] === '') {
+        if (line.startsWith('# Task decision report: ') && /^Task `.+` in project `.+` records \d+ topics? /.test(lines[i + 2])) {
+          embedded = { start: group, end: enSources };
+        } else if (line.startsWith('# Итоговый отчёт по решениям задачи: ') && /^Задача `.+` в проекте `.+` содержит \d+ тем/.test(lines[i + 2])) {
+          embedded = { start: group, end: ruSources };
         }
       }
+      const match = markdownFence.exec(line);
+      if (!match) continue;
+      const marker = match[1], language = line.slice(match[0].length).trim();
+      const stack = closing[marker[0]];
+      // Lengths decrease towards the nearest possible closing fence.
+      let j = stack.length - 1;
+      while (j >= 0 && stack[j].length < marker.length) j--;
+      const pair = stack[j];
+      if (pair && pair.group > group) {
+        const full = embedded && embedded.start >= group && embedded.end < pair.line;
+        examples.push({ first: full ? embedded.start : group, end: pair.group, full: !!full,
+          confirmed: known.has(lines[groups[group][1]]),
+          example: /^(md|markdown|text|txt)\b/i.test(language) || !language,
+          exact: pair.length === marker.length, length: marker.length });
+      }
+      if (!language) {
+        // A shorter or equal distant close can never win over this one.
+        while (stack.length && stack.at(-1).length <= marker.length) stack.pop();
+        stack.push({ line: i, group, length: marker.length });
+      }
     }
-    examples.sort((a, b) => a.confirmed - b.confirmed || b.example - a.example ||
-      b.exact - a.exact || b.length - a.length);
-    for (const { index } of examples) {
+    examples.sort((a, b) => b.full - a.full || a.confirmed - b.confirmed ||
+      b.example - a.example || b.exact - a.exact || b.length - a.length);
+    for (const { first, end, full } of examples) {
       if (ends.size <= active) break;
-      ends.delete(index);
+      // A pairing that consumes real topics cannot be a single example.
+      if (end - first > ends.size - active) continue;
+      for (let i = first; i < end; i++) {
+        const [index, heading] = groups[i];
+        if (heading !== lastSection && (full || !known.has(lines[heading]))) ends.delete(index);
+      }
     }
     return ends;
   }
@@ -477,7 +504,14 @@
               item.splice(0, 1, label[0].trimEnd(), '', first);
             }
           } else if (recap) {
-            const content = recapContent(item[0], recap);
+            // Keep a stray delimiter in the author's text from consuming
+            // the first code span in the author, conditions or source path.
+            const { offset, metadata } = recap;
+            const authored = metadata == null ? item[0] : item[0].slice(0, metadata);
+            let content = recapContent(authored, offset);
+            if (metadata != null) {
+              content = [content || markdownInline(authored), markdownInline(item[0].slice(metadata))];
+            }
             if (content) {
               items.push(h('li', null, h('p', null, content), markdownBlocks(item.slice(1), depth + 1)));
               continue;

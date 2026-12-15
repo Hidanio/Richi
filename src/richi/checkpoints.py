@@ -1376,7 +1376,10 @@ def _render_report_markdown(data, lang, *, web=False):
         if not web:
             return _md_inline(value) if inline else _md_bullet(value)
         body = _md_bullet(value, indent)
-        if "\n" in body or re.match(r"^(?: {4}|\t| {0,3}(?:[#>|]|[-*+]\s|\d+[.)]\s|~~~|```))", body):
+        # In a recap, an unmatched backtick must never borrow a generated
+        # delimiter from a citation or a neighbouring field.
+        if ((inline and "`" in body) or "\n" in body
+                or re.match(r"^(?: {4}|\t| {0,3}(?:[#>|]|[-*+]\s|\d+[.)]\s|~~~|```))", body)):
             return "\n\n" + indent + bounded(body) + ("\n\n" + indent if inline else "")
         return body
 

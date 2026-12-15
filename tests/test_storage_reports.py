@@ -356,6 +356,72 @@ class StorageReportTests(unittest.TestCase):
                   assert.ok(all(doc(),'p').some(n=>n.textContent==='See above.'));
                 """)
 
+    def test_complete_quoted_report_has_its_own_topics_after_an_unfinished_example(self):
+        for language, marker, recap in product(("ru", "en"), ("~~~~", "~~~~md", "```text"), (True, False)):
+            with self.subTest(language=language, marker=marker, recap=recap):
+                previous = points.CheckpointTests()
+                self.addCleanup(previous.doCleanups)
+                previous.setUp()
+                previous.put([points.point("drop", topic="Dropped"),
+                              points.point("keep", topic="Kept", status="accepted", summary="[Sample](ra:x)"),
+                              points.point("extra", topic="Extra", status="done")])
+                old = previous.cli("checkpoint", "report", previous.task, "--project", "search", "--language", language)
+                quoted = old["markdown"].rstrip()
+                fixture = points.CheckpointTests()
+                self.addCleanup(fixture.doCleanups)
+                fixture.setUp()
+                fence = marker[0] * (4 if marker.startswith("~") else 3)
+                rows = [points.point("a1", topic="Previous", status="accepted",
+                                     summary=marker + "\n" + quoted + "\n" + fence + "\n\nSee above."),
+                        points.point("b1", topic="Fresh", status="done", summary="~~~sql\nSELECT 1", why="**Reason**")]
+                if not recap:
+                    for row in rows:
+                        row.pop("revisit_when")
+                fixture.put(rows)
+                report = fixture.cli("checkpoint", "report", fixture.task, "--project", "search", "--language", language)
+                data = "const report=" + json.dumps(report) + ", expected=" + json.dumps(quoted) + ";"
+                storage.StorageMarkdownTests().run_markdown_viewer(data + r"""
+                  text=report.markdown;
+                  await RichiStorage.activate(route);
+                  assert.deepEqual(all(doc(),'pre').map(n=>n.textContent),['SELECT 1',expected]);
+                  assert.deepEqual(all(doc(),'h3').map(n=>n.textContent.split(' ')[0]),['Fresh','Previous']);
+                  assert.equal(all(doc(),'button').length,0);
+                  assert.ok(all(doc(),'strong').some(n=>n.textContent==='Reason'));
+                  assert.ok(all(doc(),'p').some(n=>n.textContent==='See above.'));
+                """)
+
+    def test_inline_delimiters_in_open_steps_cannot_change_source_paths(self):
+        for field in ("summary", "why"):
+            fixture = points.CheckpointTests()
+            self.addCleanup(fixture.doCleanups)
+            fixture.setUp()
+            fields = {field: "Read `a — b` · Count backticks (`)."}
+            fixture.put(points.point("step", status="proposed", sources=[dict(reference="pkg/__init__.py")],
+                                     by="user/__owner__", **fields))
+            for language in ("ru", "en"):
+                with self.subTest(field=field, language=language), closing(memory.connect(fixture.store.db, readonly=True)) as conn:
+                    report = checkpoints.report(conn, fixture.task, "search", language=language, web=True)
+                    data = "const report=" + json.dumps(report) + ";"
+                    tracker.TrackerMarkdownTests().run_reader(data + r"""
+                      const view=reportPreview(report,'search');
+                      const codes=find(view,'CODE').map(text);
+                      assert.equal(codes.filter(t=>t==='pkg/__init__.py').length,2);
+                      assert.ok(codes.includes('a — b'));
+                      assert.ok(text(view).includes('user/__owner__'));
+                      assert.ok(text(view).includes('Count backticks (`).'));
+                    """)
+                    storage.StorageMarkdownTests().run_markdown_viewer(data + r"""
+                      text=report.markdown;
+                      await RichiStorage.activate(route);
+                      const codes=all(doc(),'code').map(n=>n.textContent);
+                      assert.equal(codes.filter(t=>t==='pkg/__init__.py').length,2);
+                      assert.ok(codes.includes('a — b'));
+                      assert.ok(doc().textContent.includes('user/__owner__'));
+                      assert.ok(doc().textContent.includes('Count backticks (`).'));
+                      await button("Копировать").dispatchAsync("click");
+                      assert.equal(copied,text);
+                    """)
+
     def test_stage_names_in_history_are_not_block_markers(self):
         fixture = points.CheckpointTests()
         self.addCleanup(fixture.doCleanups)
