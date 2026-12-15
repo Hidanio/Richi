@@ -1433,7 +1433,8 @@ def _render_report_markdown(data, lang, *, web=False):
                 literal(p["topic"]), _md_code(p["id"]), _md_code(p["status"]), literal(p["by"]),
                 field(p["summary"], inline=True), field(p["why"], inline=True),
                 "условия" if ru else "conditions", cond))
-            lines.append("  - {} · {}".format(literal(p["stage"]), _md_citations(p)))
+            stage = _md_inline(p["stage"])
+            lines.append("  - {} · {}".format(_md_code(stage) if web else stage, _md_citations(p)))
             if item.get("resolved_by"):
                 res = item["resolved_by"]
                 lines.append("  - *{}:* {} ({}) — {}".format(

@@ -181,7 +181,8 @@ class StorageReportTests(unittest.TestCase):
             fixture = points.CheckpointTests()
             self.addCleanup(fixture.doCleanups)
             fixture.setUp()
-            fixture.put([points.point("a1", topic="a", status="accepted", summary=other, why="**One**"),
+            fixture.put([points.point("a1", topic="a", status="accepted", summary=other,
+                                      why="**One**\n\n~~~sql\nSELECT 3\n~~~"),
                          points.point("b1", topic="b", status="done", summary="~~~sql\nSELECT 1", why="**Two**")])
             for language in ("ru", "en"):
                 with self.subTest(other=other, language=language):
@@ -191,7 +192,8 @@ class StorageReportTests(unittest.TestCase):
                       text=report.markdown;
                       await RichiStorage.activate(route);
                       const code=all(doc(),'pre').map(n=>n.textContent);
-                      assert.deepEqual(code,report.markdown.includes('SELECT 2')?['SELECT 1','SELECT 2']:['SELECT 1']);
+                      const expected=report.markdown.includes('SELECT 2')?['SELECT 1','SELECT 2']:['SELECT 1'];
+                      assert.deepEqual(code,[...expected,'SELECT 3']);
                       for(const label of ['One','Two']) assert.ok(all(doc(),'strong').some(n=>n.textContent===label));
                     """)
 
@@ -216,6 +218,66 @@ class StorageReportTests(unittest.TestCase):
                   text=report.markdown;
                   await RichiStorage.activate(route);
                   assert.equal(doc().textContent.split(reason).length-1,2);
+                """)
+
+    def test_incomplete_dependency_check_preserves_the_following_ids(self):
+        fixture = points.CheckpointTests()
+        self.addCleanup(fixture.doCleanups)
+        fixture.setUp()
+        ids = ["lib/__test__/" + str(i) for i in range(9)]
+        fixture.put([points.point(key, topic=key, status="invalid") for key in ids] +
+                    [points.point("head", topic="consumer", status="accepted", depends_on=ids)])
+        report = fixture.cli("checkpoint", "report", fixture.task, "--project", "search", "--language", "en")
+        reasons = report["flagged_decisions"][0]["recheck_reasons"]
+        self.assertEqual(reasons[0], "dependency_check_incomplete")
+        storage.StorageMarkdownTests().run_markdown_viewer("const report=" + json.dumps(report) + ";" + r"""
+          text=report.markdown;
+          await RichiStorage.activate(route);
+          for(const reason of report.flagged_decisions[0].recheck_reasons){
+            assert.equal(doc().textContent.split(reason).length-1,2);
+          }
+        """)
+
+    def test_quoted_report_with_a_real_source_stays_inside_fences_across_topics(self):
+        fixture = points.CheckpointTests()
+        self.addCleanup(fixture.doCleanups)
+        fixture.setUp()
+        sample = ("- **Why:** [example](https://example.test/)\n"
+                  "- **Author & stage:** fake · test\n- **Sources:** `trial.csv`\n\n")
+        sections = ["## Sources\n\n1. `trial.csv`", "### Topic (`accepted`, `abc`)\n\nA paragraph"]
+        bodies = ["Example\n\n" + sample + section for section in sections]
+        fixture.put([points.point("a" + str(i), topic=str(i), status="accepted", summary="~~~~md\n" + body + "\n~~~~")
+                     for i, body in enumerate(bodies)])
+        report = fixture.cli("checkpoint", "report", fixture.task, "--project", "search", "--language", "en")
+        storage.StorageMarkdownTests().run_markdown_viewer("const report=" + json.dumps(report)
+                                                         + ",expected=" + json.dumps(bodies) + ";" + r"""
+          text=report.markdown;
+          await RichiStorage.activate(route);
+          assert.deepEqual(all(doc(),'pre').map(n=>n.textContent).sort(),expected.sort());
+          assert.equal(all(doc(),'a').length,0);
+          assert.equal(all(doc(),'h3').length,2);
+        """)
+
+    def test_stage_names_in_history_are_not_block_markers(self):
+        fixture = points.CheckpointTests()
+        self.addCleanup(fixture.doCleanups)
+        fixture.setUp()
+        stages = [">100ms cohort", "2) baseline", "+ staging", "- stage"]
+        fixture.put([points.point("a" + str(i), topic=str(i), stage=stage) for i, stage in enumerate(stages)])
+        for language in ("ru", "en"):
+            with self.subTest(language=language), closing(memory.connect(fixture.store.db, readonly=True)) as conn:
+                report = checkpoints.report(conn, fixture.task, "search", language=language, web=True)
+                data = "const report=" + json.dumps(report) + ",stages=" + json.dumps(stages) + ";"
+                tracker.TrackerMarkdownTests().run_reader(data + r"""
+                  const view=reportPreview(report,'search');
+                  for(const stage of stages) assert.ok(find(view,'CODE').map(text).includes(stage));
+                  assert.equal(find(view,'BLOCKQUOTE').length,0);
+                """)
+                storage.StorageMarkdownTests().run_markdown_viewer(data + r"""
+                  text=report.markdown;
+                  await RichiStorage.activate(route);
+                  for(const stage of stages) assert.ok(all(doc(),'code').some(n=>n.textContent===stage));
+                  assert.equal(all(doc(),'blockquote').length,0);
                 """)
 
     def test_incomplete_historical_fields_are_isolated_and_flattened_examples_stay_literal(self):

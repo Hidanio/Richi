@@ -144,8 +144,8 @@
 
   // The exported title, topic, author and stage are plain values. Quote only
   // in the reader, without editing the saved Markdown or the author's prose.
-  function reportLiteral(text) {
-    if (!/[\\`*_~[\]#]|  /.test(text)) return text;
+  function reportLiteral(text, force = false) {
+    if (!force && !/[\\`*_~[\]#]|  /.test(text)) return text;
     let fence = '`';
     for (const run of text.matchAll(/`+/g)) {
       if (run[0].length >= fence.length) fence = run[0] + '`';
@@ -172,13 +172,13 @@
     const by = recap[3] ? ', ' + reportLiteral(recap[3]) : '';
     if (by && item[1]) {
       // Only rejected attempts have a nested stage and citations.
-      item[1] = item[1].replace(/^- (.+?) · (?=`)/, (_, stage) => '- ' + reportLiteral(stage) + ' · ');
+      item[1] = item[1].replace(/^- (.+?) · (?=`)/, (_, stage) => '- ' + reportLiteral(stage, true) + ' · ');
     }
     let tail = line.slice(recap[0].length);
     // Reason IDs can include both the Markdown delimiters and the separators
     // used in the recap. Protect the whole suffix before splitting fields.
     let reasons = '';
-    const suffix = !by && / — (\*(?:причины|reasons): |(?:перепроверить|recheck): )((?:checkpoint_replaced|entry_changed|entry_unavailable|dependency_invalid):.+)$/.exec(tail);
+    const suffix = !by && / — (\*(?:причины|reasons): |(?:перепроверить|recheck): )((?:\w+:|dependency_check_incomplete|task_superseded).*)$/.exec(tail);
     if (suffix) {
       const wrapper = suffix[1].startsWith('*') && tail.endsWith('*') ? '*' : '';
       reasons = ' — ' + suffix[1] + reportLiteral(suffix[2].slice(0, suffix[2].length - wrapper.length)) + wrapper;
@@ -201,7 +201,7 @@
   // group, a citation in this report and a valid following section. Find
   // them before reading code so a later topic cannot supply a missing close.
   function summaryEnds(lines, topicCount, cited) {
-    const ends = new Set();
+    const ends = new Map();
     const nextSection = /^## (?:Rejected alternatives and failed attempts|Отклонённые варианты и неудачные попытки|Consolidated measurements|Сводная таблица измерений|Open steps and reconsideration triggers|Открытые шаги и условия пересмотра|Sources|Источники)$/;
     for (let i = 1; i < lines.length; i++) {
       if (lines[i - 1] !== '' || !/^- \*\*(?:Why|Основание):\*\*/.test(lines[i])) continue;
@@ -217,9 +217,40 @@
       if (lines[next + 1] !== '' || !cited(lines[next])) continue;
       const heading = lines[next + 2];
       const nextTopic = topicCount > 1 && /^### .+ \(`(?:accepted|done)`, `.+`\)$/.test(heading);
-      if (nextTopic || nextSection.test(heading)) ends.add(i - 1);
+      if (nextTopic || nextSection.test(heading)) ends.set(i - 1, next + 2);
     }
     return ends;
+  }
+
+  // A quoted report can contain an entire field group, even with the same
+  // citations. Keep a real closing fence unless it belongs to a later field
+  // or to an independently paired block in another topic.
+  function reportFenceEnd(lines, start, close, ends) {
+    let first, following;
+    for (let i = start; i < close; i++) {
+      if (!ends.has(i)) continue;
+      first ??= i;
+      following = ends.get(i);
+    }
+    if (first == null) return close;
+    if (close === lines.length || close < following) return first;
+    if (!lines[following].startsWith('### ')) return close;
+    let opening, finish;
+    for (let i = following + 2; i < lines.length && !ends.has(i); i++) {
+      const line = lines[i].replace(/^ {0,3}(?:[-+*]|\d{1,9}[.)])[ \t]+/, '');
+      if (finish) {
+        if (!finish.test(line)) continue;
+        if (opening === close || i === close) return first;
+        finish = null;
+      } else {
+        if (i > close) break;
+        const fence = markdownFence.exec(line);
+        if (!fence) continue;
+        opening = i;
+        finish = closingFence(fence[1]);
+      }
+    }
+    return close;
   }
 
   function blocks(source, h, { project, onArtifactClick, followLink, checkpointReport, fieldEnds,
@@ -444,8 +475,8 @@
         } else if (fence) {
           const start = ++i;
           const closing = closingFence(fence[1]);
-          while (i < lines.length && !closing.test(lines[i]) && !ends?.has(offset + i) &&
-                 (depth || !sections?.summaryEnds.has(i))) i++;
+          while (i < lines.length && !closing.test(lines[i]) && !ends?.has(offset + i)) i++;
+          if (sections && !depth) i = reportFenceEnd(lines, start, i, sections.summaryEnds);
           blocks.push(h('pre', null, h('code', null, lines.slice(start, i).map(
             row => row.replace(/^ {0,3}/, spaces => spaces.slice(fence[0].length - fence[1].length))
           ).join('\n'))));

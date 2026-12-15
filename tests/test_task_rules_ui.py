@@ -12,6 +12,12 @@ except ModuleNotFoundError:
 
 @unittest.skipUnless(shutil.which("node"), "Node.js is needed for browser-script regressions")
 class TaskRulesUiTests(TrackerBrowserFixture, unittest.TestCase):
+    def test_page_includes_the_named_confirmation_dialog(self):
+        source = (serve.BASE / "tracker.html").read_text(encoding="utf-8")
+        markup = source.split("<script>", 1)[0]
+        self.assertEqual(markup.count('id="task-rules-dialog"'), 1)
+        self.assertIn('<dialog id="task-rules-dialog" aria-labelledby="task-rules-title">', markup)
+
     def run_rules(self, checks):
         source = (serve.BASE / "tracker.html").read_text(encoding="utf-8")
         words = source[source.index("const words={"):source.index("const $=id=>")]
