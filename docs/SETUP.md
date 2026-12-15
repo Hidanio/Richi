@@ -6,23 +6,47 @@ English | [Русский](SETUP.ru.md)
 The example connects Codex. For Claude Code, replace `codex` with `claude`.
 
 ```sh
-curl -fsSL --proto '=https' --proto-redir '=https' https://github.com/Hidanio/Richi/releases/latest/download/install.sh | sh -s -- --agent codex --yes
+curl -fsSL --proto '=https' --proto-redir '=https' https://github.com/Hidanio/Richi/releases/latest/download/install.sh | sh -s -- --agent codex --yes --auto-update
 ```
 
-Local Cursor Agent requires Richi 1.2.0 or later, and Antigravity requires 1.2.2
-or later. To check the latest stable installer, replace
-`--agent codex --yes` in the command above with `--help`. If the agent list
-includes `cursor` or `antigravity`, run the command with `--agent cursor --yes`
-or `--agent antigravity --yes`. If your agent is missing,
-[install Richi from source](INSTALLATION.md).
+On a new installation this command schedules checks every six hours and
+installs compatible stable releases automatically. For manual updates,
+replace `--auto-update` with `--no-auto-update`.
+
+To see which options the published installer supports, replace
+`--agent codex --yes --auto-update` with `--help`. Installer 1.5.1 accepts
+neither update flag. Omit them from the examples when using that installer.
+After installation, run `richi update auto enable --interval 6h --install`
+if you want automatic updates.
+
+For local Cursor Agent (Richi 1.2.0+) or Antigravity (1.2.2+), replace
+`codex` with `cursor` or `antigravity`. If your agent is missing from
+the installer help, [install Richi from source](INSTALLATION.md).
 
 You need macOS or Linux, curl and Python 3.9+ with sqlite3, venv and ensurepip.
 On Debian/Ubuntu you may also need `python3-venv`. Git is required for repository history.
 
 The installer puts a fixed release in `~/.local/share/richi/venv`, creates the
 `~/.local/bin/richi` command and connects the Richi skill to the agent you chose.
-Omitting `--agent` selects Codex. Omitting `--yes` lets you inspect the plan
-and confirm it in a terminal.
+Omitting `--agent` selects Codex.
+
+- Omit `--yes` to review the plan in a terminal. On a fresh online install of
+  the latest release, confirming the plan enables automatic updates every
+  six hours. Use
+  `--no-auto-update` to leave the schedule off.
+- In scripts, `--yes` alone leaves updates off. Add `--auto-update` to enable them.
+- Installing a specific version or a local wheel leaves updates off. The installer
+  rejects `--auto-update` with `--version` or `--wheel`.
+- Rerunning the installer for an existing installation preserves the update
+  policy, including checks only, disabled updates and a pause after rollback.
+  Use [the update commands](UPDATES.md#background-checks-and-installation-choice)
+  to change it.
+
+If the installer cannot confirm the schedule, Richi remains installed. The
+installer prints a warning and reports `unconfirmed` in `auto_update.status`.
+Run `richi update auto status` to inspect registration. Once the
+scheduler is available, run `richi update auto enable --interval 6h --install`
+to enable automatic updates.
 
 Open a new chat in the selected agent and choose its workspace. The agent can
 initialize an empty store after selection. Open a new terminal for the PATH
@@ -78,8 +102,8 @@ For a preview, download the installer and inspect its supported agents. This exa
 curl -fL --proto '=https' --proto-redir '=https' https://github.com/Hidanio/Richi/releases/latest/download/install.sh -o richi-install.sh
 less richi-install.sh
 sh richi-install.sh --help
-sh richi-install.sh --agent codex --dry-run
-sh richi-install.sh --agent codex --yes
+sh richi-install.sh --agent codex --dry-run --auto-update
+sh richi-install.sh --agent codex --yes --auto-update
 ```
 
 The bootstrap downloads a standalone installer over HTTPS and verifies its
@@ -110,7 +134,7 @@ richi setup --status
 Existing custom skills require explicit adoption:
 
 ```sh
-sh richi-install.sh --agent codex --yes --replace-skill
+sh richi-install.sh --agent codex --yes --auto-update --replace-skill
 # Or, with a supported existing installation:
 richi setup --yes --replace-skill
 ```
@@ -177,8 +201,6 @@ and replaced links and stops the switch if they conflict.
 Releases without the setup protocol cannot replace a managed integration. Open
 a new chat after updating, since running agents may retain loaded skill content.
 
-Automatic installation stays off unless explicitly enabled with
-`richi update auto enable --interval 6h --install`; see [UPDATES.md](UPDATES.md).
 Workspace dev settings are preserved. For every connected agent,
 `richi config set dev true` links the skill to the checkout's `skills/richi`
 or to `skills/project-memory` when the rollback release or a pinned checkout

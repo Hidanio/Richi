@@ -237,12 +237,45 @@ def notice():
     return None
 
 
-def enable(interval_seconds=DEFAULT_INTERVAL, *, auto_install=False):
-    """Enable scheduled checks; installing releases requires separate consent."""
+def _has_preferences(root):
+    # A pause or history can outlive a policy file. Do not reset either
+    # when the installer sees a reused prefix.
+    return any(os.path.lexists(root / name) for name in (
+        "auto.json", "auto-state.json", "auto-pause.json", "auto-offer"))
+
+
+def offer_once():
+    """Suggest the command once after an upgrade of a legacy installer seed."""
+    from . import installation_files
+    ctx = installation._context()
+    root = Path(ctx["root"])
+    if _has_preferences(root) or not (root / "state.json").is_file():
+        return None
+    prefix = Path(ctx["original_prefix"])
+    if not (prefix / installation_files.MARKER).is_file():
+        return None
+    owner = installation_files.installer_owner(prefix)
+    if owner["phase"] != "configured" or "auto_update_offered" in owner:
+        return None
+    with _lock(ctx, blocking=False) as acquired:
+        if not acquired or _has_preferences(root):
+            return None
+        if installation._state(ctx)["current"] == "seed":
+            return None
+        # The hint is informational. It never writes a policy or contacts the scheduler.
+        fd = os.open(str(root / "auto-offer"), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        os.close(fd)
+    return "To install stable Richi updates automatically every 6 hours, run: richi update auto enable --install"
+
+
+def enable(interval_seconds=DEFAULT_INTERVAL, *, auto_install=False, initial=False):
+    """Only the first installer may request initial scheduling without resetting a preference."""
     from . import update_scheduler
     _interval(interval_seconds)
     if type(auto_install) is not bool:
         raise ConfigError("Automatic installation must be a boolean")
+    if initial and not auto_install:
+        raise ConfigError("Initial scheduling requires installation consent")
     local = installation.status()
     if not local.get("supported"):
         raise ConfigError(local.get("reason", "Managed updates are unavailable"))
@@ -262,6 +295,10 @@ def enable(interval_seconds=DEFAULT_INTERVAL, *, auto_install=False):
                     _write(ctx, "auto.json", config)
         with installation._locked(ctx):
             with _lock(ctx):
+                if initial:
+                    root = Path(ctx["root"])
+                    if _has_preferences(root) or os.path.lexists(root / "state.json"):
+                        return {"status": "preserved"}
                 config, state = _config(ctx), _state(ctx)
                 local = installation.status()
                 if not local.get("supported"):
@@ -284,11 +321,11 @@ def disable():
     ctx = installation._context()
     with _lock(ctx, "auto-control.lock"):
         with _lock(ctx):
-            if (Path(ctx["root"]) / "auto.json").exists():
-                config = _config(ctx)
-                config.update(format_version=AUTO_POLICY_VERSION, enabled=False, auto_install=False,
-                              policy_id=uuid.uuid4().hex, disabled_at=_now())
-                _write(ctx, "auto.json", config)
+            # Record an explicit opt-out even before the first schedule.
+            config = _config(ctx)
+            config.update(format_version=AUTO_POLICY_VERSION, enabled=False, auto_install=False,
+                          policy_id=uuid.uuid4().hex, disabled_at=_now())
+            _write(ctx, "auto.json", config)
         update_scheduler.remove(ctx)
     return _snapshot(ctx)
 

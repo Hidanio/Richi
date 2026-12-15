@@ -22,8 +22,10 @@
 > Richi отделяет **сменные LLM** и **исполнение задач** от вашей **накопленной инженерной компетенции**: инженерные решения, структурированные `decision_card` на задачах, отвергнутые тупики, побайтовые якоря в Git (SHA-256), изолированные правила `#rules`, неизменяемые артефакты `/#storage` и проверяемые DAG-сценарии — в одной локальной базе SQLite (`Python 3.9+` stdlib, без облака) для **Claude Code**, **Codex**, **Cursor** и **Antigravity**. Создан для *mind engineering* — осознанного проектирования с ИИ, а не вайбкодинга.
 
 ```sh
-curl -fsSL --proto '=https' --proto-redir '=https' https://github.com/Hidanio/Richi/releases/latest/download/install.sh | sh -s -- --agent claude --yes
+curl -fsSL --proto '=https' --proto-redir '=https' https://github.com/Hidanio/Richi/releases/latest/download/install.sh | sh -s -- --agent claude --yes --auto-update
 ```
+
+При первой установке эта команда включает проверку каждые шесть часов и автоматическую установку совместимых стабильных релизов. Для ручных обновлений замените `--auto-update` на `--no-auto-update`. **Установщик 1.5.1** не поддерживает ни один из этих флагов. В этой версии опустите флаг и при желании включите автообновление после установки командой `richi update auto enable --interval 6h --install`.
 
 *Замените `claude` на `codex`, `cursor` или `antigravity` (дополнительных агентов можно подключить в любой момент через `richi agents` или повторным запуском с другим `--agent`). Нужна ручная установка через `pip`? См. [docs/INSTALLATION.ru.md](docs/INSTALLATION.ru.md). Далее: `richi init`, `richi project scan ~/code --apply` и `richi map`.*
 
@@ -152,8 +154,9 @@ EDOS работает только тогда, когда агент наход�
 **Требования**: macOS или Linux, **Python 3.9+**, `git` (для привязки к Git). Ноль сторонних Python-зависимостей.
 
 ```sh
-# 1. Установите Richi и подключите основного ИИ-агента
-curl -fsSL --proto '=https' --proto-redir '=https' https://github.com/Hidanio/Richi/releases/latest/download/install.sh | sh -s -- --agent claude --yes
+# 1. Установите Richi с автообновлением и подключите основного ИИ-агента.
+# Для установщика 1.5.1 уберите --auto-update. Настройки обновлений описаны ниже.
+curl -fsSL --proto '=https' --proto-redir '=https' https://github.com/Hidanio/Richi/releases/latest/download/install.sh | sh -s -- --agent claude --yes --auto-update
 
 # 2. Инициализируйте локальную базу и зарегистрируйте репозитории
 richi init
@@ -169,8 +172,9 @@ richi map
 <summary><strong>Обновление, откат, режим разработки и офлайн-установка</strong></summary>
 
 ```sh
-# Проверить конфигурацию и активную сборку
+# Проверить конфигурацию, активную сборку и расписание обновлений
 richi config show
+richi update auto status
 
 # Обновиться до последнего релиза или безопасно откатиться (память не удаляется)
 richi update apply
@@ -184,6 +188,8 @@ richi config set development.source /path/to/Richi
 richi config set dev true
 richi config set dev false
 ```
+
+Повторный запуск установщика сохраняет настройки обновлений. Чтобы включить автоустановку, выполните `richi update auto enable --interval 6h --install`. Чтобы выключить и установку, и фоновые проверки, выполните `richi update auto disable`. Ручной откат ставит автоустановку на паузу.
 
 Подробности: [docs/INSTALLATION.ru.md](docs/INSTALLATION.ru.md) (ручная установка через `pip`), [docs/SETUP.ru.md](docs/SETUP.ru.md) (офлайн-установка и интеграции агентов), [docs/UPDATES.ru.md](docs/UPDATES.ru.md) и [docs/MIGRATION.ru.md](docs/MIGRATION.ru.md).
 
@@ -237,7 +243,7 @@ richi project add ~/code/atlas-billing --id atlas-billing
 <details>
 <summary><strong>Запускает ли Richi фонового демона и трогает ли мой Git?</strong></summary>
 
-Нет. В Richi нет постоянно работающих демонов и скрытого сканирования репозиториев. CLI запускается по вызову (`richi map` поднимает локальный loopback-сервер до команды `richi map stop`; опциональные проверки обновлений и диска включаются вручную через планировщик ОС), все проверки Git идут в режиме read-only, а движок сценариев ведёт состояние и гейты, никогда не исполняя произвольные shell-команды и не запуская скрытых агентов.
+Нет. В Richi нет постоянно работающих демонов и скрытого сканирования репозиториев. При первой установке по инструкции быстрого старта обновления запускает планировщик ОС. Проверку диска нужно включить отдельно. CLI запускается по вызову, а `richi map` поднимает локальный сервер до команды `richi map stop`. Все проверки Git идут в режиме read-only. Движок сценариев ведёт состояние и гейты, не исполняя произвольные shell-команды и не запуская скрытых агентов.
 
 </details>
 

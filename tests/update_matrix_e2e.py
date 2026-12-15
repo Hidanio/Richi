@@ -628,7 +628,7 @@ _ONLINE_INSTALL = r"""
 import json, sys
 from pathlib import Path
 sys.path.insert(0, sys.argv[1])
-from richi_launcher import installer, releases, managed_runtime
+from richi_launcher import installer, releases, managed_runtime, update_scheduler
 assert ".pyz/" in installer.__file__
 responses = json.loads(Path(sys.argv[2]).read_text())
 def transfer(url, limit, write, asset=False):
@@ -637,7 +637,33 @@ def transfer(url, limit, write, asset=False):
     write(data)
     return len(data)
 managed_runtime._transfer = releases._transfer = transfer
-raise SystemExit(installer.main(["--yes", "--no-path"]))
+
+# The installed Python writes the real policy. Replace OS registration
+# inside that child so it cannot start a job on the machine running CI.
+scheduler = '''
+from pathlib import Path
+from richi_launcher import update_scheduler
+def register(ctx):
+    with (Path(ctx["root"]) / "synthetic-schedule").open("x") as spy:
+        spy.write(ctx["original_prefix"])
+    return {"status": "installed"}
+update_scheduler.install = register
+update_scheduler.status = lambda ctx: {"supported": True, "installed": True, "registered": True,
+                                       "active": True, "enabled": True, "backend": "synthetic"}
+'''
+def unexpected_scheduler(*args, **kwargs):
+    raise AssertionError("Unexpected scheduler command outside the isolated Python")
+update_scheduler._run = unexpected_scheduler
+run_command = installer._run
+def isolated(command, **kwargs):
+    if command[1:4] == ["-I", "-B", "-c"]:
+        command = [*command[:4], scheduler + command[4], *command[5:]]
+    elif ("auto" in command or "--auto-update" in command
+          or ("-c" in command and "auto_update" in command[command.index("-c") + 1])):
+        unexpected_scheduler()
+    return run_command(command, **kwargs)
+installer._run = isolated
+raise SystemExit(installer.main(["--yes", "--auto-update", "--no-path"]))
 """
 
 
@@ -656,6 +682,8 @@ def fresh_runtime(work, candidate, archive):
     output = run([sys.executable, "-I", "-B", "-c", _ONLINE_INSTALL, installer, feed], env)
     result = json.loads(output.stdout)
     assert result["status"] == "configured" and result["version"] == candidate.version, result
+    assert result["auto_update"]["status"] == "enabled", result
+    assert result["auto_update"]["interval_seconds"] == 6 * 60 * 60, result
     prefix = Path(result["prefix"])
     assert prefix.is_relative_to(root)
     console = prefix / "bin/richi"
@@ -667,6 +695,13 @@ def fresh_runtime(work, candidate, archive):
     checked = json.loads(run([*command, "check"], env).stdout)
     assert checked["status"] == "up_to_date", checked
     local = checked["installation"]
+    installation = Path(local["root"])
+    assert installation.is_relative_to(root)
+    assert (installation / "synthetic-schedule").read_text() == str(prefix)
+    policy = json.loads((installation / "auto.json").read_text())
+    assert policy["enabled"] is True and policy["auto_install"] is True, policy
+    assert policy["interval_seconds"] == 6 * 60 * 60, policy
+    assert json.loads((installation / "auto-state.json").read_text())["approved_generation"] == "seed"
     assert local["current"]["generation"] == "seed"
     assert local["current"]["wheel_sha256"] == json.loads(candidate.manifest.read_text())["wheel"]["sha256"]
     assert python.resolve(strict=True) == managed_runtime.expected(local) == Path(local["managed_python"])

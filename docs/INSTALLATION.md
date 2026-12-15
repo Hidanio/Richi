@@ -55,7 +55,10 @@ to exclude the current directory and `PYTHONPATH`:
 "$HOME/.local/share/richi/venv/bin/python" -I -m richi config show
 ```
 
-For updates from published stable GitHub Releases, use:
+Installing from source with `pip` leaves scheduled updates off. The
+[official installer](SETUP.md) can enable them at first installation.
+Use the following commands to manage stable GitHub releases for this installation.
+Choose the scheduling mode you want.
 
 ```sh
 richi update check

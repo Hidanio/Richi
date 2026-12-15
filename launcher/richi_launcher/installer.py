@@ -38,7 +38,10 @@ def _confirm(plan, yes):
         return True
     try:
         with open("/dev/tty", "r+") as terminal:
-            terminal.write("Install Richi and connect " + plan["agent"] + "? [y/N] ")
+            question = "Install Richi and connect " + plan["agent"]
+            if plan["auto_update"] == "enable":
+                question += " and automatically install stable updates every 6 hours"
+            terminal.write(question + "? [y/N] ")
             terminal.flush()
             return terminal.readline().strip().lower() in {"y", "yes"}
     except OSError as exc:
@@ -62,6 +65,39 @@ def _install_python(prefix):
             # the first update creates state.json. Keep the provisioning root.
             _write(prefix / richi_bootstrap.OWNER_FILE, generation_owner(ctx, "seed"))
         return python
+
+
+def _update_plan(args, owner):
+    requested = getattr(args, "auto_update", None)
+    if requested and (args.wheel or args.version):
+        raise ConfigError("--auto-update requires an online installation of the latest release")
+    if owner and owner["phase"] in {"installed", "configured"}:
+        return "preserve"
+    if requested is None:
+        # Existing unattended scripts accepted the installation, not a recurring job.
+        requested = not (args.yes or args.wheel or args.version)
+    return "enable" if requested else "off"
+
+
+def _schedule(python):
+    # The installed package owns the scheduler identity. The installer zipapp
+    # runs under a different Python and cannot infer that identity itself.
+    try:
+        answer = json.loads(_run([python, "-I", "-B", "-c",
+            "import json; from richi_launcher import auto_update; "
+            "print(json.dumps(auto_update.enable(auto_install=True, initial=True)))"]))
+        if isinstance(answer, dict):
+            if answer.get("status") == "preserved":
+                return {"status": "preserved"}
+            if answer.get("status") == "enabled" and answer.get("auto_install") is True:
+                return {"status": "enabled", "interval_seconds": answer["interval_seconds"]}
+        raise ConfigError("Unexpected scheduler response")
+    except (OSError, ValueError, KeyError) as exc:
+        # Setup is complete. A missing user session must not make a local CLI unusable.
+        warning = ("Richi is installed. Could not confirm automatic updates. "
+                   "Run richi update auto status and retry with richi update auto enable --install.")
+        print(warning, file=sys.stderr)
+        return {"status": "unconfirmed", "warning": warning, "error": str(exc)}
 
 
 def install(args):
@@ -91,6 +127,11 @@ def install(args):
                   "instructions": str(instructions),
                   "shell_path": not args.no_path, "replace_existing_skill": args.replace_skill,
                   "database": "Existing stores and chat bindings are preserved; choose a workspace in your first chat"}
+    policy = _update_plan(args, owner)
+    setup_plan["auto_update"] = policy
+    if policy == "enable":
+        setup_plan["schedule"] = ("Install stable releases every 6 hours using the user scheduler. "
+                                  "Use --no-auto-update to opt out. Existing preferences are preserved.")
     build = managed_runtime.target() if not args.wheel else None
     if build:
         if not owner or owner["phase"] == "creating":
@@ -113,7 +154,9 @@ def install(args):
             fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as exc:
             raise ConfigError("Another installer is running for this prefix; retry after it finishes") from exc
-        owner = _owner(prefix) if prefix.exists() else None
+        locked_owner = _owner(prefix) if prefix.exists() else None
+        if locked_owner != owner:
+            raise ConfigError("Installation changed after preview. Retry installation")
         setup_args = ["setup", "--yes"]
         if getattr(args, "agent", "codex") != "codex":
             setup_args += ["--agent", args.agent]
@@ -141,7 +184,7 @@ def install(args):
                     raise ConfigError("This prefix already holds a different wheel; use richi update apply or a new prefix")
             result = json.loads(_run([console, *setup_args]))
             _write(prefix / MARKER, dict(owner, phase="configured"))
-            return dict(result, prefix=str(prefix), status="configured")
+            return dict(result, prefix=str(prefix), status="configured", auto_update={"status": "preserved"})
         with tempfile.TemporaryDirectory(prefix="richi-install-") as temporary:
             if args.wheel:
                 manifest = releases.validate_manifest(releases._json(Path(args.manifest).read_bytes()))
@@ -161,6 +204,7 @@ def install(args):
                 os.rename(prefix, backup)
             prefix.mkdir(mode=0o700)
             owner = {"format_version": 1, "prefix": str(prefix), "phase": "creating",
+                     "auto_update_offered": True,
                      "version": manifest["version"], "wheel_sha256": manifest["wheel"]["sha256"]}
             _write(prefix / MARKER, owner)
             if build:
@@ -183,7 +227,9 @@ def install(args):
             _write(prefix / MARKER, owner)
             result = json.loads(_run([prefix / "bin/richi", *setup_args]))
             _write(prefix / MARKER, dict(owner, phase="configured"))
-            return dict(result, prefix=str(prefix), version=manifest["version"], status="configured")
+            schedule = _schedule(python) if policy == "enable" else {"status": "off"}
+            return dict(result, prefix=str(prefix), version=manifest["version"], status="configured",
+                        auto_update=schedule)
     finally:
         os.close(descriptor)
 
@@ -193,6 +239,11 @@ def main(argv=None):
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--yes", action="store_true")
     mode.add_argument("--dry-run", action="store_true")
+    updates = parser.add_mutually_exclusive_group()
+    updates.add_argument("--auto-update", dest="auto_update", action="store_true", default=None,
+                         help="Install stable updates every 6 hours on first online setup (default with confirmation)")
+    updates.add_argument("--no-auto-update", dest="auto_update", action="store_false",
+                         help="Skip automatic updates on first setup (default with --yes, --version or --wheel)")
     parser.add_argument("--prefix", type=Path, help="Empty dedicated environment; default ~/.local/share/richi/venv")
     parser.add_argument("--version", help="Official stable X.Y.Z release; default latest")
     parser.add_argument("--agent", choices=tuple(agent_adapters.AGENTS), default="codex")

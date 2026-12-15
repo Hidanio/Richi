@@ -81,6 +81,82 @@ class AutoUpdateTests(unittest.TestCase):
         self.addCleanup(lambda: thread.join(5))
         return thread, result
 
+    def test_first_install_only_initializes_fresh_policy(self):
+        result = auto_update.enable(auto_install=True, initial=True)
+        self.assertTrue(result["auto_install"])
+        self.assertEqual(result["interval_seconds"], 21600)
+        self.assertEqual(self.state()["approved_generation"], "seed")
+        self.assertEqual(auto_update.enable(auto_install=True, initial=True)["status"], "preserved")
+        update_scheduler.install.assert_called_once_with(self.ctx)
+        releases.fetch_release.assert_not_called()
+
+    def test_first_install_keeps_prior_policy_pause_and_history(self):
+        for setup in (lambda: auto_update.enable(900), auto_update.disable,
+                      lambda: auto_update.enable(1800, auto_install=True)):
+            setup()
+            before = self.files()
+            update_scheduler.install.reset_mock()
+            self.assertEqual(auto_update.enable(auto_install=True, initial=True)["status"], "preserved")
+            self.assertEqual(self.files(), before)
+            update_scheduler.install.assert_not_called()
+        with self.assertRaises(ConfigError):
+            auto_update.enable(initial=True)
+
+    def test_initial_scheduler_does_not_reset_partial_or_reused_installations(self):
+        self.root.mkdir()
+        for name in ("auto-pause.json", "auto-state.json", "auto-offer", "state.json"):
+            path = self.root / name
+            path.write_bytes(b"other installation")
+            self.addCleanup(path.unlink, missing_ok=True)
+            with self.subTest(name=name):
+                self.assertEqual(auto_update.enable(auto_install=True, initial=True)["status"], "preserved")
+                self.assertEqual(path.read_bytes(), b"other installation")
+                path.unlink()
+        update_scheduler.install.assert_not_called()
+
+    def legacy_installer(self):
+        from richi_launcher.installation_files import MARKER
+        prefix = Path(self.ctx["original_prefix"])
+        prefix.mkdir()
+        marker = prefix / MARKER
+        installation._atomic_json(marker, {"prefix": str(prefix), "phase": "configured", "format_version": 1})
+        self.root.mkdir()
+        installation._atomic_json(self.root / "state.json", {"current": "bridge"})
+        return marker
+
+    def test_legacy_offer_is_per_installation_never_a_policy(self):
+        marker = self.legacy_installer()
+        with patch.object(installation, "_state", return_value={"current": "bridge"}):
+            with auto_update._lock(self.ctx):
+                self.assertIsNone(auto_update.offer_once())
+            self.assertIn("richi update auto enable --install", auto_update.offer_once())
+            self.assertIsNone(auto_update.offer_once())
+        self.assertTrue(marker.exists())
+        self.assertFalse((self.root / "auto.json").exists())
+        self.assertFalse((self.root / "auto-state.json").exists())
+        self.assertFalse(auto_update.status()["enabled"])
+        update_scheduler.install.assert_not_called()
+        releases.fetch_release.assert_not_called()
+        self.assertTrue(auto_update.enable(auto_install=True)["auto_install"])
+
+    def test_no_offer_for_new_seed_or_known_decision_including_early_disable(self):
+        marker = self.legacy_installer()
+        with patch.object(installation, "_state", return_value={"current": "seed"}):
+            self.assertIsNone(auto_update.offer_once())
+        old = json.loads(marker.read_text())
+        with patch.object(installation, "_state", return_value={"current": "bridge"}):
+            installation._atomic_json(marker, dict(old, auto_update_offered=True))
+            self.assertIsNone(auto_update.offer_once())
+            installation._atomic_json(marker, old)
+            auto_update.disable()
+            self.assertFalse(json.loads((self.root / "auto.json").read_text())["enabled"])
+            self.assertIsNone(auto_update.offer_once())
+            auto_update.enable(900)
+            self.assertIsNone(auto_update.offer_once())
+            auto_update.enable(auto_install=True)
+            self.assertIsNone(auto_update.offer_once())
+        self.assertFalse((self.root / "auto-offer").exists())
+
     def test_disabled_status_and_tick_are_read_only(self):
         before = list(self.base.rglob("*"))
         self.assertEqual(auto_update.status()["status"], "disabled")

@@ -1058,6 +1058,58 @@ class LauncherHelpTests(unittest.TestCase):
                         cli.main(argv)
                     self.assertEqual(hand_off.call_args_list, [mock.call(8799, terminal)] if hands_off else [])
 
+    def test_automatic_update_hint_only_reaches_foreground_terminal_users(self):
+        os.environ["RICHI_INSTALLATION_GENERATION"] = "release"
+        with mock.patch.object(cli.sys, "stdin") as stdin, \
+                mock.patch.object(cli.sys, "stdout") as stdout, \
+                mock.patch.object(cli.sys, "stderr") as stderr, \
+                mock.patch.object(cli.os, "tcgetpgrp", return_value=os.getpgrp()) as foreground, \
+                mock.patch("richi_launcher.auto_update.offer_once", return_value="hint") as offer, \
+                mock.patch.object(cli, "pin_chat", return_value={}), \
+                mock.patch.object(cli, "resolve_runtime", return_value=object()), \
+                mock.patch.object(cli, "_hand_off_maps"), \
+                mock.patch.object(cli, "runtime_command", return_value=["/synthetic/python"]), \
+                mock.patch.object(cli.os, "execve", side_effect=SystemExit(0)):
+            def launch(argv):
+                offer.reset_mock()
+                stderr.reset_mock()
+                with self.assertRaises(SystemExit) as exit:
+                    cli.main(argv)
+                self.assertEqual(exit.exception.code, 0)
+                stdout.write.assert_not_called()
+                stdin.readline.assert_not_called()
+
+            for argv in (["recall", "q"], ["map"]):
+                launch(argv)
+                offer.assert_called_once_with()
+                stderr.write.assert_any_call("hint")
+            for argv, env in (
+                    (["recall", "q"], {"RICHI_INSTALLATION_GENERATION": "seed"}),
+                    (["recall", "q"], {"RICHI_INSTALLATION_GENERATION": ""}),
+                    (["recall", "q"], {"CLAUDECODE": "1"}),
+                    (["--chat", "test", "recall", "q"], {}),
+                    (["--compact-json", "recall", "q"], {}),
+                    (["map"], {"RICHI_MAPS_PASSIVE": "1"}),
+                    (["map", "serve"], {}),
+                    (["scenario", "hook", "stop"], {}),
+                    (["scenario", "--", "hook", "stop"], {}),
+                    (["help"], {}), (["--version"], {}), (["--version"], {"RICHI_MAP_PROBE": "1"})):
+                with self.subTest(argv=argv, env=env), mock.patch.dict(os.environ, env):
+                    launch(argv)
+                    offer.assert_not_called()
+            for stream in (stdin, stdout, stderr):
+                with mock.patch.object(stream, "isatty", return_value=False):
+                    launch(["map"])
+                    offer.assert_not_called()
+            foreground.return_value = -1
+            launch(["map"])
+            offer.assert_not_called()
+            foreground.return_value = os.getpgrp()
+            offer.side_effect = OSError("metadata unavailable")
+            launch(["map"])
+            offer.assert_called_once_with()
+            stderr.write.assert_not_called()
+
     def test_map_handoff_probe_validates_chat_pinning_and_selected_runtime(self):
         # A 1.2.0/1.2.1 map started from an Antigravity shell retains
         # ANTIGRAVITY_CONVERSATION_ID in its follower environment; RICHI_MAP_PROBE=1

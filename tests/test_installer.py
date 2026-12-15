@@ -30,6 +30,107 @@ class FirstInstallFailureTests(unittest.TestCase):
         with contextlib.redirect_stderr(io.StringIO()):
             return installer.install(self.args)
 
+    def test_installer_update_modes_preview_and_compatibility(self):
+        for options, expected in (([], "enable"), (["--auto-update"], "enable"),
+                                  (["--no-auto-update"], "off"), (["--version", "1.5.1"], "off"),
+                                  (["--wheel", "local.whl", "--manifest", "local.json"], "off")):
+            with self.subTest(options=options), contextlib.redirect_stdout(io.StringIO()) as output, \
+                    patch.object(installer, "_run") as run:
+                self.assertEqual(installer.main(["--dry-run", *options]), 0)
+                plan = json.loads(output.getvalue())
+                self.assertEqual(plan["auto_update"], expected)
+                self.assertEqual("schedule" in plan, expected == "enable")
+                run.assert_not_called()
+        for options in (["--auto-update", "--no-auto-update"], ["--auto-update", "--version", "1.5.1"],
+                        ["--auto-update", "--wheel", "local.whl", "--manifest", "local.json"]):
+            with self.subTest(options=options), contextlib.redirect_stderr(io.StringIO()), \
+                    patch.object(installer, "_confirm") as confirm:
+                if "--no-auto-update" in options:
+                    with self.assertRaises(SystemExit) as conflict:
+                        installer.main(["--yes", *options])
+                    self.assertEqual(conflict.exception.code, 2)
+                else:
+                    self.assertEqual(installer.main(["--yes", *options]), 1)
+                confirm.assert_not_called()
+        self.assertFalse((self.home / ".local").exists())
+
+    def test_interactive_confirmation_discloses_schedule_and_can_decline(self):
+        from unittest.mock import mock_open
+        self.args.yes = False
+        terminal = mock_open(read_data="n\n")
+        with patch("builtins.open", terminal), patch.object(installer, "_run") as run:
+            self.assertEqual(self.run_install(), {"status": "cancelled"})
+        self.assertIn("every 6 hours", terminal().write.call_args.args[0])
+        run.assert_not_called()
+        self.assertFalse(self.prefix.exists())
+
+    def test_initial_consent_only_schedules_after_setup_with_installed_python(self):
+        manifest = {"version": "1.5.2", "wheel": {"sha256": "a" * 64}}
+        for i, (options, expected) in enumerate((([], True), (["--yes"], False),
+                (["--yes", "--auto-update"], True), (["--no-auto-update"], False),
+                (["--yes", "--no-auto-update"], False))):
+            prefix = self.home / str(i)
+            def run(command, **kwargs):
+                if "auto_update.enable" in str(command):
+                    self.assertEqual(command[:4], [prefix / "bin/python", "-I", "-B", "-c"])
+                    self.assertEqual(json.loads((prefix / installer.MARKER).read_text())["phase"], "configured")
+                    return json.dumps({"status": "enabled", "auto_install": True, "interval_seconds": 21600})
+                return "{}"
+            with self.subTest(options=options), patch.object(installer.releases, "fetch_release",
+                    return_value={"manifest": manifest}), patch.object(installer.releases, "download_wheel",
+                    return_value=self.home / "wheel"), patch("richi_launcher.installation._compatible"), \
+                    patch.object(installer.managed_runtime, "target", return_value=None), \
+                    patch.object(installer, "_confirm", return_value=True), \
+                    patch.object(installer, "_run", side_effect=run) as commands, \
+                    contextlib.redirect_stdout(io.StringIO()) as output:
+                self.assertEqual(installer.main(["--prefix", str(prefix), *options]), 0)
+                answer = json.loads(output.getvalue())
+                self.assertEqual(answer["auto_update"]["status"], "enabled" if expected else "off")
+                self.assertEqual(sum("auto_update.enable" in str(c) for c in commands.call_args_list), int(expected))
+                self.assertTrue(json.loads((prefix / installer.MARKER).read_text())["auto_update_offered"])
+
+    def test_optional_scheduler_failure_does_not_break_configured_installation(self):
+        self.args.auto_update = True
+        manifest = {"version": "1.5.2", "wheel": {"sha256": "a" * 64}}
+        def run(command, **kwargs):
+            if "auto_update.enable" in str(command):
+                raise ConfigError("no systemd user bus")
+            return "{}"
+        with patch.object(installer.releases, "fetch_release", return_value={"manifest": manifest}), \
+                patch.object(installer.releases, "download_wheel", return_value=self.home / "wheel"), \
+                patch("richi_launcher.installation._compatible"), \
+                patch.object(installer.managed_runtime, "target", return_value=None), \
+                patch.object(installer, "_run", side_effect=run), contextlib.redirect_stderr(io.StringIO()) as err:
+            result = installer.install(self.args)
+        self.assertEqual(result["status"], "configured")
+        self.assertEqual(result["auto_update"]["status"], "unconfirmed")
+        self.assertIn("no systemd user bus", result["auto_update"]["error"])
+        self.assertIn("richi update auto status", err.getvalue())
+        self.assertTrue((self.prefix / installer.MARKER).is_file())
+
+    def test_installer_rerun_preserves_existing_choices_even_with_recommended_command(self):
+        self.prefix.mkdir()
+        marker = {"format_version": 1, "prefix": str(self.prefix), "phase": "configured"}
+        (self.prefix / installer.MARKER).write_text(json.dumps(marker))
+        for mode in (None, True, False):
+            self.args.auto_update = mode
+            with self.subTest(mode=mode), patch.object(installer, "_schedule") as schedule, \
+                    patch.object(installer, "_run", side_effect=['{"status":"already_current"}', "{}"]):
+                self.assertEqual(self.run_install()["auto_update"]["status"], "preserved")
+                schedule.assert_not_called()
+
+    def test_new_owner_after_preview_requires_another_confirmation(self):
+        self.args.auto_update = True
+        def race(*args):
+            self.prefix.mkdir()
+            marker = {"format_version": 1, "prefix": str(self.prefix), "phase": "configured"}
+            (self.prefix / installer.MARKER).write_text(json.dumps(marker))
+            return True
+        with patch.object(installer, "_confirm", side_effect=race), patch.object(installer, "_run") as run:
+            with self.assertRaisesRegex(ConfigError, "changed after preview"):
+                self.run_install()
+            run.assert_not_called()
+
     def test_claude_preview_selects_profile_without_writing(self):
         self.args.agent = "claude"
         self.args.dry_run = True

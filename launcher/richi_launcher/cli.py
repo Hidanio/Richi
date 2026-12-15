@@ -560,6 +560,14 @@ def main(argv=None):
             arguments.append(command)
         arguments.extend(tail)
         execution = runtime_command(selected, arguments)
+        generation = os.environ.get("RICHI_INSTALLATION_GENERATION")
+        if generation and generation != "seed" and not compact_json and _interactive(chat_id):
+            try:
+                from .update import offer_auto_updates
+                offer_auto_updates(command, _after_dash(tail))
+            except Exception:
+                # A terminal or metadata failure must not block this command.
+                pass
         environment = dict(os.environ)
         environment.pop(ACTIVE_RUNTIME, None)
         environment.pop("RICHI_DB", None)

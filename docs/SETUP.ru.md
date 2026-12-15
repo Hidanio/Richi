@@ -7,23 +7,47 @@
 на `claude`.
 
 ```sh
-curl -fsSL --proto '=https' --proto-redir '=https' https://github.com/Hidanio/Richi/releases/latest/download/install.sh | sh -s -- --agent codex --yes
+curl -fsSL --proto '=https' --proto-redir '=https' https://github.com/Hidanio/Richi/releases/latest/download/install.sh | sh -s -- --agent codex --yes --auto-update
 ```
 
-Для локального Cursor Agent нужен Richi 1.2.0 или новее, для Antigravity —
-1.2.2 или новее. Чтобы проверить текущий стабильный установщик, замените
-`--agent codex --yes` в команде выше на `--help`. Если в списке агентов есть
-`cursor` или `antigravity`, выполните команду с `--agent cursor --yes` или
-`--agent antigravity --yes`. Если нужного агента пока нет,
-[установите Richi из исходников](INSTALLATION.ru.md).
+При первой установке эта команда включает проверку каждые шесть часов и
+автоматическую установку совместимых стабильных релизов. Для ручных обновлений
+замените `--auto-update` на `--no-auto-update`.
+
+Чтобы узнать, какие параметры поддерживает опубликованный установщик, замените
+`--agent codex --yes --auto-update` на `--help`. Установщик 1.5.1 не поддерживает
+ни один из двух флагов обновления. В этой версии опустите их в примерах.
+После установки можно включить автообновление командой
+`richi update auto enable --interval 6h --install`.
+
+Для локального Cursor Agent (Richi 1.2.0+) или Antigravity (1.2.2+) замените
+`codex` на `cursor` или `antigravity`. Если нужного агента нет в справке
+установщика, [установите Richi из исходников](INSTALLATION.ru.md).
 
 Нужны macOS или Linux, curl и Python 3.9+ с sqlite3, venv и ensurepip.
 В Debian/Ubuntu может понадобиться пакет `python3-venv`. Для истории репозиториев нужен Git.
 
 Установщик размещает фиксированный релиз в `~/.local/share/richi/venv`,
 создаёт команду `~/.local/bin/richi` и подключает скилл Richi к указанному
-агенту. Без `--agent` он выбирает Codex. Без `--yes` он показывает план и ждёт
-подтверждения в терминале.
+агенту. Без `--agent` он выбирает Codex.
+
+- Уберите `--yes`, чтобы изучить план в терминале. При первой установке
+  последнего релиза через интернет подтверждение плана включает автообновление
+  каждые шесть часов. Чтобы оставить расписание выключенным, укажите
+  `--no-auto-update`.
+- В скриптах `--yes` сам по себе оставляет обновления выключенными. Чтобы
+  включить их, добавьте `--auto-update`.
+- При установке выбранной версии или локального wheel обновления выключены.
+  Установщик отклоняет сочетание `--auto-update` с `--version` или `--wheel`.
+- Для уже установленного Richi повторный запуск сохраняет прежний выбор,
+  включая проверки без установки, отключение обновлений и паузу после отката.
+  Изменить его можно [командами обновления](UPDATES.ru.md#background-checks-and-installation-choice).
+
+Если установщик не смог подтвердить регистрацию задания, Richi останется
+установленным. Установщик выведет предупреждение и вернёт `unconfirmed`
+в поле `auto_update.status`. Проверьте регистрацию задания командой
+`richi update auto status`. Когда планировщик станет доступен, включите
+автообновление командой `richi update auto enable --interval 6h --install`.
 
 Откройте новый чат выбранного агента и выберите workspace. Агент может
 инициализировать пустую базу после выбора. Откройте новый терминал для доступа
@@ -85,8 +109,8 @@ Richi с поддержкой TOML.
 curl -fL --proto '=https' --proto-redir '=https' https://github.com/Hidanio/Richi/releases/latest/download/install.sh -o richi-install.sh
 less richi-install.sh
 sh richi-install.sh --help
-sh richi-install.sh --agent codex --dry-run
-sh richi-install.sh --agent codex --yes
+sh richi-install.sh --agent codex --dry-run --auto-update
+sh richi-install.sh --agent codex --yes --auto-update
 ```
 
 Начальный скрипт скачивает самостоятельный установщик по HTTPS и проверяет его
@@ -119,7 +143,7 @@ richi setup --status
 Существующие пользовательские skills требуют явного принятия под управление:
 
 ```sh
-sh richi-install.sh --agent codex --yes --replace-skill
+sh richi-install.sh --agent codex --yes --auto-update --replace-skill
 # Or, with a supported existing installation:
 richi setup --yes --replace-skill
 ```
@@ -192,8 +216,6 @@ richi update apply
 интеграцию. После обновления откройте новый чат: работающие агенты могут сохранять
 уже загруженное содержимое skill.
 
-Автоустановка остаётся выключенной до явного включения через
-`richi update auto enable --interval 6h --install`; см. [UPDATES.md](UPDATES.ru.md).
 Dev-настройки workspace сохраняются. Для каждого подключённого агента
 `richi config set dev true` направляет ссылку на навык в `skills/richi` внутри
 checkout или в `skills/project-memory`, если прежнее имя нужно для отката или

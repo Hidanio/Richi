@@ -376,9 +376,31 @@ The publication procedure is described in [RELEASING.md](RELEASING.md).
 <a id="фоновая-проверка-и-выбор-установки"></a>
 ## Background checks and installation choice
 
-Background checks and automatic installation are initially disabled. To check
-releases on a schedule without installing, register a user task through a macOS
-LaunchAgent or Linux systemd --user:
+The [recommended installer command](SETUP.md) enables automatic installation
+of compatible stable releases every six hours on a new installation. The
+interactive plan for the latest online release includes the same schedule.
+Use `--no-auto-update` to skip it. With `--yes`, enabling the schedule requires
+`--auto-update`. A local wheel, a pinned version or a manual `pip` install
+leaves the schedule off.
+
+Updating Richi or rerunning the installer preserves your update settings.
+If an earlier official installer created your installation and you have never
+chosen an update mode, Richi offers automatic updates once after you upgrade.
+The first ordinary command in an interactive terminal, such as
+`richi project list`, prints a suggestion to standard error. Help, redirected
+output and agent calls skip it. Run the suggested command to enable updates
+or ignore it to leave your settings unchanged.
+
+The schedule applies to the installation across all workspaces. Check its
+status before making changes.
+
+```sh
+richi update auto status
+```
+
+To check for releases without installing them, register a user task through a
+macOS LaunchAgent or Linux `systemd --user`. This also switches an existing
+schedule to checks only.
 
 ```sh
 richi update auto enable --interval 6h
@@ -394,8 +416,8 @@ network access. Agents using the Richi skill run it at every chat start,
 mention the update once and never install it themselves. System notifications and
 an install button in the map are not implemented yet.
 
-Automatic installation is a separate option, **disabled by default**. Enable it
-only if you want compatible releases installed without confirming each version:
+To install compatible releases without confirming each version, explicitly
+enable automatic installation on this schedule.
 
 ```sh
 richi update auto enable --interval 6h --install
