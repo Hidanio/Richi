@@ -81,6 +81,7 @@ def _validate_point(point, cid, store):
             or not all(_text(point.get(k)) for k in ("topic", "stage", "by", "summary", "why", "created_at", "task_updated_at"))
             or not _text(point.get("status")) or point["status"] not in STATUSES
             or "base" not in point or (point["base"] is not None and not _text(point["base"]))
+            or ("branch_from" in point and not _text(point["branch_from"]))
             or not isinstance(point.get("sources"), list) or not point["sources"]
             or not isinstance(point.get("evidence_revisions"), dict)):
         raise ValueError("invalid checkpoint fields")
@@ -120,10 +121,15 @@ def _expected_index(conn, scope, points):
     # Replay append order once. Every historical base and dependency must have
     # been the head at that time, even if a newer revision has since replaced it.
     expected, heads, live = {}, {}, {}
+    branches = {}
     prefix = INDEX + scope_key(*scope)
-    for stamp, cid, topic, base, deps in sorted(points):
+    for stamp, cid, topic, base, deps, anchor in sorted(points):
         if base != heads.get(topic) or any(dep not in live or dep == base for dep in deps):
             raise ValueError("broken base or dependency for " + cid)
+        # A branch may start at any earlier revision, then stays on that anchor.
+        if (anchor is not None and anchor not in branches) or (base is not None and branches[base] != anchor):
+            raise ValueError("broken branch_from for " + cid)
+        branches[cid] = anchor
         if prefix + "history:" + stamp in expected:
             raise ValueError("duplicate revision timestamp")
         expected[prefix + "history:" + stamp] = cid
@@ -153,7 +159,7 @@ def validate_store(conn):
             point = json.loads(raw)
             _validate_point(point, cid, store)
             by_scope.setdefault(scope, []).append((point["created_at"], cid, point["topic"],
-                                                   point["base"], point.get("depends_on", [])))
+                                                   point["base"], point.get("depends_on", []), point.get("branch_from")))
         expected = {}
         for scope, points in by_scope.items():
             expected.update(_expected_index(conn, scope, points))

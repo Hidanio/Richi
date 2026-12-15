@@ -199,6 +199,58 @@ class TrackerMapTests(unittest.TestCase):
         self.assertIn("markdown", cp["report"])
         self.assertEqual(self.fetch("GET", "/api/tracker/card?ref=entry:task:source&project=beta")[0], 404)
 
+    def test_checkpoint_tree_groups_siblings_and_finds_an_older_branch_origin_across_pages(self):
+        task = "task:timeline"
+        with closing(memory.connect(self.database)) as conn, memory.transaction(conn):
+            memory.entry_put(conn, {"id": task, "kind": "task", "title": "Trial",
+                                    "summary": "Test two paths", "project_ids": ["alpha", "beta"]})
+
+            def put(cid, topic, *, base=None, project="alpha", **extra):
+                checkpoints.put(conn, task, project, dict(
+                    id=cid, topic=topic, base=base, stage="test", status="done", by="tester",
+                    summary=topic, why="Measure", sources=[{"reference": "trial.log"}], **extra), memory)
+
+            put("a", "initial")
+            put("a", "unrelated", project="beta")
+            put("b", "plan", depends_on=["a"])
+            put("t1", "cache", branch_from="b", depends_on=["b"])
+            put("c", "next")
+            put("s", "sibling", branch_from="b")
+            put("t2", "cache", base="t1")
+            put("nested", "nested", branch_from="t1")
+            put("replacement", "plan", base="b")
+            for i in range(20):
+                put("r" + str(i), "long", base="r" + str(i - 1) if i else None, branch_from="s")
+
+        url = "/api/tracker/card?ref=entry:" + task + "&checkpoints=tree"
+
+        def page(suffix):
+            status, card = self.fetch("GET", url + suffix)
+            self.assertEqual(status, 200, card)
+            return card["checkpoints"]
+
+        self.assertIsNone(page("")["project"])
+        self.assertEqual([p["topic"] for p in page("&project=beta")["items"]], ["unrelated"])
+        self.assertEqual(self.fetch("GET", url + "&project=alpha&checkpoint_topic=initial")[0], 400)
+        first = page("&project=alpha&checkpoint_offset=0")
+        self.assertEqual((first["total"], first["branch_count"], first["next_offset"]), (28, 4, 20))
+        end = page("&project=alpha")
+        self.assertEqual((end["offset"], end["previous_offset"], end["has_more"]), (20, 0, False))
+        rows = first["items"] + end["items"]
+        self.assertEqual([p["id"] for p in rows], ["a", "b", "t1", "nested", "t2", "s"]
+                         + ["r" + str(i) for i in range(20)] + ["c", "replacement"])
+        self.assertEqual([p["depth"] for p in rows[:7]], [0, 0, 1, 2, 1, 1, 2])
+        self.assertEqual([p["number"] for p in rows[:6]], [1, 2, 3, 7, 6, 5])
+        self.assertEqual(end["items"][0]["origin_number"], 5)
+        selected = page("&project=alpha&checkpoint_impact=b")
+        self.assertEqual(selected["offset"], 0)
+        self.assertEqual(selected["items"][1]["current"], False)
+        # A branch is not itself a logical dependency. Only t1 used b as evidence.
+        self.assertEqual([r["chain"] for r in selected["impact"]["affected_checkpoints"]], [["b", "t1"]])
+        status, denied = self.fetch("GET", url + "&project=beta&checkpoint_impact=b")
+        self.assertEqual(status, 400)
+        self.assertNotIn("checkpoints", denied)
+
     def test_capture_promote_or_attach_and_restore(self):
         capture = dict(text="Investigate vector memory", source="entry:task:source")
         receipt = self.write("capture", "capture-1", **capture)

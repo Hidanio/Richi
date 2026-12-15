@@ -15,12 +15,12 @@ from .entity_scope import entity_projects
 from .errors import MemoryError
 
 OPTIONAL_TEXT = {"next_step", "revisit_when", "reopen_reason"}
-FIELDS = OPTIONAL_TEXT | {"id", "base", "topic", "stage", "status", "summary", "why", "by",
+FIELDS = OPTIONAL_TEXT | {"id", "base", "branch_from", "topic", "stage", "status", "summary", "why", "by",
                           "sources", "experiment", "cleanup_experiment", "conditions", "depends_on"}
 MAX_CHARS = 6000
 MAX_TASK_TOPICS = 1000
 LANGUAGES = ("en", "ru")
-_DIFF_SCALARS = ("topic", "stage", "status", "summary", "why", "by", "experiment",
+_DIFF_SCALARS = ("topic", "branch_from", "stage", "status", "summary", "why", "by", "experiment",
                  "cleanup_experiment", "next_step", "revisit_when", "reopen_reason")
 _UNFINISHED_STATUSES = {"in_progress", "invalid", "inconclusive", "proposed"}
 _SETTLED_STATUSES = {"accepted", "rejected", "done"}
@@ -70,8 +70,9 @@ def _conditions(values):
     return values
 
 
-def _validate(conn, project, obj, settings, api, *, existing=None):
+def _validate(journal, obj, settings, api, *, existing=None):
     from . import artifacts, cleanup, git_evidence
+    conn, project = journal.conn, journal.project
     api.fields(obj, FIELDS)
     if "base" not in obj:
         raise MemoryError("Supply base: null for a new topic, or the current checkpoint ID")
@@ -82,6 +83,12 @@ def _validate(conn, project, obj, settings, api, *, existing=None):
         api.identifier(point.get(field), field)
     if point["base"] is not None:
         api.identifier(point["base"], "base")
+        # Inherit from the exact base so a retry still matches after the topic moves on.
+        base = journal.find(point["base"])
+        if base and "branch_from" in base:
+            point.setdefault("branch_from", base["branch_from"])
+    if "branch_from" in point:
+        api.identifier(point["branch_from"], "branch_from")
     for field in ("summary", "why", *sorted(OPTIONAL_TEXT.intersection(point))):
         api.string(point.get(field), field)
     api.enum(point.get("status"), "status", STATUSES)
@@ -111,7 +118,7 @@ def _validate(conn, project, obj, settings, api, *, existing=None):
         return point
     artifacts.validate_sources(conn, point["sources"], None, settings, checked_project=project)
     if len(api.dumps(point)) > MAX_CHARS:
-        raise MemoryError("Checkpoint exceeds 6000 characters after expanding its artifact links")
+        raise MemoryError("Checkpoint exceeds 6000 characters after expanding links and branch information")
     for source in point["sources"]:
         if source.get("git", {}).get("mode") == "worktree":
             # Backup must be able to copy the bytes even after this decision is replaced.
@@ -278,14 +285,14 @@ class _Journal:
             return "direct_revision"
         cursor = after.get("base")
         seen = {after_id}
-        while cursor is not None and cursor not in seen and len(seen) < 10000:
+        while cursor is not None and cursor not in seen:
             if cursor == before_id:
                 return "ancestor"
             seen.add(cursor)
             cursor = self.get(cursor).get("base")
         cursor = before.get("base")
         seen = {before_id}
-        while cursor is not None and cursor not in seen and len(seen) < 10000:
+        while cursor is not None and cursor not in seen:
             if cursor == after_id:
                 return "reverse_ancestor"
             seen.add(cursor)
@@ -374,6 +381,10 @@ class _Journal:
         if point["base"] != head:
             raise CheckpointConflict("Checkpoint conflict for {}. Read the current topic before updating "
                                      "(current base: {}).".format(topic, api.dumps(head)))
+        if head is not None and point.get("branch_from") != self.get(head).get("branch_from"):
+            raise CheckpointConflict("Cannot change branch_from for an existing topic: " + topic)
+        if head is None and "branch_from" in point:
+            self.get(point["branch_from"])  # Historical anchors are valid even after a new revision.
         if head is None and _page(self.conn, self.index + "current:", 1, MAX_TASK_TOPICS - 1):
             raise MemoryError("Task checkpoint topic limit reached ({} topics per project task). "
                               "Existing topics can still be updated.".format(MAX_TASK_TOPICS))
@@ -432,7 +443,7 @@ def put(conn, task_id, project, obj, api, settings=None):
     """Append one checkpoint under the write lock held by the command."""
     journal = _Journal(conn, task_id, project)
     existing = journal.find(obj["id"]) if isinstance(obj, dict) and isinstance(obj.get("id"), str) else None
-    return journal.append(_validate(conn, project, obj, settings, api, existing=existing), api)
+    return journal.append(_validate(journal, obj, settings, api, existing=existing), api)
 
 
 def confirm(conn, task_id, project, checkpoint_id, *, new_id, by=None, reason=None, settings=None, api=None):
@@ -486,7 +497,7 @@ def confirm(conn, task_id, project, checkpoint_id, *, new_id, by=None, reason=No
         candidate.pop("depends_on", None)
     if reason is not None:
         candidate["reopen_reason"] = reason
-    res = journal.append(_validate(conn, project, candidate, settings, api), api, confirmation=confirmation)
+    res = journal.append(_validate(journal, candidate, settings, api), api, confirmation=confirmation)
     return dict(res, base=checkpoint_id)
 
 
@@ -1385,7 +1396,7 @@ def _ancestor_ids(target, all_views):
     ancestors = []
     cursor = target.get("base")
     seen = {target["id"]}
-    while cursor is not None and cursor not in seen and cursor in all_views and len(seen) < 10000:
+    while cursor is not None and cursor not in seen and cursor in all_views:
         seen.add(cursor)
         ancestors.append(cursor)
         cursor = all_views[cursor].get("base")

@@ -313,6 +313,50 @@ def _legacy_research_result(record):
     return None
 
 
+def _checkpoint_tree(journal, offset, limit, selected):
+    """Keep side topics beside the exact revision where they started, across pages."""
+    journal.preload()
+    ids = journal.all_ids()
+    number = {cid: n for n, cid in enumerate(reversed(ids), 1)}
+    branches = {}
+    side = set()
+    for topic in journal.topics():
+        origin = journal.get(journal.head(topic)).get("branch_from")
+        if origin is not None:
+            revisions = journal.all_ids(topic=topic)
+            branches.setdefault(origin, []).append(revisions)
+            side.update(revisions)
+
+    # The stack visits the main line and each branch oldest first. Only the
+    # visible page needs full historical records, even with a long experiment.
+    stack = [(cid, 0) for cid in ids if cid not in side]
+    ordered = []
+    while stack:
+        cid, depth = stack.pop()
+        ordered.append((cid, depth))
+        for lane in sorted(branches.get(cid, ()), key=lambda lane: number[lane[-1]], reverse=True):
+            stack.extend((child, depth + 1) for child in lane)
+    if len(ordered) != len(ids):
+        raise memory.MemoryError("Invalid checkpoint branch")
+    if offset is None:
+        focus = selected or (ids[0] if ids else None)
+        index = next((i for i, (cid, _) in enumerate(ordered) if cid == focus), 0)
+        offset = index // limit * limit
+    items = []
+    for cid, depth in ordered[offset:offset + limit]:
+        point = journal.view(cid)
+        point["depth"] = depth
+        point["number"] = number[cid]
+        if depth:
+            origin = point["branch_from"]
+            point["origin_number"] = number[origin]
+        items.append(point)
+    more = offset + limit < len(ids)
+    return dict(tree=True, project=journal.project, task=journal.task_id, items=items,
+                total=len(ids), offset=offset, branch_count=sum(map(len, branches.values())),
+                has_more=more, next_offset=offset + limit if more else None)
+
+
 def _checkpoint_page(conn, record, params, *, schema=0):
     """Keep decisions separate from the board shared by a task's projects."""
     from . import checkpoints
@@ -329,13 +373,21 @@ def _checkpoint_page(conn, record, params, *, schema=0):
         if len(record["project_ids"]) != 1:
             if not any(checkpoints.has_any(conn, task_id, pid) for pid in record["project_ids"]):
                 return None
-            return {"project": None, "history": history, "topic": topic}
+            chooser = {"project": None, "history": history, "topic": topic}
+            if params.get("checkpoints") == "tree":
+                chooser["tree"] = True
+            return chooser
         scope = record["project_ids"][0]
     offset = params.get("checkpoint_offset", 0)
     limit = 5
     journal = checkpoints.open_journal(conn, task_id, scope)
-    page = checkpoints.list_points(conn, task_id, scope, history=history, topic=topic,
-                                   limit=limit, offset=offset, journal=journal)
+    if params.get("checkpoints") == "tree":
+        limit = 20
+        page = _checkpoint_tree(journal, params.get("checkpoint_offset"), limit, params.get("checkpoint_impact"))
+        offset = page["offset"]
+    else:
+        page = checkpoints.list_points(conn, task_id, scope, history=history, topic=topic,
+                                       limit=limit, offset=offset, journal=journal)
     for point in page["items"]:
         annotate_artifact_sources(conn, point["sources"], scope, schema)
     result = dict(page, history=history, topic=topic,
@@ -395,7 +447,7 @@ def handle_tracker_http(database, store, workspace, settings, *, query=None, bod
                 raise ValueError
             params = {key: values[0] for key, values in fields.items()}
             if card and (params.get("full", "0") not in {"0", "1"}
-                         or params.get("checkpoints", "current") not in {"current", "history"}
+                         or params.get("checkpoints", "current") not in {"current", "history", "tree"}
                          or ("checkpoint_topic" in params and params.get("checkpoints") != "history")
                          or ("checkpoint_before" in params) != ("checkpoint_after" in params)
                          or params.get("checkpoint_resume", "0") not in {"0", "1"}

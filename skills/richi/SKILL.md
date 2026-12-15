@@ -253,8 +253,9 @@ trial). Record what was proposed, decided or actually tried, by whom, why, under
 which conditions and with what evidence. Attribute approval or rejection to the
 user only when explicit. For failed or paused attempts, preserve the limit of
 the finding, the next step and when to revisit it. Use the current checkpoint ID
-as `base` on revision, and use `checkpoint report` to assemble a sourced task
-summary when needed.
+as `base` on revision. To branch from a checkpoint, start a new topic with
+its ID in `branch_from`. Declare dependencies separately in `depends_on`.
+Use `checkpoint report` to assemble a sourced task summary when needed.
 
 For a pending or consequential task decision, maintain its `decision_card`
 with sourced observations, an attributed recommendation and the decision
