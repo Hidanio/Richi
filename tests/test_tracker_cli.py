@@ -73,6 +73,9 @@ class TrackerCliTests(unittest.TestCase):
         released = self.invoke(*next_chat, "tracker", "release", task, *project, "--revision",
                                str(reclaimed["revision"]), "--claim-id", reclaimed["claim_id"],
                                "--request-id", "voluntary-release")
+        for row in (reclaimed, released):
+            self.assertIn("checkpoint put", row["checkpoint_guidance"])
+            self.assertEqual(row["checkpoint_hint"], f"richi checkpoint list {task} --project a")
         earlier_claim = reclaimed["claim_id"]
         reclaimed = self.invoke(*next_chat, "tracker", "claim", task, *project, "--revision",
                                 str(released["revision"]), "--request-id", "renewed-claim")
@@ -83,13 +86,44 @@ class TrackerCliTests(unittest.TestCase):
         stale = self.invoke("--chat", chats[winner], *finish, "--claim-id", receipt["claim_id"],
                             "--result", "Stale", "--request-id", "stale-finish", ok=False)
         self.assertEqual(stale["code"], "conflict")
-        self.invoke(*next_chat, *finish, "--claim-id", reclaimed["claim_id"], "--result", "Reports attached",
-                    "--request-id", "finish")
+        completed = self.invoke(*next_chat, *finish, "--claim-id", reclaimed["claim_id"],
+                                "--result", "Reports attached", "--request-id", "finish")
+        self.assertEqual(completed["checkpoint_hint"], reclaimed["checkpoint_hint"])
         done = self.invoke("tracker", "list", "--view", "done", "--query", "Compare")["items"]
         self.assertEqual([(row["id"], row["result"]) for row in done], [(task, "Reports attached")])
         history = self.invoke("tracker", "history", task, *project)
         self.assertNotIn(receipt["claim_id"], json.dumps(history))
         self.assertNotIn(reclaimed["claim_id"], json.dumps(history))
+
+    def test_chat_finish_requires_an_experiment_outcome_or_an_explained_skip(self):
+        self.environment["TMPDIR"] = str(self.root)
+        chat = ("--chat", "owner")
+        self.invoke(*chat, "chat", "bind", "--current")
+        project = ("--project", "a")
+        task = self.invoke("tracker", "add", "Prepare fixture", *project, "--outcome", "Test",
+                           "--request-id", "create")["task_id"]
+        self.invoke("tracker", "plan", task, *project, "--request-id", "plan")
+        claim = self.invoke(*chat, "tracker", "claim", task, *project, "--revision", "1", "--request-id", "claim")
+        finish = (*chat, "tracker", "finish", task, *project, "--revision", str(claim["revision"]),
+                  "--claim-id", claim["claim_id"], "--result", "Prepared fixture", "--request-id", "finish")
+        self.invoke(*finish, "--checkpoint-skip", "No outcome", ok=False)
+        exp = self.invoke(*chat, "--project-path", str(self.root / "a"), "cleanup", "start")["experiment"]
+        finish = (*finish, "--experiment", exp)
+        blocked = self.invoke(*finish, ok=False)
+        self.assertEqual(blocked["code"], "checkpoint_required")
+        self.assertEqual(blocked["cleanup_experiment"], exp)
+        self.assertEqual(blocked["checkpoint_hint"], claim["checkpoint_hint"])
+        for invalid in ("   ", "a" * 301, "two\nlines"):
+            self.invoke(*finish, "--checkpoint-skip", invalid, ok=False)
+        reason = "Fixture generation only"
+        receipt = self.invoke(*finish, "--checkpoint-skip", reason)
+        self.assertEqual(receipt["checkpoint_skip"], reason)
+        self.assertEqual(receipt["cleanup_report"]["experiment"], exp)
+        self.assertEqual(self.invoke(*finish, "--checkpoint-skip", reason), receipt)
+        for args in ((), ("--checkpoint-skip", "Different reason")):
+            self.assertEqual(self.invoke(*finish, *args, ok=False)["code"], "conflict")
+        history = self.invoke(*chat, "tracker", "history", task, *project)
+        self.assertNotIn(reason, json.dumps(history))
 
     def test_finish_with_experiment_reports_files_before_marking_done(self):
         self.environment["TMPDIR"] = str(self.root)
@@ -112,6 +146,7 @@ class TrackerCliTests(unittest.TestCase):
         sample.write_text("result")
         result = self.invoke(*finish, "--experiment", started["experiment"])
         self.assertEqual(result["experiment"], started["experiment"])
+        self.assertNotIn("checkpoint_hint", result)
         self.assertEqual(self.invoke(*finish, "--experiment", started["experiment"]), result)
         self.invoke(*finish, ok=False)  # A retry cannot silently drop the experiment.
         report = result["cleanup_report"]

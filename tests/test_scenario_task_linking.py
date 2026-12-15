@@ -19,7 +19,7 @@ from urllib.parse import urlencode
 
 from artifact_legacy_fixture import previous_artifact_layout
 from cli_environment import cli_environment
-from richi import map_access, memory, scenario_tasks, serve, tracker
+from richi import map_access, memory, scenario_artifacts, scenario_findings, scenario_tasks, serve, tracker
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SCENARIOS_JS = serve.BASE / "map_assets" / "scenarios.js"
@@ -202,6 +202,10 @@ class ScenarioTaskLinkingCLITests(unittest.TestCase):
         run = self.cli("scenario", "run", "audit-and-record", "--project", "svc", "--task", task)["run_id"]
         stamp = self.cli("entry", "get", task)["updated_at"]
         self.cli("entry", "put", "--json", "-", stdin_text=json.dumps(
+            dict(record, tags=["scenario-run"], expected_updated_at=stamp)))
+        self.assertNotIn("checkpoint_capture", self.cli("scenario", "next", run)["step"])
+        stamp = self.cli("entry", "get", task)["updated_at"]
+        self.cli("entry", "put", "--json", "-", stdin_text=json.dumps(
             dict(record, kind="note", expected_updated_at=stamp)))
         for args in (("next", run), ("claim", run, "audit")):
             step = self.cli("scenario", *args)["step"]
@@ -245,6 +249,185 @@ class ScenarioTaskLinkingCLITests(unittest.TestCase):
         self.assertEqual(gate["id"], "approve_experiment")
         self.assertNotIn("report_command", gate)
         self.assertNotIn("artifact_task_id", gate)
+
+    def test_outcome_prompts_distinguish_failed_tests_from_routine_progress(self):
+        run = dict(user_task_id="task:demo", project_id="svc", scope="project")
+        step = dict(id="test")
+        for data, required in (({"tests_passed": False}, True), ({"tests_passed": True}, False),
+                               ({"disproved": ["timeout"]}, True), ({"decision": False}, True),
+                               ({"root_cause": "missing input"}, True), ({"mitigation_result": "fixed"}, True),
+                               ({"findings": []}, False), ({"changed_files": ["app.py"]}, False)):
+            prompt = scenario_tasks.capture_prompt(run, step, dict(status="done", data=data))
+            self.assertEqual(prompt["required"], required, data)
+
+    def test_inline_measurements_preserve_only_the_selected_evidence(self):
+        uri = "richi://artifact/fixture/trace/versions/one/result.csv"
+        row = dict(metric="p95", value="230", unit="ms", sample="cold")
+        citation = dict(reference=uri, type="artifact", sha256="1" * 64, measurements=[row])
+        extra = dict(reference="https://example.test/other")
+        report = {"artifacts": [uri]}
+        with mock.patch.object(scenario_artifacts, "report_sources", return_value=[citation, extra]):
+            def sources(**point):
+                choice = scenario_artifacts.checkpoint_choice(None, report, "svc", {"point": point})
+                return choice["point"]["sources"]
+            self.assertEqual(sources(), [citation, extra])
+            self.assertEqual(sources(sources=[{"reference": uri}]), [citation])
+            opaque = dict(reference="ra:note-7")
+            self.assertEqual(sources(sources=[opaque]), [opaque])
+            self.assertEqual(sources(sources=[dict(reference=uri, measurements=[])]), [dict(citation, measurements=[])])
+
+    def test_recall_instructions_point_to_the_matching_journal_without_reprinting_the_claim(self):
+        preview = dict(project="svc", items=[dict(id="r1", status="rejected", why="old trial", summary="obsolete")])
+        card = dict(ref="entry:task:demo", title="Other title", checkpoints=preview)
+        text = scenario_findings.memory_evidence([card], include_summary=False)
+        self.assertIn("Checkpoint r1 (rejected) in svc", text)
+        self.assertIn("checkpoint list", text)
+        self.assertNotIn("obsolete", text)
+
+    def _submit(self, run, key, report, *, rejected=False):
+        result = self.cli("scenario", "report", run, key, "--json", "-", stdin_text=json.dumps(report))
+        self.assertEqual(result["status"], "rejected" if rejected else "accepted", result)
+        if rejected:
+            self.assertEqual(result["step_status"], "claimed")
+            self.assertTrue(result["lease_until"])
+        return result
+
+    def test_linked_experiment_captures_once_at_submission_and_reaches_the_critic(self):
+        scope = ("--project", "svc")
+        task = self.cli("tracker", "add", "Latency", *scope, "--outcome", "Check target",
+                        "--request-id", "trial")["task_id"]
+        run = self.cli("scenario", "run", "engineering-research", *scope, "--task", task,
+                       "--input", "question=Can two workers meet the target?")["run_id"]
+        first = self.cli("scenario", "next", run, "--claim")["step"]
+        self.assertEqual(first["checkpoint_capture"]["task"], task)
+        self.assertEqual(first["checkpoint_capture"]["project"], "svc")
+        self.assertFalse(first["checkpoint_capture"]["required"])
+        self.assertTrue(first["checkpoint_capture"]["required_on_failure"])
+        plan = dict(status="done", summary="Compare p95 with 200 ms",
+                    data=dict(hypotheses=["Two workers suffice"], kill_criteria=["p95 > 200 ms"]))
+        self.assertNotIn("checkpoint", self._submit(run, first["key"], plan))
+        self.cli("scenario", "answer", run, "approve_experiment", "run_experiments")
+        key = "run_experiment"
+        claim = self.cli("scenario", "claim", run, key)["step"]
+        self.assertEqual(claim["checkpoint_capture"]["task"], task)
+        self.assertTrue(claim["checkpoint_capture"]["required"])
+        self.assertEqual(claim["checkpoint_capture"]["trigger"], "measurement_evidence")
+        trace = self.root / "trace.csv"
+        trace.write_text("workers,p95_ms\n2,230\n", encoding="utf-8")
+        source = self.cli("artifact", "put", str(trace), *scope, "--id", "trace", "--base", "0",
+                          "--title", "Latency", "--type", "report", "--request-id", "trace", chat=None)["files"][0]
+        link = self.cli("artifact", "shorten", source["uri"], chat=None)["short_uri"]
+        row = dict(metric="p95", value="230", unit="ms", sample="cold", artifact=link)
+        report = dict(status="done", summary="Exceeded target", data=dict(measurements=[row]), artifacts=[link])
+        empty = dict(report, data=dict(measurements=[], no_measurements_reason="No sample"))
+        for attempt in (report, empty):
+            result = self._submit(run, key, attempt, rejected=True)
+            self.assertIn("checkpoint", str(result["reasons"]))
+            self.assertEqual(result["checkpoint_capture"]["task"], task)
+        point = dict(id="reject-2", topic="batch", stage="trial", base=None, status="rejected", by="owner",
+                     conditions={"workers": "2"}, summary="Reject two workers.", why="230 ms exceeds 200 ms",
+                     sources=[dict(type="artifact", reference=source["uri"], sha256=source["sha256"])])
+        ready = dict(report, checkpoint=dict(task=task, point=point))
+        self._submit(run, key, dict(ready, artifacts=[]), rejected=True)
+        bad_source = dict(point["sources"][0], sha256="0" * 64)
+        git_source = {"reference": "app.py", "git": {}}
+        conflict = dict(reference=link, measurements=[dict(metric="p95", value="100", unit="ms", sample="cold")])
+        for invalid in (dict(point, status="in_progress"), dict(point, sources=[bad_source]),
+                        dict(point, sources=[conflict]),
+                        dict(point, sources=[git_source])):
+            self._submit(run, key, dict(report, checkpoint=dict(task=task, point=invalid)), rejected=True)
+        history = ("checkpoint", "list", task, *scope, "--history")
+        self.assertEqual(self.cli(*history)["items"], [])
+        # Omit sources on the corrected attempt. The step has already checked the exact file and rows.
+        del point["sources"]
+        receipt = self._submit(run, key, ready)["checkpoint"]
+        self.assertEqual((receipt["task"], receipt["id"]), (task, point["id"]))
+        saved = self.cli(*history)["items"][0]
+        observation = {k: v for k, v in row.items() if k != "artifact"}
+        self.assertEqual(saved["sources"][0]["measurements"], [observation])
+        self.assertEqual(saved["sources"][0]["sha256"], source["sha256"])
+        self.assertEqual(saved["sources"][0]["reference"], source["uri"])
+        self.assertEqual(self.cli("checkpoint", "report", task, *scope)["counts"]["measurements"], 1)
+        critic = self.cli("scenario", "next", run, "--claim")["step"]
+        self.assertEqual(critic["key"], "evidence_critic")
+        self.assertEqual(critic["checkpoint_context"]["items"][0]["why"], point["why"])
+        review = dict(status="done", summary="Check cold sample",
+                      data=dict(verified_observations=["230 ms"], options=["record"], conclusion=point["why"]))
+        self._submit(run, critic["key"], review, rejected=True)
+        self._submit(run, critic["key"], dict(review, checkpoint=dict(task=task, id=point["id"])))
+        self.cli("scenario", "answer", run, "decision_gate", "record_experiment_only")
+        final = self.cli("scenario", "next", run, "--claim")["step"]
+        finish = dict(status="done", summary="Stored trace", data=dict(finalized_items=["trace"]))
+        self._submit(run, final["key"], finish, rejected=True)
+        reason = "The existing observation is unchanged. Only the trace was archived."
+        self._submit(run, final["key"], dict(finish, checkpoint=dict(task=task, skip=reason)))
+        steps = {s["key"]: s for s in self.cli("scenario", "status", run)["steps"]}
+        self.assertEqual(steps[key]["checkpoint"], receipt)
+        self.assertEqual(self.cli("scenario", "status", run, "--step", key)["checkpoint"], receipt)
+        self.assertEqual(steps[final["key"]]["checkpoint"]["skip"], reason)
+        self.assertEqual([p["id"] for p in self.cli(*history)["items"]], [point["id"]])
+
+    def test_stopping_research_reminds_the_agent_without_inventing_a_decision(self):
+        scope = ("--project", "svc")
+        task = self.cli("tracker", "add", "Trial", *scope, "--outcome", "Check target", "--request-id", "t")["task_id"]
+        run = self.cli("scenario", "run", "engineering-research", *scope, "--task", task,
+                       "--input", "question=Does this improve p95?")["run_id"]
+        first = self.cli("scenario", "next", run, "--claim")["step"]
+        self._submit(run, first["key"], dict(status="done", summary="Compare",
+                     data=dict(hypotheses=["p95 drops"], kill_criteria=["p95 grows"])))
+        result = self.cli("scenario", "answer", run, "approve_experiment", "stop")
+        self.assertEqual(result["run_status"], "done")
+        self.assertIn(task, result["checkpoint_hint"])
+        self.assertIn("checkpoint put", result["checkpoint_guidance"])
+        self.assertEqual(self.cli("checkpoint", "list", task, *scope)["items"], [])
+
+    def test_failed_step_requires_a_current_checkpoint_or_a_specific_reason(self):
+        self._add_review_and_record_scenario()
+        scope = ("--project", "svc")
+        task = self.cli("tracker", "add", "Audit", *scope, "--outcome", "Verify", "--request-id", "a")["task_id"]
+        run = self.cli("scenario", "run", "audit-and-record", *scope, "--task", task)["run_id"]
+        self.cli("scenario", "claim", run, "audit")
+        point = dict(id="old", topic="trial", stage="audit", base=None, status="rejected", by="owner",
+                     summary="Stop", why="Missing sample", sources=[{"reference": "trace.log"}])
+        dependent = dict(point, id="dependent", topic="decision", depends_on=["old"])
+        latest = dict(point, id="new", base="old", why="Sample was truncated")
+        self.cli("checkpoint", "put", task, *scope, "--json", "-", stdin_text=json.dumps([point, dependent, latest]))
+        report = dict(status="failed", reason="No sample to review")
+        rejected = self._submit(run, "audit", report, rejected=True)
+        self.assertEqual(rejected["checkpoint_capture"]["trigger"], "failed")
+        for choice in (dict(id="missing"), dict(id="old"), dict(id="dependent"), dict(id="new", skip="both"),
+                       dict(skip=" "), dict(skip="two\nlines"), dict(skip="x" * 301), dict(task="task:other", id="new")):
+            with self.subTest(choice=choice):
+                self._submit(run, "audit", dict(report, checkpoint={"task": task, **choice}), rejected=True)
+        result = self._submit(run, "audit", dict(report, checkpoint=dict(task=task, id="new")))
+        self.assertEqual(result["step_status"], "failed")
+        self.assertEqual(result["checkpoint"]["id"], "new")
+
+    def test_forks_unlinked_runs_and_outdated_claims_cannot_write_into_a_task(self):
+        self._add_review_and_record_scenario()
+        scope = ("--project", "svc")
+        task = self.cli("tracker", "add", "Audit", *scope, "--outcome", "Verify", "--request-id", "a")["task_id"]
+        start = ("scenario", "run", "audit-and-record", *scope)
+        parent = self.cli(*start, "--task", task)["run_id"]
+        fork = self.cli("scenario", "fork", parent, "--from", "audit")["run_id"]
+        point = dict(id="trial", topic="batch", stage="audit", base=None, status="done", by="agent",
+                     summary="Inspected", why="Reviewed the trace", sources=[{"reference": "trace.log"}])
+        report = dict(status="done", summary="Inspected", data=dict(findings=[]))
+        for run in (fork, self.cli(*start)["run_id"]):
+            step = self.cli("scenario", "next", run, "--claim")["step"]
+            self.assertNotIn("checkpoint_capture", step)
+            self._submit(run, "audit", dict(report, checkpoint=dict(task=task, point=point)), rejected=True)
+            self._submit(run, "audit", report)
+        self.cli("scenario", "claim", parent, "audit")
+        finding = dict(report, data=dict(findings=["Unverified result"]))
+        rejected = self._submit(parent, "audit", finding, rejected=True)
+        self.assertEqual(rejected["checkpoint_capture"]["trigger"], "data.findings")
+        linked = self.cli("scenario", "link-task", parent, "--new-task", "Another study")
+        self._submit(parent, "audit", dict(report, checkpoint=dict(task=task, point=point)), rejected=True)
+        for target in (task, linked["user_task_id"]):
+            self.assertEqual(self.cli("checkpoint", "list", target, *scope)["items"], [])
+        revised = dict(report, checkpoint=dict(task=linked["user_task_id"], point=point))
+        self.assertEqual(self._submit(parent, "audit", revised)["checkpoint"]["id"], point["id"])
 
     def test_backlog_excludes_synthetic_scenario_run_entries_and_blocks_todo_promotion_to_them(self):
         self._add_review_and_record_scenario()
@@ -341,6 +524,7 @@ class ScenarioTaskLinkingCLITests(unittest.TestCase):
             stdin_text=json.dumps({
                 "status": "done",
                 "summary": "Found 1 issue",
+                "checkpoint": {"task": "task:confirmed-1", "skip": "Duplicate of an open audit finding."},
                 "data": {"findings": [{"severity": "high", "title": "SQL injection", "file": "app.py", "line": 1}]},
             }),
         )
@@ -559,6 +743,7 @@ class ScenarioTaskLinkingCLITests(unittest.TestCase):
             stdin_text=json.dumps({
                 "status": "done",
                 "summary": "2 findings",
+                "checkpoint": {"task": tid, "skip": "Raw findings still need triage."},
                 "data": {
                     "findings": [
                         {"severity": "P0", "title": "Critical auth bypass", "file": "app.py", "line": 1},

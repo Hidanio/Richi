@@ -48,17 +48,111 @@ RESEARCH_CHECKPOINT_GUIDANCE = {
 }
 
 
+_OUTCOMES = ("measurements", "findings", "disproved", "conclusion", "decision", "finalized_items",
+             "root_cause", "mitigation_result")
+
+
+def _checkpoint_task(conn, run):
+    if run["run_kind"] != "prod" or not run["user_task_id"] or not run["project_id"]:
+        return None
+    task = run["user_task_id"]
+    if conn is not None:
+        row = conn.execute(
+            "SELECT e.tags FROM entry_projects p JOIN entries e ON e.id=p.entry_id "
+            "WHERE p.entry_id=? AND p.project_id=? AND e.kind='task'", (task, run["project_id"])
+        ).fetchone()
+        if not row or is_scenario_run_tags(row[0]):
+            return None
+    return task
+
+
+def _checkpoint_trigger(run, step, report=None):
+    if report and report["status"] == "failed":
+        return "failed"
+    if any(c["kind"] == "measurement_evidence" for c in step.get("checks", ())):
+        return "measurement_evidence"
+    if run["scope"] == "builtin" and (run["scenario_id"], step["id"]) in {
+        ("engineering-research", "finalize_and_cleanup"), ("baseline-check", "measure")
+    }:
+        return step["id"]
+    data = (report or {}).get("data") or {}
+    if data.get("tests_passed") is False:
+        return "data.tests_passed=false"
+    for key in _OUTCOMES:
+        value = data.get(key)
+        if value is not None and value not in ("", [], {}):
+            return "data." + key
+    return None
+
+
+def capture_prompt(run, step, report=None):
+    trigger = _checkpoint_trigger(run, step, report)
+    return dict(
+        task=run["user_task_id"], project=run["project_id"], required=bool(trigger), trigger=trigger,
+        required_on_failure=True, required_on_failed_tests=True, required_on_nonempty_data=list(_OUTCOMES),
+        instruction=(
+            "When authorized, record changed plans, failed attempts and pauses before handoff. "
+            "For required outcomes include a top-level checkpoint object in scenario report. "
+            "Set task to the linked task and choose one field. Use point to save a new outcome, "
+            "id to cite an existing current one, or skip to explain why no record is appropriate "
+            "(one line up to 300 characters). Never infer approval. Fix rejected reports without repeating work."
+        ),
+        point=(
+            "Use checkpoint put fields id, topic, base (null or current id), stage, status, by, summary, why "
+            "and sources (objects with reference). On measurement_evidence steps omit sources to use the "
+            "attached artifacts and their measured values. Include conditions as a map of string values "
+            "and next_step when relevant. "
+            "Use proposed, accepted, rejected, inconclusive, invalid or done for an outcome. "
+            "For cleanup_experiment or working-tree sources, use checkpoint put first and cite id."
+        ),
+    )
+
+
+def capture_report(conn, api, run, spec, report, stored, reasons):
+    """Check the live task link under the report's write lock before accepting an outcome."""
+    if reasons:
+        return {}
+    task = _checkpoint_task(conn, run)
+    if not task:
+        if "checkpoint" in report:
+            reasons.append("A checkpoint needs a production run linked to a task in this project")
+        return {}
+
+    trigger = _checkpoint_trigger(run, spec, report)
+    if "checkpoint" not in report:
+        if not trigger:
+            return {}
+        reasons.append("Missing report.checkpoint for " + trigger +
+                       ". Supply task and one of point, id or skip. Resubmit without rerunning the work.")
+    else:
+        from . import checkpoints, scenario_artifacts
+        # A rejected report keeps its lease and rejection telemetry. Roll back only the attempted point.
+        conn.execute("SAVEPOINT report_checkpoint")
+        try:
+            choice = report["checkpoint"]
+            if trigger == "measurement_evidence":
+                choice = scenario_artifacts.checkpoint_choice(conn, stored, run["project_id"], choice)
+            stored["checkpoint"] = checkpoints.report_checkpoint(
+                conn, task, run["project_id"], choice, api, required=bool(trigger))
+        except api.MemoryError as exc:
+            conn.execute("ROLLBACK TO report_checkpoint")
+            reasons.append("checkpoint: " + str(exc))
+        else:
+            return {"checkpoint": stored["checkpoint"]}
+        finally:
+            conn.execute("RELEASE report_checkpoint")
+    return {"checkpoint_capture": capture_prompt(run, spec, report)}
+
+
 def attach_checkpoint_context(conn, rendered, run_row, prefix):
     """Deliver fresh evidence on each handoff, outside templates, leases and stored results."""
-    if (run_row["run_kind"] != "prod" or not run_row["user_task_id"] or not run_row["project_id"]):
+    task = _checkpoint_task(conn, run_row)
+    if not task:
         return
     from . import checkpoints
-    task, project = run_row["user_task_id"], run_row["project_id"]
-    if conn is not None and not conn.execute(
-        "SELECT 1 FROM entry_projects p JOIN entries e ON e.id=p.entry_id "
-        "WHERE p.entry_id=? AND p.project_id=? AND e.kind='task'", (task, project)
-    ).fetchone():
-        return
+    project = run_row["project_id"]
+    if "report_command" in rendered:
+        rendered["checkpoint_capture"] = capture_prompt(run_row, rendered)
     rendered["user_task_id"] = task
     rendered["checkpoint_hint"] = prefix + checkpoints.list_arguments(task, project)
     if run_row["scope"] == "builtin" and run_row["scenario_id"] == "engineering-research":
@@ -81,6 +175,24 @@ def attach_checkpoint_context(conn, rendered, run_row, prefix):
         "Read omitted topics and relevant history before concluding. Cite the checkpoint ID and how it affects your next step.",
         "A checkpoint grants no approval.",
     )))
+
+
+def terminal_checkpoint_hint(conn, run, step):
+    """A final human gate can end a run without a subsequent agent report."""
+    if step["type"] != "gate" or run["status"] != "done":
+        return {}
+    task = _checkpoint_task(conn, run)
+    if not task:
+        return {}
+    from . import checkpoints
+    return {
+        "checkpoint_hint": "richi " + checkpoints.list_arguments(task, run["project_id"]),
+        "checkpoint_guidance": (
+            "The run ended at a human gate. Review open topics. When authorized, use checkpoint put "
+            "to record the explicit decision and its scope before handoff. Respect a request to discard "
+            "results. Do not infer a reason or treat permission to test as approval to adopt."
+        ),
+    }
 
 
 def attach_task_hints(rendered, run_row, prefix, *, conn=None):

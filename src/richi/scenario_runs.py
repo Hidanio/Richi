@@ -1461,6 +1461,7 @@ def report_step(conn, api, database, run_id, step_key, report, *, checked_projec
         if not reasons:
             reasons.extend(_measurement_instruction_errors(
                 spec["id"], rows, run_row, definition, preview, stored, ctx["steps"]))
+    capture = scenario_tasks.capture_report(conn, api, run_row, spec, report, stored, reasons)
     if reasons:
         lease_until = _format_iso(at_dt + timedelta(seconds=LEASE_SECONDS))
         conn.execute(
@@ -1471,7 +1472,7 @@ def report_step(conn, api, database, run_id, step_key, report, *, checked_projec
         _record_event(conn, at_iso, run_row["scenario_id"], run_id, step_key,
                       "report_rejected", author.by, author.agent, {"reasons": reasons})
         return {"status": "rejected", "run_id": run_id, "step_key": step_key,
-                "step_status": "claimed", "lease_until": lease_until, "reasons": reasons}
+                "step_status": "claimed", "lease_until": lease_until, "reasons": reasons, **capture}
 
     new_step_status = stored["status"]
     _adopt_unowned_run_if_needed(conn, run_row, author.by, author.agent, pre_steps=step_rows)
@@ -1481,7 +1482,7 @@ def report_step(conn, api, database, run_id, step_key, report, *, checked_projec
         (new_step_status, json.dumps(stored, ensure_ascii=False, separators=(",", ":")),
          report.get("reason") if new_step_status == "failed" else None, at_iso, run_id, step_key),
     )
-    event_detail = {"summary": stored["summary"][:300]}
+    event_detail = {"summary": stored["summary"][:300], **capture}
     if new_step_status == "failed" and report.get("reason"):
         event_detail["reason"] = str(report["reason"])[:500]
     if "exit_code" in stored:
@@ -1496,7 +1497,7 @@ def report_step(conn, api, database, run_id, step_key, report, *, checked_projec
     if task_milestone:
         scenario_tasks.sync_run_task(conn, api, run_row, step_rows, definition)
     return {"status": "accepted", "run_id": run_id, "step_key": step_key,
-            "step_status": new_step_status, "run_status": run_row["status"]}
+            "step_status": new_step_status, "run_status": run_row["status"], **capture}
 
 
 def answer_step(conn, api, database, run_id, step_key, value, *, comment=None, checked_project=None,
@@ -1563,7 +1564,8 @@ def answer_step(conn, api, database, run_id, step_key, value, *, comment=None, c
                                                   runtime_io=runtime_io)
     if task_milestone:
         scenario_tasks.sync_run_task(conn, api, run_row, step_rows, definition)
-    return {"status": "answered", "run_id": run_id, "step_key": step_key, "run_status": run_row["status"]}
+    return {"status": "answered", "run_id": run_id, "step_key": step_key, "run_status": run_row["status"],
+            **scenario_tasks.terminal_checkpoint_hint(conn, run_row, step)}
 
 
 def _has_other_blocking_failure(step_rows, by_def, exclude_key):
@@ -1798,6 +1800,8 @@ def _format_status(run_row, step_rows, definition, *, view="scenario-status", is
         if row["result_json"]:
             parsed = json.loads(row["result_json"])
             item["summary"] = parsed.get("summary", "")
+            if "checkpoint" in parsed:
+                item["checkpoint"] = parsed["checkpoint"]
             if "answer" in parsed:
                 item["answer"] = parsed["answer"]
             if parsed.get("artifacts"):
@@ -1843,7 +1847,7 @@ def step_result(conn, api, run_id, step_key, *, checked_project=None):
         raise api.NotFoundError("Unknown run step")
     attempts, status, result_json, matrix_json = row
     result = json.loads(result_json) if result_json else {}
-    fields = ("summary", "files", "evidence", "exit_code", "agent", "chat")
+    fields = ("summary", "files", "evidence", "exit_code", "agent", "chat", "checkpoint")
     output = {key: result[key] for key in fields if key in result}
     if matrix_json:
         output["matrix"] = json.loads(matrix_json)

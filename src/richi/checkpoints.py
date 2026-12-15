@@ -68,7 +68,7 @@ def _conditions(values):
     return values
 
 
-def _validate(journal, obj, settings, api, *, existing=None):
+def _validate(journal, obj, settings, api, *, existing=None, confirming=None):
     from . import artifacts, cleanup, git_evidence
     conn, project = journal.conn, journal.project
     api.fields(obj, FIELDS)
@@ -93,7 +93,8 @@ def _validate(journal, obj, settings, api, *, existing=None):
     if "experiment" in point:
         api.identifier(point["experiment"], "experiment")
     if "cleanup_experiment" in point:
-        if existing is not None:
+        # A restored journal can retain an experiment ID after its local receipt is gone.
+        if existing is not None or (confirming and confirming.get("cleanup_experiment") == point["cleanup_experiment"]):
             cleanup.validate_experiment_id(point["cleanup_experiment"])
         else:
             cleanup.verify_experiment(settings, point["cleanup_experiment"], project)
@@ -103,7 +104,10 @@ def _validate(journal, obj, settings, api, *, existing=None):
         raise MemoryError("Duplicate dependency in depends_on")
     for dependency in deps:
         api.identifier(dependency, "depends_on")
-    point["sources"] = api.sources(point.get("sources"))
+    try:
+        point["sources"] = api.sources(point.get("sources"))
+    except git_evidence.GitEvidenceError as exc:
+        raise MemoryError(str(exc)) from exc
     if not point["sources"]:
         raise MemoryError("A checkpoint needs at least one source")
     if existing is not None:
@@ -474,6 +478,38 @@ def put(conn, task_id, project, obj, api, settings=None):
     return journal.append(_validate(journal, obj, settings, api, existing=existing), api)
 
 
+def skip_reason(value):
+    """Keep the explanation short enough to include in a step or tracker receipt."""
+    if (not isinstance(value, str) or not value.strip() or len(value) > 300
+            or value.splitlines() != [value] or any(ord(char) < 32 for char in value)):
+        raise MemoryError("Explain why no checkpoint is needed in one nonempty line of at most 300 characters")
+    return value.strip()
+
+
+def report_checkpoint(conn, task, project, choice, api, *, required):
+    """Bind the step to a current outcome, or keep an explicit exception in its receipt."""
+    if not isinstance(choice, dict) or choice.get("task") != task:
+        raise MemoryError("Set checkpoint.task to the linked task returned by scenario next")
+    keys = set(choice) - {"task"}
+    if keys == {"skip"}:
+        return dict(task=task, project=project, skip=skip_reason(choice["skip"]))
+    if keys == {"id"}:
+        identity = api.identifier(choice["id"], "checkpoint.id")
+    elif keys == {"point"} and isinstance(choice["point"], dict):
+        point = choice["point"]
+        if "cleanup_experiment" in point:
+            raise MemoryError("Use checkpoint put to verify cleanup_experiment, then cite checkpoint.id")
+        identity = put(conn, task, project, point, api)["id"]
+    else:
+        raise MemoryError("Supply exactly one of checkpoint.point, checkpoint.id or checkpoint.skip")
+    view = open_journal(conn, task, project).view(identity)
+    if not view["current"] or view["needs_recheck"]:
+        raise MemoryError("Check the current topic and evidence before citing this checkpoint")
+    if required and view["status"] == "in_progress":
+        raise MemoryError("Record the outcome before reporting, not just the start of the trial")
+    return dict(task=task, project=project, id=identity)
+
+
 def confirm(conn, task_id, project, checkpoint_id, *, new_id, by=None, reason=None, review_token=None,
             settings=None, api=None):
     """Re-confirm a current topic checkpoint against updated live entries and upstream topic heads."""
@@ -531,7 +567,7 @@ def confirm(conn, task_id, project, checkpoint_id, *, new_id, by=None, reason=No
         candidate["depends_on"] = updated_deps
     else:
         candidate.pop("depends_on", None)
-    res = journal.append(_validate(journal, candidate, settings, api), api, confirmation=confirmation)
+    res = journal.append(_validate(journal, candidate, settings, api, confirming=point), api, confirmation=confirmation)
     return dict(res, base=checkpoint_id)
 
 
@@ -1102,6 +1138,10 @@ def _build_continuation(task_meta, project, items, settled, lang, *, past=(), pa
             lines.append(("Ещё решений вне выдержки: {}. Проверь полный результат checkpoint resume."
                           if ru else "{} decisions omitted. Read the full checkpoint resume result.").format(len(ordered) - 8))
             add_cmd(_task_command("resume", task_id, *_option("--project", project)))
+    lines.append("Если запись разрешена, сохрани решение, отказ, изменение условий или паузу с причиной и источником "
+                 "через checkpoint put до передачи задачи. Пропускай рутинные шаги." if ru else
+                 "When writes are authorized, use checkpoint put before handoff for a decision, failure, "
+                 "changed conditions or a pause. Include the reason and source. Skip routine steps.")
     lines.extend(["", ("Сначала проверь состояние и источники через CLI, затем предложи следующий проверяемый шаг."
                        if ru else
                        "Inspect the task and cited sources via the CLI commands first, then propose the next verifiable step.")])

@@ -644,16 +644,25 @@ DETAILS = {
     "tracker claim": dict(about="""
         Claim the planned task for the current bound chat or local operator.
         Keep the returned claim_id for finishing or releasing this assignment.
-        Read the current board state after a lost reply or ownership conflict.""",
+        Read the current board state after a lost reply or ownership conflict.
+        In a chat, use checkpoint_hint to read earlier attempts before starting.""",
         examples=(("", "richi tracker claim task:EXAMPLE-17 --project demo --revision 1 --request-id claim-17"),)),
     "tracker finish": dict(about="""
         Complete this assignment using its private claim ID and revision.
         Describe the actual result. For an experiment, pass --experiment to inspect
         its files before marking the task done and return cleanup_report with the
-        result. File removal requires a separate approval and cleanup apply.""",
+        result. File removal requires a separate approval and cleanup apply.
+        For a chat assignment with --experiment, save the outcome first with
+        checkpoint put. Set cleanup_experiment to the same experiment ID.
+        If there is no useful outcome, explain why with --checkpoint-skip.
+        Retrying a successful request requires the same reason.""",
         examples=(("", 'richi tracker finish task:EXAMPLE-17 --project demo --revision 2 '
                   '--claim-id CLAIM_ID --result "Attached the benchmark report" --request-id finish-17 '
-                  '--experiment EXPERIMENT'),), see=("cleanup report",)),
+                  '--experiment EXPERIMENT'),
+                  ("No trial took place", 'richi tracker finish task:EXAMPLE-18 --project demo --revision 2 '
+                   '--claim-id CLAIM_ID --result "Prepared the fixture" --request-id finish-18 '
+                   '--experiment EXPERIMENT --checkpoint-skip "Only generated disposable test files"')),
+        see=("checkpoint put", "cleanup report")),
     "tracker release": dict(about="""
         Give up this assignment. Its task returns to Planned and can be taken
         again with a new claim.""",
@@ -1122,8 +1131,12 @@ DETAILS = {
     "scenario release": dict(
         examples=(("", "richi scenario release run-review-20261127-0001 angle.0"),)),
     "scenario report": dict(about="""
-        Validates declared outputs and checks (see richi scenario catalog). All
-        project-bound checks (file_exists, evidence_git, no_dirty_git,
+        Validates declared outputs and checks (see richi scenario catalog).
+        On linked production tasks, follow checkpoint_capture for failures,
+        measurements, findings and decisions. Supply checkpoint.task and one
+        of point, id or a reason in skip. Fix and resubmit a rejected report
+        without rerunning the experiment. Project-bound checks
+        (file_exists, evidence_git, no_dirty_git,
         findings_grounded) require --project-path. By default a rejected report
         returns reasons on stdout (exit 0) and leaves the step claimed; pass
         --fail-on-reject in shell pipelines to exit 1 after committing rejection

@@ -167,6 +167,34 @@ def report_sources(conn, report, project, *, checked=False, require_links=False)
     return list(citations.values())
 
 
+def checkpoint_choice(conn, report, project, choice):
+    """Reuse the checked files and observations of this measurement step only."""
+    point = choice.get("point") if isinstance(choice, dict) else None
+    if not isinstance(point, dict) or not report.get("artifacts"):
+        return choice
+    attached = report_sources(conn, report, project, checked=True)
+    if "sources" not in point:
+        return dict(choice, point=dict(point, sources=attached))
+    if not isinstance(point["sources"], list):
+        return choice
+    by_uri = {s["reference"]: s for s in attached}
+    sources = []
+    for source in point["sources"]:
+        ref = source.get("reference") if isinstance(source, dict) else None
+        if isinstance(ref, str) and (ref.startswith("richi://artifact/") or artifact_shortlinks.is_token(ref)):
+            uri = artifact_shortlinks.expand(conn, ref, project=project)
+            citation = by_uri.get(artifact_objects.uppercase_escapes(uri))
+            if citation:
+                if "measurements" in source:
+                    rows = source["measurements"]
+                    if not isinstance(rows, list) or any(row not in citation.get("measurements", ()) for row in rows):
+                        raise ArtifactError("invalid_reference", "Checkpoint measurements must come from this report's matching artifact")
+                # A supplied hash or type must still pass normal checkpoint validation.
+                source = {**citation, **source}
+        sources.append(source)
+    return dict(choice, point=dict(point, sources=sources))
+
+
 def _append_observation(source, observation):
     rows = source.setdefault("measurements", [])
     if len(rows) >= measurement_values.MAX_OBSERVATIONS:

@@ -844,12 +844,12 @@ def _memory_lines(card, position, include_summary):
         ref = "item %d in data.%s" % (position, "cards" if include_summary else "refs")
     title = "" if card.get("title_truncated") else _memory_text(card.get("title"))
     heading = warning + ref
-    if not include_summary:
+    preview = card.get("checkpoints")
+    if not include_summary and not preview:
         if title:
             yield heading + ": " + title
         yield heading
         return
-    preview = card.get("checkpoints")
     if preview:
         # A task may have matched only through its journal. Forward that
         # evidence with its scope instead of unrelated task prose.
@@ -863,6 +863,9 @@ def _memory_lines(card, position, include_summary):
                 flags.append("approximate")
             marker = (heading + " — snapshot only, verify the current topic before use. Checkpoint "
                       + _memory_text(point["id"]) + " (" + ", ".join(flags) + ")")
+            if not include_summary:
+                yield marker + " in " + scope + ". Read checkpoint list before use."
+                break
             conditions = json.dumps(point.get("conditions", {}), ensure_ascii=False, sort_keys=True)
             yield (marker + " in " + scope + " " + _memory_text(conditions) + " — "
                    + _memory_text(point["summary"]) + " — " + _memory_text(point["why"]))

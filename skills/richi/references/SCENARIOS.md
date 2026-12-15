@@ -215,13 +215,35 @@ Rules inside the loop:
    During an approved experiment, record an `in_progress` checkpoint with inputs,
    evidence, the next step and any `cleanup_experiment`. After the decision,
    append the supported conclusion with the current base and review the report.
-   Forks and evaluations omit the live task hint. No step writes a checkpoint
-   automatically.
+   Forks and evaluations omit the live task hint.
    On `type: "storage"` steps, `step.storage` also
    provides `effective_artifact_id`, `existing` (current HEAD UUID/URI/version
    when present), `recommended_base` (`"0"` for v1 or HEAD UUID for v2+ omitting
    `--title`/`--type`), and `commands.put_stdin`, while `artifacts_required`
    (`count`, default 1) rejects reports missing sealed artifact URIs.
+5. On a project `prod` run linked to a user task, read `step.checkpoint_capture`
+   on agent steps in `next` or `claim` even if the task has no prior checkpoints.
+   A step can start with `required: false` and still require a checkpoint once
+   you know the outcome. Include a top-level
+   [`checkpoint`](CHECKPOINTS.md#report-a-scenario-result) in `scenario report`
+   for any of the following cases.
+   - The report has `status: "failed"`.
+   - The step checks `measurement_evidence`, even with no measurements.
+   - `data.tests_passed` is false, even if the step completed.
+   - Any of `data.measurements`, `data.findings`, `data.disproved`,
+     `data.root_cause`, `data.mitigation_result`, `data.conclusion`,
+     `data.decision` or `data.finalized_items` is nonempty.
+   - The built-in step is `engineering-research.finalize_and_cleanup` or `baseline-check.measure`.
+
+   When a human gate ends a linked run, review the open topics using the
+   returned hint. Record only authorized outcomes. Respect a request to
+   discard the result. A gate never writes a checkpoint on the user's behalf.
+
+   Other steps on the same run may include a checkpoint. Omit the field for
+   unlinked runs, runs without a project, forks and evaluations. Richi rejects
+   a missing required field or an invalid checkpoint and keeps the step claimed.
+   Read `reasons`, fix the report and resubmit it without repeating the trial.
+   Check the returned `status` even when the CLI exits successfully.
 
 Parallel steps, explicit lease handoff, human gates and resuming after compaction:
 

@@ -345,6 +345,8 @@ def add_tracker_commands(commands, limit, positive_int):
     finish.add_argument("--result", required=True, help="Actual outcome to record with completion")
     finish.add_argument("--experiment", metavar="EXPERIMENT",
                         help="Include the read-only cleanup report for this experiment before completing the task")
+    finish.add_argument("--checkpoint-skip", metavar="REASON",
+                        help="With --experiment, explain why no checkpoint applies (one line, 1–300 characters)")
     for action in (capture, add, promote, defer, restore, plan, claim, finish, release, requeue):
         action.add_argument("--project", required=True, help="Registered project ID")
         action.add_argument("--request-id", required=True, metavar="KEY",

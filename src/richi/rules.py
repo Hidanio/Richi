@@ -843,6 +843,12 @@ def show(conn, api, workspace, project_id, agent=None, unmatched_path=None, *, s
         agents=", ".join(item["id"] + ": " + item["name"] for item in known))
     result = {"view": "rules", "workspace": workspace, "project": project_id, "agent": agent, "rules": applicable,
               "note": NOTE.format(project=" and project " + project_id if project_id else "", skills=skill_note)}
+    if project_id is not None:
+        result["note"] += (
+            " Richi task guidance. When writes are authorized, record decisions, failed attempts, changed "
+            "conditions and pauses with checkpoint put before handoff. Include why, evidence and next step. "
+            "Skip routine edits. Follow checkpoint_capture on linked scenario steps."
+        )
     selected = writing_selection(conn)
     result["writing_skill"] = writing_context(selected)
     if result["writing_skill"]:

@@ -213,7 +213,7 @@ def add_commands(commands, api):
     report_cmd.add_argument("run_id", metavar="RUN", help="Run ID")
     report_cmd.add_argument("step_key", metavar="STEP", help="Claimed step key to report")
     report_cmd.add_argument("--json", required=True, metavar="FILE",
-                            help="JSON report object with status, summary, optional data/files/evidence; - reads stdin")
+                            help="JSON report with status, summary and any required checkpoint, data, files or evidence. Use - for stdin")
     report_cmd.add_argument("--expected-revision", type=_argument_revision, metavar="N",
                             help="Require the run's current revision to equal N (optimistic concurrency)")
     report_cmd.add_argument("--fail-on-reject", action="store_true",
