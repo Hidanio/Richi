@@ -2,6 +2,8 @@
 
 from contextlib import closing
 import hashlib
+import heapq
+from itertools import islice
 import json
 import os
 import re
@@ -313,57 +315,117 @@ def _legacy_research_result(record):
     return None
 
 
-def _checkpoint_tree(journal, offset, limit, selected):
-    """Keep side topics beside the exact revision where they started, across pages."""
-    journal.preload()
-    ids = journal.all_ids()
-    number = {cid: n for n, cid in enumerate(reversed(ids), 1)}
-    branches = {}
-    side = set()
-    for topic in journal.topics():
-        origin = journal.get(journal.head(topic)).get("branch_from")
-        if origin is not None:
-            revisions = journal.all_ids(topic=topic)
-            branches.setdefault(origin, []).append(revisions)
-            side.update(revisions)
+def _checkpoint_count(journal, topic=None, after=""):
+    """Count revisions using just the ordered timestamp keys, optionally after a known revision."""
+    prefix = journal.stream(topic)
+    return journal.conn.execute("SELECT count(*) FROM metadata WHERE key>? AND key<?",
+                                (prefix + after, prefix[:-1] + ";")).fetchone()[0]
 
-    # The stack visits the main line and each branch oldest first. Only the
-    # visible page needs full historical records, even with a long experiment.
-    stack = [(cid, 0) for cid in ids if cid not in side]
-    ordered = []
-    while stack:
-        cid, depth = stack.pop()
-        ordered.append((cid, depth))
-        for lane in sorted(branches.get(cid, ()), key=lambda lane: number[lane[-1]], reverse=True):
-            stack.extend((child, depth + 1) for child in lane)
-    if len(ordered) != len(ids):
-        raise memory.MemoryError("Invalid checkpoint branch")
-    if offset is None:
-        focus = selected or (ids[0] if ids else None)
-        index = next((i for i, (cid, _) in enumerate(ordered) if cid == focus), 0)
-        offset = index // limit * limit
+
+def _checkpoint_preview(point):
+    text = point["summary"]
+    return dict(id=point["id"], topic=point["topic"], status=point["status"],
+                summary=text if len(text) <= 180 else text[:179].rstrip() + "…")
+
+
+def _checkpoint_summary(journal):
+    journal.preload()
+    heads = [journal.view(cid) for cid in journal.all_ids(history=False)]
+    active = [p for p in heads if p["status"] == "in_progress"]
+    latest = (active or heads)[0] if heads else None
+    return dict(project=journal.project, summary=True, total=_checkpoint_count(journal),
+                branch_count=sum("branch_from" in p for p in heads), active_count=len(active),
+                attention_count=sum(p["needs_recheck"] for p in heads),
+                latest=dict(_checkpoint_preview(latest), stage=latest["stage"]) if latest else None)
+
+
+def _checkpoint_window(journal, topics, offset, limit):
+    """Merge main topics by timestamp without materializing the history of any lane."""
+    if len(topics) == 1:
+        return journal.ids(True, topics[0], limit, offset)
+
+    def stamps(topic):
+        prefix = journal.stream(topic)
+        for key, cid in journal.conn.execute(
+            "SELECT key, value FROM metadata WHERE key>=? AND key<? ORDER BY key DESC",
+            (prefix, prefix[:-1] + ";"),
+        ):
+            yield key[len(prefix):], cid
+
+    merged = heapq.merge(*(stamps(topic) for topic in topics), reverse=True)
+    return [cid for _, cid in islice(merged, offset, offset + limit)]
+
+
+def _checkpoint_branches(journal, heads, child_counts):
+    """A later revision changes the branch preview, but not the order of its siblings."""
+    branches = []
+    for head in heads:
+        prefix = journal.stream(head["topic"])
+        count, first = journal.conn.execute(
+            "SELECT count(*), min(key) FROM metadata WHERE key>=? AND key<?",
+            (prefix, prefix[:-1] + ";"),
+        ).fetchone()
+        preview = _checkpoint_preview(head)
+        preview.update(count=count, child_count=child_counts.get(head["topic"], 0),
+                       needs_recheck=journal.view(head["id"])["needs_recheck"])
+        branches.append((first[len(prefix):], preview))
+    return [preview for _, preview in sorted(branches)]
+
+
+def _checkpoint_tree(journal, offset, limit, selected, lane_id):
+    """A lane contains either all main topics or one side topic, including prior revisions."""
+    journal.preload()
+    heads = [journal.get(journal.head(topic)) for topic in journal.topics()]
+    branches = {}
+    for head in heads:
+        if "branch_from" in head:
+            branches.setdefault(head["branch_from"], []).append(head)
+    child_counts = {}
+    for parent, children in branches.items():
+        topic = journal.get(parent)["topic"]
+        child_counts[topic] = child_counts.get(topic, 0) + len(children)
+    target = journal.get(selected or lane_id) if selected or lane_id else None
+    revisions = _checkpoint_count(journal)
+
+    def number(cid):
+        return revisions - _checkpoint_count(journal, after=journal.get(cid)["created_at"])
+
+    lane = None
+    if target and "branch_from" in target:
+        topics = [target["topic"]]
+        latest_id = journal.head(target["topic"])
+        origin = target["branch_from"]
+        lane = dict(id=latest_id, topic=target["topic"], origin_id=origin, origin_number=number(origin))
+    else:
+        main = [head for head in heads if "branch_from" not in head]
+        latest = max(main, key=lambda p: p["created_at"], default=None)
+        latest_id = latest["id"] if latest else None
+        # The global history index is already the main lane until a side topic is created.
+        topics = [head["topic"] for head in main] if branches else [None]
+    total = sum(_checkpoint_count(journal, topic) for topic in topics) if branches else revisions
+    if selected:
+        newer = sum(_checkpoint_count(journal, topic, target["created_at"]) for topic in topics)
+        offset = newer // limit * limit
     items = []
-    for cid, depth in ordered[offset:offset + limit]:
+    for cid in reversed(_checkpoint_window(journal, topics, offset, limit)):
         point = journal.view(cid)
-        point["depth"] = depth
-        point["number"] = number[cid]
-        if depth:
-            origin = point["branch_from"]
-            point["origin_number"] = number[origin]
+        point.update(number=number(cid), branches=_checkpoint_branches(journal, branches.get(cid, ()), child_counts))
         items.append(point)
-    more = offset + limit < len(ids)
-    return dict(tree=True, project=journal.project, task=journal.task_id, items=items,
-                total=len(ids), offset=offset, branch_count=sum(map(len, branches.values())),
-                has_more=more, next_offset=offset + limit if more else None)
+    more = offset + limit < total
+    return dict(tree=True, project=journal.project, task=journal.task_id, lane=lane,
+                latest_id=latest_id, items=items, total=total, offset=offset,
+                branch_count=sum(map(len, branches.values())), has_more=more,
+                next_offset=offset + limit if more else None)
 
 
 def _checkpoint_page(conn, record, params, *, schema=0):
     """Keep decisions separate from the board shared by a task's projects."""
     from . import checkpoints
 
-    history = params.get("checkpoints") == "history"
+    mode = params.get("checkpoints", "current")
+    history = mode == "history"
     topic = params.get("checkpoint_topic")
-    for name in ("checkpoint_topic", "checkpoint_before", "checkpoint_after",
+    for name in ("checkpoint_topic", "checkpoint_lane", "checkpoint_before", "checkpoint_after",
                  "checkpoint_impact", "checkpoint_resume_topic", "checkpoint_pick"):
         if params.get(name) is not None:
             memory.identifier(params[name], name)
@@ -373,17 +435,22 @@ def _checkpoint_page(conn, record, params, *, schema=0):
         if len(record["project_ids"]) != 1:
             if not any(checkpoints.has_any(conn, task_id, pid) for pid in record["project_ids"]):
                 return None
+            if mode == "summary":
+                return {"project": None, "summary": True}
             chooser = {"project": None, "history": history, "topic": topic}
-            if params.get("checkpoints") == "tree":
+            if mode == "tree":
                 chooser["tree"] = True
             return chooser
         scope = record["project_ids"][0]
     offset = params.get("checkpoint_offset", 0)
     limit = 5
     journal = checkpoints.open_journal(conn, task_id, scope)
-    if params.get("checkpoints") == "tree":
+    if mode == "summary":
+        return _checkpoint_summary(journal)
+    if mode == "tree":
         limit = 20
-        page = _checkpoint_tree(journal, params.get("checkpoint_offset"), limit, params.get("checkpoint_impact"))
+        selected = params.get("checkpoint_impact") or params.get("checkpoint_pick")
+        page = _checkpoint_tree(journal, offset, limit, selected, params.get("checkpoint_lane"))
         offset = page["offset"]
     else:
         page = checkpoints.list_points(conn, task_id, scope, history=history, topic=topic,
@@ -431,7 +498,7 @@ def handle_tracker_http(database, store, workspace, settings, *, query=None, bod
             if card:
                 allowed = {
                     "ref", "project", "thought", "full",
-                    "checkpoints", "checkpoint_offset", "checkpoint_topic",
+                    "checkpoints", "checkpoint_offset", "checkpoint_topic", "checkpoint_lane",
                     "checkpoint_before", "checkpoint_after", "checkpoint_impact",
                     "checkpoint_resume", "checkpoint_resume_topic", "checkpoint_report",
                     "checkpoint_pick",
@@ -446,9 +513,12 @@ def handle_tracker_http(database, store, workspace, settings, *, query=None, bod
                     len(values) != 1 for values in fields.values()):
                 raise ValueError
             params = {key: values[0] for key, values in fields.items()}
+            mode = params.get("checkpoints", "current")
             if card and (params.get("full", "0") not in {"0", "1"}
-                         or params.get("checkpoints", "current") not in {"current", "history", "tree"}
-                         or ("checkpoint_topic" in params and params.get("checkpoints") != "history")
+                         or mode not in {"current", "history", "tree", "summary"}
+                         or (mode == "summary" and any(name.startswith("checkpoint_") for name in params))
+                         or ("checkpoint_lane" in params and mode != "tree")
+                         or ("checkpoint_topic" in params and mode != "history")
                          or ("checkpoint_before" in params) != ("checkpoint_after" in params)
                          or params.get("checkpoint_resume", "0") not in {"0", "1"}
                          or ("checkpoint_resume_topic" in params and params.get("checkpoint_resume") != "1")

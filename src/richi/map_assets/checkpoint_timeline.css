@@ -1,134 +1,189 @@
-.point-legend {
+.task-progress { min-width: 0; display: grid; gap: 12px; scroll-margin-top: 12px }
+.progress-tabs, .progress-strip, .path-heading, .path-arrows, .path-dependent {
   display: flex;
-  justify-content: space-between;
   align-items: center;
-  gap: 8px;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+}
+.progress-tabs { border-bottom: 1px solid var(--line); gap: 22px }
+.progress-tabs a {
+  display: flex;
+  align-items: center;
+  text-decoration: none;
   color: var(--muted);
-  font-size: 12px;
-  font-weight: 600;
-  margin-top: 6px;
+  font-size: 15px;
+  min-height: 44px;
+  border-bottom: 3px solid transparent;
 }
-.point-line {
-  --indent: 27px;
-  --rail: var(--line-strong);
+.progress-tabs a[aria-current], .progress-tabs a:hover {
+  color: var(--accent);
+  border-color: currentColor;
+  font-weight: 650;
+}
+.progress-strip {
+  background: var(--panel-soft);
+  border-radius: 9px;
+  padding: 9px 13px;
+  font-size: 14px;
+}
+.progress-strip a { font-weight: 600; min-width: 0; overflow-wrap: anywhere }
+.progress-strip .meta { margin-left: auto }
+.task-progress .checkpoint-nav { gap: 5px 16px }
+.task-progress .checkpoint-nav a { text-decoration: none; line-height: 30px }
+.task-progress .checkpoint-nav a:hover { text-decoration: underline }
+.task-progress .checkpoint-nav a[aria-current] { color: var(--accent); background: var(--soft); padding: 0 10px; border-radius: 7px }
+.checkpoint-fold { margin-top: 0; background: var(--panel); border: 1px solid var(--line); border-radius: 9px }
+.checkpoint-fold > summary { padding: 12px 14px; color: var(--ink); font-weight: 600; font-size: 14px }
+.path-heading { border-top: 1px solid var(--line); padding-top: 12px; font-size: 14px }
+.path-arrows { margin-left: auto; gap: 6px }
+.path-arrows[hidden],.path-inspector[hidden] { display: none }
+.path-arrows button { font-size: 18px; width: 40px; height: 36px; padding: 0; line-height: 1 }
+.path-arrows button:disabled { opacity: .46; cursor: default }
+.decision-path {
+  display: flex;
   list-style: none;
-  padding: 0;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scroll-snap-type: x proximity;
+  padding: 2px 3px 10px;
   margin: 0;
+  scrollbar-color: var(--line-strong) transparent;
+  scrollbar-width: thin;
+}
+.decision-path > li {
+  position: relative;
   min-width: 0;
+  padding-top: 25px;
+  flex: 0 0 clamp(192px,22%,254px);
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  scroll-snap-align: start;
+  scroll-margin-inline: 3px;
+  margin-right: 14px;
 }
-.point-line > li {
-  position: relative;
-  margin: 0;
-  --marker: var(--accent);
-  padding: 0 0 10px var(--indent);
-  min-width: 0;
-}
-.point-line > li::before {
+.decision-path > li:last-child { margin-right: 0 }
+.decision-path > li:not(:last-child)::before {
   content: "";
   position: absolute;
-  left: 7px;
-  top: 0;
-  bottom: 0;
-  width: 2px;
-  background: var(--rail);
+  height: 2px;
+  width: calc(100% + 14px);
+  top: 10px;
+  left: 18px;
+  background: var(--line-strong);
 }
-.point-line:not(.branch) > li:first-child::before { top: 24px }
-.point-line > li:last-child:not(:has(> .branch))::before { bottom: auto; height: 24px }
-.point-line:not(.branch) > li:only-child:not(:has(> .branch))::before { display: none }
-.point-line.branch {
-  --rail: light-dark(#9eace9,#6379be);
-  position: relative;
-  padding-top: 8px;
-}
-.point-line.branch::before {
+.decision-path > li::after {
   content: "";
   position: absolute;
-  left: calc(7px - var(--indent));
-  top: 0;
-  width: var(--indent);
-  height: 22px;
-  border: solid var(--rail);
-  border-width: 0 0 2px 2px;
-  border-bottom-left-radius: 12px;
-}
-.point-line > li > a {
-  display: block;
-  position: relative;
-  width: fit-content;
-  font-size: 12px;
-  font-weight: 600;
-  padding-bottom: 5px;
-}
-.point-line.branch > li:first-child::before { top: 14px }
-.point-line.branch > li:only-child:not(:has(> .branch))::before { height: 34px }
-.point-line > li > .checkpoint {
-  display: block;
-  margin: 0;
-  border: 1px solid var(--line);
-  padding: 0;
-  overflow-wrap: anywhere;
-}
-.point-line > li > .checkpoint[open] { border-color: var(--accent) }
-.point-line > li > .checkpoint > summary {
-  position: relative;
-  list-style: none;
-  padding: 11px 34px 11px 14px;
-  cursor: pointer;
-  border-radius: 8px;
-  display: grid;
-  color: var(--ink);
-  gap: 3px;
-  scroll-margin-top: 24px;
-}
-.point-line .checkpoint > summary::-webkit-details-marker { display: none }
-.point-line > li > .checkpoint > summary:hover { background: var(--soft) }
-.point-line summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px }
-.point-line > li > .checkpoint > summary::before {
-  content: "";
-  position: absolute;
-  left: calc(-1px - var(--indent));
-  top: 16px;
-  width: 12px;
-  height: 12px;
-  background: var(--marker);
+  top: 5px;
+  left: 12px;
+  width: 8px;
+  height: 8px;
+  background: var(--marker,var(--accent));
   border: 2px solid var(--panel);
   border-radius: 50%;
-  box-shadow: 0 0 0 1px var(--marker);
+  box-shadow: 0 0 0 1px var(--marker,var(--accent));
 }
-.point-line > .mark-done, .point-line > .mark-accepted { --marker: light-dark(#22815e,#6acba3) }
-.point-line > .mark-invalid, .point-line > .mark-rejected { --marker: var(--error) }
-.point-line > .mark-in_progress, .point-line > .mark-inconclusive { --marker: light-dark(#b67900,#e6b353) }
-.point-line > li > .checkpoint > summary::after {
+.decision-path > li.chosen::after { box-shadow: 0 0 0 2px var(--marker,var(--accent)), 0 0 0 5px var(--soft) }
+.mark-done, .mark-accepted { --marker: light-dark(#18754d,#73d6ae) }
+.mark-rejected, .mark-invalid { --marker: var(--error) }
+.mark-in_progress, .mark-inconclusive { --marker: light-dark(#965700,#f2c264) }
+.path-point {
+  width: 100%;
+  min-height: 109px;
+  position: relative;
+  display: grid;
+  align-content: start;
+  gap: 5px;
+  padding: 12px 14px;
+  text-align: left;
+  background: var(--panel);
+  color: var(--ink);
+  overflow-wrap: anywhere;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+}
+.path-point[aria-expanded=true], .path-fork[aria-expanded=true], .decision-path button:hover, .branch-options a:hover {
+  border-color: var(--accent);
+  background: var(--soft);
+}
+.path-point::after {
   content: "";
   position: absolute;
+  top: 16px;
   right: 15px;
-  top: 17px;
-  width: 7px;
-  height: 7px;
+  width: 6px;
+  height: 6px;
   border: solid var(--muted);
   border-width: 0 1.5px 1.5px 0;
   transform: rotate(45deg);
 }
-.point-line > li > .checkpoint[open] > summary::after { transform: rotate(225deg); top: 21px }
-.point-line > li > .checkpoint > :not(summary) { margin: 8px 14px 12px; font-size: 14px }
-.point-line .point-title { font-weight: 650; display: flex; flex-wrap: wrap; gap: 5px 8px; align-items: center }
-.point-line .point-title .checkpoint-badge { font-weight: 550 }
-.point-line .point-stub { padding-top: 0 }
-.point-line .point-summary { font-size: 14px; white-space: pre-line }
-.point-line .checkpoint:not([open]) .point-summary { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden }
-.point-impact .checkpoint-panel { background: var(--panel-soft); padding: 10px; font-size: 13px }
-.point-impact .checkpoint { padding: 9px 10px }
-.point-impact .checkpoint h4 { font-size: 14px }
-/* Keep the reading column wide for deep branches. The origin link stays visible. */
-.point-line .branch .branch .branch > li { padding-left: 0 }
-.point-line .branch .branch .branch > li::before,
-.point-line .branch .branch .branch::before { display: none }
-.point-line .branch .branch .branch > li > a::before { content: '↳ '; }
-@media (max-width: 600px) {
-  #checkpoints { padding: 10px }
-  .point-line { --indent: 18px }
-  .point-line > li > .checkpoint > summary { padding-inline: 9px 24px }
-  .point-line > li > .checkpoint > summary::after { right: 10px }
-  .point-line > li > .checkpoint > :not(summary) { margin-inline: 8px }
-  .point-impact .checkpoint-panel { padding: 6px }
+.path-point[aria-expanded=true]::after { transform: translate(2px,4px) rotate(225deg) }
+.path-point-meta { display: flex; flex-wrap: wrap; gap: 3px 8px; padding-right: 18px; color: var(--muted); font-size: 12px }
+.path-status { font-weight: 650; color: var(--marker,var(--accent)); font-size: 12px }
+.path-point strong { font-size: 15px; line-height: 1.35 }
+.path-point strong,.path-stage,.path-excerpt { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden }
+.path-stage { font-size: 13px; color: var(--muted) }
+.path-fork {
+  color: var(--accent);
+  background: var(--panel);
+  margin: 8px 0 0 14px;
+  border: 1px solid var(--line);
+  padding: 6px 12px;
+  position: relative;
+  font-size: 13px;
+  font-weight: 600;
+  max-width: calc(100% - 14px);
+}
+.path-fork::before {
+  content: "";
+  position: absolute;
+  top: -9px;
+  left: 8px;
+  height: 8px;
+  border-left: 2px solid var(--line-strong);
+}
+.path-inspector { position: relative; width: 100%; min-width: 0; color: var(--ink); overflow-wrap: anywhere }
+.path-inspector > .checkpoint, .path-branches {
+  font-size: 14px;
+  border-radius: 10px;
+  background: var(--panel);
+  padding: 16px;
+  border: 1px solid var(--line);
+}
+.path-inspector h4 { font-size: 16px; margin: 0 98px 6px 0 }
+.path-inspector > .checkpoint > .summary { max-width: 85ch }
+.path-inspector .checkpoint-panel { margin-top: 8px; background: var(--panel-soft) }
+.path-inspector .checkpoint-panel h4 { margin-right: 0; font-size: 14px }
+.path-close { position: absolute; top: 12px; right: 12px; color: var(--muted) }
+.path-branches h4 { margin-bottom: 12px }
+.branch-options { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(235px,100%),1fr)); gap: 10px }
+.branch-options a { display: grid; align-content: start; gap: 6px; background: var(--panel-soft); padding: 12px; border: 1px solid var(--line); border-radius: 9px; text-decoration: none }
+.path-excerpt { color: var(--ink); -webkit-line-clamp: 3 }
+.path-point .path-excerpt { font-size: 13px; line-height: 1.4; -webkit-line-clamp: 2 }
+.path-point .path-stage { -webkit-line-clamp: 1 }
+.point-impact { border-top: 1px solid var(--line-subtle); padding-top: 10px; display: grid; gap: 6px }
+.path-dependent { font-size: 13px }
+.path-dependent .meta { margin-left: 4px }
+@media (max-width: 700px) {
+  .task-progress .detail-zone { padding: 10px }
+  .progress-strip .meta { margin-left: 0 }
+  .path-arrows { display: none }
+  .decision-path { display: block; overflow: visible; padding-left: 0 }
+  .decision-path > li { padding: 0 0 10px 19px; margin: 0 }
+  .decision-path > li::after { left: 0; top: 17px }
+  .decision-path > li:not(:last-child)::before { left: 5px; top: 22px; width: 2px; height: 100% }
+  .path-point { min-height: 60px; padding: 9px 10px; gap: 2px }
+  .path-point strong { font-size: 14px }
+  .path-stage { -webkit-line-clamp: 1 }
+  .path-point .path-excerpt { -webkit-line-clamp: 1 }
+  .path-inspector { margin-top: 6px }
+  .path-inspector > .checkpoint,.path-branches { padding: 10px }
+  .path-inspector h4 { margin-right: 0; padding-top: 42px; font-size: 14px }
+  .path-inspector .checkpoint-panel h4 { padding-top: 0 }
+  .path-close { top: 5px; right: 6px }
+  .path-fork, .path-close { min-height: 44px }
+  .task-progress .checkpoint-nav { gap: 2px 8px }
+  .task-progress .checkpoint-nav a { padding-block: 4px }
+  .path-dependent .meta { margin-left: 0 }
 }

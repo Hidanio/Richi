@@ -257,6 +257,12 @@ const words={
   checkpoints:['Решения по задаче','Task decisions'],checkpointCurrent:['Последние по темам','Latest by topic'],checkpointHistory:['Вся история','Full history'],
   checkpointTopic:['История темы','Topic history'],
   checkpointTree:['Ход задачи','Task timeline'],checkpointBranch:['Ветка от','Branch from'],
+  checkpointCard:['Карточка','Task'],checkpointLine:['Линия решений','Decision path'],checkpointPoints:['Точек','Checkpoints'],
+  checkpointLineBack:['К точке','Back to point'],checkpointEarlierPage:['Раньше · страница','Earlier page'],checkpointLaterPage:['Позже · страница','Later page'],
+  checkpointSidePaths:['Ветки от','Branches from'],checkpointNested:['Вложенных веток','Nested branches'],
+  checkpointLeft:['Прокрутить влево','Scroll left'],checkpointRight:['Прокрутить вправо','Scroll right'],
+  checkpointLast:['Последняя точка','Latest point'],checkpointClose:['Свернуть','Collapse'],
+  checkpointAllImpact:['Все связи и основания','All links and evidence'],checkpointMore:['Показать ещё','Show more'],
   checkpointMain:['Основная линия','Main line'],checkpointBranches:['Веток','Branches'],
   checkpointCopyBranch:['Скопировать шаблон ветки','Copy branch template'],
   checkpointDirect:['Прямая зависимость','Direct dependency'],checkpointIndirect:['Косвенная зависимость','Indirect dependency'],
@@ -513,7 +519,7 @@ function controls(){
 function cardUrl(ref,full=false){
   const url=new URL(location.href);url.pathname='/tracker';url.hash='';
   if(url.searchParams.get('ref')!==ref){
-    for(const key of ['thought','checkpoints','checkpoint_offset','checkpoint_topic','checkpoint_before',
+    for(const key of ['thought','checkpoints','checkpoint_offset','checkpoint_topic','checkpoint_lane','checkpoint_pick','checkpoint_before',
       'checkpoint_after','checkpoint_impact','checkpoint_resume','checkpoint_resume_topic','checkpoint_report']){
       url.searchParams.delete(key);
     }
@@ -529,6 +535,9 @@ function cardUrl(ref,full=false){
 function copyCheckpointQuery(target){
   const query=new URL(location.href).searchParams;
   if(['tree','current'].includes(query.get('checkpoints')))target.set('checkpoints',query.get('checkpoints'));
+  if(query.get('checkpoints')==='tree'){
+    for(const key of ['checkpoint_lane','checkpoint_pick'])if(query.has(key))target.set(key,query.get(key));
+  }
   if(query.get('checkpoints')==='history'){
     target.set('checkpoints','history');
     if(query.has('checkpoint_topic'))target.set('checkpoint_topic',query.get('checkpoint_topic'));
@@ -971,25 +980,17 @@ function renderTaskScenarioRuns(taskId,taskProject,runs,totalRuns,detailMode=fal
 }
 function checkpointEntry(point,task,page,panelLink){
   const cls=point.current?'checkpoint st-'+point.status:'checkpoint previous';
-  const row=node(page.tree?'details':'article',undefined,cls);
+  const row=node('article',undefined,cls);
   const tone=(point.needs_recheck||point.status==='invalid'||point.status==='rejected')?' warn'
     :(point.status==='accepted'||point.status==='done')?' ok':' hold';
-  const title=node(page.tree?'span':'h4',point.topic+' ','point-title');
+  const title=node('h4',(page.tree?'#'+point.number+' · ':'')+point.topic+' ','point-title');
   title.append(node('span',checkpointStatus(point.status),'checkpoint-badge'+tone));
   const when=node('time',new Date(point.created_at).toLocaleString(language,{dateStyle:'medium',timeStyle:'short'}));
   when.dateTime=when.title=point.created_at;
-  const meta=node(page.tree?'span':'p',undefined,'meta');
-  if(page.tree)meta.append('#'+point.number+' · ');
+  const meta=node('p',undefined,'meta');
   if(page.history||page.tree&&!point.current)meta.append(t(point.current?'checkpointLatest':'checkpointPrevious')+' · ');
   meta.append(when,' · '+point.by+' · '+point.stage);
-  if(page.tree){
-    const header=node('summary');
-    header.dataset.checkpoint=point.id;
-    if(point.needs_recheck)title.append(node('span',t('checkpointRecheck'),'checkpoint-badge warn'));
-    header.append(title,meta,node('span',point.summary,'point-summary'));
-    row.append(header);
-    timelineImpact(row,point,task,page,panelLink);
-  }else row.append(title,meta);
+  row.append(title,meta);
   if(point.needs_recheck){
     const reasons=point.recheck_reasons.map(reason=>{
       const [code,...id]=reason.split(':');
@@ -997,7 +998,7 @@ function checkpointEntry(point,task,page,panelLink){
     });
     row.append(node('p',[t('checkpointRecheck'),...reasons].join('\n'),'warning'));
   }
-  if(!page.tree)row.append(readingText(point.summary));
+  row.append(readingText(point.summary));
   function field(label,text){
     if(!text)return;
     const line=node('p',undefined,'summary');line.append(node('strong',label+' · '),text);row.append(line);
@@ -1008,6 +1009,7 @@ function checkpointEntry(point,task,page,panelLink){
   if(conditions.length)field(t('checkpointConditions'),conditions.join('\n'));
   field(t('reconsiderWhen'),point.revisit_when);
   field(t('checkpointNext'),point.next_step);
+  if(page.tree)row.append(timelineImpact(point,task,page,panelLink));
   const details=node('details');
   details.append(node('summary',t('checkpointDetails')),node('p','ID · '+point.id,'meta'));
   if(point.base)details.append(node('p',t('checkpointBase')+' · '+point.base,'meta'));
@@ -1063,7 +1065,7 @@ function checkpointStatus(status){
 }
 function readComparePick(task,scope){
   try{
-    const raw=stored('tracker-compare');
+    const raw=stored('tracker-compare:'+data?.store_id);
     if(!raw)return null;
     const parsed=JSON.parse(raw);
     if(parsed&&parsed.task===task&&parsed.project===scope&&typeof parsed.id==='string')return parsed;
@@ -1071,7 +1073,7 @@ function readComparePick(task,scope){
   return null;
 }
 function writeComparePick(value){
-  persist('tracker-compare',value?JSON.stringify(value):null);
+  persist('tracker-compare:'+data?.store_id,value?JSON.stringify(value):null);
 }
 function shQuote(value){
   const s=String(value??'');
@@ -1277,9 +1279,8 @@ function renderCheckpointReportPanel(report,task,scope,closeLink){
 }
 function checkpointSection(record,page){
   const section=node('section',undefined,'detail-zone');
-  section.id='checkpoints';
   section.append(node('h3',t('checkpoints')+(page.project?' · '+page.project:'')));
-  const extraKeys=['checkpoint_before','checkpoint_after','checkpoint_impact','checkpoint_resume','checkpoint_resume_topic','checkpoint_report'];
+  const extraKeys=['checkpoint_before','checkpoint_after','checkpoint_impact','checkpoint_pick','checkpoint_resume','checkpoint_resume_topic','checkpoint_report'];
   function clearPanels(url){for(const k of extraKeys)url.searchParams.delete(k);}
   const mode=page.tree?'tree':page.history?'history':'current';
   function route(label,viewMode,{start,scope=page.project,topic,keepPanels=false}={}){
@@ -1287,6 +1288,8 @@ function checkpointSection(record,page){
     url.hash='checkpoints';
     if(!keepPanels)clearPanels(url);
     if(scope)url.searchParams.set('project',scope);
+    if(viewMode!=='tree'||start==null&&!keepPanels)url.searchParams.delete('checkpoint_lane');
+    else if(page.lane)url.searchParams.set('checkpoint_lane',page.lane.id);
     url.searchParams.set('checkpoints',viewMode);
     if(topic)url.searchParams.set('checkpoint_topic',topic);else url.searchParams.delete('checkpoint_topic');
     if(start||viewMode==='tree'&&start===0)url.searchParams.set('checkpoint_offset',String(start));else url.searchParams.delete('checkpoint_offset');
@@ -1299,6 +1302,9 @@ function checkpointSection(record,page){
     if(page.project)url.searchParams.set('project',page.project);
     if(page.tree){
       url.searchParams.set('checkpoints','tree');url.searchParams.delete('checkpoint_topic');
+      url.searchParams.set('checkpoint_offset',String(page.offset));
+      if(page.lane)url.searchParams.set('checkpoint_lane',page.lane.id);
+      else url.searchParams.delete('checkpoint_lane');
     }else if(page.history){
       url.searchParams.set('checkpoints','history');
       if(page.topic)url.searchParams.set('checkpoint_topic',page.topic);
@@ -1314,7 +1320,10 @@ function checkpointSection(record,page){
       url.searchParams.set('checkpoint_after',opts.after);
     }
     if(opts.impact)url.searchParams.set('checkpoint_impact',opts.impact);
-    if(opts.jump){url.searchParams.set('checkpoint_impact',opts.jump);url.searchParams.delete('checkpoint_offset');}
+    if(opts.jump){
+      url.searchParams.set('checkpoints','tree');url.searchParams.set('checkpoint_impact',opts.jump);
+      for(const key of ['checkpoint_lane','checkpoint_topic','checkpoint_offset'])url.searchParams.delete(key);
+    }
     if(opts.report)url.searchParams.set('checkpoint_report','1');
     return link(label,url);
   }
@@ -1325,7 +1334,7 @@ function checkpointSection(record,page){
     section.append(controls);return section;
   }
   if(page.items.length||page.history||page.previous_offset!=null){
-    for(const [key,label] of [['tree','checkpointTree'],['current','checkpointCurrent'],['history','checkpointHistory']]){
+    for(const [key,label] of [['tree','checkpointLine'],['current','checkpointCurrent'],['history','checkpointHistory']]){
       const tab=route(t(label),key);
       if(mode===key&&!page.topic&&!page.resume&&!page.diff&&!page.report)tab.setAttribute('aria-current','page');
       controls.append(tab);
@@ -1360,8 +1369,8 @@ function checkpointSection(record,page){
       section.append(emptyActions);
     }
   }
-  const appendPoint=page.tree?checkpointTimeline(section,page,panelRoute):(_,row)=>section.append(row);
-  for(const point of page.items){
+  if(page.tree&&page.items.length)checkpointTimeline(section,record,page,route,panelRoute);
+  if(!page.tree)for(const point of page.items){
     const row=checkpointEntry(point,record.native_id,page,panelRoute);
     if(!page.topic&&(point.base||!point.current)){
       const history=route(t('checkpointTopic'),'history',{topic:point.topic});
@@ -1369,12 +1378,19 @@ function checkpointSection(record,page){
       history.className='read-more';
       row.append(history);
     }
-    appendPoint(point,row);
+    const fold=node('details',undefined,'checkpoint-fold');
+    fold.append(node('summary',point.topic+' · '+point.stage+' · '+checkpointStatus(point.status)),row);
+    section.append(fold);
   }
   const pager=node('div',undefined,'checkpoint-nav');
-  if(page.previous_offset!=null)pager.append(route(t('prev'),mode,{start:page.previous_offset,topic:page.topic}));
-  if(page.tree&&page.total)pager.append(node('span',(page.offset+1)+'–'+(page.offset+page.items.length)+' / '+page.total,'meta'));
-  if(page.has_more)pager.append(route(t('next'),mode,{start:page.next_offset,topic:page.topic}));
+  if(page.tree){
+    const range=start=>Math.max(1,page.total-start-19)+'–'+(page.total-start);
+    if(page.has_more)pager.append(route('← '+t('checkpointEarlierPage')+' '+range(page.next_offset),mode,{start:page.next_offset}));
+    if(page.previous_offset!=null)pager.append(route(t('checkpointLaterPage')+' '+range(page.previous_offset)+' →',mode,{start:page.previous_offset}));
+  }else{
+    if(page.previous_offset!=null)pager.append(route(t('prev'),mode,{start:page.previous_offset,topic:page.topic}));
+    if(page.has_more)pager.append(route(t('next'),mode,{start:page.next_offset,topic:page.topic}));
+  }
   if(pager.children.length)section.append(pager);
   return section;
 }
@@ -1495,6 +1511,7 @@ function renderDetail(){
   backBtn.classList.add('detail-back-btn');
   topbar.append(backBtn,node('div',[record.id,...record.project_ids,t(record.knowledge_state)].join(' · '),'meta'));
   el.append(topbar,node('h2',record.title));
+  if(data.checkpoints&&taskCheckpointTabs(el,record,data.checkpoints))return el;
   const grid=node('div',undefined,'detail-grid'),mainCol=node('div',undefined,'detail-main'),railCol=node('div',undefined,'detail-rail');
   const sources=new Map((record.sources||[]).filter(s=>s.reference).map(s=>[s.reference,s]));
   const full=new URL(location.href).searchParams.get('full')==='1';
@@ -1560,7 +1577,6 @@ function renderDetail(){
       const rules=taskRulesSection(record);
       if(rules)mainCol.append(rules);
     }
-    if(data.checkpoints)mainCol.append(checkpointSection(record,data.checkpoints));
     if(!(record.tags||[]).includes('scenario-run')){
       const taskRunsBox=renderTaskScenarioRuns(record.native_id,writeScope,data.scenario_runs,data.scenario_runs_total,true);
       if(taskRunsBox)mainCol.append(taskRunsBox);
@@ -1832,15 +1848,20 @@ function clearCapturedDraft(key,cmd,resetOrigin){
 }
 function drawRead(quiet){
   const active=document.activeElement,region=quiet&&active?.closest('#items,#views');
-  if(!region){draw();return;}
-  const oldItem=active.closest('[data-item-ref]'),oldColumn=active.closest('[data-stage]');
+  const oldItem=region&&active.closest('[data-item-ref]'),oldColumn=region&&active.closest('[data-stage]');
+  const selected=quiet&&document.getElementById?.('checkpoint-selected');
+  const top=selected&&selected.getBoundingClientRect().top;
   draw();
-  if(active.isConnected)return;
+  if(selected&&globalThis.matchMedia?.('(max-width: 700px)').matches){
+    const updated=document.getElementById('checkpoint-selected');
+    if(updated?.dataset.checkpoint===selected.dataset.checkpoint)window.scrollBy(0,updated.getBoundingClientRect().top-top);
+  }
+  if(!region||active.isConnected)return;
   const column=oldColumn&&Array.from(region.querySelectorAll('[data-stage]')).find(el=>el.dataset.stage===oldColumn.dataset.stage);
   const item=oldItem&&Array.from(region.querySelectorAll('[data-item-ref]')).find(el=>el.dataset.itemRef===oldItem.dataset.itemRef);
   const scope=oldItem?item:column||region;
   if(item&&active.dataset?.checkpoint){
-    const same=Array.from(item.querySelectorAll('summary[data-checkpoint]')).find(el=>el.dataset.checkpoint===active.dataset.checkpoint);
+    const same=Array.from(item.querySelectorAll('[data-checkpoint]')).find(el=>el.dataset.checkpoint===active.dataset.checkpoint);
     if(same){same.focus({preventScroll:true});return;}
   }
   // Only restore the same action or link in the same card. An agent may have taken it meanwhile.
@@ -1876,7 +1897,10 @@ function cardRequest(){
   if(project)query.set('project',project);
   if(params.get('full')==='1')query.set('full','1');
   copyCheckpointQuery(query);
-  if(!query.has('checkpoints')&&!query.has('checkpoint_offset'))query.set('checkpoints','tree');
+  if(!query.has('checkpoints')&&!query.has('checkpoint_offset')){
+    const timeline=new URL(location.href).hash==='#checkpoints'||Array.from(query.keys()).some(k=>k.startsWith('checkpoint_'));
+    query.set('checkpoints',timeline?'tree':'summary');
+  }
   return query;
 }
 async function load(quiet=false){
@@ -1932,8 +1956,9 @@ async function load(quiet=false){
     }
     drawRead(quiet);
     if(!quiet&&changedTarget&&data.checkpoints&&location.hash==='#checkpoints'){
-      const selected=document.getElementById?.('checkpoint-selected')?.querySelector('summary');
-      (selected||$('checkpoints')).scrollIntoView();selected?.focus({preventScroll:true});
+      const selected=document.getElementById?.('checkpoint-selected');
+      const target=selected&&globalThis.matchMedia?.('(max-width: 700px)').matches?selected:$('checkpoints');
+      target.scrollIntoView({block:'start'});selected?.focus({preventScroll:true});
     }
     if(!quiet&&changedTarget&&location.hash==='#task-rules')$('task-rules')?.scrollIntoView();
   }catch(error){
