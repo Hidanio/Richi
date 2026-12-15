@@ -13,10 +13,14 @@ except ModuleNotFoundError:
 
 @unittest.skipUnless(shutil.which("node"), "Node.js is required for Markdown previews")
 class StorageReportTests(unittest.TestCase):
-    def report(self, language, *, measured=True, **fields):
+    def report(self, language, *, measured=True, task=None, checkpoint="a1", **fields):
         fixture = points.CheckpointTests()
         self.addCleanup(fixture.doCleanups)
         fixture.setUp()
+        if task:
+            fixture.task = task
+            fixture.store.sqlwrite("entry", dict(id=task, kind="task", project_ids=["search"],
+                                                 title="Compare", summary="Index trials"))
         heading, header = (
             ("Сводная таблица измерений", "Метрика | Значение | Выборка | Тема и точка | Источник")
             if language == "ru" else
@@ -29,13 +33,14 @@ class StorageReportTests(unittest.TestCase):
         if measured:
             source["measurements"] = [dict(metric="__rows__", value="*2*", unit="ms",
                                            sample=r"[x](data.csv) | `y` \\server\file\|n")]
-        fixture.put(points.point("a1", status="accepted", summary=authored, sources=[source], **fields))
+        fixture.put(points.point(checkpoint, status="accepted", summary=authored, sources=[source], **fields))
         return fixture.cli("checkpoint", "report", fixture.task, "--project", "search", "--language", language)
 
     def test_published_report_preserves_evidence_and_formats_the_authors_table(self):
         for language in ("ru", "en"):
             with self.subTest(language=language):
-                report = self.report(language)
+                report = self.report(language, task="task:`thread`", topic="Кэш (`v2`)",
+                                     checkpoint=r"a (`nested`) b\|c")
                 storage.StorageMarkdownTests().run_markdown_viewer("const report=" + json.dumps(report) + ";" + r"""
                   text=report.markdown;
                   await RichiStorage.activate(route);
@@ -77,16 +82,19 @@ class StorageReportTests(unittest.TestCase):
           }
         """)
 
-    def test_code_after_the_generated_why_label_stays_in_its_fence(self):
+    def test_code_after_a_generated_label_stays_in_its_fence_including_recaps(self):
         query = "SELECT * FROM t; -- [sample](ra:sample)"
         for language in ("ru", "en"):
             with self.subTest(language=language):
-                report = self.report(language, why=f"~~~sql\n{query}\n~~~")
+                report = self.report(language, why=f"~~~sql\n{query}\n~~~\nExplanation.",
+                                     revisit_when=f"~~~sql\n{query}\n~~~")
                 self.assertIn("** ~~~sql", report["markdown"])
                 storage.StorageMarkdownTests().run_markdown_viewer("const report=" + json.dumps(report) + ";" + r"""
                   text=report.markdown;
                   await RichiStorage.activate(route);
-                  assert.deepEqual(all(doc(),'pre').map(n=>n.textContent),['SELECT * FROM t; -- [sample](ra:sample)']);
+                  assert.deepEqual(all(doc(),'pre').map(n=>n.textContent),
+                    Array(2).fill('SELECT * FROM t; -- [sample](ra:sample)'));
+                  assert.ok(doc().textContent.includes('Explanation.'));
                   assert.equal(all(doc(),'button').length,0);
                   assert.equal(all(doc(),'table').length,2);
                   await button('Копировать').dispatchAsync('click');

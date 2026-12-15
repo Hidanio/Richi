@@ -50,7 +50,12 @@ assert.ok(doc().textContent.includes('2**10**3'));
                 self.assertNotIn("preview_markdown", cli)
                 self.assertNotIn("display_source", cli["measurements"][0])
                 tracker.TrackerMarkdownTests().run_reader("const report=" + json.dumps(report) + ";" + r"""
+let copied;
+const navigator={clipboard:{writeText:async value=>{copied=value}}},setTimeout=fn=>fn();
 const panel=renderCheckpointReportPanel(report,'task:compare','search',node('a'));
+assert.notEqual(report.preview_markdown,report.markdown);
+await find(panel,'BUTTON').find(b=>text(b)===t('checkpointCopyMarkdown')).click();
+assert.equal(copied,report.markdown);
 const [preview]=formats(panel);
 const [authored,generated]=find(preview,'TABLE');
 assert.deepEqual(find(authored,'EM').map(text),['20']);

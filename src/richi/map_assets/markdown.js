@@ -66,16 +66,18 @@
   function checkpointSections(lines, h, cells) {
     const ru = lines[0].startsWith('# Итоговый отчёт по решениям задачи: ');
     if (!ru && !lines[0].startsWith('# Task decision report: ')) return;
-    const lead = ru ? /^Задача `[^`]+` в проекте `[^`]+` содержит \d+ тем[уы]? \(\d+ запис(?:ь|и|ей) в журнале\)\. / :
-      /^Task `[^`]+` in project `[^`]+` records \d+ topics? across \d+ checkpoints?\. /;
-    if (lines[1] !== '' || !lead.test(lines[2]) || lines[3] !== '') return;
+    if (lines[1] !== '' || lines[3] !== '') return;
+    const task = codeField(lines[2], ru ? 'Задача ' : 'Task ');
+    const project = task && codeField(task.tail, ru ? ' в проекте ' : ' in project ');
+    const lead = ru ? /^ содержит \d+ тем[уы]? \(\d+ запис(?:ь|и|ей) в журнале\)\. / :
+      /^ records \d+ topics? across \d+ checkpoints?\. /;
+    if (!project || !lead.test(project.tail)) return;
     const sources = lines.lastIndexOf(ru ? '## Источники' : '## Sources');
     if (sources < 4 || lines[sources + 1] !== '') return;
-    const sections = {
-      why: ru ? '**Основание:** ' : '**Why:** ',
-      author: ru ? '- **Автор и этап:** ' : '- **Author & stage:** ',
-    };
-    function codeField(text) {
+    const sections = {};
+    function codeField(text, prefix = '') {
+      if (!text.startsWith(prefix)) return;
+      text = text.slice(prefix.length);
       const ticks = /^`+/.exec(text)?.[0].length;
       const close = ticks && codeClosers(text).get(0);
       if (!close) return;
@@ -106,15 +108,23 @@
     const rows = [];
     end = start + 2;
     while (lines[end]) {
-      if (!lines[end].startsWith('| ') || !lines[end].endsWith(' |')) return sections;
-      const row = cells(lines[end++]);
+      const line = lines[end++];
+      if (!line.startsWith('| ') || !line.endsWith(' |')) return sections;
+      // The exporter escapes internal pipes, including the ones in the ID.
+      const row = line.slice(2, -2).split(' | ').map(value => value.replaceAll('\\|', '|'));
       if (row.length !== 5 || row.includes('')) return sections;
-      const split = row[3].indexOf(' (`');
-      if (split < 1) return sections;
-      const id = codeField(row[3].slice(split + 2));
-      if (!id || (id.tail !== ')' && id.tail !== (ru ? ') [история]' : ') [historical]'))) return sections;
-      // markdownCells decodes escaped pipes. _md_cell also doubles backslashes.
-      row[3] = row[3].slice(0, split + 2);
+      // Both the topic and the ID can contain parenthesized code. Only a
+      // matching closing delimiter just before the generated suffix ends the ID.
+      const suffix = ru ? ') [история]' : ') [historical]';
+      const topic = row[3];
+      const stop = topic.length - (topic.endsWith(suffix) ? suffix.length : 1);
+      let closing = stop;
+      while (closing > 0 && topic[closing - 1] === '`') closing--;
+      if (closing === stop || topic[stop] !== ')') return sections;
+      const pair = [...codeClosers(topic)].find(([, close]) => close === closing);
+      if (!pair || !topic.slice(0, pair[0]).endsWith(' (')) return sections;
+      const id = codeField(topic.slice(pair[0]));
+      row[3] = topic.slice(0, pair[0]);
       const values = row.map(value => value.replaceAll('\\\\', '\\'));
       values[3] = [values[3], id.node, id.tail];
       rows.push(values);
@@ -268,11 +278,32 @@
           item.push(' '.repeat(Math.max(0, column - width)) + line.slice(consumed));
           end++;
         }
-        // The CLI prints the first line of the rationale beside its label.
-        if (!depth && sections && item[0].startsWith(sections.why) && lines[end]?.startsWith(sections.author)) {
-          const first = item[0].slice(sections.why.length);
-          const fence = markdownFence.exec(first);
-          if (fence && closingFence(fence[1]).test(item.at(-1))) item.splice(0, 1, sections.why.trimEnd(), first);
+        if (!depth && sections) {
+          // The CLI puts the first line of an authored field beside its label.
+          const label = /^\*\*(?:Why|Основание|Question|Вопрос|Reconsider when|Когда пересмотреть|(?:Decision|Решение) \(.+\)):\*\* /.exec(item[0]);
+          if (label) {
+            const first = item[0].slice(label[0].length);
+            if (markdownFence.test(first)) item.splice(0, 1, label[0].trimEnd(), first);
+          } else if (item[0].includes('~~~') && /^\*\*.+\*\* \(`/.test(item[0])) {
+            // A one-line recap has lost the original line breaks. Protect
+            // examples in that line without activating links inside them.
+            const content = [];
+            let open, last = 0;
+            for (const run of item[0].matchAll(/~{3,}/g)) {
+              if (!open) open = run;
+              else if (run[0].length >= open[0].length) {
+                content.push(markdownInline(item[0].slice(last, open.index)));
+                last = run.index + run[0].length;
+                content.push(h('code', null, item[0].slice(open.index, last)));
+                open = null;
+              }
+            }
+            if (content.length) {
+              content.push(markdownInline(item[0].slice(last)));
+              items.push(h('li', null, h('p', null, content), markdownBlocks(item.slice(1), depth + 1)));
+              continue;
+            }
+          }
         }
         items.push(h('li', null, markdownBlocks(item, depth + 1)));
       }

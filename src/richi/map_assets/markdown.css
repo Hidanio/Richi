@@ -97,7 +97,7 @@
   background: var(--st-bg, var(--bg));
 }
 
-.checkpoint-panel .st-md-table td { white-space: pre-wrap; }
+.st-md-table td { white-space: pre-wrap; }
 
 :is(.richi-markdown, .st-md-box) pre {
   max-width: 100%;

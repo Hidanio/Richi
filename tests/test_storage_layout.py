@@ -240,10 +240,12 @@ class StoragePanelLayoutTests(BrowserLayoutFixture, unittest.TestCase):
                     const report = doc.querySelector('.st-md-box');
                     const table = report.querySelector('.st-md-table');
                     report.querySelector('p').textContent = 'long-report-'.repeat(500);
-                    table.querySelector('td').textContent = '1'.repeat(400);
+                    const measuredCell = table.querySelector('td');
+                    measuredCell.textContent = 'A  B ' + '1'.repeat(400);
                     report.scrollTop = report.scrollHeight;
                     table.scrollLeft = table.scrollWidth;
                     measurements.push('markdown:' + width + ':' + (report.scrollTop > 0 && table.scrollLeft > 0 &&
+                      measuredCell.innerText.startsWith('A  B ') &&
                       report.scrollWidth <= report.clientWidth + 1 &&
                       table.getBoundingClientRect().right <= doc.documentElement.clientWidth));
                     const view = doc.querySelector('.st-table-wrap');
