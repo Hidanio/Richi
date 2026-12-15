@@ -155,6 +155,40 @@ const sources=text(find(view,'OL').at(-1));
 assert.ok(sources.includes('src/__init__.py')&&sources.includes('fix/__some__/branch'));
 """)
 
+    def test_preview_keeps_inline_markdown_within_its_own_field(self):
+        fixture = points.CheckpointTests()
+        self.addCleanup(fixture.doCleanups)
+        fixture.setUp()
+        source = dict(reference="run.csv", measurements=[
+            dict(metric="duration", value="1", unit="s", sample="smoke")])
+        rows = []
+        for status in ("rejected", "in_progress"):
+            rows.extend([
+                points.point(status + "1", status=status, topic=status + " \U0001f4c2",
+                             summary="Match *.sql", why="Skip temp*", sources=[source]),
+                points.point(status + "2", status=status, topic=status + " link",
+                             summary="A [fallback", why="plan](ra:something)"),
+                points.point(status + "3", status=status, topic=status + " formatted",
+                             summary="**Complete**", why="[Docs](https://example.test/)"),
+            ])
+        fixture.put(rows)
+        for language in ("ru", "en"):
+            with self.subTest(language=language), closing(memory.connect(fixture.store.db, readonly=True)) as conn:
+                report = checkpoints.report(conn, fixture.task, "search", language=language, web=True)
+                plain = checkpoints.report(conn, fixture.task, "search", language=language)
+                self.assertEqual(plain["markdown"], report["markdown"])
+                self.assertNotIn("\x00", report["before_measurements"] + report["preview_markdown"])
+                tracker.TrackerMarkdownTests().run_reader("const report=" + json.dumps(report) + ";" + r"""
+const view=reportPreview(report,'search');
+const contents=text(view);
+for(const value of ['Match *.sql','Skip temp*','A [fallback','plan](ra:something)']){
+  assert.equal(contents.split(value).length-1,2,value);
+}
+assert.deepEqual(find(view,'A').map(text),['Docs','Docs']);
+assert.equal(find(view,'STRONG').filter(n=>text(n)==='Complete').length,2);
+assert.ok(!contents.includes('\0'));
+""")
+
     def test_list_code_and_numeric_expressions_in_storage(self):
         storage.StorageMarkdownTests().run_markdown_viewer(r"""
 const query='SELECT 10*20*30; [data](data.csv)';

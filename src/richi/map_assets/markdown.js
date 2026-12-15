@@ -387,9 +387,24 @@
     return ends;
   }
 
-  function blocks(source, h, { project, onArtifactClick, followLink, checkpointReport, fieldEnds,
+  function blocks(source, h, { project, onArtifactClick, followLink, checkpointReport, fieldEnds, inlineWidths,
     language = globalThis.document?.documentElement?.lang } = {}) {
+    // A task recap displays several independent Markdown fields on one line.
+    // Reinsert the private boundaries before parsing so list indentation and
+    // Unicode text do not change which spans belong together.
+    if (inlineWidths?.length) {
+      const parts = [];
+      let start = 0;
+      for (const width of inlineWidths) {
+        parts.push(source.slice(start, start + width));
+        start += width;
+      }
+      parts.push(source.slice(start));
+      source = parts.join('\0');
+    }
+
     function markdownInline(text) {
+      if (inlineWidths?.length && text.includes('\0')) return text.split('\0').map(markdownInline);
       const stack = [];
       const tokens = new RegExp(markdownTokens);
       let parts = [], last = 0, pairs, match;
@@ -501,27 +516,10 @@
       return { end, node: table(header, rows, { align, h, format: markdownInline }) };
     }
 
-    // The exported next step and reconsideration trigger share one line.
-    // Code in the step must not turn a separate trigger into literal text.
-    function recapContent(line) {
-      const trigger = line.startsWith(' — next step: ') ? line.lastIndexOf(' — reconsider when: ') :
-        line.startsWith(' — следующий шаг: ') ? line.lastIndexOf(' — пересмотреть при: ') : -1;
-      if (trigger > 0) return [recapField(line.slice(0, trigger)), recapField(line.slice(trigger))];
-      return recapField(line);
-    }
-
     // Exported recaps fold newlines to spaces. Pair only standalone runs.
     // A quoted delimiter in SQL cannot end an example.
-    function recapField(line) {
+    function recapFences(line) {
       const spans = [];
-      // The exporter joins lines with spaces. An indented code block and
-      // alignment spaces can look identical. Leave that suffix literal.
-      const indent = / (?: {4}| {0,3}\t)/.exec(line);
-      if (indent) {
-        const fence = line.slice(0, indent.index).search(/[ \t](?:~{3,}|`{3,})/);
-        const start = fence < 0 ? indent.index : fence;
-        return [markdownInline(line.slice(0, start)), h('code', null, line.slice(start))];
-      }
       let open;
       for (const match of line.matchAll(/[ \t](`{3,}|~{3,})([^`~\s]*)(?=\s|$)/g)) {
         const marker = match[1], start = match.index + 1, end = start + marker.length;
@@ -539,6 +537,48 @@
       // The export cannot distinguish an unfinished block from an extra
       // delimiter. Keep the ambiguous part literal, including apparent links.
       if (open) spans.splice(0, spans.length, [spans[0]?.[0] ?? open.start, line.length]);
+      return spans;
+    }
+
+    // Only the prose between examples can contain a field separator or
+    // the indentation of another code block. Skip paired inline code too.
+    function recapBoundaries(line, spans, label) {
+      let last = 0, trigger, indent;
+      for (const [start, end] of [...spans, [line.length, line.length]]) {
+        const prose = line.slice(last, start);
+        const tokens = /\\[\\`]|`+| —(?= )|(?<indent> (?: {4}| {0,3}\t))/g;
+        let match, pairs;
+        while ((match = tokens.exec(prose))) {
+          if (match[0][0] === '`') {
+            pairs ||= codeClosers(prose);
+            const close = pairs.get(match.index);
+            if (close != null) tokens.lastIndex = close + match[0].length;
+          } else if (match.groups.indent) {
+            indent ??= last + match.index;
+          } else if (label && prose.startsWith(label, match.index)) {
+            trigger = last + match.index;
+          }
+        }
+        last = end;
+      }
+      return { trigger, indent };
+    }
+
+    function recapContent(line) {
+      const label = line.startsWith(' — next step: ') ? ' — reconsider when: ' :
+        line.startsWith(' — следующий шаг: ') ? ' — пересмотреть при: ' : null;
+      return recapField(line, label);
+    }
+
+    function recapField(line, label) {
+      const spans = recapFences(line);
+      const { trigger, indent } = recapBoundaries(line, spans, label);
+      if (trigger > 0) return [recapField(line.slice(0, trigger)), recapField(line.slice(trigger))];
+      if (indent != null) {
+        // The end of an indented block is unknown after export.
+        while (spans.length && spans.at(-1)[0] >= indent) spans.pop();
+        spans.push([indent, line.length]);
+      }
       if (!spans.length) return markdownInline(line);
       const content = [];
       let last = 0;

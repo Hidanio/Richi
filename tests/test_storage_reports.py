@@ -544,6 +544,57 @@ class StorageReportTests(unittest.TestCase):
                   assert.equal(all(doc(),'blockquote').length,0);
                 """)
 
+    def test_followup_labels_inside_sql_leave_example_links_literal(self):
+        for language, label in (("ru", "пересмотреть при"), ("en", "reconsider when")):
+            fixture = points.CheckpointTests()
+            self.addCleanup(fixture.doCleanups)
+            fixture.setUp()
+            query = f"SELECT ' — {label}: test' FROM [sample](https://example.test/)"
+            rows = []
+            for i, marker in enumerate(("~~~", "```")):
+                block = f"{marker}sql\n{query}\n{marker}"
+                step = points.point(f"solo{i}", status="in_progress", topic=f"solo{i}", next_step=block)
+                del step["revisit_when"]
+                rows.extend([step, points.point(f"both{i}", status="in_progress", topic=f"both{i}",
+                                                next_step=block, revisit_when="[Details](https://example.test/when)")])
+            inline = points.point("inline", topic="inline", status="in_progress", next_step=f"`{query}`",
+                                  why="`[sample](https://example.test/)     SQL`")
+            del inline["revisit_when"]
+            fixture.put(rows + [inline])
+            with self.subTest(language=language):
+                report = fixture.cli("checkpoint", "report", fixture.task, "--project", "search", "--language", language)
+                storage.StorageMarkdownTests().run_markdown_viewer("const report=" + json.dumps(report) + ";" + r"""
+                  text=report.markdown;
+                  await RichiStorage.activate(route);
+                  assert.deepEqual(all(doc(),'a').map(n=>n.textContent),['Details','Details']);
+                  assert.equal(all(doc(),'code').filter(n=>n.textContent.includes('[sample](https://example.test/)')).length,6);
+                """)
+
+    def test_indents_inside_closed_sql_fences_do_not_hide_following_links(self):
+        fixture = points.CheckpointTests()
+        self.addCleanup(fixture.doCleanups)
+        fixture.setUp()
+        rows = []
+        for i, (status, marker, indent) in enumerate(product(("in_progress", "rejected"), ("~~~", "```"), ("    ", "\t"))):
+            block = f"{marker}sql\n{indent}SELECT '[sample](ra:x)';\n{marker}"
+            why = f"{block}\n\n[Plan](https://example.test/)\n\n{indent}SELECT '[trailing](ra:y)';"
+            rows.append(points.point(f"sql{i}", topic=f"sql{i}", status=status, why=why))
+        fixture.put(rows)
+        for language in ("ru", "en"):
+            with self.subTest(language=language):
+                report = fixture.cli("checkpoint", "report", fixture.task, "--project", "search", "--language", language)
+                storage.StorageMarkdownTests().run_markdown_viewer("const report=" + json.dumps(report) + ";" + r"""
+                  text=report.markdown;
+                  await RichiStorage.activate(route);
+                  assert.deepEqual(all(doc(),'a').map(n=>n.textContent),Array(8).fill('Plan'));
+                  assert.equal(all(doc(),'button').length,0);
+                  for(const value of ['[sample](ra:x)','[trailing](ra:y)']){
+                    assert.equal(doc().textContent.split(value).length-1,8);
+                  }
+                  await button("Копировать").dispatchAsync("click");
+                  assert.equal(copied,text);
+                """)
+
     def test_indented_sql_in_flattened_history_keeps_examples_literal(self):
         for indent in ("    ", "\t"):
             fixture = points.CheckpointTests()

@@ -1358,11 +1358,17 @@ def _render_report_markdown(data, lang, *, web=False):
     def bounded(body):
         return body + "\r" if "```" in body or "~~~" in body else body
 
-    def join_preview(parts, key):
+    def join_preview(parts, key, widths_key):
         text = "\n".join(parts)
         if "\r" in text:
             data[key] = [i + 1 for i, line in enumerate(text.split("\n")) if line.endswith("\r")]
             text = text.replace("\r", "")
+        if "\0" in text:
+            # Richi strings cannot contain NUL. Keep the Markdown clean and send
+            # the widths between boundaries in JavaScript string units.
+            chunks = text.split("\0")
+            data[widths_key] = [len(chunk.encode("utf-16-le")) // 2 for chunk in chunks[:-1]]
+            text = "".join(chunks)
         return text
 
     def literal(value):
@@ -1380,7 +1386,7 @@ def _render_report_markdown(data, lang, *, web=False):
         if ((inline and "`" in body) or "\n" in body
                 or re.match(r"^(?: {4}|\t| {0,3}(?:[#>|]|[-*+]\s|\d+[.)]\s|~~~|```))", body)):
             return "\n\n" + indent + bounded(body) + ("\n\n" + indent if inline else "")
-        return body
+        return "\0" + body + "\0" if inline else body
 
     ru = lang == "ru"
     task = data["task"]
@@ -1496,7 +1502,7 @@ def _render_report_markdown(data, lang, *, web=False):
         columns = (["Метрика", "Значение", "Выборка", "Тема и точка", "Источник"] if ru
                    else ["Metric", "Value", "Sample", "Topic & checkpoint", "Source"])
         if web:
-            data["before_measurements"] = join_preview(lines, "before_measurement_breaks")
+            data["before_measurements"] = join_preview(lines, "before_measurement_breaks", "before_measurement_widths")
             data["measurement_columns"] = columns
             lines = []
         else:
@@ -1567,7 +1573,7 @@ def _render_report_markdown(data, lang, *, web=False):
                       if ru else "Read all revisions. For each further page, pass next_offset as --offset."))
         lines.extend(["", _md_code(data["history_command"]), ""])
 
-    text = join_preview(lines, "preview_breaks") if web else "\n".join(lines)
+    text = join_preview(lines, "preview_breaks", "preview_widths") if web else "\n".join(lines)
     return text.rstrip() + "\n"
 
 
