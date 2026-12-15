@@ -1,8 +1,8 @@
-# Standing rules
+# Standing rules and task rules
 
 English | [Русский](RULES.ru.md)
 
-A rule is an instruction the user wants applied in every relevant chat, whatever
+A standing rule is an instruction the user wants applied in every relevant chat, whatever
 the task is about: branch naming, required checks, the language of artifacts.
 Each workspace keeps its own rules. A **global** rule applies to every chat bound
 to the workspace; a **project** rule applies to work in one registered project of
@@ -73,6 +73,55 @@ For a saved rule that names `project-memory`, `use_skill` returns `richi` when
 the agent has the renamed Richi skill and no skill named `project-memory`. The
 map shows the same installed name. The saved rule and its history keep the
 original spelling, so a rollback also uses the name available to that agent.
+
+## Instructions for one task
+
+Open the task on the editable project board and choose **Task rules → Add rule**.
+The local operator can add instructions to a planned or active task. For a shared
+task, choose the project first. Each project keeps a separate set. This feature
+requires the board (schema 5 or later).
+
+When starting or resuming a claimed task, select it explicitly. Pass the current
+board revision and private claim ID from [tracker claim](TRACKER.md). In this
+example the task is at revision 2 and the user asks for its first rule.
+
+```sh
+richi --project-path . rules show --task task:EX-1 --revision 2 --claim-id CLAIM_ID
+richi --project-path . rules task-add task:EX-1 --revision 2 --claim-id CLAIM_ID --expected-version 0 --text "Use synthetic data."
+richi --project-path . rules show --task task:EX-1 --revision 2 --claim-id CLAIM_ID
+```
+
+Only the selected assignment's `task_rules.rules` from `rules show` apply alongside
+the standing rules. The board must still show this chat as the owner of the
+same active claim. A replayed receipt can be stale. On conflict, an unsupported
+command or a missing set, stop dependent work and check the assignment. Ask the
+user about conflicting instructions. On switching tasks, release, requeue or
+completion, stop applying the previous set. Plain `rules show` selects no task.
+
+Use `task-add` only at the user's explicit request. Each addition appends the
+user's text and records the caller and time. Use the returned `version` for the
+next addition. A set holds up to 100 instructions of 2,000 characters each,
+20,000 characters in total. Task rules have no skill or scenario bindings.
+
+Finishing disables the rules in every project immediately. Keeping the disabled
+text requires no action. The finishing chat or local operator can review it.
+
+```sh
+richi --project-path . rules task-review task:EX-1
+```
+
+Show the user the project, task ID, board revision, set version and every rule.
+Only after explicit approval, use the values from that review to delete that
+project's set. In the editable task card choose **Delete rules…** and review the
+full text before choosing **Delete text** or **Keep disabled**.
+
+```sh
+richi --project-path . rules task-delete task:EX-1 --revision 3 --expected-version 1 --review-token TOKEN --confirm
+```
+
+On conflict, request a fresh review and new approval. Richi keeps task rule
+text out of standing rule logs and board history. Deletion leaves earlier
+backups and chat transcripts intact.
 
 ## Add a rule the user asked to keep
 

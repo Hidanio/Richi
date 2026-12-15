@@ -881,15 +881,20 @@ DETAILS = {
         registered project. They are not knowledge, so search never returns them;
         agents load them with rules show and change them only when the user asks.
         A rule may name a skill (shared or per agent) and an optional scenario to
-        recommend.""",
+        recommend. For instructions limited to one board task, use task-add.
+        Load them with rules show --task and the active claim.""",
         examples=(("Rules that apply here", "richi rules show"),
                   ("Plus one project's rules", "richi --project-path /path/to/service rules show"),
                   ("Keep a rule the user asked for",
                    'richi rules add branch-naming --project service --text "Name branches SE-<number>_<topic>."')),
-        see=("scenario", "skill-sources", "project", "map"), guide="RULES.md"),
+        see=("rules task-add", "scenario", "skill-sources", "project", "map"), guide="RULES.md"),
     "rules show": dict(about="""
         Prints every rule that applies in full: global rules, then the project's
-        with --project-path or --project. When the agent running the command is
+        with --project-path or --project. To load one task's text instructions
+        in task_rules, pass --task, --revision and --claim-id together. Richi
+        checks the current assignment in this project for the calling chat.
+        Repeat this check on resume and stop applying the set when switching
+        tasks or losing the assignment. When the agent running the command is
         known (detected from its shell, or given with --agent), each rule's
         use_skill is the skill that agent uses whenever the rule applies, and
         scenario names any recommended scenario (propose and ask before running).
@@ -907,7 +912,29 @@ DETAILS = {
         described there are not recognized from their shells (pass --agent) and
         cannot be named in new rules, and next says what to tell the user.""",
         examples=(("", "richi rules show"), ("", "richi --project-path /path/to/service rules show"),
-                  ("As a particular agent", "richi rules show --agent codex"))),
+                  ("As a particular agent", "richi rules show --agent codex"),
+                  ("Selected task", "richi rules show --project demo --task task:EX-1 --revision 2 --claim-id CLAIM_ID"))),
+    "rules task-add": dict(about="""
+        Append one text instruction at the observed board revision and set version.
+        The local operator can add it to a planned or active task. A chat must
+        supply its active claim ID. Use only wording the user asked to save.""",
+        examples=(("", 'richi rules task-add task:EX-1 --project demo --revision 2 --claim-id CLAIM_ID '
+                       '--expected-version 0 --text "Use synthetic data."'),),
+        see=("rules show", "tracker claim")),
+    "rules task-review": dict(about="""
+        The local operator can inspect one task's full set. The finishing chat
+        can review it after completion. Instructions in this view are inactive.
+        For a finished task, show the user the project, task, revision, version
+        and all saved instructions before asking whether to delete them.""",
+        examples=(("", "richi rules task-review task:EX-1 --project demo"),),
+        see=("rules task-delete", "tracker finish")),
+    "rules task-delete": dict(about="""
+        Use the board revision, set version and review token from the same
+        task-review after explicit user approval. On conflict, review again
+        and ask again. Existing backups and chat transcripts remain intact.""",
+        examples=(("", "richi rules task-delete task:EX-1 --project demo --revision 3 "
+                       "--expected-version 1 --review-token TOKEN --confirm"),),
+        see=("rules task-review",)),
     "rules review-preferences": dict(about="""
         Shows pending preference entries for this workspace. With --project-path, includes
         global entries and entries for that project. Use --entry ENTRY_ID to review one
@@ -942,7 +969,7 @@ DETAILS = {
         An action is never performed by this command.""",
         examples=(("", "richi --project-path /work/example rules check branch-name EX-42_fix"),)),
     "rules list": dict(about="""
-        Lists every stored rule of the workspace as it is stored, with where it
+        Lists the workspace's standing rules as stored, with where each
         came from, who changed it last and the total size of all rules (also with
         --global or --project); agents load rules in full, so the total is
         limited. agents lists the

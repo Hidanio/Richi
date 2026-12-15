@@ -3,15 +3,44 @@
 import os
 
 
+def _board_actor():
+    # The launcher resolves the effective chat, including an explicit --chat.
+    chat_id = os.environ.get("RICHI_CHAT_ID")
+    return "chat:" + chat_id if chat_id else "human:local"
+
+
+def _task_rules(conn, args, workspace, checked_project, request):
+    from . import tracker
+    fields = ("revision", "expected_version", "claim_id", "review_token")
+    options = {key: getattr(args, key) for key in fields if getattr(args, key, None) is not None}
+    project = checked_project if args.project is None else args.project
+    return tracker.board_rules(conn, workspace, project, args.task, _board_actor(), args.action,
+                               **options, **(request or {}))
+
+
 def run_rules(conn, args, api, workspace=None, checked_project=None, unmatched_path=None, request=None):
     """Dispatch within the caller's transaction. Rule change requests are read before locking."""
     from . import agents, preference_review, rules, scenario_hooks
+    if args.action in {"task-add", "task-review", "task-delete"}:
+        result = _task_rules(conn, args, workspace, checked_project, request)
+        result["workspace"] = workspace
+        result["note"] = "For review only. Use rules show with the active claim to load instructions."
+        if result["board_stage"] == "done":
+            result["note"] = ("These rules are disabled. Keep them unless the user approves deleting the full "
+                              "set shown for this task and version.") if result["rules"] else "No task rules remain."
+        return result
     if args.action in {"show", "check"}:
         project_id = checked_project if args.project is None else args.project
         if args.action == "check":
             return rules.check_action(conn, api, workspace, project_id, args.kind, args.value, unmatched_path)
         settings = agents.read_settings()
         result = rules.show(conn, api, workspace, project_id, args.agent, unmatched_path, settings=settings)
+        if args.task is not None:
+            result["task_rules"] = _task_rules(conn, args, workspace, checked_project, None)
+            result["note"] += (" Apply task_rules.rules only to this selected assignment. Ask about conflicts. "
+                               "Check again on resume. Stop applying them on task switch, release, requeue or finish.")
+        elif args.revision is not None or args.claim_id is not None:
+            raise api.MemoryError("Select --task together with --revision and --claim-id")
         review = preference_review.notice(conn, project_id)
         if review:
             result["preference_review"] = review
@@ -65,10 +94,7 @@ def run_tracker(conn, args, checked_project=None, *, task_files=None, review_err
             "revision", "claim_id", "result")
     params = {key: getattr(args, key) for key in keys if getattr(args, key, None) is not None}
     if args.action in {"claim", "finish", "release", "requeue"}:
-        # The installed launcher resolves the effective chat, including --chat.
-        # Keep its namespace distinct from the local operator.
-        chat_id = os.environ.get("RICHI_CHAT_ID")
-        params["actor"] = "chat:" + chat_id if chat_id else "human:local"
+        params["actor"] = _board_actor()
     return tracker.command(conn, args.action, params, experiment=getattr(args, "experiment", None),
                            task_files=task_files, review_error=review_error)
 

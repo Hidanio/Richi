@@ -2,6 +2,7 @@
 
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
+import json
 from pathlib import Path
 import sqlite3
 import tempfile
@@ -114,6 +115,83 @@ class TrackerBoardTests(unittest.TestCase):
         self.write("finish", "finish-a", task_id=task, actor="chat:a", revision=2,
                    claim_id=claim["claim_id"], result="Done")
         check_public("done", "chat:a", 3, "Done")
+
+    def test_task_rule_review_is_bound_to_the_exact_project_task_store_and_set(self):
+        task = self.shared()
+        other = self.direct()
+        operator = "human:local"
+
+        def rules(action, task=task, project="a", workspace="test", actor=operator, **options):
+            with memory.transaction(self.conn):
+                return tracker.board_rules(self.conn, workspace, project, task, actor, action, **options)
+
+        with self.assertRaises(memory.NotFoundError):
+            rules("task-review")
+        for item in (task, other):
+            self.write("plan", "plan-" + item, task_id=item)
+        with self.assertRaises(memory.NotFoundError):
+            rules("task-review", project="c")
+        for item, project in ((task, "a"), (task, "b"), (other, "a")):
+            rules("task-add", item, project, revision=1, expected_version=0, text="Rule for " + project)
+            self.assertNotIn("review_token", rules("task-review", item, project))
+            with self.assertRaises(memory.MemoryError):
+                rules("task-delete", item, project, revision=1, expected_version=1, review_token="early")
+        for item in (task, other):
+            claim = self.write("claim", "claim-" + item, task_id=item, revision=1, actor="chat:a")
+            active = dict(actor="chat:a", revision=2, claim_id=claim["claim_id"])
+            if item == task:
+                for project in ("a", "b"):
+                    response = rules("show", project=project, **active)
+                    self.assertEqual([r["text"] for r in response["rules"]], ["Rule for " + project])
+            self.write("finish", "finish-" + item, task_id=item, result="OK", **active)
+            with self.assertRaises(memory.MemoryError):
+                rules("show", item, revision=3, actor="chat:a", claim_id=claim["claim_id"])
+        view = rules("task-review")
+        self.assertEqual((view["version"], view["revision"], view["applies"]), (1, 3, False))
+        params = dict(revision=3, expected_version=1, review_token=view["review_token"])
+        for changed in (dict(task=other), dict(project="b"), dict(workspace="another"),
+                        dict(revision=2), dict(expected_version=2), dict(review_token=None),
+                        dict(review_token="wrong"), dict(expected_version=True)):
+            with self.subTest(changed=changed), self.assertRaises(memory.MemoryError):
+                rules("task-delete", **{**params, **changed})
+        with self.assertRaises(memory.MemoryError):
+            rules("task-add", revision=3, expected_version=1, text="Late")
+        self.assertEqual(rules("task-review"), view)
+        self.assertEqual(rules("task-delete", **params)["rules"], [])
+        self.assertNotIn("review_token", rules("task-review"))
+        with self.assertRaises(memory.MemoryError):
+            rules("task-delete", **params)
+        self.assertEqual(rules("task-review", project="b")["rules"][0]["text"], "Rule for b")
+        self.assertEqual(rules("task-review", other)["rules"][0]["text"], "Rule for a")
+        self.assertNotIn("Rule for ", json.dumps(tracker.history(self.conn, task)))
+
+    def test_changed_task_rule_text_at_the_same_version_invalidates_consent(self):
+        task = self.direct()
+        self.write("plan", "plan", task_id=task)
+
+        def rules(action, **options):
+            with memory.transaction(self.conn):
+                return tracker.board_rules(self.conn, "test", "a", task, "human:local", action, **options)
+
+        for value in ("", " ", "a" * 2001, None):
+            with self.assertRaises(memory.MemoryError):
+                rules("task-add", revision=1, expected_version=0, text=value)
+        rules("task-add", revision=1, expected_version=0, text="One")
+        rules("task-add", revision=1, expected_version=1, text="Two")
+        claim = self.write("claim", "claim", task_id=task, revision=1, actor="human:local")
+        self.write("finish", "finish", task_id=task, result="Checked", revision=2, actor="human:local",
+                   claim_id=claim["claim_id"])
+        view = rules("task-review")
+        self.assertEqual([r["text"] for r in view["rules"]], ["One", "Two"])
+        with memory.transaction(self.conn):
+            self.conn.execute("UPDATE metadata SET value=replace(value,'Two','New') WHERE key LIKE 'task-rules:%'")
+        with self.assertRaises(memory.MemoryError):
+            rules("task-delete", revision=3, expected_version=2, review_token=view["review_token"])
+        self.assertEqual(rules("task-review")["rules"][1]["text"], "New")
+        with memory.transaction(self.conn):
+            self.conn.execute("UPDATE metadata SET value='{}' WHERE key LIKE 'task-rules:%'")
+        with self.assertRaisesRegex(memory.MemoryError, "complete task rule set"):
+            rules("task-review")
 
     def test_global_projection_prefers_an_enrolled_project(self):
         with memory.transaction(self.conn):

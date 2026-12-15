@@ -41,6 +41,11 @@ richi --project-path . tracker claim TASK_ID --project demo --revision 1 --reque
 richi --project-path . tracker list --view in_progress --project demo
 ```
 
+For the task you are working on, [load its local rules](RULES.md#instructions-for-one-task)
+with the current revision and private claim ID. Recheck on resume or switch.
+Completion disables the instructions immediately. If `task_rules_disabled` is
+true, offer to review the retained text with the user before any deletion.
+
 If the work included an experiment, add `--experiment EXPERIMENT` to the finish command below. Substitute the ID from `richi cleanup start`. Richi builds a read-only inventory before marking the task done and includes it in `cleanup_report`. Show it to the user for separate approval of individual paths. [Experiment cleanup](CLEANUP.md)
 
 **Capture a related thought and finish.** For `--source`, prefix the entire returned task ID with `entry:`. For example, `task:abc` becomes `entry:task:abc`. For board commands, `--task-id`, `entry get` and `tracker history`, use the original ID. Finish with the revision and private ID from your claim and describe the actual result.

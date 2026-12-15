@@ -67,6 +67,13 @@ nav{border-bottom:1px solid var(--line);gap:4px;align-items:stretch}nav button{d
 .detail-decision h4{margin:0;font-size:14px}.detail-decision ul{padding-inline-start:20px;margin-block:8px}.detail-decision li+li{margin-top:8px}
 .detail-decision .meta{margin-top:3px}.detail-decision{min-width:0}
 .detail-history{margin:8px 0 0;padding-inline-start:18px;display:grid;gap:7px;font-size:13.5px}
+.task-rules-list{margin:0;padding-inline-start:22px;display:grid;gap:10px;font-size:14px}
+.task-rules-list li{white-space:pre-wrap;overflow-wrap:anywhere}
+.task-rules-list small{display:block;margin-top:3px}
+#task-rules-dialog{overflow-wrap:anywhere}
+#task-rules-dialog .task-rules-list{background:var(--panel-soft);padding:12px 14px 12px 34px;border-radius:8px}
+#task-rules-dialog [role=alert],#task-rules-dialog .danger{color:var(--error)}
+#task-rules-dialog .danger{border-color:currentColor}
 .checkpoint-nav{display:flex;flex-wrap:wrap;align-items:center;gap:6px 14px;font-size:13px}
 .checkpoint-nav [aria-current]{color:var(--ink);font-weight:650;text-decoration:none}
 .checkpoint{display:grid;gap:7px;padding:12px 14px;min-width:0;background:var(--panel);border:1px solid var(--line);border-inline-start:3px solid var(--accent);border-radius:8px}
@@ -202,6 +209,7 @@ nav{border-bottom:1px solid var(--line);gap:4px;align-items:stretch}nav button{d
   <label class="field" id="result-field"><span data-t="result">Результат работы</span><textarea id="result" maxlength="8000"></textarea></label>
   <p id="transition-error" role="alert"></p><div class="actions"><button type="button" id="transition-cancel" data-t="cancel">Отмена</button><button class="primary" id="transition-submit"></button></div>
 </form></dialog>
+<dialog id="task-rules-dialog" aria-labelledby="task-rules-title"></dialog>
 <dialog class="run-dialog" id="run-dialog" aria-labelledby="run-dialog-title"></dialog>
 <script>
 'use strict';
@@ -304,6 +312,20 @@ const words={
   prev:['Назад','Previous'],next:['Далее','Next'],selectProject:['Сначала выберите проект.','Choose a project first.'],failed:['Не удалось загрузить данные.','Could not load the data.'],
   oldStore:['Для этого раздела обновите схему хранилища. Выполните команду в терминале, затем обновите страницу. Перед изменениями Richi сохраняет проверенную резервную копию в каталоге backups рядом с базой.','This view requires a newer storage schema. Run the command in a terminal, then refresh this page. Before changing the store, Richi saves a verified backup in the backups directory beside the database.'],
   board:['Доска','Board'],plan:['Запланировать','Plan'],claim:['Взять в работу','Claim task'],release:['Освободить','Release'],
+  taskRules:['Правила задачи','Task rules'],taskRulesVersion:['Версия набора','Rule set version'],
+  taskRulesRevision:['Ревизия доски','Board revision'],
+  taskRulesHint:['Правила действуют только для чата, который взял эту задачу и выбрал её для работы в этом проекте.','Rules apply only to the chat that claimed this task and selected it for work in this project.'],
+  taskRulesDisabled:['Правила задачи отключены.','Task rules are disabled.'],
+  taskRulesEmpty:['Сохранённых правил нет.','No saved rules.'],
+  taskRuleAdd:['Добавить правило','Add rule'],taskRuleText:['Текст правила (до 2000 символов)','Rule text (up to 2,000 characters)'],
+  taskRuleRequired:['Введите текст правила.','Enter the rule text.'],
+  taskRulesReview:['Просмотреть правила','Review rules'],taskRulesRemove:['Удалить правила…','Delete rules…'],
+  taskRulesConfirm:['Удалить текст всех правил этой задачи в проекте?','Delete all rule text for this task in this project?'],
+  taskRulesWarning:['Удаление не затронет резервные копии и историю чатов.','Deleting these rules leaves backups and chat histories unchanged.'],
+  taskRulesKeep:['Оставить отключёнными','Keep disabled'],taskRulesDelete:['Удалить текст','Delete text'],
+  taskRulesDeleted:['Текст правил удалён.','Rule text deleted.'],
+  taskRulesChanged:['Задача или набор правил изменились. Проверьте карточку ещё раз.','The task or its rules changed. Review the card again.'],
+  taskRulesUnknown:['Не удалось подтвердить изменение. Проверьте текущий набор правил.','Could not confirm the change. Check the current rule set.'],
   taskFiles:['Разобрать файлы задачи','Review task files'],experimentFiles:['Эксперимент с файлами задачи (необязательно)','Experiment containing task files (optional)'],
   experimentHint:['Выберите эксперимент или вставьте его ID из cleanup start.','Select an experiment or paste its ID from cleanup start.'],
   experimentError:['Список недоступен. Можно вставить ID эксперимента.','List unavailable. You can paste an experiment ID.'],
@@ -385,7 +407,7 @@ function setUrl(push=false){
   const sameCard=cardRef&&url.searchParams.get('ref')===cardRef;
   const keepFull=sameCard&&url.searchParams.get('full')==='1';url.search='';
   if(sameCard)copyCheckpointQuery(url.searchParams);
-  else if(url.hash==='#checkpoints')url.hash='';
+  else if(url.hash==='#checkpoints'||url.hash==='#task-rules')url.hash='';
   if(cardRef&&thought)url.searchParams.set('thought',thought);
   url.pathname=cardRef?'/tracker':view==='board'?'/board':project&&projectViews.includes(view)?'/project':'/tracker';
   if(!cardRef&&view!=='todos')url.hash='';
@@ -415,6 +437,7 @@ function navigationChanged(){
   ++navigationVersion;
   if($('dialog').open){$('dialog').close();activeItem=null;++lookupNumber;}
   if($('transition').open){$('transition').close();transitionIntent=null;}
+  if($('task-rules-dialog').open)$('task-rules-dialog').close();
 }
 function projectOptions(select,first,selected){
   select.replaceChildren(new Option(first,''));
@@ -1317,6 +1340,97 @@ function checkpointSection(record,page){
   if(pager.children.length)section.append(pager);
   return section;
 }
+function taskRuleList(set){
+  const list=node('ol',undefined,'task-rules-list');
+  for(const rule of set.rules){
+    const item=node('li',rule.text);
+    if(rule.source||rule.created_at)item.append(node('small',[rule.source,rule.created_at&&verificationDate(rule.created_at)].filter(Boolean).join(' · ')));
+    list.append(item);
+  }
+  return list;
+}
+function openTaskRules(set){
+  const dialog=$('task-rules-dialog'),page=data,removing=set.board_stage==='done';
+  const current=()=>editing&&!pending&&!busy&&data===page&&data?.task_rules===set&&project===set.project&&cardRef==='entry:'+set.task_id;
+  if(!current()||dialog.open)return;
+  const panel=node('div'),title=node('h2',t(removing?'taskRulesConfirm':'taskRuleAdd'));
+  title.id='task-rules-title';
+  panel.append(title,node('strong',page.card.title),node('p',[page.workspace,set.project,set.task_id,
+    t('taskRulesRevision')+' '+set.revision,t('taskRulesVersion')+' '+set.version].join(' · '),'meta'));
+  const input=node('textarea');
+  if(removing){
+    title.tabIndex=-1;title.autofocus=true;
+    panel.append(taskRuleList(set),node('p',t('taskRulesWarning'),'muted'));
+  }else{
+    const label=node('label',undefined,'field');
+    input.autocomplete='off';input.maxLength=2000;input.autofocus=true;
+    label.append(node('span',t('taskRuleText')),input);panel.append(label);
+  }
+  const error=node('p'),actions=node('div',undefined,'actions');
+  error.setAttribute('role','alert');
+  const confirm=button(t(removing?'taskRulesDelete':'taskRuleAdd'),async()=>{
+    if(!current()||!dialog.open||dialog.firstElementChild!==panel)return;
+    if(!removing&&!input.value.trim()){error.textContent=t('taskRuleRequired');input.focus();return;}
+    // Keep rule text and the consent token out of the tracker's persisted retry queue.
+    const change=removing?{action:'task-rules-delete',review_token:set.review_token}:{action:'task-rule-add',text:input.value};
+    const body=JSON.stringify({...change,project:set.project,task_id:set.task_id,revision:set.revision,expected_version:set.version});
+    busy=true;panel.inert=true;error.textContent='';
+    try{
+      const updated=await jsonRequest('/api/tracker',{method:'POST',headers:{...headers(),'Content-Type':'application/json'},body});
+      if(data!==page)return;
+      if(updated?.task_id!==set.task_id||updated.project!==set.project||!Array.isArray(updated.rules))throw Error(t('taskRulesUnknown'));
+      dialog.close();data={...page,task_rules:updated};
+      message(t(removing?'taskRulesDeleted':'saved'));
+    }catch(exc){
+      if(data!==page)return;
+      if(exc.http===400){error.textContent=exc.message;return;}
+      dialog.close();
+      message(exc.http===409?t('taskRulesChanged'):exc.http===403?t('readonly'):t('taskRulesUnknown'),true);
+      await load();
+    }finally{
+      busy=false;panel.inert=false;
+      if(!dialog.open)draw();
+    }
+  });
+  confirm.classList.add(removing?'danger':'primary');
+  actions.append(button(t(removing?'taskRulesKeep':'cancel'),()=>dialog.close()),confirm);
+  panel.append(error,actions);dialog.replaceChildren(panel);
+  dialog.oncancel=event=>{if(busy)event.preventDefault();};
+  dialog.onclose=()=>{
+    if(dialog.open)return;
+    dialog.replaceChildren();dialog.onclose=dialog.oncancel=null;
+  };
+  dialog.showModal();
+}
+function taskRulesSection(record){
+  const section=node('section',undefined,'detail-zone'),set=data.task_rules;
+  section.id='task-rules';
+  section.append(node('h3',t('taskRules')));
+  if(!project){
+    const choices=node('div',undefined,'actions');
+    choices.append(node('span',t('choose')));
+    for(const member of data.memberships){
+      if(member.role!=='task')continue;
+      const url=cardUrl(record.id);url.searchParams.set('project',member.project_id);url.hash='task-rules';
+      choices.append(link(member.project_id,url));
+    }
+    section.append(choices);return section;
+  }
+  if(data.task_rules_problem){section.append(node('p',data.task_rules_problem));return section;}
+  if(!set||set.project!==project||set.task_id!==record.native_id)return null;
+  const done=set.board_stage==='done';
+  section.append(node('p',t(done?'taskRulesDisabled':'taskRulesHint'),'summary'));
+  if(set.rules.length){
+    section.append(node('p',project+' · '+t('taskRulesVersion')+' '+set.version,'meta'),taskRuleList(set));
+  }else section.append(node('p',t('taskRulesEmpty'),'muted'));
+  const canChange=done?set.rules.length&&set.review_token:['planned','in_progress'].includes(set.board_stage);
+  if(canChange&&!busy&&!pending){
+    const actions=node('div',undefined,'actions');
+    actions.append(button(t(done?'taskRulesRemove':'taskRuleAdd'),()=>openTaskRules(set)));
+    section.append(actions);
+  }
+  return section;
+}
 function renderDetail(){
   const record=data.card,el=node('article',undefined,'card detail-card');
   el.dataset.itemRef=record.id;
@@ -1386,6 +1500,10 @@ function renderDetail(){
     const board={...record,...data.board,task_id:record.native_id};
     if(record.work_state)statusZone.append(node('p',t('engineering')+' · '+t(record.work_state),'meta'));
     boardFacts(statusZone,board);
+    if(editing&&member&&data.board){
+      const rules=taskRulesSection(record);
+      if(rules)mainCol.append(rules);
+    }
     if(data.checkpoints)mainCol.append(checkpointSection(record,data.checkpoints));
     if(!(record.tags||[]).includes('scenario-run')){
       const taskRunsBox=renderTaskScenarioRuns(record.native_id,writeScope,data.scenario_runs,data.scenario_runs_total,true);
@@ -1691,7 +1809,8 @@ async function jsonRequest(url,options={}){
   }finally{clearTimeout(timer);}
 }
 async function load(quiet=false){
-  if(quiet&&(reading||busy||$('dialog').open||$('transition').open||$('run-dialog').open))return;
+  const modalOpen=()=>$('dialog').open||$('transition').open||$('run-dialog').open||$('task-rules-dialog').open;
+  if(quiet&&(reading||busy||modalOpen()))return;
   // Older links may carry a sticker-list filter into a board or project page.
   if(sourceFilter&&(view==='board'||isProjectView())){sourceFilter='';setUrl();}
   reading=true;
@@ -1700,7 +1819,8 @@ async function load(quiet=false){
   if(originTask&&view==='promoted')query.set('task_id',originTask);
   const live=Boolean(cardRef)||view==='board';
   // A background response must not interrupt a newly opened editor or an ongoing write.
-  const obsolete=()=>number!==readNumber||quiet&&(busy||$('dialog').open||$('transition').open||$('run-dialog').open);
+  let snapshot;
+  const obsolete=()=>number!==readNumber||quiet&&(busy||modalOpen()||snapshot&&snapshot!==data);
   try{
     const cardQuery=new URLSearchParams({ref:cardRef}),thought=new URL(location.href).searchParams.get('thought');
     if(cardRef&&thought)cardQuery.set('thought',thought);if(project)cardQuery.set('project',project);
@@ -1724,7 +1844,9 @@ async function load(quiet=false){
     }
     if(!data&&(!quiet||changedTarget)){readError=null;draw();}
     if(!quiet)$('items').setAttribute('aria-busy','true');
+    snapshot=data;
     const result=await jsonRequest(endpoint,{headers:headers()});if(obsolete())return;
+    snapshot=null;
     if(!Array.isArray(result?.projects)||(cardRef?!result.card:view==='board'?!stages.every(s=>Array.isArray(result.columns?.[s]?.items)):!Array.isArray(result.items)))throw Error(t('failed'));
     pollRead=cardRef?result.card.kind==='task':view==='board';lastReadAt=new Date();readError=null;
     if(quiet&&!staleRead&&JSON.stringify(result)===JSON.stringify(data))return;
@@ -1740,6 +1862,7 @@ async function load(quiet=false){
     }
     drawRead(quiet);
     if(!quiet&&changedTarget&&data.checkpoints&&location.hash==='#checkpoints')$('checkpoints').scrollIntoView();
+    if(!quiet&&changedTarget&&location.hash==='#task-rules')$('task-rules')?.scrollIntoView();
   }catch(error){
     if(obsolete())return;
     pollRead=live&&error.transient===true;editing=false;
@@ -1791,6 +1914,9 @@ async function submitIntent(values,replay=false){
     }else{
       message(t(replay?'staleAck':'saved')+' · '+cmd.project+' · '+result.id);
       if(action==='plan')$('feedback').append(' · ',link(t('taskLink'),pageUrl('board',{ref:'entry:'+result.task_id},result.project)));
+      if(action==='finish'&&result.task_rules_disabled){
+        $('feedback').append(' · '+t('taskRulesDisabled')+' ',link(t('taskRulesReview'),pageUrl('board',{ref:'entry:'+result.task_id},result.project)+'#task-rules'));
+      }
     }
   }catch(error){
     const uncertain=!error.http||error.http>=500;

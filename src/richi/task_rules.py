@@ -1,0 +1,115 @@
+"""One text-only instruction set per enrolled project and task.
+
+The board is the sole authority on when the set applies. Storing only its
+current text keeps deleted instructions out of rule logs and tracker receipts.
+"""
+
+import hashlib
+import hmac
+import json
+import uuid
+
+from . import rules
+from .errors import MemoryError
+
+
+MAX_RULES = 100
+
+
+class Conflict(MemoryError):
+    code = "conflict"
+
+
+def _key(project, task_id):
+    # Both IDs can contain separators, including colons.
+    return "task-rules:" + json.dumps([project, task_id], separators=(",", ":"))
+
+
+def retained(conn, project, task_id):
+    return conn.execute("SELECT 1 FROM metadata WHERE key=?", (_key(project, task_id),)).fetchone() is not None
+
+
+def _read(conn, key, api):
+    row = conn.execute("SELECT value FROM metadata WHERE key=?", (key,)).fetchone()
+    if row is None:
+        return {"format": 1, "version": 0, "rules": []}
+    try:
+        record = json.loads(row[0])
+        if (not isinstance(record, dict) or set(record) != {"format", "version", "rules", "uid"}
+                or type(record["format"]) is not int or record["format"] != 1
+                or type(record["version"]) is not int or not isinstance(record["rules"], list)
+                or not 1 <= record["version"] == len(record["rules"]) <= MAX_RULES
+                or uuid.UUID(record["uid"]).hex != record["uid"]):
+            raise ValueError
+        total = 0
+        for item in record["rules"]:
+            if not isinstance(item, dict) or set(item) != {"text", "source", "created_at"}:
+                raise ValueError
+            total += len(rules.rule_text(item["text"], api))
+            api.string(item["source"], "source").encode()
+            api.timestamp(api.string(item["created_at"], "created_at"), "created_at")
+        if total > rules.MAX_TOTAL:
+            raise ValueError
+        return record
+    except (MemoryError, ValueError, TypeError, AttributeError, RecursionError) as exc:
+        raise MemoryError("Cannot read the complete task rule set. Stop work that depends on it.") from exc
+
+
+def _token(conn, api, workspace, view, uid):
+    identity = dict(conn.execute("SELECT key, value FROM metadata WHERE key IN ('artifact_store_uuid', 'artifact_generation')"))
+    # Before schema 7 there is no store UUID. Bind a review to this database even for a copied store.
+    database = conn.execute("PRAGMA database_list").fetchone()[2]
+    payload = ["delete-task-rules-v1", workspace, database, identity, view, uid]
+    return hashlib.sha256(api.dumps(payload).encode()).hexdigest()
+
+
+def run(conn, api, workspace, project, board, actor, owns_claim, action, *, revision=None,
+        expected_version=None, text=None, review_token=None):
+    """Check the live assignment, then read or change the set in the same transaction."""
+    if not conn.in_transaction:
+        raise MemoryError("Task rules require a transaction")
+    stage = board["stage"]
+    operator = actor == "human:local"
+    if action not in {"show", "task-review", "task-add", "task-delete"}:
+        raise MemoryError("Unknown task rules action")
+    if action != "task-review" and (type(revision) is not int or revision != board["revision"]):
+        raise Conflict("Board revision changed or missing. Check the current assignment.")
+    if action == "show" or (action == "task-add" and not operator):
+        if not owns_claim:
+            raise Conflict("Task rules require this chat's active assignment and current claim ID.")
+    elif not operator and (stage != "done" or board["owner"] != actor):
+        raise Conflict("Only the finishing chat or local operator can review disabled task rules.")
+    if action == "task-add" and stage == "done":
+        raise Conflict("Task rules are disabled for a finished task.")
+    if action == "task-delete" and stage != "done":
+        raise Conflict("Finish the task before reviewing its rules for deletion.")
+
+    task_id = board["task_id"]
+    key = _key(project, task_id)
+    record = _read(conn, key, api)
+    items = record["rules"]
+    if action in {"task-add", "task-delete"}:
+        if type(expected_version) is not int or expected_version != record["version"]:
+            raise Conflict("The task rule set changed. Review the current set first.")
+    if action == "task-add":
+        value = rules.rule_text(text, api)
+        if len(items) >= MAX_RULES or len(value) + sum(len(item["text"]) for item in items) > rules.MAX_TOTAL:
+            raise MemoryError("A task can have at most %d rules and %d characters." % (MAX_RULES, rules.MAX_TOTAL))
+        items.append({"text": value, "source": actor, "created_at": api.now()})
+        record.update(version=len(items), uid=uuid.uuid4().hex)
+        conn.execute("INSERT INTO metadata(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                     (key, api.dumps(record)))
+
+    view = {"project": project, "task_id": task_id, "task_title": board["title"],
+            "board_stage": stage, "revision": board["revision"],
+            "version": record["version"], "rules": items, "applies": action == "show"}
+    if stage == "done" and items:
+        view["review_token"] = _token(conn, api, workspace, view, record["uid"])
+    if action == "task-delete":
+        if (not items or not isinstance(review_token, str) or not review_token.isascii()
+                or not hmac.compare_digest(review_token, view["review_token"])):
+            raise Conflict("Review this finished task's full rule set again before confirming deletion.")
+        conn.execute("DELETE FROM metadata WHERE key=?", (key,))
+        del view["review_token"]
+        view.update(rules=[], version=0, deleted_version=expected_version)
+    return view

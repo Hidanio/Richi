@@ -91,6 +91,84 @@ class TrackerCliTests(unittest.TestCase):
         self.assertNotIn(receipt["claim_id"], json.dumps(history))
         self.assertNotIn(reclaimed["claim_id"], json.dumps(history))
 
+    def test_task_rules_follow_only_the_selected_chat_claim_and_expire_on_finish(self):
+        project = ("--project-path", str(self.root / "a"))
+        first, other = ("--chat", "first", *project), ("--chat", "other", *project)
+        for chat in ("first", "other"):
+            self.invoke("--chat", chat, "chat", "bind", "--current")
+
+        def claim(task, chat, revision, request):
+            return self.invoke(*chat, "tracker", "claim", task, "--project", "a", "--revision", str(revision),
+                               "--request-id", request)["claim_id"]
+
+        def select(task, token, revision=2, chat=first, ok=True):
+            answer = self.invoke(*chat, "rules", "show", "--task", task, "--revision", str(revision),
+                                 "--claim-id", token, ok=ok)
+            self.assertNotIn(token, json.dumps(answer))
+            if not ok:
+                self.assertNotIn("synthetic instruction", json.dumps(answer))
+                return
+            self.assertTrue(answer["task_rules"]["applies"])
+            return [item["text"] for item in answer["task_rules"]["rules"]]
+
+        tasks = []
+        for name in ("red", "blue"):
+            task = self.invoke("tracker", "add", name, "--project", "a", "--outcome", name,
+                               "--request-id", "add-" + name)["id"]
+            self.invoke("tracker", "plan", task, "--project", "a", "--request-id", "plan-" + name)
+            token = claim(task, first, 1, "claim-" + name)
+            tasks.append((task, token))
+            self.assertEqual(select(task, token), [])
+            add = ("rules", "task-add", task, "--revision", "2", "--claim-id", token, "--expected-version", "0",
+                   "--text", "synthetic instruction " + name)
+            self.invoke(*other, *add, ok=False)
+            self.assertEqual(self.invoke(*first, *add)["version"], 1)
+            self.assertEqual(self.invoke(*first, *add, ok=False)["code"], "conflict")
+
+        (a, old), (b, blue) = tasks
+        self.assertEqual(select(a, old), ["synthetic instruction red"])
+        self.assertEqual(select(b, blue), ["synthetic instruction blue"])
+        select(a, blue, ok=False)
+        select(a, old, chat=other, ok=False)
+        self.invoke(*first, "rules", "task-review", a, ok=False)
+        self.invoke(*first, "rules", "show", "--task", a, ok=False)
+        self.invoke(*first, "rules", "show", "--revision", "2", "--claim-id", old, ok=False)
+        self.invoke(*first, "rules", "show", "--project", "b", "--task", a, "--revision", "2",
+                    "--claim-id", old, ok=False)
+        for args in (("rules", "show"), ("rules", "list"), ("rules", "log"),
+                     ("tracker", "history", a), ("entry", "get", a)):
+            self.assertNotIn("synthetic instruction", json.dumps(self.invoke(*first, *args)))
+
+        self.invoke(*first, "tracker", "release", a, "--project", "a", "--revision", "2",
+                    "--claim-id", old, "--request-id", "release")
+        select(a, old, ok=False)
+        second = claim(a, first, 3, "again")
+        self.assertEqual(claim(a, first, 1, "claim-red"), old)
+        select(a, old, 4, ok=False)
+        select(a, second, 2, ok=False)
+        self.assertEqual(select(a, second, 4), ["synthetic instruction red"])
+        self.invoke("tracker", "requeue", a, "--project", "a", "--revision", "4", "--request-id", "reset")
+        third = claim(a, other, 5, "handoff")
+        select(a, third, 6, ok=False)
+        self.assertEqual(select(a, third, 6, other), ["synthetic instruction red"])
+        finished = self.invoke(*other, "tracker", "finish", a, "--project", "a", "--revision", "6",
+                               "--claim-id", third, "--request-id", "finish", "--result", "Checked")
+        self.assertTrue(finished["task_rules_disabled"])
+        self.assertNotIn("synthetic instruction", json.dumps(finished))
+        select(a, third, 7, other, ok=False)
+        self.invoke(*first, "rules", "task-review", a, ok=False)
+        review = self.invoke(*other, "rules", "task-review", a)
+        self.assertFalse(review["applies"])
+        self.assertEqual(review["rules"][0]["text"], "synthetic instruction red")
+        delete = ("rules", "task-delete", a, "--revision", "7", "--expected-version", "1",
+                  "--review-token", review["review_token"])
+        self.invoke(*other, *delete, ok=False)
+        self.invoke(*first, *delete, "--confirm", ok=False)
+        self.assertEqual(self.invoke(*other, *delete, "--confirm")["deleted_version"], 1)
+        self.invoke(*other, *delete, "--confirm", ok=False)
+        self.assertEqual(self.invoke(*other, "rules", "task-review", a)["rules"], [])
+        self.assertEqual(select(b, blue), ["synthetic instruction blue"])
+
     def test_finish_with_experiment_reports_files_before_marking_done(self):
         self.environment["TMPDIR"] = str(self.root)
         project = ("--project", "a")
