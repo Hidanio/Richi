@@ -218,7 +218,9 @@ class TrackerBoardTests(unittest.TestCase):
                     self.assertEqual([r["text"] for r in response["rules"]], ["Rule for " + project])
                 with self.assertRaises(task_rules.Conflict):
                     rules("show", revision=2, actor=operator, claim_id=claim["claim_id"])
-            finished = self.write("finish", "finish-" + item, task_id=item, result="OK", **active)
+            token = rules("show", item, **active)["finish_token"]
+            finished = self.write("finish", "finish-" + item, task_id=item, result="OK",
+                                  task_rules_token=token, **active)
             self.assertTrue(finished["task_rules_disabled"])
             self.assertEqual(finished.get("other_task_rules_disabled", False), item == task)
             with self.assertRaises(memory.MemoryError):
@@ -255,6 +257,56 @@ class TrackerBoardTests(unittest.TestCase):
         self.assertEqual(rules("task-review", project="b")["rules"][0]["text"], "Rule for b")
         self.assertEqual(rules("task-review", other)["rules"][0]["text"], "Rule for a")
         self.assertNotIn("Rule for ", json.dumps(tracker.history(self.conn, task)))
+
+    def test_chat_finish_requires_the_exact_rules_read_for_this_project_and_claim(self):
+        task = self.shared()
+        self.write("plan", "plan", task_id=task)
+        actor = "chat:owner"
+        claim = self.write("claim", "first", task_id=task, actor=actor, revision=1)
+        assignment = dict(revision=2, claim_id=claim["claim_id"])
+
+        def show(project="a"):
+            with memory.transaction(self.conn, write=False):
+                return tracker.board_rules(self.conn, "sandbox", project, task, actor, "show", **assignment)
+
+        def add(project, version, text):
+            with memory.transaction(self.conn):
+                response = tracker.board_rules(self.conn, "sandbox", project, task, "human:local", "task-add",
+                                               revision=2, expected_version=version, text=text)
+                self.assertNotIn("finish_token", response)
+
+        def finish(**params):
+            return self.write("finish", "finish", task_id=task, actor=actor, result="Checked", **assignment, **params)
+
+        def blocked(**params):
+            with self.assertRaises(memory.MemoryError) as caught:
+                finish(**params)
+            self.assertEqual(caught.exception.code, "task_rules_changed")
+            self.assertNotIn("private", str(caught.exception))
+            self.assertEqual(tracker.board_card(self.conn, task)["board_stage"], "in_progress")
+
+        self.assertNotIn("finish_token", show())
+        add("a", 0, "private instruction")
+        blocked()
+        first = show()["finish_token"]
+        add("b", 0, "private instruction")
+        self.assertEqual(show()["finish_token"], first)
+        blocked(task_rules_token=show("b")["finish_token"])
+        add("a", 1, "Recheck the result")
+        blocked(task_rules_token=first)
+        second = show()["finish_token"]
+        self.write("release", "release", task_id=task, actor=actor, **assignment)
+        claim = self.write("claim", "second", task_id=task, actor=actor, revision=3)
+        assignment.update(revision=4, claim_id=claim["claim_id"])
+        blocked(task_rules_token=second)
+        current = show()["finish_token"]
+        receipt = finish(task_rules_token=current)
+        self.assertEqual(receipt["board_stage"], "done")
+        self.assertNotIn(current, json.dumps(receipt))
+        self.assertNotIn("private", json.dumps(receipt))
+        self.assertEqual(finish(task_rules_token=current), receipt)
+        with self.assertRaises(tracker.TrackerConflict):
+            finish(task_rules_token=second)
 
     def test_only_one_concurrent_deletion_can_consume_the_same_confirmation(self):
         task = self.direct()

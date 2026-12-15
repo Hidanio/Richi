@@ -85,7 +85,7 @@ def _read(conn, key, api):
         raise MemoryError("Cannot read the complete task rule set. Stop work that depends on it.") from exc
 
 
-def _token(conn, api, workspace, view, uid):
+def _store_identity(conn):
     identity = {}
     if conn.execute("PRAGMA user_version").fetchone()[0] >= 6:
         from .artifact_format import valid_uuid
@@ -96,11 +96,38 @@ def _token(conn, api, workspace, view, uid):
                 if not valid_uuid(identity[name]):
                     raise ValueError
         except ValueError as exc:
-            raise MemoryError("Cannot verify the store identity for task rule deletion.") from exc
+            raise MemoryError("Cannot verify the store identity for task rules.") from exc
     # Bind copies to their path too. Schema 5 has no store UUID or generation.
     database = conn.execute("PRAGMA database_list").fetchone()[2]
-    payload = ["delete-task-rules-v1", workspace, database, identity, view, uid]
+    return database, identity
+
+
+def _token(conn, api, workspace, view, uid):
+    payload = ["delete-task-rules-v1", workspace, *_store_identity(conn), view, uid]
     return hashlib.sha256(api.dumps(payload).encode()).hexdigest()
+
+
+def _finish_token(conn, api, project, board, record):
+    """Bind the read to the assignment and rules without writing a receipt for rules show."""
+    payload = ["finish-task-rules-v1", *_store_identity(conn), project, board["task_id"],
+               board["owner"], board["revision"], board["claim_id"], record]
+    return hashlib.sha256(api.dumps(payload).encode()).hexdigest()
+
+
+def check_finish(conn, api, project, board, token):
+    """Check under the board writer lock, after verifying the caller owns this claim."""
+    record = _read(conn, _key(project, board["task_id"]), api)
+    if not record["rules"] and token is None:
+        return
+    if (record["rules"] and token and token.isascii()
+            and hmac.compare_digest(token, _finish_token(conn, api, project, board, record))):
+        return
+    error = MemoryError(
+        "Run rules show --task with this project, --revision and --claim-id. "
+        "Apply the current rules and recheck the result before finishing. "
+        "Pass task_rules.finish_token as --task-rules-token if present.")
+    error.code = "task_rules_changed"
+    raise error
 
 
 def run(conn, api, workspace, project, board, actor, owns_claim, action, *, revision=None,
@@ -143,6 +170,8 @@ def run(conn, api, workspace, project, board, actor, owns_claim, action, *, revi
     view = {"project": project, "task_id": task_id, "task_title": board["title"],
             "board_stage": stage, "revision": board["revision"],
             "version": record["version"], "rules": items, "applies": action == "show"}
+    if action == "show" and not operator and items:
+        view["finish_token"] = _finish_token(conn, api, project, board, record)
     if stage == "done" and items:
         view["review_token"] = _token(conn, api, workspace, view, record["uid"])
     if action == "task-delete":

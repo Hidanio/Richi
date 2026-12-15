@@ -202,6 +202,13 @@ if the check fails or the field is missing. Ask about conflicts. Add a task rule
 only at the user's explicit request. Stop applying the set on switch, release,
 requeue or finish. Release and requeue keep the rules for the next claim.
 
+Repeat the check after adding a rule, before consequential actions and before
+finishing. If the selected project has task rules, pass `task_rules.finish_token`
+from this check to `tracker finish` as `--task-rules-token TOKEN`. Omit the option
+for an empty set. On `task_rules_changed` the claim stays active. Reread the
+rules, apply them and recheck the result before retrying with the new token.
+When replaying a successful request, keep all arguments unchanged.
+
 On release, requeue or finish, `task_rules_disabled: true` refers only to the
 selected project. Only finish can also report `other_task_rules_disabled: true`
 for rules retained in other projects. Tell the user about each flag. Only after

@@ -652,7 +652,11 @@ DETAILS = {
         see=("rules show", "rules task-add", "tracker finish", "tracker release")),
     "tracker finish": dict(about="""
         Complete this assignment using its private claim ID and revision.
-        Describe the actual result. Finishing disables all task rules.
+        Describe the actual result. In a chat, check rules show --task
+        before finishing. Pass task_rules.finish_token as --task-rules-token
+        when the selected project has task rules. If the set changes,
+        the claim stays active. Reread the rules, recheck the result and retry
+        with the new token. Finishing disables all task rules.
         task_rules_disabled reports retained rules in this project only.
         other_task_rules_disabled appears only on finish when another project
         tracking the task retains rules. It omits project names and rule text.
@@ -667,7 +671,7 @@ DETAILS = {
         Retrying a successful request requires the same reason.""",
         examples=(("", 'richi tracker finish task:EXAMPLE-17 --project demo --revision 2 '
                   '--claim-id CLAIM_ID --result "Attached the benchmark report" --request-id finish-17 '
-                  '--experiment EXPERIMENT'),
+                  '--experiment EXPERIMENT --task-rules-token TOKEN'),
                   ("No trial took place", 'richi tracker finish task:EXAMPLE-18 --project demo --revision 2 '
                    '--claim-id CLAIM_ID --result "Prepared the fixture" --request-id finish-18 '
                    '--experiment EXPERIMENT --checkpoint-skip "Only generated disposable test files"')),
@@ -921,7 +925,8 @@ DETAILS = {
         with --project-path or --project. To load one task's text instructions
         in task_rules, pass --task, --revision and --claim-id together. Select
         a registered project tracking the task. Richi checks the calling chat's
-        current assignment in that project.
+        current assignment in that project. For a chat with task rules,
+        pass task_rules.finish_token to tracker finish as --task-rules-token.
         Repeat this check on resume and stop applying the set when switching
         tasks or losing the assignment. When the agent running the command is
         known (detected from its shell, or given with --agent), each standing rule's

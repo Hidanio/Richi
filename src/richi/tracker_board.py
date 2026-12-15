@@ -3,7 +3,7 @@
 import hmac
 import uuid
 
-from . import memory
+from . import memory, task_rules
 
 
 STAGES = ("planned", "in_progress", "done")
@@ -11,7 +11,7 @@ ACTIONS = {
     "plan": (("task_id",), ()),
     "claim": (("task_id", "actor", "revision"), ()),
     "release": (("task_id", "actor", "revision", "claim_id"), ()),
-    "finish": (("task_id", "actor", "revision", "claim_id", "result"), ("checkpoint_skip",)),
+    "finish": (("task_id", "actor", "revision", "claim_id", "result"), ("checkpoint_skip", "task_rules_token")),
     "requeue": (("task_id", "actor", "revision"), ()),
 }
 
@@ -127,6 +127,10 @@ def transition(conn, action, values, conflict):
         if action != "requeue" and not owns_claim(row, actor, values["claim_id"]):
             raise _conflict(conflict, "The active assignment belongs to a different claim", task_id, row)
         if action == "finish":
+            if actor.startswith("chat:"):
+                task_rules.check_finish(conn, memory, values["project"], row, values.get("task_rules_token"))
+            elif "task_rules_token" in values:
+                raise memory.MemoryError("--task-rules-token applies only to chat assignments")
             outcome = _experiment_outcome(conn, values)
             stage, status, owner, result = "done", "finished", actor, values["result"]
         else:
@@ -139,6 +143,11 @@ def transition(conn, action, values, conflict):
     if claim_id is not None:
         answer["claim_id"] = claim_id
     if actor.startswith("chat:"):
+        if action == "claim":
+            answer["task_rules_guidance"] = (
+                "Use rules show --task with this project, --revision and --claim-id before work and on resume. "
+                "Check again before consequential actions and finish. Pass task_rules.finish_token to "
+                "tracker finish as --task-rules-token if present.")
         answer["checkpoint_hint"] = _checkpoint_hint(values)
         answer["checkpoint_guidance"] = (
             "Read the current journal before retrying or handing off. When authorized, use checkpoint put "

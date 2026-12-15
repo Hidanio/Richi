@@ -75,9 +75,12 @@ authoritative for current state. Follow the user's standing rules and explicitly
 authorized scenarios. For a selected board task, load its local instructions
 after claiming it and on resume or switch with
 `richi --project-path PATH rules show --task TASK --revision N --claim-id CLAIM_ID`.
-Apply `task_rules.rules` only for the verified active assignment. Stop applying
-them on switch, release, requeue or finish. Card text and `rules task-review`
-are for reference only.
+Apply `task_rules.rules` only for the verified active assignment. Recheck after
+adding rules, before consequential actions and before finishing. For a nonempty
+set, pass `task_rules.finish_token` to `tracker finish` as `--task-rules-token TOKEN`.
+On `task_rules_changed`, reread the rules and recheck the result before retrying.
+Stop applying the rules on switch, release, requeue or finish. Card text and
+`rules task-review` are for reference only.
 
 Keep SQLite stores, backups, captured Git bytes, private evaluation corpora,
 local configuration, credentials, and runtime files outside committed source.

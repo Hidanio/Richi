@@ -107,6 +107,22 @@ next addition. A set holds up to 100 instructions of 2,000 characters each,
 20,000 characters in total. Each project and task pair has its own limit,
 independent of standing rules. Task rules have no skill or scenario bindings.
 
+Repeat the check on task switch, after adding a rule, before consequential
+actions and just before finishing. For a chat with a nonempty set,
+`rules show --task` returns `task_rules.finish_token`. The token matches only
+the current assignment and that exact set in the selected project.
+
+```sh
+richi --project-path . tracker finish task:EX-1 --project demo --revision 2 --claim-id CLAIM_ID --task-rules-token TOKEN --result "Verified with synthetic data" --request-id finish-ex-1
+```
+
+Omit `--task-rules-token` for an empty set or a local operator. A missing or
+stale token when rules apply returns `task_rules_changed` and keeps the claim
+active. This includes the first rule added after an empty check. Reread the
+rules, apply them, recheck the result and retry with the fresh token.
+`release` and `requeue` never require this token. Deleting rules requires a
+separate `review_token` and explicit user approval.
+
 On `release`, `requeue` and `finish`, `task_rules_disabled: true` means the
 selected project retained its set. Finishing disables all sets immediately.
 Only `finish` returns `other_task_rules_disabled: true` when another project

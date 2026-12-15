@@ -161,8 +161,13 @@ class TrackerCliTests(unittest.TestCase):
         third = claim(a, other, 5, "handoff")
         select(a, third, 6, ok=False)
         self.assertEqual(select(a, third, 6, other), ["synthetic instruction red"])
-        finished = self.invoke(*other, "tracker", "finish", a, "--project", "a", "--revision", "6",
-                               "--claim-id", third, "--request-id", "finish", "--result", "Checked")
+        finish = (*other, "tracker", "finish", a, "--project", "a", "--revision", "6",
+                  "--claim-id", third, "--request-id", "finish", "--result", "Checked")
+        self.assertEqual(self.invoke(*finish, ok=False)["code"], "task_rules_changed")
+        active = self.invoke(*other, "rules", "show", "--task", a, "--revision", "6", "--claim-id", third)
+        finish_token = active["task_rules"]["finish_token"]
+        finished = self.invoke(*finish, "--task-rules-token", finish_token)
+        self.assertNotIn(finish_token, json.dumps(finished))
         self.assertTrue(finished["task_rules_disabled"])
         self.assertNotIn("synthetic instruction", json.dumps(finished))
         select(a, third, 7, other, ok=False)
@@ -196,9 +201,12 @@ class TrackerCliTests(unittest.TestCase):
         self.invoke(*finish, "--checkpoint-skip", "No outcome", ok=False)
         exp = self.invoke(*chat, "--project-path", str(self.root / "a"), "cleanup", "start")["experiment"]
         finish = (*finish, "--experiment", exp)
+        skip = ("--checkpoint-skip", "No outcome")
+        self.assertEqual(self.invoke(*finish, *skip, ok=False)["code"], "task_rules_changed")
+        current = self.invoke(*local, "show", "--task", task, *assignment)["task_rules"]
+        finish = (*finish, "--task-rules-token", current["finish_token"])
         blocked = self.invoke(*finish, ok=False)
         self.assertEqual(blocked["code"], "checkpoint_required")
-        current = self.invoke(*local, "show", "--task", task, *assignment)["task_rules"]
         self.assertTrue(current["applies"])
         self.assertEqual(current["rules"][0]["text"], "Use a fixture")
         self.assertEqual(blocked["cleanup_experiment"], exp)

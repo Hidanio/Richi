@@ -53,6 +53,14 @@ missing. Ask about conflicts.
 richi --project-path . rules show --task TASK_ID --revision 2 --claim-id CLAIM_ID
 ```
 
+Recheck after adding a rule, before consequential actions and before finishing.
+If the selected project has task rules, include `--task-rules-token TOKEN`
+in either `tracker finish` example below. Use `task_rules.finish_token` from
+the latest check for this claim and set. Omit the option for an empty set
+or a local operator. On `task_rules_changed`, the claim stays active. Reread
+the rules, apply them, recheck the result and retry with the new token.
+If replaying a successful request, keep all arguments unchanged.
+
 **Keep the next agent informed.** Chat receipts for `claim`, `release` and `finish` include `checkpoint_hint` and `checkpoint_guidance`. Read the current journal before retrying an experiment. When authorized, [save a checkpoint](CHECKPOINTS.md) for a decision, a changed assumption or an unsuccessful or paused trial. Before a handoff, record what remains to be checked. Skip routine edits. A board transition does not create a checkpoint.
 
 **Finish an experiment.** Add `--experiment EXPERIMENT` to the finish command below, using the ID from `richi cleanup start`. Richi builds a read-only inventory before marking the task done and includes it in `cleanup_report`. Show it to the user for separate approval of individual paths. [Experiment cleanup](CLEANUP.md)

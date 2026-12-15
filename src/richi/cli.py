@@ -38,7 +38,10 @@ def run_rules(conn, args, api, workspace=None, checked_project=None, unmatched_p
         if args.task is not None:
             result["task_rules"] = _task_rules(conn, args, workspace, checked_project, None)
             result["note"] += (" Apply task_rules.rules only to this selected assignment. Ask about conflicts. "
-                               "Check again on resume. Stop applying them on task switch, release, requeue or finish.")
+                               "Check again on resume and before consequential actions. Stop applying them on "
+                               "task switch, release, requeue or finish.")
+            if "finish_token" in result["task_rules"]:
+                result["note"] += " Pass task_rules.finish_token to tracker finish as --task-rules-token."
         elif args.revision is not None or args.claim_id is not None:
             raise api.MemoryError("Select --task together with --revision and --claim-id")
         review = preference_review.notice(conn, project_id)
@@ -91,7 +94,7 @@ def run_tracker(conn, args, checked_project=None, *, task_files=None, review_err
                                   query=args.query, limit=args.limit, offset=args.offset, task_id=args.task_id,
                                   source_ref=args.source)
     keys = ("project", "text", "request_id", "source", "todo_id", "outcome", "task_id",
-            "revision", "claim_id", "result", "checkpoint_skip")
+            "revision", "claim_id", "result", "checkpoint_skip", "task_rules_token")
     params = {key: getattr(args, key) for key in keys if getattr(args, key, None) is not None}
     if args.action in {"claim", "finish", "release", "requeue"}:
         params["actor"] = _board_actor()
