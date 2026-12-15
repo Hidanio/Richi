@@ -322,7 +322,7 @@ const words={
   board:['Доска','Board'],plan:['Запланировать','Plan'],claim:['Взять в работу','Claim task'],release:['Освободить','Release'],
   taskRules:['Правила задачи','Task rules'],taskRulesVersion:['Версия набора','Rule set version'],
   taskRulesRevision:['Ревизия доски','Board revision'],
-  taskRulesHint:['Правила действуют только для чата, который взял эту задачу и выбрал её для работы в этом проекте.','Rules apply only to the chat that claimed this task and selected it for work in this project.'],
+  taskRulesHint:['Правила действуют только для текущего исполнителя выбранной задачи в этом проекте.','Rules apply only to the current assignee of the selected task in this project.'],
   taskRulesDisabled:['Правила задачи отключены.','Task rules are disabled.'],
   taskRulesEmpty:['Сохранённых правил нет.','No saved rules.'],
   taskRuleAdd:['Добавить правило','Add rule'],taskRuleText:['Текст правила (до 2000 символов)','Rule text (up to 2,000 characters)'],
@@ -1389,8 +1389,15 @@ function taskRuleList(set){
 }
 function openTaskRules(set){
   const dialog=$('task-rules-dialog'),page=data,removing=set.board_stage==='done';
-  const current=()=>editing&&!pending&&!busy&&data===page&&data?.task_rules===set&&project===set.project&&cardRef==='entry:'+set.task_id;
+  const sameTask=()=>project===set.project&&cardRef==='entry:'+set.task_id;
+  const current=()=>editing&&!pending&&!busy&&data===page&&data?.task_rules===set&&sameTask();
   if(!current()||dialog.open)return;
+  function reloadTask(){
+    if(!sameTask())return;
+    // Hide stale actions until the current version is known.
+    data=null;
+    return load();
+  }
   const panel=node('div'),title=node('h2',t(removing?'taskRulesConfirm':'taskRuleAdd'));
   title.id='task-rules-title';
   panel.append(title,node('strong',page.card.title),node('p',[page.workspace,set.project,set.task_id,
@@ -1417,13 +1424,14 @@ function openTaskRules(set){
     busy=true;taskRuleWritePage=page;panel.inert=true;error.textContent='';
     try{
       const updated=await jsonRequest('/api/tracker',{method:'POST',headers:{...headers(),'Content-Type':'application/json'},body});
-      if(data!==page)return;
+      // Leaving and returning can start another read of this task before the write commits.
+      if(data!==page)return await reloadTask();
       if(updated?.task_id!==set.task_id||updated.project!==set.project||!Array.isArray(updated.rules))throw Error(t('taskRulesUnknown'));
       if(dialog.open)dialog.close();
       data={...page,task_rules:updated};
       message(t(removing?'taskRulesDeleted':'saved'));
     }catch(exc){
-      if(data!==page)return;
+      if(data!==page)return await reloadTask();
       if(exc.http===400){error.textContent=exc.message;return;}
       if(!removing&&dialog.open&&exc.http===409&&exc.code==='conflict'){
         // Keep the draft in this dialog only. Its version is stale, so never retry it.
@@ -1446,7 +1454,7 @@ function openTaskRules(set){
   dialog.onclose=()=>{
     if(dialog.open)return;
     dialog.replaceChildren();dialog.onclose=dialog.oncancel=null;
-    if(confirm.disabled&&current())load();
+    if(confirm.disabled&&current())reloadTask();
   };
   dialog.showModal();
 }

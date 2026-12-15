@@ -113,7 +113,9 @@ for(language of ['ru','en']){
 
     def test_conflicting_add_keeps_the_editor_until_explicit_dismissal(self):
         self.run_rules("""
-buttonFor(section(),'taskRuleAdd').click();
+replies.push(respond(taskPage(active)));await load();
+const open=buttonFor(section(),'taskRuleAdd');
+open.click();
 const input=nodes(modal).find(n=>n.tagName==='TEXTAREA');
 const draft='Keep this input until I close the dialog';
 input.value=draft;
@@ -126,13 +128,15 @@ assert.equal(nodes(modal).find(n=>n.tagName==='TEXTAREA').value,draft);
 assert.ok(add.disabled);
 assert.equal(storage.size,0);assert.equal(pending,null);
 await add.click();
-assert.deepEqual(requests.map(r=>r.method),['POST']);
+assert.deepEqual(requests.map(r=>r.method),['GET','POST']);
 const latest={...active,version:3,rules:[...rules,{text:'Other tab'}]};
-replies.push(respond(taskPage(latest)));
+let refresh;replies.push(new Promise(resolve=>{refresh=resolve}));
 dialogButton('cancel').click();
+open.click();
+refresh(respond(taskPage(latest)));
 await new Promise(resolve=>setImmediate(resolve));
 assert.equal(modal.open,false);assert.equal(modal.children.length,0);
-assert.deepEqual(requests.map(r=>r.method),['POST','GET']);
+assert.deepEqual(requests.map(r=>r.method),['GET','POST','GET']);
 assert.ok(parts(section()).includes('Other tab'));
 assert.ok(!parts(section()).includes(draft));
 """)
@@ -173,6 +177,29 @@ save(respond({...done,review_token:null,version:0,rules:[]}));await write;
 assert.equal(data.task_rules.version,0);
 assert.ok(!buttonFor(section(),'taskRulesRemove'));
 assert.deepEqual(requests.map(r=>r.method),['GET','POST','GET']);
+""")
+
+    def test_returning_to_the_same_task_during_a_write_rechecks_the_current_url(self):
+        self.run_rules("""
+const taskUrl='http://localhost/tracker?project=demo&ref=entry%3Aa&checkpoint_report=1';
+location.href=taskUrl;
+replies.push(respond(taskPage(done)));await load();
+buttonFor(section(),'taskRulesRemove').click();
+let save;replies.push(new Promise(resolve=>{save=resolve}));
+const write=dialogButton('taskRulesDelete').click();
+navigationChanged();cardRef='';location.href='http://localhost/tracker?project=demo';
+replies.push(respond({projects:[],editing:true,store_id:'demo',items:[]}));await load();
+navigationChanged();cardRef='entry:a';location.href=taskUrl;
+let release;replies.push(new Promise(resolve=>{release=resolve}));
+const earlierRead=load();
+const empty={...done,review_token:null,version:0,rules:[]};
+replies.push(respond(taskPage(empty)));
+save(respond(empty));await write;
+release(respond(taskPage(done)));await earlierRead;
+assert.equal(data.task_rules.version,0);
+assert.ok(!buttonFor(section(),'taskRulesRemove'));
+assert.deepEqual(requests.map(r=>r.method),['GET','POST','GET','GET','GET']);
+assert.equal(requests.at(-1).url,requests[0].url);
 """)
 
     def test_deletion_requires_the_visible_disabled_set_and_fresh_consent(self):
