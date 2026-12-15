@@ -87,15 +87,17 @@ def _read(conn, key, api):
 
 def _token(conn, api, workspace, view, uid):
     identity = {}
-    if conn.execute("PRAGMA user_version").fetchone()[0] >= 7:
+    if conn.execute("PRAGMA user_version").fetchone()[0] >= 6:
+        from .artifact_format import valid_uuid
+
         try:
             for name in ("artifact_store_uuid", "artifact_generation"):
                 identity[name] = _metadata_text(conn, name)
-                if not identity[name]:
+                if not valid_uuid(identity[name]):
                     raise ValueError
         except ValueError as exc:
             raise MemoryError("Cannot verify the store identity for task rule deletion.") from exc
-    # Before schema 7 there is no store UUID. Bind a review to this database even for a copied store.
+    # Bind copies to their path too. Schema 5 has no store UUID or generation.
     database = conn.execute("PRAGMA database_list").fetchone()[2]
     payload = ["delete-task-rules-v1", workspace, database, identity, view, uid]
     return hashlib.sha256(api.dumps(payload).encode()).hexdigest()

@@ -92,6 +92,64 @@ class StorageReportTests(unittest.TestCase):
                   assert.equal(all(doc(),'blockquote')[0].textContent,'Review results');
                 """)
 
+    def test_metadata_is_literal_across_current_historical_and_open_sections(self):
+        fixture = points.CheckpointTests()
+        self.addCleanup(fixture.doCleanups)
+        fixture.setUp()
+        fields = dict(topic="Модуль /tmp/__bench__ | [topic](https://example.test/)",
+                      stage="trial/__test__", by="owner/__foo__")
+        query = "~~~sql\nSELECT '~~~' -- [sample](https://example.test/)\n~~~"
+        fixture.put([points.point("a1", **fields, why=query),
+                     points.point("a2", **fields, base="a1", status="done", reopen_reason=query,
+                                  summary="**Result** [authored](https://example.test/)")])
+        for language in ("ru", "en"):
+            with self.subTest(language=language):
+                report = fixture.cli("checkpoint", "report", fixture.task, "--project", "search", "--language", language)
+                storage.StorageMarkdownTests().run_markdown_viewer("const report=" + json.dumps(report) + ";" + r"""
+                  text=report.markdown;
+                  await RichiStorage.activate(route);
+                  const p=report.active_decisions[0];
+                  for(const [field,count] of [[p.topic,3],[p.by,2],[p.stage,2]]){
+                    assert.equal(doc().textContent.split(field).length-1,count,field);
+                  }
+                  assert.deepEqual(all(doc(),'a').map(n=>n.textContent),['authored']);
+                  assert.ok(all(doc(),'strong').some(n=>n.textContent==='Result'));
+                  await button('Копировать').dispatchAsync('click');
+                  assert.equal(copied,text);
+                """)
+
+    def test_an_unclosed_summary_cannot_hide_report_fields_or_cut_a_closed_example(self):
+        fixture = points.CheckpointTests()
+        self.addCleanup(fixture.doCleanups)
+        fixture.setUp()
+        source = dict(reference="trial.csv", locator="row 7", measurements=[
+            dict(metric="volume", value="1920*1080*3", unit="B", sample="10*20*30")])
+        example = ("~~~md\n\n- **Why:** [example](https://example.test/)\n"
+                   "- **Author & stage:** fake · test\n- **Sources:** `s`\n~~~")
+        fixture.put(points.point("a1", status="accepted", sources=[source],
+                                 why="**Reason**", summary=example + "\n\n~~~sql\nSELECT 1"))
+        for language in ("en", "ru"):
+            with self.subTest(language=language), closing(memory.connect(fixture.store.db, readonly=True)) as conn:
+                report = checkpoints.report(conn, fixture.task, "search", language=language, web=True)
+                data = "const report=" + json.dumps(report) + ";"
+                tracker.TrackerMarkdownTests().run_reader(data + r"""
+                  const view=reportPreview(report,'search');
+                  assert.equal(find(view,'A').length,0);
+                  assert.ok(find(view,'STRONG').some(n=>text(n)==='Reason'));
+                  assert.equal(find(view,'PRE').map(text).at(-1),'SELECT 1');
+                  assert.equal(find(view,'TABLE').length,1);
+                  assert.ok(text(find(view,'OL').at(-1)).includes('trial.csv'));
+                """)
+                storage.StorageMarkdownTests().run_markdown_viewer(data + r"""
+                  text=report.markdown;
+                  await RichiStorage.activate(route);
+                  assert.equal(all(doc(),'a').length,0);
+                  assert.ok(all(doc(),'strong').some(n=>n.textContent==='Reason'));
+                  assert.equal(all(doc(),'pre').at(-1).textContent,'SELECT 1');
+                  assert.equal(all(doc(),'table').length,1);
+                  assert.ok(all(doc(),'ol').at(-1).textContent.includes('trial.csv'));
+                """)
+
     def test_later_outcome_keeps_code_literal_in_the_card_and_the_export(self):
         fixture = points.CheckpointTests()
         self.addCleanup(fixture.doCleanups)

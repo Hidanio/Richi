@@ -1328,7 +1328,8 @@ function renderCheckpointImpactPanel(impact,task,scope,closeLink,panelLink){
   return panel;
 }
 function reportPreview(report,scope){
-  if(!report.measurements?.length)return readingText(report.preview_markdown??report.markdown,scope);
+  const read=value=>RichiMarkdown.render(value,{project:scope,language,reportPreview:true});
+  if(!report.measurements?.length)return read(report.preview_markdown??report.markdown);
   if(!report.before_measurements||!report.measurement_columns||!globalThis.RichiMarkdown.table)
     return node('pre',report.markdown,'checkpoint-code');
   const historical=report.language==='ru'?' [история]':' [historical]';
@@ -1336,8 +1337,8 @@ function reportPreview(report,scope){
     row.metric,row.value+' '+row.unit,row.sample,
     [row.topic+' (',node('code',row.checkpoint_id),')'+(row.current?'':historical)],row.display_source
   ]);
-  const preview=readingText(report.before_measurements,scope);
-  preview.append(RichiMarkdown.table(report.measurement_columns,rows),readingText(report.preview_markdown,scope));
+  const preview=read(report.before_measurements);
+  preview.append(RichiMarkdown.table(report.measurement_columns,rows),read(report.preview_markdown));
   return preview;
 }
 function renderCheckpointReportPanel(report,task,scope,closeLink){

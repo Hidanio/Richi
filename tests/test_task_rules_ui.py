@@ -181,6 +181,7 @@ assert.deepEqual(requests.map(r=>r.method),Array(3).fill(['GET','GET','POST']).f
 const added={...active,version:3,rules:[...rules,{text:'Private draft'}]};
 for(const [set,responses] of [
   [done,[done,{...done,review_token:null},{...deleted(done),deleted_version:undefined},
+         {...deleted(done),rules:[rules[0]]},
          {...deleted(done),deleted_version:1},{...deleted(done),review_token:'token-1'},
          {...deleted(done),revision:4},{...deleted(done),task_id:'other'}]],
   [active,[active,{...added,project:'other'},{...added,board_stage:'done'},{...added,rules},

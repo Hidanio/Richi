@@ -61,8 +61,8 @@
       h('table', null, h('thead', null, renderRow(header, 'th')), h('tbody', null, rows.map(row => renderRow(row, 'td')))));
   }
 
-  // Published checkpoint reports have no JSON sidecar. Match only the final
-  // generated sections of _render_report_markdown, never tables in a summary.
+  // Published checkpoint reports have no JSON sidecar. Verify the envelope
+  // before interpreting generated fields or the final measurements table.
   function checkpointSections(lines, h, cells) {
     const ru = lines[0].startsWith('# Итоговый отчёт по решениям задачи: ');
     if (!ru && !lines[0].startsWith('# Task decision report: ')) return;
@@ -137,7 +137,61 @@
     return sections;
   }
 
-  function blocks(source, h, { project, onArtifactClick, followLink, checkpointReport,
+  // The exported title, topic, author and stage are plain values. Quote only
+  // in the reader, without editing the saved Markdown or the author's prose.
+  function reportLiteral(text) {
+    if (!/[\\`*_~[\]#]|  /.test(text)) return text;
+    let fence = '`';
+    for (const run of text.matchAll(/`+/g)) {
+      if (run[0].length >= fence.length) fence = run[0] + '`';
+    }
+    return fence + ' ' + text + ' ' + fence;
+  }
+
+  function reportItem(item) {
+    const line = item[0];
+    const author = /^(\*\*(?:Автор и этап|Author & stage):\*\* )(.+)$/.exec(line);
+    if (author) return author[1] + reportLiteral(author[2]);
+    const decision = /^(\*\*(?:Decision|Решение) \(\w+, )(.+?)(\):\*\* )/.exec(line);
+    if (decision) return decision[1] + reportLiteral(decision[2]) + decision[3] + line.slice(decision[0].length);
+    const recap = /^\*\*(.+?)\*\* (\(`.+?`, `(?:proposed|accepted|rejected|in_progress|done|inconclusive|invalid)`)(?:, (.+?))?\)(?=: | — |$)/.exec(line);
+    if (!recap) return line;
+    const by = recap[3] ? ', ' + reportLiteral(recap[3]) : '';
+    if (by && item[1]) {
+      // Only rejected attempts have a nested stage and citations.
+      item[1] = item[1].replace(/^- (.+?) · (?=`)/, (_, stage) => '- ' + reportLiteral(stage) + ' · ');
+    }
+    const tail = line.slice(recap[0].length);
+    // In open steps the author and stage precede the citations or conditions.
+    const rest = tail.startsWith(' — ') ? tail.split(' — ') : [tail];
+    for (let i = 3; i < rest.length - 1; i++) {
+      if (rest[i].includes(' · ') && rest[i + 1].startsWith('`')) {
+        rest[i] = reportLiteral(rest[i]);
+        break;
+      }
+    }
+    return '**' + reportLiteral(recap[1]) + '** ' + recap[2] + by + ')' + rest.join(' — ');
+  }
+
+  // Only a generated field group can terminate an unfinished summary.
+  // Keep the last group in a decision, since examples can quote earlier ones.
+  function summaryEnds(lines) {
+    const ends = new Set();
+    let end;
+    for (let i = lines.length - 1; i >= 0; i--) {
+      if (/^### .* \(`(?:accepted|done)`, `/.test(lines[i])) {
+        if (end) ends.add(end);
+        end = null;
+      } else if (!end && !lines[i - 1] && /^- \*\*(?:Why|Основание):\*\*/.test(lines[i])) {
+        let next = i + 1;
+        while (next < lines.length && (!lines[next] || lines[next].startsWith('  '))) next++;
+        if (/^- \*\*(?:Author & stage|Автор и этап):\*\* /.test(lines[next])) end = i - 1;
+      }
+    }
+    return ends;
+  }
+
+  function blocks(source, h, { project, onArtifactClick, followLink, checkpointReport, reportPreview,
     language = globalThis.document?.documentElement?.lang } = {}) {
     function markdownInline(text) {
       const stack = [];
@@ -279,6 +333,7 @@
           end++;
         }
         if (sections) {
+          if (!depth) item[0] = reportItem(item);
           // The CLI puts the first line of an authored field beside its label.
           const label = !depth && /^\*\*(?:Why|Основание|Question|Вопрос|Reconsider when|Когда пересмотреть|(?:Decision|Решение) \(.+\)):\*\* /.exec(item[0]);
           if (label) {
@@ -292,18 +347,16 @@
             // A one-line recap has lost the original line breaks. Protect
             // examples in that line without activating links inside them.
             const content = [];
-            let open, last = 0;
-            for (const run of item[0].matchAll(/~{3,}/g)) {
-              if (!open) open = run;
-              else if (run[0].length >= open[0].length) {
-                content.push(markdownInline(item[0].slice(last, open.index)));
-                last = run.index + run[0].length;
-                content.push(h('code', null, item[0].slice(open.index, last)));
-                open = null;
-              }
-            }
-            if (content.length) {
-              content.push(markdownInline(item[0].slice(last)));
+            const runs = [...item[0].matchAll(/(?:^| )~{3,}/g)];
+            if (runs.length) {
+              const start = runs[0].index;
+              // The original newlines are gone. Keep ambiguous examples
+              // literal through the last possible close, including quoted ~~~.
+              const last = runs.at(-1), stop = last.index + last[0].length;
+              const end = runs.length > 1 && last[0].length >= runs[0][0].length &&
+                (!item[0][stop] || item[0][stop] === ' ') ? stop : item[0].length;
+              content.push(markdownInline(item[0].slice(0, start)),
+                h('code', null, item[0].slice(start, end)), markdownInline(item[0].slice(end)));
               items.push(h('li', null, h('p', null, content), markdownBlocks(item.slice(1), depth + 1)));
               continue;
             }
@@ -340,13 +393,17 @@
         } else if (fence) {
           const start = ++i;
           const closing = closingFence(fence[1]);
-          while (i < lines.length && !closing.test(lines[i])) i++;
+          while (i < lines.length && !closing.test(lines[i]) && (depth || !ends?.has(i))) i++;
           blocks.push(h('pre', null, h('code', null, lines.slice(start, i).map(
             row => row.replace(/^ {0,3}/, spaces => spaces.slice(fence[0].length - fence[1].length))
           ).join('\n'))));
           i++;
         } else if (heading) {
-          blocks.push(h('h' + heading[1].length, null, markdownInline(heading[2].trimEnd().replace(/(?:^|\s)#+$/, ''))));
+          const title = heading[2].trimEnd();
+          const topic = sections && !depth && heading[1] === '###' && /^(.+)( \(`(?:accepted|done)`, `.+`\))$/.exec(title);
+          const content = sections && !depth && !i ? title : topic ? [topic[1], markdownInline(topic[2])] :
+            markdownInline(title.replace(/(?:^|\s)#+$/, ''));
+          blocks.push(h('h' + heading[1].length, null, content));
           i++;
         } else if (/^ {0,3}>/.test(line)) {
           const quote = [];
@@ -409,6 +466,7 @@
 
     const lines = String(source ?? '').replace(/\r\n?/g, '\n').split('\n');
     const sections = checkpointReport ? checkpointSections(lines, h, markdownCells) : null;
+    const ends = sections || reportPreview ? summaryEnds(lines) : null;
     return markdownBlocks(lines);
   }
 

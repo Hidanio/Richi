@@ -8,6 +8,7 @@ import sqlite3
 import tempfile
 import threading
 import unittest
+import uuid
 
 from richi import checkpoints, graph, memory, project_page, task_rules, tracker
 
@@ -175,7 +176,7 @@ class TrackerBoardTests(unittest.TestCase):
                 tracker.board_rules(copy, "test", "a", task, operator, "task-delete", **params)
             self.assertTrue(task_rules.retained(copy, "a", task))
         with self.assertRaises(task_rules.Conflict), memory.transaction(self.conn):
-            self.conn.execute("UPDATE metadata SET value='new-generation' WHERE key='artifact_generation'")
+            self.conn.execute("UPDATE metadata SET value=? WHERE key='artifact_generation'", (str(uuid.uuid4()),))
             tracker.board_rules(self.conn, "test", "a", task, operator, "task-delete", **params)
         with self.assertRaises(task_rules.Conflict), memory.transaction(self.conn):
             key = task_rules._key("a", task)
@@ -285,19 +286,46 @@ class TrackerBoardTests(unittest.TestCase):
                     saved = task_rules.run(*params, "task-add", revision=1, expected_version=0, text="Проверка 😀")
                     self.assertEqual(task_rules.run(*params, "task-review"), saved)
                     board.update(stage="done", revision=3)
-                    conn.execute("PRAGMA user_version=6")
+                    conn.execute("PRAGMA user_version=5")
                     legacy = task_rules.run(*params, "task-review")["review_token"]
-                    conn.execute("PRAGMA user_version=7")
-                    with self.assertRaisesRegex(memory.MemoryError, "store identity"):
-                        task_rules.run(*params, "task-review")
+                    for schema in (6, 7):
+                        conn.execute("PRAGMA user_version=%d" % schema)
+                        with self.assertRaisesRegex(memory.MemoryError, "store identity"):
+                            task_rules.run(*params, "task-review")
                     conn.executemany("INSERT INTO metadata VALUES (?, ?)",
-                                     [("artifact_store_uuid", "store"), ("artifact_generation", "generation")])
+                                     [("artifact_store_uuid", str(uuid.uuid4())), ("artifact_generation", str(uuid.uuid4()))])
                     token = task_rules.run(*params, "task-review")["review_token"]
                     self.assertNotEqual(token, legacy)
                     conn.execute("UPDATE metadata SET key=CAST(key AS BLOB) WHERE key='artifact_generation'")
                     with self.assertRaisesRegex(memory.MemoryError, "store identity"):
                         task_rules.run(*params, "task-delete", revision=3, expected_version=1, review_token=token)
                     self.assertTrue(task_rules.retained(conn, "a", "sample"))
+
+    def test_restoring_the_same_path_invalidates_rule_deletion_since_schema_6(self):
+        task = self.direct()
+        self.write("plan", "plan", task_id=task)
+        params = (self.conn, "test", "a", task, "human:local")
+        with memory.transaction(self.conn):
+            tracker.board_rules(*params, "task-add", text="Keep", revision=1, expected_version=0)
+        claim = self.write("claim", "claim", task_id=task, revision=1, actor="human:local")
+        self.write("finish", "finish", task_id=task, revision=2, actor="human:local",
+                   claim_id=claim["claim_id"], result="Done")
+        for schema in (6, 7):
+            with self.subTest(schema=schema), memory.transaction(self.conn):
+                self.conn.execute("PRAGMA user_version=%d" % schema)
+                previous = tracker.board_rules(*params, "task-review")["review_token"]
+                consent = dict(revision=3, expected_version=1, review_token=previous)
+                for key in ("artifact_generation", "artifact_store_uuid"):
+                    for invalid in ("not-a-uuid", str(uuid.UUID(int=0, version=1))):
+                        self.conn.execute("UPDATE metadata SET value=? WHERE key=?", (invalid, key))
+                        for action, args in (("task-review", {}), ("task-delete", consent)):
+                            with self.assertRaisesRegex(memory.MemoryError, "store identity"):
+                                tracker.board_rules(*params, action, **args)
+                    self.conn.execute("UPDATE metadata SET value=? WHERE key=?", (str(uuid.uuid4()), key))
+                    with self.assertRaises(task_rules.Conflict):
+                        tracker.board_rules(*params, "task-delete", **consent)
+                    self.assertTrue(task_rules.retained(self.conn, "a", task))
+                    consent["review_token"] = tracker.board_rules(*params, "task-review")["review_token"]
 
     def test_finish_signals_other_projects_without_disclosing_their_rules(self):
         task = self.shared()

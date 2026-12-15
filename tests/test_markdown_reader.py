@@ -70,7 +70,8 @@ const navigator={clipboard:{writeText:async value=>{copied=value}}},setTimeout=f
 for(const loaded of [true,false]){
   if(!loaded)delete globalThis.RichiMarkdown;
   const panel=renderCheckpointReportPanel(report,'task:compare','search',node('a'));
-  assert.equal(find(panel,'PRE')[0].textContent,report.markdown);
+  assert.equal(panel.children.find(n=>n.tagName==='PRE').textContent,report.markdown);
+  assert.equal(formats(panel).length,0);
   await find(panel,'BUTTON').find(b=>text(b)===t('checkpointCopyMarkdown')).click();
   assert.equal(copied,report.markdown);
 }
