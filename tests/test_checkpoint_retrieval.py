@@ -127,6 +127,21 @@ class CheckpointRetrievalTests(unittest.TestCase):
                 outside = self.read(cmd, "workers=2,rows=5", project="beta")["results"]
                 self.assertFalse(any("checkpoints" in card for card in outside))
 
+    def test_sentence_ending_punctuation_is_a_fallback_after_literal_values(self):
+        self.entry()
+        self.point(conditions={"workers": "2"})
+        self.point(id="p2", topic="alternative", status="accepted", conditions={"workers": "4"})
+        def selected(command):
+            result = self.read(command, "Should we retry workers=2?", project="alpha")
+            preview = result["results"][0]["checkpoints"]
+            return preview["items"][0]["id"], preview["condition_match"]
+
+        for command in ("recall", "brief"):
+            self.assertEqual(selected(command), ("p1", "approximate"))
+        self.point(id="literal", topic="literal", conditions={"workers": "2?"})
+        for command in ("recall", "brief"):
+            self.assertEqual(selected(command), ("literal", "exact"))
+
     def test_literal_condition_values_are_never_matched_as_a_prefix(self):
         from richi import search_index
 

@@ -1430,9 +1430,16 @@ def _task_checkpoints(conn, item, record, project, checked_project):
 
 def _prefer_exact_conditions(items):
     """Keep actual inputs ahead of similar prose, including after semantic reranking."""
-    if any("checkpoint_condition_exact" in item["reasons"] for item in items):
-        preferred = EXACT_QUERY_ROUTES | {"checkpoint_condition_exact"}
-        items.sort(key=lambda item: preferred.isdisjoint(item["reasons"]))
+    preferred = EXACT_QUERY_ROUTES | {"checkpoint_condition_exact"}
+
+    def priority(item):
+        if not preferred.isdisjoint(item["reasons"]):
+            return 0
+        return 1 if "checkpoint_condition_punctuation" in item["reasons"] else 2
+
+    if any("checkpoint_condition_exact" in item["reasons"] or "checkpoint_condition_punctuation" in item["reasons"]
+           for item in items):
+        items.sort(key=priority)
 
 
 def _condition_pairs(question):
@@ -1519,11 +1526,15 @@ def _checkpoint_matches(conn, query, question_text, terms, keys, states, project
             exact_units.clear()
         matched = term_hits | measurement_hits
         exact = complete and all(recorded.get(k) == v for k, v in conditions)
-        if exact:
-            matched.update(k + "=" + v for k, v in conditions)
+        # A sentence may end in workers=2? The literal value wins if it
+        # exists. Otherwise keep this near match ahead of unrelated inputs.
+        near = complete and not exact and all(
+            recorded.get(k) in (v, v.rstrip("?!.,;:…")) for k, v in conditions)
+        if exact or near:
+            matched.update(k + "=" + recorded[k] for k, _ in conditions)
         if not matched:
             continue
-        if not exact and cp_terms and not (measured.numbers and measurement_hits):
+        if not (exact or near) and cp_terms and not (measured.numbers and measurement_hits):
             rec_fields = record_fields(record)
             combined_hits = set(term_hits) | {t for t in cp_terms if term_points(t, rec_fields)}
             min_terms = 2 if len(cp_terms) >= 3 else 1
@@ -1531,7 +1542,7 @@ def _checkpoint_matches(conn, query, question_text, terms, keys, states, project
                 continue
         written_units = measured.matched_quantity_units(measurement_hits) if rows else ()
         annotated = dict(record, summary=" ".join((record["summary"], cp_norm, *units, *measurement_hits, *written_units, *exact_units)))
-        if not exact and not (keys and matches_key(record, keys)) and (
+        if not (exact or near) and not (keys and matches_key(record, keys)) and (
             not matches_subject(annotated, subjects, matched_anchors=matched_anchors)
             or not matches_short_subjects(annotated, symbols, matched_anchors=matched_anchors)
         ):
@@ -1540,6 +1551,8 @@ def _checkpoint_matches(conn, query, question_text, terms, keys, states, project
         reasons = ["checkpoint"]
         if conditions:
             reasons.append("checkpoint_condition_exact" if exact else "checkpoint_condition_approximate")
+            if near:
+                reasons.append("checkpoint_condition_punctuation")
         if measurement_hits:
             reasons.append("measurement")
         for hit in matched_anchors:
@@ -1552,8 +1565,9 @@ def _checkpoint_matches(conn, query, question_text, terms, keys, states, project
             score += 18
             reasons.append(p_reason)
         prev = best_by_ref.get(ref)
-        if prev is None or (exact, score, point["created_at"]) > (
-                "checkpoint_condition_exact" in prev["reasons"], prev["score"], prev["checkpoint_time"]):
+        if prev is None or (exact, near, score, point["created_at"]) > (
+                "checkpoint_condition_exact" in prev["reasons"], "checkpoint_condition_punctuation" in prev["reasons"],
+                prev["score"], prev["checkpoint_time"]):
             best_by_ref[ref] = {"ref": ref, "record": record, "score": score, "reasons": reasons,
                                 "checkpoint_id": point["id"], "checkpoint_time": point["created_at"]}
     for item in best_by_ref.values():
@@ -1703,7 +1717,8 @@ def _recall(conn, args, api, *, bounded=True, additional_matches=None, planning_
     graph_only = rank(item for node_ref, item in graph_by_ref.items() if node_ref not in {x["ref"] for x in direct[:args.limit]})
     protected = sum(
         any(
-            reason in {"exact_id", "exact_jira_key", "exact_alias", "exact_concept_alias", "checkpoint_condition_exact"}
+            reason in {"exact_id", "exact_jira_key", "exact_alias", "exact_concept_alias",
+                          "checkpoint_condition_exact", "checkpoint_condition_punctuation"}
             or reason.startswith("source_anchor:")
             for reason in item["reasons"]
         )
