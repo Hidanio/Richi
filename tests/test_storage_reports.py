@@ -182,6 +182,7 @@ class StorageReportTests(unittest.TestCase):
             ("- ~~~\n  SELECT 2\n  ~~~", ["SELECT 2"]), ("~~~\nSELECT 2", ["SELECT 2"]),
             ("~~~", [""]), ("Notes\n\n~~~", [""]), ("~~~\n\nSELECT [sample](ra:x)", ["\nSELECT [sample](ra:x)"]),
             ("Notes\n\n~~~\n\n\nSELECT 2", ["\n\nSELECT 2"]),
+            ("Notes\n~~~\n\nSELECT 2", ["\nSELECT 2"]),
         ]
         for other, expected in examples:
             fixture = points.CheckpointTests()
@@ -265,6 +266,62 @@ class StorageReportTests(unittest.TestCase):
           assert.equal(all(doc(),'a').length,0);
           assert.equal(all(doc(),'h3').length,2);
         """)
+
+    def test_quoted_fields_stay_in_code_with_following_prose_and_inactive_topics(self):
+        for language in ("en", "ru"):
+            why, author, sources = (("Why", "Author & stage", "Sources") if language == "en" else
+                                    ("Основание", "Автор и этап", "Источники"))
+            example = (f"Example\n\n- **{why}:** [example](https://example.test/)\n"
+                       f"- **{author}:** fake · test\n- **{sources}:** `trial.csv`\n\n"
+                       "### Topic (`accepted`, `abc`)\n\nA paragraph")
+            for status, after in (("done", "\n\nNext step."), ("rejected", ""), ("in_progress", "\n\nNext step.")):
+                with self.subTest(language=language, status=status):
+                    fixture = points.CheckpointTests()
+                    self.addCleanup(fixture.doCleanups)
+                    fixture.setUp()
+                    fixture.put([points.point("a0", topic="a", status="rejected"),
+                                 points.point("a1", topic="a", base="a0", status=status),
+                                 points.point("b1", topic="b", status="accepted",
+                                              summary="~~~~md\n" + example + "\n~~~~" + after)])
+                    report = fixture.cli("checkpoint", "report", fixture.task, "--project", "search", "--language", language)
+                    data = "const report=" + json.dumps(report) + ", expected=" + json.dumps(example) + ";"
+                    storage.StorageMarkdownTests().run_markdown_viewer(data + r"""
+                      text=report.markdown;
+                      await RichiStorage.activate(route);
+                      assert.deepEqual(all(doc(),'pre').map(n=>n.textContent),[expected]);
+                      assert.equal(all(doc(),'a').length,0);
+                      assert.equal(all(doc(),'h3').length,report.active_decisions.length);
+                      if(text.includes("Next step.")) assert.ok(all(doc(),'p').some(n=>n.textContent==="Next step."));
+                      await button("Копировать").dispatchAsync("click");
+                      assert.equal(copied,text);
+                    """)
+
+    def test_quoted_fields_and_unfinished_blocks_in_the_same_report(self):
+        sample = ("Example\n\n- **Why:** [example](https://example.test/)\n"
+                  "- **Author & stage:** fake · test\n- **Sources:** `trial.csv`\n\n"
+                  "### Topic (`accepted`, `abc`)\n\nA paragraph")
+        quoted = "~~~~md\n" + sample + "\n~~~~\n\nExplanation"
+        for first in (True, False):
+            with self.subTest(quote_first=first):
+                fixture = points.CheckpointTests()
+                self.addCleanup(fixture.doCleanups)
+                fixture.setUp()
+                examples = ["~~~sql\nSELECT 1", "Notes\n~~~\n\nSELECT [code](ra:x)"]
+                examples.insert(0 if first else 2, quoted)
+                fixture.put([points.point("a" + str(i), topic=str(i), status="accepted", summary=body)
+                             for i, body in enumerate(reversed(examples))])
+                report = fixture.cli("checkpoint", "report", fixture.task, "--project", "search", "--language", "en")
+                self.assertEqual([p["summary"] for p in report["active_decisions"]], examples)
+                data = "const report=" + json.dumps(report) + ", sample=" + json.dumps(sample) + ";"
+                storage.StorageMarkdownTests().run_markdown_viewer(data + r"""
+                  text=report.markdown;
+                  await RichiStorage.activate(route);
+                  assert.deepEqual(all(doc(),'pre').map(n=>n.textContent).sort(),
+                                   ['SELECT 1','\nSELECT [code](ra:x)',sample].sort());
+                  assert.equal(all(doc(),'h3').length,3);
+                  assert.equal(all(doc(),'a').length+all(doc(),'button').length,0);
+                  assert.ok(all(doc(),'p').some(n=>n.textContent==="Explanation"));
+                """)
 
     def test_stage_names_in_history_are_not_block_markers(self):
         fixture = points.CheckpointTests()

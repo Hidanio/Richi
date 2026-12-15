@@ -75,7 +75,7 @@
     if (!topics) return;
     const sources = lines.lastIndexOf(ru ? '## Источники' : '## Sources');
     if (sources < 4 || lines[sources + 1] !== '') return;
-    const sections = { topicCount: Number(topics[1]) };
+    const sections = {};
     function codeField(text, prefix = '') {
       if (!text.startsWith(prefix)) return;
       text = text.slice(prefix.length);
@@ -101,7 +101,10 @@
     const history = lines.slice(end).filter(Boolean);
     if (history.length && !history.slice(0, 2).includes(ru ? '## Полная история' : '## Full history')) return;
     sections[sources + 2] = { end, node: h('ol', null, list) };
-    sections.summaryEnds = summaryEnds(lines, sections.topicCount, line =>
+    const current = lines.indexOf(ru ? '## Действующие выводы по темам' : '## Current decisions by topic');
+    const unfinished = /(?:не завершены|unfinished): (\d+)\)/.exec(project.tail);
+    const settled = Number(topics[1]) - Number(unfinished?.[1] || 0);
+    sections.summaryEnds = summaryEnds(lines, current, settled, line =>
       references.has(codeField(line || '', ru ? '- **Источники:** ' : '- **Sources:** ')?.value));
 
     const heading = lines.lastIndexOf(ru ? '## Сводная таблица измерений' : '## Consolidated measurements', sources);
@@ -200,10 +203,25 @@
   // An exported file has no field offsets. A boundary requires a complete
   // group, a citation in this report and a valid following section. Find
   // them before reading code so a later topic cannot supply a missing close.
-  function summaryEnds(lines, topicCount, cited) {
+  function summaryEnds(lines, current, settled, cited) {
     const ends = new Map();
+    if (current < 0) return ends;
+    // The total includes rejected topics and decisions awaiting recheck.
+    // Historical failures have a later outcome and consume no extra topic.
+    let active = settled;
+    for (let i = 4; i < current; i++) {
+      if (/^- \*\*.+\*\* \(`.+`, `(?:accepted|done)`\): /.test(lines[i])) active--;
+    }
+    const failed = Math.max(lines.lastIndexOf('## Rejected alternatives and failed attempts'),
+      lines.lastIndexOf('## Отклонённые варианты и неудачные попытки'));
+    if (failed > current) {
+      for (let i = failed + 2; i < lines.length && lines[i]; i++) {
+        if (/^- \*\*.+\*\* \(`.+?`, `rejected`, /.test(lines[i]) &&
+            !/^  - \*(?:Later outcome on topic|Дальнейший ход темы):\*/.test(lines[i + 2])) active--;
+      }
+    }
     const nextSection = /^## (?:Rejected alternatives and failed attempts|Отклонённые варианты и неудачные попытки|Consolidated measurements|Сводная таблица измерений|Open steps and reconsideration triggers|Открытые шаги и условия пересмотра|Sources|Источники)$/;
-    for (let i = 1; i < lines.length; i++) {
+    for (let i = current + 1; i < lines.length; i++) {
       if (lines[i - 1] !== '' || !/^- \*\*(?:Why|Основание):\*\*/.test(lines[i])) continue;
       let next = i + 1;
       while (lines[next]?.startsWith('  ')) next++;
@@ -216,46 +234,37 @@
       }
       if (lines[next + 1] !== '' || !cited(lines[next])) continue;
       const heading = lines[next + 2];
-      const nextTopic = topicCount > 1 && /^### .+ \(`(?:accepted|done)`, `.+`\)$/.test(heading);
+      const nextTopic = active > 1 && /^### .+ \(`(?:accepted|done)`, `.+`\)$/.test(heading);
       if (nextTopic || nextSection.test(heading)) ends.set(i - 1, next + 2);
     }
-    return ends;
-  }
+    if (ends.size <= active) return ends;
 
-  // A quoted report can contain an entire field group, even with the same
-  // citations. Keep a real closing fence unless it belongs to a later field
-  // or to an independently paired block in another topic.
-  function reportFenceEnd(lines, start, close, { summaryEnds: ends, topicCount }) {
-    let first, following;
-    for (let i = start; i < close; i++) {
-      if (!ends.has(i)) continue;
-      first ??= i;
-      following = ends.get(i);
-    }
-    if (first == null) return close;
-    if (close === lines.length || close < following) return first;
-    if (!lines[following].startsWith('### ')) return close;
-    let opening, finish, i = following + 2;
-    for (; i < lines.length && !ends.has(i); i++) {
-      const line = lines[i].replace(/^ {0,3}(?:[-+*]|\d{1,9}[.)])[ \t]+/, '');
-      if (finish) {
-        if (!finish.test(line)) continue;
-        if (opening === close || i === close) return first;
-        finish = null;
-      } else {
-        if (i > close) break;
-        const fence = markdownFence.exec(line);
-        if (!fence) continue;
-        opening = i;
-        finish = closingFence(fence[1]);
+    // A quoted report may reproduce even a real citation. Ignore only the
+    // surplus field groups inside closed examples. Prefer explicit Markdown
+    // examples over a possible pair of unfinished blocks in adjacent topics.
+    for (const explicit of [true, false]) {
+      let close;
+      const quoted = [];
+      for (let i = current + 2; i < lines.length && ends.size > active; i++) {
+        if (ends.has(i)) {
+          if (close) quoted.push(i);
+          i = ends.get(i);
+        } else if (close) {
+          if (!close.test(lines[i])) continue;
+          for (const index of quoted) {
+            if (ends.size > active) ends.delete(index);
+          }
+          quoted.length = 0;
+          close = null;
+        } else {
+          const marker = markdownFence.exec(lines[i]);
+          if (marker && (!explicit || /^(md|markdown)\b/i.test(lines[i].slice(marker[0].length).trim()))) {
+            close = closingFence(marker[1]);
+          }
+        }
       }
     }
-    // A bare opener in the next topic may have blank lines or no code at
-    // all. A closing fence just before the fields can instead end a quoted
-    // report, which contributes more field groups than the topic count.
-    if (opening === close && finish && ends.has(i) &&
-        (i > close + 1 || ends.size <= topicCount)) return first;
-    return close;
+    return ends;
   }
 
   function blocks(source, h, { project, onArtifactClick, followLink, checkpointReport, fieldEnds,
@@ -488,8 +497,8 @@
         } else if (fence) {
           const start = ++i;
           const closing = closingFence(fence[1]);
-          while (i < lines.length && !closing.test(lines[i]) && !ends?.has(offset + i)) i++;
-          if (sections && !depth) i = reportFenceEnd(lines, start, i, sections);
+          while (i < lines.length && !closing.test(lines[i]) && !ends?.has(offset + i) &&
+                 (depth || !sections?.summaryEnds?.has(i))) i++;
           blocks.push(h('pre', null, h('code', null, lines.slice(start, i).map(
             row => row.replace(/^ {0,3}/, spaces => spaces.slice(fence[0].length - fence[1].length))
           ).join('\n'))));
