@@ -236,11 +236,12 @@ EOF
    [`checkpoint`](CHECKPOINTS.ru.md#report-a-scenario-result) верхнего уровня.
    - В отчёте указан `status: "failed"`.
    - У шага есть проверка `measurement_evidence`, даже если замеров нет.
-   - В `data.tests_passed` указано `false`, даже при завершённом шаге.
+   - В `data.tests_passed`, `data.verified` или `data.fix_verified` указано `false`, даже при завершённом шаге.
    - Заполнено хотя бы одно поле из `data.measurements`, `data.findings`,
      `data.disproved`, `data.root_cause`, `data.mitigation_result`,
-     `data.conclusion`, `data.decision` или `data.finalized_items`.
-   - Это шаг `engineering-research.finalize_and_cleanup` или `baseline-check.measure` встроенного сценария.
+     `data.conclusion`, `data.decision`, `data.residual_risks` или `data.finalized_items`.
+   - Это шаг `engineering-research.finalize_and_cleanup` или шаг
+     `baseline-check.measure` из запуска, начатого в прежней версии.
 
    Если ответ человека завершает связанный запуск, проверь открытые темы
    по подсказке в ответе команды. Сохраняй только разрешённые выводы.

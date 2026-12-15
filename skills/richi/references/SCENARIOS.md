@@ -228,11 +228,12 @@ Rules inside the loop:
    for any of the following cases.
    - The report has `status: "failed"`.
    - The step checks `measurement_evidence`, even with no measurements.
-   - `data.tests_passed` is false, even if the step completed.
+   - `data.tests_passed`, `data.verified` or `data.fix_verified` is false, even if the step completed.
    - Any of `data.measurements`, `data.findings`, `data.disproved`,
      `data.root_cause`, `data.mitigation_result`, `data.conclusion`,
-     `data.decision` or `data.finalized_items` is nonempty.
-   - The built-in step is `engineering-research.finalize_and_cleanup` or `baseline-check.measure`.
+     `data.decision`, `data.residual_risks` or `data.finalized_items` is nonempty.
+   - The built-in step is `engineering-research.finalize_and_cleanup` or
+     `baseline-check.measure` in a run started with an earlier release.
 
    When a human gate ends a linked run, review the open topics using the
    returned hint. Record only authorized outcomes. Respect a request to

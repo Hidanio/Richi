@@ -175,7 +175,13 @@ def checkpoint_choice(conn, report, project, choice):
     point = choice.get("point") if isinstance(choice, dict) else None
     if not isinstance(point, dict) or not report.get("artifacts"):
         return choice
-    attached = report_sources(conn, report, project, checked=True)
+    failed = report.get("status") == "failed"
+    if failed and "sources" not in point:
+        raise ArtifactError("invalid_reference", "A failed trial needs explicit checkpoint sources")
+    try:
+        attached = report_sources(conn, report, project, checked=True, require_links=True)
+    except ValueError as exc:
+        raise ArtifactError("invalid_reference", str(exc)) from exc
     if "sources" not in point:
         return dict(choice, point=dict(point, sources=attached))
     if not isinstance(point["sources"], list):
@@ -192,7 +198,9 @@ def checkpoint_choice(conn, report, project, choice):
                     rows = source["measurements"]
                     if not isinstance(rows, list) or any(row not in citation.get("measurements", ()) for row in rows):
                         raise ArtifactError("invalid_reference", "Checkpoint measurements must come from this report's matching artifact")
-                # A supplied hash or type must still pass normal checkpoint validation.
+                # Failed reports bypass normal measurement checks. Never infer observations from them.
+                if failed:
+                    citation = {k: v for k, v in citation.items() if k != "measurements"}
                 source = {**citation, **source}
         sources.append(source)
     return dict(choice, point=dict(point, sources=sources))

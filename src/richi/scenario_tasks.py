@@ -50,7 +50,8 @@ RESEARCH_CHECKPOINT_GUIDANCE = {
 
 
 _OUTCOMES = ("measurements", "findings", "disproved", "conclusion", "decision", "finalized_items",
-             "root_cause", "mitigation_result")
+             "root_cause", "mitigation_result", "residual_risks")
+_FAILED_CHECKS = ("tests_passed", "verified", "fix_verified")
 
 
 def _checkpoint_task(conn, run):
@@ -77,8 +78,9 @@ def _checkpoint_trigger(run, step, report=None):
     }:
         return step["id"]
     data = (report or {}).get("data") or {}
-    if data.get("tests_passed") is False:
-        return "data.tests_passed=false"
+    for key in _FAILED_CHECKS:
+        if data.get(key) is False:
+            return "data." + key + "=false"
     for key in _OUTCOMES:
         value = data.get(key)
         if value is not None and value not in ("", [], {}):
@@ -90,7 +92,8 @@ def capture_prompt(run, step, report=None):
     trigger = _checkpoint_trigger(run, step, report)
     return dict(
         task=run["user_task_id"], project=run["project_id"], required=bool(trigger), trigger=trigger,
-        required_on_failure=True, required_on_failed_tests=True, required_on_nonempty_data=list(_OUTCOMES),
+        required_on_failure=True, required_on_false_data=list(_FAILED_CHECKS),
+        required_on_nonempty_data=list(_OUTCOMES),
         instruction=(
             "When authorized, record changed plans, failed attempts and pauses before handoff. "
             "For required outcomes include a top-level checkpoint object in scenario report. "
@@ -100,8 +103,9 @@ def capture_prompt(run, step, report=None):
         ),
         point=(
             "Use checkpoint put fields id, topic, base (null or current id), stage, status, by, summary, why "
-            "and sources (objects with reference). On measurement_evidence steps omit sources to use the "
-            "attached artifacts and their measured values. Include conditions as a map of string values "
+            "and sources (objects with reference). On successful measurement_evidence steps with attachments, "
+            "omit sources to use their checked values. On failure cite evidence explicitly. "
+            "Include conditions as a map of string values "
             "and next_step when relevant. "
             "Use proposed, accepted, rejected, inconclusive, invalid or done for an outcome. "
             "For cleanup_experiment or working-tree sources, use checkpoint put first and cite id."
@@ -131,7 +135,7 @@ def capture_report(conn, api, run, spec, report, stored, reasons):
         conn.execute("SAVEPOINT report_checkpoint")
         try:
             choice = report["checkpoint"]
-            if trigger == "measurement_evidence":
+            if any(c["kind"] == "measurement_evidence" for c in spec.get("checks", ())):
                 choice = scenario_artifacts.checkpoint_choice(conn, stored, run["project_id"], choice)
             stored["checkpoint"] = checkpoints.report_checkpoint(
                 conn, task, run["project_id"], choice, api, required=bool(trigger))

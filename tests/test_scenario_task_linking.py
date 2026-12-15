@@ -255,6 +255,8 @@ class ScenarioTaskLinkingCLITests(unittest.TestCase):
         step = dict(id="test")
         for data, required in (({"tests_passed": False}, True), ({"tests_passed": True}, False),
                                ({"disproved": ["timeout"]}, True), ({"decision": False}, True),
+                               ({"verified": False}, True), ({"fix_verified": False}, True),
+                               ({"verified": True, "residual_risks": []}, False), ({"residual_risks": ["risk"]}, True),
                                ({"root_cause": "missing input"}, True), ({"mitigation_result": "fixed"}, True),
                                ({"findings": []}, False), ({"changed_files": ["app.py"]}, False)):
             prompt = scenario_tasks.capture_prompt(run, step, dict(status="done", data=data))
@@ -332,6 +334,8 @@ class ScenarioTaskLinkingCLITests(unittest.TestCase):
         bad_source = dict(point["sources"][0], sha256="0" * 64)
         git_source = {"reference": "app.py", "git": {}}
         conflict = dict(reference=link, measurements=[dict(metric="p95", value="100", unit="ms", sample="cold")])
+        self._submit(run, key, dict(report, status="failed", checkpoint=dict(
+            task=task, point=dict(point, sources=[conflict]))), rejected=True)
         for invalid in (dict(point, status="in_progress"), dict(point, sources=[bad_source]),
                         dict(point, sources=[conflict]),
                         dict(point, sources=[git_source])):
@@ -355,7 +359,7 @@ class ScenarioTaskLinkingCLITests(unittest.TestCase):
                       data=dict(verified_observations=["230 ms"], options=["record"], conclusion=point["why"]))
         self._submit(run, critic["key"], review, rejected=True)
         self._submit(run, critic["key"], dict(review, checkpoint=dict(task=task, id=point["id"])))
-        self.cli("scenario", "answer", run, "decision_gate", "record_experiment_only")
+        self.cli("scenario", "answer", run, "decision_gate", "record_experiment_only", "--comment", "Keep the trace")
         final = self.cli("scenario", "next", run, "--claim")["step"]
         finish = dict(status="done", summary="Stored trace", data=dict(finalized_items=["trace"]))
         self._submit(run, final["key"], finish, rejected=True)
