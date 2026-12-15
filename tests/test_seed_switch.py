@@ -151,6 +151,47 @@ class SeedSwitchTests(unittest.TestCase):
             self.assertEqual(path.read_bytes(), b"edited")
             path.unlink()
 
+    def test_seed_without_package_record_is_preserved(self):
+        self.seed()
+        (self.prefix / installer.MARKER).unlink()
+        (self.anchor.parent / "richi-1.0.1.dist-info/RECORD").unlink()
+        record = dict(prefix=str(self.prefix), site=str(self.anchor.parent), version="1.0.1")
+        with self.assertRaises(ConfigError):
+            installation._remove_seed(self.ctx, self.state, record)
+        self.assertEqual((self.anchor.parent / "richi/__main__.py").read_bytes(), b"permanent")
+
+    def test_missing_installer_marker_does_not_authorize_deleting_local_seed_files(self):
+        self.seed()
+        (self.prefix / installer.MARKER).unlink()
+        record = dict(prefix=str(self.prefix), site=str(self.anchor.parent), version="1.0.1")
+        for name in ("local.txt", "__pycache__/other.cpython-311.pyc"):
+            extra = self.anchor.parent / "richi" / name
+            extra.parent.mkdir(exist_ok=True)
+            extra.write_bytes(b"keep")
+            with self.assertRaises(ConfigError):
+                installation._remove_seed(self.ctx, self.state, record)
+            self.assertEqual(extra.read_bytes(), b"keep")
+            extra.unlink()
+        installation._remove_seed(self.ctx, self.state, record)
+        self.assertFalse((self.anchor.parent / "richi_launcher").exists())
+
+    def test_bootstrap_directory_sync_precedes_any_link_switch_even_on_retry(self):
+        from richi_launcher import installation_files, runtime_transition
+        self.seed()
+        def fail(parent):
+            if parent == self.prefix / "lib":
+                raise OSError("ancestor sync")
+        with patch.object(bootstrap, "read_state", return_value=self.state), \
+                patch.object(installation_files, "sync_directory", side_effect=fail) as sync:
+            for _ in range(2):
+                with self.assertRaisesRegex(OSError, "ancestor sync"):
+                    with runtime_transition.switch(self.ctx, self.state, {}, self.target, self.record):
+                        self.fail("Cannot start activation")
+                self.assertEqual((self.bin / "python").resolve(), self.base)
+                self.assertEqual([call.args[0] for call in sync.call_args_list],
+                                 [self.site, self.site.parent, self.prefix / "lib"])
+                sync.reset_mock()
+
     def test_collection_refuses_an_edited_installer_seed_and_allows_pruned_entry(self):
         self.seed()
         record = dict(prefix=str(self.prefix), site=str(self.anchor.parent), version="1.0.1")

@@ -20,6 +20,23 @@ def sync_directory(directory):
         os.close(descriptor)
 
 
+def sync_environment(prefix):
+    """Persist a newly staged environment before state.json can select it."""
+    def failed(error):
+        raise error
+    for directory, _, filenames in os.walk(prefix, topdown=False, onerror=failed):
+        for name in filenames:
+            path = Path(directory) / name
+            if path.is_symlink():
+                continue
+            if not path.is_file():
+                raise ConfigError("Unexpected entry in staged environment: " + str(path))
+            with path.open("rb") as stream:
+                os.fsync(stream.fileno())
+        sync_directory(directory)
+    sync_directory(prefix.parent)
+
+
 def safe_path(path):
     path = Path(os.path.abspath(os.path.expanduser(str(path))))
     if any(ord(c) < 32 or ord(c) == 127 for c in str(path)):

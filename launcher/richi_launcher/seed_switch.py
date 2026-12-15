@@ -44,9 +44,12 @@ def check_packages(site, version):
             _check(not path.is_symlink(), "linked package file")
             if path.is_dir():
                 continue
-            if path.parent.name == "__pycache__" and re.fullmatch(r".+\.cpython-\d+(?:\.opt-\d+)?\.pyc", path.name):
-                _check(path.is_file(), "invalid bytecode cache")
-                continue
+            if path.parent.name == "__pycache__":
+                match = re.fullmatch(r"(.+)\.cpython-\d+(?:\.opt-\d+)?\.pyc", path.name)
+                if match:
+                    source = path.parent.parent / (match[1] + ".py")
+                    _check(path.is_file() and source.relative_to(site).as_posix() in rows, "unknown bytecode cache")
+                    continue
             relative = path.relative_to(site).as_posix()
             data = _read(path)
             if relative == "richi/__main__.py" and data == _ENTRY:

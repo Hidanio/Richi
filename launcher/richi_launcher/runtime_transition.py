@@ -62,6 +62,12 @@ def switch(ctx, before, after, interpreter, record):
         changes = seed_switch.operations(ctx, before, interpreter, record)
         for change in changes:
             if Path(change["path"]).name == "richi_bootstrap.py":
+                # Persist the new directory chain before the journal can
+                # redirect bin/python. A retry may find empty directories.
+                site = Path(change["path"]).parent
+                (site / "richi").mkdir(mode=0o700, parents=True, exist_ok=True)
+                for parent in (site, site.parent, site.parent.parent):
+                    installation_files.sync_directory(parent)
                 data = installation_files.contents(change["after"])
                 after["managed_bootstrap_sha256"] = hashlib.sha256(data).hexdigest()
         yield changes

@@ -68,7 +68,12 @@ still using the original environment, the switch can return `busy` and retry
 on the next installation attempt.
 
 Keep the original Python available until `update check` reports a path in
-`installation.managed_python`. The console, agent hooks and scheduler keep
+`installation.managed_python` and no `installation.previous.python_error`.
+That error means the rollback environment no longer uses the recorded Python.
+A newer release can replace a damaged rollback environment while the current
+release is healthy. The new bootstrap checks the selected release before
+starting it. A retained older bootstrap or rollback manager keeps its own
+checks until replaced. The console, agent hooks and scheduler keep
 their existing paths. Offline rollback follows the [schema rules](#schema-support)
 and agent compatibility checks below. Both releases use the same Python, so rollback cannot repair
 damage to the interpreter itself. A failed transfer leaves the prior pair
@@ -210,10 +215,11 @@ explicit invocation:
 richi update cleanup
 ```
 
-The result lists removed and deferred versions and cleanup errors. `check` does
-not delete anything. The original environment retains Python and a small
-permanent bootstrap module; once the original version is retired, its full code
-is removed too. This is launch infrastructure, not a third complete Richi version.
+The result lists removed and deferred versions and cleanup errors. `check`
+does not delete anything. The original environment retains Python and a small
+bootstrap module. Richi removes retired seed code only when the installed
+wheel's `RECORD` identifies the remaining files. If that proof is missing or
+a local edit is present, cleanup reports the problem and keeps the files.
 
 State lives under `installations/` in Richi's platform data directory, separately
 for each original Python environment. `update check` shows the paths. Workspace

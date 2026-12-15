@@ -224,6 +224,9 @@ class PlatformTests(unittest.TestCase):
                 with patch.object(runtime.sys, "platform", "linux"):
                     with patch.object(os, "confstr", return_value="glibc 2.36"):
                         self.assertEqual(runtime.target(), runtime._PREFIX + arch + "-unknown-linux-gnu")
+                    for other in (None, "musl 1.2"):
+                        with patch.object(os, "confstr", return_value=other):
+                            self.assertIsNone(runtime.target())
                     with patch.object(os, "confstr", side_effect=ValueError):
                         self.assertIsNone(runtime.target())
         with patch.object(runtime.platform, "machine", return_value="riscv64"):

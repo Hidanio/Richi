@@ -505,6 +505,9 @@ def run():
         switching = config["auto_install"] and runtime_transition.pending(local)
         if version == current["version"] and checksum == current.get("wheel_sha256"):
             if not switching:
+                error = (local.get("previous") or {}).get("python_error")
+                if error:
+                    return _finish(ctx, pending, "unsupported", version=version, error=error)
                 return _finish(ctx, pending, "up_to_date", version=version)
         if not config["auto_install"]:
             assessment = installation.assess_release(release["manifest"], current)

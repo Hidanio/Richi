@@ -341,16 +341,21 @@ class AutoUpdateTests(unittest.TestCase):
         self.assertFalse(auto_update.status()["auto_install"])
 
     def test_failed_reenable_keeps_revocation_and_retires_old_attempt(self):
-        auto_update.enable(auto_install=True)
-        self.pending()
+        self.prepare_activation()
+        marker = self.prepared_files()
+        journal = self.root / "setup-pending.json"
+        original = journal.read_bytes()
         update_scheduler.install.side_effect = ConfigError("OS registration unavailable")
         with self.assertRaises(ConfigError):
             auto_update.enable()
         self.assertFalse(auto_update.status()["auto_install"])
-        self.assertEqual(auto_update.run()["status"], "cancelled")
+        with patch.object(installation, "_state", return_value={"current": self.current["generation"]}):
+            self.assertEqual(auto_update.run()["status"], "cancelled")
         self.assertIsNone(self.state()["in_progress"])
         self.due()
         self.assertEqual(auto_update.run()["status"], "update_available")
+        self.assertEqual(marker.read_bytes(), b"prepared")
+        self.assertEqual(journal.read_bytes(), original)
         installation.apply_release.assert_not_called()
 
     def test_legacy_interrupted_installation_is_retired_without_resuming_it(self):
@@ -627,17 +632,27 @@ class AutoUpdateTests(unittest.TestCase):
     def test_reject_manual_activation_even_if_prepared_bytes_match(self):
         self.prepare_activation()
         self.current = {"version": "0.2.0", "generation": "manual-release", "wheel_sha256": "a" * 64}
-        self.assertEqual(auto_update.run()["status"], "superseded")
+        marker = self.prepared_files("manual-release")
+        journal = self.root / "setup-pending.json"
+        original = journal.read_bytes()
+        with patch.object(installation, "_state", return_value={"current": self.current["generation"]}):
+            self.assertEqual(auto_update.run()["status"], "superseded")
+        self.assertEqual(marker.read_bytes(), b"prepared")
+        self.assertEqual(journal.read_bytes(), original)
         self.assertEqual(self.state()["approved_generation"], "seed")
         self.assertEqual(auto_update.run()["status"], "paused")
 
-    def test_restart_before_pointer_recovers_files_and_retries(self):
-        self.prepare_activation()
+    def prepared_files(self, generation="staged-release"):
         from richi_launcher import setup_files
         marker = self.root / "staged-file"
         change = setup_files.change(marker, setup_files.file_value(b"prepared"))
-        setup_files.begin(self.ctx, [change], generation="staged-release")
+        setup_files.begin(self.ctx, [change], generation=generation)
         self.assertTrue(marker.exists())
+        return marker
+
+    def test_restart_before_pointer_recovers_files_and_retries(self):
+        self.prepare_activation()
+        marker = self.prepared_files()
         with patch.object(installation, "_state", return_value={"current": self.current["generation"]}):
             self.assertEqual(auto_update.run()["status"], "interrupted_check")
         self.assertFalse(marker.exists())
@@ -645,6 +660,19 @@ class AutoUpdateTests(unittest.TestCase):
         self.assertIsNone(self.state()["quarantine"])
         self.due()
         self.assertEqual(auto_update.run()["status"], "updated")
+
+    def test_same_wheel_reports_a_damaged_rollback_without_blocking_a_new_release(self):
+        self.current = {"version": "0.2.0", "generation": "release", "wheel_sha256": "a" * 64}
+        local = dict(self.local(), previous={"python_error": "wrong Python"})
+        with patch.object(installation, "status", return_value=local), \
+                patch("richi_launcher.runtime_transition.pending", return_value=False):
+            auto_update.enable(auto_install=True)
+            result = auto_update.run()
+            self.assertEqual((result["status"], result["error"]), ("unsupported", "wrong Python"))
+            installation.apply_release.assert_not_called()
+            self.due()
+            releases.fetch_release.return_value = self.release("0.3.0")
+            self.assertEqual(auto_update.run()["status"], "updated")
 
     def test_same_wheel_needs_explicit_install_consent_for_python_switch(self):
         self.current = {"version": "0.2.0", "generation": "release", "wheel_sha256": "a" * 64}

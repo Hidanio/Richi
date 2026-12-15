@@ -221,6 +221,20 @@ def _lease(path):
         raise
 
 
+def require_interpreter(record, expected):
+    """Check only the selected environment so rollback can bypass a broken release."""
+    prefix = Path(record["prefix"])
+    try:
+        actual = (prefix / "bin/python").resolve(strict=True)
+        config = (prefix / "pyvenv.cfg").read_text(encoding="utf-8")
+        homes = [line.partition("=")[2].strip() for line in config.splitlines()
+                 if line.partition("=")[0].strip().lower() == "home"]
+    except (OSError, UnicodeError, RuntimeError) as exc:
+        raise InstallationError("Cannot verify managed Python in " + str(prefix)) from exc
+    if str(actual) != expected or not actual.is_file() or homes != [str(actual.parent)]:
+        raise InstallationError("Release no longer points to its managed Python: " + str(prefix))
+
+
 def select(ctx, previous=False):
     """Return the selected generation while holding its inheritable lease."""
     import fcntl
@@ -239,6 +253,11 @@ def select(ctx, previous=False):
         if generation is None:
             raise InstallationError("No previous Richi release is available for rollback")
         record = state["generations"][generation]
+        # An interrupted activation can have changed the original prefix
+        # before committing the pointer. The seed must still enter recovery.
+        recovering_seed = generation == "seed" and (root / "setup-pending.json").exists()
+        if state.get("managed_python") and not recovering_seed:
+            require_interpreter(record, state["managed_python"])
         if previous:
             require_schema_compatible(state["generations"][state["current"]], record)
         if previous and (root / "agent-setup.json").exists():

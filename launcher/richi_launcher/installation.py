@@ -149,11 +149,18 @@ def _locked(ctx, state=False, blocking=True):
 def _summary(ctx, state):
     records = state["generations"]
     current, previous = state["current"], state["previous"]
+    rollback = dict(records[previous], generation=previous) if previous is not None else None
+    if rollback and state.get("managed_python"):
+        try:
+            bootstrap.require_interpreter(rollback, state["managed_python"])
+        except bootstrap.InstallationError as exc:
+            # A damaged rollback must not block installing a new, healthy pair.
+            rollback["python_error"] = str(exc)
     return {"supported": True, "managed": (Path(ctx["root"]) / "state.json").is_file(),
             "root": ctx["root"], "original_prefix": ctx["original_prefix"],
             "updater_protocol": bootstrap.BOOTSTRAP_PROTOCOL,
             "current": dict(records[current], generation=current),
-            "previous": dict(records[previous], generation=previous) if previous is not None else None,
+            "previous": rollback,
             "retired": [dict(record, generation=key) for key, record in records.items() if key not in {current, previous}],
             "managed_python": state.get("managed_python"),
             "running_generation": os.environ.get(bootstrap.GENERATION_ENV)}
@@ -328,9 +335,10 @@ def _remove_seed(ctx, state, record):
     anchor = Path(state["seed_bootstrap"])
     if anchor.parent != site or site.resolve() != site or not site.is_relative_to(prefix):
         raise ConfigError("Refusing to prune seed code with inconsistent ownership")
-    from . import installation_files, seed_switch
-    if (prefix / installation_files.MARKER).exists():
-        seed_switch.check_packages(site, record["version"])
+    from . import seed_switch
+    # The installer marker is optional for pip seeds and may have gone
+    # missing. Only the installed wheel's RECORD can authorize pruning.
+    seed_switch.check_packages(site, record["version"])
     # Keep `python -m richi` usable even if pruning is interrupted. Install its
     # permanent trampoline before removing any runtime code and never remove
     # that file or its package directory during collection.
@@ -465,6 +473,10 @@ def _prepare(ctx, release, candidates, interpreter):
         releases.verify_wheel(wheel, manifest)
         options = {"interpreter": interpreter} if interpreter else {}
         record = _stage(ctx, generation, wheel, manifest, **options)
+        if interpreter:
+            from .installation_files import sync_environment
+            bootstrap.require_interpreter(record, str(interpreter))
+            sync_environment(Path(record["prefix"]))
     return generation, record
 
 
@@ -487,6 +499,9 @@ def _register_leases(ctx, candidates):
     for generation in candidates:
         fd = os.open(str(leases / (generation + ".lock")), os.O_CREAT | os.O_EXCL | os.O_RDWR, 0o600)
         os.close(fd)
+    from .installation_files import sync_directory
+    sync_directory(leases)
+    sync_directory(leases.parent)
 
 
 def apply_release(release, *, expected_generation=None, blocking=True,
@@ -526,6 +541,8 @@ def apply_release(release, *, expected_generation=None, blocking=True,
             installed_python = managed_runtime.current(ctx, state)
             migrate = runtime_transition.needed(ctx, state, same)
             if same and not migrate:
+                if installed_python and state["previous"]:
+                    bootstrap.require_interpreter(state["generations"][state["previous"]], str(installed_python))
                 with _locked(ctx, state=True):
                     collection = _collect(ctx, state)
                     if (Path(ctx["root"]) / "state.json").exists():
@@ -604,6 +621,8 @@ def rollback():
                 raise ConfigError("No previous Richi release is available for rollback")
             previous = state["generations"][state["previous"]]
             _verify_owner(ctx, state["previous"], Path(previous["prefix"]))
+            if state.get("managed_python"):
+                bootstrap.require_interpreter(previous, state["managed_python"])
             if not (Path(previous["site"]) / "richi" / "memory.py").is_file():
                 raise ConfigError("Previous Richi release is missing; rollback was not applied")
             bootstrap.require_schema_compatible(state["generations"][state["current"]], previous)

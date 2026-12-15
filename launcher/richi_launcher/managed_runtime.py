@@ -89,6 +89,10 @@ def current(ctx, state):
             or actual.parent.parent.parent != Path(ctx["root"]) / "runtimes"
             or actual.parent.name != "bin" or actual.name != "python3.15"):
         raise ConfigError("The original launcher no longer points to its managed Python")
+    import richi_bootstrap as bootstrap
+    bootstrap.require_interpreter({"prefix": ctx["original_prefix"]}, path)
+    if state["current"] != "seed":
+        bootstrap.require_interpreter(state["generations"][state["current"]], path)
     return actual
 
 

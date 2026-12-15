@@ -1,4 +1,6 @@
 """Release transactions and process leases use only disposable environments."""
+import base64
+import hashlib
 import importlib.util
 import json
 import os
@@ -34,6 +36,12 @@ class InstallationTests(unittest.TestCase):
         metadata = self.site / "richi-0.1.0.dist-info"
         metadata.mkdir()
         (metadata / "METADATA").write_text("Metadata-Version: 2.1\nName: richi\nVersion: 0.1.0\n")
+        rows = []
+        for path in self.site.rglob("*.py"):
+            data = path.read_bytes()
+            digest = base64.urlsafe_b64encode(hashlib.sha256(data).digest()).decode().rstrip("=")
+            rows.append(f"{path.relative_to(self.site)},sha256={digest},{len(data)}\n")
+        (metadata / "RECORD").write_text("".join(rows))
         self.ctx = {"prefix": str(self.prefix), "original_prefix": str(self.prefix),
                     "site": str(self.site), "bootstrap": str(self.site / "richi_bootstrap.py"),
                     "root": str(self.base / "data" / "installations" / "test")}
@@ -95,14 +103,19 @@ class InstallationTests(unittest.TestCase):
         self.assertFalse(result["managed"])
         self.assertEqual(set(self.base.rglob("*")), before)
 
+    def link_interpreter(self, prefix, target):
+        python = prefix / "bin/python"
+        python.parent.mkdir(exist_ok=True)
+        python.unlink(missing_ok=True)
+        python.symlink_to(target)
+        (prefix / "pyvenv.cfg").write_text(f"home = {target.parent}\ninclude-system-site-packages = false\n")
+
     def test_private_seed_with_invalid_marker_reports_unsupported(self):
         from richi_launcher import installer, managed_runtime
         binary = self.root / "runtimes/private/bin/python3.15"
         binary.parent.mkdir(parents=True)
         binary.write_bytes(b"fixture")
-        python = self.prefix / "bin/python"
-        python.unlink()
-        python.symlink_to(binary)
+        self.link_interpreter(self.prefix, binary)
         owner = dict(format_version=1, prefix=str(self.prefix), version="0.1.0", phase="configured")
         marker = self.prefix / installer.MARKER
         with patch.object(managed_runtime, "expected", return_value=binary):
@@ -126,9 +139,7 @@ class InstallationTests(unittest.TestCase):
         with self.assertRaisesRegex(ConfigError, "no longer points"):
             self.apply("0.2.0")
         self.assertFalse((self.root / "state.json").exists())
-        python = self.prefix / "bin/python"
-        python.unlink()
-        python.symlink_to(target)
+        self.link_interpreter(self.prefix, target)
         with patch.object(managed_runtime, "expected", return_value=target), \
                 patch.object(runtime_transition, "provision", side_effect=ConfigError("modified base")) as verify, \
                 patch.object(installation, "_stage") as stage:
@@ -154,14 +165,58 @@ class InstallationTests(unittest.TestCase):
                 self.apply("0.3.0")
             stage.assert_not_called()
         self.assertEqual(self.state(), state)
-        python = self.prefix / "bin/python"
-        python.unlink()
-        python.symlink_to(target)
+        self.link_interpreter(self.prefix, target)
+        self.link_interpreter(Path(state["generations"][state["current"]]["prefix"]), target)
         self.assertEqual(installation.status()["managed_python"], str(target))
         with patch.object(installation, "_stage", side_effect=ConfigError("mock stage")) as stage:
             with self.assertRaisesRegex(ConfigError, "mock stage"):
                 self.apply("0.3.0")
             self.assertEqual(stage.call_args.kwargs["interpreter"], target)
+
+    def test_redirected_release_blocks_selection_but_healthy_rollback_remains_available(self):
+        with self.transition() as (_, _, target):
+            result = self.apply("0.4.0")
+        self.link_interpreter(self.prefix, target)
+        current, previous = (Path(result[key]["prefix"]) for key in ("current", "previous"))
+        other = self.base / "other-python"
+        other.write_bytes(b"external")
+        self.link_interpreter(previous, other)
+        with patch.object(installation, "_validate_layout"):
+            self.assertIn("python_error", installation.status()["previous"])
+            with self.assertRaisesRegex(bootstrap.InstallationError, "managed Python"):
+                bootstrap.select(self.ctx, previous=True)
+            for action in (installation.rollback, lambda: self.apply("0.4.0")):
+                with self.assertRaisesRegex(ConfigError, "managed Python"):
+                    action()
+            self.link_interpreter(previous, target)
+            (previous / "pyvenv.cfg").write_text(f"home = {other.parent}\n")
+            self.assertIn("python_error", installation.status()["previous"])
+            self.link_interpreter(previous, target)
+            self.link_interpreter(current, other)
+            self.assertFalse(installation.status()["supported"])
+            with self.assertRaisesRegex(ConfigError, "managed Python"):
+                self.apply("0.5.0")
+            with self.assertRaisesRegex(bootstrap.InstallationError, "managed Python"):
+                bootstrap.select(self.ctx)
+            _, generation, lease = bootstrap.select(self.ctx, previous=True)
+            os.close(lease)
+            self.assertEqual(installation.rollback()["current"]["generation"], generation)
+            self.assertTrue(installation.status()["supported"])
+            self.assertIn("python_error", installation.status()["previous"])
+
+    def test_failed_release_or_lease_sync_preserves_the_original_pair(self):
+        from richi_launcher import installation_files
+        with self.transition():
+            before = self.state()
+            for directory in (self.root / "versions", self.root / "leases"):
+                def fail(path):
+                    if Path(path) == directory:
+                        raise OSError("directory sync failed")
+                with patch.object(installation_files, "sync_directory", side_effect=fail):
+                    with self.assertRaisesRegex(ConfigError, "directory sync failed"):
+                        self.apply("0.4.0")
+                self.assertEqual(self.state(), before)
+                self.assertEqual({p.name for p in (self.root / "versions").iterdir()}, set(before["generations"]))
 
     def test_refuses_shared_or_editable_environment_without_creating_state(self):
         extra = self.site / "unrelated-1.dist-info"
@@ -563,9 +618,13 @@ class InstallationTests(unittest.TestCase):
         first = self.apply("0.2.0")
         second = self.apply("0.3.0")
         target = self.root / "runtimes/private/bin/python3.15"
+        target.parent.mkdir(parents=True)
+        target.write_bytes(b"fixture")
         def stage(ctx, name, wheel, manifest, *, interpreter):
             self.assertEqual(interpreter, target)
-            return self._stage(ctx, name, wheel, manifest)
+            record = self._stage(ctx, name, wheel, manifest)
+            self.link_interpreter(Path(record["prefix"]), interpreter)
+            return record
         def release(version):
             self.assertIn(version, ("0.2.0", "0.3.0"))
             result = self.release(version)
@@ -584,9 +643,9 @@ class InstallationTests(unittest.TestCase):
         """Keep the real policy, journal, activation and recovery on one disk."""
         from richi_launcher import auto_update, releases, runtime_transition, seed_switch, setup_files, update_scheduler
         with self.transition() as (_, _, target):
-            target.parent.mkdir(parents=True)
-            target.write_bytes(b"fixture")
             link = setup_files.change(self.prefix / "bin/python", {"kind": "link", "target": str(target)})
+            config = setup_files.change(self.prefix / "pyvenv.cfg", setup_files.file_value(
+                f"home = {target.parent}\ninclude-system-site-packages = false\n".encode()))
             def fetch(version=None):
                 if version is not None:
                     return self.release(version)
@@ -597,7 +656,7 @@ class InstallationTests(unittest.TestCase):
                     patch.object(update_scheduler, "install"), patch.object(update_scheduler, "status", return_value={}), \
                     patch.object(runtime_transition, "pending", return_value=True), \
                     patch.object(releases, "fetch_release", side_effect=fetch), \
-                    patch.object(seed_switch, "operations", return_value=[link]):
+                    patch.object(seed_switch, "operations", return_value=[config, link]):
                 auto_update.enable(auto_install=True)
                 yield auto_update
 
@@ -701,6 +760,21 @@ class InstallationTests(unittest.TestCase):
             before = self.state()
             with self.assertRaisesRegex(ConfigError, "original rollback wheel"):
                 self.apply("0.4.0")
+            self.assertEqual(self.state(), before)
+            self.assertEqual({p.name for p in (self.root / "versions").iterdir()}, set(before["generations"]))
+
+    def test_rollback_rebuild_cannot_change_schema_support(self):
+        with self.transition():
+            before = self.state()
+            stage = installation._stage.side_effect
+            def different_schemas(ctx, name, wheel, manifest, **kwargs):
+                record = stage(ctx, name, wheel, manifest, **kwargs)
+                if record["version"] == "0.2.0":
+                    record["database_schemas"] = [1, 2, 3]
+                return record
+            with patch.object(installation, "_stage", side_effect=different_schemas):
+                with self.assertRaisesRegex(ConfigError, "schema support changed"):
+                    self.apply("0.3.0")
             self.assertEqual(self.state(), before)
             self.assertEqual({p.name for p in (self.root / "versions").iterdir()}, set(before["generations"]))
 
