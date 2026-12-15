@@ -194,13 +194,25 @@
     return signature < dot ? signature : -1;
   }
 
+  // Split only an unambiguous summary and rationale. An extra dash can
+  // belong to an SQL example, even when it looks like the signature starts
+  // early. Count through the whole signature before interpreting either field.
+  function recapPair(text, signature = text.length) {
+    const prose = text.slice(0, signature);
+    const why = prose.indexOf(' — ', 2);
+    if (why < 0 || why !== prose.lastIndexOf(' — ') ||
+        (signature < text.length && text.lastIndexOf(' — ') !== signature)) return { prose };
+    return { prose: prose.slice(0, why), rationale: prose.slice(why) };
+  }
+
   function recapFields(text, rejected, references) {
     const pairs = codeClosers(text);
     if (rejected) {
       for (const match of text.matchAll(/ \((?:conditions|условия): /g)) {
         const start = match.index + match[0].length;
-        if (reportFields(text, start, pairs) === text.length - 2 && text.endsWith(').')) {
-          return { prose: text.slice(0, match.index), metadata: text.slice(match.index) };
+        if (text.slice(start) === 'none recorded).' || text.slice(start) === 'не указаны).' ||
+            (reportFields(text, start, pairs) === text.length - 2 && text.endsWith(').'))) {
+          return { ...recapPair(text.slice(0, match.index)), metadata: text.slice(match.index) };
         }
       }
     } else if (text.startsWith(' — ')) {
@@ -222,7 +234,7 @@
         const fields = conditions?.end === match.index ? conditions.start : match.index;
         const author = signatureStart(text.slice(0, fields));
         if (author < 0) continue;
-        return { prose: text.slice(0, author),
+        return { ...recapPair(text.slice(0, fields), author),
           metadata: ' — ' + reportLiteral(text.slice(author + 3, fields)) + text.slice(fields, end),
           followup: text.slice(end) };
       }
@@ -578,8 +590,9 @@
           } else if (recap) {
             // A stray delimiter in an explanation cannot borrow a closing
             // backtick from the next citation, condition or reason.
-            const { prefix, prose, metadata, followup, reasons } = recap;
-            const content = [markdownInline(prefix), recapContent(prose)];
+            const { prefix, prose, rationale, metadata, followup, reasons } = recap;
+            const content = [markdownInline(prefix), metadata ? recapField(prose) : recapContent(prose)];
+            if (rationale) content.push(recapField(rationale));
             if (metadata) content.push(markdownInline(metadata));
             if (followup) content.push(recapContent(followup));
             if (reasons) content.push(markdownInline(reasons));

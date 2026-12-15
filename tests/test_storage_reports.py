@@ -564,6 +564,43 @@ class StorageReportTests(unittest.TestCase):
                       assert.equal(doc().textContent.split('[source](ra:sample)').length-1,2);
                     """)
 
+    def test_sql_in_descriptions_does_not_consume_a_separate_rationale(self):
+        fixture = points.CheckpointTests()
+        self.addCleanup(fixture.doCleanups)
+        fixture.setUp()
+        sql = "SELECT '[sample](ra:x)';"
+        rows = [points.point("q" + str(i), topic=str(i), status=status, summary=opening + sql,
+                             why="**Reason** [Docs](https://example.test/)", conditions=conditions)
+                for i, (status, opening, conditions) in enumerate((
+                    ("proposed", "Query\n\n    ", {}),
+                    ("in_progress", "~~~sql\n", {"mode": "a — b"}),
+                    ("rejected", "Query\n\n\t", {}),
+                    ("invalid", "Query\n\n    ", {"mode": "a — b"})))]
+        # An extra dash can come from the query itself. Its text must not become a link.
+        rows.append(points.point("ambiguous", topic="more", status="proposed",
+                                 summary="Query\n\n    SELECT a — [sql](ra:x)", why="use caution"))
+        fixture.put(rows)
+        for language in ("ru", "en"):
+            with self.subTest(language=language), closing(memory.connect(fixture.store.db, readonly=True)) as conn:
+                report = checkpoints.report(conn, fixture.task, "search", language=language, web=True)
+                data = "const report=" + json.dumps(report) + ";"
+                tracker.TrackerMarkdownTests().run_reader(data + r"""
+                  const view=reportPreview(report,'search');
+                  assert.deepEqual(find(view,'A').map(text),Array(4).fill('Docs'));
+                  assert.equal(find(view,'STRONG').filter(n=>text(n)==='Reason').length,4);
+                """)
+                storage.StorageMarkdownTests().run_markdown_viewer(data + r"""
+                  text=report.markdown;
+                  await RichiStorage.activate(route);
+                  assert.deepEqual(all(doc(),'a').map(n=>n.textContent),Array(4).fill('Docs'));
+                  assert.equal(all(doc(),'strong').filter(n=>n.textContent==='Reason').length,4);
+                  assert.equal(all(doc(),'button').length,0);
+                  assert.equal(doc().textContent.split('[sample](ra:x)').length-1,4);
+                  assert.ok(doc().textContent.includes('[sql](ra:x)'));
+                  await button("Копировать").dispatchAsync("click");
+                  assert.equal(copied,text);
+                """)
+
     def test_incomplete_historical_fields_are_isolated_and_flattened_examples_stay_literal(self):
         for marker in ("~~~", "```"):
             fixture = points.CheckpointTests()
@@ -591,9 +628,9 @@ class StorageReportTests(unittest.TestCase):
                     storage.StorageMarkdownTests().run_markdown_viewer(data + r"""
                       text=report.markdown;
                       await RichiStorage.activate(route);
-                      assert.ok(doc().textContent.includes('Reason'));
+                      assert.ok(all(doc(),'strong').some(n=>n.textContent==='Reason'));
                       assert.ok(doc().textContent.includes('[example](https://example.test/)'));
-                      assert.deepEqual(all(doc(),'a').map(n=>n.textContent),['article']);
+                      assert.deepEqual(all(doc(),'a').map(n=>n.textContent).sort(),['article','author']);
                       assert.ok(all(doc(),'ol').at(-1).textContent.includes('trial.csv'));
                     """)
 
