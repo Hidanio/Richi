@@ -75,7 +75,7 @@
     if (!topics) return;
     const sources = lines.lastIndexOf(ru ? '## Источники' : '## Sources');
     if (sources < 4 || lines[sources + 1] !== '') return;
-    const sections = {};
+    const sections = { topicCount: Number(topics[1]) };
     function codeField(text, prefix = '') {
       if (!text.startsWith(prefix)) return;
       text = text.slice(prefix.length);
@@ -101,7 +101,7 @@
     const history = lines.slice(end).filter(Boolean);
     if (history.length && !history.slice(0, 2).includes(ru ? '## Полная история' : '## Full history')) return;
     sections[sources + 2] = { end, node: h('ol', null, list) };
-    sections.summaryEnds = summaryEnds(lines, Number(topics[1]), line =>
+    sections.summaryEnds = summaryEnds(lines, sections.topicCount, line =>
       references.has(codeField(line || '', ru ? '- **Источники:** ' : '- **Sources:** ')?.value));
 
     const heading = lines.lastIndexOf(ru ? '## Сводная таблица измерений' : '## Consolidated measurements', sources);
@@ -225,7 +225,7 @@
   // A quoted report can contain an entire field group, even with the same
   // citations. Keep a real closing fence unless it belongs to a later field
   // or to an independently paired block in another topic.
-  function reportFenceEnd(lines, start, close, ends) {
+  function reportFenceEnd(lines, start, close, { summaryEnds: ends, topicCount }) {
     let first, following;
     for (let i = start; i < close; i++) {
       if (!ends.has(i)) continue;
@@ -235,8 +235,8 @@
     if (first == null) return close;
     if (close === lines.length || close < following) return first;
     if (!lines[following].startsWith('### ')) return close;
-    let opening, finish;
-    for (let i = following + 2; i < lines.length && !ends.has(i); i++) {
+    let opening, finish, i = following + 2;
+    for (; i < lines.length && !ends.has(i); i++) {
       const line = lines[i].replace(/^ {0,3}(?:[-+*]|\d{1,9}[.)])[ \t]+/, '');
       if (finish) {
         if (!finish.test(line)) continue;
@@ -250,9 +250,11 @@
         finish = closingFence(fence[1]);
       }
     }
-    // A bare opener can itself be unfinished in the next topic. The next
-    // nonempty line of code then belongs to that topic.
-    if (opening === close && finish && lines[close + 1]?.trim()) return first;
+    // A bare opener in the next topic may have blank lines or no code at
+    // all. A closing fence just before the fields can instead end a quoted
+    // report, which contributes more field groups than the topic count.
+    if (opening === close && finish && ends.has(i) &&
+        (i > close + 1 || ends.size <= topicCount)) return first;
     return close;
   }
 
@@ -487,7 +489,7 @@
           const start = ++i;
           const closing = closingFence(fence[1]);
           while (i < lines.length && !closing.test(lines[i]) && !ends?.has(offset + i)) i++;
-          if (sections && !depth) i = reportFenceEnd(lines, start, i, sections.summaryEnds);
+          if (sections && !depth) i = reportFenceEnd(lines, start, i, sections);
           blocks.push(h('pre', null, h('code', null, lines.slice(start, i).map(
             row => row.replace(/^ {0,3}/, spaces => spaces.slice(fence[0].length - fence[1].length))
           ).join('\n'))));

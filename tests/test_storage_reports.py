@@ -177,7 +177,13 @@ class StorageReportTests(unittest.TestCase):
         """)
 
     def test_incomplete_first_summary_stops_before_plain_text_or_another_fence(self):
-        for other in ("**Next**", "~~~\nSELECT 2\n~~~", "- ~~~\n  SELECT 2\n  ~~~", "~~~\nSELECT 2"):
+        examples = [
+            ("**Next**", []), ("~~~\nSELECT 2\n~~~", ["SELECT 2"]),
+            ("- ~~~\n  SELECT 2\n  ~~~", ["SELECT 2"]), ("~~~\nSELECT 2", ["SELECT 2"]),
+            ("~~~", [""]), ("Notes\n\n~~~", [""]), ("~~~\n\nSELECT [sample](ra:x)", ["\nSELECT [sample](ra:x)"]),
+            ("Notes\n\n~~~\n\n\nSELECT 2", ["\n\nSELECT 2"]),
+        ]
+        for other, expected in examples:
             fixture = points.CheckpointTests()
             self.addCleanup(fixture.doCleanups)
             fixture.setUp()
@@ -188,13 +194,14 @@ class StorageReportTests(unittest.TestCase):
                 with self.subTest(other=other, language=language):
                     report = fixture.cli("checkpoint", "report", fixture.task, "--project", "search", "--language", language)
                     self.assertEqual(report["active_decisions"][0]["id"], "b1")
-                    storage.StorageMarkdownTests().run_markdown_viewer("const report=" + json.dumps(report) + ";" + r"""
+                    data = "const report=" + json.dumps(report) + ", expected=" + json.dumps(expected) + ";"
+                    storage.StorageMarkdownTests().run_markdown_viewer(data + r"""
                       text=report.markdown;
                       await RichiStorage.activate(route);
                       assert.equal(all(doc(),'h3').length,2);
+                      assert.equal(all(doc(),'button').length,0);
                       const code=all(doc(),'pre').map(n=>n.textContent);
-                      const expected=report.markdown.includes('SELECT 2')?['SELECT 1','SELECT 2']:['SELECT 1'];
-                      assert.deepEqual(code,[...expected,'SELECT 3']);
+                      assert.deepEqual(code,['SELECT 1',...expected,'SELECT 3']);
                       for(const label of ['One','Two']) assert.ok(all(doc(),'strong').some(n=>n.textContent===label));
                     """)
 
