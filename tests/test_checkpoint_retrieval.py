@@ -297,6 +297,21 @@ class CheckpointRetrievalTests(unittest.TestCase):
             self.assertEqual(card["sources_omitted"], 1)
             self.assertEqual(card["checkpoints"]["items"][0]["id"], "p1")
 
+    def test_build_keeps_original_triggers_until_a_checkpoint_is_indexed(self):
+        from richi import search_index
+
+        def build_triggers():
+            with memory.transaction(self.conn):
+                search_index.build(self.conn, memory)
+            return [self.conn.execute("SELECT sql FROM sqlite_master WHERE name=?", (name,)).fetchone()[0]
+                    for name in search_index.ANNOTATION_TRIGGERS]
+
+        self.entry()
+        self.assertTrue(all(checkpoints.POINTS not in sql for sql in build_triggers()))
+        self.point()
+        self.assertEqual(self.read("recall", "batches", project="alpha")["results"][0]["checkpoints"]["items"][0]["id"], "p1")
+        self.assertTrue(all(checkpoints.POINTS in sql for sql in build_triggers()))
+
     def test_discovery_by_checkpoint_hypothesis_conditions_and_measurements_with_search_index(self):
         from richi import search_index
 

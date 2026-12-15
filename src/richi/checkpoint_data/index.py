@@ -4,7 +4,7 @@ from datetime import datetime
 import json
 import re
 
-from .. import artifact_objects, cleanup
+from .. import artifact_objects, artifact_shortlinks, cleanup
 from ..errors import MemoryError
 
 
@@ -129,6 +129,8 @@ def _validate_point(conn, project, point, cid, store, api):
             raise ValueError("invalid experiment")
         evidence.add(point["experiment"])
     for src in api.sources(point["sources"]):
+        if artifact_shortlinks.is_token(src["reference"]):
+            raise ValueError("checkpoint must store the expanded artifact URI")
         if src["reference"].startswith("entry:"):
             evidence.add(src["reference"][6:])
         if src["reference"].startswith("richi://artifact/") or src.get("type") == "artifact":

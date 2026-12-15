@@ -265,6 +265,29 @@ class CheckpointTests(TestCase):
         self.assertEqual(report["counts"]["measurements"], 6)
         self.assertIn("run.csv (row 1) · v2", report["markdown"])
 
+    def test_exported_report_is_private_with_a_shared_directory_umask(self):
+        import os
+        path = self.store.root / "private-report.md"
+        previous = os.umask(0o022)
+        try:
+            checkpoints.write_report(str(path), {"markdown": "Project decisions"})
+        finally:
+            os.umask(previous)
+        self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+
+    def test_export_follows_parent_links_before_traversing_dotdot(self):
+        root = self.store.root
+        nested = root / "reports" / "drafts"
+        nested.mkdir(parents=True)
+        (root / "shortcut").symlink_to(nested, target_is_directory=True)
+        payload = {"markdown": "Project decisions"}
+        checkpoints.write_report(str(root / "shortcut" / ".." / "out.md"), payload)
+        self.assertFalse((root / "out.md").exists())
+        self.assertEqual((nested.parent / "out.md").read_text(), payload["markdown"])
+        with self.assertRaises(memory.MemoryError):
+            checkpoints.write_report(str(root / "missing" / ".." / "other.md"), payload)
+        self.assertFalse((root / "other.md").exists())
+
     def test_publication_requires_the_reviewed_markdown(self):
         import hashlib
         self.put(point())

@@ -117,7 +117,8 @@ class CheckpointProofTests(unittest.TestCase):
                         {"sources": [dict(version, reference=file["uri"])]},
                         {"sources": [dict(version, sha256=file["sha256"])]},
                         {"sources": [dict(source, reference=file["uri"] + ".missing")]},
-                        {"sources": [dict(version, reference=foreign["version_uri"])]}):
+                        {"sources": [dict(version, reference=foreign["version_uri"])]},
+                        {"sources": [{"reference": "ra:AAAAAAAAAAAAAAAA"}]}):
             with self.subTest(changes=changes):
                 with closing(memory.connect(db)) as conn, conn:
                     conn.execute("UPDATE metadata SET value=? WHERE key=?", (json.dumps(dict(original, **changes)), key))

@@ -871,7 +871,7 @@ class _ArtifactChecks:
         if not self.store:
             return dict(in_project=False, status="unavailable")
         try:
-            uri = artifact_shortlinks.expand(conn, uri)
+            uri = artifact_shortlinks.expand(conn, uri, project=project)
             entity, uid, path = artifact_objects.parse(uri, self.store)
         except ArtifactError:
             return dict(in_project=False, status="unavailable")
@@ -1726,11 +1726,14 @@ def write_report(output_path, payload, settings=None):
     leaf = os.path.basename(expanded)
     if leaf in ("", ".", ".."):
         raise MemoryError("Output path must name a file, not a directory: " + output_path)
-    abs_target = Path(os.path.abspath(expanded))
-    parent = abs_target.parent
-    if not parent.is_dir():
-        raise MemoryError("Output directory does not exist: " + str(parent))
-    resolved = parent.resolve() / abs_target.name
+    # Resolve links before '..' so the validated directory is the one the caller selected.
+    parent = Path(expanded).parent
+    try:
+        if not parent.is_dir():
+            raise MemoryError("Output directory does not exist: " + str(parent))
+        resolved = parent.resolve(strict=True) / leaf
+    except (OSError, RuntimeError) as exc:
+        raise MemoryError("Cannot verify output directory: " + str(exc)) from exc
     if settings is not None:
         db = settings.database.resolve()
         folded_name = artifact_paths.folded_spelling(resolved.name)
@@ -1748,7 +1751,7 @@ def write_report(output_path, payload, settings=None):
             raise MemoryError("Cannot verify output path: " + str(exc)) from exc
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
     try:
-        fd = os.open(resolved, flags, 0o644)
+        fd = os.open(resolved, flags, 0o600)
     except FileExistsError:
         raise MemoryError("Output file already exists: " + str(resolved)) from None
     except OSError as exc:
