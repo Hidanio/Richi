@@ -98,6 +98,33 @@ class SeedSwitchTests(unittest.TestCase):
             self.state["current"] = "replacement"
             self.assertFalse(runtime_transition.pending(local))
 
+    def test_new_release_rebuilds_current_even_without_a_previous_release(self):
+        from richi_launcher import managed_runtime, runtime_transition
+        self.seed()
+        with patch.object(managed_runtime, "expected", return_value=self.target):
+            needed = runtime_transition.needed
+            self.assertTrue(needed(self.ctx, self.state, same=False))
+            self.assertTrue(needed(self.ctx, self.state, same=True))
+            single = dict(self.state, previous=None)
+            self.assertTrue(needed(self.ctx, single, same=False))
+            self.assertFalse(needed(self.ctx, single, same=True))
+            self.assertFalse(needed(self.ctx, dict(single, current="seed"), same=False))
+            managed = dict(self.state, managed_python=str(self.target))
+            self.assertFalse(needed(self.ctx, managed, same=False))
+            self.assertFalse(needed(self.ctx, managed, same=True))
+
+    def test_provision_requires_the_expected_interpreter(self):
+        from richi_launcher import managed_runtime, runtime_transition
+        self.seed()
+        with patch.object(managed_runtime, "expected", return_value=self.target), \
+                patch.object(managed_runtime, "resolve") as resolve:
+            for path in (None, self.base):
+                with self.subTest(path=path), self.assertRaisesRegex(ConfigError, "target changed"):
+                    resolve.return_value = path
+                    runtime_transition.provision(self.ctx)
+            resolve.return_value = self.target
+            self.assertEqual(runtime_transition.provision(self.ctx), self.target)
+
     def test_legacy_seed_rollback_uses_only_the_installer_wheel_hash(self):
         from richi_launcher import releases, runtime_transition
         self.seed()
