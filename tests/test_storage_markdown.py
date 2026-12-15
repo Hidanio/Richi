@@ -262,6 +262,59 @@ class StorageMarkdownTests(unittest.TestCase):
           assert.equal(recordedPosts[2].body.expected_updated_at,'2026-12-05T07:00:00Z');
         """)
 
+    def test_tag_save_during_version_navigation_rechecks_the_loaded_card_revision(self):
+        self.run_storage_panel_script(r"""
+          const previous=fetch, source={path:'README.md',uri:v1+'/README.md'}, dest=v2+'/metrics.json';
+          const ok=data=>({ok:true,status:200,json:async()=>data});
+          const saved='2026-12-05T07:00:00Z', newer='2026-12-05T08:00:00Z';
+          let saveTag, loadContent, scenario;
+          globalThis.fetch=async (url,init)=>{
+            const {pathname,searchParams:q}=new URL(url,'http://localhost'), uri=q.get('uri');
+            if(pathname==='/api/artifacts/show'&&!q.has('section')){
+              const row=await (await previous(url,init)).json();
+              if(uri===v1) return ok({...row,files:[source],entry_path:source.path});
+              if(uri===dest&&scenario==='newer') return ok({...row,card:{...row.card,tags:['later-edit'],updated_at:newer}});
+              return ok(row);
+            }
+            if(pathname==='/api/artifacts/content'){
+              if(uri===source.uri) return ok({binary:false,text:'[Metrics]('+dest+')'});
+              if(uri===dest) await new Promise(resolve=>{loadContent=resolve;});
+            }
+            if(pathname==='/api/artifacts/tag'){
+              const result=await (await previous(url,init)).json();
+              if(JSON.parse(init.body).add.includes('confirmed-tag')) await new Promise(resolve=>{saveTag=resolve;});
+              return ok({...result,artifact_id:'bench',updated_at:saved});
+            }
+            return previous(url,init);
+          };
+          history.replaceState=history.pushState=(s,_title,url)=>{history.state=s;location.hash=url;};
+          const origin='#storage?'+new URLSearchParams({project:'search',uri:v1,file:source.path});
+          const click=label=>findNode(mount,n=>n.tag==='button'&&n.textContent.startsWith(label)).dispatchAsync('click');
+          async function submit(value){
+            const field=findNode(mount,n=>n.tag==='input'&&n.attrs.placeholder?.includes('Новый тег'));
+            await field.dispatchAsync('input',{target:{value}});
+            await field.parentNode.dispatchAsync('submit',{preventDefault(){}});
+          }
+          for(scenario of ['during','after','newer']){
+            await RichiStorage.activate(location.hash=origin);
+            await click('Задачи и теги');
+            await submit('confirmed-tag');
+            await click('Просмотр файла');
+            const opening=click('Metrics');
+            await new Promise(setImmediate);
+            if(scenario==='after'){loadContent();await opening;}
+            saveTag();
+            await new Promise(setImmediate);
+            if(scenario!=='after'){loadContent();await opening;}
+            assert.equal(new URLSearchParams(location.hash.split('?')[1]).get('uri'),v2);
+            await click('Задачи и теги');
+            assert.ok(mount.textContent.includes(scenario==='newer'?'later-edit':'confirmed-tag'),scenario);
+            await submit('follow-up');
+            await new Promise(setImmediate);
+            assert.equal(recordedPosts.at(-1).body.expected_updated_at,scenario==='newer'?newer:saved);
+          }
+        """)
+
     def test_markdown_ambiguous_table_shows_every_source_cell_and_warning(self):
         self.run_markdown_viewer(r"""
           for (const table of [

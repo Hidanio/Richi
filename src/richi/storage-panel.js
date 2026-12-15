@@ -1308,7 +1308,19 @@
     }
   }
 
+  // A manifest can arrive before a tag save and become visible only after
+  // the file is checked. Keep just the writes that overlapped the read.
+  const pendingTagWrites = new Set();
+
+  function applyTagReceipt(card, { saved, expected }) {
+    if (card && saved && card.artifact_id === saved.artifact_id && card.updated_at === expected) {
+      card.tags = saved.tags;
+      card.updated_at = saved.updated_at;
+    }
+  }
+
   async function readVersionSelection(uri, project, signal, current) {
+    const tagWrites = [...pendingTagWrites];
     const initial = await apiGet('/api/artifacts/show', { uri, project, limit: 200 }, signal);
     if (!current()) return;
     if (initial.file || initial.has_more) {
@@ -1317,7 +1329,7 @@
       if (!current()) return;
     }
     const versions = await fetchVersionSection(initial.version_uri, project, 'versions', signal);
-    return { initial, versions };
+    return { initial, versions, tagWrites };
   }
 
   async function followMarkdownLink(target, isArtifact) {
@@ -1400,6 +1412,7 @@
       const manifestFiles = initial.files;
       if (initial.file) state.inspectorSubTab = 'files';
 
+      for (const write of result.tagWrites || []) applyTagReceipt(initial.card, write);
       state.showData = initial;
       state.selectedVersionUri = versionUri;
       state.fileContent = null;
@@ -2230,7 +2243,9 @@
     if (!card || card.artifact_id !== state.showData.artifact_id || !isCatalogWritable(state.overview)) return;
     const submittedInput = addList.length ? state.tagDrafts.get(card.artifact_id) : null;
     // A new selection can still be loading while the old card is visible.
-    const navigation = activationSeq, expected = card.updated_at;
+    const navigation = activationSeq;
+    const write = { expected: card.updated_at };
+    pendingTagWrites.add(write);
     const sameCard = () => navigation === activationSeq && state.showData?.artifact_id === card.artifact_id;
     try {
       const saved = await apiPost('/api/artifacts/tag', {
@@ -2238,17 +2253,16 @@
         project: (state.project && card.projects?.includes(state.project) ? state.project : card.projects?.[0]) || null,
         add: addList,
         remove: removeList,
-        expected_updated_at: expected,
+        expected_updated_at: write.expected,
       });
       if (state.tagDrafts.get(card.artifact_id) === submittedInput) state.tagDrafts.delete(card.artifact_id);
       // A relative file link shares the same card. Apply the server's receipt
       // without reloading the document or overwriting a more recent edit.
-      const current = state.showData?.card;
       const complete = saved.artifact_id === card.artifact_id && saved.updated_at &&
         Array.isArray(saved.tags) && !saved.tags_truncated;
-      if (complete && current?.artifact_id === card.artifact_id && current.updated_at === expected) {
-        current.tags = saved.tags;
-        current.updated_at = saved.updated_at;
+      if (complete) {
+        write.saved = saved;
+        applyTagReceipt(state.showData?.card, write);
       }
       await Promise.all([
         !complete && sameCard() && openUriInternal(state.selectedVersionUri, { pushHistory: false, preferredFilePath: state.selectedFilePath }),
@@ -2263,6 +2277,8 @@
       } else {
         setToast(err.message, true);
       }
+    } finally {
+      pendingTagWrites.delete(write);
     }
   }
 
