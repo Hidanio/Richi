@@ -204,6 +204,7 @@ nav{border-bottom:1px solid var(--line);gap:4px;align-items:stretch}nav button{d
   <p id="transition-error" role="alert"></p><div class="actions"><button type="button" id="transition-cancel" data-t="cancel">Отмена</button><button class="primary" id="transition-submit"></button></div>
 </form></dialog>
 <dialog class="run-dialog" id="run-dialog" aria-labelledby="run-dialog-title"></dialog>
+<script src="/assets/checkpoint_diagram.js"></script>
 <script src="/assets/checkpoint_timeline.js"></script>
 <script>
 'use strict';
@@ -252,6 +253,11 @@ const words={
   checkpointCard:['Карточка','Task'],checkpointLine:['Линия решений','Decision path'],checkpointPoints:['Точек','Checkpoints'],
   checkpointLineBack:['К точке','Back to point'],checkpointEarlierPage:['Раньше · страница','Earlier page'],checkpointLaterPage:['Позже · страница','Later page'],
   checkpointSidePaths:['Ветки от','Branches from'],checkpointNested:['Вложенных веток','Nested branches'],
+  checkpointDiagram:['Дерево решений','Decision tree'],checkpointWholeTree:['Всё дерево','Full tree'],
+  checkpointExpandAll:['Раскрыть всё','Expand all'],checkpointCollapseAll:['Свернуть всё','Collapse all'],
+  checkpointLocate:['К точке №','Go to checkpoint #'],checkpointInLane:['Открыть на линии','Open on path'],
+  checkpointNearby:['К ближайшей точке','Go to nearest checkpoint'],
+  checkpointPan:['Нажмите на мини-карту для перехода к точке','Click the overview to jump to a checkpoint'],
   checkpointLeft:['Прокрутить влево','Scroll left'],checkpointRight:['Прокрутить вправо','Scroll right'],
   checkpointLast:['Последняя точка','Latest point'],checkpointClose:['Свернуть','Collapse'],
   checkpointAllImpact:['Все связи и основания','All links and evidence'],checkpointMore:['Показать ещё','Show more'],
@@ -490,7 +496,7 @@ function controls(){
 function cardUrl(ref,full=false){
   const url=new URL(location.href);url.pathname='/tracker';url.hash='';
   if(url.searchParams.get('ref')!==ref){
-    for(const key of ['thought','checkpoints','checkpoint_offset','checkpoint_topic','checkpoint_lane','checkpoint_pick','checkpoint_before',
+    for(const key of ['thought','checkpoints','checkpoint_offset','checkpoint_topic','checkpoint_lane','checkpoint_pick','checkpoint_expand','checkpoint_before',
       'checkpoint_after','checkpoint_impact','checkpoint_resume','checkpoint_resume_topic','checkpoint_report']){
       url.searchParams.delete(key);
     }
@@ -1251,7 +1257,7 @@ function renderCheckpointReportPanel(report,task,scope,closeLink){
 function checkpointSection(record,page){
   const section=node('section',undefined,'detail-zone');
   section.append(node('h3',t('checkpoints')+(page.project?' · '+page.project:'')));
-  const extraKeys=['checkpoint_before','checkpoint_after','checkpoint_impact','checkpoint_pick','checkpoint_resume','checkpoint_resume_topic','checkpoint_report'];
+  const extraKeys=['checkpoint_before','checkpoint_after','checkpoint_impact','checkpoint_pick','checkpoint_expand','checkpoint_resume','checkpoint_resume_topic','checkpoint_report'];
   function clearPanels(url){for(const k of extraKeys)url.searchParams.delete(k);}
   const mode=page.tree?'tree':page.history?'history':'current';
   function route(label,viewMode,{start,scope=page.project,topic,keepPanels=false}={}){
@@ -1266,15 +1272,15 @@ function checkpointSection(record,page){
     if(start||viewMode==='tree'&&start===0)url.searchParams.set('checkpoint_offset',String(start));else url.searchParams.delete('checkpoint_offset');
     return link(label,url);
   }
-  function panelRoute(label,opts={}){
+  function panelRoute(label,opts={},origin=page){
     const url=new URL(location.href);
     url.hash='checkpoints';
     clearPanels(url);
     if(page.project)url.searchParams.set('project',page.project);
     if(page.tree){
       url.searchParams.set('checkpoints','tree');url.searchParams.delete('checkpoint_topic');
-      url.searchParams.set('checkpoint_offset',String(page.offset));
-      if(page.lane)url.searchParams.set('checkpoint_lane',page.lane.id);
+      url.searchParams.set('checkpoint_offset',String(origin.offset));
+      if(origin.lane)url.searchParams.set('checkpoint_lane',origin.lane.id);
       else url.searchParams.delete('checkpoint_lane');
     }else if(page.history){
       url.searchParams.set('checkpoints','history');
@@ -1353,7 +1359,7 @@ function checkpointSection(record,page){
     fold.append(node('summary',point.topic+' · '+point.stage+' · '+checkpointStatus(point.status)),row);
     section.append(fold);
   }
-  const pager=node('div',undefined,'checkpoint-nav');
+  const pager=node('div',undefined,'checkpoint-nav checkpoint-pager');
   if(page.tree){
     const range=start=>Math.max(1,page.total-start-19)+'–'+(page.total-start);
     if(page.has_more)pager.append(route('← '+t('checkpointEarlierPage')+' '+range(page.next_offset),mode,{start:page.next_offset}));
@@ -1721,6 +1727,11 @@ function drawRead(quiet){
   if(item&&active.dataset?.checkpoint){
     const same=Array.from(item.querySelectorAll('[data-checkpoint]')).find(el=>el.dataset.checkpoint===active.dataset.checkpoint);
     if(same){same.focus({preventScroll:true});return;}
+    const diagram=item.querySelector('.tree-host');
+    if(diagram&&/^(tree|fork):/.test(active.dataset.checkpoint)){
+      diagram.dataset.restoreFocus=active.dataset.checkpoint;
+      return;
+    }
   }
   // Only restore the same action or link in the same card. An agent may have taken it meanwhile.
   const candidates=scope?Array.from(scope.querySelectorAll('a[href],button:enabled')).filter(el=>

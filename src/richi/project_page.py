@@ -339,6 +339,31 @@ def _checkpoint_summary(journal):
                 latest=dict(_checkpoint_preview(latest), stage=latest["stage"]) if latest else None)
 
 
+def _checkpoint_diagram(journal, offset):
+    """Read oldest first so appending a revision cannot shift the next page."""
+    limit = 250
+    prefix = journal.stream(None)
+    total = _checkpoint_count(journal)
+    journal.load_heads()
+    rows = journal.conn.execute("""
+        SELECT (SELECT value FROM metadata WHERE key = ? || h.value)
+        FROM metadata h WHERE h.key >= ? AND h.key < ?
+        ORDER BY h.key LIMIT ? OFFSET ?
+    """, (journal.data, prefix, prefix[:-1] + ";", limit, offset))
+    items = []
+    for number, (raw,) in enumerate(rows, offset + 1):
+        if raw is None:
+            raise memory.MemoryError("Missing checkpoint in task history")
+        point = json.loads(raw)
+        item = _checkpoint_preview(point)
+        item.update(number=number, stage=point["stage"], current=journal.head(point["topic"]) == point["id"])
+        if "branch_from" in point:
+            item["branch_from"] = point["branch_from"]
+        items.append(item)
+    return dict(diagram=True, project=journal.project, total=total, items=items,
+                next_offset=offset + limit if offset + limit < total else None)
+
+
 def _checkpoint_window(journal, topics, offset, limit):
     """Merge main topics by timestamp without materializing the history of any lane."""
     if len(topics) == 1:
@@ -413,7 +438,7 @@ def _checkpoint_tree(journal, offset, limit, selected, lane_id):
         items.append(point)
     more = offset + limit < total
     return dict(tree=True, project=journal.project, task=journal.task_id, lane=lane,
-                latest_id=latest_id, items=items, total=total, offset=offset,
+                latest_id=latest_id, items=items, total=total, offset=offset, revision_count=revisions,
                 branch_count=sum(map(len, branches.values())), has_more=more,
                 next_offset=offset + limit if more else None)
 
@@ -435,8 +460,8 @@ def _checkpoint_page(conn, record, params, *, schema=0):
         if len(record["project_ids"]) != 1:
             if not any(checkpoints.has_any(conn, task_id, pid) for pid in record["project_ids"]):
                 return None
-            if mode == "summary":
-                return {"project": None, "summary": True}
+            if mode in {"summary", "diagram"}:
+                return {"project": None, mode: True}
             chooser = {"project": None, "history": history, "topic": topic}
             if mode == "tree":
                 chooser["tree"] = True
@@ -447,6 +472,8 @@ def _checkpoint_page(conn, record, params, *, schema=0):
     journal = checkpoints.open_journal(conn, task_id, scope)
     if mode == "summary":
         return _checkpoint_summary(journal)
+    if mode == "diagram":
+        return _checkpoint_diagram(journal, offset)
     if mode == "tree":
         limit = 20
         selected = params.get("checkpoint_impact") or params.get("checkpoint_pick")
@@ -505,7 +532,8 @@ def handle_tracker_http(database, store, workspace, settings, *, query=None, bod
             params = {key: values[0] for key, values in fields.items()}
             mode = params.get("checkpoints", "current")
             if card and (params.get("full", "0") not in {"0", "1"}
-                         or mode not in {"current", "history", "tree", "summary"}
+                         or mode not in {"current", "history", "tree", "summary", "diagram"}
+                         or (mode == "diagram" and params.keys() - {"ref", "project", "checkpoints", "checkpoint_offset"})
                          or (mode == "summary" and any(name.startswith("checkpoint_") for name in params))
                          or ("checkpoint_lane" in params and mode != "tree")
                          or ("checkpoint_topic" in params and mode != "history")
@@ -548,6 +576,7 @@ def handle_tracker_http(database, store, workspace, settings, *, query=None, bod
             if reading:
                 if (project_page or card) and conn.execute("PRAGMA user_version").fetchone()[0] < 2:
                     raise tracker.MigrationRequired("Project and node pages require a store with graph support")
+                store_id = hashlib.sha256(os.fsencode(database)).hexdigest()[:24]
                 if project_page:
                     payload = read(conn, **params)
                 elif card:
@@ -562,6 +591,11 @@ def handle_tracker_http(database, store, workspace, settings, *, query=None, bod
                         record["project_ids"] = recall.entity_projects(conn, ref, record["kind"], ["confirmed"])
                     if scope is not None and scope not in record["project_ids"]:
                         raise memory.NotFoundError("No such node in this project: " + ref)
+                    if mode == "diagram":
+                        if record["node_type"] != "entry" or record["kind"] != "task" or not record["project_ids"]:
+                            raise memory.MemoryError("A checkpoint diagram requires a project task")
+                        return 200, dict(workspace=workspace, store_id=store_id,
+                                         checkpoints=_checkpoint_page(conn, record, params))
                     if params.get("full") != "1":
                         measurements.preview_rows(conn, record["node_type"], record["native_id"], record["sources"])
                     payload = {"card": record, "memberships": []}
@@ -626,7 +660,7 @@ def handle_tracker_http(database, store, workspace, settings, *, query=None, bod
                     scenario_tasks.annotate_tracker_tasks(conn, payload["items"], project=params.get("project"))
                 payload.update(editing=editing, workspace=workspace,
                                board_available=conn.execute("PRAGMA user_version").fetchone()[0] >= 5,
-                               store_id=hashlib.sha256(os.fsencode(database)).hexdigest()[:24],
+                               store_id=store_id,
                                projects=[dict(row) for row in conn.execute(
                                    "SELECT id,name FROM projects ORDER BY name COLLATE NOCASE,id")])
             else:

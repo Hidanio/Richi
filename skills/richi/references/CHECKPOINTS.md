@@ -41,9 +41,21 @@ from one line. Use **Earlier** and **Later** to change pages.
 
 Select a checkpoint to see a short list of decisions that depend on it directly
 or through other checkpoints. Select it again to close it. Only one checkpoint
-opens at a time. **Branches** opens separately and lists the titles, statuses
-and summaries of the branches that start at that checkpoint. Select a trial
-to follow its own line. Follow the link to the original checkpoint to return.
+opens at a time.
+
+Select **Branches** under a checkpoint to see the main line and the branches
+that start there. On the diagram, use **+ Branches** or **− Branches** at each
+parent checkpoint to expand or collapse its branches independently. This also
+works inside a branch. Select **Full tree** on the timeline to see all revisions
+of this task in the selected project, across all pages. From the diagram,
+**Expand all** reveals the remaining branches. **Collapse all** returns to the
+timeline.
+
+On a large tree, scroll within the diagram, click the minimap or enter a
+checkpoint number in **Go to checkpoint #**. A jump by number expands the path
+to a hidden checkpoint. Select the checkpoint to see its details and dependent
+decisions below the diagram. **Open on path** takes you to that revision on
+its own line.
 
 Switch to **Latest by topic** or **Full history**. Follow **Topic history** to
 see revisions of one decision. Use **Continue research** (also available from a task
@@ -187,8 +199,9 @@ under a new topic. Save this example as `trial.json`.
 richi --project-path . checkpoint put task:EXAMPLE-17 --project demo --json trial.json
 ```
 
-In **Task timeline**, open **Branches** at `batch-1` and select
-`four-worker-trial` to see `trial-4w-1`. The branch stays attached to
+In **Task timeline**, select **Branches** at `batch-1`. On the diagram,
+follow the line to `four-worker-trial` and select `trial-4w-1` to inspect
+the failed trial. The branch stays attached to
 `batch-1` even if `batch-2` has since replaced it.
 Use the exact ID of any earlier checkpoint in this task and project for
 `branch_from`. Several branches can start at the same point. To nest

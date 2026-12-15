@@ -59,6 +59,43 @@ const board={columns:Object.fromEntries(stages.map(s=>[s,{items:[]}])),projects:
 
 @unittest.skipUnless(shutil.which("node"), "Node.js is needed for browser-script regressions")
 class TrackerSyncTests(TrackerBrowserFixture, unittest.TestCase):
+    def test_diagram_preserves_forks_and_packs_only_disjoint_lanes(self):
+        diagram = (serve.BASE / "map_assets" / "checkpoint_diagram.js").read_text(encoding="utf-8")
+        self.run_page(diagram + r"""
+const model=checkpointLanes([
+  {id:'a'},{id:'b'},{id:'c'},
+  {id:'x',topic:'trial',branch_from:'a'},
+  {id:'y',topic:'other',branch_from:'a'},
+  {id:'z',topic:'nested',branch_from:'x'},
+  {id:'x2',topic:'trial',branch_from:'a'},
+  {id:'right',topic:'late',branch_from:'c'}
+]);
+assert.equal(model.main.length,3);
+const visible=new Set(['a','c','x']);
+for(const size of [138,228]){
+  const tree=checkpointLayout(model.main,visible,size);
+  const get=id=>tree.nodes.get(id);
+  assert.equal(tree.nodes.size,8);
+  assert.equal(get('x').row,get('x2').row);
+  assert.equal(get('right').row,get('x').row);
+  assert.ok(get('x2').x+size<get('right').x);
+  assert.ok(get('z').y>get('x').y&&get('z').x>get('x').x);
+  assert.ok(get('y').y>get('z').y);
+  assert.equal(nearestCheckpoint(tree,1,get('right').x),get('right'));
+  assert.equal(nearestCheckpoint(tree,1,get('x2').x),get('x2'));
+}
+visible.delete('a');
+assert.deepEqual([...checkpointLayout(model.main,visible).nodes.keys()],['a','b','c','right']);
+visible.add('a');
+assert.equal(checkpointLayout(model.main,visible).nodes.size,8);
+const deep=checkpointLanes(Array.from({length:1000},(_,i)=>({
+  id:String(i),topic:String(i),branch_from:i?String(i-1):undefined
+})));
+assert.equal(checkpointLayout(deep.main,new Set(deep.byId.keys())).rows.length,1000);
+const long=checkpointLanes(Array.from({length:10001},(_,i)=>({id:String(i)})));
+assert.equal(checkpointLayout(long.main,new Set()).rows.length,1);
+""")
+
     def test_task_summary_and_lane_keep_experiments_separate_from_dependencies(self):
         source = (serve.BASE / "tracker.html").read_text(encoding="utf-8")
         render = source[source.index("function checkpointEntry("):source.index("function renderDetail(")]
@@ -93,11 +130,16 @@ const moved=checkpointSection(record,{...page,offset:20,total:21});
 assert.equal(buttons(moved)[1].attributes['aria-expanded'],'true');
 const resume=find(moved,'A').find(a=>a.textContent==='checkpointContinue').href.searchParams;
 assert.equal(resume.get('checkpoint_offset'),'20');assert.equal(resume.has('checkpoint_pick'),false);
-const branch=find(section,'A').find(a=>text(a).includes('cache'));
-assert.equal(branch.href.searchParams.get('checkpoint_impact'),'cache');
-assert.equal(branch.href.searchParams.get('checkpoints'),'tree');
+const whole=find(section,'BUTTON').find(b=>b.textContent==='checkpointWholeTree');
+assert.equal(whole.attributes['aria-expanded'],'false');
 assert.equal(requests.length,0);
 fork.click();assert.ok(!text(section).includes('cache'));
+whole.click();
+assert.equal(whole.attributes['aria-expanded'],'true');
+assert.equal(new URL(location.href).searchParams.get('checkpoint_expand'),'all');
+assert.equal(cardUrl('entry:other').searchParams.has('checkpoint_expand'),false);
+whole.click();
+assert.equal(new URL(location.href).searchParams.has('checkpoint_expand'),false);
 const result={target:point,related_records:[],affected_checkpoints:[
   {checkpoint:child,chain:['a','cache']},
   {checkpoint:{...nested,current:false},chain:['old','cache','trial']}]};
@@ -116,7 +158,7 @@ assert.equal(buttons(checkpointSection(record,{...page,project:'other'}))[0].att
 main.click();assert.equal(main.attributes['aria-expanded'],'false');
 fork.click();
 assert.equal(buttons(checkpointSection(record,page))[1].attributes['aria-expanded'],'true');
-location.href=branch.href.href;
+location.href='http://localhost/tracker?project=demo&ref=entry%3Aa&checkpoints=tree&checkpoint_impact=cache';
 const selected={...page,items:[{...child,branches:[nested]}],lane:{id:'cache',topic:'cache',origin_id:'a',origin_number:1},
   impact:{...result,target:child,affected_checkpoints:[]}};
 const branchView=checkpointSection(record,selected),[direct]=buttons(branchView);

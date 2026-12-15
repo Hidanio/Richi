@@ -233,7 +233,7 @@ class TrackerMapTests(unittest.TestCase):
             self.assertEqual(status, 200, card)
             return card["checkpoints"]
 
-        for mode in ("tree", "summary"):
+        for mode in ("tree", "summary", "diagram"):
             status, chooser = self.fetch("GET", url + "&checkpoints=" + mode)
             self.assertEqual(status, 200)
             self.assertIsNone(chooser["checkpoints"]["project"])
@@ -245,11 +245,24 @@ class TrackerMapTests(unittest.TestCase):
             latest=dict(id="t2", topic="cache", stage="test", status="in_progress", summary="x" * 179 + "…")))
         beta = page(project="beta", checkpoints="summary")
         self.assertEqual((beta["total"], beta["active_count"], beta["latest"]["topic"]), (1, 0, "unrelated"))
+        diagram = page(checkpoints="diagram")
+        self.assertEqual((diagram["total"], diagram["next_offset"]), (130, None))
+        self.assertEqual([p["number"] for p in diagram["items"]], list(range(1, 131)))
+        self.assertEqual(diagram["items"][5], dict(
+            id="t2", number=6, topic="cache", stage="test", status="in_progress",
+            summary="x" * 179 + "…", branch_from="b", current=True))
+        self.assertEqual(diagram["items"][6]["branch_from"], "t1")
+        self.assertFalse(diagram["items"][2]["current"])
+        self.assertNotIn("branch_from", diagram["items"][7])
+        self.assertEqual([p["topic"] for p in page(project="beta", checkpoints="diagram")["items"]], ["unrelated"])
         self.assertEqual([p["topic"] for p in page(project="beta", checkpoint_lane="a")["items"]], ["unrelated"])
         for bad in ("checkpoints=tree&checkpoint_topic=initial", "checkpoints=tree&checkpoint_lane=",
                     "checkpoints=history&checkpoint_lane=s", "checkpoint_lane=t1", "checkpoints=tree&checkpoint_lane=z",
                     "checkpoints=tree&checkpoint_lane=s&checkpoint_lane=b", "checkpoints=summary&checkpoint_offset=0",
                     "checkpoints=summary&checkpoint_impact=b", "checkpoints=summary&checkpoint_report=1",
+                    "checkpoints=diagram&checkpoint_impact=b", "checkpoints=diagram&checkpoint_lane=t1",
+                    "checkpoints=diagram&checkpoint_pick=b", "checkpoints=diagram&checkpoint_report=1",
+                    "checkpoints=diagram&checkpoint_offset=-1", "checkpoints=diagram&checkpoint_offset=1&checkpoint_offset=2",
                     "project=beta&checkpoints=tree&checkpoint_pick=b",
                     "project=beta&checkpoints=tree&checkpoint_lane=t1", "project=beta&checkpoints=tree&checkpoint_impact=b"):
             with self.subTest(query=bad):
@@ -260,6 +273,7 @@ class TrackerMapTests(unittest.TestCase):
 
         main = page()
         self.assertIsNone(main["lane"])
+        self.assertEqual(main["revision_count"], diagram["total"])
         self.assertEqual((main["total"], main["latest_id"], main["branch_count"]), (25, "m20", 4))
         self.assertEqual((main["offset"], main["previous_offset"], main["next_offset"]), (0, None, 20))
         self.assertEqual([p["id"] for p in main["items"]], ["m" + str(i) for i in range(1, 21)])
@@ -275,6 +289,7 @@ class TrackerMapTests(unittest.TestCase):
         self.assertFalse(older["items"][3]["branches"])
         self.assertEqual(page(checkpoint_pick="b"), older)
         side = page(checkpoint_lane="t1")
+        self.assertEqual(side["revision_count"], diagram["total"])
         self.assertEqual(side["lane"], dict(id="t2", topic="cache", origin_id="b", origin_number=2))
         self.assertEqual([p["number"] for p in side["items"]], [3, 6])
         self.assertEqual(side["items"][0]["branches"][0]["id"], "nested")
@@ -292,6 +307,38 @@ class TrackerMapTests(unittest.TestCase):
         self.assertEqual(selected["items"][1]["current"], False)
         # A branch is not itself a logical dependency. The sibling never used b as evidence.
         self.assertEqual([r["chain"] for r in selected["impact"]["affected_checkpoints"]], [["b", "t2"], ["b", "t1"]])
+
+    def test_checkpoint_diagram_pagination_is_stable_across_appends(self):
+        task = "task:source"
+        url = "/api/tracker/card?ref=entry:" + task + "&checkpoints=diagram"
+        self.assertEqual(self.fetch("GET", url + "&project=beta")[0], 404)
+        self.assertEqual(self.fetch("GET", "/api/tracker/card?ref=project:alpha&checkpoints=diagram")[0], 400)
+        status, empty = self.fetch("GET", url)
+        self.assertEqual(status, 200)
+        self.assertEqual(set(empty), {"checkpoints", "store_id", "workspace"})
+        self.assertEqual(empty["checkpoints"], dict(diagram=True, project="alpha", total=0, items=[], next_offset=None))
+        point = dict(stage="test", status="done", by="tester", summary="Result", why="Evidence",
+                     sources=[{"reference": "trial.log"}])
+        with closing(memory.connect(self.database)) as conn:
+            with memory.transaction(conn):
+                checkpoints.put(conn, task, "alpha", dict(point, id="root", topic="start", base=None), memory)
+                checkpoints.put(conn, task, "alpha", dict(point, id="1", topic="trial", base=None,
+                                                           branch_from="root"), memory)
+                for i in range(2, 251):
+                    checkpoints.put(conn, task, "alpha", dict(point, id=str(i), topic="trial", base=str(i - 1)), memory)
+            status, card = self.fetch("GET", url)
+            self.assertEqual(status, 200)
+            first = card["checkpoints"]
+            self.assertEqual((first["total"], first["next_offset"], len(first["items"])), (251, 250, 250))
+            self.assertEqual(first["items"][-1]["id"], "249")
+            with memory.transaction(conn):
+                checkpoints.put(conn, task, "alpha", dict(point, id="last", topic="trial", base="250"), memory)
+        status, card = self.fetch("GET", url + "&checkpoint_offset=" + str(first["next_offset"]))
+        self.assertEqual(status, 200)
+        last = card["checkpoints"]
+        self.assertEqual((last["total"], last["next_offset"]), (252, None))
+        self.assertEqual([(p["id"], p["number"], p["branch_from"], p["current"]) for p in last["items"]],
+                         [("250", 251, "root", False), ("last", 252, "root", True)])
 
     def test_empty_checkpoint_summary_and_tree(self):
         url = "/api/tracker/card?ref=entry:task:source&checkpoints="
