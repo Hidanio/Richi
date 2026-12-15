@@ -213,7 +213,8 @@ class StorageReportTests(unittest.TestCase):
         fixture.setUp()
         old_id = "lib/__init__.py"
         fixture.put([points.point(old_id, topic="dep", status="accepted"),
-                     points.point("b1", topic="consumer", status="accepted", depends_on=[old_id]),
+                     points.point("b1", topic="consumer", status="accepted", depends_on=[old_id],
+                                  summary="Count backticks (`).", revisit_when="Count again (`)."),
                      points.point("a2", topic="dep", status="accepted", base=old_id)])
         for language in ("ru", "en"):
             with self.subTest(language=language), closing(memory.connect(fixture.store.db, readonly=True)) as conn:
@@ -418,6 +419,71 @@ class StorageReportTests(unittest.TestCase):
                       assert.ok(codes.includes('a — b'));
                       assert.ok(doc().textContent.includes('user/__owner__'));
                       assert.ok(doc().textContent.includes('Count backticks (`).'));
+                      await button("Копировать").dispatchAsync("click");
+                      assert.equal(copied,text);
+                    """)
+
+    def test_rejected_conditions_are_independent_of_inline_code_in_the_explanation(self):
+        for field in ("summary", "why"):
+            fixture = points.CheckpointTests()
+            self.addCleanup(fixture.doCleanups)
+            fixture.setUp()
+            fields = {field: "Read `a — b` · Count backticks (`)."}
+            conditions = {"module": "pkg/__init__.py", "note": "a — `x` · b"}
+            fixture.put(points.point("step", status="rejected", conditions=conditions, **fields))
+            for language in ("ru", "en"):
+                with self.subTest(field=field, language=language), closing(memory.connect(fixture.store.db, readonly=True)) as conn:
+                    report = checkpoints.report(conn, fixture.task, "search", language=language, web=True)
+                    data = "const report=" + json.dumps(report) + ";"
+                    check = r"""
+                      for(const value of ['a — b','module=pkg/__init__.py','note=a — `x` · b']){
+                        assert.ok(codes.includes(value),JSON.stringify(codes));
+                      }
+                    """
+                    tracker.TrackerMarkdownTests().run_reader(data + r"""
+                      const codes=find(reportPreview(report,'search'),'CODE').map(text);
+                    """ + check)
+                    storage.StorageMarkdownTests().run_markdown_viewer(data + r"""
+                      text=report.markdown;
+                      await RichiStorage.activate(route);
+                      const codes=all(doc(),'code').map(n=>n.textContent);
+                    """ + check)
+
+    def test_open_steps_keep_code_literal_after_citations_and_dashes_in_stage_names(self):
+        query = "SELECT '__init__', '[ref](https://example.test/)', '[source](ra:x)';"
+        for field, status in (("next_step", "in_progress"), ("revisit_when", "proposed")):
+            fixture = points.CheckpointTests()
+            self.addCleanup(fixture.doCleanups)
+            fixture.setUp()
+            rows = []
+            for i, block in enumerate(("Run the query:\n\n    " + query, "~~~sql\n" + query + "\n~~~")):
+                fields = dict(next_step="**Next**", revisit_when="[Details](https://example.test/details)")
+                fields[field] = block
+                rows.append(points.point("step" + str(i), topic="Topic " + str(i), status=status,
+                                         stage="Check — src/__init__.py", by="user/__owner__",
+                                         sources=[dict(reference="pkg/__init__.py", locator="lines 2 — 3")],
+                                         conditions={"x": "a — b"} if i else {}, **fields))
+            fixture.put(rows)
+            for language in ("ru", "en"):
+                with self.subTest(field=field, language=language), closing(memory.connect(fixture.store.db, readonly=True)) as conn:
+                    report = checkpoints.report(conn, fixture.task, "search", language=language, web=True)
+                    data = "const report=" + json.dumps(report) + ",query=" + json.dumps(query) + ";"
+                    tracker.TrackerMarkdownTests().run_reader(data + r"""
+                      const view=reportPreview(report,'search');
+                      assert.deepEqual(find(view,'PRE').map(text),[query,query]);
+                      assert.ok(text(view).includes('Check — src/__init__.py'));
+                    """)
+                    storage.StorageMarkdownTests().run_markdown_viewer(data + r"""
+                      text=report.markdown;
+                      await RichiStorage.activate(route);
+                      assert.equal(doc().textContent.split(query).length-1,2);
+                      assert.equal(all(doc(),'button').length,0);
+                      for(const value of ['Check — src/__init__.py','user/__owner__']){
+                        assert.equal(doc().textContent.split(value).length-1,2);
+                      }
+                      const hasNext=report.open_items[0].next_step==='**Next**';
+                      assert.equal(all(doc(),'strong').filter(n=>n.textContent==='Next').length,hasNext?2:0);
+                      assert.deepEqual(all(doc(),'a').map(n=>n.textContent),hasNext?[]:['Details','Details']);
                       await button("Копировать").dispatchAsync("click");
                       assert.equal(copied,text);
                     """)

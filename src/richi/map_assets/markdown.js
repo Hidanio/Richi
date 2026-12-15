@@ -75,7 +75,8 @@
     if (!topics) return;
     const sources = lines.lastIndexOf(ru ? '## Источники' : '## Sources');
     if (sources < 4 || lines[sources + 1] !== '') return;
-    const sections = {};
+    const references = new Set();
+    const sections = { references };
     function codeField(text, prefix = '') {
       if (!text.startsWith(prefix)) return;
       text = text.slice(prefix.length);
@@ -87,7 +88,6 @@
       return { value, node: h('code', null, value), tail: text.slice(close + ticks) };
     }
     const list = [];
-    const references = new Set();
     let end = sources + 2;
     while (lines[end]) {
       const prefix = (list.length + 1) + '. ';
@@ -156,11 +156,62 @@
     return fence + ' ' + text + ' ' + fence;
   }
 
-  function prepareReportItem(item, depth) {
+  // Read consecutive code fields from the exporter. Separators may also
+  // occur inside a condition, reference, locator or revision.
+  function reportFields(text, start, pairs) {
+    let pos = start;
+    while (text[pos] === '`' && pairs.has(pos)) {
+      let size = 1;
+      while (text[pos + size] === '`') size++;
+      pos = pairs.get(pos) + size;
+      if (text.startsWith(', ', pos)) pos += 2;
+      else if (text.startsWith(' · ', pos)) pos += 3;
+      else return pos;
+    }
+  }
+
+  function recapFields(text, rejected, references) {
+    const pairs = codeClosers(text);
+    if (rejected) {
+      for (const match of text.matchAll(/ \((?:conditions|условия): /g)) {
+        const start = match.index + match[0].length;
+        if (reportFields(text, start, pairs) === text.length - 2 && text.endsWith(').')) {
+          return { prose: text.slice(0, match.index), metadata: text.slice(match.index) };
+        }
+      }
+    } else if (text.startsWith(' — ')) {
+      // The author and stage can contain dashes. Find the citation in the
+      // bibliography before separating them from the authored fields.
+      let conditions;
+      for (const match of text.matchAll(/ — (`+)/g)) {
+        const start = match.index + 3;
+        const end = reportFields(text, start, pairs);
+        if (!end) continue;
+        const raw = text.slice(start + match[1].length, pairs.get(start));
+        const value = raw.startsWith(' ') && raw.endsWith(' ') ? raw.slice(1, -1) : raw;
+        if (value.includes('=') && text.startsWith(' — `', end)) {
+          conditions = { start: match.index, end };
+          continue;
+        }
+        if (!references.has(value) || (end < text.length &&
+            !/^ — (?:next step|следующий шаг|reconsider when|пересмотреть при): /.test(text.slice(end)))) continue;
+        const fields = conditions?.end === match.index ? conditions.start : match.index;
+        const dot = text.lastIndexOf(' · ', fields);
+        const author = text.lastIndexOf(' — ', dot);
+        if (author <= 0 || dot < 0) continue;
+        return { prose: text.slice(0, author),
+          metadata: ' — ' + reportLiteral(text.slice(author + 3, fields)) + text.slice(fields, end),
+          followup: text.slice(end) };
+      }
+    }
+    return { prose: text };
+  }
+
+  function prepareReportItem(item, depth, references) {
     const line = item[0];
     if (depth === 1) {
       const later = /^\*(?:Later outcome on topic|Дальнейший ход темы):\* `.+?` \(`\w+`\) —/.exec(line);
-      return later && { offset: later[0].length };
+      return later && { prefix: later[0], prose: line.slice(later[0].length) };
     }
     if (depth) return;
     const author = /^(\*\*(?:Автор и этап|Author & stage):\*\* )(.+)$/.exec(line);
@@ -190,19 +241,8 @@
       reasons = ' — ' + suffix[1] + reportLiteral(suffix[2].slice(0, suffix[2].length - wrapper.length)) + wrapper;
       tail = tail.slice(0, suffix.index);
     }
-    // In open steps the author and stage precede the citations or conditions.
-    const rest = tail.startsWith(' — ') ? tail.split(' — ') : [tail];
-    let metadata;
-    for (let i = 3; i < rest.length - 1; i++) {
-      if (rest[i].includes(' · ') && rest[i + 1].startsWith('`')) {
-        metadata = rest.slice(0, i).join(' — ').length;
-        rest[i] = reportLiteral(rest[i]);
-        break;
-      }
-    }
     const prefix = '**' + reportLiteral(recap[1]) + '** ' + recap[2] + by + ')';
-    item[0] = prefix + rest.join(' — ') + reasons;
-    return { offset: prefix.length, metadata: metadata == null ? null : prefix.length + metadata };
+    return { prefix, reasons, ...recapFields(tail, !!by, references) };
   }
 
   // An exported file has no field offsets. A boundary requires a complete
@@ -426,21 +466,30 @@
       return { end, node: table(header, rows, { align, h, format: markdownInline }) };
     }
 
-    // Exported recaps fold newlines to spaces. Pair only standalone runs
-    // after the metadata. A quoted delimiter in SQL cannot end an example.
-    function recapContent(line, offset) {
+    // The exported next step and reconsideration trigger share one line.
+    // Code in the step must not turn a separate trigger into literal text.
+    function recapContent(line) {
+      const trigger = line.startsWith(' — next step: ') ? line.lastIndexOf(' — reconsider when: ') :
+        line.startsWith(' — следующий шаг: ') ? line.lastIndexOf(' — пересмотреть при: ') : -1;
+      if (trigger > 0) return [recapField(line.slice(0, trigger)), recapField(line.slice(trigger))];
+      return recapField(line);
+    }
+
+    // Exported recaps fold newlines to spaces. Pair only standalone runs.
+    // A quoted delimiter in SQL cannot end an example.
+    function recapField(line) {
       const spans = [];
       // The exporter joins lines with spaces. An indented code block and
       // alignment spaces can look identical. Leave that suffix literal.
-      const indent = / (?: {4}| {0,3}\t)/.exec(line.slice(offset));
+      const indent = / (?: {4}| {0,3}\t)/.exec(line);
       if (indent) {
-        const fence = line.slice(offset, offset + indent.index).search(/[ \t](?:~{3,}|`{3,})/);
-        const start = offset + (fence < 0 ? indent.index : fence);
+        const fence = line.slice(0, indent.index).search(/[ \t](?:~{3,}|`{3,})/);
+        const start = fence < 0 ? indent.index : fence;
         return [markdownInline(line.slice(0, start)), h('code', null, line.slice(start))];
       }
       let open;
-      for (const match of line.slice(offset).matchAll(/[ \t](`{3,}|~{3,})([^`~\s]*)(?=\s|$)/g)) {
-        const marker = match[1], start = offset + match.index + 1, end = start + marker.length;
+      for (const match of line.matchAll(/[ \t](`{3,}|~{3,})([^`~\s]*)(?=\s|$)/g)) {
+        const marker = match[1], start = match.index + 1, end = start + marker.length;
         const quote = line[start - 2];
         if ((quote === "'" || quote === '"') && line[end + match[2].length + 1] === quote) continue;
         if (!open) {
@@ -455,7 +504,7 @@
       // The export cannot distinguish an unfinished block from an extra
       // delimiter. Keep the ambiguous part literal, including apparent links.
       if (open) spans.splice(0, spans.length, [spans[0]?.[0] ?? open.start, line.length]);
-      if (!spans.length) return;
+      if (!spans.length) return markdownInline(line);
       const content = [];
       let last = 0;
       for (const [start, end] of spans) {
@@ -495,7 +544,7 @@
           end++;
         }
         if (sections) {
-          const recap = prepareReportItem(item, depth);
+          const recap = prepareReportItem(item, depth, sections.references);
           // The CLI puts the first line of an authored field beside its label.
           const label = !depth && /^\*\*(?:Why|Основание|Question|Вопрос|Reconsider when|Когда пересмотреть|(?:Decision|Решение) \(.+\)):\*\* /.exec(item[0]);
           if (label) {
@@ -504,18 +553,15 @@
               item.splice(0, 1, label[0].trimEnd(), '', first);
             }
           } else if (recap) {
-            // Keep a stray delimiter in the author's text from consuming
-            // the first code span in the author, conditions or source path.
-            const { offset, metadata } = recap;
-            const authored = metadata == null ? item[0] : item[0].slice(0, metadata);
-            let content = recapContent(authored, offset);
-            if (metadata != null) {
-              content = [content || markdownInline(authored), markdownInline(item[0].slice(metadata))];
-            }
-            if (content) {
-              items.push(h('li', null, h('p', null, content), markdownBlocks(item.slice(1), depth + 1)));
-              continue;
-            }
+            // A stray delimiter in an explanation cannot borrow a closing
+            // backtick from the next citation, condition or reason.
+            const { prefix, prose, metadata, followup, reasons } = recap;
+            const content = [markdownInline(prefix), recapContent(prose)];
+            if (metadata) content.push(markdownInline(metadata));
+            if (followup) content.push(recapContent(followup));
+            if (reasons) content.push(markdownInline(reasons));
+            items.push(h('li', null, h('p', null, content), markdownBlocks(item.slice(1), depth + 1)));
+            continue;
           }
         }
         items.push(h('li', null, markdownBlocks(item, depth + 1, itemOffset)));
