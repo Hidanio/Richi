@@ -16,6 +16,66 @@ except ModuleNotFoundError:
 
 @unittest.skipUnless(shutil.which("node"), "Node.js is required for Markdown previews")
 class MarkdownReaderTests(unittest.TestCase):
+    def test_cli_report_matches_the_original_export_and_old_responses_use_the_source(self):
+        fixture = points.CheckpointTests()
+        self.addCleanup(fixture.doCleanups)
+        fixture.setUp()
+        source = dict(reference="trial.csv", locator="row 7", measurements=[
+            dict(metric="volume", value="1920*1080*3", unit="B", sample="10*20*30")])
+        fixture.put(points.point("a1", status="accepted", summary="**Important**",
+                                 why="Keeps exact punctuation.", sources=[source]))
+        report = fixture.cli("checkpoint", "report", fixture.task, "--project", "search", "--language", "en")
+        # A published file and its SHA depend on every byte, including the final LF.
+        original = """# Task decision report: Compare
+
+Task `task:compare` in project `search` records 1 topic across 1 checkpoint. The journal has no open topics or changed entry pins. Check file availability with `checkpoint resume`.
+
+## Current decisions by topic
+
+### batch-size (`accepted`, `a1`)
+
+**Important**
+
+- **Why:** Keeps exact punctuation.
+- **Author & stage:** owner · trial
+- **Conditions:** `rows=50`, `workers=2`
+- **Reconsider when:** The worker count changes.
+- **Sources:** `trial.csv` · `row 7`
+
+## Consolidated measurements
+
+| Metric | Value | Sample | Topic & checkpoint | Source |
+|---|---|---|---|---|
+| volume | 1920*1080*3 B | 10*20*30 | batch-size (`a1`) | trial.csv (row 7) |
+
+## Open steps and reconsideration triggers
+
+- **batch-size** (`a1`, `accepted`) — reconsider when: The worker count changes.
+
+## Sources
+
+1. `trial.csv` — row 7
+"""
+        self.assertEqual(report["markdown"].encode(), original.encode())
+        self.assertEqual(set(report), {
+            "task", "project", "language", "ready_to_close", "counts", "active_decisions", "flagged_decisions",
+            "rejected_and_failed", "rejected_and_failed_omitted", "open_items", "measurements",
+            "measurements_omitted", "sources", "sources_omitted", "markdown",
+        })
+        self.assertEqual(report["measurements"], [dict(source["measurements"][0], topic="batch-size",
+                         checkpoint_id="a1", status="accepted", current=True, reference="trial.csv", locator="row 7")])
+        tracker.TrackerMarkdownTests().run_reader("const report=" + json.dumps(report) + ";" + r"""
+let copied;
+const navigator={clipboard:{writeText:async value=>{copied=value}}},setTimeout=fn=>fn();
+for(const loaded of [true,false]){
+  if(!loaded)delete globalThis.RichiMarkdown;
+  const panel=renderCheckpointReportPanel(report,'task:compare','search',node('a'));
+  assert.equal(find(panel,'PRE')[0].textContent,report.markdown);
+  await find(panel,'BUTTON').find(b=>text(b)===t('checkpointCopyMarkdown')).click();
+  assert.equal(copied,report.markdown);
+}
+""")
+
     def test_underlined_headings_thematic_breaks_and_tabs_in_nested_code(self):
         storage.StorageMarkdownTests().run_markdown_viewer(r"""
 text=['Отчёт', '====', '', 'A **result**', '----', '', '2**10**3', '',

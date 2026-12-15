@@ -1320,12 +1320,12 @@ def _render_report_markdown(data, lang, *, web=False):
             return _md_code(text)
         return text
 
-    def field(value, *, inline=False):
+    def field(value, *, inline=False, indent="  "):
         if not web:
             return _md_inline(value) if inline else _md_bullet(value)
-        body = _md_bullet(value)
+        body = _md_bullet(value, indent)
         if "\n" in body or re.match(r"^(?: {4}|\t| {0,3}(?:[#>|]|[-*+]\s|\d+[.)]\s|~~~|```))", body):
-            return "\n\n  " + body + ("\n\n  " if inline else "")
+            return "\n\n" + indent + body + ("\n\n" + indent if inline else "")
         return body
 
     ru = lang == "ru"
@@ -1427,7 +1427,7 @@ def _render_report_markdown(data, lang, *, web=False):
                 lines.append("  - *{}:* {} ({}) — {}".format(
                     "Дальнейший ход темы" if ru else "Later outcome on topic",
                     _md_code(res["id"]), _md_code(res["status"]),
-                    _md_inline(res.get("reopen_reason") or res["summary"])))
+                    field(res.get("reopen_reason") or res["summary"], inline=True, indent="    ")))
         if data.get("rejected_and_failed_omitted"):
             omitted_n = data["rejected_and_failed_omitted"]
             lines.extend(["", "_{}_".format(

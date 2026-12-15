@@ -244,6 +244,18 @@ function checkMarkdownCards() {
     assert.deepEqual(descendants(body).filter(node => node.tag === 'strong').map(node => node.textContent), ['Verified']);
     assert.ok(!descendants(body).some(node => node.tag === 'a' || node.tag === 'details'));
   }
+  const run = n => 'run-engineering-research-20260203-000'+n;
+  const cite = n => ({type:'scenario-run',reference:'scenario-run:'+run(n),label:run(n)});
+  context.note.sources = [cite(1),cite(2)];
+  const reply = comment+'\n\n--- Run '+run(1)+' ---\n[raw](ra:other) __literal__';
+  context.note.summary = '**First**\n\nReviewer comment: '+reply+'\n\n--- Run '+run(2)+' ---\n**Second**';
+  vm.runInContext("renderNodeDetail(note);", context);
+  const combined = descendants(detail).find(node => node.className === 'richi-markdown');
+  assert.deepEqual(descendants(combined).filter(node => node.tag === 'strong').map(node => node.textContent),
+    ['First','Second']);
+  assert.equal(descendants(combined).find(node => node.className === 'rw-step-text').textContent,
+    'Reviewer comment: '+reply);
+  assert.ok(!descendants(combined).some(node => node.tag === 'a'));
   context.note.tags = [];
   vm.runInContext("renderNodeDetail(note);", context);
   assert.ok(descendants(detail).some(node => node.tag === 'a' && node.textContent === 'raw'));

@@ -61,9 +61,9 @@
   function projectScope(ids,current){
     return current&&ids.includes(current)?current:(ids.length===1?ids[0]:'');
   }
-  function mapMarkdown(text,project,cls='summary',recordTags){
+  function mapMarkdown(text,project,cls='summary',recordTags,recordSources){
     const box=make('div',cls);
-    if(globalThis.RichiMarkdown)box.append(globalThis.RichiMarkdown.render(text,{project,recordTags}));
+    if(globalThis.RichiMarkdown)box.append(globalThis.RichiMarkdown.render(text,{project,recordTags,recordSources}));
     else box.textContent=String(text);
     return box;
   }
@@ -72,7 +72,7 @@
     // A run card combines shortened human answers and generated labels.
     const tags=list(record.tags);
     return tags.includes('scenario-run')
-      ?make('div','summary',record.summary):mapMarkdown(record.summary,project,'summary',tags);
+      ?make('div','summary',record.summary):mapMarkdown(record.summary,project,'summary',tags,record.sources);
   }
   function storageLink(label,fields,classes='small',owner=null){
     const query=new URLSearchParams(fields);

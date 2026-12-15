@@ -278,13 +278,17 @@
           item.push(' '.repeat(Math.max(0, column - width)) + line.slice(consumed));
           end++;
         }
-        if (!depth && sections) {
+        if (sections) {
           // The CLI puts the first line of an authored field beside its label.
-          const label = /^\*\*(?:Why|Основание|Question|Вопрос|Reconsider when|Когда пересмотреть|(?:Decision|Решение) \(.+\)):\*\* /.exec(item[0]);
+          const label = !depth && /^\*\*(?:Why|Основание|Question|Вопрос|Reconsider when|Когда пересмотреть|(?:Decision|Решение) \(.+\)):\*\* /.exec(item[0]);
           if (label) {
             const first = item[0].slice(label[0].length);
-            if (markdownFence.test(first)) item.splice(0, 1, label[0].trimEnd(), first);
-          } else if (item[0].includes('~~~') && /^\*\*.+\*\* \(`/.test(item[0])) {
+            if (item.slice(1).some(line => line.trim()) || !markdownBlockContinues(first) || indented.test(first)) {
+              item.splice(0, 1, label[0].trimEnd(), '', first);
+            }
+          } else if (item[0].includes('~~~') && (
+              (!depth && /^\*\*.+\*\* \(`/.test(item[0])) ||
+              (depth === 1 && /^\*(?:Later outcome on topic|Дальнейший ход темы):\* `/.test(item[0])))) {
             // A one-line recap has lost the original line breaks. Protect
             // examples in that line without activating links inside them.
             const content = [];
@@ -421,11 +425,27 @@
           blocks(text.slice(start + marker.length), element, options)];
       }
     }
-    // A snapshot belongs to one run. Only a saved entry can combine runs.
-    const parts = options.recordedSummary ? [text] :
-      text.split(/(\r?\n\r?\n--- Run run-[\w-]{1,40}-\d{8}-\d{4,} ---\r?\n)/);
+    // memory.record appends the run citation and body in the same order.
+    // The original run has no separator. A comment can quote one, so only
+    // split if later citations each have one matching separator in order.
+    const runs = options.recordedSummary ? [] : (options.recordSources || [])
+      .filter(s => s?.type === 'scenario-run').map(s => s.reference);
+    const parts = [];
+    let offset = 0;
+    if (runs.length > 1 && new Set(runs).size === runs.length) {
+      const later = new Set(runs.slice(1));
+      const markers = [...text.matchAll(/\r?\n\r?\n--- Run (run-[\w-]{1,40}-\d{8}-\d{4,}) ---(?=\r?\n)/g)]
+        .filter(match => later.has('scenario-run:' + match[1]));
+      if (markers.length === later.size && markers.every((m, i) => runs[i + 1] === 'scenario-run:' + m[1])) {
+        for (const marker of markers) {
+          parts.push(text.slice(offset, marker.index), marker[0]);
+          offset = marker.index + marker[0].length;
+        }
+      }
+    }
+    parts.push(text.slice(offset));
     const body = [];
-    let showSource = parts.length > 1;
+    let showSource = runs.length > 1;
     for (let i = 0; i < parts.length; i += 2) {
       if (i) body.push(element('p', null, parts[i - 1].trim()));
       const start = parts[i].search(/^(?:Reviewer comment|Outcome \([^) \r\n]+\)|Confirmed via gate|Mitigation selected):/m);

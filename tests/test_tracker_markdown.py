@@ -150,13 +150,32 @@ data.summary_excerpt=record.summary.slice(0,-5);
 assert.equal(formats(renderDetail()).length,0);
 assert.ok(text(renderDetail()).includes(data.summary_excerpt));
 delete data.summary_excerpt;
-record.summary+='\n\n--- Run run-engineering-research-20260102-0002 ---\n'+
-  '**Second run**\n\nReviewer comment: keep /tmp/__other__';
+const run=n=>'run-engineering-research-20260102-000'+n;
+const cite=n=>({type:'scenario-run',reference:'scenario-run:'+run(n),label:run(n)});
+const marker=n=>'\n\n--- Run '+run(n)+' ---\n';
+const quoted=marker(1)+'**raw** [quoted](ra:other)'+marker(9)+'keep /tmp/__raw__';
+const first=record.summary+quoted;
+const appended=marker(2)+'**Second run**\n\nReviewer comment: keep /tmp/__other__';
+for(const sources of [[],[cite(1)],[cite(2)],[cite(1),cite(2),cite(2)],[cite(1),cite(3),cite(2)]]){
+  record.sources=sources;
+  record.summary=first+appended;
+  const body=formats(renderDetail())[0];
+  assert.deepEqual(find(body,'STRONG').map(text),['Verified']);
+  assert.deepEqual(find(body,'A').map(text),['Proof']);
+  assert.ok(text(body).endsWith(comment+quoted+appended));
+}
+record.sources=[cite(1),{type:'scenario',reference:'scenario:engineering-research@v1'},cite(2)];
+record.summary=first+appended+marker(2)+'[duplicate](ra:other)';
+const ambiguous=formats(renderDetail())[0];
+assert.deepEqual(find(ambiguous,'STRONG').map(text),['Verified']);
+assert.deepEqual(find(ambiguous,'A').map(text),['Proof']);
+assert.equal(text(find(find(ambiguous,'DETAILS')[0],'DIV')[0]),record.summary);
+record.summary=first+appended;
 const combined=formats(renderDetail())[0];
 assert.deepEqual(find(combined,'STRONG').map(text),['Verified','Second run']);
 assert.deepEqual(find(combined,'A').map(text),['Proof']);
 const answers=combined.children.filter(child=>child.className==='rw-step-text').map(text);
-assert.equal(answers[0],'Reviewer comment: '+comment);
+assert.equal(answers[0],'Reviewer comment: '+comment+quoted);
 assert.equal(answers.at(-1),'Reviewer comment: keep /tmp/__other__');
 assert.equal(text(find(find(combined,'DETAILS')[0],'DIV')[0]),record.summary);
 record.summary=observations+'\nCustom approval: /tmp/__scratch__';

@@ -1632,7 +1632,7 @@ function renderDetail(){
     const complete=shown===text&&!(record.tags||[]).includes('scenario-run');
     if(shown){
       const reader=complete&&globalThis.RichiMarkdown;
-      parent.append(reader?reader.render(text,{project:cardProject,language,recordTags}):node('p',shown,'summary'));
+      parent.append(reader?reader.render(text,{project:cardProject,language,recordTags,recordSources:record.sources}):node('p',shown,'summary'));
     }
     if(shown!==text)hasMore=true;
   }

@@ -1,14 +1,17 @@
 """Read published checkpoint reports as standalone Markdown files in Storage."""
 
 import json
+from contextlib import closing
 import shutil
 import unittest
 
+from richi import checkpoints, memory
 try:
     import test_checkpoints as points
     import test_storage_markdown as storage
+    import test_tracker_markdown as tracker
 except ModuleNotFoundError:
-    from tests import test_checkpoints as points, test_storage_markdown as storage
+    from tests import test_checkpoints as points, test_storage_markdown as storage, test_tracker_markdown as tracker
 
 
 @unittest.skipUnless(shutil.which("node"), "Node.js is required for Markdown previews")
@@ -70,6 +73,47 @@ class StorageReportTests(unittest.TestCase):
           assert.equal(all(authored,'a')[0].textContent,'Example');
           assert.ok(all(doc(),'ol').at(-1).textContent.includes('pkg/__init__.py:44'));
         """)
+
+    def test_field_labels_do_not_become_table_headers_or_swallow_other_blocks(self):
+        for language in ("ru", "en"):
+            with self.subTest(language=language):
+                report = self.report(language, why="| Metric | Value |\n|---|---|\n| p95 | 1 |",
+                                     revisit_when="Metric | Value\n---|---\np99 | 2\n\n> Review results")
+                storage.StorageMarkdownTests().run_markdown_viewer("const report=" + json.dumps(report) + ";" + r"""
+                  text=report.markdown;
+                  await RichiStorage.activate(route);
+                  const tables=all(doc(),'table');
+                  assert.equal(tables.length,4);
+                  for(const [index,name] of [[1,'p95'],[2,'p99']]){
+                    assert.deepEqual(all(tables[index],'th').map(n=>n.textContent),['Metric','Value']);
+                    assert.equal(all(tables[index],'td')[0].textContent,name);
+                  }
+                  assert.equal(all(doc(),'pre').length,0);
+                  assert.equal(all(doc(),'blockquote')[0].textContent,'Review results');
+                """)
+
+    def test_later_outcome_keeps_code_literal_in_the_card_and_the_export(self):
+        fixture = points.CheckpointTests()
+        self.addCleanup(fixture.doCleanups)
+        fixture.setUp()
+        sql = "~~~sql\n-- [sample](https://example.test/)\n~~~"
+        fixture.put([points.point("a1"), points.point("a2", base="a1", status="done", reopen_reason=sql)])
+        for language in ("ru", "en"):
+            with self.subTest(language=language), closing(memory.connect(fixture.store.db, readonly=True)) as conn:
+                report = checkpoints.report(conn, fixture.task, "search", language=language, web=True)
+                self.assertIn(sql.replace("\n", " "), report["markdown"])
+                data = "const report=" + json.dumps(report) + ";"
+                tracker.TrackerMarkdownTests().run_reader(data + r"""
+                  const view=reportPreview(report,'search');
+                  assert.deepEqual(find(view,'PRE').map(text),['-- [sample](https://example.test/)']);
+                  assert.equal(find(view,'A').length,0);
+                """)
+                storage.StorageMarkdownTests().run_markdown_viewer(data + r"""
+                  text=report.markdown;
+                  await RichiStorage.activate(route);
+                  assert.equal(all(doc(),'a').length,0);
+                  assert.ok(doc().textContent.includes('-- [sample](https://example.test/)'));
+                """)
 
     def test_incomplete_or_edited_report_sections_follow_normal_markdown_rules(self):
         report = self.report("en")
