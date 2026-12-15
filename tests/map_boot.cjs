@@ -146,6 +146,9 @@ async function checkTaskDecisionPreview() {
       needs_recheck:true, by:'Reviewer', stage:'trial', created_at:'2026-01-02T03:04:05Z'};
     return {ok:true, json:async () => ({store_id:'alpha-store',checkpoints:{task:'task:shared',project:'beta',items:[item]}})};
   };
+  vm.runInContext("state.graphStoreId=null", context);
+  await vm.runInContext("taskDecisionPreview(decisionPanel,task.id,nodeProjectScope(task,'beta'))", context);
+  assert.equal(panel.children.length, 0);
   vm.runInContext("state.graphStoreId='different-store'", context);
   await vm.runInContext("taskDecisionPreview(decisionPanel,task.id,nodeProjectScope(task,'beta'))", context);
   assert.equal(panel.children.length, 0);

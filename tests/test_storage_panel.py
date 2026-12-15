@@ -1894,7 +1894,7 @@ class StoragePanelLogicTests(unittest.TestCase):
         globalThis.localStorage = { getItem: () => null, setItem: () => {}, removeItem: () => {} };
         globalThis.sessionStorage = { getItem: () => null, setItem: () => {}, removeItem: () => {} };
 
-        let overviewCalls = 0, releaseGraph;
+        let overviewCalls = 0, releaseGraph, graphHeaders = new Headers({'X-Richi-Store-Id': 'alpha-store'});
         const graphGate = new Promise(resolve => { releaseGraph = resolve; });
         globalThis.fetch = async (url) => {
           const p = new URL(url, 'http://127.0.0.1').pathname;
@@ -1915,8 +1915,7 @@ class StoragePanelLogicTests(unittest.TestCase):
           if (p === '/api/storage/tree') return { ok: true, status: 200, json: async () => ({ status: 'ok', cards: [] }) };
           if (p === '/api/graph') {
             await graphGate;
-            const headers = new Headers({'X-Richi-Store-Id': 'alpha-store'});
-            return { ok: true, status: 200, headers, json: async () => ({ nodes: [], edges: [] }) };
+            return { ok: true, status: 200, headers: graphHeaders, json: async () => ({ nodes: [], edges: [] }) };
           }
           return { ok: true, status: 200, json: async () => ({ status: 'ok', workspaces: [], current: 'alpha' }) };
         };
@@ -1940,9 +1939,12 @@ class StoragePanelLogicTests(unittest.TestCase):
           assert.match(getOrCreate('storage-panel').textContent, /Панель управления хранилищем/);
           releaseGraph();
           await new Promise(setImmediate);
-          assert.deepEqual(vm.runInThisContext('[state.loaded, state.lastError]'), [true, '']);
-          assert.equal(vm.runInThisContext('state.graphStoreId'), 'alpha-store');
+          const graphState = () => vm.runInThisContext('[state.loaded, state.lastError, state.graphStoreId]');
+          assert.deepEqual(graphState(), [true, '', 'alpha-store']);
           assert.match(getOrCreate('data-note').textContent, /Хранилище/, 'Graph load must preserve the Storage note');
+          graphHeaders = undefined;
+          await vm.runInThisContext('loadGraph()');
+          assert.deepEqual(graphState(), [true, '', null]);
           const storageLinksForNode = vm.runInThisContext(`(focus, node) => {
             const previous = {...state};
             try {
@@ -1989,9 +1991,7 @@ class StoragePanelLogicTests(unittest.TestCase):
                 proc = subprocess.run(
                     [shutil.which("node"), "-e", script, *map(str, paths)],
                     env={**os.environ, "STORAGE_JS_PATH": str(STORAGE_JS), "DELAY_STORAGE": str(int(delayed))},
-                    text=True,
-                    capture_output=True,
-                    timeout=15,
+                    text=True, capture_output=True, timeout=15,
                 )
                 self.assertEqual(proc.returncode, 0, proc.stderr)
 
