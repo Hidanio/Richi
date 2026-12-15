@@ -250,6 +250,9 @@
         finish = closingFence(fence[1]);
       }
     }
+    // A bare opener can itself be unfinished in the next topic. The next
+    // nonempty line of code then belongs to that topic.
+    if (opening === close && finish && lines[close + 1]?.trim()) return first;
     return close;
   }
 
@@ -371,6 +374,14 @@
     // after the metadata. A quoted delimiter in SQL cannot end an example.
     function recapContent(line, offset) {
       const spans = [];
+      // The exporter joins lines with spaces. An indented code block and
+      // alignment spaces can look identical. Leave that suffix literal.
+      const indent = / (?: {4}| {0,3}\t)/.exec(line.slice(offset));
+      if (indent) {
+        const fence = line.slice(offset, offset + indent.index).search(/[ \t](?:~{3,}|`{3,})/);
+        const start = offset + (fence < 0 ? indent.index : fence);
+        return [markdownInline(line.slice(0, start)), h('code', null, line.slice(start))];
+      }
       let open;
       for (const match of line.slice(offset).matchAll(/[ \t](`{3,}|~{3,})([^`~\s]*)(?=\s|$)/g)) {
         const marker = match[1], start = offset + match.index + 1, end = start + marker.length;

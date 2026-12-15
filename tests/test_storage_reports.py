@@ -177,7 +177,7 @@ class StorageReportTests(unittest.TestCase):
         """)
 
     def test_incomplete_first_summary_stops_before_plain_text_or_another_fence(self):
-        for other in ("**Next**", "~~~\nSELECT 2\n~~~", "- ~~~\n  SELECT 2\n  ~~~"):
+        for other in ("**Next**", "~~~\nSELECT 2\n~~~", "- ~~~\n  SELECT 2\n  ~~~", "~~~\nSELECT 2"):
             fixture = points.CheckpointTests()
             self.addCleanup(fixture.doCleanups)
             fixture.setUp()
@@ -191,6 +191,7 @@ class StorageReportTests(unittest.TestCase):
                     storage.StorageMarkdownTests().run_markdown_viewer("const report=" + json.dumps(report) + ";" + r"""
                       text=report.markdown;
                       await RichiStorage.activate(route);
+                      assert.equal(all(doc(),'h3').length,2);
                       const code=all(doc(),'pre').map(n=>n.textContent);
                       const expected=report.markdown.includes('SELECT 2')?['SELECT 1','SELECT 2']:['SELECT 1'];
                       assert.deepEqual(code,[...expected,'SELECT 3']);
@@ -279,6 +280,26 @@ class StorageReportTests(unittest.TestCase):
                   for(const stage of stages) assert.ok(all(doc(),'code').some(n=>n.textContent===stage));
                   assert.equal(all(doc(),'blockquote').length,0);
                 """)
+
+    def test_indented_sql_in_flattened_history_keeps_examples_literal(self):
+        for indent in ("    ", "\t"):
+            fixture = points.CheckpointTests()
+            self.addCleanup(fixture.doCleanups)
+            fixture.setUp()
+            query = "SELECT '[source](ra:sample)';"
+            why = "[Docs](https://example.test/)\n\n" + indent + query
+            fixture.put([points.point("a1", why=why),
+                         points.point("a2", base="a1", status="done", why=why)])
+            for language in ("ru", "en"):
+                with self.subTest(indent=indent, language=language):
+                    report = fixture.cli("checkpoint", "report", fixture.task, "--project", "search", "--language", language)
+                    storage.StorageMarkdownTests().run_markdown_viewer("const report=" + json.dumps(report) + ";" + r"""
+                      text=report.markdown;
+                      await RichiStorage.activate(route);
+                      assert.equal(all(doc(),'button').length,0);
+                      assert.deepEqual(all(doc(),'a').map(n=>n.textContent),['Docs','Docs']);
+                      assert.equal(doc().textContent.split('[source](ra:sample)').length-1,2);
+                    """)
 
     def test_incomplete_historical_fields_are_isolated_and_flattened_examples_stay_literal(self):
         for marker in ("~~~", "```"):
