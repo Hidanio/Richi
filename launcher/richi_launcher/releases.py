@@ -42,6 +42,28 @@ _VERSION = re.compile(r"(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{
 class TransientReleaseError(ConfigError):
     """Network failure which can be retried without quarantining a release."""
 
+    retry_at = 0
+
+
+def _http_failure(error):
+    # GitHub can signal throttling with 403 as well as 429. An ordinary
+    # permission denial must not be retried as a download interruption.
+    headers = {key.lower(): value.strip() for key, value in (error.headers or {}).items()}
+    delay = headers.get("retry-after", "")
+    exhausted = headers.get("x-ratelimit-remaining") == "0"
+    seconds = int(delay) if re.fullmatch(r"[0-9]{1,10}", delay) else None
+    limited = error.code == 403 and (exhausted or seconds is not None)
+    message = "GitHub release request failed (HTTP " + str(error.code) + ")"
+    if not (limited or error.code in {408, 429} or 500 <= error.code <= 599):
+        return ConfigError(message)
+    failure = TransientReleaseError(message)
+    if seconds is not None:
+        failure.retry_at = int(time.time()) + seconds + 1
+    reset = headers.get("x-ratelimit-reset", "")
+    if exhausted and re.fullmatch(r"[0-9]{1,10}", reset):
+        failure.retry_at = max(failure.retry_at, int(reset))
+    return failure
+
 
 class _ReleaseNotFound(ConfigError):
     pass
@@ -180,8 +202,7 @@ def _stream_response(url, limit, publish, asset=False):
             exc.close()
         if exc.code == 404:
             raise _ReleaseNotFound("No published stable Richi release was found") from exc
-        error_type = TransientReleaseError if exc.code in {408, 429} or 500 <= exc.code <= 599 else ConfigError
-        raise error_type("GitHub release request failed (HTTP " + str(exc.code) + ")") from exc
+        raise _http_failure(exc) from exc
     except (URLError, OSError, HTTPException) as exc:
         raise TransientReleaseError("Cannot download the official Richi release: " + str(exc)) from exc
     except ValueError as exc:

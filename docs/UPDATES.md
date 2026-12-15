@@ -426,7 +426,9 @@ sources.
 
 A transient network failure schedules a retry after 15 minutes, then 30 minutes,
 doubling up to the chosen interval. No published releases is a normal `no_release`
-result.
+result. If GitHub sends a longer wait in `Retry-After` or a reset time for
+an exhausted API quota, the scheduler waits until that deadline as well.
+A rate limit during rollback wheel retrieval does not block the release.
 
 <a id="защита-при-включённой-автоустановке"></a>
 ## Safeguards for automatic installation

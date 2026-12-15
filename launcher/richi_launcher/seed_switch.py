@@ -147,6 +147,23 @@ def _inputs(ctx, state):
         path = prefix / "bin" / alias
         links[path] = files.snapshot(path)
         _check(links[path]["kind"] == "link" and path.resolve(strict=True) == base, "custom " + alias)
+    # A standalone script can depend on this venv without installing a
+    # distribution. A later patch may also find the original minor alias
+    # and versioned tools recorded in the seed's original site-packages.
+    original = anchor.parent.parent.name
+    commands = {"richi", "python", "python3", name, original, "python3.15",
+                "activate", "activate.csh", "activate.fish", "Activate.ps1"}
+    tools = {}
+    for package in ("pip", "setuptools", "wheel"):
+        for record in anchor.parent.glob(package + "-*.dist-info/RECORD"):
+            for row in csv.reader(_read(record).decode().splitlines()):
+                if row and row[0].startswith("../../../bin/"):
+                    tools[row[0]] = row[1:]
+    for command in (prefix / "bin").iterdir():
+        if command.name not in commands:
+            relative = "../../../bin/" + command.name
+            _check(relative in tools, "additional command " + command.name)
+            _verify_row(relative, _read(command), tools)
     alias = prefix / "bin/python3.15"
     if alias not in links:
         links[alias] = files.snapshot(alias)

@@ -208,7 +208,7 @@ class InstallationTests(unittest.TestCase):
         from richi_launcher import installation_files
         with self.transition():
             before = self.state()
-            for directory in (self.root / "versions", self.root / "leases"):
+            for directory in (self.root / "versions", self.root / "leases", self.root):
                 def fail(path):
                     if Path(path) == directory:
                         raise OSError("directory sync failed")
@@ -688,6 +688,61 @@ class InstallationTests(unittest.TestCase):
             self.assertTrue(installation.files_pending(self.ctx))
             self.assertEqual(config.read_bytes(), b"half switched")
 
+    def test_revoke_during_provisioning_stops_before_staging(self):
+        from richi_launcher import runtime_transition, update_scheduler
+        with self.scheduled_switch() as auto, patch.object(update_scheduler, "remove"):
+            before = self.state()
+            target = runtime_transition.provision.return_value
+            def revoke(ctx):
+                auto.disable()
+                return target
+            runtime_transition.provision.side_effect = revoke
+            self.assertEqual(auto.run()["status"], "cancelled")
+            installation._stage.assert_not_called()
+            self.assertEqual(self.state(), before)
+            self.assertFalse(auto.status()["auto_install"])
+            self.assertIsNone(auto.status()["quarantine"])
+
+    def test_revoke_after_both_stages_blocks_real_pointer_commit(self):
+        from richi_launcher import update_scheduler
+        with self.scheduled_switch() as auto, patch.object(update_scheduler, "remove"):
+            before = self.state()
+            def revoke(command, label):
+                self.assertEqual(label, "Automatic release self-check")
+                self.assertEqual(installation._stage.call_count, 2)
+                auto.disable()
+            installation._run.side_effect = revoke
+            self.assertEqual(auto.run()["status"], "cancelled")
+            installation._run.assert_called_once()
+            self.assertEqual(self.state(), before)
+            self.assertEqual({p.name for p in (self.root / "versions").iterdir()}, set(before["generations"]))
+            self.assertFalse(installation.files_pending(self.ctx))
+            self.assertFalse(auto.status()["auto_install"])
+            self.assertIsNone(auto.status()["quarantine"])
+
+    def test_rate_limited_backup_preserves_both_versions_and_retries(self):
+        import io
+        from urllib.error import HTTPError
+        from richi_launcher import releases
+        fetch = releases.fetch_release
+        with self.scheduled_switch() as auto:
+            before = self.state()
+            available = releases.fetch_release.side_effect
+            def limit_backup(version=None):
+                return fetch(version) if version else available()
+            with patch.object(releases, "build_opener") as opener:
+                url = releases._API + "tags/v0.3.0"
+                opener.return_value.open.side_effect = HTTPError(
+                    url, 403, "rate limited", {"Retry-After": "60"}, io.BytesIO())
+                releases.fetch_release.side_effect = limit_backup
+                failed = auto.run()
+                self.assertEqual(failed["status"], "download_failed")
+                self.assertIsNone(auto.status()["quarantine"])
+                self.assertEqual(self.state(), before)
+            releases.fetch_release.side_effect = available
+            with patch.object(auto, "_now", return_value=failed["next_due"]):
+                self.assertEqual(auto.run()["status"], "updated")
+
     def test_real_tick_quarantines_interruption_after_python_transfer(self):
         with self.scheduled_switch() as auto:
             before = self.state()
@@ -760,6 +815,21 @@ class InstallationTests(unittest.TestCase):
             before = self.state()
             with self.assertRaisesRegex(ConfigError, "original rollback wheel"):
                 self.apply("0.4.0")
+            self.assertEqual(self.state(), before)
+            self.assertEqual({p.name for p in (self.root / "versions").iterdir()}, set(before["generations"]))
+
+    def test_staged_rollback_must_use_the_private_python_home(self):
+        with self.transition():
+            before = self.state()
+            stage = installation._stage.side_effect
+            def wrong_home(ctx, name, wheel, manifest, **kwargs):
+                record = stage(ctx, name, wheel, manifest, **kwargs)
+                if record["version"] == "0.2.0":
+                    (Path(record["prefix"]) / "pyvenv.cfg").write_text("home = /external/bin\n")
+                return record
+            with patch.object(installation, "_stage", side_effect=wrong_home):
+                with self.assertRaisesRegex(ConfigError, "managed Python"):
+                    self.apply("0.3.0")
             self.assertEqual(self.state(), before)
             self.assertEqual({p.name for p in (self.root / "versions").iterdir()}, set(before["generations"]))
 

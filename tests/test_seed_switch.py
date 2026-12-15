@@ -121,6 +121,31 @@ class SeedSwitchTests(unittest.TestCase):
             self.assertEqual(files.snapshot(op["path"]), op["before"])
         self.commit()
 
+    def test_unregistered_script_sharing_the_seed_excludes_it_from_migration(self):
+        self.seed()
+        for name in ("activate", "activate.csh", "activate.fish", "Activate.ps1"):
+            (self.bin / name).write_bytes(b"fixture")
+        info = self.anchor.parent / "pip-25.dist-info"
+        info.mkdir()
+        entries = []
+        digest = base64.urlsafe_b64encode(hashlib.sha256(b"fixture").digest()).decode().rstrip("=")
+        for name in ("pip", "pip3", "pip3.9"):
+            (self.bin / name).write_bytes(b"fixture")
+            entries.append(f"../../../bin/{name},sha256={digest},7\n")
+        (info / "RECORD").write_text("".join(entries))
+        self.assertTrue(seed_switch.eligible(self.ctx, self.state))
+        worker = self.bin / "worker"
+        worker.write_text("#!" + str(self.bin / "python") + "\n")
+        worker.chmod(0o700)
+        self.assertFalse(seed_switch.eligible(self.ctx, self.state))
+        with self.assertRaisesRegex(ConfigError, "additional command worker"):
+            self.plan()
+        self.assertEqual((self.bin / "python").resolve(), self.base)
+        self.assertTrue(worker.is_file())
+        worker.unlink()
+        (self.bin / "pip").write_bytes(b"edited")
+        self.assertFalse(seed_switch.eligible(self.ctx, self.state))
+
     def test_third_party_or_active_seed_is_ineligible(self):
         self.seed()
         self.assertFalse(seed_switch.eligible(self.ctx, dict(self.state, current="seed")))

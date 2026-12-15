@@ -437,6 +437,29 @@ class AutoUpdateTests(unittest.TestCase):
         auto_update.run()
         self.assertEqual(self.state()["failure_count"], 0)
 
+    def test_rate_limit_during_rollback_lookup_waits_for_the_later_deadline(self):
+        auto_update.enable(900, auto_install=True)
+        for headers, minimum in (({"retry-after": "1200"}, 1200),
+                                 ({"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": str(self.clock + 6000)}, None)):
+            reset = headers.get("X-RateLimit-Reset")
+            with self.subTest(headers=headers), patch.object(releases, "build_opener") as opener, \
+                    patch.object(releases.time, "time", return_value=self.clock):
+                url = releases._API + "tags/v0.1.0"
+                opener.return_value.open.side_effect = HTTPError(url, 403, "limited", headers, io.BytesIO())
+                def limited(*args, **kwargs):
+                    releases._stream_response(url, 1024, lambda block: True)
+                installation.apply_release.side_effect = limited
+                result = auto_update.run()
+                self.assertEqual(result["status"], "download_failed")
+                self.assertIsNone(self.state()["quarantine"])
+                deadline = int(reset) if reset else self.clock + minimum
+                self.assertGreaterEqual(result["next_due"], deadline)
+                self.clock = deadline - 1
+                self.assertEqual(auto_update.run()["status"], "not_due")
+                self.due()
+        installation.apply_release.side_effect = self.apply
+        self.assertEqual(auto_update.run()["status"], "updated")
+
     def test_download_network_failure_retries_without_quarantine(self):
         auto_update.enable(auto_install=True)
         installation.apply_release.side_effect = releases.TransientReleaseError("connection reset")

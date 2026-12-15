@@ -323,7 +323,8 @@ def _finish(ctx, attempt, outcome, *, version=None, error=None, retry=False,
         now = _now()
         failures = min(state["failure_count"] + 1, 100) if retry else 0
         delay = min(config["interval_seconds"], MIN_INTERVAL * 2 ** min(failures - 1, 12)) if retry else config["interval_seconds"]
-        state.update(in_progress=None, failure_count=failures, next_due=now + delay)
+        deadline = error.retry_at if retry and isinstance(error, releases.TransientReleaseError) else 0
+        state.update(in_progress=None, failure_count=failures, next_due=max(now + delay, deadline))
         if quarantine is not None:
             state["quarantine"] = quarantine
         if outcome in {"updated", "recovered_updated", "up_to_date"}:
