@@ -1314,6 +1314,18 @@ def _md_citations(point):
 def _render_report_markdown(data, lang, *, web=False):
     # Publication, clipboard and CLI use the same source. Only the web preview
     # separates authored blocks from labels and quotes literal metadata.
+    # All fields have LF line endings by this point. Use a private CR marker
+    # while composing the preview so only the reader has to parse fences.
+    def bounded(body):
+        return body + "\r" if "```" in body or "~~~" in body else body
+
+    def join_preview(parts, key):
+        text = "\n".join(parts)
+        if "\r" in text:
+            data[key] = [i + 1 for i, line in enumerate(text.split("\n")) if line.endswith("\r")]
+            text = text.replace("\r", "")
+        return text
+
     def literal(value):
         text = _md_inline(value)
         if web and re.search(r"[\\`*_~\[\]#]|  ", text):
@@ -1325,7 +1337,7 @@ def _render_report_markdown(data, lang, *, web=False):
             return _md_inline(value) if inline else _md_bullet(value)
         body = _md_bullet(value, indent)
         if "\n" in body or re.match(r"^(?: {4}|\t| {0,3}(?:[#>|]|[-*+]\s|\d+[.)]\s|~~~|```))", body):
-            return "\n\n" + indent + body + ("\n\n" + indent if inline else "")
+            return "\n\n" + indent + bounded(body) + ("\n\n" + indent if inline else "")
         return body
 
     ru = lang == "ru"
@@ -1395,7 +1407,7 @@ def _render_report_markdown(data, lang, *, web=False):
         lines.append("### {} ({}, {})".format(literal(p["topic"]), _md_code(p["status"]), _md_code(p["id"])))
         lines.append("")
         summary = re.sub(r"\r\n|\r", "\n", p["summary"])
-        lines.append(summary if web else summary.strip())
+        lines.append(bounded(summary) if web else summary.strip())
         lines.append("")
         lines.append("- **{}:** {}".format("Основание" if ru else "Why", field(p["why"])))
         lines.append("- **{}:** {} · {}".format("Автор и этап" if ru else "Author & stage",
@@ -1441,7 +1453,7 @@ def _render_report_markdown(data, lang, *, web=False):
         columns = (["Метрика", "Значение", "Выборка", "Тема и точка", "Источник"] if ru
                    else ["Metric", "Value", "Sample", "Topic & checkpoint", "Source"])
         if web:
-            data["before_measurements"] = "\n".join(lines)
+            data["before_measurements"] = join_preview(lines, "before_measurement_breaks")
             data["measurement_columns"] = columns
             lines = []
         else:
@@ -1512,7 +1524,8 @@ def _render_report_markdown(data, lang, *, web=False):
                       if ru else "Read all revisions. For each further page, pass next_offset as --offset."))
         lines.extend(["", _md_code(data["history_command"]), ""])
 
-    return "\n".join(lines).rstrip() + "\n"
+    text = join_preview(lines, "preview_breaks") if web else "\n".join(lines)
+    return text.rstrip() + "\n"
 
 
 def _bound_rows(rows, is_current, limit):

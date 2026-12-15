@@ -90,6 +90,8 @@ class RunWindowAPITests(unittest.TestCase):
                 self.assertNotIn(sink, content, f"Unsafe DOM sink {sink} in {path.name}")
 
         for route, expected_ct in (
+            ("/assets/markdown.js", "application/javascript"),
+            ("/assets/markdown.css", "text/css"),
             ("/assets/scenario_run_window.js", "application/javascript"),
             ("/assets/scenario_run_window.css", "text/css"),
             ("/board", "text/html"),

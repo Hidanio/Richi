@@ -124,8 +124,9 @@ class StorageReportTests(unittest.TestCase):
         fixture.setUp()
         source = dict(reference="trial.csv", locator="row 7", measurements=[
             dict(metric="volume", value="1920*1080*3", unit="B", sample="10*20*30")])
-        example = ("~~~md\n\n- **Why:** [example](https://example.test/)\n"
-                   "- **Author & stage:** fake · test\n- **Sources:** `s`\n~~~")
+        example = ("~~~~md\n\n- **Why:** [example](https://example.test/)\n"
+                   "- **Author & stage:** fake · test\n- **Sources:** `s`\n\n"
+                   "### Topic (`accepted`, `abc`)\n\n~~~sql\nSELECT 2\n~~~\n~~~~")
         fixture.put(points.point("a1", status="accepted", sources=[source],
                                  why="**Reason**", summary=example + "\n\n~~~sql\nSELECT 1"))
         for language in ("en", "ru"):
@@ -136,6 +137,7 @@ class StorageReportTests(unittest.TestCase):
                   const view=reportPreview(report,'search');
                   assert.equal(find(view,'A').length,0);
                   assert.ok(find(view,'STRONG').some(n=>text(n)==='Reason'));
+                  assert.equal(find(view,'PRE').length,2);
                   assert.equal(find(view,'PRE').map(text).at(-1),'SELECT 1');
                   assert.equal(find(view,'TABLE').length,1);
                   assert.ok(text(find(view,'OL').at(-1)).includes('trial.csv'));
@@ -145,10 +147,67 @@ class StorageReportTests(unittest.TestCase):
                   await RichiStorage.activate(route);
                   assert.equal(all(doc(),'a').length,0);
                   assert.ok(all(doc(),'strong').some(n=>n.textContent==='Reason'));
+                  assert.equal(all(doc(),'pre').length,2);
                   assert.equal(all(doc(),'pre').at(-1).textContent,'SELECT 1');
                   assert.equal(all(doc(),'table').length,1);
                   assert.ok(all(doc(),'ol').at(-1).textContent.includes('trial.csv'));
                 """)
+
+    def test_independent_summaries_and_nested_examples_keep_their_own_boundaries(self):
+        fixture = points.CheckpointTests()
+        self.addCleanup(fixture.doCleanups)
+        fixture.setUp()
+        fixture.put([points.point("a1", topic="a", status="accepted", summary="~~~sql\r\nSELECT 1", why="**One**"),
+                     points.point("b1", topic="b", status="done", summary="~~~sql\nSELECT 2\n~~~", why="**Two**"),
+                     points.point("c1", topic="c", status="done", summary="- ~~~sql\n  SELECT 3\n  ~~~", why="**Three**")])
+        with closing(memory.connect(fixture.store.db, readonly=True)) as conn:
+            report = checkpoints.report(conn, fixture.task, "search", language="en", web=True)
+        self.assertNotIn("\r", report["preview_markdown"])
+        data = "const report=" + json.dumps(report) + ";"
+        tracker.TrackerMarkdownTests().run_reader(data + r"""
+          const view=reportPreview(report,'search');
+          assert.deepEqual(find(view,'PRE').map(text).sort(),['SELECT 1','SELECT 2','SELECT 3']);
+          for(const label of ['One','Two','Three']) assert.ok(find(view,'STRONG').map(text).includes(label));
+        """)
+        storage.StorageMarkdownTests().run_markdown_viewer(data + r"""
+          text=report.markdown;
+          await RichiStorage.activate(route);
+          assert.deepEqual(all(doc(),'pre').map(n=>n.textContent).sort(),['SELECT 1','SELECT 2','SELECT 3']);
+          for(const label of ['One','Two','Three']) assert.ok(all(doc(),'strong').some(n=>n.textContent===label));
+        """)
+
+    def test_incomplete_historical_fields_are_isolated_and_flattened_examples_stay_literal(self):
+        for marker in ("~~~", "```"):
+            fixture = points.CheckpointTests()
+            self.addCleanup(fixture.doCleanups)
+            fixture.setUp()
+            example = f"SELECT '{marker}', '[example](https://example.test/)';"
+            block = f"{marker}sql\n{example}\n{marker}"
+            middle = "[article](https://example.test/article)"
+            fixture.put([points.point("a1", topic="closed", why=f"{block}\n{middle}\n{block}"),
+                         points.point("b1", topic="incomplete", summary=f"{marker}sql\nSELECT 1",
+                                      why="**Reason**\n[author](https://example.test/why)")])
+            for language in ("ru", "en"):
+                with self.subTest(marker=marker, language=language), closing(memory.connect(fixture.store.db, readonly=True)) as conn:
+                    report = checkpoints.report(conn, fixture.task, "search", language=language, web=True)
+                    plain = checkpoints.report(conn, fixture.task, "search", language=language)
+                    self.assertEqual(report["markdown"], plain["markdown"])
+                    data = "const report=" + json.dumps(report) + ";"
+                    tracker.TrackerMarkdownTests().run_reader(data + r"""
+                      const view=reportPreview(report,'search');
+                      assert.ok(find(view,'PRE').map(text).includes('SELECT 1'));
+                      assert.ok(find(view,'STRONG').some(n=>text(n)==='Reason'));
+                      assert.deepEqual(find(view,'A').map(text).sort(),['article','author']);
+                      assert.ok(text(find(view,'OL').at(-1)).includes('trial.csv'));
+                    """)
+                    storage.StorageMarkdownTests().run_markdown_viewer(data + r"""
+                      text=report.markdown;
+                      await RichiStorage.activate(route);
+                      assert.ok(doc().textContent.includes('Reason'));
+                      assert.ok(doc().textContent.includes('[example](https://example.test/)'));
+                      assert.deepEqual(all(doc(),'a').map(n=>n.textContent),['article']);
+                      assert.ok(all(doc(),'ol').at(-1).textContent.includes('trial.csv'));
+                    """)
 
     def test_later_outcome_keeps_code_literal_in_the_card_and_the_export(self):
         fixture = points.CheckpointTests()

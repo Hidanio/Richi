@@ -148,14 +148,22 @@
     return fence + ' ' + text + ' ' + fence;
   }
 
-  function reportItem(item) {
+  function prepareReportItem(item, depth) {
     const line = item[0];
+    if (depth === 1) return /^\*(?:Later outcome on topic|Дальнейший ход темы):\* `.+?` \(`\w+`\) —/.exec(line)?.[0].length;
+    if (depth) return;
     const author = /^(\*\*(?:Автор и этап|Author & stage):\*\* )(.+)$/.exec(line);
-    if (author) return author[1] + reportLiteral(author[2]);
+    if (author) {
+      item[0] = author[1] + reportLiteral(author[2]);
+      return;
+    }
     const decision = /^(\*\*(?:Decision|Решение) \(\w+, )(.+?)(\):\*\* )/.exec(line);
-    if (decision) return decision[1] + reportLiteral(decision[2]) + decision[3] + line.slice(decision[0].length);
+    if (decision) {
+      item[0] = decision[1] + reportLiteral(decision[2]) + decision[3] + line.slice(decision[0].length);
+      return;
+    }
     const recap = /^\*\*(.+?)\*\* (\(`.+?`, `(?:proposed|accepted|rejected|in_progress|done|inconclusive|invalid)`)(?:, (.+?))?\)(?=: | — |$)/.exec(line);
-    if (!recap) return line;
+    if (!recap) return;
     const by = recap[3] ? ', ' + reportLiteral(recap[3]) : '';
     if (by && item[1]) {
       // Only rejected attempts have a nested stage and citations.
@@ -170,28 +178,34 @@
         break;
       }
     }
-    return '**' + reportLiteral(recap[1]) + '** ' + recap[2] + by + ')' + rest.join(' — ');
+    const prefix = '**' + reportLiteral(recap[1]) + '** ' + recap[2] + by + ')';
+    item[0] = prefix + rest.join(' — ');
+    return prefix.length;
   }
 
-  // Only a generated field group can terminate an unfinished summary.
-  // Keep the last group in a decision, since examples can quote earlier ones.
-  function summaryEnds(lines) {
-    const ends = new Set();
-    let end;
-    for (let i = lines.length - 1; i >= 0; i--) {
-      if (/^### .* \(`(?:accepted|done)`, `/.test(lines[i])) {
-        if (end) ends.add(end);
-        end = null;
-      } else if (!end && !lines[i - 1] && /^- \*\*(?:Why|Основание):\*\*/.test(lines[i])) {
-        let next = i + 1;
-        while (next < lines.length && (!lines[next] || lines[next].startsWith('  '))) next++;
-        if (/^- \*\*(?:Author & stage|Автор и этап):\*\* /.test(lines[next])) end = i - 1;
+  // A published file has no field offsets. Recover only at a complete
+  // generated group. An actual closing fence wins over a quoted report.
+  function summaryEnd(lines, start, close, marker) {
+    let boundary;
+    for (let i = start; i < close; i++) {
+      if (boundary && markdownFence.exec(lines[i])?.[1].startsWith(marker)) return boundary;
+      if (lines[i - 1] !== '' || !/^- \*\*(?:Why|Основание):\*\*/.test(lines[i])) continue;
+      let next = i + 1;
+      while (next < close && lines[next].startsWith('  ')) next++;
+      if (!/^- \*\*(?:Author & stage|Автор и этап):\*\* /.test(lines[next])) continue;
+      next++;
+      if (/^- \*\*(?:Conditions|Условия применимости):\*\* /.test(lines[next])) next++;
+      if (/^- \*\*(?:Reconsider when|Когда пересмотреть):\*\*/.test(lines[next])) {
+        next++;
+        while (next < close && lines[next].startsWith('  ')) next++;
       }
+      if (/^- \*\*(?:Sources|Источники):\*\* `/.test(lines[next]) &&
+          lines[next + 1] === '' && /^#{2,3} /.test(lines[next + 2])) boundary = i - 1;
     }
-    return ends;
+    return close === lines.length && boundary ? boundary : close;
   }
 
-  function blocks(source, h, { project, onArtifactClick, followLink, checkpointReport, reportPreview,
+  function blocks(source, h, { project, onArtifactClick, followLink, checkpointReport, fieldEnds,
     language = globalThis.document?.documentElement?.lang } = {}) {
     function markdownInline(text) {
       const stack = [];
@@ -305,7 +319,34 @@
       return { end, node: table(header, rows, { align, h, format: markdownInline }) };
     }
 
-    function markdownList(lines, start, depth) {
+    // Exported recaps fold newlines to spaces. Pair only standalone runs
+    // after the metadata. A quoted delimiter in SQL cannot end an example.
+    function recapContent(line, offset) {
+      const spans = [];
+      let open;
+      for (const match of line.slice(offset).matchAll(/[ \t](`{3,}|~{3,})(?=[^`~\s]*(?:\s|$))/g)) {
+        const marker = match[1], start = offset + match.index + 1, end = start + marker.length;
+        if (!open) open = { marker, start };
+        else if (marker.startsWith(open.marker) && (!line[end] || /\s/.test(line[end]))) {
+          spans.push([open.start, end]);
+          open = null;
+        }
+      }
+      // The export cannot distinguish an unfinished block from an extra
+      // delimiter. Keep the ambiguous part literal, including apparent links.
+      if (open) spans.splice(0, spans.length, [spans[0]?.[0] ?? open.start, line.length]);
+      if (!spans.length) return;
+      const content = [];
+      let last = 0;
+      for (const [start, end] of spans) {
+        content.push(markdownInline(line.slice(last, start)), h('code', null, line.slice(start, end)));
+        last = end;
+      }
+      content.push(markdownInline(line.slice(last)));
+      return content;
+    }
+
+    function markdownList(lines, start, depth, offset) {
       const [, indent, marker] = markdownListItem.exec(lines[start]);
       const ordered = /^\d/.test(marker);
       const items = [];
@@ -317,6 +358,7 @@
         const padding = indentColumns(match[3], prefix);
         // Five or more columns start indented code, after one separator.
         const width = prefix + (padding > 4 ? 1 : padding);
+        const itemOffset = offset + end;
         const item = [' '.repeat(prefix + padding - width) + match[4]];
         end++;
         while (end < lines.length) {
@@ -333,7 +375,7 @@
           end++;
         }
         if (sections) {
-          if (!depth) item[0] = reportItem(item);
+          const recap = prepareReportItem(item, depth);
           // The CLI puts the first line of an authored field beside its label.
           const label = !depth && /^\*\*(?:Why|Основание|Question|Вопрос|Reconsider when|Когда пересмотреть|(?:Decision|Решение) \(.+\)):\*\* /.exec(item[0]);
           if (label) {
@@ -341,34 +383,21 @@
             if (item.slice(1).some(line => line.trim()) || !markdownBlockContinues(first) || indented.test(first)) {
               item.splice(0, 1, label[0].trimEnd(), '', first);
             }
-          } else if (item[0].includes('~~~') && (
-              (!depth && /^\*\*.+\*\* \(`/.test(item[0])) ||
-              (depth === 1 && /^\*(?:Later outcome on topic|Дальнейший ход темы):\* `/.test(item[0])))) {
-            // A one-line recap has lost the original line breaks. Protect
-            // examples in that line without activating links inside them.
-            const content = [];
-            const runs = [...item[0].matchAll(/(?:^| )~{3,}/g)];
-            if (runs.length) {
-              const start = runs[0].index;
-              // The original newlines are gone. Keep ambiguous examples
-              // literal through the last possible close, including quoted ~~~.
-              const last = runs.at(-1), stop = last.index + last[0].length;
-              const end = runs.length > 1 && last[0].length >= runs[0][0].length &&
-                (!item[0][stop] || item[0][stop] === ' ') ? stop : item[0].length;
-              content.push(markdownInline(item[0].slice(0, start)),
-                h('code', null, item[0].slice(start, end)), markdownInline(item[0].slice(end)));
+          } else if (recap) {
+            const content = recapContent(item[0], recap);
+            if (content) {
               items.push(h('li', null, h('p', null, content), markdownBlocks(item.slice(1), depth + 1)));
               continue;
             }
           }
         }
-        items.push(h('li', null, markdownBlocks(item, depth + 1)));
+        items.push(h('li', null, markdownBlocks(item, depth + 1, itemOffset)));
       }
       const node = ordered ? h('ol', { start: parseInt(marker, 10) }, items) : h('ul', null, items);
       return { end, node };
     }
 
-    function markdownBlocks(lines, depth = 0) {
+    function markdownBlocks(lines, depth = 0, offset = 0) {
       if (depth >= 12) return [h('pre', null, lines.join('\n'))];
       const blocks = [];
       let i = 0;
@@ -393,11 +422,12 @@
         } else if (fence) {
           const start = ++i;
           const closing = closingFence(fence[1]);
-          while (i < lines.length && !closing.test(lines[i]) && (depth || !ends?.has(i))) i++;
+          while (i < lines.length && !closing.test(lines[i]) && !ends?.has(offset + i)) i++;
+          if (sections && !depth) i = summaryEnd(lines, start, i, fence[1]);
           blocks.push(h('pre', null, h('code', null, lines.slice(start, i).map(
             row => row.replace(/^ {0,3}/, spaces => spaces.slice(fence[0].length - fence[1].length))
           ).join('\n'))));
-          i++;
+          if (closing.test(lines[i])) i++;
         } else if (heading) {
           const title = heading[2].trimEnd();
           const topic = sections && !depth && heading[1] === '###' && /^(.+)( \(`(?:accepted|done)`, `.+`\))$/.exec(title);
@@ -408,12 +438,12 @@
         } else if (/^ {0,3}>/.test(line)) {
           const quote = [];
           while (i < lines.length && /^ {0,3}>/.test(lines[i])) quote.push(lines[i++].replace(/^ {0,3}> ?/, ''));
-          blocks.push(h('blockquote', null, markdownBlocks(quote, depth + 1)));
+          blocks.push(h('blockquote', null, markdownBlocks(quote, depth + 1, offset + i - quote.length)));
         } else if (thematicBreak.test(line)) {
           blocks.push(h('hr'));
           i++;
         } else if (markdownListItem.test(line)) {
-          const list = markdownList(lines, i, depth);
+          const list = markdownList(lines, i, depth, offset);
           blocks.push(list.node);
           i = list.end;
         } else {
@@ -466,7 +496,7 @@
 
     const lines = String(source ?? '').replace(/\r\n?/g, '\n').split('\n');
     const sections = checkpointReport ? checkpointSections(lines, h, markdownCells) : null;
-    const ends = sections || reportPreview ? summaryEnds(lines) : null;
+    const ends = fieldEnds?.length ? new Set(fieldEnds) : null;
     return markdownBlocks(lines);
   }
 
