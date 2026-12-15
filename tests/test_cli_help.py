@@ -1212,12 +1212,15 @@ class LauncherHelpTests(unittest.TestCase):
         root.mkdir()
         (root / "setup-pending.json").write_text("{}", encoding="utf-8")
         os.environ["RICHI_INSTALLATION_ROOT"] = str(root)
-        for argv, recovers in ((["config", "show"], True), ([], False), (["help"], False),
+        for argv, recovers in ((["update", "check"], False), (["update", "auto", "status"], False),
+                               (["update", "auto", "run"], False), (["update", "auto", "disable"], False),
+                               (["config", "show"], True), ([], False), (["help"], False),
                                (["recall", "--help"], False), (["--version"], False), (["help", "setup"], False),
                                (["setup", "--dry-run"], False), (["setup", "--status"], False),
                                (["agents", "--status"], False), (["setup", "--yes"], True), (["agents"], True)):
             with self.subTest(argv=argv), \
                     mock.patch.object(agent_setup, "recover_pending") as recover, \
+                    mock.patch("richi_launcher.update.command", return_value={}), \
                     mock.patch.object(agent_setup, "command", return_value={}), \
                     mock.patch.object(agent_setup, "agents_command", return_value={}), \
                     mock.patch.object(cli, "runtime_command", return_value=["/synthetic/python"]), \

@@ -441,7 +441,10 @@ def main(argv=None):
             return 0
         asking = asks_for_help(command, tail)
         readonly_setup = asking or (command == "setup" and ("--status" in tail or "--dry-run" in tail)) or (command == "agents" and "--status" in tail)
-        if _setup_pending() and not readonly_setup:
+        # Update mutations recover under the installation lock. Status and
+        # check-only ticks must not change the seed, and a journal conflict
+        # must never prevent revoking automatic installation consent.
+        if command != "update" and not readonly_setup and _setup_pending():
             from .agent_setup import recover_pending
             recover_pending()
         if _checks_arguments(command, tail):

@@ -633,9 +633,15 @@ class AutoUpdateTests(unittest.TestCase):
 
     def test_restart_before_pointer_recovers_files_and_retries(self):
         self.prepare_activation()
-        with patch("richi_launcher.setup_files.recover") as recover:
+        from richi_launcher import setup_files
+        marker = self.root / "staged-file"
+        change = setup_files.change(marker, setup_files.file_value(b"prepared"))
+        setup_files.begin(self.ctx, [change], generation="staged-release")
+        self.assertTrue(marker.exists())
+        with patch.object(installation, "_state", return_value={"current": self.current["generation"]}):
             self.assertEqual(auto_update.run()["status"], "interrupted_check")
-            recover.assert_called_once_with(self.ctx)
+        self.assertFalse(marker.exists())
+        self.assertFalse(installation.files_pending(self.ctx))
         self.assertIsNone(self.state()["quarantine"])
         self.due()
         self.assertEqual(auto_update.run()["status"], "updated")

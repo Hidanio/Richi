@@ -579,6 +579,84 @@ class InstallationTests(unittest.TestCase):
                 patch.object(installation, "_stage", side_effect=stage):
             yield first, second, target
 
+    @contextmanager
+    def scheduled_switch(self):
+        """Keep the real policy, journal, activation and recovery on one disk."""
+        from richi_launcher import auto_update, releases, runtime_transition, seed_switch, setup_files, update_scheduler
+        with self.transition() as (_, _, target):
+            target.parent.mkdir(parents=True)
+            target.write_bytes(b"fixture")
+            link = setup_files.change(self.prefix / "bin/python", {"kind": "link", "target": str(target)})
+            def fetch(version=None):
+                if version is not None:
+                    return self.release(version)
+                candidate = self.release("0.4.0")
+                candidate["manifest"]["wheel"]["sha256"] = "a" * 64
+                return candidate
+            with patch.object(installation, "_validate_layout"), patch.object(installation, "_run"), \
+                    patch.object(update_scheduler, "install"), patch.object(update_scheduler, "status", return_value={}), \
+                    patch.object(runtime_transition, "pending", return_value=True), \
+                    patch.object(releases, "fetch_release", side_effect=fetch), \
+                    patch.object(seed_switch, "operations", return_value=[link]):
+                auto_update.enable(auto_install=True)
+                yield auto_update
+
+    def test_new_tick_recovers_interrupted_manual_switch_only_with_consent(self):
+        from richi_launcher import setup_files
+        with self.scheduled_switch() as auto:
+            config = self.prefix / "pyvenv.cfg"
+            original = config.read_bytes()
+            change = setup_files.change(config, setup_files.file_value(b"half switched"))
+            setup_files.begin(self.ctx, [change], generation="uncommitted")
+            auto.enable(auto_install=False)
+            self.assertEqual(auto.run()["status"], "update_available")
+            self.assertEqual(config.read_bytes(), b"half switched")
+            auto.enable(auto_install=True)
+            self.assertEqual(auto.run()["status"], "interrupted_check")
+            self.assertEqual(config.read_bytes(), original)
+            self.assertFalse(installation.files_pending(self.ctx))
+            self.assertIsNone(auto.status()["quarantine"])
+
+    def test_automatic_apply_defers_a_new_journal_to_policy_locked_recovery(self):
+        from richi_launcher import setup_files
+        with self.scheduled_switch():
+            config = self.prefix / "pyvenv.cfg"
+            change = setup_files.change(config, setup_files.file_value(b"half switched"))
+            setup_files.begin(self.ctx, [change], generation="uncommitted")
+            result = installation.apply_release(self.release("0.4.0"), require_auto=True,
+                                                before_apply=lambda: False)
+            self.assertEqual(result["status"], "busy")
+            self.assertTrue(installation.files_pending(self.ctx))
+            self.assertEqual(config.read_bytes(), b"half switched")
+
+    def test_real_tick_quarantines_interruption_after_python_transfer(self):
+        with self.scheduled_switch() as auto:
+            before = self.state()
+            with patch.object(installation, "_stage", side_effect=KeyboardInterrupt):
+                with self.assertRaises(KeyboardInterrupt):
+                    auto.run()
+            self.assertEqual(self.state(), before)
+            self.assertEqual(auto.run()["status"], "interrupted_candidate")
+            self.assertEqual(auto.status()["quarantine"]["version"], "0.4.0")
+
+    def test_real_tick_recovers_exact_prepared_generation_on_commit_error(self):
+        with self.scheduled_switch() as auto:
+            write = installation._atomic_json
+            def fail_after_replace(path, value):
+                write(path, value)
+                if path == self.root / "state.json":
+                    attempt = auto._state(self.ctx)["in_progress"]
+                    self.assertEqual(attempt.get("target_generation"), value["current"])
+                    raise OSError("directory sync failed after replace")
+            with patch.object(installation, "_atomic_json", side_effect=fail_after_replace):
+                self.assertEqual(auto.run()["status"], "recovered_updated")
+            state = self.state()
+            self.assertEqual(state["managed_python"], str((self.prefix / "bin/python").resolve()))
+            self.assertFalse((self.root / "setup-pending.json").exists())
+            self.assertEqual(auto._state(self.ctx)["approved_generation"], state["current"])
+            self.assertIsNone(auto._state(self.ctx)["in_progress"])
+            self.assertIsNone(auto.status()["quarantine"])
+
     def test_update_on_private_python_restages_exact_rollback(self):
         with self.transition() as (_, second, target):
             result = self.apply("0.4.0")

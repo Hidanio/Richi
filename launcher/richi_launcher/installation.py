@@ -176,10 +176,10 @@ def status():
         _validate_layout(ctx)
         state = _state(ctx)
         if state.get("managed_python"):
-            from . import managed_runtime, setup_files
+            from . import managed_runtime
             # A pending activation may have replaced the seed links first.
             # Recovery needs a readable status until the journal is resolved.
-            if not (Path(ctx["root"]) / setup_files.JOURNAL).exists():
+            if not files_pending(ctx):
                 managed_runtime.current(ctx, state)
         return _summary(ctx, state)
     except (ConfigError, bootstrap.InstallationError, OSError, ValueError, RuntimeError, SyntaxError) as exc:
@@ -506,7 +506,13 @@ def apply_release(release, *, expected_generation=None, blocking=True,
         ctx = _context()
         _validate_layout(ctx)
         with _locked(ctx, blocking=blocking):
-            recover_files(ctx)
+            if require_auto:
+                # A transaction may have appeared since the scheduler's check.
+                # Only its policy-locked recovery path may replay it.
+                if files_pending(ctx):
+                    raise _InstallationBusy()
+            else:
+                recover_files(ctx)
             state = _state(ctx)
             if expected_generation is not None and state["current"] != expected_generation:
                 return dict(_summary(ctx, state), status="superseded")
@@ -613,6 +619,11 @@ def rollback():
         if isinstance(exc, ConfigError):
             raise
         raise ConfigError("Cannot roll back Richi: " + str(exc)) from exc
+
+
+def files_pending(ctx):
+    from . import setup_files
+    return (Path(ctx["root"]) / setup_files.JOURNAL).exists()
 
 
 def recover_files(ctx):

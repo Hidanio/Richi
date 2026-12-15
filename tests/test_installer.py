@@ -125,6 +125,23 @@ class FirstInstallFailureTests(unittest.TestCase):
         provision.assert_called_once()
         self.assertEqual(json.loads((self.prefix / installer.MARKER).read_text())["managed_python"], str(private))
 
+    def test_private_seed_keeps_initial_linux_data_root_before_first_activation(self):
+        import sys
+        import richi_bootstrap as bootstrap
+        self.prefix.mkdir()
+        original = self.home / "custom data"
+        private = self.home / "private/bin/python3.15"
+        with patch.object(sys, "platform", "linux"), patch.dict(os.environ, XDG_DATA_HOME=str(original)):
+            root = bootstrap.installation_root(self.prefix)
+            with patch.object(installer.managed_runtime, "resolve", return_value=private):
+                self.assertEqual(installer._install_python(self.prefix), private)
+            self.assertFalse((root / "state.json").exists())
+            os.environ.pop("XDG_DATA_HOME")
+            self.assertNotEqual(root, bootstrap.installation_root(self.prefix))
+            with patch.object(sys, "prefix", str(self.prefix)), \
+                    patch.object(bootstrap, "__file__", str(self.prefix / "lib/richi_bootstrap.py")):
+                self.assertEqual(bootstrap.context()["root"], str(root))
+
     def test_interrupted_owned_environment_is_kept_as_a_backup(self):
         self.prefix.mkdir()
         marker = {"format_version": 1, "prefix": str(self.prefix), "phase": "creating"}

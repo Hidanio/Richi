@@ -25,6 +25,10 @@ release environments and the original launcher, then checks another scheduled
 run and offline rollback where compatible. To repeat with a local copy of the
 matching archive, pass `--python-archive PATH` to `tests/update_matrix_e2e.py`.
 The updater checks its size and digest even for a local copy.
+The matrix also installs the candidate from scratch using the same archive,
+changes `XDG_DATA_HOME` and checks that a repeat needs no runtime download.
+For a switch within one release it checks the map's active generation and
+the results of `richi update check` before and after the switch.
 
 To change Python, verify each upstream asset's GitHub attestation against
 `astral-sh/python-build-standalone`. Update the build ID, version, byte count,

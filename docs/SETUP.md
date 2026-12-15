@@ -166,11 +166,14 @@ session hook gives the agent the path to the installed `SKILL.md`.
 
 The complete skill and references are bundled from `skills/richi/` into
 the wheel. Update and rollback switch its managed link to the matching package.
-A recoverable file journal coordinates the skill link, ownership metadata and
-runtime pointer. Interrupted activation is completed or undone on the next CLI
-call other than help, `richi --version` or a read-only `richi setup --status`,
-`richi setup --dry-run` or `richi agents --status`. Edited skill contents or
-replaced links block activation and are preserved.
+A journal ties skill links, ownership records and Python paths to the active
+release. An ordinary CLI call such as `richi config show` finishes or undoes
+an interrupted switch. Help, `richi --version`, `richi setup --status`,
+`richi setup --dry-run` and `richi agents --status` leave the journal alone.
+The updater recovers files under the installation lock during apply, rollback,
+cleanup or authorized automatic installation and recovery. Checks, status and
+disabling the scheduler leave these files alone. Richi preserves edited files
+and replaced links and stops the switch if they conflict.
 Releases without the setup protocol cannot replace a managed integration. Open
 a new chat after updating, since running agents may retain loaded skill content.
 

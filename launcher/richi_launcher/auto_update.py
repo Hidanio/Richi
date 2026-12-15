@@ -391,9 +391,13 @@ def _recovery(ctx, pending):
                 if (not fresh or fresh.get("attempt_id") != pending["attempt_id"]
                         or not (_allowed(ctx, pending["policy_id"], require_install=False) or checking_only)):
                     return {"status": "cancelled"}
-                if policy["auto_install"] and fresh.get("target_generation"):
-                    installation.recover_files(ctx)
                 local = installation.status()
+                if policy["auto_install"] and local.get("supported") and installation.files_pending(ctx):
+                    generation = local["current"]["generation"]
+                    if (generation == fresh.get("target_generation")
+                            or generation == fresh.get("expected_generation") == state.get("approved_generation")):
+                        installation.recover_files(ctx)
+                        local = installation.status()
                 if not local.get("supported"):
                     return {"status": "unsupported", "reason": local.get("reason")}
                 current, pending = local["current"], fresh
@@ -481,7 +485,9 @@ def run():
                 recovery = False
             else:
                 recovery = True
-        if recovery:
+        # A manual switch can be interrupted without an automatic attempt.
+        # Restore its files before deciding whether the seed can be migrated.
+        if recovery or (config["auto_install"] and installation.files_pending(ctx)):
             return _recovery(ctx, pending)
         try:
             release = releases.fetch_release()

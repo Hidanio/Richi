@@ -11,7 +11,7 @@ import uuid
 
 from .config import ConfigError
 from . import releases, setup_files, agent_adapters, managed_runtime
-from .installation_files import MARKER, installer_owner as _owner
+from .installation_files import MARKER, generation_owner, installer_owner as _owner
 
 
 def _run(command):
@@ -53,7 +53,12 @@ def _install_python(prefix):
     with installation._locked(ctx):
         if (root / "state.json").exists():
             raise ConfigError("Previous installation metadata exists for this prefix. Choose a new --prefix")
-        return managed_runtime.resolve(ctx)
+        python = managed_runtime.resolve(ctx)
+        if python is not None:
+            # Agents and shells can use different XDG_DATA_HOME values before
+            # the first update creates state.json. Keep the provisioning root.
+            _write(prefix / richi_bootstrap.OWNER_FILE, generation_owner(ctx, "seed"))
+        return python
 
 
 def install(args):

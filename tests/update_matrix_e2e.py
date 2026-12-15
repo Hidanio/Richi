@@ -395,11 +395,12 @@ class Home:
     def map_log(self):
         return "\n".join(path.read_text(errors="replace")[-3000:] for path in sorted(self.root.rglob("map-server.log")))
 
-    def wait_for_map(self, version):
+    def wait_for_map(self, version, generation=None):
         deadline = time.monotonic() + MAP_TIMEOUT
         while True:
             current = self.health()
-            if maps.is_map(current) and current["runtime"]["version"] == version:
+            if (maps.is_map(current) and current["runtime"]["version"] == version
+                    and (generation is None or current.get("installation_generation") == generation)):
                 return current
             if time.monotonic() > deadline:
                 raise AssertionError("{}: the map did not reach {}: {}\n{}".format(
@@ -606,6 +607,57 @@ def runtime_archive(work, supplied):
     return {managed_runtime.asset_url(build): str(supplied.resolve(strict=True))}
 
 
+_ONLINE_INSTALL = r"""
+import json, sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+from richi_launcher import installer, releases, managed_runtime
+assert ".pyz/" in installer.__file__
+responses = json.loads(Path(sys.argv[2]).read_text())
+def transfer(url, limit, write, asset=False):
+    data = Path(responses[url]).read_bytes()
+    assert len(data) <= limit
+    write(data)
+    return len(data)
+managed_runtime._transfer = releases._transfer = transfer
+raise SystemExit(installer.main(["--yes", "--no-path"]))
+"""
+
+
+def fresh_runtime(work, candidate, archive):
+    """Run the actual online installer against the pinned archive and candidate feed."""
+    root = work / "fresh"
+    root.mkdir()
+    env = cli_environment(root, SHELL="/bin/sh", RICHI_PORT=str(synthetic_port()))
+    installer = candidate.installer
+    if not installer.exists():
+        installer = root / "richi-installer.pyz"
+        run([sys.executable, ROOT / "scripts/build_installer.py", candidate.wheel, "--output", installer])
+    feed = root / "feed.json"
+    responses = json.loads(candidate.feed.read_text())
+    feed.write_text(json.dumps({**responses, **archive}))
+    output = run([sys.executable, "-I", "-B", "-c", _ONLINE_INSTALL, installer, feed], env)
+    result = json.loads(output.stdout)
+    assert result["status"] == "configured" and result["version"] == candidate.version, result
+    prefix = Path(result["prefix"])
+    assert prefix.is_relative_to(root)
+    console = prefix / "bin/richi"
+    python = prefix / "bin/python"
+    env["XDG_DATA_HOME"] = str(root / "different-data")
+    assert run([console, "--version"], env).stdout.strip() == "Richi " + candidate.version
+    feed.write_text(json.dumps({**responses, "exercise_runtime": True}))
+    command = [python, "-I", "-B", work / "offline.py", feed, "update"]
+    checked = json.loads(run([*command, "check"], env).stdout)
+    assert checked["status"] == "up_to_date", checked
+    local = checked["installation"]
+    assert local["current"]["generation"] == "seed"
+    assert local["current"]["wheel_sha256"] == json.loads(candidate.manifest.read_text())["wheel"]["sha256"]
+    assert python.resolve(strict=True) == managed_runtime.expected(local) == Path(local["managed_python"])
+    repeated = json.loads(run([*command, "apply"], env).stdout)
+    assert repeated["status"] == "already_current", repeated
+    assert repeated["current"] == local["current"]
+
+
 def switch_runtime(source, candidate, home, installation, archive):
     """Offer the identical wheel again. The installed candidate now runs its own updater."""
     root = Path(installation["root"])
@@ -626,7 +678,19 @@ def switch_runtime(source, candidate, home, installation, archive):
         command = [home.python, "-I", "-B", home.runner, feed, "update", "auto", "run"]
         return json.loads(run(command, home.env).stdout)
 
+    def check_only():
+        snapshot = (root / "state.json").read_bytes()
+        feed.write_text(json.dumps({**json.loads(candidate.feed.read_text()), "exercise_runtime": True}))
+        command = [home.python, "-I", "-B", home.runner, feed, "update", "check"]
+        checked = json.loads(run(command, home.env).stdout)
+        assert (root / "state.json").read_bytes() == snapshot
+        return checked
+
     before = store_files(home.store)
+    checked = check_only()
+    assert checked["status"] == "update_available" and checked["can_apply"], checked
+    assert not expected.exists()
+    feed.write_text(json.dumps(responses))
     first = tick()
     assert first["status"] == "updated" and first["version"] == candidate.version, first
     state = json.loads((root / "state.json").read_text())
@@ -645,9 +709,12 @@ def switch_runtime(source, candidate, home, installation, archive):
         output = run([python, "-I", "-B", "-c", probe], home.env).stdout.strip()
         assert output == managed_runtime.VERSION + " " + str(expected.parent.parent), output
     assert run([home.python, "-I", "-B", "-m", "richi", "--version"], home.env).stdout.strip() == home.version()
+    active = home.wait_for_map(candidate.version, state["current"])
+    assert active["pid"] == home.map["pid"]
     home.activated(candidate, before)
     # A repeat must need neither the Python archive nor another installation.
-    feed.write_text(json.dumps({**json.loads(candidate.feed.read_text()), "exercise_runtime": True}))
+    checked = check_only()
+    assert checked["status"] == "up_to_date" and not checked["can_apply"], checked
     repeated = tick()
     assert repeated["status"] == "up_to_date", repeated
     assert json.loads((root / "state.json").read_text()) == state
@@ -758,6 +825,9 @@ def main(argv=None):
         runs = [("direct " + tag, "direct-" + tag, sources[tag], partial(direct, sources[tag], candidate))
                 for tag in selected]
         archive = runtime_archive(work, args.python_archive)
+        if archive:
+            fresh_runtime(work, candidate, archive)
+            print("Passed fresh private Python installation", flush=True)
         latest = max(selected, key=version_key)
         for tag in selected:
             fixture = archive if tag == latest else None
