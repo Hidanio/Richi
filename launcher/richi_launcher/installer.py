@@ -84,8 +84,13 @@ def install(args):
                   "shell_path": not args.no_path, "replace_existing_skill": args.replace_skill,
                   "database": "Existing stores and chat bindings are preserved; choose a workspace in your first chat"}
     build = managed_runtime.target() if not args.wheel else None
-    if build and (not owner or owner["phase"] == "creating"):
-        setup_plan["private_python"] = build
+    if build:
+        if not owner or owner["phase"] == "creating":
+            setup_plan["private_python"] = build
+        else:
+            setup_plan["private_python"] = (
+                "The installed updater may download a private Python, switch the original launcher "
+                "and rebuild both releases, even when the Richi version is unchanged")
     if args.dry_run:
         return dict(setup_plan, status="planned")
     if not _confirm(setup_plan, args.yes):
@@ -152,6 +157,7 @@ def install(args):
                 base_python = _install_python(prefix)
                 if base_python is None:
                     raise ConfigError("The managed Python target changed during installation")
+                owner["managed_python"] = str(base_python)
             else:
                 base_python = Path(getattr(sys, "_base_executable", sys.executable)).resolve()
             _run([base_python, "-I", "-m", "venv", str(prefix)])

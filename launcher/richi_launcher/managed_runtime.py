@@ -14,6 +14,7 @@ import tempfile
 from typing import NamedTuple
 
 from .config import ConfigError
+from .installation_files import sync_directory
 from .releases import _transfer
 
 
@@ -127,7 +128,9 @@ def _unpack(archive, root):
             elif member.isfile():
                 with bundle.extractfile(member) as source, path.open("xb") as output:
                     shutil.copyfileobj(source, output)
-                path.chmod(0o700 if member.mode & 0o111 else 0o600)
+                    output.flush()
+                    os.fchmod(output.fileno(), 0o700 if member.mode & 0o111 else 0o600)
+                    os.fsync(output.fileno())
             else:
                 raise ConfigError("Unsupported managed Python archive entry")
     for path, link in links:
@@ -237,16 +240,22 @@ def resolve(ctx):
         cleanup_staging(ctx)
         if root.exists():
             _verify(root, pin)
-            return python
-        root.parent.mkdir(mode=0o700, exist_ok=True)
-        with tempfile.TemporaryDirectory(prefix=".staging-", dir=root.parent) as temp:
-            (Path(temp) / ".richi-staging").write_bytes(os.fsencode(temp))
-            archive = Path(temp) / "python.tar.gz"
-            candidate = Path(temp) / "python"
-            _download(archive, root.name, pin)
-            _unpack(archive, candidate)
-            _verify(candidate, pin)
-            candidate.rename(root)
+        else:
+            root.parent.mkdir(mode=0o700, exist_ok=True)
+            with tempfile.TemporaryDirectory(prefix=".staging-", dir=root.parent) as temp:
+                (Path(temp) / ".richi-staging").write_bytes(os.fsencode(temp))
+                archive = Path(temp) / "python.tar.gz"
+                candidate = Path(temp) / "python"
+                _download(archive, root.name, pin)
+                _unpack(archive, candidate)
+                _verify(candidate, pin)
+                for directory, _, _ in os.walk(candidate, topdown=False):
+                    sync_directory(directory)
+                candidate.rename(root)
+        # The launcher may live on a different filesystem. Persist the
+        # destination before returning, including retries after fsync failed.
+        sync_directory(root.parent)
+        sync_directory(root.parent.parent)
         return python
     except (OSError, tarfile.TarError, EOFError, subprocess.TimeoutExpired) as exc:
         raise ConfigError("Cannot install managed Python: " + str(exc)) from exc

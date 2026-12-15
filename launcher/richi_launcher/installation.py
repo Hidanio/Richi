@@ -78,13 +78,16 @@ def _seed_state(ctx):
             "original_prefix": ctx["original_prefix"], "seed_bootstrap": ctx["bootstrap"],
             "current": "seed", "previous": None,
             "generations": {"seed": seed}}
-    base = (Path(ctx["original_prefix"]) / "bin/python").resolve()
-    if base.is_relative_to(Path(ctx["root"]) / "runtimes"):
-        state["managed_python"] = str(base)
-        from . import managed_runtime
-        from .installation_files import installer_owner
-        if base == managed_runtime.expected(ctx):
-            owner = installer_owner(Path(ctx["original_prefix"]))
+    from . import installation_files
+    prefix = Path(ctx["original_prefix"])
+    base = (prefix / "bin/python").resolve()
+    private = base.is_relative_to(Path(ctx["root"]) / "runtimes")
+    if private or (prefix / installation_files.MARKER).exists():
+        owner = installation_files.installer_owner(prefix)
+        if "managed_python" in owner and (not private or owner["managed_python"] != str(base)):
+            raise ConfigError("The original launcher no longer points to its managed Python")
+        if private:
+            state["managed_python"] = str(base)
             if owner["phase"] == "configured":
                 checksum = owner.get("wheel_sha256")
                 if (owner.get("version") != seed["version"] or not isinstance(checksum, str)
@@ -527,7 +530,10 @@ def apply_release(release, *, expected_generation=None, blocking=True,
                 _verify_owner(ctx, "seed", Path(ctx["original_prefix"]))
             else:
                 _atomic_json(original_marker, _owner(ctx, "seed"))
-            interpreter = runtime_transition.provision(ctx) if migrate else installed_python
+            interpreter = installed_python
+            if migrate or (installed_python and installed_python == managed_runtime.expected(ctx)):
+                # Revalidate venv, ensurepip and the rest of the known base before reuse.
+                interpreter = runtime_transition.provision(ctx)
             if before_stage is not None and not before_stage():
                 return dict(_summary(ctx, state), status="cancelled")
             generation, record = _prepare(ctx, release, candidates, interpreter)

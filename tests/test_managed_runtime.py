@@ -114,6 +114,23 @@ class RuntimeTests(unittest.TestCase):
             self.assertFalse(self.python.parent.parent.exists())
         self.run_mock.assert_not_called()
 
+    def test_sync_failures_never_hand_an_unpublished_base_to_the_launcher(self):
+        with patch.object(runtime.os, "fsync", side_effect=OSError("file sync")):
+            with self.assertRaisesRegex(ConfigError, "file sync"):
+                runtime.resolve(self.ctx)
+        self.assertFalse(self.python.exists())
+        parent = self.root / "runtimes"
+        def fail_publish(directory):
+            if directory == parent:
+                raise OSError("directory sync")
+        with patch.object(runtime, "sync_directory", side_effect=fail_publish):
+            for _ in range(2):
+                with self.assertRaisesRegex(ConfigError, "directory sync"):
+                    runtime.resolve(self.ctx)
+                self.assertTrue(self.python.exists())
+        self.assertEqual(runtime.resolve(self.ctx), self.python)
+        self.assertEqual(self._transfer_mock.call_count, 2)
+
     def test_wrong_version_or_prefix_never_published(self):
         self.run_mock.side_effect = None
         self.run_mock.return_value = subprocess.CompletedProcess([], 0, b"3.15.3 /some/other/python\n")

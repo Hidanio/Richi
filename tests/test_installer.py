@@ -94,6 +94,18 @@ class FirstInstallFailureTests(unittest.TestCase):
         with patch.object(installer, "_run", side_effect=[json.dumps(ok), "{}"]):
             self.assertEqual(self.run_install()["status"], "configured")
 
+    def test_online_rerun_preview_discloses_possible_switch_without_invoking_console(self):
+        self.prefix.mkdir()
+        marker = {"format_version": 1, "prefix": str(self.prefix), "phase": "configured"}
+        (self.prefix / installer.MARKER).write_text(json.dumps(marker))
+        self.args.dry_run = True
+        with patch.object(installer.managed_runtime, "target", return_value="cpython-3.15.3"), \
+                patch.object(installer, "_run") as run, patch.object(installer.releases, "fetch_release") as fetch:
+            plan = self.run_install()
+        self.assertIn("may download", plan["private_python"])
+        run.assert_not_called()
+        fetch.assert_not_called()
+
     def test_online_install_uses_private_python_and_bundled_pip(self):
         manifest = {"version": "1.5.1", "wheel": {"sha256": "a" * 64}}
         private = self.home / "managed/bin/python3.15"
@@ -111,6 +123,7 @@ class FirstInstallFailureTests(unittest.TestCase):
         self.assertEqual(run.call_args_list[0].args[0], [private, "-I", "-m", "venv", str(self.prefix)])
         self.assertFalse(any("--upgrade" in call.args[0] for call in run.call_args_list))
         provision.assert_called_once()
+        self.assertEqual(json.loads((self.prefix / installer.MARKER).read_text())["managed_python"], str(private))
 
     def test_interrupted_owned_environment_is_kept_as_a_backup(self):
         self.prefix.mkdir()

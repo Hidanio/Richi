@@ -11,6 +11,7 @@ from pathlib import Path
 import uuid
 
 from .config import ConfigError
+from .installation_files import sync_directory as _sync
 from .installation_files import MAX_FILE, change, contents, file_value, safe_path, snapshot
 
 JOURNAL = "setup-pending.json"
@@ -51,14 +52,6 @@ def managed_file(path, data, *, expected, label):
     elif before["kind"] != "file" or digest(contents(before)) != expected:
         raise ConfigError("Managed " + label + " was edited or removed: " + str(path))
     return change(path, file_value(data, before.get("mode", 0o600)), before=before)
-
-
-def _sync(directory):
-    descriptor = os.open(str(directory), os.O_RDONLY)
-    try:
-        os.fsync(descriptor)
-    finally:
-        os.close(descriptor)
 
 
 def replace(path, expected, value):

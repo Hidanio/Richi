@@ -12,6 +12,14 @@ MARKER = ".richi-first-install.json"
 MAX_FILE = 1024 * 1024
 
 
+def sync_directory(directory):
+    descriptor = os.open(str(directory), os.O_RDONLY)
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
+
+
 def safe_path(path):
     path = Path(os.path.abspath(os.path.expanduser(str(path))))
     if any(ord(c) < 32 or ord(c) == 127 for c in str(path)):

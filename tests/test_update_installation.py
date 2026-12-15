@@ -114,6 +114,32 @@ class InstallationTests(unittest.TestCase):
             marker.write_text(json.dumps(dict(owner, wheel_sha256="a" * 64)))
             self.assertEqual(installation.status()["current"]["wheel_sha256"], "a" * 64)
 
+    def test_private_seed_checks_the_recorded_base_even_before_first_update(self):
+        from richi_launcher import installer, managed_runtime, runtime_transition
+        target = self.root / "runtimes/private/bin/python3.15"
+        target.parent.mkdir(parents=True)
+        target.write_bytes(b"fixture")
+        marker = dict(format_version=1, prefix=str(self.prefix), version="0.1.0", phase="configured",
+                      managed_python=str(target), wheel_sha256="b" * 64)
+        (self.prefix / installer.MARKER).write_text(json.dumps(marker))
+        self.assertFalse(installation.status()["supported"])
+        with self.assertRaisesRegex(ConfigError, "no longer points"):
+            self.apply("0.2.0")
+        self.assertFalse((self.root / "state.json").exists())
+        python = self.prefix / "bin/python"
+        python.unlink()
+        python.symlink_to(target)
+        with patch.object(managed_runtime, "expected", return_value=target), \
+                patch.object(runtime_transition, "provision", side_effect=ConfigError("modified base")) as verify, \
+                patch.object(installation, "_stage") as stage:
+            self.assertEqual(installation.status()["current"]["wheel_sha256"], "b" * 64)
+            verify.assert_not_called()
+            with self.assertRaisesRegex(ConfigError, "modified base"):
+                self.apply("0.2.0")
+            verify.assert_called_once()
+            stage.assert_not_called()
+        self.assertFalse((self.root / "state.json").exists())
+
     def test_managed_seed_cannot_silently_stage_on_a_redirected_interpreter(self):
         self.apply("0.2.0")
         state = self.state()
