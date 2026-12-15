@@ -127,6 +127,25 @@ class CheckpointRetrievalTests(unittest.TestCase):
                 outside = self.read(cmd, "workers=2,rows=5", project="beta")["results"]
                 self.assertFalse(any("checkpoints" in card for card in outside))
 
+    def test_literal_condition_values_are_never_matched_as_a_prefix(self):
+        from richi import search_index
+
+        self.entry()
+        values = {"dataset": "batch[0]", "type": "decimal(18,2)", "workers": "2,000", "lang": "python(3.12)"}
+        self.point(conditions=values)
+        self.point(id="p2", topic="alternative", status="accepted",
+                   conditions=dict(dataset="batch", type="decimal", workers="2", lang="python"))
+        for indexed in (False, True):
+            if indexed:
+                with memory.transaction(self.conn):
+                    search_index.build(self.conn, memory)
+            for cmd in ("recall", "brief"):
+                for query in [*(f"{k}={v}" for k, v in values.items()), "workers=2,000,type=decimal(18,2)"]:
+                    with self.subTest(query=query, cmd=cmd, indexed=indexed):
+                        preview = self.read(cmd, query, project="alpha")["results"][0]["checkpoints"]
+                        self.assertEqual(preview["condition_match"], "exact")
+                        self.assertEqual(preview["items"][0]["id"], "p1")
+
     def test_handoff_carries_direct_rejection_and_marks_truncation(self):
         self.entry()
         self.point(id="stop", why="230 ms exceeds 200 ms", conditions={"workers": "2"},

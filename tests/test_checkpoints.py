@@ -154,6 +154,8 @@ class CheckpointTests(TestCase):
         self.cli(*args, "c2", "--id", "c3", "--by", "reviewer", "--reason", "Same inputs")
         with self.assertRaises(checkpoints.CheckpointConflict):
             self.cli(*args, "c2", "--id", "c3")
+        with self.assertRaises(checkpoints.CheckpointConflict):
+            self.put(point("c3", base="c2", summary="A different conclusion"))
         self.assertEqual(self.cli(*args, "c2", "--id", "c3", "--by", "reviewer",
                                   "--reason", "Same inputs")["status"], "replayed")
 

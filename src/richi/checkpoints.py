@@ -414,7 +414,7 @@ class _Journal:
         identity, topic = point["id"], point["topic"]
         old = self.find(identity)
         if old is not None:
-            if point != {k: v for k, v in old.items() if k in FIELDS}:
+            if old.get("confirmation") != confirmation or point != {k: v for k, v in old.items() if k in FIELDS}:
                 raise CheckpointConflict("Checkpoint ID already used with a different payload: " + identity)
             return dict(id=identity, topic=topic, status="replayed", created_at=old["created_at"])
 

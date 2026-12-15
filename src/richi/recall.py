@@ -1435,6 +1435,25 @@ def _prefer_exact_conditions(items):
         items.sort(key=lambda item: preferred.isdisjoint(item["reasons"]))
 
 
+def _condition_pairs(question):
+    """Preserve values like decimal(18,2), batch[0] and 2,000 verbatim."""
+    wrappers = {"(": ")", "[": "]", "{": "}", '"': '"', "'": "'", "`": "`"}
+    # A comma or semicolon separates two assignments only when a key follows.
+    # A value ends at whitespace or the next assignment, never at punctuation
+    # inside it. Remove a matching wrapper only if it opened before the key.
+    markers = list(re.finditer(r"""(?:^|\s|[,;]\s*)([(\[{"'`]?)([\w.-]+)\s*=\s*""", question))
+    pairs = []
+    for i, marker in enumerate(markers):
+        opener, key = marker.groups()
+        stop = markers[i + 1].start() if i + 1 < len(markers) else len(question)
+        tokens = question[marker.end():stop].split(maxsplit=1)
+        value = tokens[0] if tokens else ""
+        if opener and value.endswith(wrappers[opener]):
+            value = value[:-1]
+        pairs.append((key, value))
+    return pairs, bool(pairs) and len(pairs) == question.count("=") and all(v for _, v in pairs)
+
+
 def _checkpoint_matches(conn, query, question_text, terms, keys, states, project, anchor_project, api):
     """Match tasks through their current scoped topic checkpoints (never historical snapshots)."""
     if project and anchor_project and project != anchor_project:
@@ -1445,11 +1464,7 @@ def _checkpoint_matches(conn, query, question_text, terms, keys, states, project
     scope_project = anchor_project or project
     cp_terms = [normalize(term) for term in terms if len(term) > 1]
     measured = measurements.MeasurementQuery(question_text)
-    # Keep values verbatim. Tokenization discards single digits and can
-    # conflate a measurement or another field with the requested condition.
-    conditions = re.findall(r"""(?:^|[\s,;(\[{"'`])([\w.-]+)\s*=\s*([^\s,;?()\[\]{}"'`=]*)""", question_text)
-    # Never label a partial parse as an exact match.
-    complete = bool(conditions) and len(conditions) == question_text.count("=")
+    conditions, complete = _condition_pairs(question_text)
     if conditions:
         # A structured match shares at least one key. Even one-letter keys
         # and stop words have prefixes, while punctuation-only keys may not.

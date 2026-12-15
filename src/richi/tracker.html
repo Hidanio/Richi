@@ -269,6 +269,7 @@ const words={
   checkpointNoDependents:['Нет зависимых решений.','No dependent decisions.'],
   checkpointEmpty:['Решений пока нет.','No decisions recorded yet.'],checkpointLatest:['Последняя запись','Latest entry'],checkpointPrevious:['Предыдущая запись','Earlier entry'],
   checkpointConfirmation:['Повторное подтверждение','Reconfirmation'],
+  checkpointUnknownReviewer:['Проверяющий не указан','Reviewer unspecified'],
   checkpointEvidenceEntry:['Запись-источник','Evidence entry'],
   checkpointWhy:['Почему','Why'],checkpointNext:['Следующий шаг','Next step'],checkpointReopen:['Почему вернулись к теме','Reason for reopening'],
   checkpointDepends:['Зависит от','Depends on'],checkpointRecheck:['Нужно перепроверить','Needs rechecking'],checkpointDetails:['Источники и связи','Sources and links'],
@@ -994,10 +995,7 @@ function checkpointEntry(point,task,page,panelLink){
     const line=node('p',undefined,'summary');line.append(node('strong',label+' · '),text);row.append(line);
   }
   field(t('checkpointWhy'),point.why);
-  if(point.confirmation){
-    const {by,reason}=point.confirmation;
-    field(t('checkpointConfirmation'),[by||point.by,reason].filter(Boolean).join(' · '));
-  }
+  if(point.confirmation)field(t('checkpointConfirmation'),confirmationText(point.confirmation));
   field(t('checkpointReopen'),point.reopen_reason);
   const conditions=Object.entries(point.conditions||{}).map(([name,value])=>name+' = '+value);
   if(conditions.length)field(t('checkpointConditions'),conditions.join('\n'));
@@ -1158,6 +1156,9 @@ function renderCheckpointResumePanel(resume,task,scope,closeLink){
 function checkpointSourceDetails(source){
   return [source.label,source.locator,source.revision,source.sha256,source.observed_at].filter(Boolean).join(' · ');
 }
+function confirmationText(value){
+  return value?[value.by||t('checkpointUnknownReviewer'),value.reason].filter(Boolean).join(' · '):'—';
+}
 function renderCheckpointDiffPanel(diff,panelLink,closeLink){
   const panel=node('section',undefined,'checkpoint-panel');
   const head=node('div',undefined,'checkpoint-nav');
@@ -1180,7 +1181,7 @@ function renderCheckpointDiffPanel(diff,panelLink,closeLink){
   for(const [field,pair] of Object.entries(diff.field_changes||{})){
     const box=node('div',undefined,'checkpoint');
     const confirmation=field==='confirmation';
-    const display=value=>confirmation?[value?.by,value?.reason].filter(Boolean).join(' · ')||'—':value??'—';
+    const display=value=>confirmation?confirmationText(value):value??'—';
     box.append(node('strong',confirmation?t('checkpointConfirmation'):field),
       node('p',t('checkpointBefore')+' · '+display(pair.before),'meta'),
       node('p',t('checkpointAfter')+' · '+display(pair.after),'summary'));
