@@ -2,6 +2,7 @@
 import argparse
 import contextlib
 import io
+from itertools import product
 import json
 import os
 from pathlib import Path
@@ -132,9 +133,10 @@ class FirstInstallFailureTests(unittest.TestCase):
 
     def test_initial_consent_only_schedules_after_setup_with_installed_python(self):
         manifest = {"version": "1.5.2", "wheel": {"sha256": "a" * 64}}
-        for i, (options, expected) in enumerate((([], True), (["--yes"], False),
-                (["--yes", "--auto-update"], True), (["--no-auto-update"], False),
-                (["--yes", "--no-auto-update"], False))):
+        cases = (([], True), (["--yes"], False), (["--yes", "--auto-update"], True),
+                 (["--no-auto-update"], False), (["--yes", "--no-auto-update"], False),
+                 (["--version", "1.5.2"], False))
+        for i, (target, (options, expected)) in enumerate(product((None, "cpython-3.15.3"), cases)):
             prefix = self.home / str(i)
             def run(command, **kwargs):
                 if "auto_update.enable" in str(command):
@@ -142,10 +144,11 @@ class FirstInstallFailureTests(unittest.TestCase):
                     self.assertEqual(json.loads((prefix / installer.MARKER).read_text())["phase"], "configured")
                     return json.dumps(self.scheduled())
                 return "{}"
-            with self.subTest(options=options), patch.object(installer.releases, "fetch_release",
+            with self.subTest(options=options, target=target), patch.object(installer.releases, "fetch_release",
                     return_value={"manifest": manifest}), patch.object(installer.releases, "download_wheel",
                     return_value=self.home / "wheel"), patch("richi_launcher.installation._compatible"), \
-                    patch.object(installer.managed_runtime, "target", return_value=None), \
+                    patch.object(installer.managed_runtime, "target", return_value=target), \
+                    patch.object(installer.managed_runtime, "resolve", return_value=self.home / "private/python"), \
                     patch.object(installer, "_confirm", return_value=True), \
                     patch.object(installer, "_run", side_effect=run) as commands, \
                     contextlib.redirect_stdout(io.StringIO()) as output:
@@ -248,6 +251,21 @@ class FirstInstallFailureTests(unittest.TestCase):
                 self.run_install()
             confirm.assert_not_called()
         self.assertFalse(self.prefix.exists())
+
+    def test_invalid_pin_never_falls_back_to_latest(self):
+        self.prefix.mkdir()
+        marker = {"format_version": 1, "prefix": str(self.prefix), "phase": "configured"}
+        (self.prefix / installer.MARKER).write_text(json.dumps(marker))
+        for prefix in (self.home / "new", self.prefix):
+            for mode in ("--dry-run", "--yes"):
+                for version in ("", " ", "latest", "1.5"):
+                    with self.subTest(prefix=prefix, mode=mode, version=version), \
+                            contextlib.redirect_stderr(io.StringIO()) as err, \
+                            patch.object(installer, "_confirm") as confirm, patch.object(installer, "_run") as run:
+                        self.assertEqual(installer.main(["--prefix", str(prefix), mode, "--version", version]), 1)
+                        self.assertIn("X.Y.Z", err.getvalue())
+                        confirm.assert_not_called()
+                        run.assert_not_called()
 
     def test_repeated_pinned_install_requires_the_requested_active_release(self):
         self.prefix.mkdir()

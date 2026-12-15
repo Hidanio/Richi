@@ -147,6 +147,8 @@ def _schedule(python):
 
 
 def install(args):
+    if args.version is not None:
+        releases.version_tuple(args.version)
     if bool(args.wheel) != bool(args.manifest) or (args.wheel and args.version):
         raise ConfigError("Use --wheel with --manifest, or --version for an official release")
     if sys.platform not in {"darwin", "linux"} or sys.version_info < (3, 9):
