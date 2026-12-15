@@ -792,16 +792,17 @@ class InstallationTests(unittest.TestCase):
             self.assertFalse(auto.status()["auto_install"])
             self.assertIsNone(auto.status()["quarantine"])
 
-    def test_failed_stage_journal_write_retries_without_downloading(self):
+    def test_failed_precommit_journal_writes_retry_without_quarantining(self):
         from richi_launcher import releases
         with self.scheduled_switch() as auto:
             before = self.state()
-            releases.download_wheel.reset_mock()
             write = auto._write
-            for after_replace in (False, True):
+            for prepared, after_replace in ((False, False), (False, True), (True, False), (True, True)):
+                releases.download_wheel.reset_mock()
                 def fail(ctx, name, state):
                     attempt = state.get("in_progress") or {}
-                    if name == "auto-state.json" and attempt.get("phase") == "applying":
+                    if (name == "auto-state.json" and attempt.get("phase") == "applying"
+                            and bool(attempt.get("target_generation")) == prepared):
                         if after_replace:
                             write(ctx, name, state)
                         raise OSError("journal sync failed")
@@ -813,10 +814,32 @@ class InstallationTests(unittest.TestCase):
                 self.assertIn("journal sync failed", result["error"])
                 self.assertIsNone(auto.status()["quarantine"])
                 self.assertIsNone(auto.status()["in_progress"])
-                releases.download_wheel.assert_not_called()
+                self.assertEqual(releases.download_wheel.call_count, 2 if prepared else 0)
                 self.assertEqual(self.state(), before)
+                self.assertEqual({p.name for p in (self.root / "versions").iterdir()}, set(before["generations"]))
             with patch.object(auto, "_now", return_value=auto.status()["next_due"]):
                 self.assertEqual(auto.run()["status"], "updated")
+
+    def test_approval_error_after_pointer_commit_recovers_the_selected_pair(self):
+        with self.scheduled_switch() as auto:
+            write = auto._write
+            failed = False
+            def fail_once(ctx, name, state):
+                nonlocal failed
+                attempt = state.get("in_progress") or {}
+                if (not failed and name == "auto-state.json" and attempt.get("target_generation")
+                        and attempt["target_generation"] == state.get("approved_generation")):
+                    failed = True
+                    raise OSError("approval sync failed")
+                write(ctx, name, state)
+            with patch.object(auto, "_write", side_effect=fail_once):
+                self.assertEqual(auto.run()["status"], "recovered_updated")
+            state = self.state()
+            self.assertEqual(state["generations"][state["current"]]["version"], "0.4.0")
+            self.assertEqual(auto._state(self.ctx)["approved_generation"], state["current"])
+            self.assertIsNone(auto.status()["quarantine"])
+            self.assertIsNone(auto.status()["in_progress"])
+            self.assertEqual(installation._stage.call_count, 2)
 
     def test_interrupted_provision_without_previous_retries_before_staging(self):
         from richi_launcher import releases, runtime_transition

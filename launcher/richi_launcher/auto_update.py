@@ -341,7 +341,14 @@ def _finish(ctx, attempt, outcome, *, version=None, error=None, retry=False,
 
 
 class _JournalError(ConfigError):
-    """The candidate has not yet been downloaded or tested."""
+    """A journal write failed before the installation pointer could change."""
+
+
+def _write_attempt(ctx, state):
+    try:
+        _write(ctx, "auto-state.json", state)
+    except OSError as exc:
+        raise _JournalError(str(exc)) from exc
 
 
 def _before_stage(ctx, attempt, version, checksum):
@@ -352,10 +359,7 @@ def _before_stage(ctx, attempt, version, checksum):
             return False
         attempt.update(phase="applying", version=version, wheel_sha256=checksum)
         state["in_progress"] = attempt
-        try:
-            _write(ctx, "auto-state.json", state)
-        except OSError as exc:
-            raise _JournalError(str(exc)) from exc
+        _write_attempt(ctx, state)
         return True
 
 
@@ -373,7 +377,7 @@ def _activation_guard(ctx, attempt):
             # Persist the unique destination *before* committing the pointer.
             # A manual activation of identical bytes gets a different ID.
             active["target_generation"] = generation
-            _write(ctx, "auto-state.json", state)
+            _write_attempt(ctx, state)
 
         yield prepare if allowed else False
         if allowed:

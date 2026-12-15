@@ -93,7 +93,12 @@ class SeedSwitchTests(unittest.TestCase):
         local = {"supported": True, "current": {"generation": "bridge"}, "previous": {"generation": "seed"}}
         with patch.object(bootstrap, "context", return_value=self.ctx), \
                 patch.object(bootstrap, "read_state", return_value=self.state), \
-                patch.object(managed_runtime, "expected", return_value=self.target):
+                patch.object(managed_runtime, "target", return_value=self.target.parent.parent.name):
+            self.assertTrue(runtime_transition.pending(local))
+            extra = self.anchor.parent / "other-1.dist-info"
+            extra.mkdir()
+            self.assertFalse(runtime_transition.pending(local))
+            extra.rmdir()
             self.assertTrue(runtime_transition.pending(local))
             self.state["current"] = "replacement"
             self.assertFalse(runtime_transition.pending(local))

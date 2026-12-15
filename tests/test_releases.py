@@ -99,9 +99,11 @@ class ReleaseTests(unittest.TestCase):
         date = formatdate(2000000000, usegmt=True)
         for code in (403, 429, 503):
             error = HTTPError(releases._API, code, "busy", {"Retry-After": date}, io.BytesIO())
+            self.addCleanup(error.close)
             self.assertEqual(releases._http_failure(error).retry_at, 2000000000)
         for delay in ("", "never", "1234567890123", "Fri, 32 Dec 2027 02:00:00 GMT"):
             error = HTTPError(releases._API, 403, "denied", {"Retry-After": delay}, io.BytesIO())
+            self.addCleanup(error.close)
             self.assertIs(type(releases._http_failure(error)), ConfigError)
 
     def open_responses(self, mapping):
