@@ -21,8 +21,9 @@ const params=new URLSearchParams(),projectViews=['overview','knowledge'],priorUr
 const history={pushState(_state,_title,url){priorUrls.push(location.href);location.href=url.href},
   replaceState(_state,_title,url){location.href=url.href}};
 const node=(tag,text='')=>({tagName:tag.toUpperCase(),textContent:text,children:[],dataset:{},
-  classList:{toggle(){},add(){}},append(...children){this.children.push(...children)},
-  replaceChildren(...children){this.children=children;this.textContent=''},setAttribute(){}});
+  classList:{toggle(){},add(){},remove(){}},append(...children){this.children.push(...children)},
+  after(){},scrollIntoView(){},attributes:{},setAttribute(k,v){this.attributes[k]=String(v)},removeAttribute(k){delete this[k]},
+  replaceChildren(...children){this.children=children;this.textContent=''}});
 const elements=new Map(),$=id=>{
   if(!elements.has(id))elements.set(id,{...node('div'),open:false,value:'',close(){this.open=false}});
   return elements.get(id);
@@ -58,7 +59,7 @@ const board={columns:Object.fromEntries(stages.map(s=>[s,{items:[]}])),projects:
 
 @unittest.skipUnless(shutil.which("node"), "Node.js is needed for browser-script regressions")
 class TrackerSyncTests(TrackerBrowserFixture, unittest.TestCase):
-    def test_timeline_nests_branches_and_reads_dependents_only_when_opened(self):
+    def test_task_summary_and_lane_keep_experiments_separate_from_dependencies(self):
         source = (serve.BASE / "tracker.html").read_text(encoding="utf-8")
         render = source[source.index("function checkpointEntry("):source.index("function renderDetail(")]
         timeline = (serve.BASE / "map_assets" / "checkpoint_timeline.js").read_text(encoding="utf-8")
@@ -66,56 +67,80 @@ class TrackerSyncTests(TrackerBrowserFixture, unittest.TestCase):
 const language='en',readingText=text=>node('p',text),record={native_id:'a',project_ids:['demo']};
 location.href='http://localhost/tracker?project=demo&ref=entry%3Aa';
 replies.push(respond(card));await load();
-assert.equal(new URL(requests.pop().url,location.href).searchParams.get('checkpoints'),'tree');
-const point={id:'a',topic:'root',stage:'trial',by:'agent',status:'done',current:true,number:1,
+assert.equal(new URL(requests.pop().url,location.href).searchParams.get('checkpoints'),'summary');
+const point={id:'a',topic:'root',stage:'trial',by:'agent',status:'done',current:true,number:1,branches:[],
   created_at:'2026-01-02T03:04:05Z',summary:'Measured',why:'Compare',sources:[]};
-const child={...point,id:'cache',number:2,topic:'cache',branch_from:'a',origin_number:1,status:'rejected'};
-const nested={...child,id:'trial',number:3,topic:'trial',branch_from:'cache',origin_number:2};
-const page={tree:true,project:'demo',total:3,offset:0,branch_count:2,items:[point,child,nested]};
-const section=checkpointSection(record,page);
+const child={...point,id:'cache',number:2,topic:'cache',branch_from:'a',status:'rejected',count:1};
+const nested={...child,id:'trial',number:3,topic:'trial',branch_from:'cache'};
+const page={tree:true,project:'demo',total:1,offset:0,branch_count:2,items:[{...point,branches:[child]}]};
 const find=(el,tag)=>typeof el==='string'?[]:[...(el.tagName===tag?[el]:[]),...el.children.flatMap(n=>find(n,tag))];
 const text=el=>typeof el==='string'?el:el.textContent+' '+el.children.map(text).join(' ');
-const lines=find(section,'OL');
-assert.equal(lines.length,3);
-assert.equal(find(lines[1],'OL').length,2);
-const origin=find(lines[1],'A')[0].href;
-assert.equal(origin.searchParams.get('checkpoint_impact'),'a');
-assert.equal(origin.searchParams.get('checkpoints'),'tree');
-const row=lines[0].children[0].children[0];
-assert.equal(row.tagName,'DETAILS');
-assert.equal(row.open,false);
+const summary=node('article');
+assert.equal(taskCheckpointTabs(summary,record,{summary:true,latest:point,total:3,branch_count:2}),false);
+assert.equal(find(summary,'OL').length,0);
+location.href=find(summary,'A')[1].href.href;
+assert.equal(cardRequest().get('checkpoints'),'tree');
+const section=checkpointSection(record,page);
+const buttons=el=>find(el,'BUTTON').filter(b=>b.dataset.checkpoint);
+const [main,fork]=buttons(section);
+assert.equal(main.attributes['aria-expanded'],'false');
+assert.equal(buttons(section).length,2);
+assert.ok(!text(section).includes('cache'));
+fork.click();assert.equal(fork.attributes['aria-expanded'],'true');
+assert.equal(cardRequest().get('checkpoint_pick'),'a');
+assert.equal(cardUrl('entry:other').searchParams.has('checkpoint_pick'),false);
+const moved=checkpointSection(record,{...page,offset:20,total:21});
+assert.equal(buttons(moved)[1].attributes['aria-expanded'],'true');
+const resume=find(moved,'A').find(a=>a.textContent==='checkpointContinue').href.searchParams;
+assert.equal(resume.get('checkpoint_offset'),'20');assert.equal(resume.has('checkpoint_pick'),false);
+const branch=find(section,'A').find(a=>text(a).includes('cache'));
+assert.equal(branch.href.searchParams.get('checkpoint_impact'),'cache');
+assert.equal(branch.href.searchParams.get('checkpoints'),'tree');
 assert.equal(requests.length,0);
+fork.click();assert.ok(!text(section).includes('cache'));
 const result={target:point,related_records:[],affected_checkpoints:[
   {checkpoint:child,chain:['a','cache']},
   {checkpoint:{...nested,current:false},chain:['old','cache','trial']}]};
 replies.push(respond({checkpoints:{impact:result}}));
-row.open=true;row.ontoggle();await new Promise(setImmediate);
+main.click();await new Promise(setImmediate);
+assert.equal(cardRequest().get('checkpoint_impact'),'a');
 const q=new URL(requests[0].url,location.href).searchParams;
 assert.equal(q.get('checkpoint_impact'),'a');assert.equal(q.get('ref'),'entry:a');assert.equal(q.get('project'),'demo');
-for(const expected of ['checkpointDirect','checkpointIndirect','checkpointPrevious','checkpointEarlier','old → cache → trial'])
-  assert.ok(text(row).includes(expected),expected);
-const redraw=checkpointSection(record,page);
-assert.equal(find(redraw,'DETAILS')[0].open,true);
-assert.equal(find(checkpointSection(record,{...page,project:'other'}),'DETAILS')[0].open,false);
-row.open=false;row.ontoggle();
-assert.equal(find(checkpointSection(record,page),'DETAILS')[0].open,false);
-const later=checkpointSection(record,{...page,offset:20,previous_offset:0,items:[nested]});
-assert.equal(find(later,'A').find(a=>a.textContent==='prev').href.searchParams.get('checkpoint_offset'),'0');
-location.href=origin.href;
-const selected={...page,impact:result};
-const direct=find(checkpointSection(record,selected),'DETAILS')[0];
-assert.equal(direct.open,true);
-direct.ontoggle();assert.equal(requests.length,1);
-data={...card,checkpoints:selected};pollRead=true;replies.push(respond(data));
-await refreshBoard();
+for(const expected of ['checkpointDirect','checkpointIndirect','checkpointPrevious','checkpointEarlier'])
+  assert.ok(text(section).includes(expected),expected);
+assert.equal(main.attributes['aria-expanded'],'true');assert.equal(fork.attributes['aria-expanded'],'false');
+const full=find(section,'DETAILS').find(el=>text(el).includes('checkpointAllImpact'));
+assert.ok(!text(full).includes('old → cache → trial'));
+full.open=true;full.ontoggle();assert.ok(text(full).includes('old → cache → trial'));
+assert.equal(buttons(checkpointSection(record,{...page,project:'other'}))[0].attributes['aria-expanded'],'false');
+main.click();assert.equal(main.attributes['aria-expanded'],'false');
+fork.click();
+assert.equal(buttons(checkpointSection(record,page))[1].attributes['aria-expanded'],'true');
+location.href=branch.href.href;
+const selected={...page,items:[{...child,branches:[nested]}],lane:{id:'cache',topic:'cache',origin_id:'a',origin_number:1},
+  impact:{...result,target:child,affected_checkpoints:[]}};
+const branchView=checkpointSection(record,selected),[direct]=buttons(branchView);
+assert.equal(direct.attributes['aria-expanded'],'true');
+assert.ok(text(branchView).includes('checkpointNoDependents'));
+assert.equal(find(branchView,'A').find(a=>a.textContent.includes('checkpointLineBack')).href.searchParams.get('checkpoint_impact'),'a');
+data={...card,checkpoints:selected};pollRead=true;replies.push(respond(data));await refreshBoard();
 assert.equal(requests.length,2);
-direct.open=false;direct.ontoggle();
+direct.click();
 assert.equal(new URL(location.href).searchParams.has('checkpoint_impact'),false);
-assert.equal(new URL(location.href).searchParams.get('checkpoint_offset'),'0');
-replies.push(respond({checkpoints:{impact:{...result,affected_checkpoints:[]}}}));
-direct.open=true;direct.ontoggle();await new Promise(setImmediate);
-assert.ok(text(direct).includes('checkpointNoDependents'));
-assert.equal(requests.length,3);
+assert.equal(cardRequest().get('checkpoint_lane'),'cache');
+assert.equal(cardRequest().get('checkpoint_offset'),'0');
+assert.equal(cardUrl('entry:other').searchParams.has('checkpoint_lane'),false);
+const later=checkpointSection(record,{...selected,offset:20,previous_offset:0,total:21});
+const next=find(later,'A').find(a=>a.textContent.includes('checkpointLaterPage')).href;
+assert.equal(next.searchParams.get('checkpoint_lane'),'cache');
+assert.equal(next.searchParams.get('checkpoint_offset'),'0');
+assert.equal(find(later,'A').find(a=>a.textContent==='checkpointHistory').href.searchParams.has('checkpoint_lane'),false);
+const continuation=find(later,'A').find(a=>a.textContent==='checkpointContinue').href.searchParams;
+assert.equal(continuation.get('checkpoint_offset'),'20');assert.equal(continuation.get('checkpoint_lane'),'cache');
+writeComparePick({task:'a',project:'demo',id:'cache'});
+assert.equal(readComparePick('a','demo').id,'cache');
+data={...card,store_id:'other-store'};
+assert.equal(readComparePick('a','demo'),null);
 """)
 
     def test_decision_history_keeps_its_page_on_refresh_and_resets_on_other_cards(self):
@@ -145,7 +170,7 @@ assert.equal(urls.next.searchParams.get('offset'),'25');
 assert.equal(urls.next.searchParams.get('full'),'1');
 assert.equal(urls.prev.searchParams.has('checkpoint_offset'),false);
 assert.equal(urls.checkpointCurrent.searchParams.get('checkpoints'),'current');
-assert.equal(urls.checkpointTree.searchParams.get('checkpoints'),'tree');
+assert.equal(urls.checkpointLine.searchParams.get('checkpoints'),'tree');
 assert.equal(urls.checkpointCurrent.hash,'#checkpoints');
 assert.equal(urls.checkpointTopic.searchParams.get('checkpoint_topic'),'cache');
 assert.equal(urls.checkpointTopic.searchParams.has('checkpoint_offset'),false);

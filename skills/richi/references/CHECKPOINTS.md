@@ -30,12 +30,23 @@ one per topic by default. `--history` includes prior revisions and `--topic`
 selects an exact topic. The default `--limit` is 20 (1–100). While `has_more`
 is true, pass `next_offset` as the next zero-based `--offset`.
 
-Open **Task decisions** on the task card. For a shared task, select the project
-first. **Task timeline** opens by default and shows the main line and its
-branches. Expand a checkpoint to see which decisions depend on it directly or
-through other checkpoints, including earlier revisions. Switch to
-**Latest by topic** or **Full history**. Follow **Topic history** to see only
-revisions of one decision. Use **Continue research** (also available from a task
+For a shared task, select the project first. The default **Task** tab shows
+the active step or, if none is active, the latest checkpoint. The summary
+also shows how many checkpoints and branches the task has.
+
+Open **Task timeline** in the same task to use the full width of the card.
+On wide screens, use the arrows to scroll along the line. On narrow screens,
+the checkpoints form a short vertical list. Each page shows up to 20 checkpoints
+from one line. Use **Earlier** and **Later** to change pages.
+
+Select a checkpoint to see a short list of decisions that depend on it directly
+or through other checkpoints. Select it again to close it. Only one checkpoint
+opens at a time. **Branches** opens separately and lists the titles, statuses
+and summaries of the branches that start at that checkpoint. Select a trial
+to follow its own line. Follow the link to the original checkpoint to return.
+
+Switch to **Latest by topic** or **Full history**. Follow **Topic history** to
+see revisions of one decision. Use **Continue research** (also available from a task
 card on the map) to inspect interrupted topics, surviving temporary files and a
 plain-text continuation prompt with CLI verification commands. Use **Compare
 with previous** or **Select to compare** to diff two revisions, **Decision
@@ -176,9 +187,11 @@ under a new topic. Save this example as `trial.json`.
 richi --project-path . checkpoint put task:EXAMPLE-17 --project demo --json trial.json
 ```
 
-The timeline shows `trial-4w-1` branching from `batch-1` even if `batch-2` has
-since replaced it. Use the exact ID of any earlier checkpoint in this task and
-project for `branch_from`. Several branches can start at the same point. To nest
+In **Task timeline**, open **Branches** at `batch-1` and select
+`four-worker-trial` to see `trial-4w-1`. The branch stays attached to
+`batch-1` even if `batch-2` has since replaced it.
+Use the exact ID of any earlier checkpoint in this task and project for
+`branch_from`. Several branches can start at the same point. To nest
 a branch, start a new topic from a checkpoint on an existing branch.
 
 Topics created without `branch_from`, including older topics, stay on the main
