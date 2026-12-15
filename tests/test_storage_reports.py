@@ -125,7 +125,7 @@ class StorageReportTests(unittest.TestCase):
         source = dict(reference="trial.csv", locator="row 7", measurements=[
             dict(metric="volume", value="1920*1080*3", unit="B", sample="10*20*30")])
         example = ("~~~~md\n\n- **Why:** [example](https://example.test/)\n"
-                   "- **Author & stage:** fake · test\n- **Sources:** `s`\n\n"
+                   "- **Author & stage:** fake · test\n- **Sources:** `trial.csv`\n\n"
                    "### Topic (`accepted`, `abc`)\n\n~~~sql\nSELECT 2\n~~~\n~~~~")
         fixture.put(points.point("a1", status="accepted", sources=[source],
                                  why="**Reason**", summary=example + "\n\n~~~sql\nSELECT 1"))
@@ -176,12 +176,54 @@ class StorageReportTests(unittest.TestCase):
           for(const label of ['One','Two','Three']) assert.ok(all(doc(),'strong').some(n=>n.textContent===label));
         """)
 
+    def test_incomplete_first_summary_stops_before_plain_text_or_another_fence(self):
+        for other in ("**Next**", "~~~\nSELECT 2\n~~~", "- ~~~\n  SELECT 2\n  ~~~"):
+            fixture = points.CheckpointTests()
+            self.addCleanup(fixture.doCleanups)
+            fixture.setUp()
+            fixture.put([points.point("a1", topic="a", status="accepted", summary=other, why="**One**"),
+                         points.point("b1", topic="b", status="done", summary="~~~sql\nSELECT 1", why="**Two**")])
+            for language in ("ru", "en"):
+                with self.subTest(other=other, language=language):
+                    report = fixture.cli("checkpoint", "report", fixture.task, "--project", "search", "--language", language)
+                    self.assertEqual(report["active_decisions"][0]["id"], "b1")
+                    storage.StorageMarkdownTests().run_markdown_viewer("const report=" + json.dumps(report) + ";" + r"""
+                      text=report.markdown;
+                      await RichiStorage.activate(route);
+                      const code=all(doc(),'pre').map(n=>n.textContent);
+                      assert.deepEqual(code,report.markdown.includes('SELECT 2')?['SELECT 1','SELECT 2']:['SELECT 1']);
+                      for(const label of ['One','Two']) assert.ok(all(doc(),'strong').some(n=>n.textContent===label));
+                    """)
+
+    def test_recheck_reasons_keep_the_replaced_id_in_both_lists(self):
+        fixture = points.CheckpointTests()
+        self.addCleanup(fixture.doCleanups)
+        fixture.setUp()
+        old_id = "lib/__init__.py"
+        fixture.put([points.point(old_id, topic="dep", status="accepted"),
+                     points.point("b1", topic="consumer", status="accepted", depends_on=[old_id]),
+                     points.point("a2", topic="dep", status="accepted", base=old_id)])
+        for language in ("ru", "en"):
+            with self.subTest(language=language), closing(memory.connect(fixture.store.db, readonly=True)) as conn:
+                report = checkpoints.report(conn, fixture.task, "search", language=language, web=True)
+                reason = "checkpoint_replaced:" + old_id
+                self.assertEqual(report["markdown"].count(reason), 2)
+                data = "const report=" + json.dumps(report) + ",reason=" + json.dumps(reason) + ";"
+                tracker.TrackerMarkdownTests().run_reader(data + r"""
+                  assert.equal(text(reportPreview(report,'search')).split(reason).length-1,2);
+                """)
+                storage.StorageMarkdownTests().run_markdown_viewer(data + r"""
+                  text=report.markdown;
+                  await RichiStorage.activate(route);
+                  assert.equal(doc().textContent.split(reason).length-1,2);
+                """)
+
     def test_incomplete_historical_fields_are_isolated_and_flattened_examples_stay_literal(self):
         for marker in ("~~~", "```"):
             fixture = points.CheckpointTests()
             self.addCleanup(fixture.doCleanups)
             fixture.setUp()
-            example = f"SELECT '{marker}', '[example](https://example.test/)';"
+            example = f"SELECT '{marker}', ' {marker} ', '[example](https://example.test/)', ' {marker} ', ' {marker}sql ';"
             block = f"{marker}sql\n{example}\n{marker}"
             middle = "[article](https://example.test/article)"
             fixture.put([points.point("a1", topic="closed", why=f"{block}\n{middle}\n{block}"),

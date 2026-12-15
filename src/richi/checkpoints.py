@@ -1391,7 +1391,7 @@ def _render_report_markdown(data, lang, *, web=False):
         lines.append("## {}".format("Требуют перепроверки" if ru else "Conclusions requiring recheck"))
         lines.append("")
         for p in data["flagged_decisions"]:
-            reasons = ", ".join(_md_inline(r) for r in p["recheck_reasons"])
+            reasons = ", ".join(literal(r) for r in p["recheck_reasons"])
             lines.append("- **{}** ({}, {}): {} — *{}: {}*".format(
                 literal(p["topic"]), _md_code(p["id"]), _md_code(p["status"]),
                 field(p["summary"], inline=True), "причины" if ru else "reasons", reasons))
@@ -1497,7 +1497,7 @@ def _render_report_markdown(data, lang, *, web=False):
                 parts.append("{}: {}".format("пересмотреть при" if ru else "reconsider when", field(item["revisit_when"], inline=True)))
             if item.get("needs_recheck"):
                 parts.append("{}: {}".format("перепроверить" if ru else "recheck",
-                                             ", ".join(_md_inline(r) for r in item["recheck_reasons"])))
+                                             ", ".join(literal(r) for r in item["recheck_reasons"])))
             lines.append("- " + " — ".join(parts))
         lines.append("")
 

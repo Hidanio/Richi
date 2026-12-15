@@ -69,9 +69,10 @@
     if (lines[1] !== '' || lines[3] !== '') return;
     const task = codeField(lines[2], ru ? 'Задача ' : 'Task ');
     const project = task && codeField(task.tail, ru ? ' в проекте ' : ' in project ');
-    const lead = ru ? /^ содержит \d+ тем[уы]? \(\d+ запис(?:ь|и|ей) в журнале\)\. / :
-      /^ records \d+ topics? across \d+ checkpoints?\. /;
-    if (!project || !lead.test(project.tail)) return;
+    const lead = ru ? /^ содержит (\d+) тем[уы]? \(\d+ запис(?:ь|и|ей) в журнале\)\. / :
+      /^ records (\d+) topics? across \d+ checkpoints?\. /;
+    const topics = project && lead.exec(project.tail);
+    if (!topics) return;
     const sources = lines.lastIndexOf(ru ? '## Источники' : '## Sources');
     if (sources < 4 || lines[sources + 1] !== '') return;
     const sections = {};
@@ -83,21 +84,25 @@
       if (!close) return;
       let value = text.slice(ticks, close);
       if (value.startsWith(' ') && value.endsWith(' ')) value = value.slice(1, -1);
-      return { node: h('code', null, value), tail: text.slice(close + ticks) };
+      return { value, node: h('code', null, value), tail: text.slice(close + ticks) };
     }
     const list = [];
+    const references = new Set();
     let end = sources + 2;
     while (lines[end]) {
       const prefix = (list.length + 1) + '. ';
       if (!lines[end].startsWith(prefix)) return;
       const ref = codeField(lines[end++].slice(prefix.length));
       if (!ref || (ref.tail && !ref.tail.startsWith(' — '))) return;
+      references.add(ref.value);
       list.push(h('li', null, ref.node, ref.tail));
     }
     if (!list.length) return;
     const history = lines.slice(end).filter(Boolean);
     if (history.length && !history.slice(0, 2).includes(ru ? '## Полная история' : '## Full history')) return;
     sections[sources + 2] = { end, node: h('ol', null, list) };
+    sections.summaryEnds = summaryEnds(lines, Number(topics[1]), line =>
+      references.has(codeField(line || '', ru ? '- **Источники:** ' : '- **Sources:** ')?.value));
 
     const heading = lines.lastIndexOf(ru ? '## Сводная таблица измерений' : '## Consolidated measurements', sources);
     const header = ru ? '| Метрика | Значение | Выборка | Тема и точка | Источник |' :
@@ -169,7 +174,16 @@
       // Only rejected attempts have a nested stage and citations.
       item[1] = item[1].replace(/^- (.+?) · (?=`)/, (_, stage) => '- ' + reportLiteral(stage) + ' · ');
     }
-    const tail = line.slice(recap[0].length);
+    let tail = line.slice(recap[0].length);
+    // Reason IDs can include both the Markdown delimiters and the separators
+    // used in the recap. Protect the whole suffix before splitting fields.
+    let reasons = '';
+    const suffix = !by && / — (\*(?:причины|reasons): |(?:перепроверить|recheck): )((?:checkpoint_replaced|entry_changed|entry_unavailable|dependency_invalid):.+)$/.exec(tail);
+    if (suffix) {
+      const wrapper = suffix[1].startsWith('*') && tail.endsWith('*') ? '*' : '';
+      reasons = ' — ' + suffix[1] + reportLiteral(suffix[2].slice(0, suffix[2].length - wrapper.length)) + wrapper;
+      tail = tail.slice(0, suffix.index);
+    }
     // In open steps the author and stage precede the citations or conditions.
     const rest = tail.startsWith(' — ') ? tail.split(' — ') : [tail];
     for (let i = 3; i < rest.length - 1; i++) {
@@ -179,30 +193,33 @@
       }
     }
     const prefix = '**' + reportLiteral(recap[1]) + '** ' + recap[2] + by + ')';
-    item[0] = prefix + rest.join(' — ');
+    item[0] = prefix + rest.join(' — ') + reasons;
     return prefix.length;
   }
 
-  // A published file has no field offsets. Recover only at a complete
-  // generated group. An actual closing fence wins over a quoted report.
-  function summaryEnd(lines, start, close, marker) {
-    let boundary;
-    for (let i = start; i < close; i++) {
-      if (boundary && markdownFence.exec(lines[i])?.[1].startsWith(marker)) return boundary;
+  // An exported file has no field offsets. A boundary requires a complete
+  // group, a citation in this report and a valid following section. Find
+  // them before reading code so a later topic cannot supply a missing close.
+  function summaryEnds(lines, topicCount, cited) {
+    const ends = new Set();
+    const nextSection = /^## (?:Rejected alternatives and failed attempts|Отклонённые варианты и неудачные попытки|Consolidated measurements|Сводная таблица измерений|Open steps and reconsideration triggers|Открытые шаги и условия пересмотра|Sources|Источники)$/;
+    for (let i = 1; i < lines.length; i++) {
       if (lines[i - 1] !== '' || !/^- \*\*(?:Why|Основание):\*\*/.test(lines[i])) continue;
       let next = i + 1;
-      while (next < close && lines[next].startsWith('  ')) next++;
+      while (lines[next]?.startsWith('  ')) next++;
       if (!/^- \*\*(?:Author & stage|Автор и этап):\*\* /.test(lines[next])) continue;
       next++;
       if (/^- \*\*(?:Conditions|Условия применимости):\*\* /.test(lines[next])) next++;
       if (/^- \*\*(?:Reconsider when|Когда пересмотреть):\*\*/.test(lines[next])) {
         next++;
-        while (next < close && lines[next].startsWith('  ')) next++;
+        while (lines[next]?.startsWith('  ')) next++;
       }
-      if (/^- \*\*(?:Sources|Источники):\*\* `/.test(lines[next]) &&
-          lines[next + 1] === '' && /^#{2,3} /.test(lines[next + 2])) boundary = i - 1;
+      if (lines[next + 1] !== '' || !cited(lines[next])) continue;
+      const heading = lines[next + 2];
+      const nextTopic = topicCount > 1 && /^### .+ \(`(?:accepted|done)`, `.+`\)$/.test(heading);
+      if (nextTopic || nextSection.test(heading)) ends.add(i - 1);
     }
-    return close === lines.length && boundary ? boundary : close;
+    return ends;
   }
 
   function blocks(source, h, { project, onArtifactClick, followLink, checkpointReport, fieldEnds,
@@ -324,10 +341,15 @@
     function recapContent(line, offset) {
       const spans = [];
       let open;
-      for (const match of line.slice(offset).matchAll(/[ \t](`{3,}|~{3,})(?=[^`~\s]*(?:\s|$))/g)) {
+      for (const match of line.slice(offset).matchAll(/[ \t](`{3,}|~{3,})([^`~\s]*)(?=\s|$)/g)) {
         const marker = match[1], start = offset + match.index + 1, end = start + marker.length;
-        if (!open) open = { marker, start };
-        else if (marker.startsWith(open.marker) && (!line[end] || /\s/.test(line[end]))) {
+        const quote = line[start - 2];
+        if ((quote === "'" || quote === '"') && line[end + match[2].length + 1] === quote) continue;
+        if (!open) {
+          // A bare restart could be another delimiter inside the example.
+          const previous = !match[2] && spans.length ? spans.pop() : null;
+          open = { marker, start: previous ? previous[0] : start };
+        } else if (marker.startsWith(open.marker) && !match[2]) {
           spans.push([open.start, end]);
           open = null;
         }
@@ -422,8 +444,8 @@
         } else if (fence) {
           const start = ++i;
           const closing = closingFence(fence[1]);
-          while (i < lines.length && !closing.test(lines[i]) && !ends?.has(offset + i)) i++;
-          if (sections && !depth) i = summaryEnd(lines, start, i, fence[1]);
+          while (i < lines.length && !closing.test(lines[i]) && !ends?.has(offset + i) &&
+                 (depth || !sections?.summaryEnds.has(i))) i++;
           blocks.push(h('pre', null, h('code', null, lines.slice(start, i).map(
             row => row.replace(/^ {0,3}/, spaces => spaces.slice(fence[0].length - fence[1].length))
           ).join('\n'))));
